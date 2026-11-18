@@ -39,6 +39,26 @@ fn execute() -> Result<()> {
         .as_slice()
     {
         #[cfg(target_os = "linux")]
+        ["prepare-aot", instance] => {
+            for artifact in aot_profile()? {
+                artifact.install(Path::new(instance))?;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ["run-aot", instance, binary] => {
+            use std::os::unix::process::CommandExt;
+
+            let instance = Path::new(instance).canonicalize()?;
+            let [mod_jar, plugin] = aot_profile()?;
+            verify(&instance.join(mod_jar.path), mod_jar.hash)?;
+            verify(&instance.join(plugin.path), plugin.hash)?;
+            let error = Command::new(Path::new(binary).canonicalize()?)
+                .current_dir(instance)
+                .args([mod_jar.path, "--bukkit", plugin.path])
+                .exec();
+            return Err(error.into());
+        }
+        #[cfg(target_os = "linux")]
         ["aot-pilot", jar, cache, "--null"] => {
             aot::print_execution(Path::new(jar), Path::new(cache), None)?;
         }
@@ -114,11 +134,26 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | aot-pilot <jar> <caché> <x y z | --null>".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> | run-aot <instancia> <binario-host> | aot-pilot <jar> <caché> <x y z | --null>".into(),
             );
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn aot_profile() -> Result<[Artifact<'static>; 2]> {
+    let entries = include_str!("../aot-artifacts.lock")
+        .lines()
+        .map(Artifact::parse)
+        .collect::<Result<Vec<_>>>()?;
+    let [mod_jar, plugin] = entries
+        .try_into()
+        .map_err(|_| "Se esperaban dos JAR en aot-artifacts.lock")?;
+    if mod_jar.role != "mod" || plugin.role != "plugin" {
+        return Err("Se esperaban un mod y un plugin en aot-artifacts.lock".into());
+    }
+    Ok([mod_jar, plugin])
 }
 
 struct Artifact<'a> {

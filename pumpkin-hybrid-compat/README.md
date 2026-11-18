@@ -4,15 +4,19 @@ Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR origi
 
 ## Piloto AOT en Pumpkin 26.3
 
-En Linux, desde este workspace y con Rust 1.100:
+En Linux, desde este workspace y con Rust 1.100, `curl`, `sha256sum` y un enlazador C:
 
 ```bash
-cargo build --locked -p pumpkin-hybrid-host
+cargo build --locked --release -p pumpkin-hybrid-compat -p pumpkin-hybrid-host
+./target/release/pumpkin-hybrid-compat prepare-aot .local/pumpkin-aot
+./target/release/pumpkin-hybrid-compat run-aot .local/pumpkin-aot ./target/release/pumpkin-hybrid-host
 ```
 
-Desde el directorio de la instancia, ejecuta el binario compilado con la ruta al JAR original de Teleport Commands 1.3.5 para Minecraft 26.3. Usa la configuración normal de Pumpkin con los plugins habilitados. La primera ejecución necesita `cc` para enlazar el módulo y escribe el resultado en `.aot-cache/`. La consola admite `execute positioned -0.01 49.5 44.999 run aotblockpos`, que devuelve `AOT BlockPos -1 50 44`. En el cliente, `/aotblockpos` calcula la posición de bloque del origen del comando.
+`prepare-aot` descarga los dos JAR originales en los directorios `mods/` y `plugins/` de la instancia. Comprueba el SHA-256 de cada archivo y verifica los existentes al repetir. `run-aot` vuelve a verificar los hashes y arranca el host en ese directorio. Usa la configuración normal de Pumpkin con los plugins habilitados. La primera ejecución necesita `cc` para enlazar los módulos y escribe el resultado en `.aot-cache/`. [Versiones y hashes fijados](aot-artifacts.lock)
 
-Para añadir los callbacks nativos de HNoJoinMessage 1.0.0, arranca desde el mismo directorio de instancia con ambos JAR originales.
+La consola admite `execute positioned -0.01 49.5 44.999 run aotblockpos`, que devuelve `AOT BlockPos -1 50 44`. En el cliente, `/aotblockpos` calcula la posición de bloque del origen del comando.
+
+También puedes pasar rutas explícitas al host desde el directorio de instancia. El argumento `--bukkit` es opcional.
 
 ```bash
 /ruta/al/binario/pumpkin-hybrid-host /ruta/teleport_commands-merged-26.3-v1.3.5.jar \
