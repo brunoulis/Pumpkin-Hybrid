@@ -15,3 +15,15 @@ python3 benchmarks/idle.py /ruta/al/binario/pumpkin \
 Por defecto el programa rota el orden durante tres rondas. En cada instancia espera al cargador correspondiente, da 15 segundos de estabilización y mide 30 segundos con cero jugadores. La salida JSON contiene el tiempo desde el lanzamiento hasta el mensaje de disponibilidad, la mediana de RSS durante la ventana, el máximo de RSS desde el arranque y el CPU como porcentaje de un núcleo lógico. Los valores de P50, P95 y P99 provienen de los últimos 100 ticks registrados por el propio motor al acabar la ventana. La JVM embebida forma parte del proceso medido. El arranque medido parte del binario de Pumpkin y excluye la comprobación previa del lanzador.
 
 Esta comparación establece el coste fijo de los perfiles de referencia. Para medir el coste por jugador y por mod hace falta repetir con la misma carga, movimientos y acciones. La comparación de la arquitectura AOT requiere módulos nativos ejecutables y un escenario equivalente en Fabric, Paper o Arclight.
+
+## Resultados en reposo del 18 de noviembre de 2026
+
+Tres rondas en Linux 7.3.4-1-cachyos sobre un Intel Core i7-9750H de 12 hilos. Los perfiles usaron Pumpkin 26.3 optimizado, semilla `1` y cero jugadores. Para los dos perfiles de referencia Java se configuró un heap inicial de 256 MiB y un máximo de 1 GiB. Las nueve ejecuciones alcanzaron 20 TPS y entregaron 100 muestras de tick al final de cada ventana. Se confirmó en los logs el inicio de LuckPerms en seis ejecuciones y el registro de Teleport Commands en tres.
+
+| Perfil | Arranque (s) | RSS durante la ventana (MiB) | Pico RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pumpkin sin extensiones | 0,102 | 78,7 | 78,7 | 1,33 | 0,16 | 0,16 | 0,22 | 0,26 |
+| Pumpkin + PatchBukkit + LuckPerms, JVM | 9,216 | 1 067,3 | 1 067,3 | 3,33 | 0,32 | 0,32 | 0,40 | 0,49 |
+| Pumpkin + PatchBukkit + LuckPerms + Fabric Loader + Teleport Commands, JVM | 10,616 | 1 037,2 | 1 037,3 | 3,30 | 0,33 | 0,33 | 0,44 | 0,53 |
+
+Cada celda representa la mediana de las tres rondas de su perfil. Los resultados corresponden a una carga de reposo y excluyen el compilador y la ejecución AOT.
