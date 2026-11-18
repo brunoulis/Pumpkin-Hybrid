@@ -159,6 +159,12 @@ Un cliente Minecraft 26.3 con Fabric Loader 0.20.1, Fabric API y Farmer’s Deli
 
 La primera prueba de transporte ajustó los IDs de la olla y de tres ítems en el mapa de la referencia Java. En la segunda, el crate de compatibilidad codificó 48.944 bytes a partir de los registros de bloques e ítems de Pumpkin en el arranque. El cliente aplicó el mapa y una sonda leyó `farmersdelight:cooking_pot` en las dos posiciones del chunk, con `support=none` y `support=handle`. La consola de Pumpkin mostró el arroz cocinado en la ranura 8. Los mapas del proceso servidor incluían el ELF del mod y carecían de `libjvm`. La prueba cubre la sincronización del bloque y la cocción. Quedan el protocolo del menú y las interacciones del jugador. [Prueba de cocción y reinicio](AOT.md#tick-y-reinicio-en-un-mundo-de-pumpkin)
 
+### Menú y recogida en la referencia Fabric
+
+Un cliente Fabric 26.3 abrió la olla original con la mano vacía. El menú tenía 45 ranuras y mostraba un arroz cocinado en la ranura 8. El cliente pulsó esa ranura y obtuvo un arroz en el cursor. La consola del servidor Fabric pasó de mostrar un arroz en la salida a devolver `Inventory: {Items: []}`. El ensayo usó un arroz crudo y un cuenco sobre una hoguera, con `CookTime:99` y `CookTimeTotal:100`. [Sonda del cliente](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
+
+`ModMenuTypes` registra `farmersdelight:cooking_pot` como `ExtendedMenuType` con `BlockPos.STREAM_CODEC`. Fabric lo abre mediante el payload de juego `fabric-menu-api-v1:open_screen` con el identificador textual del menú, el ID de sesión en un byte, el título y la posición. El constructor del menú del cliente busca la entidad de bloque en esa posición. La implementación en Pumpkin necesita sincronizar la entidad al enviar el chunk, abrir la sesión y vincular las ranuras y el cursor al inventario que actualiza el tick. [Fuentes de Fabric Menu API](https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-menu-api-v1/2.0.31%2Bed66f0a35d/fabric-menu-api-v1-2.0.31%2Bed66f0a35d-sources.jar)
+
 ## Transiciones del generador de Tech Reborn
 
 Se probaron tres generadores de combustible sólido sin máquinas conectadas en Fabric 26.3 con los tres JAR fijados. La configuración generada por Tech Reborn establece 10 unidades de energía por tick, un búfer de 10.000 y un máximo de transferencia de 32 por tick. Se congeló el mundo con `tick freeze`, se escribió el NBT inicial y se leyó el resultado después de cada `tick step 1`. [JAR y referencia del perfil](#tres-mods-en-una-instancia-fabric-263)
