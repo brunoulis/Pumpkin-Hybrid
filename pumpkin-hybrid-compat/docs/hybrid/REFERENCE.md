@@ -133,3 +133,22 @@ Para la salida de la olla, se inició cada caso con una olla nueva sin calor. Se
 El bytecode de `CookingPotBlockEntity.cookingTick` consulta calor, inventario y receta antes de llamar a `processCooking`. Las ramas de enfriamiento restan dos a `cookTime` y llaman a `Mth.clamp`. El prefijo de `processCooking` incrementa el progreso, lee la duración de la receta y compara el nuevo valor antes de consumir ingredientes. [Módulo AOT](AOT.md#decisiones-de-la-olla-de-farmers-delight)
 
 En una segunda prueba, se colocó una olla sobre una hoguera con `CookTime:99`, dos arroces crudos en la ranura 0, dos cuencos en la ranura 7 y cuatro usos registrados de `farmersdelight:cooking/cooked_rice`. Tras un tick, volvió a `CookTime:0`, quedó un arroz crudo, quedó un cuenco, apareció un arroz cocinado en la ranura 8 y el contador pasó a cinco. El NBT conservó el cuenco requerido en `Container`. También se probó el estofado de champiñones con `CookTime:199` y dos setas de cada tipo en las ranuras 0 y 4. Un tick consumió una seta de cada tipo y un cuenco y dejó el estofado en la ranura 8. [Adaptador de inventario](AOT.md#recetas-e-inventario-de-la-olla)
+
+## Registros y paleta de la olla
+
+Una sonda de referencia ejecutada con Java 25 leyó `BuiltInRegistries` en `SERVER_STARTED`. Los 1.286 IDs de bloque, 1.658 de ítem y 49 de entidad de bloque de Fabric API sin mods de contenido coincidieron con los tres mapas de Pumpkin. Ambos contaban 35.723 estados de bloque.
+
+| Entrada original | ID numérico con Farmer’s Delight Refabricated |
+| --- | ---: |
+| Bloque `farmersdelight:cooking_pot` | 1287 |
+| Ítem `farmersdelight:cooking_pot` | 1659 |
+| Entidad de bloque `farmersdelight:cooking_pot` | 50 |
+| Menú `farmersdelight:cooking_pot` | 25 |
+| Ítem `farmersdelight:rice` | 1754 |
+| Ítem `farmersdelight:cooked_rice` | 1811 |
+
+La olla tiene 24 estados, resultado de combinar `facing` (north, south, west, east), `support` (none, tray, handle) y `waterlogged` (true, false). El estado por defecto es north, none y false. Estos IDs también se observaron con los tres mods juntos. Su asignación depende de los registros de la instancia.
+
+La sonda llamó a `RegistrySyncManager.createAndPopulateRegistryMap()` y verificó que `RegistrySyncPayload.CODEC` podía codificar y volver a leer el mapa y sus indicadores de registro opcional. Obtuvo 12 registros y 110.367 bytes de payload con Farmer’s Delight, y 13 registros y 133.674 bytes con los tres mods. El protocolo de Fabric anuncia `fabric:registry/sync` durante la configuración y espera `fabric:registry/sync/complete` después de que el cliente aplique el mapa. Esta medición ejercitó el códec original fuera de una conexión. [Fuentes del módulo de sincronización de Fabric API](https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-registry-sync-v0/8.0.5%2B1ca9f6365d/fabric-registry-sync-v0-8.0.5%2B1ca9f6365d-sources.jar)
+
+En una copia aislada de Pumpkin #3887 en `32831d67a9861964784106e113485cc48854e8c7`, se registró el bloque con su ID textual y sus tres propiedades. La primera lectura del NBT convirtió `support=handle` en `support=none`. Tras corregir la lectura, el guardado de un chunk también perdió `support`. El parche conserva las propiedades del registro dinámico en ambas direcciones. La prueba guarda y vuelve a cargar una olla con asa, una olla en su estado por defecto y un bloque de piedra. Se puede repetir tras aplicar el parche a esa revisión con `cargo test --locked -p pumpkin-world --lib cooking_pot_palette_preserves_custom_support`. El ensayo cubre estados de bloque en Anvil. La creación y el tick de la entidad de la olla y la sincronización con un cliente siguen pendientes. [Parche experimental](experiments/dynamic-block-chunk-properties.patch) · [Revisión probada](https://github.com/Pumpkin-MC/Pumpkin/pull/3887/commits/32831d67a9861964784106e113485cc48854e8c7)

@@ -9,6 +9,7 @@ These instructions cover this standalone Cargo workspace. Follow the parent Pump
 - Require one of Fabric, Forge, or NeoForge per modded instance. Document Bukkit, Spigot, and Paper support per API and profile. Keep Java runtime experiments and JVM-based behavioral baselines explicit in documentation and results.
 - Treat class identity, Java initialization, object lifetimes, dispatch, exceptions, Java and Minecraft APIs, Mixins, reflection, and synchronization as compatibility contracts. Reject unsupported contracts with the profile, JAR or class, and relevant bytecode offset where available.
 - Preserve synchronous mutation ordering in the server tick. Keep compilation and network or disk I/O away from the tick. Measure allocation, memory, CPU, tail latency, cold compilation and warm cache before claiming improvements.
+- For modded content, verify persistent names and properties through a chunk round trip. Verify numeric registry IDs with the matching client before claiming gameplay compatibility.
 
 ## Evidence and delivery
 

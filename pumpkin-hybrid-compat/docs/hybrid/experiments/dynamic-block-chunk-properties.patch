@@ -1,0 +1,166 @@
+diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
+index 8bb3c1dda..df3b6e09d 100644
+--- a/crates/pumpkin-world/src/chunk/format/mod.rs
++++ b/crates/pumpkin-world/src/chunk/format/mod.rs
+@@ -157,16 +157,30 @@ fn extract_block_palette(
+                     pumpkin_nbt::tag::NbtTag::Byte(x) => BlockStateId::from_raw_or_air(*x as u16),
+                     pumpkin_nbt::tag::NbtTag::Long(x) => BlockStateId::from_raw_or_air(*x as u16),
+                     pumpkin_nbt::tag::NbtTag::Compound(compound) => {
+-                        if let Ok(entry) =
+-                            crate::generation::structure::template::PaletteEntry::from_nbt_compound(
+-                                compound,
+-                            )
+-                            && let Some(state) =
+-                                crate::generation::structure::template::BlockStateResolver::resolve_simple(
+-                                    &entry,
+-                                )
+-                        {
+-                            return state.id;
++                        use crate::generation::structure::template::{
++                            BlockStateResolver, PaletteEntry,
++                        };
++
++                        if let Ok(entry) = PaletteEntry::from_nbt_compound(compound) {
++                            if entry.name.contains(':')
++                                && !entry.name.starts_with("minecraft:")
++                                && let Some(block) = Block::from_dynamic_registry_key(&entry.name)
++                                && let Some(info) = block.dynamic_info()
++                            {
++                                let props: Vec<(&str, &str)> = compound
++                                    .get_compound("properties")
++                                    .or_else(|| compound.get_compound("Properties"))
++                                    .into_iter()
++                                    .flat_map(|properties| &properties.child_tags)
++                                    .filter_map(|(name, value)| {
++                                        value.extract_string().map(|value| (name.as_ref(), value))
++                                    })
++                                    .collect();
++                                return block.states[usize::from(info.index_from_props(&props))].id;
++                            }
++                            if let Some(state) = BlockStateResolver::resolve_simple(&entry) {
++                                return state.id;
++                            }
+                         }
+                         *unresolved = true;
+                         BlockStateId::AIR
+@@ -604,16 +618,21 @@ impl ChunkData {
+                     let block = Block::from_state_id(id);
+                     let mut comp = NbtCompound::new();
+                     comp.put_string("Name", block.resource_location().into_owned());
+-                    if let Some(props) = block.properties(id) {
+-                        let prop_vec = props.to_props();
+-                        if !prop_vec.is_empty() {
+-                            let mut props_comp = NbtCompound::new();
+-                            for p in prop_vec {
+-                                props_comp.put_string(p.key_str(), p.value_str().to_string());
+-                            }
+-                            comp.put_compound("Properties", props_comp);
++                    let mut props_comp = NbtCompound::new();
++                    if let Some(info) = block.dynamic_info()
++                        && let Some(index) = info.state_index(id)
++                    {
++                        for (name, value) in info.to_props(index) {
++                            props_comp.put_string(name, value.to_owned());
++                        }
++                    } else if let Some(props) = block.properties(id) {
++                        for prop in props.to_props() {
++                            props_comp.put_string(prop.key_str(), prop.value_str().to_owned());
+                         }
+                     }
++                    if !props_comp.child_tags.is_empty() {
++                        comp.put_compound("Properties", props_comp);
++                    }
+                     NbtTag::Compound(comp)
+                 })
+                 .collect();
+@@ -1654,6 +1673,90 @@ mod tests {
+         assert!(format!("{error:?}").contains("Missing yPos"));
+     }
+
++    #[test]
++    fn cooking_pot_palette_preserves_custom_support() {
++        use crate::chunk::ChunkData;
++        use pumpkin_data::block_registry::{
++            BlockDrops, BlockRegistration, PropertyDefinition, PropertyKind, ShapeDefinition,
++        };
++        use pumpkin_util::math::vector2::Vector2;
++
++        let enum_property = |name: &str, values: &[&str]| PropertyDefinition {
++            name: name.into(),
++            kind: PropertyKind::Enum(values.iter().map(|value| (*value).into()).collect()),
++        };
++        let key = "farmersdelight:cooking_pot";
++        let block = Block::register_dynamic(BlockRegistration {
++            key: key.into(),
++            properties: vec![
++                enum_property("facing", &["north", "south", "west", "east"]),
++                enum_property("support", &["none", "tray", "handle"]),
++                PropertyDefinition {
++                    name: "waterlogged".into(),
++                    kind: PropertyKind::Bool,
++                },
++            ],
++            default_state: vec![("waterlogged".into(), "false".into())],
++            hardness: 1.0,
++            blast_resistance: 1.0,
++            requires_correct_tool: false,
++            sound_type: "stone".into(),
++            luminance: 0,
++            can_occlude: false,
++            replaceable: false,
++            map_color: 0,
++            collision_shape: ShapeDefinition::Empty,
++            selection_shape: ShapeDefinition::FullCube,
++            connect_rules: Vec::new(),
++            drops: BlockDrops::Nothing,
++            tags: Vec::new(),
++        })
++        .unwrap();
++
++        let info = block.dynamic_info().unwrap();
++        assert_eq!(block.states.len(), 24);
++        let supported = block.states[usize::from(
++            info.strict_index_from_props(&[
++                ("facing", "west"),
++                ("support", "handle"),
++                ("waterlogged", "true"),
++            ])
++            .unwrap(),
++        )]
++        .id;
++        let mut entry = NbtCompound::new();
++        entry.put_string("id", key.to_owned());
++        let mut props = NbtCompound::new();
++        props.put_string("facing", "west".into());
++        props.put_string("support", "handle".into());
++        props.put_string("waterlogged", "true".into());
++        entry.put_compound("properties", props);
++        let palette = NbtTag::List(vec![NbtTag::Compound(entry)]);
++        let mut unresolved = false;
++        let read = extract_block_palette(&palette, &mut unresolved).unwrap();
++        assert_eq!(*read, [supported]);
++        assert!(!unresolved);
++
++        let chunk = ChunkData::empty(0, 0);
++        chunk.set_block_absolute_y(2, 0, 1, supported);
++        chunk.set_block_absolute_y(3, 0, 1, block.default_state.id);
++        chunk.set_block_absolute_y(4, 0, 1, Block::STONE.default_state.id);
++        let bytes = chunk.internal_to_bytes();
++        let reloaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0)).unwrap();
++        assert_eq!(
++            reloaded.section.get_block_absolute_y(2, 0, 1),
++            Some(supported)
++        );
++        assert_eq!(
++            reloaded.section.get_block_absolute_y(3, 0, 1),
++            Some(block.default_state.id)
++        );
++        assert_eq!(
++            reloaded.section.get_block_absolute_y(4, 0, 1),
++            Some(Block::STONE.default_state.id)
++        );
++    }
++
+     #[test]
+     fn extract_u16_array_from_vanilla_compound_palette() {
+         let mut entry1 = NbtCompound::new();
