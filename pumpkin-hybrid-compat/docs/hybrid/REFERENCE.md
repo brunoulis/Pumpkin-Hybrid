@@ -102,3 +102,16 @@ summon minecraft:experience_orb 13.5 120.2 3.5 {Value:7s,Tags:["fabric263_test"]
 ```
 
 Espera a que se complete la cocción. Consulta `data get block 7 121 1 Inventory` y `data get block 11 120 1 PowerAcceptor.energy`. Guarda, reinicia y comprueba que el arroz y la energía siguen presentes. Los resultados fijan las próximas pruebas del compilador y los registros de Pumpkin.
+
+### Transiciones de cocción en un tick
+
+En el mismo perfil Fabric, se congeló la simulación con `tick freeze` y se avanzó un tick por consulta. La olla estaba en `7 121 1`. Se prepararon los campos `CookTime`, `CookTimeTotal:100` e `Inventory` mediante `data merge block`. En los casos sin calor se colocó piedra debajo de la olla. En el caso de cocción se colocó una hoguera encendida.
+
+| Entrada | Resultado después de `tick step 1` |
+| --- | --- |
+| Sin calor, `CookTime:9` | `CookTime:7` |
+| Sin calor, `CookTime:1` | `CookTime:0` |
+| Arroz crudo en la ranura 0, calor y `CookTime:98` | `CookTime:99`, el arroz sigue en la ranura 0 |
+| Continuación del caso anterior | `CookTime:0`, la ranura 0 queda vacía y aparece arroz cocinado en la ranura 6 |
+
+El bytecode de `CookingPotBlockEntity.cookingTick` consulta calor, inventario y receta antes de llamar a `processCooking`. Las ramas de enfriamiento restan dos a `cookTime` y llaman a `Mth.clamp`. El prefijo de `processCooking` incrementa el progreso, lee la duración de la receta y compara el nuevo valor antes de consumir ingredientes. Estos cuatro resultados fijan casos diferenciales para compilar y conectar el cálculo con la entidad de bloque.
