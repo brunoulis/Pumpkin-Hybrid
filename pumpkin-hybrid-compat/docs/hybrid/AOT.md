@@ -303,3 +303,9 @@ cd "$trial/run"
 ```
 
 Para reproducir la conexión, usa otro directorio vacío, ejecuta el mismo binario con `"$jar" --serve 25593` y conecta un cliente Minecraft 26.3 con Fabric Loader 0.20.1, Fabric API y el mismo Farmer’s Delight a `127.0.0.1:25593`. El servidor registra el acuse de Fabric. Teletransporta al jugador con `tp <jugador> 1.5 150 3.5 180 34`, pulsa la olla de `1 150 1` con la mano vacía y recoge el primer arroz servido. Usa `data get block 1 150 1 Inventory` para comprobar las ranuras. La segunda olla está en `3 150 1`. El modo de prueba escucha en loopback.
+
+### Generador de combustible sólido
+
+`prepare_solid_fuel` lee la clase original de Tech Reborn 6.2.1, comprueba su SHA-256 y valida los saltos de producción y recarga en `SolidFuelGeneratorBlockEntity.tick`. Extrae el decremento de combustión y emite con Cranelift la transición que se ejecuta después de la descarga. El ELF recibe el espacio libre en el búfer, la producción configurada, los dos contadores de combustión y la duración de un posible combustible. Devuelve los contadores, la energía producida y la decisión de consumir el combustible.
+
+La prueba diferencial verificó nueve estados con el ELF compilado en frío y reutilizado desde caché. La búsqueda de combustibles, los recipientes resultantes, el estado visual, la transferencia de energía y el vínculo al tick de Pumpkin quedan por integrar. Para repetir, ejecuta `cargo test --locked --lib isolated_generator_matches_fabric_ticks -- --include-ignored` con `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando al JAR de la referencia. [Casos de Fabric](REFERENCE.md#transiciones-del-generador-de-tech-reborn)

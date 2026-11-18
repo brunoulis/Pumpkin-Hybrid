@@ -1,0 +1,244 @@
+use super::{bytecode, digest, native, prepare_cached};
+use crate::Result;
+use cafebabe::bytecode::Opcode;
+use cranelift_codegen::{
+    ir::{AbiParam, InstBuilder, MemFlagsData, UserFuncName, condcodes::IntCC, types},
+    isa::TargetIsa,
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{Linkage, Module};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const CLASS: &str = "techreborn/blockentity/generator/basic/SolidFuelGeneratorBlockEntity";
+const ENTRY: &str = "techreborn/blockentity/generator/basic/SolidFuelGeneratorBlockEntity.class";
+const HASH: &str = "a0bf856fc29f68f057fd8bc2f8c32cd56b256b1462b96966f6d03e65c5f037b9";
+const SYMBOL: &str = "pumpkin_aot_solid_fuel_tick";
+const TICK: &str = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lreborncore/common/blockentity/MachineBaseBlockEntity;)V";
+
+type Tick = unsafe extern "C" fn(i32, i32, i64, i32, i32, *mut i32) -> i32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GeneratorTick {
+    pub burn_time: i32,
+    pub total_burn_time: i32,
+    pub produced: i32,
+    pub consume_fuel: bool,
+}
+
+pub struct PreparedSolidFuel {
+    tick: Tick,
+    _library: libloading::Library,
+    pub module: PathBuf,
+    pub cache_hit: bool,
+}
+
+impl PreparedSolidFuel {
+    /// Advances the generator after discharge. The host resolves fuel duration and capacity.
+    /// The caller applies the result and handles inventory remainders and neighbor transfers.
+    pub fn tick(
+        &self,
+        burn_time: i32,
+        total_burn_time: i32,
+        free_space: i64,
+        generation: i32,
+        fuel_time: i32,
+    ) -> GeneratorTick {
+        let mut output = [0; 3];
+        // SAFETY: The generated symbol writes three i32s synchronously to the provided buffer.
+        let consume_fuel = unsafe {
+            (self.tick)(
+                burn_time,
+                total_burn_time,
+                free_space,
+                generation,
+                fuel_time,
+                output.as_mut_ptr(),
+            )
+        } != 0;
+        let [burn_time, total_burn_time, produced] = output;
+        GeneratorTick {
+            burn_time,
+            total_burn_time,
+            produced,
+            consume_fuel,
+        }
+    }
+}
+
+pub fn prepare_solid_fuel(jar: &Path, cache: &Path) -> Result<PreparedSolidFuel> {
+    let ((library, tick), module, cache_hit) = prepare_cached(
+        jar,
+        cache,
+        include_bytes!("solid_fuel.rs"),
+        |file| {
+            let mut archive = zip::ZipArchive::new(file)?;
+            let class = bytecode::read_entry(&mut archive, ENTRY, 128 * 1024)?;
+            // shortcut: target the original class while Java object and energy APIs are host contracts.
+            if digest(class.as_slice())? != HASH {
+                return Err(format!("{ENTRY}: fuera del perfil Tech Reborn 6.2.1").into());
+            }
+            Ok(class)
+        },
+        emit,
+        |path, _| {
+            let library = native::load_library(path)?;
+            // SAFETY: emit defines this exported symbol and its C ABI.
+            let tick = unsafe { *library.get::<Tick>(SYMBOL.as_bytes())? };
+            Ok((library, tick))
+        },
+    )?;
+    Ok(PreparedSolidFuel {
+        tick,
+        _library: library,
+        module,
+        cache_hit,
+    })
+}
+
+fn lower(class_bytes: &[u8]) -> Result<i64> {
+    use Opcode::*;
+    let class = cafebabe::parse_class(class_bytes)?;
+    let method = class
+        .methods
+        .iter()
+        .find(|method| method.name == "tick" && method.descriptor.to_string() == TICK)
+        .ok_or_else(|| format!("{CLASS}: falta tick{TICK}"))?;
+    let code = bytecode::code_body(method)?;
+    let code = &code
+        .bytecode
+        .as_ref()
+        .ok_or("Tech Reborn tick: falta el bytecode")?
+        .opcodes;
+    let at = |offset| {
+        code.iter()
+            .find(|(pc, _)| *pc == offset)
+            .map(|(_, opcode)| opcode)
+    };
+    for (offset, matches) in [
+        (51, matches!(at(51), Some(Iflt(47)))),
+        (58, matches!(at(58), Some(Ifle(49)))),
+        (67, matches!(at(67), Some(Isub))),
+        (111, matches!(at(111), Some(Ifne(150)))),
+        (148, matches!(at(148), Some(Ifle(113)))),
+        (
+            87,
+            matches!(at(87), Some(Invokevirtual(method)) if method.name_and_type.name == "addEnergy"),
+        ),
+        (
+            134,
+            matches!(at(134), Some(Invokestatic(method)) if method.name_and_type.name == "getItemBurnTime"),
+        ),
+        (
+            257,
+            matches!(at(257), Some(Invokevirtual(method)) if method.name_and_type.name == "shrinkSlot"),
+        ),
+    ] {
+        if !matches {
+            return Err(
+                format!("{CLASS}.tick@{offset}: bytecode de generación incompatible").into(),
+            );
+        }
+    }
+    match at(66) {
+        Some(Iconst1) => Ok(1),
+        Some(Bipush(value)) => Ok(i64::from(*value)),
+        _ => Err(format!("{CLASS}.tick@66: falta el decremento de combustión").into()),
+    }
+}
+
+fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
+    let decrement = lower(bytes)?;
+    let mut object = native::new_module(target)?;
+    let config = object.target_config();
+    let mut ctx = object.make_context();
+    ctx.func.signature.params.extend(
+        [
+            types::I32,
+            types::I32,
+            types::I64,
+            types::I32,
+            types::I32,
+            config.pointer_type(),
+        ]
+        .map(AbiParam::new),
+    );
+    ctx.func.signature.returns.push(AbiParam::new(types::I32));
+    let function = object.declare_function(SYMBOL, Linkage::Export, &ctx.func.signature)?;
+    ctx.func.name = UserFuncName::user(0, function.as_u32());
+    let mut front = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut ctx.func, &mut front);
+    let entry = builder.create_block();
+    builder.append_block_params_for_function_params(entry);
+    builder.switch_to_block(entry);
+    let &[burn, total, free, generation, fuel, out] = builder.block_params(entry) else {
+        unreachable!()
+    };
+    let generation_long = builder.ins().sextend(types::I64, generation);
+    let room = builder
+        .ins()
+        .icmp(IntCC::SignedGreaterThanOrEqual, free, generation_long);
+    let burning = builder.ins().icmp_imm_s(IntCC::SignedGreaterThan, burn, 0);
+    let produce = builder.ins().band(room, burning);
+    let remaining = builder.ins().iadd_imm_s(burn, -decrement);
+    let remaining = builder.ins().select(produce, remaining, burn);
+    let zero = builder.ins().iconst(types::I32, 0);
+    let produced = builder.ins().select(produce, generation, zero);
+
+    let refuel = builder.ins().icmp_imm_s(IntCC::Equal, remaining, 0);
+    let next_burn = builder.ins().select(refuel, fuel, remaining);
+    let next_total = builder.ins().select(refuel, fuel, total);
+    let fuel_valid = builder.ins().icmp_imm_s(IntCC::SignedGreaterThan, fuel, 0);
+    let consumed = builder.ins().band(refuel, fuel_valid);
+    let consumed = builder.ins().uextend(types::I32, consumed);
+    builder.ins().store(MemFlagsData::new(), next_burn, out, 0);
+    builder.ins().store(MemFlagsData::new(), next_total, out, 4);
+    builder.ins().store(MemFlagsData::new(), produced, out, 8);
+    builder.ins().return_(&[consumed]);
+    builder.seal_all_blocks();
+    builder.finalize(config);
+    object.define_function(function, &mut ctx)?;
+    Ok(object.finish().emit()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GeneratorTick, prepare_solid_fuel};
+    use std::path::PathBuf;
+
+    #[test]
+    #[ignore = "set PUMPKIN_AOT_TECH_REBORN_JAR to Tech Reborn 6.2.1"]
+    fn isolated_generator_matches_fabric_ticks() {
+        let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TECH_REBORN_JAR").unwrap());
+        let cache = tempfile::tempdir().unwrap();
+        let generator = prepare_solid_fuel(&jar, cache.path()).unwrap();
+        assert!(!generator.cache_hit);
+        let cases = [
+            // burn, total, energy, next fuel, next burn, next total, energy delta, consumes fuel
+            (0, 0, 0, 400, 400, 400, 0, true),
+            (400, 400, 0, 0, 399, 400, 10, false),
+            (399, 400, 10, 0, 398, 400, 10, false),
+            (2, 1600, 9995, 0, 2, 1600, 0, false),
+            (0, 0, 0, 0, 0, 0, 0, false),
+            (1, 400, 9990, 0, 0, 0, 10, false),
+            (1, 400, 9990, 400, 400, 400, 10, true),
+            (0, 0, 10000, 400, 400, 400, 0, true),
+            (-1, 400, 40, 400, -1, 400, 0, false),
+        ];
+        let warm = prepare_solid_fuel(&jar, cache.path()).unwrap();
+        assert!(warm.cache_hit);
+        assert_eq!(warm.module, generator.module);
+        for (burn, total, energy, fuel, next, next_total, produced, consumed) in cases {
+            let want = GeneratorTick {
+                burn_time: next,
+                total_burn_time: next_total,
+                produced,
+                consume_fuel: consumed,
+            };
+            assert_eq!(generator.tick(burn, total, 10000 - energy, 10, fuel), want);
+            assert_eq!(warm.tick(burn, total, 10000 - energy, 10, fuel), want);
+        }
+    }
+}

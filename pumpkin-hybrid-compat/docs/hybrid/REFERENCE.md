@@ -178,3 +178,5 @@ Se probaron tres generadores de combustible sólido sin máquinas conectadas en 
 | Ranura vacía, sin energía ni combustión | Conserva los ceros | Conserva los ceros | Conserva los ceros |
 
 El bytecode de `SolidFuelGeneratorBlockEntity.tick` llama primero a `PowerAcceptorBlockEntity.tick` de Reborn Core. Después comprueba el espacio para la producción de energía. Con combustible activo puede descontar un tick y producir energía. También puede consumir el siguiente combustible. Este contrato sirve para probar la traducción del generador aislado. La transferencia, los recipientes de combustible, la interfaz y la red de máquinas requieren casos propios.
+
+En un segundo ensayo, un generador con un tick de combustión y 9.990 unidades produjo 10 y llegó a 10.000. Sin combustible de reserva puso ambos contadores a cero. Con otro carbón, lo consumió y restauró los contadores a 400 en el mismo tick. Un generador frío y lleno también consumió el primer carbón y quedó pausado en 400. El valor de combustión `-1` se conservó al probarlo con espacio y un carbón en la ranura. [Traducción AOT](AOT.md#generador-de-combustible-sólido)
