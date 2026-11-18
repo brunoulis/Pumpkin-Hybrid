@@ -7,6 +7,249 @@ use std::{
 
 #[test]
 #[ignore = "set PUMPKIN_AOT_FARMERS_JAR to Farmer's Delight Refabricated 26.3-3.6.30"]
+fn farmers_recipes_preserve_original_inputs_and_defaults() {
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_FARMERS_JAR").unwrap());
+    let recipes = super::CookingRecipes::load(&jar).unwrap();
+    assert_eq!(recipes.len(), 28);
+    let in_tag = |tag: &str, item: &str| match tag {
+        "minecraft:mushrooms" => {
+            matches!(item, "minecraft:brown_mushroom" | "minecraft:red_mushroom")
+        }
+        "c:crops/rice" => item == "farmersdelight:rice",
+        _ => false,
+    };
+    let rice = recipes.get("farmersdelight:cooking/cooked_rice").unwrap();
+    assert_eq!(
+        (rice.duration, rice.result.id.as_str(), rice.result.count),
+        (100, "farmersdelight:cooked_rice", 1)
+    );
+    assert!(rice.matches(&["farmersdelight:rice"], in_tag));
+    assert!(!rice.matches(&["farmersdelight:rice", "minecraft:coal"], in_tag));
+    let mushrooms = recipes.get("farmersdelight:cooking/mushroom_rice").unwrap();
+    assert_eq!(mushrooms.duration, 200);
+    assert!(mushrooms.matches(
+        &[
+            "minecraft:potato",
+            "minecraft:brown_mushroom",
+            "farmersdelight:rice",
+            "minecraft:red_mushroom"
+        ],
+        in_tag
+    ));
+    assert!(!mushrooms.matches(
+        &[
+            "minecraft:potato",
+            "minecraft:brown_mushroom",
+            "farmersdelight:rice",
+            "minecraft:coal"
+        ],
+        in_tag
+    ));
+    let dumplings = recipes.get("farmersdelight:cooking/dumplings").unwrap();
+    assert_eq!(dumplings.result.count, 2);
+    assert!(dumplings.matches(
+        &[
+            "minecraft:brown_mushroom",
+            "minecraft:wheat",
+            "farmersdelight:cabbage",
+            "farmersdelight:onion"
+        ],
+        |tag, item| {
+            matches!(
+                (tag, item),
+                ("c:foods/dough", "minecraft:wheat")
+                    | ("c:crops/cabbage", "farmersdelight:cabbage")
+                    | ("c:crops/onion", "farmersdelight:onion")
+            )
+        }
+    ));
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_FARMERS_JAR to Farmer's Delight Refabricated 26.3-3.6.30"]
+fn cooking_pot_nbt_serves_recipes_and_preserves_other_fields() {
+    use pumpkin_nbt::{NbtCompound, tag::NbtTag};
+
+    fn stack(slot: i8, id: &str, count: i32) -> NbtTag {
+        let mut stack = NbtCompound::new();
+        stack.put_byte("Slot", slot);
+        stack.put_string("id", id.to_owned());
+        stack.put_int("count", count);
+        NbtTag::Compound(stack)
+    }
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_FARMERS_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let pot = super::prepare_cooking_pot(&jar, cache.path()).unwrap();
+    let recipes = super::CookingRecipes::load(&jar).unwrap();
+    let mut nbt = NbtCompound::new();
+    nbt.put_int("CookTime", 99);
+    nbt.put_int("CookTimeTotal", 100);
+    nbt.put_string("id", "farmersdelight:cooking_pot".to_owned());
+    nbt.put_string("unknown", "keep".to_owned());
+    let mut inventory = NbtCompound::new();
+    inventory.put_list(
+        "Items",
+        vec![
+            stack(0, "farmersdelight:rice", 2),
+            stack(7, "minecraft:bowl", 2),
+        ],
+    );
+    nbt.put_compound("Inventory", inventory);
+    let mut used = NbtCompound::new();
+    used.put_int("farmersdelight:cooking/cooked_rice", 4);
+    used.put_int("farmersdelight:cooking/mushroom_rice", 2);
+    nbt.put_compound("RecipesUsed", used);
+    let recipe = recipes.get("farmersdelight:cooking/cooked_rice").unwrap();
+    let rice_tag = super::CookingRecipes::jar_tag(&jar, "c:crops/rice").unwrap();
+    assert_eq!(rice_tag, ["farmersdelight:rice"]);
+    let matches = |tag: &str, id: &str| match tag {
+        "c:crops/rice" => rice_tag.iter().any(|item| item == id),
+        "minecraft:mushrooms" => {
+            matches!(id, "minecraft:red_mushroom" | "minecraft:brown_mushroom")
+        }
+        _ => false,
+    };
+    let items = |nbt: &NbtCompound| {
+        nbt.get_compound("Inventory")
+            .unwrap()
+            .get_list("Items")
+            .unwrap()
+            .to_vec()
+    };
+
+    let blocked_state = nbt.clone();
+    let idle = pot
+        .tick_nbt(&mut nbt, false, &recipes, matches, |_| None)
+        .unwrap();
+    assert!(!idle.finish_recipe);
+    assert_eq!(nbt.get_int("CookTime"), Some(97));
+    assert_eq!(items(&nbt), items(&blocked_state));
+    nbt.put_int("CookTime", 99);
+    assert!(
+        pot.tick_nbt(&mut nbt, true, &recipes, matches, |_| None)
+            .is_err()
+    );
+    assert_eq!(nbt, blocked_state);
+
+    let registry = |id: &str| match id {
+        "farmersdelight:cooked_rice" => Some(super::PotItem {
+            stack_limit: 16,
+            remainder: Some("minecraft:bowl"),
+        }),
+        "farmersdelight:rice"
+        | "minecraft:bowl"
+        | "minecraft:brown_mushroom"
+        | "minecraft:red_mushroom" => Some(super::PotItem {
+            stack_limit: 64,
+            remainder: None,
+        }),
+        "minecraft:mushroom_stew" => Some(super::PotItem {
+            stack_limit: 1,
+            remainder: None,
+        }),
+        _ => None,
+    };
+    assert_eq!(recipe.duration, 100);
+    let mut invalid = blocked_state.clone();
+    let mut used = invalid.get_compound("RecipesUsed").unwrap().clone();
+    used.put_string("farmersdelight:cooking/cooked_rice", "invalid".to_owned());
+    invalid.put_compound("RecipesUsed", used);
+    let expected = invalid.clone();
+    assert!(
+        pot.tick_nbt(&mut invalid, true, &recipes, matches, registry)
+            .is_err()
+    );
+    assert_eq!(invalid, expected);
+    let update = pot
+        .tick_nbt(&mut nbt, true, &recipes, matches, registry)
+        .unwrap();
+    assert!(update.finish_recipe);
+    assert_eq!(nbt.get_int("CookTime"), Some(0));
+    assert_eq!(nbt.get_string("unknown"), Some("keep"));
+    assert_eq!(nbt.get_string("id"), Some("farmersdelight:cooking_pot"));
+    assert_eq!(
+        nbt.get_compound("Container").unwrap().get_string("id"),
+        Some("minecraft:bowl")
+    );
+    assert_eq!(
+        items(&nbt),
+        [
+            stack(0, "farmersdelight:rice", 1),
+            stack(7, "minecraft:bowl", 1),
+            stack(8, "farmersdelight:cooked_rice", 1),
+        ]
+    );
+    let mut inventory = NbtCompound::new();
+    inventory.put_list(
+        "Items",
+        vec![
+            stack(6, "farmersdelight:cooked_rice", 1),
+            stack(7, "minecraft:bowl", 1),
+        ],
+    );
+    nbt.put_compound("Inventory", inventory);
+    nbt.child_tags.remove("Container");
+    let before = nbt.clone();
+    pot.tick_nbt(&mut nbt, false, &recipes, matches, registry)
+        .unwrap();
+    assert_eq!(nbt, before);
+    assert_eq!(
+        nbt.get_compound("RecipesUsed")
+            .unwrap()
+            .get_int("farmersdelight:cooking/cooked_rice"),
+        Some(5)
+    );
+    assert_eq!(
+        nbt.get_compound("RecipesUsed")
+            .unwrap()
+            .get_int("farmersdelight:cooking/mushroom_rice"),
+        Some(2)
+    );
+
+    let mut nbt = blocked_state;
+    nbt.put_int("CookTime", 199);
+    nbt.put_int("CookTimeTotal", 200);
+    let mut inventory = NbtCompound::new();
+    inventory.put_list(
+        "Items",
+        vec![
+            stack(0, "minecraft:red_mushroom", 2),
+            stack(4, "minecraft:brown_mushroom", 2),
+            stack(7, "minecraft:bowl", 2),
+        ],
+    );
+    nbt.put_compound("Inventory", inventory);
+    let update = pot
+        .tick_nbt(&mut nbt, true, &recipes, matches, registry)
+        .unwrap();
+    assert!(update.finish_recipe);
+    assert_eq!(
+        items(&nbt),
+        [
+            stack(0, "minecraft:red_mushroom", 1),
+            stack(4, "minecraft:brown_mushroom", 1),
+            stack(7, "minecraft:bowl", 1),
+            stack(8, "minecraft:mushroom_stew", 1),
+        ]
+    );
+    let mut nbt = before;
+    nbt.put_int("CookTime", 99);
+    let mut input = NbtCompound::new();
+    input.put_string("id", "farmersdelight:rice".to_owned());
+    let mut inventory = NbtCompound::new();
+    inventory.put_list("Items", vec![NbtTag::Compound(input)]);
+    nbt.put_compound("Inventory", inventory);
+    assert!(
+        pot.tick_nbt(&mut nbt, true, &recipes, matches, registry)
+            .unwrap()
+            .finish_recipe
+    );
+    assert_eq!(items(&nbt), [stack(6, "farmersdelight:cooked_rice", 1)]);
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_FARMERS_JAR to Farmer's Delight Refabricated 26.3-3.6.30"]
 fn cooking_pot_transitions_match_the_original_tick() {
     use super::{CookingProgress, MealOutput, prepare_cooking_pot};
 

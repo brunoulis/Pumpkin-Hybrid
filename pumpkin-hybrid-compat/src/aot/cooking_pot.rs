@@ -9,9 +9,15 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{Linkage, Module};
 use cranelift_object::ObjectModule;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+mod inventory;
+mod recipes;
+pub use inventory::PotItem;
+pub use recipes::{CookingRecipe, CookingRecipes, CookingStack};
 
 const CLASS: &str = "vectorwing/farmersdelight/common/block/entity/CookingPotBlockEntity";
 const ENTRY: &str = "vectorwing/farmersdelight/common/block/entity/CookingPotBlockEntity.class";
@@ -44,6 +50,8 @@ pub enum MealOutput {
 pub struct PreparedCookingPot {
     progress: Progress,
     output: Output,
+    slots: [usize; 3],
+    remainder_overrides: BTreeMap<String, String>,
     _library: libloading::Library,
     pub module: PathBuf,
     pub cache_hit: bool,
@@ -101,7 +109,7 @@ impl PreparedCookingPot {
 }
 
 pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPot> {
-    let ((library, progress, output), module, cache_hit) = prepare_cached(
+    let ((library, progress, output, layout), module, cache_hit) = prepare_cached(
         jar,
         cache,
         include_bytes!("cooking_pot.rs"),
@@ -118,7 +126,7 @@ pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPo
             Ok(bytes)
         },
         emit,
-        |path, _| {
+        |path, class| {
             let library = native::load_library(path)?;
             // SAFETY: Both export signatures are defined by this module's emitters.
             let (progress, output) = unsafe {
@@ -127,12 +135,14 @@ pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPo
                     *library.get::<Output>(OUTPUT.as_bytes())?,
                 )
             };
-            Ok((library, progress, output))
+            Ok((library, progress, output, lower(class)?))
         },
     )?;
     Ok(PreparedCookingPot {
         progress,
         output,
+        slots: layout.slots.map(usize::from),
+        remainder_overrides: layout.remainder_overrides,
         _library: library,
         module,
         cache_hit,
@@ -170,6 +180,8 @@ struct CookingConstants {
     decrease: i64,
     minimum: i64,
     reset: i64,
+    slots: [u8; 3],
+    remainder_overrides: BTreeMap<String, String>,
 }
 
 fn lower(bytes: &[u8]) -> Result<CookingConstants> {
@@ -233,12 +245,88 @@ fn lower(bytes: &[u8]) -> Result<CookingConstants> {
             return Err(format!("{CLASS}.cookingTick@{offset}: se esperaba {name}()V").into());
         }
     }
+    let store = instructions(&class, "useStoredContainersOnMeal", "()V")?;
+    let slot = |offset| -> Result<u8> {
+        match at(store, offset) {
+            Some(Bipush(index @ 6..=8)) => Ok(*index as u8),
+            _ => Err(
+                format!("{CLASS}.useStoredContainersOnMeal@{offset}: ranura incompatible").into(),
+            ),
+        }
+    };
     Ok(CookingConstants {
         increase: value(cook, "processCooking", 5)?,
         decrease,
         minimum,
         reset: value(cook, "processCooking", 38)?,
+        slots: [slot(4)?, slot(14)?, slot(24)?],
+        remainder_overrides: remainder_overrides(&class)?,
     })
+}
+
+fn remainder_overrides(class: &ClassFile<'_>) -> Result<BTreeMap<String, String>> {
+    use Opcode::*;
+    let code = instructions(class, "<clinit>", "()V")?;
+    let shape = || format!("{CLASS}.<clinit>@18: mapa de recipientes incompatible");
+    let Some(Bipush(count @ 1..=32)) = at(code, 18) else {
+        return Err(shape().into());
+    };
+    let start = code
+        .binary_search_by_key(&23, |step| step.0)
+        .map_err(|_| shape())?;
+    let end = code
+        .binary_search_by_key(&199, |step| step.0)
+        .map_err(|_| shape())?;
+    let entries = &code[start..end];
+    if entries.len() != *count as usize * 6 {
+        return Err(shape().into());
+    }
+    let mut overrides = BTreeMap::new();
+    for entry in entries.as_chunks::<6>().0 {
+        let [
+            (_, Dup),
+            _,
+            (_, Getstatic(key)),
+            (_, Getstatic(value)),
+            (_, Invokestatic(call)),
+            (_, Aastore),
+        ] = entry
+        else {
+            return Err(format!(
+                "{CLASS}.<clinit>@{}: entrada del mapa incompatible",
+                entry[0].0
+            )
+            .into());
+        };
+        let item = |member: &cafebabe::constant_pool::MemberRef<'_>| {
+            bytecode::matches_member(
+                member,
+                "net/minecraft/world/item/Items",
+                "Lnet/minecraft/world/item/Item;",
+            )
+            .then(|| {
+                format!(
+                    "minecraft:{}",
+                    member.name_and_type.name.to_ascii_lowercase()
+                )
+            })
+        };
+        if !bytecode::matches_member(
+            call,
+            "java/util/Map",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Map$Entry;",
+        ) || call.name_and_type.name != "entry"
+        {
+            return Err(shape().into());
+        }
+        if overrides
+            .insert(item(key).ok_or_else(shape)?, item(value).ok_or_else(shape)?)
+            .is_some()
+        {
+            return Err(shape().into());
+        }
+    }
+    Ok(overrides)
 }
 
 fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {

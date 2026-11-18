@@ -258,3 +258,16 @@ PUMPKIN_AOT_FARMERS_JAR="$jar" cargo test --locked --lib cooking_pot_transitions
 Las tres órdenes devuelven `99:100:false`, `0:100:true` y `7:100:false`. El ELF se abrió con el enlazador disponible en frío y se reutilizó con `PATH` vacío en caliente. El proceso no cargó `libjvm`. Una clase alterada se rechazó antes de publicar un artefacto.
 
 El módulo recibe calor, inventario y receta ya resueltos por el motor. La ejecución en Pumpkin requiere registrar el bloque y los ítems del mod, despachar el tick de la entidad de bloque y aplicar sus operaciones de inventario. La salida del módulo todavía es una decisión y no una mutación verificada del mundo.
+
+### Recetas e inventario de la olla
+
+El adaptador lee las 28 recetas de olla del JAR original. Resuelve coincidencias sin orden para identificadores, etiquetas y alternativas de Fabric. La etiqueta plana `c:crops/rice` se leyó del JAR y la receta de arroz aportó el ingrediente, el tiempo y el ítem resultante. Para los ítems, el adaptador acepta un resolvedor con los límites de pila y los recipientes que devuelve cada uno. Las ranuras de comida, recipientes y salida se obtienen de `useStoredContainersOnMeal`.
+
+La prueba del adaptador reproduce los cambios de NBT observados en Fabric con arroz y estofado de champiñones. Comprueba el consumo de ingredientes y cuencos, la entrega del plato y el aumento del contador de la receta de arroz de 4 a 5. También verifica el enfriamiento sin cambios de inventario, la conservación de campos adicionales y el rechazo sin alteración del NBT si faltan datos del registro. [Referencia Fabric](REFERENCE.md#transiciones-de-cocción-en-un-tick)
+
+```bash
+PUMPKIN_AOT_FARMERS_JAR=/ruta/FarmersDelight-26.3-3.6.30+refabricated.jar \
+  cargo test --locked --lib -- --include-ignored cooking_pot_nbt
+```
+
+El adaptador admite pilas sin componentes personalizados y recetas cuyos ingredientes se consumen sin dejar recipientes. Las pruebas de inventario se hicieron con arroz y estofado de champiñones. Faltan el registro del bloque y de los ítems y la conexión al tick de Pumpkin. El lector de recetas y el adaptador pueden verificarse sin arrancar el servidor ni instalar una JVM.
