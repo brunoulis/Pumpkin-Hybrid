@@ -7,6 +7,27 @@ use std::{
 
 #[test]
 #[ignore = "set PUMPKIN_AOT_CLUMPS_JAR to the original Clumps Fabric 26.3.2 JAR"]
+fn clumps_merges_repeated_values_and_keeps_the_younger_age() {
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CLUMPS_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let clumps = super::prepare_clumps(&jar, scratch.path()).unwrap();
+    assert_eq!(clumps.merge(&mut Vec::new(), 3, 8), 3);
+    let mut single = vec![[7, 2]];
+    assert_eq!(clumps.merge(&mut single, 3, 8), 3);
+    assert_eq!(single, [[7, 2]]);
+    let mut entries = vec![[7, 1], [3, 2], [3, 1]];
+    let age = clumps.merge(&mut entries, 42, 17);
+    assert_eq!(entries, [[3, 3], [7, 1]]);
+    assert_eq!(age, 17);
+    assert_eq!(clumps.resolve(&entries), (16, true));
+
+    let mut entries = vec![[7, i32::MAX], [7, 1]];
+    assert_eq!(clumps.merge(&mut entries, 4, 19), 4);
+    assert_eq!(entries, [[7, i32::MIN]]);
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_CLUMPS_JAR to the original Clumps Fabric 26.3.2 JAR"]
 fn clumps_reduce_matches_java_empty_overflow_and_positive_cases() {
     use sha2::{Digest, Sha256};
 

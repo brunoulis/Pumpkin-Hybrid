@@ -12,6 +12,7 @@ use cranelift_codegen::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{Linkage, Module};
+use cranelift_object::ObjectModule;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -22,17 +23,39 @@ const ENTRY: &str = "com/blamejared/clumps/mixin/MixinExperienceOrb.class";
 const CLASS_HASH: &str = "2aee9c28327597f202c972b6956db94eefa7ea8c307f73081e6efe4d6d51473e";
 const RESOLVE: &str = "clumps$resolve";
 const SYMBOL: &str = "pumpkin_aot_clumps_resolve";
+const MERGE: &str = "pumpkin_aot_clumps_merge";
 
 type Resolve = unsafe extern "C" fn(*const [i32; 2], usize, *mut i32) -> i32;
+type Merge = unsafe extern "C" fn(*mut [i32; 2], usize, i32, i32, *mut i32) -> usize;
 
 pub struct PreparedClumps {
     function: Resolve,
+    merge: Merge,
     _library: libloading::Library,
     pub module: PathBuf,
     pub cache_hit: bool,
 }
 
 impl PreparedClumps {
+    /// Compacts two orbs' combined pairs, and returns the retained age.
+    pub fn merge(&self, entries: &mut Vec<[i32; 2]>, age: i32, other_age: i32) -> i32 {
+        entries.sort_unstable_by_key(|pair| pair[0]);
+        let mut retained_age = age;
+        // SAFETY: emit_merge compacts the sorted pairs within the original slice
+        // and writes exactly one i32 to retained_age.
+        let len = unsafe {
+            (self.merge)(
+                entries.as_mut_ptr(),
+                entries.len(),
+                age,
+                other_age,
+                &mut retained_age,
+            )
+        };
+        entries.truncate(len);
+        retained_age
+    }
+
     /// Resolves the supplied `[orb value, count]` pairs.
     /// To reproduce an initialized Java map, pass its distinct entries.
     pub fn resolve(&self, entries: &[[i32; 2]]) -> (i32, bool) {
@@ -44,7 +67,7 @@ impl PreparedClumps {
 }
 
 pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
-    let ((library, function), module, cache_hit) = prepare_cached(
+    let ((library, function, merge), module, cache_hit) = prepare_cached(
         jar,
         cache,
         include_bytes!("clumps.rs"),
@@ -60,13 +83,19 @@ pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
         emit,
         |path, _| {
             let library = native::load_library(path)?;
-            // SAFETY: emit creates this symbol with the exact signature of Resolve.
-            let function = unsafe { *library.get::<Resolve>(SYMBOL.as_bytes())? };
-            Ok((library, function))
+            // SAFETY: emit and emit_merge define these exact signatures.
+            let (function, merge) = unsafe {
+                (
+                    *library.get::<Resolve>(SYMBOL.as_bytes())?,
+                    *library.get::<Merge>(MERGE.as_bytes())?,
+                )
+            };
+            Ok((library, function, merge))
         },
     )?;
     Ok(PreparedClumps {
         function,
+        merge,
         _library: library,
         module,
         cache_hit,
@@ -93,11 +122,12 @@ fn method<'a, 'bytes>(
 
 fn lambda_target<'a>(
     class: &'a ClassFile<'_>,
+    method: &str,
     opcode: Option<&Opcode<'_>>,
     descriptor: &str,
     offset: usize,
 ) -> Result<&'a MethodHandle<'a>> {
-    let reject = || format!("{ENTRY}.{RESOLVE}@{offset}: lambda fuera del perfil AOT");
+    let reject = || format!("{ENTRY}.{method}@{offset}: lambda fuera del perfil AOT");
     let Some(Opcode::Invokedynamic(call)) = opcode else {
         return Err(reject().into());
     };
@@ -131,7 +161,13 @@ fn lower(bytes: &[u8]) -> Result<i64> {
     let class = cafebabe::parse_class(bytes)?;
     let code = method(&class, RESOLVE, "()Z")?;
     let at = |offset| code.iter().find_map(|(n, op)| (*n == offset).then_some(op));
-    let mapper = lambda_target(&class, at(15), "()Ljava/util/function/Function;", 15)?;
+    let mapper = lambda_target(
+        &class,
+        RESOLVE,
+        at(15),
+        "()Ljava/util/function/Function;",
+        15,
+    )?;
     let map_descriptor = "(Ljava/util/Map$Entry;)Ljava/lang/Integer;";
     if mapper.class_name != CLASS || mapper.member_ref.descriptor != map_descriptor {
         return Err(format!("{ENTRY}.{RESOLVE}@15: mapeador incompatible").into());
@@ -141,12 +177,41 @@ fn lower(bytes: &[u8]) -> Result<i64> {
         return Err(format!("{ENTRY}.{}@24: se esperaba imul", mapper.member_ref.name).into());
     }
 
-    let combine = lambda_target(&class, at(25), "()Ljava/util/function/BinaryOperator;", 25)?;
-    if combine.class_name != "java/lang/Integer"
-        || combine.member_ref.name != "sum"
-        || combine.member_ref.descriptor != "(II)I"
-    {
-        return Err(format!("{ENTRY}.{RESOLVE}@25: se esperaba Integer.sum(II)I").into());
+    let merge = method(
+        &class,
+        "merge",
+        "(Lnet/minecraft/world/entity/ExperienceOrb;Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V",
+    )?;
+    let math_min = merge.iter().any(|(offset, op)| {
+        *offset == 65
+            && matches!(op, Opcode::Invokestatic(member)
+            if bytecode::matches_member(member, "java/lang/Math", "(II)I")
+            && member.name_and_type.name == "min")
+    });
+    if !math_min {
+        return Err(format!("{ENTRY}.merge@65: se esperaba Math.min(II)I").into());
+    }
+    for (name, offset, opcode) in [
+        (RESOLVE, 25, at(25)),
+        (
+            "merge",
+            110,
+            merge.iter().find_map(|(n, op)| (*n == 110).then_some(op)),
+        ),
+    ] {
+        let combine = lambda_target(
+            &class,
+            name,
+            opcode,
+            "()Ljava/util/function/BinaryOperator;",
+            offset,
+        )?;
+        if combine.class_name != "java/lang/Integer"
+            || combine.member_ref.name != "sum"
+            || combine.member_ref.descriptor != "(II)I"
+        {
+            return Err(format!("{ENTRY}.{name}@{offset}: se esperaba Integer.sum(II)I").into());
+        }
     }
     if !matches!(at(55), Some(Opcode::Ifle(_))) {
         return Err(format!("{ENTRY}.{RESOLVE}@55: comparación incompatible").into());
@@ -222,5 +287,119 @@ fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     b.seal_all_blocks();
     b.finalize(config);
     object.define_function(function, &mut ctx)?;
+    emit_merge(&mut object)?;
     Ok(object.finish().emit()?)
+}
+
+fn emit_merge(object: &mut ObjectModule) -> Result<()> {
+    let config = object.target_config();
+    let pointer = config.pointer_type();
+    let mut ctx = object.make_context();
+    ctx.func
+        .signature
+        .params
+        .extend([pointer, pointer, types::I32, types::I32, pointer].map(AbiParam::new));
+    ctx.func.signature.returns.push(AbiParam::new(pointer));
+    let function = object.declare_function(MERGE, Linkage::Export, &ctx.func.signature)?;
+    ctx.func.name = UserFuncName::user(0, function.as_u32());
+    let mut frontend = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut frontend);
+    let entry = b.create_block();
+    let empty = b.create_block();
+    let first = b.create_block();
+    let group = b.create_block();
+    let read = b.create_block();
+    let same = b.create_block();
+    let next = b.create_block();
+    let finish = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    for ty in [pointer, pointer, pointer, types::I32, types::I32] {
+        b.append_block_param(group, ty);
+    }
+    let mem = MemFlagsData::new();
+    let stride = std::mem::size_of::<[i32; 2]>() as i64;
+    b.switch_to_block(entry);
+    let &[start, count, age, other_age, age_out] = b.block_params(entry) else {
+        unreachable!()
+    };
+    let is_younger = b.ins().icmp(IntCC::SignedLessThan, age, other_age);
+    let retained = b.ins().select(is_younger, age, other_age);
+    b.ins().store(mem, retained, age_out, 0);
+    b.ins().brif(count, first, &[], empty, &[]);
+
+    b.switch_to_block(empty);
+    b.ins().return_(&[count]);
+
+    b.switch_to_block(first);
+    let key = b.ins().load(types::I32, mem, start, 0);
+    let value = b.ins().load(types::I32, mem, start, 4);
+    let cursor = b.ins().iadd_imm_u(start, stride);
+    let remaining = b.ins().iadd_imm_s(count, -1);
+    b.ins().jump(
+        group,
+        &[
+            cursor.into(),
+            start.into(),
+            remaining.into(),
+            key.into(),
+            value.into(),
+        ],
+    );
+
+    b.switch_to_block(group);
+    let &[cursor, output, remaining, key, value] = b.block_params(group) else {
+        unreachable!()
+    };
+    b.ins().brif(remaining, read, &[], finish, &[]);
+
+    b.switch_to_block(read);
+    let other_key = b.ins().load(types::I32, mem, cursor, 0);
+    let other_value = b.ins().load(types::I32, mem, cursor, 4);
+    let cursor = b.ins().iadd_imm_u(cursor, stride);
+    let remaining = b.ins().iadd_imm_s(remaining, -1);
+    let equal = b.ins().icmp(IntCC::Equal, key, other_key);
+    b.ins().brif(equal, same, &[], next, &[]);
+
+    b.switch_to_block(same);
+    let total = b.ins().iadd(value, other_value);
+    b.ins().jump(
+        group,
+        &[
+            cursor.into(),
+            output.into(),
+            remaining.into(),
+            key.into(),
+            total.into(),
+        ],
+    );
+
+    b.switch_to_block(next);
+    b.ins().store(mem, key, output, 0);
+    b.ins().store(mem, value, output, 4);
+    let following = b.ins().iadd_imm_u(output, stride);
+    b.ins().jump(
+        group,
+        &[
+            cursor.into(),
+            following.into(),
+            remaining.into(),
+            other_key.into(),
+            other_value.into(),
+        ],
+    );
+
+    b.switch_to_block(finish);
+    b.ins().store(mem, key, output, 0);
+    b.ins().store(mem, value, output, 4);
+    let bytes_written_before_last = b.ins().isub(output, start);
+    let pairs_before_last = b.ins().ushr_imm_u(
+        bytes_written_before_last,
+        i64::from(stride.trailing_zeros()),
+    );
+    let len = b.ins().iadd_imm_u(pairs_before_last, 1);
+    b.ins().return_(&[len]);
+    b.seal_all_blocks();
+    b.finalize(config);
+    object.define_function(function, &mut ctx)?;
+    Ok(())
 }

@@ -190,7 +190,7 @@ jar --create --file "$ref/mods/clumps-oracle.jar" -C "$oracle/classes" .
 (cd "$ref" && java -jar fabric-server.jar nogui)
 ```
 
-El servidor imprime 264 líneas con el prefijo `CLUMPS_ORACLE` y el resultado de cada entrada. Este paso comprueba el cálculo del valor de un orbe. La fusión, el NBT y la recogida en Pumpkin siguen pendientes. [Contratos de integración](REFERENCE.md#contrato-pendiente-en-pumpkin)
+El servidor imprime 264 líneas con el prefijo `CLUMPS_ORACLE` y dos casos con el prefijo `CLUMPS_MERGE`. Para la fusión, el compilador valida `Integer.sum` en el bootstrap de `merge` y `Math.min` para la edad. El host ordena los pares por valor y el nuevo símbolo `pumpkin_aot_clumps_merge` compacta las repeticiones en el mismo búfer. La prueba observó en Java y en el ELF `{3: 3, 7: 1}`, edad 17 y un total de 16 XP. Con `i32::MAX + 1` en la cantidad de orbes del mismo valor, ambos dieron `-2147483648`. [Contratos de integración](REFERENCE.md#contrato-pendiente-en-pumpkin)
 
 ### Migración experimental de un orbe de Clumps
 
