@@ -42,3 +42,14 @@ python3 benchmarks/idle.py /ruta/al/binario/pumpkin-hybrid-host \
 ```
 
 El banco exige caché caliente durante las mediciones AOT. Para incluir los perfiles previos en la misma ejecución, pon el binario estándar de Pumpkin como primer argumento y especifica el del piloto en `--aot-binary`. Los resultados se interpretan por perfil y carga funcional. Los perfiles anteriores ejecutan funcionalidades distintas a los casos nativos actuales.
+
+### Resultados AOT del 18 de noviembre de 2026
+
+Se usó el mismo host optimizado con Rust 1.100.0 en Linux 7.3.4-1-cachyos, Intel Core i7-9750H de 12 hilos, copias del mismo mundo y cero jugadores. Se verificaron tres rondas alternadas por perfil, con 15 segundos de estabilización y ventanas de 30 segundos. Las seis ejecuciones reutilizaron los módulos esperados, se mantuvieron en 20 TPS y terminaron guardando el mundo.
+
+| Perfil AOT | Arranque (s) | RSS durante la ventana (MiB) | Pico RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Método de Teleport Commands | 0,102 | 74,5 | 74,5 | 1,37 | 0,18 | 0,17 | 0,25 | 0,46 |
+| Método de Teleport Commands y callbacks de HNoJoinMessage | 0,101 | 74,4 | 74,4 | 1,40 | 0,19 | 0,19 | 0,27 | 0,35 |
+
+Las celdas muestran las medianas de las tres rondas. El arranque se sondeó cada 100 ms. Estas cifras miden el coste fijo de mantener cargados los módulos con caché caliente. El coste de ejecutar callbacks y comandos con jugadores requiere una carga que los invoque.
