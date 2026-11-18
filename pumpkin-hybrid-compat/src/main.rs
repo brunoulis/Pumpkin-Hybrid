@@ -39,14 +39,13 @@ fn execute() -> Result<()> {
         .as_slice()
     {
         #[cfg(target_os = "linux")]
-        ["prepare-aot", instance, options @ ..]
-            if matches!(options, [] | ["--command-blocker"]) =>
-        {
+        ["prepare-aot", instance, options @ ..] => {
+            let options = AotOptions::parse(options)?;
             let instance = Path::new(instance);
-            let [mod_jar, plugin, blocker] = aot_profile()?;
+            let [mod_jar, plugin, blocker, clumps] = aot_profile()?;
             mod_jar.install(instance)?;
             plugin.install(instance)?;
-            if !options.is_empty() {
+            if options.command_blocker {
                 blocker.install(instance)?;
                 let directory = instance.join("plugins/CommandBlocker");
                 fs::create_dir_all(&directory)?;
@@ -55,24 +54,30 @@ fn execute() -> Result<()> {
                     "Mode: BLACKLIST\nCommands:\n  - /worldspawn\nMessage: \"You do not have access to that command.\"\n",
                 )?;
             }
+            if options.clumps {
+                clumps.install(instance)?;
+            }
         }
         #[cfg(target_os = "linux")]
-        ["run-aot", instance, binary, options @ ..]
-            if matches!(options, [] | ["--command-blocker"]) =>
-        {
+        ["run-aot", instance, binary, options @ ..] => {
             use std::os::unix::process::CommandExt;
 
+            let options = AotOptions::parse(options)?;
             let instance = Path::new(instance).canonicalize()?;
-            let [mod_jar, plugin, blocker] = aot_profile()?;
+            let [mod_jar, plugin, blocker, clumps] = aot_profile()?;
             verify(&instance.join(mod_jar.path), mod_jar.hash)?;
             verify(&instance.join(plugin.path), plugin.hash)?;
             let mut process = Command::new(Path::new(binary).canonicalize()?);
             process
                 .current_dir(&instance)
                 .args([mod_jar.path, "--bukkit", plugin.path]);
-            if !options.is_empty() {
+            if options.command_blocker {
                 verify(&instance.join(blocker.path), blocker.hash)?;
                 process.args(["--command-blocker", blocker.path]);
+            }
+            if options.clumps {
+                verify(&instance.join(clumps.path), clumps.hash)?;
+                process.args(["--clumps", clumps.path]);
             }
             return Err(process.exec().into());
         }
@@ -178,7 +183,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] | run-aot <instancia> <binario-host> [--command-blocker] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...]".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...]".into(),
             );
         }
     }
@@ -186,18 +191,45 @@ fn execute() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn aot_profile() -> Result<[Artifact<'static>; 3]> {
+#[derive(Default)]
+struct AotOptions {
+    command_blocker: bool,
+    clumps: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl AotOptions {
+    fn parse(args: &[&str]) -> Result<Self> {
+        let mut options = Self::default();
+        for &arg in args {
+            let enabled = match arg {
+                "--command-blocker" => &mut options.command_blocker,
+                "--clumps" => &mut options.clumps,
+                _ => return Err(format!("Opción AOT desconocida: {arg}").into()),
+            };
+            if std::mem::replace(enabled, true) {
+                return Err(format!("Opción AOT repetida: {arg}").into());
+            }
+        }
+        Ok(options)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn aot_profile() -> Result<[Artifact<'static>; 4]> {
     let entries = include_str!("../aot-artifacts.lock")
         .lines()
         .map(Artifact::parse)
         .collect::<Result<Vec<_>>>()?;
-    let [mod_jar, plugin, blocker] = entries
+    let [mod_jar, plugin, blocker, clumps] = entries
         .try_into()
-        .map_err(|_| "Se esperaban tres JAR en aot-artifacts.lock")?;
-    if mod_jar.role != "mod" || plugin.role != "plugin" || blocker.role != "command-blocker" {
+        .map_err(|_| "Se esperaban cuatro JAR en aot-artifacts.lock")?;
+    if [mod_jar.role, plugin.role, blocker.role, clumps.role]
+        != ["mod", "plugin", "command-blocker", "clumps"]
+    {
         return Err("Roles incorrectos en aot-artifacts.lock".into());
     }
-    Ok([mod_jar, plugin, blocker])
+    Ok([mod_jar, plugin, blocker, clumps])
 }
 
 struct Artifact<'a> {
@@ -287,6 +319,17 @@ fn verify(path: &Path, expected: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn aot_options_accept_both_extensions_and_reject_ambiguous_input() {
+        let both = AotOptions::parse(&["--clumps", "--command-blocker"]).unwrap();
+        assert!(both.clumps && both.command_blocker);
+        let original = AotOptions::parse(&[]).unwrap();
+        assert!(!original.clumps && !original.command_blocker);
+        assert!(AotOptions::parse(&["--clumps", "--clumps"]).is_err());
+        assert!(AotOptions::parse(&["--fabric"]).is_err());
+    }
 
     #[test]
     fn preparation_preserves_existing_configuration() {

@@ -50,11 +50,12 @@ const SEARCH_DESCRIPTION: &str = "Busca una posición segura con Teleport Comman
 
 pub async fn run() -> CompatResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    const USAGE: &str = "Uso: pumpkin-hybrid-host <jar-teleport-commands> [--bukkit <jar-hnojoinmessage>] [--command-blocker <jar-commandblocker>]";
+    const USAGE: &str = "Uso: pumpkin-hybrid-host <jar-teleport-commands> [--bukkit <jar-hnojoinmessage>] [--command-blocker <jar-commandblocker>] [--clumps <jar-clumps>]";
     let (jar, options) = args.split_first().ok_or(USAGE)?;
     let jar = jar_path(Path::new(jar))?;
     let mut bukkit = None;
     let mut blocker = None;
+    let mut clumps = None;
     for pair in options.chunks(2) {
         let [flag, path] = pair else {
             return Err(USAGE.into());
@@ -63,6 +64,13 @@ pub async fn run() -> CompatResult<()> {
             bukkit = Some(jar_path(Path::new(path))?);
         } else if flag == "--command-blocker" && blocker.is_none() {
             blocker = Some(jar_path(Path::new(path))?);
+        } else if flag == "--clumps" && clumps.is_none() {
+            if !cfg!(pumpkin_clumps_bridge) {
+                return Err(
+                    "Para --clumps usa el host generado con tools/build-clumps-host.sh".into(),
+                );
+            }
+            clumps = Some(jar_path(Path::new(path))?);
         } else {
             return Err(USAGE.into());
         }
@@ -76,6 +84,7 @@ pub async fn run() -> CompatResult<()> {
         Some(PLUGIN),
         bukkit.as_ref().map(|_| BUKKIT_PLUGIN),
         blocker.as_ref().map(|_| command_blocker::NAME),
+        clumps.as_ref().map(|_| "Clumps"),
     ];
     for name in names.into_iter().flatten() {
         if config
@@ -147,6 +156,11 @@ pub async fn run() -> CompatResult<()> {
 
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);
+    #[cfg(pumpkin_clumps_bridge)]
+    if let Some(jar) = clumps {
+        clumps::install(&jar, &cache_dir)
+            .map_err(|error| format!("Clumps AOT en {}: {error}", jar.display()))?;
+    }
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::spawn(async move {
@@ -452,6 +466,8 @@ mod tests {
         assert!(loader.load(&loader.jar).await.is_ok());
     }
 }
+#[cfg(pumpkin_clumps_bridge)]
+mod clumps;
 mod command_blocker;
 mod homes;
 mod world_spawn;

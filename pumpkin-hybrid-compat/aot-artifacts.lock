@@ -1,3 +1,4 @@
 mod mods/teleport_commands-merged-26.3-v1.3.5.jar bc4d0b93a27fd8e9ef54b5960e4d0ee5df0c2c9c3fe95d84abb8dedc111b7773 https://cdn.modrinth.com/data/3ne670on/versions/EDcoFIQF/teleport_commands-merged-26.3-v1.3.5.jar
 plugin plugins/HNoJoinMessage-1.0.0.jar 4dc6f5b7be8b026304fa70bb6a3f7684b8adb430d4327f3fa0c6cc7dd7314363 https://cdn.modrinth.com/data/epuCx51k/versions/TUxQOobU/HNoJoinMessage-1.0.0.jar
 command-blocker plugins/CommandBlocker-1.7.2.jar f3085ee64a1f842c0a41921ee06624612e4100bd7aed8aa78c2e9119440914d1 https://cdn.modrinth.com/data/Z5ZqgVmJ/versions/Ah1H9nf3/CommandBlocker%20v1.7.2.jar
+clumps mods/Clumps-fabric-26.3-26.3.2.jar 8c72b1505a11ad93ed19b5a914eb6a036da92eb323d58da288bef36c19ed7624 https://cdn.modrinth.com/data/Wnxd13zP/versions/J4I1wxJZ/Clumps-fabric-26.3-26.3.2.jar

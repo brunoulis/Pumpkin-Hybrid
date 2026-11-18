@@ -2589,6 +2589,7 @@ dependencies = [
  "pumpkin-core",
  "pumpkin-data",
  "pumpkin-hybrid-compat",
+ "pumpkin-nbt",
  "pumpkin-util",
  "rustls",
  "serde",

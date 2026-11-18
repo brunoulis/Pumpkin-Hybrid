@@ -4,12 +4,16 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pumpkin_clumps_bridge)"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 pumpkin-hybrid-compat = { path = ".." }
 pumpkin-command = { path = "../../crates/pumpkin-command" }
 pumpkin-config = { path = "../../crates/pumpkin-config" }
 pumpkin-core = { path = "../../crates/pumpkin-core" }
 pumpkin-data = { path = "../../crates/pumpkin-data" }
+pumpkin-nbt = { path = "../../crates/pumpkin-nbt" }
 pumpkin-util = { path = "../../crates/pumpkin-util" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }

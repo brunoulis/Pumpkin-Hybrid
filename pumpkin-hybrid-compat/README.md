@@ -29,6 +29,18 @@ Con un jugador conectado, `/worldspawn` busca una posición segura alrededor del
 
 Para incorporar CommandBlocker 1.7.2, añade `--command-blocker` tanto a `prepare-aot` como a `run-aot`. La configuración de ejemplo bloquea `/worldspawn` para jugadores sin permiso de excepción. Puedes editar `plugins/CommandBlocker/config.yml` en la instancia y reiniciar. [Configuración y alcance](docs/hybrid/AOT.md#autorización-de-worldspawn-con-commandblocker)
 
+### Activar Clumps
+
+Desde este workspace en `feature/compat-runtime`, construye el host experimental una vez. El script crea un worktree desde el commit actual en el directorio nuevo que le indiques y aplica allí los puntos de extensión de Pumpkin. Usa Rust 1.100.0.
+
+```bash
+clumps_host=$(bash tools/build-clumps-host.sh .local/clumps-host)
+./target/release/pumpkin-hybrid-compat prepare-aot .local/pumpkin-clumps --clumps
+./target/release/pumpkin-hybrid-compat run-aot .local/pumpkin-clumps "$clumps_host" --clumps
+```
+
+En los siguientes arranques, usa como host el binario que imprimió el script. Con el directorio del ejemplo queda en `.local/clumps-host/pumpkin-hybrid-compat/target/release/pumpkin-hybrid-host`. El lanzador añade el JAR original de Clumps a `mods/`, y el host genera su ELF en el primer arranque. Puedes activar `--command-blocker` en las mismas órdenes. La fusión durante el tick, el guardado y la recogida se probaron con un cliente 26.3. [Alcance y prueba](docs/hybrid/AOT.md#fusión-experimental-de-orbes-nuevos-en-pumpkin)
+
 Para aplicar cambios en un JAR, reinicia la instancia. Pumpkin suprime los anuncios de entrada y salida según el resultado del ELF de HNoJoinMessage. `plugin unload HNoJoinMessage` restaura los anuncios durante esa ejecución. La ampliación a más comandos y a otras APIs de plugins sigue en la hoja de ruta. [JAR de Teleport Commands](https://cdn.modrinth.com/data/3ne670on/versions/EDcoFIQF/teleport_commands-merged-26.3-v1.3.5.jar) · [JAR de HNoJoinMessage](https://cdn.modrinth.com/data/epuCx51k/versions/TUxQOobU/HNoJoinMessage-1.0.0.jar) · [Alcance del piloto](docs/hybrid/AOT.md)
 
 ## Instancia Java de referencia

@@ -200,24 +200,18 @@ Se probó en una copia aislada de Pumpkin 26.3 con un punto de extensión genér
 - Teleport Commands y HNoJoinMessage compartieron el proceso con el ELF de Clumps. El host cargó seis ELF en ambos arranques y reutilizó la caché con `PATH` vacío en el segundo. Los mapas de memoria del proceso servidor no contenían `libjvm`.
 - En el segundo arranque, el cliente Minecraft 26.3 pasó de cero experiencia a nivel 1 con 3 puntos tras tocar el orbe. El selector de Pumpkin confirmó que la entidad desapareció.
 
-Para repetir la prueba, ejecuta desde la raíz del worktree de compatibilidad con Rust 1.100.0 y un enlazador C:
+Para repetir la prueba, ejecuta desde el workspace de compatibilidad con Rust 1.100.0 y un enlazador C. El script aplica el parche del motor al worktree que crea y compila el adaptador del host.
 
 ```bash
-repo=$(git rev-parse --show-toplevel)
-experiment=$(mktemp -d)
-patch="$repo/pumpkin-hybrid-compat/docs/hybrid/experiments/clumps-orb-migration.patch"
-git worktree add --detach "$experiment/checkout" 1ebcf7fc3
-git -C "$experiment/checkout" apply --index --unidiff-zero "$patch"
-cargo +1.100.0 build --locked --manifest-path "$experiment/checkout/pumpkin-hybrid-compat/Cargo.toml" -p pumpkin-hybrid-host
+cargo +1.100.0 build --locked --release -p pumpkin-hybrid-compat
+clumps_host=$(bash tools/build-clumps-host.sh .local/clumps-host)
+./target/release/pumpkin-hybrid-compat prepare-aot .local/pumpkin-clumps --clumps
 ```
 
-Prepara una instancia desechable con una **copia** del mundo Fabric después de fusionar y guardar el orbe de la referencia, antes de que un jugador lo recoja. Configura `[world.chunk]` con `type = "anvil"` y ejecuta el host experimental desde el directorio de esa instancia. Pasa las rutas absolutas de los tres JAR fijados.
+Para probar la migración, prepara una instancia desechable con una **copia** del mundo Fabric después de fusionar y guardar el orbe de la referencia, antes de que un jugador lo recoja. Configura `[world.chunk]` con `type = "anvil"` y arranca la instancia.
 
 ```bash
-"$experiment/checkout/pumpkin-hybrid-compat/target/debug/pumpkin-hybrid-host" \
-  /ruta/teleport_commands-merged-26.3-v1.3.5.jar \
-  --bukkit /ruta/HNoJoinMessage-1.0.0.jar \
-  --clumps /ruta/Clumps-fabric-26.3-26.3.2.jar
+./target/release/pumpkin-hybrid-compat run-aot .local/pumpkin-clumps "$clumps_host" --clumps
 ```
 
 Haz que un cliente observe el chunk desde `8.5 120.2 8.5`, consulta el NBT con los comandos de la referencia y reinicia. Tras volver a conectar, mueve al jugador a `8.5 120.2 1.5` y comprueba su XP. [Mundo y comandos de referencia](REFERENCE.md#clumps-en-la-referencia-fabric-263)
@@ -241,6 +235,8 @@ data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] clumped
 data get entity @e[type=minecraft:experience_orb,tag=far_orb,limit=1] Value
 ```
 
-El alcance demostrado es la fusión durante el tick, el guardado y la recogida sin Mending. El flujo de fusión al generar XP, la reparación con Mending y la instalación desde el lanzador principal siguen pendientes.
+El alcance demostrado es la fusión durante el tick, el guardado y la recogida sin Mending. El lanzador permite instalar el JAR fijado y activar Clumps con `--clumps` usando el host experimental. La fusión al generar XP y la reparación con Mending siguen pendientes.
+
+También se ejecutó la prueba con `prepare-aot` y `run-aot`, activando juntos `--clumps` y `--command-blocker`. Se descargaron los cuatro JAR, se rechazó un JAR de Clumps alterado y se repitió la recogida con el cliente tras reiniciar. El servidor reutilizó siete módulos AOT. El `PATH` del lanzador en ese arranque sólo contenía `sha256sum`. [Configuración del perfil](../../aot-artifacts.lock)
 
 Una segunda prueba colocó tres orbes en `x=15.95`, `x=16.20` y `x=15.70` en ese orden, con pares `[3, 2]`, `[7, 3]` y `[3, 1]`. Se usó `tick freeze` durante la creación y `tick step 1` para ejecutar el primer tick. Fabric 26.3 y el host experimental dieron `clumpedMap: {3: 3, 7: 3}`, `Count: 3` y `Value: 30s`. Dentro de cada sección, el host usa el orden del índice de Pumpkin. El coste de la sincronización bajo carga queda por medir.
