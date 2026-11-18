@@ -27,3 +27,18 @@ Tres rondas en Linux 7.3.4-1-cachyos sobre un Intel Core i7-9750H de 12 hilos. L
 | Pumpkin + PatchBukkit + LuckPerms + Fabric Loader + Teleport Commands, JVM | 10,616 | 1 037,2 | 1 037,3 | 3,30 | 0,33 | 0,33 | 0,44 | 0,53 |
 
 Cada celda representa la mediana de las tres rondas de su perfil. Los resultados corresponden a una carga de reposo y excluyen el compilador y la ejecución AOT.
+
+## Perfiles AOT en reposo
+
+Usa el mismo binario `pumpkin-hybrid-host` compilado con `cargo build --locked --release -p pumpkin-hybrid-host` para los dos perfiles. Copia el mismo mundo y la misma configuración a dos directorios. Arranca cada uno una vez y ejecuta `stop` después de que el servidor anuncie que está listo. En el primero pasa el JAR de Teleport Commands. En el segundo añade `--bukkit` y el JAR de HNoJoinMessage. Esto deja los módulos nativos preparados en la caché de cada instancia. [JAR y arranque](../../README.md#piloto-aot-en-pumpkin-263)
+
+```bash
+python3 benchmarks/idle.py /ruta/al/binario/pumpkin-hybrid-host \
+  --aot-teleport /ruta/a/teleport \
+  --aot-hybrid /ruta/a/hybrid \
+  --teleport-jar /ruta/teleport_commands-merged-26.3-v1.3.5.jar \
+  --bukkit-jar /ruta/HNoJoinMessage-1.0.0.jar \
+  --logs /ruta/nueva/a/logs > idle-aot-results.json
+```
+
+El banco exige caché caliente durante las mediciones AOT. Para incluir los perfiles previos en la misma ejecución, pon el binario estándar de Pumpkin como primer argumento y especifica el del piloto en `--aot-binary`. Los resultados se interpretan por perfil y carga funcional. Los perfiles anteriores ejecutan funcionalidades distintas a los casos nativos actuales.

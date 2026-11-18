@@ -1,4 +1,4 @@
-"""Measure idle Pumpkin instances using the same native binary on Linux."""
+"""Measure idle Pumpkin instances on Linux."""
 
 import argparse
 import json
@@ -16,6 +16,9 @@ READY = {
     "patchbukkit": ("PatchBukkit background initialization complete", "Successfully enabled."),
     "fabric": ("PatchBukkit background initialization complete", "Successfully enabled.",
                "Teleport Commands registered by Fabric Mixins."),
+    "aot-teleport": ("Pumpkin AOT listo", "Módulo AOT reutilizado", "(hybrid-aot)"),
+    "aot-hybrid": ("Pumpkin AOT listo", "Módulo AOT reutilizado", "(hybrid-aot)",
+                   "Loaded HNoJoinMessage (1.0.0)", "(HNoJoinMessage)"),
 }
 ANSI = re.compile(r"\x1b\[[0-9;]*[mK]")
 RATE = re.compile(r"TPS: ([\d.]+) MSPT: ([\d.]+)ms")
@@ -84,14 +87,19 @@ def stop(process):
             process.wait()
 
 
-def measure(binary, profile, instance, log, settle, seconds):
+def measure(command, profile, instance, log, settle, seconds):
     with log.open("xb") as stdout:
         start = time.monotonic()
-        with subprocess.Popen([binary], cwd=instance, text=True, stdin=subprocess.PIPE,
+        with subprocess.Popen(command, cwd=instance, text=True, stdin=subprocess.PIPE,
                               stdout=stdout, stderr=subprocess.STDOUT,
                               env={**os.environ, "RUST_LOG": "info"}) as process:
             try:
-                wait_for(process, log, lambda text: all(marker in text for marker in READY[profile]), 180)
+                def ready(text):
+                    if profile.startswith("aot-") and "Módulo AOT compilado" in text:
+                        raise RuntimeError(f"Warm AOT cache required. Log: {log}")
+                    return all(marker in text for marker in READY[profile])
+
+                wait_for(process, log, ready, 180)
                 ready_time = time.monotonic() - start
                 time.sleep(settle)
                 rss_samples = []
@@ -121,6 +129,10 @@ def measure(binary, profile, instance, log, settle, seconds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--aot-binary", type=Path,
+                        help="Pumpkin Hybrid binary when measuring AOT alongside JVM profiles")
+    parser.add_argument("--teleport-jar", type=Path)
+    parser.add_argument("--bukkit-jar", type=Path)
     parser.add_argument("--logs", type=Path, required=True)
     for profile in READY:
         parser.add_argument("--" + profile, type=Path)
@@ -128,19 +140,31 @@ def main():
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--rounds", type=int, default=3)
     options = parser.parse_args()
-    profiles = [(name, getattr(options, name)) for name in READY if getattr(options, name)]
+    profiles = [(name, directory) for name in READY
+                if (directory := getattr(options, name.replace("-", "_")))]
     if not profiles or options.settle < 0 or options.seconds < 1 or options.rounds < 1:
         parser.error("Specify at least one profile, positive seconds/rounds and a nonnegative settle")
     if len({instance.resolve() for _, instance in profiles}) != len(profiles):
         parser.error("Profiles require separate instance directories")
-    options.logs.mkdir(parents=True, exist_ok=True)
+    if (options.aot_teleport or options.aot_hybrid) and not options.teleport_jar:
+        parser.error("AOT profiles require --teleport-jar")
+    if options.aot_hybrid and not options.bukkit_jar:
+        parser.error("--aot-hybrid requires --bukkit-jar")
     binary = options.binary.resolve(strict=True)
+    commands = {profile: [binary] for profile, _ in profiles}
+    if options.aot_teleport or options.aot_hybrid:
+        host = (options.aot_binary or binary).resolve(strict=True)
+        teleport = [host, options.teleport_jar.resolve(strict=True)]
+        commands["aot-teleport"] = teleport
+        if options.aot_hybrid:
+            commands["aot-hybrid"] = [*teleport, "--bukkit", options.bukkit_jar.resolve(strict=True)]
+    options.logs.mkdir(parents=True, exist_ok=True)
     records = []
     for round_number in range(options.rounds):
         offset = round_number % len(profiles)
         for name, instance in profiles[offset:] + profiles[:offset]:
             log = options.logs / f"{round_number + 1}-{name}.log"
-            result = measure(binary, name, instance, log, options.settle, options.seconds)
+            result = measure(commands[name], name, instance, log, options.settle, options.seconds)
             records.append({**result, "round": round_number + 1})
     print(json.dumps({"linux": platform.release(), "seconds": options.seconds,
                       "settle": options.settle, "records": records}, indent=2))
