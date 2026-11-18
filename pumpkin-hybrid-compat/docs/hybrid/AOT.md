@@ -206,7 +206,7 @@ Para repetir la prueba, ejecuta desde la raíz del worktree de compatibilidad co
 repo=$(git rev-parse --show-toplevel)
 experiment=$(mktemp -d)
 patch="$repo/pumpkin-hybrid-compat/docs/hybrid/experiments/clumps-orb-migration.patch"
-git worktree add --detach "$experiment/checkout" 29a7498ca
+git worktree add --detach "$experiment/checkout" 1ebcf7fc3
 git -C "$experiment/checkout" apply --index --unidiff-zero "$patch"
 cargo +1.100.0 build --locked --manifest-path "$experiment/checkout/pumpkin-hybrid-compat/Cargo.toml" -p pumpkin-hybrid-host
 ```
@@ -220,4 +220,27 @@ Prepara una instancia desechable con una **copia** del mundo Fabric después de 
   --clumps /ruta/Clumps-fabric-26.3-26.3.2.jar
 ```
 
-Haz que un cliente observe el chunk desde `8.5 120.2 8.5`, consulta el NBT con los comandos de la referencia y reinicia. Tras volver a conectar, mueve al jugador a `8.5 120.2 1.5` y comprueba su XP. La prueba cubre orbes previamente fusionados y jugadores sin Mending. La fusión de orbes nuevos, Mending y la compatibilidad con otros Mixins siguen pendientes. [Mundo y comandos de referencia](REFERENCE.md#clumps-en-la-referencia-fabric-263)
+Haz que un cliente observe el chunk desde `8.5 120.2 8.5`, consulta el NBT con los comandos de la referencia y reinicia. Tras volver a conectar, mueve al jugador a `8.5 120.2 1.5` y comprueba su XP. [Mundo y comandos de referencia](REFERENCE.md#clumps-en-la-referencia-fabric-263)
+
+### Fusión experimental de orbes nuevos en Pumpkin
+
+El mismo host ejecuta el callback de los orbes antes de su movimiento. En Minecraft 26.3, `scanForMerges` usa una ampliación de 0,5 bloques alrededor del orbe y se ejecuta cuando `tickCount % 20 == 1`. El adaptador declara ese alcance al planificador de islas de Pumpkin y usa su índice espacial. El ELF combina las cantidades de cada valor y decide qué edad retener. Pumpkin retira el orbe absorbido, actualiza el valor sincronizado y serializa el mapa junto al orbe superviviente. La transferencia comprueba que ambos orbes siguen vivos y se excluye con la captura NBT y la retirada de entidades de un chunk. El bloqueo se libera antes de la E/S. [Parche reproducible](experiments/clumps-orb-migration.patch)
+
+En una instancia con el host anterior y un cliente en modo espectador, se invocaron dos orbes en el mismo punto y un tercero separado. La consola contó un solo orbe etiquetado `compat_orb`, con `clumpedMap: {3: 1, 7: 1}` y `Value: 10s`. El orbe de control conservó `Value: 7s`. Tras reiniciar con caché caliente, ambas consultas dieron el mismo resultado. El cliente cambió a supervivencia, recogió el orbe fusionado y pasó de cero XP a nivel 1 con 3 puntos. El servidor cargó seis ELF, incluido el de Clumps, y los dos arranques se ejecutaron sin `libjvm`.
+
+La prueba usó este suelo y estas posiciones en un chunk observado. Para repetirla en un mundo desechable, mantén al cliente en modo espectador hasta la recogida.
+
+```text
+setblock 8 249 -8 minecraft:cobblestone
+setblock 13 249 -8 minecraft:cobblestone
+summon minecraft:experience_orb 8.5 250.2 -7.5 {Value:3s,Tags:["compat_orb"],NoGravity:1b}
+summon minecraft:experience_orb 8.5 250.2 -7.5 {Value:7s,Tags:["compat_orb"],NoGravity:1b}
+summon minecraft:experience_orb 13.5 250.2 -7.5 {Value:7s,Tags:["far_orb"],NoGravity:1b}
+execute if entity @e[type=minecraft:experience_orb,tag=compat_orb]
+data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] clumpedMap
+data get entity @e[type=minecraft:experience_orb,tag=far_orb,limit=1] Value
+```
+
+El alcance demostrado es la fusión durante el tick, el guardado y la recogida sin Mending. El flujo de fusión al generar XP, la reparación con Mending y la instalación desde el lanzador principal siguen pendientes.
+
+Una segunda prueba colocó tres orbes en `x=15.95`, `x=16.20` y `x=15.70` en ese orden, con pares `[3, 2]`, `[7, 3]` y `[3, 1]`. Se usó `tick freeze` durante la creación y `tick step 1` para ejecutar el primer tick. Fabric 26.3 y el host experimental dieron `clumpedMap: {3: 3, 7: 3}`, `Count: 3` y `Value: 30s`. Dentro de cada sección, el host usa el orden del índice de Pumpkin. El coste de la sincronización bajo carga queda por medir.

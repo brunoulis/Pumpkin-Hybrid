@@ -1,12 +1,21 @@
 diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-core/src/entity/experience_orb.rs
-index 431f2252939c4910c8242734613884ff84886ff2..6f3501bc8ddf4d9702a6f684195d4617d7e5cf9b 100644
+index 431f2252939c4910c8242734613884ff84886ff2..f7e1dc9105c3b93df469db5ecef91c7a87e522c7 100644
 --- a/crates/pumpkin-core/src/entity/experience_orb.rs
 +++ b/crates/pumpkin-core/src/entity/experience_orb.rs
+@@ -4 +4 @@ use std::sync::{
+-    atomic::{AtomicI32, AtomicU32, Ordering},
++    atomic::{AtomicI32, Ordering},
+@@ -29 +29 @@ pub struct ExperienceOrbEntity {
+-    orb_age: AtomicU32,
++    orb_age: AtomicI32,
 @@ -32,0 +33,3 @@ pub struct ExperienceOrbEntity {
 +type OrbDecorator = Box<dyn Fn(ExperienceOrbEntity) -> Arc<dyn EntityBase> + Send + Sync>;
 +static ORB_DECORATOR: std::sync::OnceLock<OrbDecorator> = std::sync::OnceLock::new();
 +
-@@ -47,0 +51,19 @@ impl ExperienceOrbEntity {
+@@ -43 +46 @@ impl ExperienceOrbEntity {
+-            orb_age: AtomicU32::new(0),
++            orb_age: AtomicI32::new(0),
+@@ -47,0 +51,81 @@ impl ExperienceOrbEntity {
 +    /// Install before server startup. The decorator must retain the original entity.
 +    pub fn install_decorator(
 +        decorator: impl Fn(Self) -> Arc<dyn EntityBase> + Send + Sync + 'static,
@@ -18,6 +27,14 @@ index 431f2252939c4910c8242734613884ff84886ff2..6f3501bc8ddf4d9702a6f684195d4617
 +        self.amount
 +    }
 +
++    pub fn lifetime_ticks(&self) -> i32 {
++        self.orb_age.load(Ordering::Relaxed)
++    }
++
++    pub fn set_lifetime_ticks(&self, age: i32) {
++        self.orb_age.store(age, Ordering::Relaxed);
++    }
++
 +    pub(crate) fn into_entity(self) -> Arc<dyn EntityBase> {
 +        if let Some(decorate) = ORB_DECORATOR.get() {
 +            decorate(self)
@@ -26,9 +43,109 @@ index 431f2252939c4910c8242734613884ff84886ff2..6f3501bc8ddf4d9702a6f684195d4617
 +        }
 +    }
 +
-@@ -123 +145 @@ impl ExperienceOrbEntity {
++    /// Tick an orb with a synchronous callback before it queries players and moves.
++    pub fn tick_with_before_motion(
++        &self,
++        caller: &dyn EntityBase,
++        server: &Server,
++        before_motion: impl FnOnce(),
++    ) {
++        let entity = &self.entity;
++        entity.tick(caller, server);
++        let bounding_box = entity.bounding_box.load();
++
++        let original_velo = entity.velocity.load();
++
++        let mut velo = original_velo;
++
++        let no_physics = !self
++            .entity
++            .world
++            .load()
++            .is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
++        self.entity.no_physics.store(no_physics, Ordering::Relaxed);
++        // TODO: isSubmergedIn
++        if !no_physics {
++            velo.y -= self.get_gravity();
++        }
++
++        entity.velocity.store(velo);
++        before_motion();
++        self.follow_nearby_player();
++        let velo = entity.velocity.load();
++
++        entity.move_entity(caller, velo);
++
++        entity.tick_block_collisions(caller);
++
++        let on_ground = entity.on_ground.load(Ordering::Relaxed);
++        let mut friction = Self::AIR_DRAG;
++        if on_ground {
++            let pos = entity.get_pos_with_y_offset(f64::from(0.999_999f32)).0;
++            let block = entity.world.load().get_block(&pos);
++            friction *= block.slipperiness;
++        }
++        let mut velocity = entity.velocity.load() * f64::from(friction);
++        if on_ground && velo.y < -self.get_gravity() {
++            velocity.y = -velo.y * 0.4;
++        }
++        entity.velocity.store(velocity);
++
++        let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
++        if age >= 6000 {
++            entity.remove();
++        }
++    }
++
+@@ -123 +207 @@ impl ExperienceOrbEntity {
 -            let orb = Arc::new(Self::new_with_direction(world, position, direction, i));
 +            let orb = Self::new_with_direction(world, position, direction, i).into_entity();
+@@ -276,44 +360 @@ impl EntityBase for ExperienceOrbEntity {
+-        let entity = &self.entity;
+-        entity.tick(caller, server);
+-        let bounding_box = entity.bounding_box.load();
+-
+-        let original_velo = entity.velocity.load();
+-
+-        let mut velo = original_velo;
+-
+-        let no_physics = !self
+-            .entity
+-            .world
+-            .load()
+-            .is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
+-        self.entity.no_physics.store(no_physics, Ordering::Relaxed);
+-        // TODO: isSubmergedIn
+-        if !no_physics {
+-            velo.y -= self.get_gravity();
+-        }
+-
+-        entity.velocity.store(velo);
+-        self.follow_nearby_player();
+-        let velo = entity.velocity.load();
+-
+-        entity.move_entity(caller, velo);
+-
+-        entity.tick_block_collisions(caller);
+-
+-        let on_ground = entity.on_ground.load(Ordering::Relaxed);
+-        let mut friction = Self::AIR_DRAG;
+-        if on_ground {
+-            let pos = entity.get_pos_with_y_offset(f64::from(0.999_999f32)).0;
+-            let block = entity.world.load().get_block(&pos);
+-            friction *= block.slipperiness;
+-        }
+-        let mut velocity = entity.velocity.load() * f64::from(friction);
+-        if on_ground && velo.y < -self.get_gravity() {
+-            velocity.y = -velo.y * 0.4;
+-        }
+-        entity.velocity.store(velocity);
+-
+-        let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
+-        if age >= 6000 {
+-            entity.remove();
+-        }
++        self.tick_with_before_motion(caller, server, || {});
 diff --git a/crates/pumpkin-core/src/entity/type.rs b/crates/pumpkin-core/src/entity/type.rs
 index 51bbab2bb189c2afa0ec66320a779cc895a65637..47605e52c1d971bdcecdf985f307fcc02e77807a 100644
 --- a/crates/pumpkin-core/src/entity/type.rs
@@ -38,6 +155,92 @@ index 51bbab2bb189c2afa0ec66320a779cc895a65637..47605e52c1d971bdcecdf985f307fcc0
 +        id if id == EntityType::EXPERIENCE_ORB.id => {
 +            ExperienceOrbEntity::new(entity, 1).into_entity()
 +        }
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index bf658e5147ea34d9589acdeb3c22e443d2b5b960..aee038aafc66ccde4121a0add4fa9b678542e771 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -246,0 +247 @@ pub struct World {
++    entity_snapshot: std::sync::Mutex<()>,
+@@ -415,0 +417 @@ impl World {
++            entity_snapshot: std::sync::Mutex::new(()),
+@@ -685,4 +687,12 @@ impl World {
+-        for entity in entities {
+-            let base_entity = entity.get_entity();
+-            if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
+-                continue;
++        self.with_entity_snapshot(|| {
++            for entity in entities {
++                let base_entity = entity.get_entity();
++                if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
++                    continue;
++                }
++                let mut nbt = NbtCompound::new();
++                entity.write_nbt(&mut nbt);
++                groups
++                    .entry(base_entity.chunk_pos.load())
++                    .or_default()
++                    .push(nbt);
+@@ -690,7 +700 @@ impl World {
+-            let mut nbt = NbtCompound::new();
+-            entity.write_nbt(&mut nbt);
+-            groups
+-                .entry(base_entity.chunk_pos.load())
+-                .or_default()
+-                .push(nbt);
+-        }
++        });
+@@ -5570,0 +5575,23 @@ impl World {
++    fn with_entity_snapshot<T>(&self, action: impl FnOnce() -> T) -> T {
++        let _snapshot = self
++            .entity_snapshot
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        action()
++    }
++
++    /// Mutate a set of live entities atomically with respect to snapshotting and chunk detach.
++    /// The callback must not fire plugin events or re-enter this method.
++    pub fn with_live_entities(&self, ids: &[i32], action: impl FnOnce()) -> bool {
++        self.with_entity_snapshot(|| {
++            if !ids.iter().all(|id| {
++                self.get_entity_by_id(*id)
++                    .is_some_and(|entity| !entity.get_entity().is_removed())
++            }) {
++                return false;
++            }
++            action();
++            true
++        })
++    }
++
+@@ -5581,11 +5608,14 @@ impl World {
+-        self.entities.rcu(|current_entities| {
+-            entities_to_remove.clear();
+-            let mut new_entities = (**current_entities).clone();
+-            new_entities.retain(|entity| {
+-                let pos = saved_chunk_pos(entity.as_ref());
+-                if chunks_set.contains(&pos) {
+-                    entities_to_remove.push(entity.clone());
+-                    false
+-                } else {
+-                    true
+-                }
++        self.with_entity_snapshot(|| {
++            self.entities.rcu(|current_entities| {
++                entities_to_remove.clear();
++                let mut new_entities = (**current_entities).clone();
++                new_entities.retain(|entity| {
++                    let pos = saved_chunk_pos(entity.as_ref());
++                    if chunks_set.contains(&pos) {
++                        entities_to_remove.push(entity.clone());
++                        false
++                    } else {
++                        true
++                    }
++                });
++                new_entities
+@@ -5593 +5622,0 @@ impl World {
+-            new_entities
 diff --git a/pumpkin-hybrid-compat/Cargo.lock b/pumpkin-hybrid-compat/Cargo.lock
 index d4b3f4dedc605627248a6943ac24b2d19bf9b001..0e9de529faeb5458e7ef367fda3566b025988fb9 100644
 --- a/pumpkin-hybrid-compat/Cargo.lock
@@ -70,22 +273,25 @@ index a7d148d575759e3de5b173947be6bcf2a4c1feb8..19f02fcc658ae084c5fabebfeb0f64db
 +mod clumps;
 diff --git a/pumpkin-hybrid-compat/host/src/server/clumps.rs b/pumpkin-hybrid-compat/host/src/server/clumps.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ef49c6512e33f4848ab5bbea74485d8aa6d1c779
+index 0000000000000000000000000000000000000000..6086c35f57413a076f04739583a48644a6c545d0
 --- /dev/null
 +++ b/pumpkin-hybrid-compat/host/src/server/clumps.rs
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,292 @@
 +use pumpkin_core::{
-+    entity::{Entity, EntityBase, experience_orb::ExperienceOrbEntity, living::LivingEntity, player::Player},
++    entity::{
++        Entity, EntityBase, experience_orb::ExperienceOrbEntity, living::LivingEntity,
++        player::Player,
++    },
 +    server::Server,
 +    world::entity_islands::AuditedReach,
 +};
-+use pumpkin_data::damage::DamageType;
++use pumpkin_data::{damage::DamageType, entity::EntityType, tracked_data::experience_orb};
 +use pumpkin_hybrid_compat::{
 +    Result,
 +    aot::{PreparedClumps, prepare_clumps},
 +};
-+use pumpkin_nbt::compound::NbtCompound;
-+use pumpkin_util::math::vector3::Vector3;
++use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
++use pumpkin_util::math::{get_section_cord, vector3::Vector3};
 +use std::{
 +    path::Path,
 +    sync::{
@@ -93,6 +299,9 @@ index 0000000000000000000000000000000000000000..ef49c6512e33f4848ab5bbea74485d8a
 +        atomic::{AtomicBool, Ordering},
 +    },
 +};
++
++const SCAN_PERIOD: i32 = 20;
++const SCAN_RADIUS: f64 = 0.5;
 +
 +pub fn install(jar: &Path, cache: &Path) -> Result<()> {
 +    let module = Arc::new(prepare_clumps(jar, cache)?);
@@ -121,8 +330,105 @@ index 0000000000000000000000000000000000000000..ef49c6512e33f4848ab5bbea74485d8a
 +struct ClumpsOrb {
 +    orb: ExperienceOrbEntity,
 +    module: Arc<PreparedClumps>,
-+    data: Mutex<Option<(NbtCompound, i32)>>,
++    data: Mutex<Option<OrbData>>,
 +    claimed: AtomicBool,
++}
++
++struct OrbData {
++    entries: Vec<[i32; 2]>,
++    total: i32,
++    count: i32,
++}
++
++fn numeric_int(tag: &NbtTag) -> Option<i32> {
++    match *tag {
++        NbtTag::Byte(value) => Some(value.into()),
++        NbtTag::Short(value) => Some(value.into()),
++        NbtTag::Int(value) => Some(value),
++        NbtTag::Long(value) => Some(value as i32),
++        NbtTag::Float(value) => Some(value.floor() as i32),
++        NbtTag::Double(value) => Some(value.floor() as i32),
++        _ => None,
++    }
++}
++
++impl ClumpsOrb {
++    fn data(&self) -> std::sync::MutexGuard<'_, Option<OrbData>> {
++        self.data.lock().expect("Clumps orb data")
++    }
++
++    fn single(&self) -> OrbData {
++        let value = self.orb.value() as i32;
++        OrbData {
++            entries: vec![[value, 1]],
++            total: value,
++            count: 1,
++        }
++    }
++
++    fn scan(&self) {
++        let entity = self.get_entity();
++        if entity.is_removed() || entity.tick_count.load(Ordering::Relaxed) % SCAN_PERIOD != 1 {
++            return;
++        }
++        let world = entity.world.load();
++        let area = entity
++            .bounding_box
++            .load()
++            .expand(SCAN_RADIUS, SCAN_RADIUS, SCAN_RADIUS);
++        let mut candidates =
++            world.get_entities_of_type_at_box(&area, |ty| ty == &EntityType::EXPERIENCE_ORB);
++        // Vanilla walks X sections first, then their packed unsigned Z and Y coordinates.
++        candidates.sort_by_key(|hit| {
++            let pos = hit.get_entity().pos.load();
++            let section = |coord: f64| get_section_cord(coord.floor() as i32);
++            (
++                section(pos.x),
++                section(pos.z) & 0x3f_ffff,
++                section(pos.y) & 0xf_ffff,
++            )
++        });
++        for hit in candidates {
++            let Some(other) = hit.cast_any().downcast_ref::<Self>() else {
++                continue;
++            };
++            let target = other.get_entity();
++            if target.entity_id == entity.entity_id {
++                continue;
++            }
++            world.with_live_entities(&[entity.entity_id, target.entity_id], || {
++                if self.claimed.load(Ordering::Acquire)
++                    || other.claimed.swap(true, Ordering::AcqRel)
++                {
++                    return;
++                }
++                let entries = other
++                    .data()
++                    .as_ref()
++                    .map(|data| data.entries.clone())
++                    .unwrap_or_else(|| other.single().entries);
++                {
++                    let mut state = self.data();
++                    let data = state.get_or_insert_with(|| self.single());
++                    data.count = data
++                        .entries
++                        .iter()
++                        .map(|pair| pair[1])
++                        .reduce(i32::wrapping_add)
++                        .unwrap_or(1);
++                    data.entries.extend(entries);
++                    self.orb.set_lifetime_ticks(self.module.merge(
++                        &mut data.entries,
++                        self.orb.lifetime_ticks(),
++                        other.orb.lifetime_ticks(),
++                    ));
++                    data.total = self.module.resolve(&data.entries).0;
++                    entity.set_synced_data(experience_orb::DATA_VALUE, data.total);
++                }
++                target.remove();
++            });
++        }
++    }
 +}
 +
 +impl EntityBase for ClumpsOrb {
@@ -135,7 +441,11 @@ index 0000000000000000000000000000000000000000..ef49c6512e33f4848ab5bbea74485d8a
 +    }
 +
 +    fn audited_reach(&self) -> Option<AuditedReach> {
-+        self.orb.audited_reach()
++        let mut reach = self.orb.audited_reach()?;
++        if self.get_entity().tick_count.load(Ordering::Relaxed) % SCAN_PERIOD == 0 {
++            reach.entities = reach.entities.max(SCAN_RADIUS);
++        }
++        Some(reach)
 +    }
 +
 +    fn do_water_splash_effect(&self, caller: &dyn EntityBase) {
@@ -143,7 +453,10 @@ index 0000000000000000000000000000000000000000..ef49c6512e33f4848ab5bbea74485d8a
 +    }
 +
 +    fn tick(&self, caller: &dyn EntityBase, server: &Server) {
-+        self.orb.tick(caller, server);
++        if !self.get_entity().is_removed() {
++            self.orb
++                .tick_with_before_motion(caller, server, || self.scan());
++        }
 +    }
 +
 +    fn damage_with_context(
@@ -169,28 +482,54 @@ index 0000000000000000000000000000000000000000..ef49c6512e33f4848ab5bbea74485d8a
 +
 +    fn read_custom_nbt(&self, nbt: &NbtCompound) {
 +        self.orb.read_custom_nbt(nbt);
-+        let Some(map) = nbt.get_compound("clumpedMap") else {
-+            return;
++        if let Some(age) = nbt.get_numeric_short("Age") {
++            self.orb.set_lifetime_ticks(i32::from(age));
++        }
++        let count = nbt
++            .get("Count")
++            .and_then(numeric_int)
++            .filter(|count| *count > 0)
++            .unwrap_or(1);
++        let mut entries = match nbt.get_compound("clumpedMap") {
++            Some(map) => map
++                .child_tags
++                .iter()
++                .filter_map(|(key, tag)| {
++                    Some([key.parse::<i32>().ok()?, numeric_int(tag).unwrap_or(0)])
++                })
++                .collect(),
++            None => vec![[
++                nbt.get_numeric_short("Value")
++                    .map_or(self.orb.value() as i32, i32::from),
++                count,
++            ]],
 +        };
-+        let entries = map
-+            .child_tags
-+            .iter()
-+            .map(|(key, tag)| Some([key.parse::<i32>().ok()?, tag.extract_int()?]))
-+            .collect::<Option<Vec<_>>>();
-+        let total = entries
-+            .map(|entries| self.module.resolve(&entries).0)
-+            .unwrap_or_else(|| {
-+                tracing::warn!("Clumps: clumpedMap contiene una clave o cantidad inválida");
-+                nbt.get_short("Value").map_or(0, i32::from)
-+            });
-+        *self.data.lock().expect("Clumps orb data") = Some((map.clone(), total));
++        self.module.merge(&mut entries, 0, 0);
++        let total = self.module.resolve(&entries).0;
++        self.get_entity()
++            .set_synced_data(experience_orb::DATA_VALUE, total);
++        *self.data() = Some(OrbData {
++            entries,
++            total,
++            count,
++        });
 +    }
 +
 +    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
 +        self.orb.write_custom_nbt(nbt);
-+        if let Some((map, total)) = &*self.data.lock().expect("Clumps orb data") {
-+            nbt.put_short("Value", *total as i16);
-+            nbt.put_compound("clumpedMap", map.clone());
++        let state = self.data();
++        nbt.put_short("Age", self.orb.lifetime_ticks() as i16);
++        if let Some(data) = &*state {
++            nbt.put_short("Value", data.total as i16);
++            nbt.put_int("Count", data.count);
++            let mut map = NbtCompound::new();
++            for &[value, count] in &data.entries {
++                map.put_int(&value.to_string(), count);
++            }
++            nbt.put_compound("clumpedMap", map);
++        } else {
++            nbt.put_short("Value", self.orb.value() as i16);
++            nbt.put_int("Count", 1);
 +        }
 +    }
 +
@@ -199,27 +538,34 @@ index 0000000000000000000000000000000000000000..ef49c6512e33f4848ab5bbea74485d8a
 +    }
 +
 +    fn on_player_collision(&self, player: &Arc<Player>) {
-+        let total = self
-+            .data
-+            .lock()
-+            .expect("Clumps orb data")
-+            .as_ref()
-+            .map(|(_, total)| *total);
-+        let Some(total) = total else {
-+            return self.orb.on_player_collision(player);
-+        };
 +        let entity = self.get_entity();
 +        if entity.is_removed() || self.claimed.swap(true, Ordering::AcqRel) {
 +            return;
 +        }
++        let xp = self
++            .data()
++            .as_ref()
++            .map_or(self.orb.value() as i32, |data| {
++                // The Java pickup callback only processes positive counts and positive XP.
++                data.entries
++                    .iter()
++                    .filter(|[value, count]| *value > 0 && *count > 0)
++                    .fold(0_i32, |xp, [value, count]| {
++                        xp.wrapping_add(value.wrapping_mul(*count))
++                    })
++            });
 +        if !player.living_entity.pickup(entity, 1) {
 +            self.claimed.store(false, Ordering::Release);
 +            return;
 +        }
-+        entity.remove();
++        let world = entity.world.load();
++        if !world.with_live_entities(&[entity.entity_id], || entity.remove()) {
++            self.claimed.store(false, Ordering::Release);
++            return;
++        }
 +        // shortcut: the migration trial covers players without Mending.
-+        if total > 0 {
-+            player.add_experience_points(total);
++        if xp > 0 {
++            player.add_experience_points(xp);
 +        }
 +    }
 +}

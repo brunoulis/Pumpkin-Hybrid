@@ -71,8 +71,34 @@ El bytecode del JAR aplica la fusión en `merge` y `tryMergeToExisting`, guarda 
 
 En el checkout actual, `ExperienceOrbEntity` contiene una cantidad privada, guarda la salud y entrega experiencia y Mending dentro de su colisión. `EntitySpawnEvent` se publica antes de insertar la entidad y expone su ID, tipo, posición y mundo. La integración necesita puntos de extensión que permitan operar sobre orbes existentes, decidir su recogida y guardar y cargar los datos del mod desde el motor. El compilador y el adaptador seguirán dentro del workspace de compatibilidad. [Orbes de Pumpkin](../../../crates/pumpkin-core/src/entity/experience_orb.rs) · [Evento de aparición](../../../crates/pumpkin-core/src/plugin/api/events/entity/entity_spawn.rs)
 
+La adaptación experimental aporta esos puntos de extensión para comprobar el comportamiento con dos orbes nuevos. La integración con la API upstream y la cobertura de los demás efectos del JAR siguen abiertas. [Fusión experimental en Pumpkin](AOT.md#fusión-experimental-de-orbes-nuevos-en-pumpkin)
+
 Como control, el host Pumpkin 26.3 con el perfil de teletransporte instanció dos orbes etiquetados en un mismo punto. El selector contó dos entidades y las consultas de NBT devolvieron que `Value` y `clumpedMap` no existían. Este resultado fija el primer caso que deberá cambiar al activar Clumps.
 
 También se revisó el `master` upstream en `eb4aa2fcf76661540b853ff554612fb63d45ed9f`. Mantiene Minecraft 26.3, la cantidad privada del orbe y el evento de aparición con ID y mundo. La actualización a esa revisión conserva los contratos pendientes de este caso. [Orbes en upstream](https://github.com/Pumpkin-MC/Pumpkin/blob/eb4aa2fcf76661540b853ff554612fb63d45ed9f/crates/pumpkin-core/src/entity/experience_orb.rs) · [Evento en upstream](https://github.com/Pumpkin-MC/Pumpkin/blob/eb4aa2fcf76661540b853ff554612fb63d45ed9f/crates/pumpkin-core/src/plugin/api/events/entity/entity_spawn.rs)
 
 Farmer’s Delight Refabricated tiene un artefacto Fabric 26.3 que declara Fabric API y contiene la olla y las recetas. El corpus de referencia de 1.21.1 mantiene el Farmer’s Delight de NeoForge y Create 6.0.6. La consulta a Modrinth de Create y Create Fabric no devolvió una compilación para Fabric 26.3. [Farmer’s Delight Refabricated 26.3](https://modrinth.com/mod/farmers-delight-refabricated/version/dRScyUeE) · [Create](https://modrinth.com/mod/create) · [Create Fabric](https://modrinth.com/mod/create-fabric)
+
+## Tres mods en una instancia Fabric 26.3
+
+Con el mismo lanzador de Fabric, Clumps y Fabric API de la referencia anterior, se instalaron Farmer’s Delight Refabricated como caso intermedio y Tech Reborn como caso de maquinaria y energía. Tech Reborn incluye Reborn Core 6.2.1 y Team Reborn Energy 5.0.0 dentro de su JAR. [Farmer’s Delight Refabricated](https://modrinth.com/mod/farmers-delight-refabricated/version/dRScyUeE) · [Tech Reborn](https://modrinth.com/mod/techreborn/version/QexrQWIs)
+
+| Archivo adicional | SHA-256 |
+| --- | --- |
+| `FarmersDelight-26.3-3.6.30+refabricated.jar` | `930dcbc51aa2435d4345955aee7b2bbb5bc43c94c8d0859da703c645e9587269` |
+| `TechReborn-6.2.1.jar` | `e1ffdb206e3386f93c556d65254d344c0cec1f480ebdef876390e87501c20cbc` |
+
+La olla sobre la hoguera cocinó un arroz y lo dejó en la ranura 6. El generador consumió carbón y registró `PowerAcceptor.energy: 1710L` durante la primera lectura. Tras guardar y reiniciar, conservó la producción y la lectura llegó a `2460L`. En ambos arranques la consola leyó un orbe de Clumps con `{3: 1, 7: 1}`. Las tres pruebas se ejecutaron en el mismo mundo de Fabric 26.3 con Java 25.
+
+```text
+forceload add 8 1
+fill 6 119 0 14 119 4 minecraft:stone
+setblock 7 120 1 minecraft:campfire
+setblock 7 121 1 farmersdelight:cooking_pot{Inventory:{Items:[{Slot:0b,id:"farmersdelight:rice",count:1}]}}
+setblock 11 120 1 techreborn:solid_fuel_generator
+data merge block 11 120 1 {Items:{Items:[{Slot:0b,id:"minecraft:coal",count:1}]}}
+summon minecraft:experience_orb 13.5 120.2 3.5 {Value:3s,Tags:["fabric263_test"],NoGravity:1b}
+summon minecraft:experience_orb 13.5 120.2 3.5 {Value:7s,Tags:["fabric263_test"],NoGravity:1b}
+```
+
+Espera a que se complete la cocción. Consulta `data get block 7 121 1 Inventory` y `data get block 11 120 1 PowerAcceptor.energy`. Guarda, reinicia y comprueba que el arroz y la energía siguen presentes. Los resultados fijan las próximas pruebas del compilador y los registros de Pumpkin.
