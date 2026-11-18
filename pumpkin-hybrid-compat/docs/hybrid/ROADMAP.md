@@ -33,6 +33,7 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 
 ## 3. Compatibilidad incremental
 
+- Clumps 26.3.2 es el primer candidato de contenido para el perfil Fabric 26.3. La referencia Java fija la fusión, el NBT tras reiniciar y la entrega de 10 XP a un cliente real. El hito nativo exige compilar desde ese JAR y demostrar las tres operaciones en Pumpkin. El primer caso diferencial propuesto es `clumps$resolve`. [Referencia y contratos](REFERENCE.md#clumps-en-la-referencia-fabric-263)
 - Extender Fabric a contenido y API de eventos. Mantener casos verificables para fusión y NBT, cocción e inventario, y red cinética, entidades de bloque y sincronización del cliente.
 - Incorporar adaptadores Forge y NeoForge, con un cargador por instancia. Los Mixins, transformaciones de bytecode y mappings se validan por perfil. Ampliar Bukkit, Spigot y Paper por contratos observados.
 - Añadir despacho virtual, inicialización de clases, memoria gestionada, excepciones y bibliotecas Java según el corpus. Incorporar reflexión, monitores y carga dinámica con pruebas diferenciales propias.

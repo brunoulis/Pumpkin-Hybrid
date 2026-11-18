@@ -40,3 +40,37 @@ lp group compat-reference permission check compat.smoke
 Ejecuta `save-all flush` y `stop`, arranca y repite las cinco consultas. Después, con un jugador conectado, compara `experience query <jugador> levels` y `experience query <jugador> points` antes y después de `tp <jugador> 8.5 120 1.5`. Prueba `/bukkit:version` desde el cliente con `lp user <jugador> permission set bukkit.command.version false` y de nuevo con `true`. Para comprobar la red de Create, quita el motor, mide la velocidad del eje y vuelve a poner el motor.
 
 La prueba cubre estas operaciones de los JAR en Arclight. La [prueba del motor Pumpkin](ROADMAP.md) queda pendiente, igual que las contraptions móviles y el rendimiento bajo carga.
+
+## Clumps en la referencia Fabric 26.3
+
+Este perfil usa la misma versión de Minecraft que el servidor Pumpkin del piloto. La prueba arrancó Fabric Loader 0.20.1 con Temurin 25.0.5, Clumps 26.3.2 y Fabric API 0.166.2+26.3. El JAR de Clumps declara dos Mixins de `ExperienceOrb` y carece de un entrypoint de inicialización para el servidor. [Lanzador Fabric](https://meta.fabricmc.net/v2/versions/loader/26.3/0.20.1/1.1.2/server/jar) · [Clumps 26.3.2](https://modrinth.com/mod/clumps/version/J4I1wxJZ) · [Fabric API 0.166.2+26.3](https://modrinth.com/mod/fabric-api/version/Zns5SSRA)
+
+| Archivo | SHA-256 |
+| --- | --- |
+| Lanzador Fabric 0.20.1, instalador 1.1.2 | `70446947655b4f8f286aba896aa4c19a255e8ca8a730636ef2a6017ae4415d95` |
+| `Clumps-fabric-26.3-26.3.2.jar` | `8c72b1505a11ad93ed19b5a914eb6a036da92eb323d58da288bef36c19ed7624` |
+| `fabric-api-0.166.2+26.3.jar` | `e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea` |
+
+En un mundo plano de prueba, coloca los dos mods en `mods/` y ejecuta el lanzador con `java -jar fabric-server.jar nogui`. Usa el perfil de Minecraft 26.3 para el cliente. Ejecuta en consola las siguientes órdenes y espera a que los orbes se fusionen.
+
+```text
+forceload add 8 1
+fill 6 119 0 10 119 4 minecraft:stone
+summon minecraft:experience_orb 8.5 120.2 1.5 {Value:3,Tags:["compat_orb"],NoGravity:1b}
+summon minecraft:experience_orb 8.5 120.2 1.5 {Value:7,Tags:["compat_orb"],NoGravity:1b}
+execute if entity @e[type=minecraft:experience_orb,tag=compat_orb]
+data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] clumpedMap
+data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] Value
+```
+
+La referencia devolvió un orbe, `clumpedMap: {3: 1, 7: 1}` y `Value: 10s`. Ejecuta `save-all flush` y `stop`. Al reiniciar, espera a que se cargue el chunk y repite las tres consultas. En la prueba, se recuperaron los mismos valores. Un cliente Minecraft 26.3 entró con cero experiencia y se teletransportó con `tp <jugador> 8.5 120.2 1.5`. Desapareció el orbe y `experience query` devolvió nivel 1 y 3 puntos.
+
+### Contrato pendiente en Pumpkin
+
+El bytecode del JAR aplica la fusión en `merge` y `tryMergeToExisting`, guarda y recupera `clumpedMap` mediante `ValueOutput` y `ValueInput`, y modifica la recogida y la reparación en `playerTouch`. `clumps$resolve` reduce cada par de valor y cantidad a un total con aritmética Java de 32 bits. Este método ofrece un primer caso diferencial AOT con entradas pequeñas y con desbordamiento.
+
+En el checkout actual, `ExperienceOrbEntity` contiene una cantidad privada, guarda la salud y entrega experiencia y Mending dentro de su colisión. `EntitySpawnEvent` se publica antes de insertar la entidad y expone su ID, tipo, posición y mundo. La integración necesita puntos de extensión que permitan operar sobre orbes existentes, decidir su recogida y guardar y cargar los datos del mod desde el motor. El compilador y el adaptador seguirán dentro del workspace de compatibilidad. [Orbes de Pumpkin](../../../crates/pumpkin-core/src/entity/experience_orb.rs) · [Evento de aparición](../../../crates/pumpkin-core/src/plugin/api/events/entity/entity_spawn.rs)
+
+Como control, el host Pumpkin 26.3 con el perfil de teletransporte instanció dos orbes etiquetados en un mismo punto. El selector contó dos entidades y las consultas de NBT devolvieron que `Value` y `clumpedMap` no existían. Este resultado fija el primer caso que deberá cambiar al activar Clumps.
+
+Farmer’s Delight Refabricated tiene un artefacto Fabric 26.3 que declara Fabric API y contiene la olla y las recetas. El corpus de referencia de 1.21.1 mantiene el Farmer’s Delight de NeoForge y Create 6.0.6. La consulta a Modrinth de Create y Create Fabric no devolvió una compilación para Fabric 26.3. [Farmer’s Delight Refabricated 26.3](https://modrinth.com/mod/farmers-delight-refabricated/version/dRScyUeE) · [Create](https://modrinth.com/mod/create) · [Create Fabric](https://modrinth.com/mod/create-fabric)
