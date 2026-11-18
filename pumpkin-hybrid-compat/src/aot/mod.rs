@@ -2,6 +2,7 @@ mod bukkit;
 mod bytecode;
 mod clumps;
 mod command_blocker;
+mod cooking_pot;
 mod homes;
 mod native;
 mod safe_position;
@@ -10,6 +11,9 @@ mod world_spawn;
 pub use bukkit::{BukkitEvent, PreparedBukkit, prepare_bukkit};
 pub use clumps::{PreparedClumps, prepare_clumps};
 pub use command_blocker::{CommandFilterMode, PreparedCommandBlocker, prepare_command_blocker};
+pub use cooking_pot::{
+    CookingProgress, CookingUpdate, MealOutput, PreparedCookingPot, prepare_cooking_pot,
+};
 pub use homes::{PreparedHomes, prepare_homes};
 pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
 pub use world_spawn::{PreparedWorldSpawn, WorldSpawnAction, prepare_world_spawn};

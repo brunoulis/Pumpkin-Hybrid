@@ -119,6 +119,39 @@ fn execute() -> Result<()> {
             };
             eprintln!("Módulo AOT {status} en {}", module.module.display());
         }
+        #[cfg(target_os = "linux")]
+        [
+            "aot-pot-tick",
+            jar,
+            cache,
+            elapsed,
+            duration,
+            heated,
+            inputs,
+            recipe,
+        ] => {
+            let state = aot::CookingProgress {
+                elapsed: elapsed.parse()?,
+                duration: duration.parse()?,
+            };
+            let heated = heated.parse()?;
+            let inputs = inputs.parse()?;
+            let recipe = (*recipe != "-")
+                .then(|| recipe.parse::<i32>())
+                .transpose()?;
+            let pot = aot::prepare_cooking_pot(Path::new(jar), Path::new(cache))?;
+            let tick = pot.progress(state, heated, inputs, recipe);
+            println!(
+                "{}:{}:{}",
+                tick.progress.elapsed, tick.progress.duration, tick.finish_recipe
+            );
+            let status = if pot.cache_hit {
+                "reutilizado"
+            } else {
+                "compilado"
+            };
+            eprintln!("Módulo AOT {status} en {}", pot.module.display());
+        }
         ["prepare-teleport", instance] => teleport::prepare(Path::new(instance))?,
         ["check-fabric", instance] => teleport::check(Path::new(instance))?,
         ["run-fabric", instance, binary] => {
@@ -183,7 +216,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...]".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }

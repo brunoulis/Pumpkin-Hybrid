@@ -240,3 +240,21 @@ El alcance demostrado es la fusión durante el tick, el guardado y la recogida s
 También se ejecutó la prueba con `prepare-aot` y `run-aot`, activando juntos `--clumps` y `--command-blocker`. Se descargaron los cuatro JAR, se rechazó un JAR de Clumps alterado y se repitió la recogida con el cliente tras reiniciar. El servidor reutilizó siete módulos AOT. El `PATH` del lanzador en ese arranque sólo contenía `sha256sum`. [Configuración del perfil](../../aot-artifacts.lock)
 
 Una segunda prueba colocó tres orbes en `x=15.95`, `x=16.20` y `x=15.70` en ese orden, con pares `[3, 2]`, `[7, 3]` y `[3, 1]`. Se usó `tick freeze` durante la creación y `tick step 1` para ejecutar el primer tick. Fabric 26.3 y el host experimental dieron `clumpedMap: {3: 3, 7: 3}`, `Count: 3` y `Value: 30s`. Dentro de cada sección, el host usa el orden del índice de Pumpkin. El coste de la sincronización bajo carga queda por medir.
+
+### Decisiones de la olla de Farmer’s Delight
+
+El compilador lee `CookingPotBlockEntity.class` del JAR 26.3-3.6.30 Refabricated. La clase fijada tiene SHA-256 `95616c7f73bdf9d72a224665ca5cf4368cc8e9b0961040085cee6e544c0d41da`. La especialización extrae de `cookingTick` y `processCooking` los incrementos, el reinicio y los límites del enfriamiento. El ELF actualiza el progreso y devuelve si toca completar la receta. Un segundo símbolo decide si la comida espera, se transfiere a la salida o se sirve usando el inventario de recipientes.
+
+La prueba comparó once estados de progreso y cuatro decisiones de salida con las observaciones del JAR original en Fabric 26.3. Se cubrieron la pérdida de calor, la ausencia de receta, el cambio de duración, el desbordamiento de enteros Java, el consumo de arroz al llegar al umbral y las salidas con y sin cuenco. [Casos medidos en Fabric](REFERENCE.md#transiciones-de-cocción-en-un-tick)
+
+```bash
+jar=/ruta/FarmersDelight-26.3-3.6.30+refabricated.jar
+cargo run --locked -- aot-pot-tick "$jar" .local/pot-aot 98 100 true true 100
+cargo run --locked -- aot-pot-tick "$jar" .local/pot-aot 99 100 true true 100
+cargo run --locked -- aot-pot-tick "$jar" .local/pot-aot 9 100 false false -
+PUMPKIN_AOT_FARMERS_JAR="$jar" cargo test --locked --lib cooking_pot_transitions -- --include-ignored
+```
+
+Las tres órdenes devuelven `99:100:false`, `0:100:true` y `7:100:false`. El ELF se abrió con el enlazador disponible en frío y se reutilizó con `PATH` vacío en caliente. El proceso no cargó `libjvm`. Una clase alterada se rechazó antes de publicar un artefacto.
+
+El módulo recibe calor, inventario y receta ya resueltos por el motor. La ejecución en Pumpkin requiere registrar el bloque y los ítems del mod, despachar el tick de la entidad de bloque y aplicar sus operaciones de inventario. La salida del módulo todavía es una decisión y no una mutación verificada del mundo.

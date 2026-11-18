@@ -113,5 +113,21 @@ En el mismo perfil Fabric, se congeló la simulación con `tick freeze` y se ava
 | Sin calor, `CookTime:1` | `CookTime:0` |
 | Arroz crudo en la ranura 0, calor y `CookTime:98` | `CookTime:99`, el arroz sigue en la ranura 0 |
 | Continuación del caso anterior | `CookTime:0`, la ranura 0 queda vacía y aparece arroz cocinado en la ranura 6 |
+| Hoguera y carbón en la ranura 0, `CookTime:9` | `CookTime:7`, el carbón queda en la ranura 0 |
+| Hoguera y carbón en la ranura 0, `CookTime:-3` | `CookTime:0` |
+| Hoguera sin ingredientes, `CookTime:-3` | `CookTime:-3` |
+| Sin calor, `CookTime:15, CookTimeTotal:5` | `CookTime:5, CookTimeTotal:5` |
+| Hoguera y arroz, `CookTime:9, CookTimeTotal:20` | `CookTime:10, CookTimeTotal:100` |
+| Hoguera y arroz, `CookTime:2147483647` | `CookTime:-2147483648`, sigue el arroz crudo |
+| Hoguera y carbón, `CookTime:-2147483648` | `CookTime:100`, sigue el carbón |
 
-El bytecode de `CookingPotBlockEntity.cookingTick` consulta calor, inventario y receta antes de llamar a `processCooking`. Las ramas de enfriamiento restan dos a `cookTime` y llaman a `Mth.clamp`. El prefijo de `processCooking` incrementa el progreso, lee la duración de la receta y compara el nuevo valor antes de consumir ingredientes. Estos cuatro resultados fijan casos diferenciales para compilar y conectar el cálculo con la entidad de bloque.
+Para la salida de la olla, se inició cada caso con una olla nueva sin calor. Se prepararon la comida en la ranura 6 y el cuenco en la ranura 7 mediante el NBT de inventario.
+
+| Entrada | Inventario después de un tick |
+| --- | --- |
+| Olla vacía | Sigue vacía |
+| Manzana en la ranura 6, sin recipiente requerido | Manzana en la ranura 8 |
+| Arroz cocinado en la ranura 6, `Container` de tipo cuenco y ranura 7 vacía | Arroz en la ranura 6 |
+| Mismo arroz, con un cuenco en la ranura 7 | Arroz en la ranura 8 y cuenco consumido |
+
+El bytecode de `CookingPotBlockEntity.cookingTick` consulta calor, inventario y receta antes de llamar a `processCooking`. Las ramas de enfriamiento restan dos a `cookTime` y llaman a `Mth.clamp`. El prefijo de `processCooking` incrementa el progreso, lee la duración de la receta y compara el nuevo valor antes de consumir ingredientes. [Módulo AOT](AOT.md#decisiones-de-la-olla-de-farmers-delight)

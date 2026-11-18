@@ -6,6 +6,58 @@ use std::{
 };
 
 #[test]
+#[ignore = "set PUMPKIN_AOT_FARMERS_JAR to Farmer's Delight Refabricated 26.3-3.6.30"]
+fn cooking_pot_transitions_match_the_original_tick() {
+    use super::{CookingProgress, MealOutput, prepare_cooking_pot};
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_FARMERS_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let pot = prepare_cooking_pot(&jar, cache.path()).unwrap();
+    assert!(!pot.cache_hit);
+    let scenarios = [
+        ((9, 100, false, false, None), (7, 100, false)),
+        ((1, 100, false, false, None), (0, 100, false)),
+        ((98, 100, true, true, Some(100)), (99, 100, false)),
+        ((99, 100, true, true, Some(100)), (0, 100, true)),
+        ((9, 100, true, true, None), (7, 100, false)),
+        ((-3, 100, true, true, None), (0, 100, false)),
+        ((-3, 100, true, false, None), (-3, 100, false)),
+        ((15, 5, false, false, None), (5, 5, false)),
+        ((9, 20, true, true, Some(100)), (10, 100, false)),
+        (
+            (i32::MAX, 100, true, true, Some(100)),
+            (i32::MIN, 100, false),
+        ),
+        ((i32::MIN, 100, true, true, None), (100, 100, false)),
+    ];
+    for ((elapsed, duration, heated, has_input, recipe), expected) in scenarios {
+        let state = CookingProgress { elapsed, duration };
+        let result = pot.progress(state, heated, has_input, recipe);
+        assert_eq!(
+            (
+                result.progress.elapsed,
+                result.progress.duration,
+                result.finish_recipe
+            ),
+            expected
+        );
+    }
+    assert_eq!(pot.meal_output(false, false, true), MealOutput::None);
+    assert_eq!(
+        pot.meal_output(true, false, false),
+        MealOutput::MoveToOutput
+    );
+    assert_eq!(pot.meal_output(true, true, false), MealOutput::None);
+    assert_eq!(
+        pot.meal_output(true, true, true),
+        MealOutput::UseStoredContainer
+    );
+    let warm = prepare_cooking_pot(&jar, cache.path()).unwrap();
+    assert!(warm.cache_hit);
+    assert_eq!(warm.module, pot.module);
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_CLUMPS_JAR to the original Clumps Fabric 26.3.2 JAR"]
 fn clumps_merges_repeated_values_and_keeps_the_younger_age() {
     let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CLUMPS_JAR").unwrap());
