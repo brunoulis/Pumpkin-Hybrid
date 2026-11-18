@@ -1,0 +1,125 @@
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+index c254be7a5..92214f00b 100644
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -5829,6 +5829,54 @@ impl Player {
+         &self,
+         screen_handler_factory: &dyn ScreenHandlerFactory,
+         block_pos: Option<BlockPos>,
++    ) -> Option<u8> {
++        self.open_handled_screen_with(
++            screen_handler_factory,
++            block_pos,
++            |sync_id, window_type, display_name| {
++                let window_type = window_type?;
++
++                let java_packet =
++                    COpenScreen::new(sync_id.into(), (window_type as i32).into(), display_name);
++
++                let bedrock_window_type = match window_type {
++                    WindowType::Crafting => 1,
++                    WindowType::Furnace => 2,
++                    WindowType::Enchantment => 3,
++                    WindowType::BrewingStand => 4,
++                    WindowType::Anvil => 5,
++                    WindowType::Hopper => 8,
++                    WindowType::Beacon => 13,
++                    WindowType::Merchant => 15,
++                    WindowType::BlastFurnace => 27,
++                    WindowType::Smoker => 28,
++                    WindowType::Stonecutter => 29,
++                    WindowType::CartographyTable => 30,
++                    WindowType::Grindstone => 26,
++                    WindowType::Loom => 24,
++                    WindowType::Smithing => 34,
++                    _ => 0,
++                };
++
++                let bedrock_packet = CContainerOpen {
++                    container_id: sync_id,
++                    container_type: bedrock_window_type,
++                    position: block_pos.unwrap_or(BlockPos::ZERO),
++                    target_entity_id: VarLong(-1),
++                };
++
++                self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
++
++                Some(())
++            },
++        )
++    }
++
++    pub fn open_handled_screen_with(
++        &self,
++        screen_handler_factory: &dyn ScreenHandlerFactory,
++        block_pos: Option<BlockPos>,
++        send_open: impl FnOnce(u8, Option<WindowType>, &TextComponent) -> Option<()>,
+     ) -> Option<u8> {
+         if !self
+             .current_screen_handler
+@@ -5867,39 +5915,8 @@ impl Player {
+                 .lock()
+                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+             let sync_id = screen_handler_temp.sync_id();
+-            let window_type = screen_handler_temp.window_type()?;
+-
+-            let display_name = screen_handler_factory.get_display_name();
+-            let java_packet =
+-                COpenScreen::new(sync_id.into(), (window_type as i32).into(), &display_name);
+-
+-            let bedrock_window_type = match window_type {
+-                WindowType::Crafting => 1,
+-                WindowType::Furnace => 2,
+-                WindowType::Enchantment => 3,
+-                WindowType::BrewingStand => 4,
+-                WindowType::Anvil => 5,
+-                WindowType::Hopper => 8,
+-                WindowType::Beacon => 13,
+-                WindowType::Merchant => 15,
+-                WindowType::BlastFurnace => 27,
+-                WindowType::Smoker => 28,
+-                WindowType::Stonecutter => 29,
+-                WindowType::CartographyTable => 30,
+-                WindowType::Grindstone => 26,
+-                WindowType::Loom => 24,
+-                WindowType::Smithing => 34,
+-                _ => 0,
+-            };
+-
+-            let bedrock_packet = CContainerOpen {
+-                container_id: sync_id,
+-                container_type: bedrock_window_type,
+-                position: block_pos.unwrap_or(BlockPos::ZERO),
+-                target_entity_id: VarLong(-1),
+-            };
+-
+-            self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
++            let title = screen_handler_factory.get_display_name();
++            send_open(sync_id, screen_handler_temp.window_type(), &title)?;
+
+             drop(screen_handler_temp);
+             self.on_screen_handler_opened(&screen_handler);
+diff --git a/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs b/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs
+index 96d2c704a..f00ed9828 100644
+--- a/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs
++++ b/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs
+@@ -191,14 +191,11 @@ pub fn write_chunk_data(
+         write.write_u8(local_xz as u8)?;
+         write.write_i16_be(pos.0.y as i16)?;
+
+-        let id = nbt.get_string("id").map_or(0, |id_str| {
+-            let name = id_str.split(':').next_back().unwrap_or(id_str);
+-            pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
+-                .iter()
+-                .position(|&n| n == name)
+-                .unwrap_or(0)
+-        });
+-        write.write_var_int(&VarInt(id as i32))?;
++        let id = nbt
++            .get_string("id")
++            .and_then(crate::block::entities::block_entity_wire_id)
++            .unwrap_or(0);
++        write.write_var_int(&VarInt(i32::from(id)))?;
+
+         let mut client_nbt = nbt.clone();
+         client_nbt.child_tags.remove("id");

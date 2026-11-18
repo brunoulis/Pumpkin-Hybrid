@@ -1,3 +1,4 @@
+mod menu;
 mod serve;
 
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
@@ -54,6 +55,14 @@ impl BlockEntity for FixturePot {
 
     fn resource_location(&self) -> &'static str {
         POT_ID
+    }
+
+    fn on_use(self: Arc<Self>, player: &pumpkin_core::entity::player::Player) -> bool {
+        menu::open(self, player)
+    }
+
+    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
+        Some(self.nbt.lock().unwrap().clone())
     }
 
     fn tick(&self, world: &Arc<World>) {

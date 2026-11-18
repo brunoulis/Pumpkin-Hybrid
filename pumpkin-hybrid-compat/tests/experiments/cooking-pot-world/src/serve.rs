@@ -1,12 +1,16 @@
 use pumpkin_config::PumpkinConfig;
+use pumpkin_core::block::entities::dynamic_block_entity_ids;
 use pumpkin_core::data::VanillaData;
+use pumpkin_core::world::BlockFlags;
 use pumpkin_core::{PumpkinServer, net::java::install_fabric_registry_payload};
+use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
 use pumpkin_data::item::Item;
 use pumpkin_data::{Block, BlockId};
 use pumpkin_hybrid_compat::{
     Result,
     fabric_sync::{Registry, encode},
 };
+use pumpkin_util::math::position::BlockPos;
 
 use super::{add_pot, load_test_chunk};
 
@@ -37,6 +41,15 @@ pub async fn run(mut config: PumpkinConfig, block: &'static Block, port: u16) ->
     )
     .await?;
     let world = load_test_chunk(&app.server).await;
+    for x in 0..=5 {
+        for z in 2..=5 {
+            world.set_block_state(
+                &BlockPos::new(x, 149, z),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+    }
     add_pot(&world, block, 1, true, 99);
     add_pot(&world, block, 3, false, 9);
     println!("FABRIC_EXPERIMENT_READY");
@@ -58,6 +71,18 @@ fn registry_payload() -> Result<Vec<u8>> {
         .map(|item| (item.resource_location(), item.id))
         .collect();
     let item_ids: Vec<_> = items.iter().map(|(key, id)| (key.as_ref(), *id)).collect();
+    let vanilla_types: Vec<_> = BLOCK_ENTITY_TYPES
+        .iter()
+        .map(|name| format!("minecraft:{name}"))
+        .collect();
+    let mut block_entity_ids: Vec<_> = vanilla_types
+        .iter()
+        .enumerate()
+        .map(|(id, key)| (key.as_str(), id as u16))
+        .collect();
+    for (key, id) in dynamic_block_entity_ids() {
+        block_entity_ids.push((key, id));
+    }
     encode(&[
         Registry {
             key: "minecraft:block",
@@ -68,6 +93,11 @@ fn registry_payload() -> Result<Vec<u8>> {
             key: "minecraft:item",
             optional: false,
             entries: &item_ids,
+        },
+        Registry {
+            key: "minecraft:block_entity_type",
+            optional: false,
+            entries: &block_entity_ids,
         },
     ])
 }

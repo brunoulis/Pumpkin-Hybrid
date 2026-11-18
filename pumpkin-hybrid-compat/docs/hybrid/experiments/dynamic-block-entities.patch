@@ -1,5 +1,5 @@
 diff --git a/crates/pumpkin-core/src/block/entities/mod.rs b/crates/pumpkin-core/src/block/entities/mod.rs
-index d8433389b..38cf34b30 100644
+index d8433389b..8bee14ee4 100644
 --- a/crates/pumpkin-core/src/block/entities/mod.rs
 +++ b/crates/pumpkin-core/src/block/entities/mod.rs
 @@ -1,4 +1,7 @@
@@ -11,7 +11,28 @@ index d8433389b..38cf34b30 100644
 
  use pumpkin_data::item_stack::ItemStack;
  use pumpkin_data::{Block, block_properties::BLOCK_ENTITY_TYPES};
-@@ -176,6 +179,49 @@ pub fn block_entity_from_generic<T: BlockEntity>(nbt: &NbtCompound) -> T {
+@@ -102,15 +105,11 @@ pub trait BlockEntity: Any + Send + Sync {
+         self.write_nbt(nbt);
+     }
+     fn get_id(&self) -> u32 {
+-        let name = self
+-            .resource_location()
+-            .split(':')
+-            .next_back()
+-            .unwrap_or("");
+-        pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
+-            .iter()
+-            .position(|block_entity_name| *block_entity_name == name)
+-            .unwrap_or(0) as u32
++        u32::from(block_entity_wire_id(self.resource_location()).unwrap_or(0))
++    }
++
++    fn on_use(self: Arc<Self>, _player: &crate::entity::player::Player) -> bool {
++        false
+     }
+
+     /// Obtain NBT data for sending to the client in `ChunkData`
+@@ -176,6 +175,76 @@ pub fn block_entity_from_generic<T: BlockEntity>(nbt: &NbtCompound) -> T {
      T::from_nbt(nbt, BlockPos::new(x, y, z))
  }
 
@@ -23,10 +44,37 @@ index d8433389b..38cf34b30 100644
 +
 +static DYNAMIC_BLOCK_ENTITIES: OnceLock<Vec<DynamicBlockEntityRegistration>> = OnceLock::new();
 +
++pub fn dynamic_block_entity_ids() -> impl Iterator<Item = (&'static str, u16)> {
++    DYNAMIC_BLOCK_ENTITIES
++        .get()
++        .into_iter()
++        .flatten()
++        .enumerate()
++        .map(|(index, entry)| (entry.id, (BLOCK_ENTITY_TYPES.len() + index) as u16))
++}
++
++pub(crate) fn block_entity_wire_id(key: &str) -> Option<u16> {
++    if let Some(name) = key
++        .strip_prefix("minecraft:")
++        .or_else(|| (!key.contains(':')).then_some(key))
++    {
++        return BLOCK_ENTITY_TYPES
++            .iter()
++            .position(|&known| known == name)
++            .map(|id| id as u16);
++    }
++    dynamic_block_entity_ids()
++        .find(|(id, _)| *id == key)
++        .map(|(_, id)| id)
++}
++
 +/// Installs the factories before loading worlds.
 +pub fn register_dynamic_block_entities(
 +    entries: Vec<DynamicBlockEntityRegistration>,
 +) -> Result<(), &'static str> {
++    if entries.len() > usize::from(u16::MAX) + 1 - BLOCK_ENTITY_TYPES.len() {
++        return Err("Too many dynamic block entity types");
++    }
 +    for (index, entry) in entries.iter().enumerate() {
 +        if !entry.block.is_dynamic()
 +            || !entry.id.contains(':')
@@ -61,7 +109,7 @@ index d8433389b..38cf34b30 100644
  #[must_use]
  #[allow(clippy::too_many_lines)]
  pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> {
-@@ -322,7 +368,11 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>>
+@@ -322,7 +391,11 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>>
          potent_sulfur::PotentSulfurBlockEntity::ID => Some(Arc::new(
              potent_sulfur::PotentSulfurBlockEntity::from_nbt(nbt, pos),
          )),
@@ -75,10 +123,23 @@ index d8433389b..38cf34b30 100644
  }
 
 diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
-index 15938581d..382bbd2e4 100644
+index 15938581d..6f318074a 100644
 --- a/crates/pumpkin-core/src/block/registry.rs
 +++ b/crates/pumpkin-core/src/block/registry.rs
-@@ -1247,12 +1247,21 @@ impl BlockRegistry {
+@@ -1041,6 +1041,12 @@ impl BlockRegistry {
+         server: &Server,
+         world: &Arc<World>,
+     ) -> BlockActionResult {
++        if block.is_dynamic()
++            && let Some(entity) = world.get_block_entity(position)
++            && entity.on_use(player)
++        {
++            return BlockActionResult::Consume;
++        }
+         let pumpkin_block = self.get_pumpkin_block(block.id);
+         if let Some(pumpkin_block) = pumpkin_block {
+             return pumpkin_block.normal_use(NormalUseArgs {
+@@ -1247,12 +1253,21 @@ impl BlockRegistry {
          notify: bool,
      ) {
          let state = world.get_block_state(position);
