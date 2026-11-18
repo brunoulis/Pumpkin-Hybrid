@@ -74,7 +74,7 @@ pub(super) fn method_code<'a, 'bytes>(
     if class.super_class.as_deref() != Some("java/lang/Object") || !class.interfaces.is_empty() {
         return Err(format!("{CLASS} hereda contratos fuera del perfil AOT").into());
     }
-    verify_initializer(class)?;
+    literal_set(class)?;
     let mut candidates = class
         .methods
         .iter()
@@ -115,13 +115,20 @@ pub(super) fn code_body<'a, 'bytes>(
     Ok(body)
 }
 
-fn verify_initializer(class: &cafebabe::ClassFile<'_>) -> Result<()> {
+pub(super) struct LiteralSet<'a> {
+    pub field: &'a str,
+    pub values: Vec<&'a str>,
+}
+
+pub(super) fn literal_set<'a>(
+    class: &'a cafebabe::ClassFile<'_>,
+) -> Result<Option<LiteralSet<'a>>> {
     let mut initializers = class
         .methods
         .iter()
         .filter(|method| method.name == "<clinit>");
     let Some(initializer) = initializers.next() else {
-        return Ok(());
+        return Ok(None);
     };
     let reject = || format!("{CLASS}.<clinit>: inicialización estática fuera del perfil");
     let body = code_body(initializer)?;
@@ -137,7 +144,7 @@ fn verify_initializer(class: &cafebabe::ClassFile<'_>) -> Result<()> {
     else {
         return Err(reject().into());
     };
-    // The selected method has no static field reads. Accept only its unused immutable literal set.
+    // Only a private immutable literal set is supported by this profile.
     let fields = class.fields.iter().filter(|candidate| {
         candidate.name == field.name_and_type.name
             && candidate.descriptor.to_string() == "Ljava/util/Set;"
@@ -162,6 +169,7 @@ fn verify_initializer(class: &cafebabe::ClassFile<'_>) -> Result<()> {
         return Err(reject().into());
     }
     let mut literals = HashSet::new();
+    let mut values = Vec::new();
     for (_, opcode) in prefix {
         let (Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(value)))
         | Opcode::LdcW(Loadable::LiteralConstant(LiteralConstant::String(value)))) = opcode
@@ -171,8 +179,12 @@ fn verify_initializer(class: &cafebabe::ClassFile<'_>) -> Result<()> {
         if !literals.insert(value) {
             return Err(reject().into());
         }
+        values.push(value.as_ref());
     }
-    Ok(())
+    Ok(Some(LiteralSet {
+        field: &field.name_and_type.name,
+        values,
+    }))
 }
 
 pub fn translate(bytes: &[u8]) -> Result<Function> {

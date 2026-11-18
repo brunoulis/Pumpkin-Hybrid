@@ -6,6 +6,251 @@ use std::{
 };
 
 #[test]
+#[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
+fn safe_position_follows_original_order_and_reads_world() {
+    use super::{BlockSample, prepare_safe_position};
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TEST_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let search = prepare_safe_position(&jar, scratch.path()).unwrap();
+    let air = BlockSample {
+        name: "air",
+        collision_empty: true,
+    };
+    let stone = BlockSample {
+        name: "stone",
+        collision_empty: false,
+    };
+    let fire = BlockSample {
+        name: "fire",
+        collision_empty: true,
+    };
+
+    let mut reads = Vec::new();
+    let found = search
+        .find([8, 60, -8], |pos| {
+            reads.push(pos);
+            Some(match pos {
+                [7, 58, -9] | [8, 58, -9] => stone,
+                [7, 60, -9] => fire,
+                _ => air,
+            })
+        })
+        .unwrap();
+    assert_eq!(found, Some([8, 59, -9]));
+    assert_eq!(&reads[..3], &[[8, 59, -8], [8, 60, -8], [8, 61, -8]]);
+    assert!(
+        reads.iter().position(|p| *p == [7, 58, -9]).unwrap()
+            < reads.iter().position(|p| *p == [8, 58, -9]).unwrap()
+    );
+    assert_eq!(search.find([8, 60, -8], |_| Some(air)).unwrap(), None);
+    let mut missing = 0;
+    assert!(
+        search
+            .find([8, 60, -8], |_| {
+                missing += 1;
+                None
+            })
+            .is_err()
+    );
+    assert_eq!(missing, 1);
+    assert!(
+        prepare_safe_position(&jar, scratch.path())
+            .unwrap()
+            .cache_hit
+    );
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
+fn safe_position_matches_java_results_and_world_read_trace() {
+    use super::{BlockSample, prepare_safe_position};
+    use sha2::{Digest, Sha256};
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TEST_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let search = prepare_safe_position(&jar, scratch.path()).unwrap();
+    let names = [
+        "stone",
+        "water",
+        "air",
+        "fire",
+        "lava",
+        "flowing_lava",
+        "soul_fire",
+        "powder_snow",
+        "end_gateway",
+        "end_portal",
+        "nether_portal",
+    ];
+    let mut hash = Sha256::new();
+    for seed in 0_i32..256 {
+        let origin = [
+            if seed < 8 {
+                i32::MIN + seed % 2
+            } else {
+                seed - 128
+            },
+            60 + seed % 11,
+            if seed < 8 { i32::MAX } else { 128 - seed * 3 },
+        ];
+        let mut trace = 0xcbf29ce484222325_u64;
+        let mut reads = 0;
+        let found = search
+            .find(origin, |pos @ [x, y, z]| {
+                reads += 1;
+                for axis in pos {
+                    trace = (trace ^ u64::from(axis as u32)).wrapping_mul(0x100000001b3);
+                }
+                let id = if seed < 8 {
+                    let radius = seed % 4;
+                    if x == origin[0].wrapping_sub(radius)
+                        && z == origin[2].wrapping_sub(radius)
+                        && y == origin[1].wrapping_sub(radius + 1)
+                        && seed != 7
+                    {
+                        seed / 4
+                    } else {
+                        2
+                    }
+                } else {
+                    let mixed = seed
+                        .wrapping_mul(1664525)
+                        .wrapping_add(x.wrapping_mul(1013904223))
+                        .wrapping_add(y.wrapping_mul(104729))
+                        .wrapping_add(z.wrapping_mul(8191));
+                    let id = mixed.rem_euclid(23);
+                    if id < names.len() as i32 { id } else { 2 }
+                };
+                Some(BlockSample {
+                    name: names[id as usize],
+                    collision_empty: id != 0,
+                })
+            })
+            .unwrap();
+        let result = found.map_or_else(|| "-".to_owned(), |[x, y, z]| format!("{x},{y},{z}"));
+        hash.update(format!("{seed}:{result}:{reads}:{trace:016x}\n"));
+    }
+    // Original tools.getSafeBlockPos on Temurin 25 with the same synthetic worlds.
+    assert_eq!(
+        super::digest_hex(hash),
+        "3b546d47b9db3958ddf76f71dce3b75f0bf56d9ae99dab37c430290f7ac48ba0"
+    );
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
+fn safe_position_uses_changed_bytecode_and_limits_loops() {
+    use super::{BlockSample, prepare_safe_position};
+    use cafebabe::bytecode::Opcode;
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TEST_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let class = bytecode::read_class(fs::File::open(&jar).unwrap()).unwrap();
+    let parsed = cafebabe::parse_class(&class).unwrap();
+    let method = parsed
+        .methods
+        .iter()
+        .find(|m| m.name == "getSafeBlockPos")
+        .unwrap();
+    let body = bytecode::code_body(method).unwrap();
+    let start = body.code.as_ptr() as usize - class.as_ptr() as usize;
+    let outer_increment = body
+        .bytecode
+        .as_ref()
+        .unwrap()
+        .opcodes
+        .iter()
+        .find(|(_, opcode)| matches!(opcode, Opcode::Iinc(2, 1)))
+        .unwrap()
+        .0;
+    let from_world = |pos| {
+        let floor = pos == [-1, 58, -1];
+        Some(BlockSample {
+            name: if floor { "stone" } else { "air" },
+            collision_empty: !floor,
+        })
+    };
+    let original = prepare_safe_position(&jar, scratch.path()).unwrap();
+    assert_eq!(
+        original.find([0, 60, 0], from_world).unwrap(),
+        Some([-1, 59, -1])
+    );
+
+    let variant = scratch.path().join("second-shell.jar");
+    let mut changed = class.clone();
+    changed[start] = 0x05; // iconst_2 instead of iconst_1
+    let entry = format!("{}.class", bytecode::CLASS);
+    write_plugin(&variant, &[(&entry, &changed)]);
+    let search = prepare_safe_position(&variant, scratch.path()).unwrap();
+    assert_ne!(original.module, search.module);
+    assert_eq!(search.find([0, 60, 0], from_world).unwrap(), None);
+
+    let variant = scratch.path().join("invalid-local.jar");
+    changed.clone_from(&class);
+    assert_eq!(changed[start + 35], 0x1c); // iload_2
+    changed[start + 35] = 0x2c; // aload_2
+    write_plugin(&variant, &[(&entry, &changed)]);
+    let error = prepare_safe_position(&variant, scratch.path())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("getSafeBlockPos") && error.contains("@35"),
+        "{error}"
+    );
+
+    let variant = scratch.path().join("unframed-branch.jar");
+    changed.clone_from(&class);
+    assert_eq!(changed[start + 27..start + 30], [0x99, 0, 8]);
+    changed[start + 29] = 9; // Existing instruction @36 without a declared frame.
+    write_plugin(&variant, &[(&entry, &changed)]);
+    let error = prepare_safe_position(&variant, scratch.path())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("@36") && error.contains("StackMapTable"),
+        "{error}"
+    );
+
+    let predicate = parsed
+        .methods
+        .iter()
+        .find(|m| m.name == "isBlockPosSafe")
+        .unwrap();
+    let predicate = bytecode::code_body(predicate).unwrap().code;
+    let predicate_start = predicate.as_ptr() as usize - class.as_ptr() as usize;
+    let variant = scratch.path().join("collision-at-other-position.jar");
+    changed.clone_from(&class);
+    assert_eq!(changed[predicate_start + 100], 0x2c);
+    changed[predicate_start + 100] = 0x2a; // Use the origin instead of the sampled floor position.
+    write_plugin(&variant, &[(&entry, &changed)]);
+    let invalid_shape = prepare_safe_position(&variant, scratch.path()).unwrap();
+    let error = invalid_shape.find([0, 60, 0], from_world).unwrap_err();
+    assert!(error.to_string().contains("posición consultada"), "{error}");
+
+    let variant = scratch.path().join("nonterminating-search.jar");
+    changed.clone_from(&class);
+    assert_eq!(
+        changed[start + outer_increment..start + outer_increment + 3],
+        [0x84, 0x02, 0x01]
+    );
+    changed[start + outer_increment + 2] = 0; // keep repeating the first shell
+    write_plugin(&variant, &[(&entry, &changed)]);
+    let search = prepare_safe_position(&variant, scratch.path()).unwrap();
+    let error = search
+        .find([0, 60, 0], |_| {
+            Some(BlockSample {
+                name: "air",
+                collision_empty: true,
+            })
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("límite de ejecución"));
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_BUKKIT_JAR to the original HNoJoinMessage 1.0.0 JAR"]
 fn bukkit_handler_effect_is_determined_by_bytecode() {
     use super::{BukkitEvent, prepare_bukkit};

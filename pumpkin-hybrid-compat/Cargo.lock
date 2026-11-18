@@ -2519,6 +2519,7 @@ dependencies = [
  "pumpkin-command",
  "pumpkin-config",
  "pumpkin-core",
+ "pumpkin-data",
  "pumpkin-hybrid-compat",
  "pumpkin-util",
  "rustls",

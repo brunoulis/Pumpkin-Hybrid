@@ -1,8 +1,10 @@
 mod bukkit;
 mod bytecode;
 mod native;
+mod safe_position;
 
 pub use bukkit::{BukkitEvent, PreparedBukkit, prepare_bukkit};
+pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
 
 use crate::Result;
 use cranelift_codegen::isa::TargetIsa;
@@ -52,7 +54,7 @@ pub fn prepare(jar: &Path, cache: &Path) -> Result<PreparedModule> {
         b"teleport-block-position",
         bytecode::read_class,
         |class, target| native::emit(&bytecode::translate(class)?, target),
-        native::CompiledMethod::load,
+        |path, _| native::CompiledMethod::load(path),
     )?;
     Ok(PreparedModule {
         native,
@@ -67,7 +69,7 @@ fn prepare_cached<T>(
     profile: &[u8],
     read_class: impl FnOnce(File) -> Result<Vec<u8>>,
     emit: impl FnOnce(&[u8], Arc<dyn TargetIsa>) -> Result<Vec<u8>>,
-    load: impl FnOnce(&Path) -> Result<T>,
+    load: impl FnOnce(&Path, &[u8]) -> Result<T>,
 ) -> Result<(T, PathBuf, bool)> {
     let mut archive = File::open(jar)?;
     let jar_hash = digest(&mut archive)?;
@@ -127,7 +129,7 @@ fn prepare_cached<T>(
         fs::rename(declaration, &manifest)?;
     }
 
-    Ok((load(&module)?, module, cache_hit))
+    Ok((load(&module, &class)?, module, cache_hit))
 }
 
 fn has_valid_artifact(library: &Path, manifest: &Path, key: &str) -> Result<bool> {

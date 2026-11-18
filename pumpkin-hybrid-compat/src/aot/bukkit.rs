@@ -100,7 +100,7 @@ pub fn prepare_bukkit(jar: &Path, cache: &Path) -> Result<PreparedBukkit> {
             native::define_status(&mut object, QUIT_SYMBOL, i32::from(quit))?;
             Ok(object.finish().emit()?)
         },
-        Callbacks::load,
+        |path, _| Callbacks::load(path),
     )?;
     Ok(PreparedBukkit {
         callbacks,

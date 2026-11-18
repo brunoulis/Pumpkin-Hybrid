@@ -21,9 +21,10 @@ use pumpkin_core::{
 };
 use pumpkin_hybrid_compat::{
     Result as CompatResult,
-    aot::{self, BukkitEvent, PreparedBukkit, PreparedModule},
+    aot::{self, BlockSample, BukkitEvent, PreparedBukkit, PreparedModule, PreparedSafePosition},
 };
 use pumpkin_util::{
+    math::position::BlockPos,
     permission::{Permission, PermissionDefault},
     text::TextComponent,
 };
@@ -41,6 +42,8 @@ const PLUGIN: &str = "hybrid-aot";
 const BUKKIT_PLUGIN: &str = "HNoJoinMessage";
 const PERMISSION: &str = "hybrid-aot:command.aotblockpos";
 const DESCRIPTION: &str = "Calcula la posición de bloque con el método AOT de Teleport Commands.";
+const SEARCH_PERMISSION: &str = "hybrid-aot:command.aotsafepos";
+const SEARCH_DESCRIPTION: &str = "Busca una posición segura con Teleport Commands AOT.";
 
 pub async fn run() -> CompatResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -76,11 +79,18 @@ pub async fn run() -> CompatResult<()> {
     let cache_dir = directory.join(".aot-cache");
     let module = aot::prepare(&jar, &cache_dir)
         .map_err(|error| format!("AOT en {}: {error}", jar.display()))?;
+    let search = aot::prepare_safe_position(&jar, &cache_dir)
+        .map_err(|error| format!("Búsqueda AOT en {}: {error}", jar.display()))?;
     let mut loaders = vec![Arc::new(PilotLoader {
         jar,
-        module: module.module.clone(),
-        cache_hit: module.cache_hit,
-        instance: Arc::new(Pilot(Arc::new(module))),
+        modules: vec![
+            (module.module.clone(), module.cache_hit),
+            (search.module.clone(), search.cache_hit),
+        ],
+        instance: Arc::new(Pilot {
+            position: Arc::new(module),
+            search: Arc::new(search),
+        }),
         metadata: metadata(PLUGIN, env!("CARGO_PKG_VERSION"), DESCRIPTION),
         claimed: Arc::default(),
     })];
@@ -89,8 +99,7 @@ pub async fn run() -> CompatResult<()> {
             .map_err(|error| format!("AOT Bukkit en {}: {error}", jar.display()))?;
         loaders.push(Arc::new(PilotLoader {
             jar,
-            module: module.module.clone(),
-            cache_hit: module.cache_hit,
+            modules: vec![(module.module.clone(), module.cache_hit)],
             instance: Arc::new(BukkitMessages(Arc::new(module))),
             metadata: metadata(
                 BUKKIT_PLUGIN,
@@ -136,12 +145,14 @@ pub async fn run() -> CompatResult<()> {
             activation?;
             return Err(format!("Pumpkin no pudo activar el módulo AOT {name}").into());
         }
-        let cache = if loader.cache_hit {
-            "reutilizado"
-        } else {
-            "compilado"
-        };
-        tracing::info!("Módulo AOT {cache} en {} ({name})", loader.module.display());
+        for (module, cache_hit) in &loader.modules {
+            let cache = if *cache_hit {
+                "reutilizado"
+            } else {
+                "compilado"
+            };
+            tracing::info!("Módulo AOT {cache} en {} ({name})", module.display());
+        }
     }
     tracing::info!("Pumpkin AOT listo");
     server.start().await;
@@ -172,8 +183,7 @@ fn metadata(name: &str, version: &str, description: &str) -> PluginMetadata {
 
 struct PilotLoader {
     jar: PathBuf,
-    module: PathBuf,
-    cache_hit: bool,
+    modules: Vec<(PathBuf, bool)>,
     instance: Arc<dyn Plugin>,
     metadata: PluginMetadata,
     claimed: Arc<AtomicBool>,
@@ -267,25 +277,38 @@ impl EventHandler<PlayerLeaveEvent> for BukkitMessages {
     }
 }
 
-struct Pilot(Arc<PreparedModule>);
+struct Pilot {
+    position: Arc<PreparedModule>,
+    search: Arc<PreparedSafePosition>,
+}
 
 impl Plugin for Pilot {
     fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            if context
-                .permission_manager
-                .get_permission(PERMISSION)
-                .is_none()
-            {
-                context.register_permission(Permission::new(
-                    PERMISSION,
-                    DESCRIPTION,
-                    PermissionDefault::Allow,
-                ))?;
+            for (permission, description) in [
+                (PERMISSION, DESCRIPTION),
+                (SEARCH_PERMISSION, SEARCH_DESCRIPTION),
+            ] {
+                if context
+                    .permission_manager
+                    .get_permission(permission)
+                    .is_none()
+                {
+                    context.register_permission(Permission::new(
+                        permission,
+                        description,
+                        PermissionDefault::Allow,
+                    ))?;
+                }
             }
             context.register_command(
-                command("aotblockpos", DESCRIPTION).executes(BlockPosition(self.0.clone())),
+                command("aotblockpos", DESCRIPTION).executes(BlockPosition(self.position.clone())),
                 PERMISSION,
+            );
+            context.register_command(
+                command("aotsafepos", SEARCH_DESCRIPTION)
+                    .executes(SafePosition(self.search.clone())),
+                SEARCH_PERMISSION,
             );
             Ok(())
         })
@@ -316,6 +339,54 @@ impl CommandExecutor for BlockPosition {
     }
 }
 
+struct SafePosition(Arc<PreparedSafePosition>);
+
+impl CommandExecutor for SafePosition {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        static NO_WORLD: LiteralCommandErrorType =
+            LiteralCommandErrorType::new("La búsqueda AOT necesita un mundo");
+        static FAILED: LiteralCommandErrorType =
+            LiteralCommandErrorType::new("No se pudo consultar el mundo para la búsqueda AOT");
+        let world = context
+            .source
+            .world
+            .as_ref()
+            .ok_or_else(|| NO_WORLD.create_without_context())?;
+        let origin = BlockPos::containing_vec(context.source.position).0;
+        let result = self.0.find([origin.x, origin.y, origin.z], |[x, y, z]| {
+            let position = BlockPos::new(x, y, z);
+            if !world.is_in_height_limit(y) {
+                return Some(BlockSample {
+                    name: "void_air",
+                    collision_empty: true,
+                });
+            }
+            let block = world.get_block_state_if_loaded(&position)?;
+            let kind = pumpkin_data::Block::from_state_id(block.id);
+            // shortcut: moving-piston geometry needs a world-aware vanilla collision query.
+            if kind == &pumpkin_data::Block::MOVING_PISTON {
+                return None;
+            }
+            Some(BlockSample {
+                name: kind.name,
+                collision_empty: block.collision_shapes.is_empty(),
+            })
+        });
+        let message = match result {
+            Ok(Some([x, y, z])) => format!("AOT SafeBlockPos {x} {y} {z}"),
+            Ok(None) => "AOT SafeBlockPos sin resultado".to_owned(),
+            Err(error) => {
+                tracing::debug!("Error de búsqueda AOT: {error}");
+                return Err(FAILED.create_without_context());
+            }
+        };
+        context
+            .source
+            .send_feedback(TextComponent::text(message), false);
+        Ok(i32::from(result.is_ok_and(|pos| pos.is_some())))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,8 +398,7 @@ mod tests {
     async fn loader_claim_prevents_duplicate_activation_until_unload() {
         let loader = PilotLoader {
             jar: PathBuf::from("test.jar"),
-            module: PathBuf::new(),
-            cache_hit: true,
+            modules: Vec::new(),
             instance: Arc::new(TestPlugin),
             metadata: metadata("test", "1", ""),
             claimed: Arc::default(),

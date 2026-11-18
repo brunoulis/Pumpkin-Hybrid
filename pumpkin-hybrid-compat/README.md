@@ -14,7 +14,7 @@ cargo build --locked --release -p pumpkin-hybrid-compat -p pumpkin-hybrid-host
 
 `prepare-aot` descarga los dos JAR originales en los directorios `mods/` y `plugins/` de la instancia. Comprueba el SHA-256 de cada archivo y verifica los existentes al repetir. `run-aot` vuelve a verificar los hashes y arranca el host en ese directorio. Usa la configuración normal de Pumpkin con los plugins habilitados. La primera ejecución necesita `cc` para enlazar los módulos y escribe el resultado en `.aot-cache/`. [Versiones y hashes fijados](aot-artifacts.lock)
 
-La consola admite `execute positioned -0.01 49.5 44.999 run aotblockpos`, que devuelve `AOT BlockPos -1 50 44`. En el cliente, `/aotblockpos` calcula la posición de bloque del origen del comando.
+La consola admite `execute positioned -0.01 49.5 44.999 run aotblockpos`, que devuelve `AOT BlockPos -1 50 44`. En el cliente, `/aotblockpos` calcula la posición de bloque del origen del comando y `/aotsafepos` busca un destino en los bloques cargados. La búsqueda devuelve las coordenadas al jugador. [Alcance de las consultas del mundo](docs/hybrid/AOT.md#búsqueda-nativa-con-lecturas-del-mundo)
 
 También puedes pasar rutas explícitas al host desde el directorio de instancia. El argumento `--bukkit` es opcional.
 
