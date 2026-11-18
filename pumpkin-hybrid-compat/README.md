@@ -25,9 +25,11 @@ También puedes pasar rutas explícitas al host desde el directorio de instancia
 
 Con un jugador conectado, `/worldspawn` busca una posición segura alrededor del punto de aparición del Overworld y pide a Pumpkin que mueva al jugador. `/worldspawn true` solicita el punto de aparición directamente. La búsqueda necesita que las zonas consultadas estén cargadas. [Prueba de /worldspawn](docs/hybrid/AOT.md#worldspawn-en-pumpkin)
 
+`/sethome <nombre>` guarda un hogar. `/home` vuelve al primer hogar guardado y `/home <nombre>` selecciona otro. El almacenamiento usa `TeleportCommands/storage.json` dentro de la carpeta del mundo de la instancia. Un hogar predeterminado existente se lee desde ese archivo. [Persistencia y alcance](docs/hybrid/AOT.md#hogares-persistentes-en-pumpkin)
+
 Para incorporar CommandBlocker 1.7.2, añade `--command-blocker` tanto a `prepare-aot` como a `run-aot`. La configuración de ejemplo bloquea `/worldspawn` para jugadores sin permiso de excepción. Puedes editar `plugins/CommandBlocker/config.yml` en la instancia y reiniciar. [Configuración y alcance](docs/hybrid/AOT.md#autorización-de-worldspawn-con-commandblocker)
 
-Para aplicar cambios en un JAR, reinicia la instancia. Pumpkin suprime los anuncios de entrada y salida según el resultado del ELF de HNoJoinMessage. `plugin unload HNoJoinMessage` restaura los anuncios durante esa ejecución. Los demás comandos de Teleport Commands, los permisos Bukkit y la persistencia de hogares siguen en la hoja de ruta. [JAR de Teleport Commands](https://cdn.modrinth.com/data/3ne670on/versions/EDcoFIQF/teleport_commands-merged-26.3-v1.3.5.jar) · [JAR de HNoJoinMessage](https://cdn.modrinth.com/data/epuCx51k/versions/TUxQOobU/HNoJoinMessage-1.0.0.jar) · [Alcance del piloto](docs/hybrid/AOT.md)
+Para aplicar cambios en un JAR, reinicia la instancia. Pumpkin suprime los anuncios de entrada y salida según el resultado del ELF de HNoJoinMessage. `plugin unload HNoJoinMessage` restaura los anuncios durante esa ejecución. La ampliación a más comandos y a otras APIs de plugins sigue en la hoja de ruta. [JAR de Teleport Commands](https://cdn.modrinth.com/data/3ne670on/versions/EDcoFIQF/teleport_commands-merged-26.3-v1.3.5.jar) · [JAR de HNoJoinMessage](https://cdn.modrinth.com/data/epuCx51k/versions/TUxQOobU/HNoJoinMessage-1.0.0.jar) · [Alcance del piloto](docs/hybrid/AOT.md)
 
 ## Instancia Java de referencia
 

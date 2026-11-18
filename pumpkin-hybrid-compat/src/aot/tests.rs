@@ -6,6 +6,32 @@ use std::{
 };
 
 #[test]
+#[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
+fn home_module_matches_first_home_and_destination_rules() {
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TEST_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let home = super::prepare_homes(&jar, scratch.path()).unwrap();
+    assert_eq!(home.literals(), ["sethome", "home"]);
+    assert!(!home.becomes_default(0));
+    assert!(home.becomes_default(1));
+    assert!(!home.becomes_default(2));
+    assert_eq!(home.destination(true, [1, 65, -3], [1, 65, -3]), None);
+    assert_eq!(
+        home.destination(false, [1, 65, -3], [1, 65, -3]),
+        Some([1.5, 65.0, -2.5])
+    );
+    assert_eq!(
+        home.destination(true, [2, 65, -3], [1, 65, -3]),
+        Some([1.5, 65.0, -2.5])
+    );
+    assert!(
+        super::prepare_homes(&jar, scratch.path())
+            .unwrap()
+            .cache_hit
+    );
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_BLOCKER_JAR to CommandBlocker 1.7.2"]
 fn command_blocker_controls_label_arguments_and_operator_bypass() {
     use super::{CommandFilterMode, prepare_command_blocker};

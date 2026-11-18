@@ -96,17 +96,24 @@ pub async fn run() -> CompatResult<()> {
         .map_err(|error| format!("Búsqueda AOT en {}: {error}", jar.display()))?;
     let world_spawn = aot::prepare_world_spawn(&jar, &cache_dir)
         .map_err(|error| format!("/worldspawn AOT en {}: {error}", jar.display()))?;
+    let homes = aot::prepare_homes(&jar, &cache_dir)
+        .map_err(|error| format!("/home AOT en {}: {error}", jar.display()))?;
+    let home_module = (homes.module.clone(), homes.cache_hit);
+    let position = Arc::new(module);
+    let storage = homes::Homes::open(homes, position.clone(), &config.basic.get_world_path())?;
     let mut loaders = vec![Arc::new(PilotLoader {
         jar,
         modules: vec![
-            (module.module.clone(), module.cache_hit),
+            (position.module.clone(), position.cache_hit),
             (search.module.clone(), search.cache_hit),
             (world_spawn.module.clone(), world_spawn.cache_hit),
+            home_module,
         ],
         instance: Arc::new(Pilot {
-            position: Arc::new(module),
+            position,
             search: Arc::new(search),
             world_spawn: Arc::new(world_spawn),
+            homes: Arc::new(storage),
         }),
         metadata: metadata(PLUGIN, env!("CARGO_PKG_VERSION"), DESCRIPTION),
         claimed: Arc::default(),
@@ -309,6 +316,7 @@ struct Pilot {
     position: Arc<PreparedModule>,
     search: Arc<PreparedSafePosition>,
     world_spawn: Arc<PreparedWorldSpawn>,
+    homes: Arc<homes::Homes>,
 }
 
 impl Plugin for Pilot {
@@ -340,6 +348,7 @@ impl Plugin for Pilot {
                 SEARCH_PERMISSION,
             );
             world_spawn::register(&context, self.world_spawn.clone(), self.search.clone())?;
+            self.homes.register(&context)?;
             Ok(())
         })
     }
@@ -444,4 +453,5 @@ mod tests {
     }
 }
 mod command_blocker;
+mod homes;
 mod world_spawn;

@@ -144,3 +144,15 @@ El perfil admite `Mode` con `BLACKLIST` o `WHITELIST`, hasta 1024 reglas ASCII e
 - El listener original, ejecutado en Temurin 25 con objetos de prueba de Bukkit, y el ELF coincidieron en diez casos. La prueba cubrió coincidencias por argumentos, ambas listas y el permiso de excepción.
 - En Pumpkin 26.3, un cliente Java 26.3 ejecutó `/worldspawn` y sus variantes con argumento y barra adicional. CommandBlocker bloqueó las tres entradas, el cliente recibió el mensaje y el jugador conservó su posición `(14, 250, -8)`. Al conceder permiso de operador, el mismo comando lo movió a `(7, 249, -9)`. Tras retirar ese permiso y descargar el plugin, `/worldspawn` también volvió a funcionar.
 - El host ejecutó cinco ELF, incluidos los de Teleport Commands, HNoJoinMessage y CommandBlocker. En el reinicio los reutilizó con `PATH` vacío y sin `libjvm` cargada en el servidor.
+
+### Hogares persistentes en Pumpkin
+
+El host registra `/sethome <nombre>`, `/home` y `/home <nombre>` a partir de los literales de `home.class` del JAR fijado. La especialización AOT extrae la condición que asigna el primer hogar como predeterminado y los offsets de centrado. El ELF decide si corresponde mover al jugador y devuelve el destino. Pumpkin aplica el movimiento y el host procesa los comandos de hogar en el orden en que se aceptan.
+
+El host lee el formato original `TeleportCommands/storage.json` dentro del mundo. Las escrituras se ejecutan fuera del tick, sincronizan un archivo temporal y sustituyen el JSON de forma atómica. Se conservan los warps, los demás jugadores y los campos adicionales.
+
+- La prueba diferencial ejecutó los métodos originales con Temurin 25 y objetos de prueba. Verificó el primer hogar como predeterminado, duplicados con distinta capitalización, nombre con espacios, ambos destinos centrados y la respuesta al estar ya en el hogar.
+- Un cliente Minecraft 26.3 comprobó que CommandBlocker podía impedir un guardado. Después guardó dos hogares sobre un JSON generado por la referencia Java, comprobó el rechazo de un duplicado y volvió al hogar nombrado y al predeterminado. Tras reiniciar, repitió ambos movimientos en el Overworld y el JSON conservó los jugadores y warps previos.
+- El host compiló seis ELF en el arranque en frío. Los reutilizó con `PATH` vacío y se comprobó que el proceso servidor carecía de `libjvm` durante los tres arranques. HNoJoinMessage y CommandBlocker se cargaron en la misma instancia.
+
+La prueba en juego cubre el guardado en condiciones normales y el reinicio ordenado. Quedan por verificar el teletransporte entre dimensiones y los efectos del mod. Los comandos para listar, borrar y cambiar el hogar predeterminado quedan pendientes.
