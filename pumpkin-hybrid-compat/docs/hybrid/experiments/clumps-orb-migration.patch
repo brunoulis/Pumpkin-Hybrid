@@ -1,0 +1,225 @@
+diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-core/src/entity/experience_orb.rs
+index 431f2252939c4910c8242734613884ff84886ff2..6f3501bc8ddf4d9702a6f684195d4617d7e5cf9b 100644
+--- a/crates/pumpkin-core/src/entity/experience_orb.rs
++++ b/crates/pumpkin-core/src/entity/experience_orb.rs
+@@ -32,0 +33,3 @@ pub struct ExperienceOrbEntity {
++type OrbDecorator = Box<dyn Fn(ExperienceOrbEntity) -> Arc<dyn EntityBase> + Send + Sync>;
++static ORB_DECORATOR: std::sync::OnceLock<OrbDecorator> = std::sync::OnceLock::new();
++
+@@ -47,0 +51,19 @@ impl ExperienceOrbEntity {
++    /// Install before server startup. The decorator must retain the original entity.
++    pub fn install_decorator(
++        decorator: impl Fn(Self) -> Arc<dyn EntityBase> + Send + Sync + 'static,
++    ) -> bool {
++        ORB_DECORATOR.set(Box::new(decorator)).is_ok()
++    }
++
++    pub const fn value(&self) -> u32 {
++        self.amount
++    }
++
++    pub(crate) fn into_entity(self) -> Arc<dyn EntityBase> {
++        if let Some(decorate) = ORB_DECORATOR.get() {
++            decorate(self)
++        } else {
++            Arc::new(self)
++        }
++    }
++
+@@ -123 +145 @@ impl ExperienceOrbEntity {
+-            let orb = Arc::new(Self::new_with_direction(world, position, direction, i));
++            let orb = Self::new_with_direction(world, position, direction, i).into_entity();
+diff --git a/crates/pumpkin-core/src/entity/type.rs b/crates/pumpkin-core/src/entity/type.rs
+index 51bbab2bb189c2afa0ec66320a779cc895a65637..47605e52c1d971bdcecdf985f307fcc02e77807a 100644
+--- a/crates/pumpkin-core/src/entity/type.rs
++++ b/crates/pumpkin-core/src/entity/type.rs
+@@ -280 +280,3 @@ pub fn from_type(
+-        id if id == EntityType::EXPERIENCE_ORB.id => Arc::new(ExperienceOrbEntity::new(entity, 1)),
++        id if id == EntityType::EXPERIENCE_ORB.id => {
++            ExperienceOrbEntity::new(entity, 1).into_entity()
++        }
+diff --git a/pumpkin-hybrid-compat/Cargo.lock b/pumpkin-hybrid-compat/Cargo.lock
+index d4b3f4dedc605627248a6943ac24b2d19bf9b001..0e9de529faeb5458e7ef367fda3566b025988fb9 100644
+--- a/pumpkin-hybrid-compat/Cargo.lock
++++ b/pumpkin-hybrid-compat/Cargo.lock
+@@ -2591,0 +2592 @@ dependencies = [
++ "pumpkin-nbt",
+diff --git a/pumpkin-hybrid-compat/host/Cargo.toml b/pumpkin-hybrid-compat/host/Cargo.toml
+index a66ccf1f5d0949fc14302fcb26dad9f008f870d0..6e4ca0cd98a008ea1db0954572eb5c9dae89bef3 100644
+--- a/pumpkin-hybrid-compat/host/Cargo.toml
++++ b/pumpkin-hybrid-compat/host/Cargo.toml
+@@ -12,0 +13 @@ pumpkin-data = { path = "../../crates/pumpkin-data" }
++pumpkin-nbt = { path = "../../crates/pumpkin-nbt" }
+diff --git a/pumpkin-hybrid-compat/host/src/server.rs b/pumpkin-hybrid-compat/host/src/server.rs
+index a7d148d575759e3de5b173947be6bcf2a4c1feb8..19f02fcc658ae084c5fabebfeb0f64db96feb67f 100644
+--- a/pumpkin-hybrid-compat/host/src/server.rs
++++ b/pumpkin-hybrid-compat/host/src/server.rs
+@@ -53 +53 @@ pub async fn run() -> CompatResult<()> {
+-    const USAGE: &str = "Uso: pumpkin-hybrid-host <jar-teleport-commands> [--bukkit <jar-hnojoinmessage>] [--command-blocker <jar-commandblocker>]";
++    const USAGE: &str = "Uso: pumpkin-hybrid-host <jar-teleport-commands> [--bukkit <jar-hnojoinmessage>] [--command-blocker <jar-commandblocker>] [--clumps <jar-clumps>]";
+@@ -57,0 +58 @@ pub async fn run() -> CompatResult<()> {
++    let mut clumps = None;
+@@ -65,0 +67,2 @@ pub async fn run() -> CompatResult<()> {
++        } else if flag == "--clumps" && clumps.is_none() {
++            clumps = Some(jar_path(Path::new(path))?);
+@@ -149,0 +153,3 @@ pub async fn run() -> CompatResult<()> {
++    if let Some(jar) = clumps {
++        clumps::install(&jar, &cache_dir)?;
++    }
+@@ -454,0 +461 @@ mod tests {
++mod clumps;
+diff --git a/pumpkin-hybrid-compat/host/src/server/clumps.rs b/pumpkin-hybrid-compat/host/src/server/clumps.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef49c6512e33f4848ab5bbea74485d8aa6d1c779
+--- /dev/null
++++ b/pumpkin-hybrid-compat/host/src/server/clumps.rs
+@@ -0,0 +1,149 @@
++use pumpkin_core::{
++    entity::{Entity, EntityBase, experience_orb::ExperienceOrbEntity, living::LivingEntity, player::Player},
++    server::Server,
++    world::entity_islands::AuditedReach,
++};
++use pumpkin_data::damage::DamageType;
++use pumpkin_hybrid_compat::{
++    Result,
++    aot::{PreparedClumps, prepare_clumps},
++};
++use pumpkin_nbt::compound::NbtCompound;
++use pumpkin_util::math::vector3::Vector3;
++use std::{
++    path::Path,
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, Ordering},
++    },
++};
++
++pub fn install(jar: &Path, cache: &Path) -> Result<()> {
++    let module = Arc::new(prepare_clumps(jar, cache)?);
++    tracing::info!(
++        "Módulo AOT {} en {} (Clumps)",
++        if module.cache_hit {
++            "reutilizado"
++        } else {
++            "compilado"
++        },
++        module.module.display()
++    );
++    if !ExperienceOrbEntity::install_decorator(move |orb| {
++        Arc::new(ClumpsOrb {
++            orb,
++            module: module.clone(),
++            data: Mutex::default(),
++            claimed: AtomicBool::new(false),
++        })
++    }) {
++        return Err("Clumps: ya existe un decorador de orbes".into());
++    }
++    Ok(())
++}
++
++struct ClumpsOrb {
++    orb: ExperienceOrbEntity,
++    module: Arc<PreparedClumps>,
++    data: Mutex<Option<(NbtCompound, i32)>>,
++    claimed: AtomicBool,
++}
++
++impl EntityBase for ClumpsOrb {
++    fn get_living_entity(&self) -> Option<&LivingEntity> {
++        self.orb.get_living_entity()
++    }
++
++    fn get_entity(&self) -> &Entity {
++        self.orb.get_entity()
++    }
++
++    fn audited_reach(&self) -> Option<AuditedReach> {
++        self.orb.audited_reach()
++    }
++
++    fn do_water_splash_effect(&self, caller: &dyn EntityBase) {
++        self.orb.do_water_splash_effect(caller);
++    }
++
++    fn tick(&self, caller: &dyn EntityBase, server: &Server) {
++        self.orb.tick(caller, server);
++    }
++
++    fn damage_with_context(
++        &self,
++        caller: &dyn EntityBase,
++        amount: f32,
++        damage_type: DamageType,
++        position: Option<Vector3<f64>>,
++        source: Option<&dyn EntityBase>,
++        cause: Option<&dyn EntityBase>,
++    ) -> bool {
++        self.orb
++            .damage_with_context(caller, amount, damage_type, position, source, cause)
++    }
++
++    fn get_gravity(&self) -> f64 {
++        self.orb.get_gravity()
++    }
++
++    fn receives_player_touch(&self) -> bool {
++        self.orb.receives_player_touch()
++    }
++
++    fn read_custom_nbt(&self, nbt: &NbtCompound) {
++        self.orb.read_custom_nbt(nbt);
++        let Some(map) = nbt.get_compound("clumpedMap") else {
++            return;
++        };
++        let entries = map
++            .child_tags
++            .iter()
++            .map(|(key, tag)| Some([key.parse::<i32>().ok()?, tag.extract_int()?]))
++            .collect::<Option<Vec<_>>>();
++        let total = entries
++            .map(|entries| self.module.resolve(&entries).0)
++            .unwrap_or_else(|| {
++                tracing::warn!("Clumps: clumpedMap contiene una clave o cantidad inválida");
++                nbt.get_short("Value").map_or(0, i32::from)
++            });
++        *self.data.lock().expect("Clumps orb data") = Some((map.clone(), total));
++    }
++
++    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
++        self.orb.write_custom_nbt(nbt);
++        if let Some((map, total)) = &*self.data.lock().expect("Clumps orb data") {
++            nbt.put_short("Value", *total as i16);
++            nbt.put_compound("clumpedMap", map.clone());
++        }
++    }
++
++    fn cast_any(&self) -> &dyn std::any::Any {
++        self
++    }
++
++    fn on_player_collision(&self, player: &Arc<Player>) {
++        let total = self
++            .data
++            .lock()
++            .expect("Clumps orb data")
++            .as_ref()
++            .map(|(_, total)| *total);
++        let Some(total) = total else {
++            return self.orb.on_player_collision(player);
++        };
++        let entity = self.get_entity();
++        if entity.is_removed() || self.claimed.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        if !player.living_entity.pickup(entity, 1) {
++            self.claimed.store(false, Ordering::Release);
++            return;
++        }
++        entity.remove();
++        // shortcut: the migration trial covers players without Mending.
++        if total > 0 {
++            player.add_experience_points(total);
++        }
++    }
++}

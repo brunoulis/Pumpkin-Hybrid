@@ -191,3 +191,33 @@ jar --create --file "$ref/mods/clumps-oracle.jar" -C "$oracle/classes" .
 ```
 
 El servidor imprime 264 líneas con el prefijo `CLUMPS_ORACLE` y el resultado de cada entrada. Este paso comprueba el cálculo del valor de un orbe. La fusión, el NBT y la recogida en Pumpkin siguen pendientes. [Contratos de integración](REFERENCE.md#contrato-pendiente-en-pumpkin)
+
+### Migración experimental de un orbe de Clumps
+
+Se probó en una copia aislada de Pumpkin 26.3 con un punto de extensión genérico para decorar orbes al crearlos o cargarlos. El adaptador reside en el host de compatibilidad. Pumpkin lleva el tick, carga y guarda el Anvil y aplica la recogida. El adaptador lee los pares de `clumpedMap` y usa el ELF del JAR fijado para calcular el total. La compilación habitual de Pumpkin Hybrid sigue la API upstream. [Parche reproducible](experiments/clumps-orb-migration.patch)
+
+- El host cargó una copia del mundo de la referencia Fabric 26.3 con un solo orbe fusionado. Al observar su chunk desde un cliente, la consola de Pumpkin leyó `{3: 1, 7: 1}` y `Value: 10s`. El orbe conservó los mismos datos tras un cierre ordenado y un segundo arranque.
+- Teleport Commands y HNoJoinMessage compartieron el proceso con el ELF de Clumps. El host cargó seis ELF en ambos arranques y reutilizó la caché con `PATH` vacío en el segundo. Los mapas de memoria del proceso servidor no contenían `libjvm`.
+- En el segundo arranque, el cliente Minecraft 26.3 pasó de cero experiencia a nivel 1 con 3 puntos tras tocar el orbe. El selector de Pumpkin confirmó que la entidad desapareció.
+
+Para repetir la prueba, ejecuta desde la raíz del worktree de compatibilidad con Rust 1.100.0 y un enlazador C:
+
+```bash
+repo=$(git rev-parse --show-toplevel)
+experiment=$(mktemp -d)
+patch="$repo/pumpkin-hybrid-compat/docs/hybrid/experiments/clumps-orb-migration.patch"
+git worktree add --detach "$experiment/checkout" 29a7498ca
+git -C "$experiment/checkout" apply --index --unidiff-zero "$patch"
+cargo +1.100.0 build --locked --manifest-path "$experiment/checkout/pumpkin-hybrid-compat/Cargo.toml" -p pumpkin-hybrid-host
+```
+
+Prepara una instancia desechable con una **copia** del mundo Fabric después de fusionar y guardar el orbe de la referencia, antes de que un jugador lo recoja. Configura `[world.chunk]` con `type = "anvil"` y ejecuta el host experimental desde el directorio de esa instancia. Pasa las rutas absolutas de los tres JAR fijados.
+
+```bash
+"$experiment/checkout/pumpkin-hybrid-compat/target/debug/pumpkin-hybrid-host" \
+  /ruta/teleport_commands-merged-26.3-v1.3.5.jar \
+  --bukkit /ruta/HNoJoinMessage-1.0.0.jar \
+  --clumps /ruta/Clumps-fabric-26.3-26.3.2.jar
+```
+
+Haz que un cliente observe el chunk desde `8.5 120.2 8.5`, consulta el NBT con los comandos de la referencia y reinicia. Tras volver a conectar, mueve al jugador a `8.5 120.2 1.5` y comprueba su XP. La prueba cubre orbes previamente fusionados y jugadores sin Mending. La fusión de orbes nuevos, Mending y la compatibilidad con otros Mixins siguen pendientes. [Mundo y comandos de referencia](REFERENCE.md#clumps-en-la-referencia-fabric-263)
