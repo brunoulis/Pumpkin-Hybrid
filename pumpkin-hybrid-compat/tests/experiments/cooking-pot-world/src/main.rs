@@ -1,0 +1,348 @@
+use pumpkin_config::{LoadConfiguration, PumpkinConfig};
+use pumpkin_core::block::entities::{
+    BlockEntity, DynamicBlockEntityRegistration, register_dynamic_block_entities,
+};
+use pumpkin_core::data::VanillaData;
+use pumpkin_core::server::Server;
+use pumpkin_core::world::{BlockFlags, World};
+use pumpkin_data::Block;
+use pumpkin_data::block_properties::CampfireLikeProperties;
+use pumpkin_data::block_registry::{
+    BlockDrops, BlockRegistration, PropertyDefinition, PropertyKind, ShapeDefinition,
+};
+use pumpkin_data::item::Item;
+use pumpkin_data::item_registry::ItemRegistration;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_hybrid_compat::{Result, aot};
+use pumpkin_nbt::{NbtCompound, tag::NbtTag};
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+const POT_ID: &str = "farmersdelight:cooking_pot";
+
+struct CookingRuntime {
+    pot: aot::PreparedCookingPot,
+    recipes: aot::CookingRecipes,
+    rice_tag: Vec<String>,
+}
+
+static COOKING: OnceLock<CookingRuntime> = OnceLock::new();
+
+struct FixturePot {
+    position: BlockPos,
+    nbt: Mutex<NbtCompound>,
+}
+
+impl BlockEntity for FixturePot {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self {
+        Self {
+            position,
+            nbt: Mutex::new(nbt.clone()),
+        }
+    }
+
+    fn get_position(&self) -> BlockPos {
+        self.position
+    }
+
+    fn resource_location(&self) -> &'static str {
+        POT_ID
+    }
+
+    fn tick(&self, world: &Arc<World>) {
+        let source = BlockPos::new(self.position.0.x, self.position.0.y - 1, self.position.0.z);
+        let state = world.get_block_state(&source);
+        let source_block = Block::from_state_id(state.id);
+        let heated = [Block::CAMPFIRE.id, Block::SOUL_CAMPFIRE.id].contains(&source_block.id)
+            && CampfireLikeProperties::from_state_id(state.id).lit;
+        let runtime = COOKING
+            .get()
+            .expect("cooking runtime prepared before the world");
+        runtime
+            .pot
+            .tick_nbt(
+                &mut self.nbt.lock().unwrap(),
+                heated,
+                &runtime.recipes,
+                |tag, id| match tag {
+                    "c:crops/rice" => runtime.rice_tag.iter().any(|rice| rice == id),
+                    "minecraft:mushrooms" => {
+                        matches!(id, "minecraft:red_mushroom" | "minecraft:brown_mushroom")
+                    }
+                    _ => false,
+                },
+                |id| {
+                    Item::from_registry_key(id).map(|item| aot::PotItem {
+                        stack_limit: ItemStack::new(1, item).get_max_stack_size(),
+                        remainder: (id == "farmersdelight:cooked_rice").then_some("minecraft:bowl"),
+                    })
+                },
+            )
+            .expect("verified cooking fixture");
+    }
+
+    fn write_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.child_tags
+            .extend(self.nbt.lock().unwrap().child_tags.clone());
+    }
+}
+
+fn register_pot() -> Result<&'static Block> {
+    let enum_property = |name: &str, values: &[&str]| PropertyDefinition {
+        name: name.into(),
+        kind: PropertyKind::Enum(values.iter().map(|value| (*value).into()).collect()),
+    };
+    Ok(Block::register_dynamic(BlockRegistration {
+        key: POT_ID.into(),
+        properties: vec![
+            enum_property("facing", &["north", "south", "west", "east"]),
+            enum_property("support", &["none", "tray", "handle"]),
+            PropertyDefinition {
+                name: "waterlogged".into(),
+                kind: PropertyKind::Bool,
+            },
+        ],
+        default_state: vec![("waterlogged".into(), "false".into())],
+        hardness: 1.0,
+        blast_resistance: 1.0,
+        requires_correct_tool: false,
+        sound_type: "stone".into(),
+        luminance: 0,
+        can_occlude: false,
+        replaceable: false,
+        map_color: 0,
+        collision_shape: ShapeDefinition::Empty,
+        selection_shape: ShapeDefinition::FullCube,
+        connect_rules: Vec::new(),
+        drops: BlockDrops::Nothing,
+        tags: Vec::new(),
+    })?)
+}
+
+fn handled_state(block: &Block) -> pumpkin_data::BlockStateId {
+    let index = block
+        .dynamic_info()
+        .unwrap()
+        .strict_index_from_props(&[("support", "handle")])
+        .unwrap();
+    block.states[usize::from(index)].id
+}
+
+fn add_pot(world: &Arc<World>, block: &Block, x: i32, heated: bool, elapsed: i32) -> BlockPos {
+    let pos = BlockPos::new(x, 150, 1);
+    let heat_source = if heated {
+        Block::CAMPFIRE.default_state.id
+    } else {
+        Block::STONE.default_state.id
+    };
+    world.set_block_state(
+        &BlockPos::new(x, 148, 1),
+        Block::STONE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    world.set_block_state(
+        &BlockPos::new(x, 149, 1),
+        heat_source,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let state = if heated {
+        block.default_state.id
+    } else {
+        handled_state(block)
+    };
+    world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+    assert_eq!(world.get_block_state(&pos).id, state);
+    let stack = |slot, id: &str| {
+        let mut stack = NbtCompound::new();
+        stack.put_byte("Slot", slot);
+        stack.put_string("id", id.to_owned());
+        stack.put_int("count", 2);
+        NbtTag::Compound(stack)
+    };
+    let mut inventory = NbtCompound::new();
+    inventory.put_list(
+        "Items",
+        vec![stack(0, "farmersdelight:rice"), stack(7, "minecraft:bowl")],
+    );
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", POT_ID.to_owned());
+    nbt.put_int("CookTime", elapsed);
+    nbt.put_int("CookTimeTotal", 100);
+    nbt.put_compound("Inventory", inventory);
+    let mut used = NbtCompound::new();
+    used.put_int("farmersdelight:cooking/cooked_rice", 4);
+    nbt.put_compound("RecipesUsed", used);
+    let entity = world
+        .get_block_entity(&pos)
+        .expect("placement creates the registered entity");
+    let pot = entity.as_any().downcast_ref::<FixturePot>().unwrap();
+    *pot.nbt.lock().unwrap() = nbt;
+    pos
+}
+
+fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
+    let mut nbt = NbtCompound::new();
+    world
+        .get_block_entity(&pos)
+        .unwrap()
+        .write_internal(&mut nbt);
+    nbt
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let usage = "cooking-pot-world-test <JAR original> [--reload]";
+    let jar = PathBuf::from(args.next().ok_or(usage)?);
+    let reload = match args.next() {
+        None => false,
+        Some(flag) if flag == "--reload" && args.next().is_none() => true,
+        _ => return Err(usage.into()),
+    };
+    let pot = aot::prepare_cooking_pot(&jar, Path::new(".aot-cache"))?;
+    println!(
+        "ELF: {} (cache hit: {})",
+        pot.module.display(),
+        pot.cache_hit
+    );
+    let recipes = aot::CookingRecipes::load(&jar)?;
+    let rice_tag = aot::CookingRecipes::jar_tag(&jar, "c:crops/rice")?;
+    COOKING
+        .set(CookingRuntime {
+            pot,
+            recipes,
+            rice_tag,
+        })
+        .map_err(|_| "cooking runtime installed twice")?;
+
+    register_pot()?;
+    for (key, stack_limit) in [
+        (POT_ID, 1),
+        ("farmersdelight:rice", 64),
+        ("farmersdelight:cooked_rice", 16),
+    ] {
+        Item::register_dynamic(ItemRegistration {
+            key: key.to_owned(),
+            components: Vec::new(),
+            max_stack_size: Some(stack_limit),
+        })?;
+    }
+    let block = Block::link_dynamic_item(POT_ID, Item::from_registry_key(POT_ID).unwrap().id)?;
+    Item::freeze_dynamic_registry();
+    register_dynamic_block_entities(vec![DynamicBlockEntityRegistration {
+        block,
+        id: POT_ID,
+        create: |nbt, position| {
+            let mut data = nbt.clone();
+            data.put_string("id", POT_ID.to_owned());
+            Arc::new(FixturePot::from_nbt(&data, position))
+        },
+    }])?;
+    Block::freeze_dynamic_registry();
+
+    let mut config = PumpkinConfig::load(&std::env::current_dir()?);
+    config.basic.default_level_name = "cooking-pot-test-world".into();
+    let world_path = config.basic.get_world_path();
+    if reload != world_path.exists() {
+        return Err(format!("Estado inesperado del directorio {}", world_path.display()).into());
+    }
+    config.basic.allow_end = false;
+    config.basic.allow_nether = false;
+    config.advanced.world.chunk = pumpkin_config::chunk::ChunkConfig::Anvil(Default::default());
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    pumpkin_core::init_logger(&config.advanced);
+    let server = Server::new(
+        config.basic,
+        config.advanced,
+        config.telemetry,
+        VanillaData::load(),
+        Vec::new(),
+    )
+    .await?;
+    let world = server.worlds.load()[0].clone();
+    let chunk = Vector2::new(0, 0);
+    world.level.get_or_fetch_chunk(chunk, |_| ()).await;
+    world.forced_chunks.lock().unwrap().insert(chunk);
+    if reload {
+        let hot = BlockPos::new(1, 150, 1);
+        let cold = BlockPos::new(3, 150, 1);
+        assert_eq!(world.get_block_state(&hot).id, block.default_state.id);
+        assert_eq!(world.get_block_state(&cold).id, handled_state(block));
+        let served = read_pot(&world, hot);
+        let cooled = read_pot(&world, cold);
+        let items = served
+            .get_compound("Inventory")
+            .unwrap()
+            .get_list("Items")
+            .unwrap();
+        assert!(items.iter().any(|tag| {
+            let stack = tag.extract_compound().unwrap();
+            stack.get_byte("Slot") == Some(8)
+                && stack.get_string("id") == Some("farmersdelight:cooked_rice")
+        }));
+        assert_eq!(
+            served
+                .get_compound("RecipesUsed")
+                .unwrap()
+                .get_int("farmersdelight:cooking/cooked_rice"),
+            Some(5)
+        );
+        assert_eq!(cooled.get_int("CookTime"), Some(7));
+        server.tick_worlds();
+        assert_eq!(read_pot(&world, hot).get_int("CookTime"), Some(1));
+        assert_eq!(read_pot(&world, cold).get_int("CookTime"), Some(5));
+        world.set_block_state(&cold, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+        assert!(world.get_block_entity(&cold).is_none());
+        println!("WORLD_RELOAD_AND_REPLACEMENT_OK {served}");
+        server.shutdown().await;
+        return Ok(());
+    }
+    let hot = add_pot(&world, block, 1, true, 99);
+    let cold = add_pot(&world, block, 3, false, 9);
+    server.tick_worlds();
+    let served = read_pot(&world, hot);
+    let cooled = read_pot(&world, cold);
+    assert_eq!(served.get_string("id"), Some(POT_ID));
+    assert_eq!(served.get_int("CookTime"), Some(0));
+    assert_eq!(cooled.get_int("CookTime"), Some(7));
+    assert_eq!(
+        served
+            .get_compound("RecipesUsed")
+            .unwrap()
+            .get_int("farmersdelight:cooking/cooked_rice"),
+        Some(5)
+    );
+    let items = served
+        .get_compound("Inventory")
+        .unwrap()
+        .get_list("Items")
+        .unwrap();
+    let slots: Vec<_> = items
+        .iter()
+        .map(|tag| {
+            let stack = tag.extract_compound().unwrap();
+            (
+                stack.get_byte("Slot").unwrap(),
+                stack.get_string("id").unwrap(),
+                stack.get_int("count").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            (0, "farmersdelight:rice", 1),
+            (7, "minecraft:bowl", 1),
+            (8, "farmersdelight:cooked_rice", 1)
+        ]
+    );
+    println!("WORLD_TICK_COOKING_OK {served}");
+    println!("WORLD_TICK_COLD_OK {cooled}");
+    server.shutdown().await;
+    Ok(())
+}

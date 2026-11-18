@@ -270,4 +270,34 @@ PUMPKIN_AOT_FARMERS_JAR=/ruta/FarmersDelight-26.3-3.6.30+refabricated.jar \
   cargo test --locked --lib -- --include-ignored cooking_pot_nbt
 ```
 
-El adaptador admite pilas sin componentes personalizados y recetas cuyos ingredientes se consumen sin dejar recipientes. Las pruebas de inventario se hicieron con arroz y estofado de champiñones. Faltan el registro del bloque y de los ítems y la conexión al tick de Pumpkin. El lector de recetas y el adaptador pueden verificarse sin arrancar el servidor ni instalar una JVM.
+El adaptador admite pilas sin componentes personalizados y recetas cuyos ingredientes se consumen sin dejar recipientes. Las pruebas de inventario se hicieron con arroz y estofado de champiñones. El lector de recetas y el adaptador pueden verificarse sin arrancar el servidor ni instalar una JVM.
+
+### Tick y reinicio en un mundo de Pumpkin
+
+En una copia aislada del [borrador de registros dinámicos](https://github.com/Pumpkin-MC/Pumpkin/pull/3887), el ensayo registra `farmersdelight:cooking_pot`, `farmersdelight:rice` y `farmersdelight:cooked_rice`. El motor crea la entidad al colocar el bloque. El ensayo carga dos inventarios de prueba y ejecuta `Server::tick_worlds`. La entidad consulta el calor de la hoguera y llama al ELF preparado desde el JAR original. Pumpkin guarda la entidad y el chunk en Anvil. [Registro de propiedades](REFERENCE.md#registros-y-paleta-de-la-olla) · [Parche de entidades de bloque](experiments/dynamic-block-entities.patch)
+
+- Sobre la hoguera, un tick llevó `CookTime` de 99 a 0, consumió un arroz y un cuenco, sirvió el arroz cocinado en la ranura 8 y subió el contador de usos de 4 a 5.
+- Sin calor, `CookTime` bajó de 9 a 7. El inventario y el contador conservaron sus valores.
+- Tras reiniciar se recuperaron la salida, el contador, el progreso y `support=handle` de la olla fría. Otro tick hizo avanzar la olla caliente a 1 y enfrió la otra a 5. Al reemplazar la olla fría por aire desapareció su entidad.
+
+El primer proceso compiló el ELF con herramientas de enlace en `PATH`. El reinicio utilizó la caché con `PATH` vacío. El cargador registró el mismo módulo nativo en ambos procesos, sin cargar `libjvm`. El ensayo cubre dos casos de arroz en un mundo sin jugadores. Quedan la configuración Fabric del cliente, la interfaz de la olla y los demás comportamientos del bloque. [Crate de prueba](../../tests/experiments/cooking-pot-world/src/main.rs)
+
+Desde el checkout de `feature/compat-runtime`, sustituye la ruta del JAR por la del [artefacto fijado](REFERENCE.md#tres-mods-en-una-instancia-fabric-263) y ejecuta el ensayo en un directorio nuevo.
+
+```bash
+repo=$(git rev-parse --show-toplevel)
+jar=$(realpath /ruta/al/FarmersDelight-26.3-3.6.30+refabricated.jar)
+trial=$(mktemp -d)
+git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-MC/Pumpkin.git refs/pull/3887/head
+git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
+git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
+compat="$trial/engine/pumpkin-hybrid-compat"
+git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities}.patch
+fixture="$compat/tests/experiments/cooking-pot-world"
+cp "$compat/Cargo.lock" "$fixture/Cargo.lock"
+cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$trial/target"
+mkdir "$trial/run"
+cd "$trial/run"
+"$trial/target/debug/cooking-pot-world-test" "$jar"
+"$trial/target/debug/cooking-pot-world-test" "$jar" --reload
+```

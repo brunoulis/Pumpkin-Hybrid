@@ -1,0 +1,124 @@
+diff --git a/crates/pumpkin-core/src/block/entities/mod.rs b/crates/pumpkin-core/src/block/entities/mod.rs
+index d8433389b..38cf34b30 100644
+--- a/crates/pumpkin-core/src/block/entities/mod.rs
++++ b/crates/pumpkin-core/src/block/entities/mod.rs
+@@ -1,4 +1,7 @@
+-use std::{any::Any, sync::Arc};
++use std::{
++    any::Any,
++    sync::{Arc, OnceLock},
++};
+
+ use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::{Block, block_properties::BLOCK_ENTITY_TYPES};
+@@ -176,6 +179,49 @@ pub fn block_entity_from_generic<T: BlockEntity>(nbt: &NbtCompound) -> T {
+     T::from_nbt(nbt, BlockPos::new(x, y, z))
+ }
+
++pub struct DynamicBlockEntityRegistration {
++    pub block: &'static Block,
++    pub id: &'static str,
++    pub create: fn(&NbtCompound, BlockPos) -> Arc<dyn BlockEntity>,
++}
++
++static DYNAMIC_BLOCK_ENTITIES: OnceLock<Vec<DynamicBlockEntityRegistration>> = OnceLock::new();
++
++/// Installs the factories before loading worlds.
++pub fn register_dynamic_block_entities(
++    entries: Vec<DynamicBlockEntityRegistration>,
++) -> Result<(), &'static str> {
++    for (index, entry) in entries.iter().enumerate() {
++        if !entry.block.is_dynamic()
++            || !entry.id.contains(':')
++            || entry.id.starts_with("minecraft:")
++        {
++            return Err("Dynamic block entities require a dynamic block and a custom resource ID");
++        }
++        if entries[..index]
++            .iter()
++            .any(|other| other.block.id == entry.block.id || other.id == entry.id)
++        {
++            return Err("Duplicate dynamic block entity registration");
++        }
++    }
++    DYNAMIC_BLOCK_ENTITIES
++        .set(entries)
++        .map_err(|_| "Dynamic block entities were already registered")
++}
++
++pub(crate) fn dynamic_block_entity_for(
++    block: &Block,
++) -> Option<&'static DynamicBlockEntityRegistration> {
++    if !block.is_dynamic() {
++        return None;
++    }
++    DYNAMIC_BLOCK_ENTITIES
++        .get()?
++        .iter()
++        .find(|entry| entry.block.id == block.id)
++}
++
+ #[must_use]
+ #[allow(clippy::too_many_lines)]
+ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> {
+@@ -322,7 +368,11 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>>
+         potent_sulfur::PotentSulfurBlockEntity::ID => Some(Arc::new(
+             potent_sulfur::PotentSulfurBlockEntity::from_nbt(nbt, pos),
+         )),
+-        _ => None,
++        _ => DYNAMIC_BLOCK_ENTITIES
++            .get()?
++            .iter()
++            .find(|entry| entry.id == id)
++            .map(|entry| (entry.create)(nbt, pos)),
+     }
+ }
+
+diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
+index 15938581d..382bbd2e4 100644
+--- a/crates/pumpkin-core/src/block/registry.rs
++++ b/crates/pumpkin-core/src/block/registry.rs
+@@ -1247,12 +1247,21 @@ impl BlockRegistry {
+         notify: bool,
+     ) {
+         let state = world.get_block_state(position);
+-        if state.block_entity_type != u16::MAX
++        let dynamic = crate::block::entities::dynamic_block_entity_for(block);
++        if (state.block_entity_type != u16::MAX || dynamic.is_some())
+             && world.get_block_entity(position).is_none()
+-            && let Some(entity) =
+-                crate::block::entities::create_block_entity(state.block_entity_type, *position)
+         {
+-            world.add_block_entity(entity);
++            let entity = if let Some(registration) = dynamic {
++                Some((registration.create)(
++                    &pumpkin_nbt::compound::NbtCompound::new(),
++                    *position,
++                ))
++            } else {
++                crate::block::entities::create_block_entity(state.block_entity_type, *position)
++            };
++            if let Some(entity) = entity {
++                world.add_block_entity(entity);
++            }
+         }
+
+         let pumpkin_block = self.get_pumpkin_block(block.id);
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+index 9715594a7..305e990e4 100644
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -5297,9 +5297,10 @@ impl World {
+         let block_moved = flags.contains(BlockFlags::MOVED);
+
+         if is_new_block
+-            && old_block.default_state.block_entity_type != u16::MAX
+-            && old_block.default_state.block_entity_type
+-                != new_block.default_state.block_entity_type
++            && ((old_block.default_state.block_entity_type != u16::MAX
++                && old_block.default_state.block_entity_type
++                    != new_block.default_state.block_entity_type)
++                || crate::block::entities::dynamic_block_entity_for(old_block).is_some())
+             && let Some(entity) = self.get_block_entity(position)
+         {
+             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {

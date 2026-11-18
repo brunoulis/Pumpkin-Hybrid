@@ -1,0 +1,20 @@
+[package]
+name = "cooking-pot-world-test"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = false
+
+[dependencies]
+pumpkin-hybrid-compat = { path = "../../.." }
+pumpkin-core = { path = "../../../../crates/pumpkin-core" }
+pumpkin-config = { path = "../../../../crates/pumpkin-config" }
+pumpkin-data = { path = "../../../../crates/pumpkin-data" }
+pumpkin-nbt = { path = "../../../../crates/pumpkin-nbt" }
+pumpkin-util = { path = "../../../../crates/pumpkin-util" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
