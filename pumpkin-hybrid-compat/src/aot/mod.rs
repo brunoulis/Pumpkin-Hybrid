@@ -2,9 +2,11 @@ mod bukkit;
 mod bytecode;
 mod native;
 mod safe_position;
+mod world_spawn;
 
 pub use bukkit::{BukkitEvent, PreparedBukkit, prepare_bukkit};
 pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
+pub use world_spawn::{PreparedWorldSpawn, WorldSpawnAction, prepare_world_spawn};
 
 use crate::Result;
 use cranelift_codegen::isa::TargetIsa;

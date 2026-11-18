@@ -21,7 +21,10 @@ use pumpkin_core::{
 };
 use pumpkin_hybrid_compat::{
     Result as CompatResult,
-    aot::{self, BlockSample, BukkitEvent, PreparedBukkit, PreparedModule, PreparedSafePosition},
+    aot::{
+        self, BlockSample, BukkitEvent, PreparedBukkit, PreparedModule, PreparedSafePosition,
+        PreparedWorldSpawn,
+    },
 };
 use pumpkin_util::{
     math::position::BlockPos,
@@ -81,15 +84,19 @@ pub async fn run() -> CompatResult<()> {
         .map_err(|error| format!("AOT en {}: {error}", jar.display()))?;
     let search = aot::prepare_safe_position(&jar, &cache_dir)
         .map_err(|error| format!("Búsqueda AOT en {}: {error}", jar.display()))?;
+    let world_spawn = aot::prepare_world_spawn(&jar, &cache_dir)
+        .map_err(|error| format!("/worldspawn AOT en {}: {error}", jar.display()))?;
     let mut loaders = vec![Arc::new(PilotLoader {
         jar,
         modules: vec![
             (module.module.clone(), module.cache_hit),
             (search.module.clone(), search.cache_hit),
+            (world_spawn.module.clone(), world_spawn.cache_hit),
         ],
         instance: Arc::new(Pilot {
             position: Arc::new(module),
             search: Arc::new(search),
+            world_spawn: Arc::new(world_spawn),
         }),
         metadata: metadata(PLUGIN, env!("CARGO_PKG_VERSION"), DESCRIPTION),
         claimed: Arc::default(),
@@ -280,6 +287,7 @@ impl EventHandler<PlayerLeaveEvent> for BukkitMessages {
 struct Pilot {
     position: Arc<PreparedModule>,
     search: Arc<PreparedSafePosition>,
+    world_spawn: Arc<PreparedWorldSpawn>,
 }
 
 impl Plugin for Pilot {
@@ -310,6 +318,7 @@ impl Plugin for Pilot {
                     .executes(SafePosition(self.search.clone())),
                 SEARCH_PERMISSION,
             );
+            world_spawn::register(&context, self.world_spawn.clone(), self.search.clone())?;
             Ok(())
         })
     }
@@ -353,24 +362,8 @@ impl CommandExecutor for SafePosition {
             .as_ref()
             .ok_or_else(|| NO_WORLD.create_without_context())?;
         let origin = BlockPos::containing_vec(context.source.position).0;
-        let result = self.0.find([origin.x, origin.y, origin.z], |[x, y, z]| {
-            let position = BlockPos::new(x, y, z);
-            if !world.is_in_height_limit(y) {
-                return Some(BlockSample {
-                    name: "void_air",
-                    collision_empty: true,
-                });
-            }
-            let block = world.get_block_state_if_loaded(&position)?;
-            let kind = pumpkin_data::Block::from_state_id(block.id);
-            // shortcut: moving-piston geometry needs a world-aware vanilla collision query.
-            if kind == &pumpkin_data::Block::MOVING_PISTON {
-                return None;
-            }
-            Some(BlockSample {
-                name: kind.name,
-                collision_empty: block.collision_shapes.is_empty(),
-            })
+        let result = self.0.find([origin.x, origin.y, origin.z], |position| {
+            read_block(world, position)
         });
         let message = match result {
             Ok(Some([x, y, z])) => format!("AOT SafeBlockPos {x} {y} {z}"),
@@ -385,6 +378,26 @@ impl CommandExecutor for SafePosition {
             .send_feedback(TextComponent::text(message), false);
         Ok(i32::from(result.is_ok_and(|pos| pos.is_some())))
     }
+}
+
+fn read_block(world: &pumpkin_core::world::World, [x, y, z]: [i32; 3]) -> Option<BlockSample> {
+    let position = BlockPos::new(x, y, z);
+    if !world.is_in_height_limit(y) {
+        return Some(BlockSample {
+            name: "void_air",
+            collision_empty: true,
+        });
+    }
+    let block = world.get_block_state_if_loaded(&position)?;
+    let kind = pumpkin_data::Block::from_state_id(block.id);
+    // shortcut: moving-piston geometry needs a world-aware vanilla collision query.
+    if kind == &pumpkin_data::Block::MOVING_PISTON {
+        return None;
+    }
+    Some(BlockSample {
+        name: kind.name,
+        collision_empty: block.collision_shapes.is_empty(),
+    })
 }
 
 #[cfg(test)]
@@ -409,3 +422,4 @@ mod tests {
         assert!(loader.load(&loader.jar).await.is_ok());
     }
 }
+mod world_spawn;

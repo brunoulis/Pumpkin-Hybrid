@@ -23,7 +23,9 @@ También puedes pasar rutas explícitas al host desde el directorio de instancia
   --bukkit /ruta/HNoJoinMessage-1.0.0.jar
 ```
 
-Para aplicar cambios en un JAR, reinicia la instancia. Pumpkin suprime los anuncios de entrada y salida según el resultado del ELF de HNoJoinMessage. `plugin unload HNoJoinMessage` restaura los anuncios durante esa ejecución. El registro de los comandos propios de Teleport Commands, los permisos Bukkit y la persistencia de hogares siguen en la hoja de ruta. [JAR de Teleport Commands](https://cdn.modrinth.com/data/3ne670on/versions/EDcoFIQF/teleport_commands-merged-26.3-v1.3.5.jar) · [JAR de HNoJoinMessage](https://cdn.modrinth.com/data/epuCx51k/versions/TUxQOobU/HNoJoinMessage-1.0.0.jar) · [Alcance del piloto](docs/hybrid/AOT.md)
+Con un jugador conectado, `/worldspawn` busca una posición segura alrededor del punto de aparición del Overworld y pide a Pumpkin que mueva al jugador. `/worldspawn true` solicita el punto de aparición directamente. La búsqueda necesita que las zonas consultadas estén cargadas. [Prueba de /worldspawn](docs/hybrid/AOT.md#worldspawn-en-pumpkin)
+
+Para aplicar cambios en un JAR, reinicia la instancia. Pumpkin suprime los anuncios de entrada y salida según el resultado del ELF de HNoJoinMessage. `plugin unload HNoJoinMessage` restaura los anuncios durante esa ejecución. Los demás comandos de Teleport Commands, los permisos Bukkit y la persistencia de hogares siguen en la hoja de ruta. [JAR de Teleport Commands](https://cdn.modrinth.com/data/3ne670on/versions/EDcoFIQF/teleport_commands-merged-26.3-v1.3.5.jar) · [JAR de HNoJoinMessage](https://cdn.modrinth.com/data/epuCx51k/versions/TUxQOobU/HNoJoinMessage-1.0.0.jar) · [Alcance del piloto](docs/hybrid/AOT.md)
 
 ## Instancia Java de referencia
 

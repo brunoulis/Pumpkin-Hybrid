@@ -7,6 +7,62 @@ use std::{
 
 #[test]
 #[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
+fn worldspawn_selects_safe_forced_and_already_there_paths() {
+    use super::{WorldSpawnAction, prepare_world_spawn};
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TEST_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let command = prepare_world_spawn(&jar, scratch.path()).unwrap();
+    let spawn = [10, 70, -30];
+    let safe = [8, 71, -31];
+    assert_eq!(command.literal(), "worldspawn");
+    // Results and lookup counts from the original toWorldSpawn on Temurin 25.
+    use WorldSpawnAction::{AlreadyThere, NoSafeLocation, Teleport};
+    let expected = [
+        NoSafeLocation,
+        Teleport([10.5, 70.0, -29.5]),
+        Teleport([8.5, 71.0, -30.5]),
+        Teleport([10.5, 70.0, -29.5]),
+        Teleport([8.5, 71.0, -30.5]),
+        Teleport([10.5, 70.0, -29.5]),
+        AlreadyThere,
+        AlreadyThere,
+    ];
+    for (index, expected) in expected.into_iter().enumerate() {
+        let force = index & 1 != 0;
+        let same_world = index & 2 != 0;
+        let player = if index & 4 == 0 {
+            [-10, 90, 30]
+        } else if force {
+            spawn
+        } else {
+            safe
+        };
+        let mut reads = 0;
+        let result = command
+            .plan(
+                (index != 2).then_some(force),
+                same_world,
+                player,
+                spawn,
+                |at| {
+                    assert_eq!(at, spawn);
+                    reads += 1;
+                    Ok((index != 0).then_some(safe))
+                },
+            )
+            .unwrap();
+        assert_eq!(result, expected, "Java case {index}");
+        assert_eq!(reads, usize::from(!force), "Java case {index}");
+    }
+    let error = command
+        .plan(None, true, safe, spawn, |_| Err("world unavailable".into()))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "world unavailable");
+    assert!(prepare_world_spawn(&jar, scratch.path()).unwrap().cache_hit);
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
 fn safe_position_follows_original_order_and_reads_world() {
     use super::{BlockSample, prepare_safe_position};
 
