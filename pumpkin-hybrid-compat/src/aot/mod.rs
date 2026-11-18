@@ -1,13 +1,18 @@
+mod bukkit;
 mod bytecode;
 mod native;
 
+pub use bukkit::{BukkitEvent, PreparedBukkit, prepare_bukkit};
+
 use crate::Result;
+use cranelift_codegen::isa::TargetIsa;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 #[cfg(test)]
@@ -41,20 +46,45 @@ pub fn execute(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Result<Exec
 }
 
 pub fn prepare(jar: &Path, cache: &Path) -> Result<PreparedModule> {
+    let (native, module, cache_hit) = prepare_cached(
+        jar,
+        cache,
+        b"teleport-block-position",
+        bytecode::read_class,
+        |class, target| native::emit(&bytecode::translate(class)?, target),
+        native::CompiledMethod::load,
+    )?;
+    Ok(PreparedModule {
+        native,
+        module,
+        cache_hit,
+    })
+}
+
+fn prepare_cached<T>(
+    jar: &Path,
+    cache: &Path,
+    profile: &[u8],
+    read_class: impl FnOnce(File) -> Result<Vec<u8>>,
+    emit: impl FnOnce(&[u8], Arc<dyn TargetIsa>) -> Result<Vec<u8>>,
+    load: impl FnOnce(&Path) -> Result<T>,
+) -> Result<(T, PathBuf, bool)> {
     let mut archive = File::open(jar)?;
     let jar_hash = digest(&mut archive)?;
     archive.rewind()?;
-    let class = bytecode::read_class(archive)?;
+    let class = read_class(archive)?;
     let target = native::target()?;
 
     let mut key = Sha256::new();
     key.update(native::ABI_VERSION.to_le_bytes());
     key.update(include_bytes!("../../Cargo.lock"));
+    key.update(Sha256::digest(profile));
     key.update(include_bytes!("bytecode.rs"));
     key.update(include_bytes!("native.rs"));
     key.update(include_bytes!("mod.rs"));
     key.update(jar_hash.as_bytes());
     key.update(Sha256::digest(&class));
+    key.update(target.flags().to_string());
     key.update(target.triple().to_string());
     for flag in target.isa_flags() {
         key.update(flag.to_string());
@@ -76,8 +106,7 @@ pub fn prepare(jar: &Path, cache: &Path) -> Result<PreparedModule> {
     let manifest = directory.join("manifest");
     let cache_hit = has_valid_artifact(&module, &manifest, &key)?;
     if !cache_hit {
-        let function = bytecode::translate(&class)?;
-        let generated = native::emit(&function, target)?;
+        let generated = emit(&class, target)?;
         let staging = tempfile::tempdir_in(&directory)?;
         let object = staging.path().join("module.o");
         let library = staging.path().join("module.so");
@@ -98,12 +127,7 @@ pub fn prepare(jar: &Path, cache: &Path) -> Result<PreparedModule> {
         fs::rename(declaration, &manifest)?;
     }
 
-    let native = native::CompiledMethod::load(&module)?;
-    Ok(PreparedModule {
-        native,
-        module,
-        cache_hit,
-    })
+    Ok((load(&module)?, module, cache_hit))
 }
 
 fn has_valid_artifact(library: &Path, manifest: &Path, key: &str) -> Result<bool> {

@@ -44,16 +44,23 @@ enum Value {
 
 pub fn read_class(jar: impl Read + Seek) -> Result<Vec<u8>> {
     let mut archive = zip::ZipArchive::new(jar)?;
-    let class = archive.by_name(&format!("{CLASS}.class"))?;
+    read_entry(&mut archive, &format!("{CLASS}.class"), 8 * 1024 * 1024)
+}
+
+pub(super) fn read_entry(
+    archive: &mut zip::ZipArchive<impl Read + Seek>,
+    name: &str,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    let entry = archive.by_name(name)?;
     // Bound decompression before giving third-party input to the class file parser.
-    const CLASS_LIMIT: u64 = 8 * 1024 * 1024;
-    if class.size() > CLASS_LIMIT {
-        return Err(format!("{CLASS}.class supera el límite de {CLASS_LIMIT} bytes").into());
+    if entry.size() > limit {
+        return Err(format!("{name} supera el límite de {limit} bytes").into());
     }
-    let mut bytes = Vec::with_capacity(class.size() as usize);
-    class.take(CLASS_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > CLASS_LIMIT {
-        return Err(format!("{CLASS}.class supera el límite de {CLASS_LIMIT} bytes").into());
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("{name} supera el límite de {limit} bytes").into());
     }
     Ok(bytes)
 }
@@ -91,7 +98,9 @@ pub(super) fn method_code<'a, 'bytes>(
     Ok(body)
 }
 
-fn code_body<'a, 'bytes>(method: &'a MethodInfo<'bytes>) -> Result<&'a CodeData<'bytes>> {
+pub(super) fn code_body<'a, 'bytes>(
+    method: &'a MethodInfo<'bytes>,
+) -> Result<&'a CodeData<'bytes>> {
     let mut code = method
         .attributes
         .iter()
@@ -292,6 +301,6 @@ pub fn translate(bytes: &[u8]) -> Result<Function> {
     Err(format!("{CLASS}.{METHOD} termina sin retorno válido").into())
 }
 
-fn matches_member(member: &MemberRef<'_>, class: &str, descriptor: &str) -> bool {
+pub(super) fn matches_member(member: &MemberRef<'_>, class: &str, descriptor: &str) -> bool {
     member.class_name == class && member.name_and_type.descriptor == descriptor
 }

@@ -22,33 +22,41 @@ pub fn target() -> Result<Arc<dyn TargetIsa>> {
     Ok(builder.finish(settings::Flags::new(flags))?)
 }
 
-pub fn emit(function: &Function, target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
+pub(super) fn new_module(target: Arc<dyn TargetIsa>) -> Result<ObjectModule> {
     let mut object = ObjectModule::new(ObjectBuilder::new(
         target,
         "pumpkin_aot",
         cranelift_module::default_libcall_names(),
     )?);
+    define_status(&mut object, ABI_SYMBOL, ABI_VERSION)?;
+    Ok(object)
+}
+
+pub(super) fn define_status(object: &mut ObjectModule, symbol: &str, status: i32) -> Result<()> {
     let mut context = object.make_context();
-    let config = object.target_config();
     context
         .func
         .signature
         .returns
         .push(AbiParam::new(types::I32));
-    let abi = object.declare_function(ABI_SYMBOL, Linkage::Export, &context.func.signature)?;
-    context.func.name = UserFuncName::user(0, abi.as_u32());
-    {
-        let mut frontend = FunctionBuilderContext::new();
-        let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
-        let block = builder.create_block();
-        builder.switch_to_block(block);
-        builder.seal_block(block);
-        let version = builder.ins().iconst(types::I32, i64::from(ABI_VERSION));
-        builder.ins().return_(&[version]);
-        builder.finalize(config);
-    }
-    object.define_function(abi, &mut context)?;
-    object.clear_context(&mut context);
+    let function = object.declare_function(symbol, Linkage::Export, &context.func.signature)?;
+    context.func.name = UserFuncName::user(0, function.as_u32());
+    let mut frontend = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
+    let block = builder.create_block();
+    builder.switch_to_block(block);
+    builder.seal_block(block);
+    let result = builder.ins().iconst(types::I32, i64::from(status));
+    builder.ins().return_(&[result]);
+    builder.finalize(object.target_config());
+    object.define_function(function, &mut context)?;
+    Ok(())
+}
+
+pub fn emit(function: &Function, target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
+    let mut object = new_module(target)?;
+    let mut context = object.make_context();
+    let config = object.target_config();
 
     let pointer = config.pointer_type();
     context
@@ -121,6 +129,20 @@ pub fn emit(function: &Function, target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> 
 }
 
 type Invoke = unsafe extern "C" fn(i32, f64, f64, f64, *mut i32) -> i32;
+pub(super) type Status = unsafe extern "C" fn() -> i32;
+
+pub(super) fn load_library(module: &Path) -> Result<libloading::Library> {
+    // SAFETY: prepare_cached holds the cache lock and has verified the generated ELF.
+    // new_module emits the version export with this signature.
+    unsafe {
+        let library = libloading::Library::new(module)?;
+        let abi = library.get::<Status>(ABI_SYMBOL.as_bytes())?;
+        if abi() != ABI_VERSION {
+            return Err("Versión de ABI AOT incompatible".into());
+        }
+        Ok(library)
+    }
+}
 
 pub struct CompiledMethod {
     function: Invoke,
@@ -129,20 +151,13 @@ pub struct CompiledMethod {
 
 impl CompiledMethod {
     pub fn load(module: &Path) -> Result<Self> {
-        // SAFETY: The caller holds the cache lock and verified the generated ELF checksum.
-        // The generator above emits both exports with these signatures.
-        unsafe {
-            let library = libloading::Library::new(module)?;
-            let abi = library.get::<unsafe extern "C" fn() -> i32>(ABI_SYMBOL.as_bytes())?;
-            if abi() != ABI_VERSION {
-                return Err("Versión de ABI AOT incompatible".into());
-            }
-            let function = *library.get::<Invoke>(INVOKE_SYMBOL.as_bytes())?;
-            Ok(Self {
-                function,
-                _library: library,
-            })
-        }
+        let library = load_library(module)?;
+        // SAFETY: emit creates this symbol with the signature of Invoke.
+        let function = unsafe { *library.get::<Invoke>(INVOKE_SYMBOL.as_bytes())? };
+        Ok(Self {
+            function,
+            _library: library,
+        })
     }
 
     pub fn invoke(&self, input: Option<[f64; 3]>) -> Result<Option<[i32; 3]>> {

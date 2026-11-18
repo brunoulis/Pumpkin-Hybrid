@@ -9,14 +9,19 @@ use pumpkin_core::{
     },
     data::VanillaData,
     plugin::{
-        api::{Context, Plugin, PluginFuture, PluginMetadata},
-        loader::{PluginLoadFuture, PluginLoader, PluginUnloadFuture},
+        BoxFuture, EventHandler,
+        api::{
+            Context, EventPriority, Plugin, PluginFuture, PluginMetadata,
+            player::{player_join::PlayerJoinEvent, player_leave::PlayerLeaveEvent},
+        },
+        loader::{LoaderError, PluginLoadFuture, PluginLoader, PluginUnloadFuture},
     },
+    server::Server,
     stop_server,
 };
 use pumpkin_hybrid_compat::{
     Result as CompatResult,
-    aot::{self, PreparedModule},
+    aot::{self, BukkitEvent, PreparedBukkit, PreparedModule},
 };
 use pumpkin_util::{
     permission::{Permission, PermissionDefault},
@@ -25,53 +30,76 @@ use pumpkin_util::{
 use std::{
     env,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::signal::unix::{SignalKind, signal};
 
 const PLUGIN: &str = "hybrid-aot";
+const BUKKIT_PLUGIN: &str = "HNoJoinMessage";
 const PERMISSION: &str = "hybrid-aot:command.aotblockpos";
 const DESCRIPTION: &str = "Calcula la posición de bloque con el método AOT de Teleport Commands.";
 
 pub async fn run() -> CompatResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [jar] = args.as_slice() else {
-        return Err("Uso: pumpkin-hybrid-host <jar-teleport-commands>".into());
-    };
-    let jar = Path::new(jar).canonicalize()?;
-    if !jar
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("jar"))
-    {
-        return Err("El piloto necesita un archivo .jar de Teleport Commands".into());
-    }
+    let (jar, bukkit) =
+        match args.as_slice() {
+            [jar] => (jar, None),
+            [jar, flag, bukkit] if flag == "--bukkit" => (jar, Some(bukkit)),
+            _ => return Err(
+                "Uso: pumpkin-hybrid-host <jar-teleport-commands> [--bukkit <jar-hnojoinmessage>]"
+                    .into(),
+            ),
+        };
+    let jar = jar_path(Path::new(jar))?;
+    let bukkit = bukkit.map(|path| jar_path(Path::new(path))).transpose()?;
     let directory = env::current_dir()?;
     let config = PumpkinConfig::load(&directory);
     if !config.advanced.plugins.enabled {
         return Err("Activa los plugins de Pumpkin para arrancar el piloto AOT".into());
     }
-    if config
-        .advanced
-        .plugins
-        .overrides
-        .get(PLUGIN)
-        .is_some_and(|plugin| !plugin.enabled)
-    {
-        return Err(format!("El piloto {PLUGIN} está desactivado en pumpkin.toml").into());
+    let names = [Some(PLUGIN), bukkit.as_ref().map(|_| BUKKIT_PLUGIN)];
+    for name in names.into_iter().flatten() {
+        if config
+            .advanced
+            .plugins
+            .overrides
+            .get(name)
+            .is_some_and(|plugin| !plugin.enabled)
+        {
+            return Err(format!("El piloto {name} está desactivado en pumpkin.toml").into());
+        }
     }
 
-    let module = aot::prepare(&jar, &directory.join(".aot-cache"))
+    let cache_dir = directory.join(".aot-cache");
+    let module = aot::prepare(&jar, &cache_dir)
         .map_err(|error| format!("AOT en {}: {error}", jar.display()))?;
-    let cache = if module.cache_hit {
-        "reutilizado"
-    } else {
-        "compilado"
-    };
-    let module_path = module.module.clone();
-    let loader = PilotLoader {
-        jar: jar.clone(),
-        module: Arc::new(module),
-    };
+    let mut loaders = vec![Arc::new(PilotLoader {
+        jar,
+        module: module.module.clone(),
+        cache_hit: module.cache_hit,
+        instance: Arc::new(Pilot(Arc::new(module))),
+        metadata: metadata(PLUGIN, env!("CARGO_PKG_VERSION"), DESCRIPTION),
+        claimed: Arc::default(),
+    })];
+    if let Some(jar) = bukkit {
+        let module = aot::prepare_bukkit(&jar, &cache_dir)
+            .map_err(|error| format!("AOT Bukkit en {}: {error}", jar.display()))?;
+        loaders.push(Arc::new(PilotLoader {
+            jar,
+            module: module.module.clone(),
+            cache_hit: module.cache_hit,
+            instance: Arc::new(BukkitMessages(Arc::new(module))),
+            metadata: metadata(
+                BUKKIT_PLUGIN,
+                "1.0.0",
+                "Disables vanilla join/quit messages.",
+            ),
+            claimed: Arc::default(),
+        }));
+    }
 
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);
@@ -89,28 +117,74 @@ pub async fn run() -> CompatResult<()> {
         config.advanced,
         config.telemetry,
         VanillaData::load(),
-        vec![Arc::new(loader)],
+        loaders
+            .iter()
+            .cloned()
+            .map(|loader| loader as Arc<dyn PluginLoader>)
+            .collect(),
         true,
     )
     .await?;
     let manager = &server.server.plugin_manager;
-    let activation = manager.try_load_plugin(&server.server, &jar).await;
-    if activation.is_err() || !manager.is_plugin_active(PLUGIN) {
-        server.server.stop();
-        server.unload_plugins().await;
-        server.server.shutdown().await;
-        activation?;
-        return Err("Pumpkin no pudo activar el módulo AOT".into());
+    for loader in loaders {
+        let activation = manager.try_load_plugin(&server.server, &loader.jar).await;
+        let name = &loader.metadata.name;
+        if activation.is_err() || !manager.is_plugin_active(name) {
+            server.server.stop();
+            server.unload_plugins().await;
+            server.server.shutdown().await;
+            activation?;
+            return Err(format!("Pumpkin no pudo activar el módulo AOT {name}").into());
+        }
+        let cache = if loader.cache_hit {
+            "reutilizado"
+        } else {
+            "compilado"
+        };
+        tracing::info!("Módulo AOT {cache} en {} ({name})", loader.module.display());
     }
-    tracing::info!("Módulo AOT {cache} en {}", module_path.display());
     tracing::info!("Pumpkin AOT listo");
     server.start().await;
     Ok(())
 }
 
+fn jar_path(path: &Path) -> CompatResult<PathBuf> {
+    let path = path.canonicalize()?;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jar"))
+    {
+        return Err(format!("Se esperaba un archivo .jar: {}", path.display()).into());
+    }
+    Ok(path)
+}
+
+fn metadata(name: &str, version: &str, description: &str) -> PluginMetadata {
+    PluginMetadata {
+        name: name.to_owned(),
+        version: version.to_owned(),
+        authors: Vec::new(),
+        description: description.to_owned(),
+        dependencies: Vec::new(),
+        permissions: Vec::new(),
+    }
+}
+
 struct PilotLoader {
     jar: PathBuf,
-    module: Arc<PreparedModule>,
+    module: PathBuf,
+    cache_hit: bool,
+    instance: Arc<dyn Plugin>,
+    metadata: PluginMetadata,
+    claimed: Arc<AtomicBool>,
+}
+
+struct LoadClaim(Arc<AtomicBool>);
+
+impl Drop for LoadClaim {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl PluginLoader for PilotLoader {
@@ -120,16 +194,17 @@ impl PluginLoader for PilotLoader {
 
     fn load<'a>(&'a self, _path: &'a Path) -> PluginLoadFuture<'a> {
         Box::pin(async move {
-            let plugin: Arc<dyn Plugin> = Arc::new(Pilot(self.module.clone()));
-            let metadata = PluginMetadata {
-                name: PLUGIN.to_owned(),
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-                authors: Vec::new(),
-                description: DESCRIPTION.to_owned(),
-                dependencies: Vec::new(),
-                permissions: Vec::new(),
-            };
-            Ok((plugin, metadata, Box::new(()) as _))
+            if self.claimed.swap(true, Ordering::AcqRel) {
+                return Err(LoaderError::InitializationFailed(format!(
+                    "{} ya está activo o en carga",
+                    self.metadata.name
+                )));
+            }
+            Ok((
+                self.instance.clone(),
+                self.metadata.clone(),
+                Box::new(LoadClaim(self.claimed.clone())) as _,
+            ))
         })
     }
 
@@ -143,6 +218,52 @@ impl PluginLoader for PilotLoader {
 
     fn binding_language(&self, _data: &(dyn std::any::Any + Send + Sync)) -> Option<String> {
         Some("AOT".to_owned())
+    }
+}
+
+struct BukkitMessages(Arc<PreparedBukkit>);
+
+impl Plugin for BukkitMessages {
+    fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let callbacks = Arc::new(BukkitMessages(self.0.clone()));
+            context.register_event::<PlayerJoinEvent, _>(
+                callbacks.clone(),
+                EventPriority::Highest,
+                true,
+            );
+            context.register_event::<PlayerLeaveEvent, _>(callbacks, EventPriority::Highest, true);
+            Ok(())
+        })
+    }
+}
+
+impl BukkitMessages {
+    fn update_announcement(&self, event: BukkitEvent, cancelled: &mut bool) {
+        match self.0.suppresses(event) {
+            Ok(suppress) => *cancelled |= suppress,
+            Err(error) => tracing::error!("Error de ejecución Bukkit AOT: {error}"),
+        }
+    }
+}
+
+impl EventHandler<PlayerJoinEvent> for BukkitMessages {
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerJoinEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.update_announcement(BukkitEvent::Join, &mut event.cancelled) })
+    }
+}
+
+impl EventHandler<PlayerLeaveEvent> for BukkitMessages {
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerLeaveEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.update_announcement(BukkitEvent::Quit, &mut event.cancelled) })
     }
 }
 
@@ -192,5 +313,29 @@ impl CommandExecutor for BlockPosition {
             false,
         );
         Ok(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestPlugin;
+    impl Plugin for TestPlugin {}
+
+    #[tokio::test]
+    async fn loader_claim_prevents_duplicate_activation_until_unload() {
+        let loader = PilotLoader {
+            jar: PathBuf::from("test.jar"),
+            module: PathBuf::new(),
+            cache_hit: true,
+            instance: Arc::new(TestPlugin),
+            metadata: metadata("test", "1", ""),
+            claimed: Arc::default(),
+        };
+        let (_, _, claim) = loader.load(&loader.jar).await.unwrap();
+        assert!(loader.load(&loader.jar).await.is_err());
+        loader.unload(claim).await.unwrap();
+        assert!(loader.load(&loader.jar).await.is_ok());
     }
 }

@@ -6,6 +6,90 @@ use std::{
 };
 
 #[test]
+#[ignore = "set PUMPKIN_AOT_BUKKIT_JAR to the original HNoJoinMessage 1.0.0 JAR"]
+fn bukkit_handler_effect_is_determined_by_bytecode() {
+    use super::{BukkitEvent, prepare_bukkit};
+    use cafebabe::bytecode::Opcode;
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_BUKKIT_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let cache = scratch.path().join("cache");
+    let original = prepare_bukkit(&jar, &cache).unwrap();
+    assert!(!original.cache_hit);
+    assert!(original.suppresses(BukkitEvent::Join).unwrap());
+    assert!(original.suppresses(BukkitEvent::Quit).unwrap());
+    assert!(prepare_bukkit(&jar, &cache).unwrap().cache_hit);
+
+    let source = fs::File::open(&jar).unwrap();
+    let mut archive = zip::ZipArchive::new(source).unwrap();
+    let class_path = "com/hnojoinmessage/HNoJoinMessage.class";
+    let mut class = read_zip_file(&mut archive, class_path);
+    let descriptor = read_zip_file(&mut archive, "plugin.yml");
+    let parsed = cafebabe::parse_class(&class).unwrap();
+    let handler = parsed.methods.iter().find(|m| m.name == "onJoin").unwrap();
+    let body = super::bytecode::code_body(handler).unwrap();
+    let start = body.code.as_ptr() as usize - class.as_ptr() as usize;
+    assert!(matches!(
+        body.bytecode.as_ref().unwrap().opcodes[2].1,
+        Opcode::Invokevirtual(_)
+    ));
+
+    let mut bad = class.clone();
+    bad[start] = 0x03; // iconst_0 instead of aload_1
+    let invalid = scratch.path().join("invalid.jar");
+    write_plugin(&invalid, &[("plugin.yml", &descriptor), (class_path, &bad)]);
+    let error = prepare_bukkit(&invalid, &cache).err().unwrap().to_string();
+    assert!(error.contains("onJoin") && error.contains("@0"), "{error}");
+
+    let paper = scratch.path().join("paper.jar");
+    write_plugin(
+        &paper,
+        &[
+            ("plugin.yml", &descriptor),
+            (class_path, &class),
+            ("paper-plugin.yml", b"name: PaperPlugin\n"),
+        ],
+    );
+    let error = prepare_bukkit(&paper, &cache).err().unwrap().to_string();
+    assert!(error.contains("paper-plugin.yml"), "{error}");
+
+    class[start..start + 5].fill(0); // Replace the setter with nop instructions.
+    let changed = scratch.path().join("changed.jar");
+    write_plugin(
+        &changed,
+        &[("plugin.yml", &descriptor), (class_path, &class)],
+    );
+    let replacement = prepare_bukkit(&changed, &cache).unwrap();
+    assert_ne!(replacement.module, original.module);
+    assert!(!replacement.suppresses(BukkitEvent::Join).unwrap());
+    assert!(replacement.suppresses(BukkitEvent::Quit).unwrap());
+    assert!(original.suppresses(BukkitEvent::Join).unwrap());
+}
+
+fn read_zip_file(archive: &mut zip::ZipArchive<fs::File>, path: &str) -> Vec<u8> {
+    use std::io::Read;
+
+    let mut bytes = Vec::new();
+    archive
+        .by_name(path)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    bytes
+}
+
+fn write_plugin(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut archive = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for &(name, bytes) in entries {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(bytes).unwrap();
+    }
+    archive.finish().unwrap();
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
 fn prepared_method_runs_after_jar_and_cache_are_removed() {
     let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TEST_JAR").unwrap());

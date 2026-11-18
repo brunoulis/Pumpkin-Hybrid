@@ -12,7 +12,14 @@ cargo build --locked -p pumpkin-hybrid-host
 
 Desde el directorio de la instancia, ejecuta el binario compilado con la ruta al JAR original de Teleport Commands 1.3.5 para Minecraft 26.3. Usa la configuración normal de Pumpkin con los plugins habilitados. La primera ejecución necesita `cc` para enlazar el módulo y escribe el resultado en `.aot-cache/`. La consola admite `execute positioned -0.01 49.5 44.999 run aotblockpos`, que devuelve `AOT BlockPos -1 50 44`. En el cliente, `/aotblockpos` calcula la posición de bloque del origen del comando.
 
-El piloto cubre la equivalencia de `roundedBlockPos` y su llamada desde el servidor. El registro de los comandos propios del mod, la persistencia de hogares y los plugins Bukkit nativos siguen en la hoja de ruta. [Detalle del piloto](docs/hybrid/AOT.md)
+Para añadir los callbacks nativos de HNoJoinMessage 1.0.0, arranca desde el mismo directorio de instancia con ambos JAR originales.
+
+```bash
+/ruta/al/binario/pumpkin-hybrid-host /ruta/teleport_commands-merged-26.3-v1.3.5.jar \
+  --bukkit /ruta/HNoJoinMessage-1.0.0.jar
+```
+
+Para aplicar cambios en un JAR, reinicia la instancia. Pumpkin suprime los anuncios de entrada y salida según el resultado del ELF de HNoJoinMessage. `plugin unload HNoJoinMessage` restaura los anuncios durante esa ejecución. El registro de los comandos propios de Teleport Commands, los permisos Bukkit y la persistencia de hogares siguen en la hoja de ruta. [JAR de Teleport Commands](https://cdn.modrinth.com/data/3ne670on/versions/EDcoFIQF/teleport_commands-merged-26.3-v1.3.5.jar) · [JAR de HNoJoinMessage](https://cdn.modrinth.com/data/epuCx51k/versions/TUxQOobU/HNoJoinMessage-1.0.0.jar) · [Alcance del piloto](docs/hybrid/AOT.md)
 
 ## Instancia Java de referencia
 

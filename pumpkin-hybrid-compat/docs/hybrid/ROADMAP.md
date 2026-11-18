@@ -21,7 +21,7 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 ## 2. Primer perfil nativo de juego
 
 - `pumpkin-hybrid-host` incorpora el ELF del piloto al proceso de Pumpkin 26.3. El comando `/aotblockpos` ejercita la lectura de coordenadas del motor y la respuesta al jugador. Los comandos del JAR, sus permisos y su almacenamiento son el siguiente contrato del mod. [Integración AOT](AOT.md)
-- HNoJoinMessage 1.0.0 es el primer caso Bukkit de eventos. Su JAR original y el comportamiento de entrada y salida se verificaron en Paper 26.3. El siguiente hito es generar el módulo nativo de ese plugin y verificar sus eventos junto al método AOT de Teleport Commands en el mismo proceso de Pumpkin. [Referencia y contrato](AOT.md#referencia-para-el-primer-plugin-bukkit)
+- Verificados los callbacks de HNoJoinMessage 1.0.0 junto al método AOT de Teleport Commands en el mismo Pumpkin 26.3. Al descargar el plugin reaparecieron los anuncios. Este caso demuestra eventos de Bukkit y ejecución de ambos módulos. Quedan el flujo nativo de los comandos del mod y la autorización que conecta ambas extensiones. [Prueba con cliente](AOT.md#traducción-del-plugin-y-ejecución-en-pumpkin)
 
 1. Extender el runtime a los objetos, llamadas y bibliotecas del flujo mínimo de comandos. Resolver un JAR Fabric y un JAR Bukkit originales de pivote. Implementar las transformaciones necesarias para esos binarios y sus dependencias antes de compilar.
 2. Conectar ciclo de vida, comandos, permisos y persistencia. Pumpkin valida y ejecuta teletransportes, obtiene la posición y controla el orden de eventos. Las escrituras de cada extensión y las mutaciones del mundo tienen propietarios explícitos.
