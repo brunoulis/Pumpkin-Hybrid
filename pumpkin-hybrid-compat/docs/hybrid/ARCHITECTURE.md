@@ -48,7 +48,7 @@ La simulación ejecuta operaciones sensibles al orden mediante contratos síncro
 | Área | Estado y criterio |
 | --- | --- |
 | Referencias Java | Teleport Commands y LuckPerms se probaron en una JVM de investigación conectada a Pumpkin. Arclight ejecutó los tres mods de referencia con su propio mundo. Los resultados sirven de oráculo de comportamiento. [Piloto](TELEPORT.md) · [Arclight](REFERENCE.md) |
-| Compilación y ABI | El piloto genera y ejecuta un método de un JAR real en un proceso Rust sin JVM. El ABI general y las llamadas nativas que modifican el mundo todavía están por implementar. [Resultado del prototipo](AOT.md) |
+| Compilación y ABI | El piloto genera un método de un JAR real. El host separado lo invoca a través de un comando de Pumpkin que lee la posición del contexto y devuelve el cálculo. El ABI general y las mutaciones del mundo desde módulos todavía están por implementar. [Resultado del prototipo](AOT.md) |
 | Mixins y loaders | Paper difiere de las clases que espera Fabric API. El prototipo observó errores de firma e inyección. Los adaptadores AOT deben partir de clases y mappings del perfil y comprobar que sus efectos puedan reproducirse contra Pumpkin. |
 | Registro de contenido | Los mods de bloques y entidades requieren registrarlos, persistirlos y sincronizarlos con el cliente. La propuesta upstream de registros dinámicos está abierta. Su disponibilidad en el checkout y su cobertura para mods requieren verificación. [Pumpkin #3887](https://github.com/Pumpkin-MC/Pumpkin/pull/3887) |
 | Reproducibilidad | Un cambio en API, mappings, compilador o JAR invalida la parte afectada. Mantener el núcleo upstream sin parches específicos de un cargador o mod y repetir los casos al actualizar. |

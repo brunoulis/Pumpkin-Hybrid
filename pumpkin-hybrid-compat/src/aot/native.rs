@@ -120,26 +120,43 @@ pub fn emit(function: &Function, target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> 
     Ok(object.finish().emit()?)
 }
 
-pub fn invoke(module: &Path, input: Option<[f64; 3]>) -> Result<Option<[i32; 3]>> {
-    type Invoke = unsafe extern "C" fn(i32, f64, f64, f64, *mut i32) -> i32;
-    let present = i32::from(input.is_some());
-    let [x, y, z] = input.unwrap_or_default();
-    let mut output = [0; 3];
+type Invoke = unsafe extern "C" fn(i32, f64, f64, f64, *mut i32) -> i32;
 
-    // SAFETY: The caller holds the cache lock and verified the generated ELF checksum.
-    // Both exports, their signatures and the three output stores are emitted above.
-    let status = unsafe {
-        let library = libloading::Library::new(module)?;
-        let abi = library.get::<unsafe extern "C" fn() -> i32>(ABI_SYMBOL.as_bytes())?;
-        if abi() != ABI_VERSION {
-            return Err("Versión de ABI AOT incompatible".into());
+pub struct CompiledMethod {
+    function: Invoke,
+    _library: libloading::Library,
+}
+
+impl CompiledMethod {
+    pub fn load(module: &Path) -> Result<Self> {
+        // SAFETY: The caller holds the cache lock and verified the generated ELF checksum.
+        // The generator above emits both exports with these signatures.
+        unsafe {
+            let library = libloading::Library::new(module)?;
+            let abi = library.get::<unsafe extern "C" fn() -> i32>(ABI_SYMBOL.as_bytes())?;
+            if abi() != ABI_VERSION {
+                return Err("Versión de ABI AOT incompatible".into());
+            }
+            let function = *library.get::<Invoke>(INVOKE_SYMBOL.as_bytes())?;
+            Ok(Self {
+                function,
+                _library: library,
+            })
         }
-        let compiled = library.get::<Invoke>(INVOKE_SYMBOL.as_bytes())?;
-        compiled(present, x, y, z, output.as_mut_ptr())
-    };
-    match status {
-        0 => Ok(Some(output)),
-        1 => Ok(None),
-        _ => Err(format!("El módulo devolvió un estado AOT desconocido: {status}").into()),
+    }
+
+    pub fn invoke(&self, input: Option<[f64; 3]>) -> Result<Option<[i32; 3]>> {
+        let present = i32::from(input.is_some());
+        let [x, y, z] = input.unwrap_or_default();
+        let mut output = [0; 3];
+
+        // SAFETY: The library lives as long as the function. The generated method
+        // only writes three i32 values to the output pointer.
+        let status = unsafe { (self.function)(present, x, y, z, output.as_mut_ptr()) };
+        match status {
+            0 => Ok(Some(output)),
+            1 => Ok(None),
+            _ => Err(format!("El módulo devolvió un estado AOT desconocido: {status}").into()),
+        }
     }
 }

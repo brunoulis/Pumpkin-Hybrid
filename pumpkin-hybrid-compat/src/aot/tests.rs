@@ -7,6 +7,30 @@ use std::{
 
 #[test]
 #[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
+fn prepared_method_runs_after_jar_and_cache_are_removed() {
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TEST_JAR").unwrap());
+    let instance = tempfile::tempdir().unwrap();
+    let copy = instance.path().join("mod.jar");
+    let cache = instance.path().join("cache");
+    fs::copy(jar, &copy).unwrap();
+
+    let prepared = super::prepare(&copy, &cache).unwrap();
+    fs::remove_file(copy).unwrap();
+    fs::remove_dir_all(cache).unwrap();
+
+    assert_eq!(
+        prepared.invoke(Some([-0.01, -2.5, 44.999])).unwrap(),
+        Some([-1, -2, 44])
+    );
+    assert_eq!(prepared.invoke(None).unwrap(), None);
+    assert_eq!(
+        prepared.invoke(Some([12.5, 49.0, 12.5])).unwrap(),
+        Some([12, 49, 12])
+    );
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
 fn original_jar_matches_java_reference() {
     let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TEST_JAR").unwrap());
     let cache = tempfile::tempdir().unwrap();

@@ -1,17 +1,15 @@
+use pumpkin_hybrid_compat::Result;
+#[cfg(target_os = "linux")]
+use pumpkin_hybrid_compat::aot;
 use std::{
     env,
-    error::Error,
     fs::{self, File},
     io::{self, Write},
     path::Path,
     process::{Command, ExitCode, Stdio},
 };
 
-#[cfg(target_os = "linux")]
-mod aot;
 mod teleport;
-
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const PROFILE: &str = include_str!("../artifacts.lock");
 const PROPERTIES: &str = "server-ip=127.0.0.1\nserver-port=25575\nonline-mode=true\nenable-rcon=false\nenable-query=false\nview-distance=4\nsimulation-distance=4\nmax-players=5\nmotd=Pumpkin Hybrid Compat - NeoForge 1.21.1\n";

@@ -2,6 +2,18 @@
 
 Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR originales de mods y plugins a módulos nativos que ejecute Pumpkin sin JVM. El [prototipo AOT](docs/hybrid/AOT.md) compila un método de Teleport Commands y documenta la prueba diferencial y el comando para repetirla.
 
+## Piloto AOT en Pumpkin 26.3
+
+En Linux, desde este workspace y con Rust 1.100:
+
+```bash
+cargo build --locked -p pumpkin-hybrid-host
+```
+
+Desde el directorio de la instancia, ejecuta el binario compilado con la ruta al JAR original de Teleport Commands 1.3.5 para Minecraft 26.3. Usa la configuración normal de Pumpkin con los plugins habilitados. La primera ejecución necesita `cc` para enlazar el módulo y escribe el resultado en `.aot-cache/`. La consola admite `execute positioned -0.01 49.5 44.999 run aotblockpos`, que devuelve `AOT BlockPos -1 50 44`. En el cliente, `/aotblockpos` calcula la posición de bloque del origen del comando.
+
+El piloto cubre la equivalencia de `roundedBlockPos` y su llamada desde el servidor. El registro de los comandos propios del mod, la persistencia de hogares y los plugins Bukkit nativos siguen en la hoja de ruta. [Detalle del piloto](docs/hybrid/AOT.md)
+
 ## Instancia Java de referencia
 
 El lanzador disponible reproduce un perfil de comparación con **Minecraft Java 1.21.1, NeoForge 21.1.192 y Arclight FeudalKings 1.0.1**.

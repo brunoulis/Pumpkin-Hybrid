@@ -6,6 +6,12 @@ publish = false
 
 [workspace]
 
+members = ["host"]
+default-members = ["."]
+
+[profile.dev]
+debug = false
+
 [target.'cfg(target_os = "linux")'.dependencies]
 cafebabe = "0.9.0"
 cranelift-codegen = { version = "=0.137.1", default-features = false, features = ["std", "host-arch"] }

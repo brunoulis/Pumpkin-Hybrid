@@ -19,7 +19,28 @@ pub struct Execution {
     pub cache_hit: bool,
 }
 
+pub struct PreparedModule {
+    native: native::CompiledMethod,
+    pub module: PathBuf,
+    pub cache_hit: bool,
+}
+
+impl PreparedModule {
+    pub fn invoke(&self, input: Option<[f64; 3]>) -> Result<Option<[i32; 3]>> {
+        self.native.invoke(input)
+    }
+}
+
 pub fn execute(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Result<Execution> {
+    let prepared = prepare(jar, cache)?;
+    Ok(Execution {
+        value: prepared.invoke(input)?,
+        module: prepared.module,
+        cache_hit: prepared.cache_hit,
+    })
+}
+
+pub fn prepare(jar: &Path, cache: &Path) -> Result<PreparedModule> {
     let mut archive = File::open(jar)?;
     let jar_hash = digest(&mut archive)?;
     archive.rewind()?;
@@ -77,9 +98,9 @@ pub fn execute(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Result<Exec
         fs::rename(declaration, &manifest)?;
     }
 
-    let value = native::invoke(&module, input)?;
-    Ok(Execution {
-        value,
+    let native = native::CompiledMethod::load(&module)?;
+    Ok(PreparedModule {
+        native,
         module,
         cache_hit,
     })
