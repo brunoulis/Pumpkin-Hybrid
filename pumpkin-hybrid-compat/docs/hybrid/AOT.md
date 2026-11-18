@@ -280,7 +280,7 @@ En una copia aislada del [borrador de registros dinámicos](https://github.com/P
 - Sin calor, `CookTime` bajó de 9 a 7. El inventario y el contador conservaron sus valores.
 - Tras reiniciar se recuperaron la salida, el contador, el progreso y `support=handle` de la olla fría. Otro tick hizo avanzar la olla caliente a 1 y enfrió la otra a 5. Al reemplazar la olla fría por aire desapareció su entidad.
 
-El primer proceso compiló el ELF con herramientas de enlace en `PATH`. El reinicio utilizó la caché con `PATH` vacío. El cargador registró el mismo módulo nativo en ambos procesos, sin cargar `libjvm`. El crate de prueba cubre dos casos de arroz en un mundo sin jugadores. Otro ensayo confirmó que un cliente Fabric recibe los estados de la olla con un mapa de registros preparado para el piloto. Quedan la generación automática del mapa, la interfaz de la olla y los demás comportamientos del bloque. [Crate de prueba](../../tests/experiments/cooking-pot-world/src/main.rs) · [Conexión Fabric](REFERENCE.md#conexión-experimental-de-un-cliente-fabric)
+El primer proceso compiló el ELF con herramientas de enlace en `PATH`. El reinicio utilizó la caché con `PATH` vacío. El cargador registró el mismo módulo nativo en ambos procesos, sin cargar `libjvm`. El crate de prueba cubre dos casos de arroz en un mundo sin jugadores. En modo servidor también se comprobó que un cliente Fabric recibe los estados de la olla con el mapa generado durante el arranque. Quedan la interfaz de la olla y los demás comportamientos del bloque. [Crate de prueba](../../tests/experiments/cooking-pot-world/src/main.rs) · [Conexión Fabric](REFERENCE.md#conexión-experimental-de-un-cliente-fabric)
 
 Desde el checkout de `feature/compat-runtime`, sustituye la ruta del JAR por la del [artefacto fijado](REFERENCE.md#tres-mods-en-una-instancia-fabric-263) y ejecuta el ensayo en un directorio nuevo.
 
@@ -292,7 +292,7 @@ git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-
 git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
 compat="$trial/engine/pumpkin-hybrid-compat"
-git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities}.patch
+git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync}.patch
 fixture="$compat/tests/experiments/cooking-pot-world"
 cp "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$trial/target"
@@ -301,3 +301,5 @@ cd "$trial/run"
 "$trial/target/debug/cooking-pot-world-test" "$jar"
 "$trial/target/debug/cooking-pot-world-test" "$jar" --reload
 ```
+
+Para reproducir la conexión, usa otro directorio vacío, ejecuta el mismo binario con `"$jar" --serve 25593` y conecta un cliente Minecraft 26.3 con Fabric Loader 0.20.1, Fabric API y el mismo Farmer’s Delight a `127.0.0.1:25593`. El servidor registra el acuse de Fabric. Desde su consola, teletransporta al jugador a `1.5 152 4.5` y consulta `data get block 1 150 1 Inventory`. Las dos ollas están en `1 150 1` y `3 150 1`. El modo de prueba escucha en loopback.

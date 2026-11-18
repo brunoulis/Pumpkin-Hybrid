@@ -1,3 +1,5 @@
+mod serve;
+
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::block::entities::{
     BlockEntity, DynamicBlockEntityRegistration, register_dynamic_block_entities,
@@ -197,11 +199,23 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "cooking-pot-world-test <JAR original> [--reload]";
+    let usage = "cooking-pot-world-test <JAR original> [--reload | --serve <puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
-    let reload = match args.next() {
-        None => false,
-        Some(flag) if flag == "--reload" && args.next().is_none() => true,
+    let (reload, port) = match args.next() {
+        None => (false, None),
+        Some(flag) if flag == "--reload" && args.next().is_none() => (true, None),
+        Some(flag) if flag == "--serve" => {
+            let port = args
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .and_then(|value| value.parse::<u16>().ok())
+                .filter(|port| *port != 0)
+                .ok_or(usage)?;
+            if args.next().is_some() {
+                return Err(usage.into());
+            }
+            (false, Some(port))
+        }
         _ => return Err(usage.into()),
     };
     let pot = aot::prepare_cooking_pot(&jar, Path::new(".aot-cache"))?;
@@ -256,6 +270,9 @@ async fn main() -> Result<()> {
     config.advanced.world.chunk = pumpkin_config::chunk::ChunkConfig::Anvil(Default::default());
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);
+    if let Some(port) = port {
+        return serve::run(config, block, port).await;
+    }
     let server = Server::new(
         config.basic,
         config.advanced,
@@ -264,10 +281,7 @@ async fn main() -> Result<()> {
         Vec::new(),
     )
     .await?;
-    let world = server.worlds.load()[0].clone();
-    let chunk = Vector2::new(0, 0);
-    world.level.get_or_fetch_chunk(chunk, |_| ()).await;
-    world.forced_chunks.lock().unwrap().insert(chunk);
+    let world = load_test_chunk(&server).await;
     if reload {
         let hot = BlockPos::new(1, 150, 1);
         let cold = BlockPos::new(3, 150, 1);
@@ -345,4 +359,12 @@ async fn main() -> Result<()> {
     println!("WORLD_TICK_COLD_OK {cooled}");
     server.shutdown().await;
     Ok(())
+}
+
+async fn load_test_chunk(server: &Server) -> Arc<World> {
+    let world = server.worlds.load()[0].clone();
+    let chunk = Vector2::new(0, 0);
+    world.level.get_or_fetch_chunk(chunk, |_| ()).await;
+    world.forced_chunks.lock().unwrap().insert(chunk);
+    world
 }

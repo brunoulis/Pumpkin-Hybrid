@@ -1,0 +1,155 @@
+diff --git a/crates/pumpkin-core/src/net/java/login/known_packs.rs b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+index 08c790283..32fae210f 100644
+--- a/crates/pumpkin-core/src/net/java/login/known_packs.rs
++++ b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+@@ -1,8 +1,15 @@
+ #[allow(clippy::wildcard_imports)]
+ use super::*;
++use crate::net::java::pending::FabricRegistrySync;
+
+ impl PendingConnection {
+     pub async fn handle_known_packs(&mut self, server: &Server) {
++        let fabric_payload = crate::net::java::FABRIC_REGISTRY_PAYLOAD.get();
++        if fabric_payload.is_some() && self.fabric_registry_sync != FabricRegistrySync::Ready {
++            self.kick(TextComponent::text("Fabric API registry sync is required"))
++                .await;
++            return;
++        }
+         let version = CURRENT_MC_VERSION;
+         let registry = pumpkin_data::registry::Registry::get_synced(version);
+         for reg in &registry {
+@@ -29,6 +36,17 @@ impl PendingConnection {
+             }
+         }
+         self.send_packet_now(&CUpdateTags::new(&tags)).await;
+-        self.send_packet_now(&CFinishConfig).await;
++        if let Some(payload) = fabric_payload {
++            self.fabric_registry_sync = FabricRegistrySync::AwaitingRemap;
++            self.send_packet_now(
++                &pumpkin_protocol::java::client::config::CPluginMessage::new(
++                    "fabric:registry/sync",
++                    payload,
++                ),
++            )
++            .await;
++        } else {
++            self.send_packet_now(&CFinishConfig).await;
++        }
+     }
+ }
+diff --git a/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs b/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs
+index 970de0656..a2667edde 100644
+--- a/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs
++++ b/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs
+@@ -16,6 +16,15 @@ impl PendingConnection {
+             return Some(PacketHandlerResult::Stop);
+         }
+         self.connection_state.store(ConnectionState::Config);
++        if crate::net::java::FABRIC_REGISTRY_PAYLOAD.get().is_some() {
++            self.send_packet_now(
++                &pumpkin_protocol::java::client::config::CPluginMessage::new(
++                    "minecraft:register",
++                    b"fabric:registry/sync/complete",
++                ),
++            )
++            .await;
++        }
+         self.send_packet_now(&server.get_branding()).await;
+
+         if server.advanced_config.server_links.enabled {
+diff --git a/crates/pumpkin-core/src/net/java/mod.rs b/crates/pumpkin-core/src/net/java/mod.rs
+index bd6fc06be..47303ae3a 100644
+--- a/crates/pumpkin-core/src/net/java/mod.rs
++++ b/crates/pumpkin-core/src/net/java/mod.rs
+@@ -1,3 +1,12 @@
++static FABRIC_REGISTRY_PAYLOAD: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
++
++#[doc(hidden)]
++pub fn install_fabric_registry_payload(payload: Box<[u8]>) -> Result<(), &'static str> {
++    FABRIC_REGISTRY_PAYLOAD
++        .set(payload)
++        .map_err(|_| "Fabric registry payload already installed")
++}
++
+ use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
+ use pumpkin_world::level::SyncChunk;
+ use std::net::SocketAddr;
+diff --git a/crates/pumpkin-core/src/net/java/pending.rs b/crates/pumpkin-core/src/net/java/pending.rs
+index 6549a5406..4cb5dfa9a 100644
+--- a/crates/pumpkin-core/src/net/java/pending.rs
++++ b/crates/pumpkin-core/src/net/java/pending.rs
+@@ -60,6 +60,14 @@ const BRAND_CHANNEL_PREFIX: &str = "minecraft:brand";
+ /// on every packet, so a slow but progressing login is never cut off.
+ const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(super) enum FabricRegistrySync {
++    AwaitingChannels,
++    Ready,
++    AwaitingRemap,
++    Finished,
++}
++
+ pub struct PendingConnection {
+     pub id: u64,
+     pub address: SocketAddr,
+@@ -72,6 +80,7 @@ pub struct PendingConnection {
+     pub gameprofile: Option<GameProfile>,
+     pub config: Option<PlayerConfig>,
+     pub brand: Option<String>,
++    pub(super) fabric_registry_sync: FabricRegistrySync,
+     pub packet_limiter: PacketRateLimiter,
+     pub verify_token: Option<[u8; 4]>,
+     pub vine_challenge: Option<[u8; 16]>,
+@@ -107,6 +116,7 @@ impl PendingConnection {
+             gameprofile: None,
+             config: None,
+             brand: None,
++            fabric_registry_sync: FabricRegistrySync::AwaitingChannels,
+             packet_limiter,
+             login_started: false,
+             login_success_sent: false,
+@@ -512,6 +522,13 @@ impl PendingConnection {
+                 Ok(None)
+             }
+             id if id == SAcknowledgeFinishConfig::to_id(version) => {
++                if super::FABRIC_REGISTRY_PAYLOAD.get().is_some()
++                    && self.fabric_registry_sync != FabricRegistrySync::Finished
++                {
++                    self.kick(TextComponent::text("Fabric registry sync is incomplete"))
++                        .await;
++                    return Ok(Some(PacketHandlerResult::Stop));
++                }
+                 let Some(profile) = self.gameprofile.clone() else {
+                     return Ok(Some(PacketHandlerResult::Stop));
+                 };
+@@ -594,6 +611,29 @@ impl PendingConnection {
+
+     pub async fn handle_plugin_message(&mut self, plugin_message: SPluginMessage<'_>) {
+         debug!("Handling plugin message");
++        if super::FABRIC_REGISTRY_PAYLOAD.get().is_some() {
++            if plugin_message.channel == "minecraft:register" {
++                if self.fabric_registry_sync == FabricRegistrySync::AwaitingChannels
++                    && plugin_message
++                        .data
++                        .split(|byte| *byte == 0)
++                        .any(|channel| channel == b"fabric:registry/sync")
++                {
++                    self.fabric_registry_sync = FabricRegistrySync::Ready;
++                }
++                return;
++            }
++            if plugin_message.channel == "fabric:registry/sync/complete"
++                && plugin_message.data.is_empty()
++                && self.fabric_registry_sync == FabricRegistrySync::AwaitingRemap
++            {
++                self.fabric_registry_sync = FabricRegistrySync::Finished;
++                tracing::info!("Fabric registry sync acknowledged");
++                self.send_packet_now(&pumpkin_protocol::java::client::config::CFinishConfig)
++                    .await;
++                return;
++            }
++        }
+         if plugin_message.channel.starts_with(BRAND_CHANNEL_PREFIX) {
+             debug!("Got a client brand");
+             match core::str::from_utf8(plugin_message.data) {
