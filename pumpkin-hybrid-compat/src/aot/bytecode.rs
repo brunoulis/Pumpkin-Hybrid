@@ -1,11 +1,14 @@
 use crate::Result;
 use cafebabe::{
-    MethodAccessFlags,
+    FieldAccessFlags, MethodAccessFlags, MethodInfo,
     attributes::{AttributeData, CodeData},
     bytecode::Opcode,
-    constant_pool::MemberRef,
+    constant_pool::{LiteralConstant, Loadable, MemberRef},
 };
-use std::io::{Read, Seek};
+use std::{
+    collections::HashSet,
+    io::{Read, Seek},
+};
 
 pub const CLASS: &str = "dev/mrsnowy/teleport_commands/utils/tools";
 pub const METHOD: &str = "roundedBlockPos";
@@ -41,24 +44,30 @@ enum Value {
 
 pub fn read_class(jar: impl Read + Seek) -> Result<Vec<u8>> {
     let mut archive = zip::ZipArchive::new(jar)?;
-    let mut class = archive.by_name(&format!("{CLASS}.class"))?;
+    let class = archive.by_name(&format!("{CLASS}.class"))?;
     // Bound decompression before giving third-party input to the class file parser.
     const CLASS_LIMIT: u64 = 8 * 1024 * 1024;
     if class.size() > CLASS_LIMIT {
         return Err(format!("{CLASS}.class supera el límite de {CLASS_LIMIT} bytes").into());
     }
     let mut bytes = Vec::with_capacity(class.size() as usize);
-    class.read_to_end(&mut bytes)?;
+    class.take(CLASS_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > CLASS_LIMIT {
+        return Err(format!("{CLASS}.class supera el límite de {CLASS_LIMIT} bytes").into());
+    }
     Ok(bytes)
 }
 
-pub(super) fn method_code(class: &cafebabe::ClassFile<'_>) -> Result<&CodeData<'_>> {
-    if class.this_class.as_str() != CLASS || class.major_version != 69 || class.minor_version != 0 {
+pub(super) fn method_code<'a, 'bytes>(
+    class: &'a cafebabe::ClassFile<'bytes>,
+) -> Result<&'a CodeData<'bytes>> {
+    if &*class.this_class != CLASS || class.major_version != 69 || class.minor_version != 0 {
         return Err(format!("Se esperaba {CLASS} en formato de clases Java 25 sin preview").into());
     }
-    if class.methods.iter().any(|method| method.name == "<clinit>") {
-        return Err(format!("{CLASS} requiere inicialización estática").into());
+    if class.super_class.as_deref() != Some("java/lang/Object") || !class.interfaces.is_empty() {
+        return Err(format!("{CLASS} hereda contratos fuera del perfil AOT").into());
     }
+    verify_initializer(class)?;
     let mut candidates = class
         .methods
         .iter()
@@ -70,6 +79,19 @@ pub(super) fn method_code(class: &cafebabe::ClassFile<'_>) -> Result<&CodeData<'
     if candidates.next().is_some() {
         return Err(format!("{CLASS}.{METHOD} está duplicado").into());
     }
+    if method.access_flags.intersects(
+        MethodAccessFlags::SYNCHRONIZED | MethodAccessFlags::NATIVE | MethodAccessFlags::ABSTRACT,
+    ) {
+        return Err(format!("{CLASS}.{METHOD} declara un método fuera del perfil AOT").into());
+    }
+    let body = code_body(method)?;
+    if body.max_locals == 0 {
+        return Err("El método AOT necesita un local para el argumento".into());
+    }
+    Ok(body)
+}
+
+fn code_body<'a, 'bytes>(method: &'a MethodInfo<'bytes>) -> Result<&'a CodeData<'bytes>> {
     let mut code = method
         .attributes
         .iter()
@@ -78,10 +100,70 @@ pub(super) fn method_code(class: &cafebabe::ClassFile<'_>) -> Result<&CodeData<'
             _ => None,
         });
     let body = code.next().ok_or("Falta el bytecode del método AOT")?;
-    if code.next().is_some() || !body.exception_table.is_empty() || body.max_locals == 0 {
+    if code.next().is_some() || !body.exception_table.is_empty() {
         return Err("El perfil inicial requiere un método con un cuerpo y sin manejadores".into());
     }
     Ok(body)
+}
+
+fn verify_initializer(class: &cafebabe::ClassFile<'_>) -> Result<()> {
+    let mut initializers = class
+        .methods
+        .iter()
+        .filter(|method| method.name == "<clinit>");
+    let Some(initializer) = initializers.next() else {
+        return Ok(());
+    };
+    let reject = || format!("{CLASS}.<clinit>: inicialización estática fuera del perfil");
+    let body = code_body(initializer)?;
+    let instructions = &body.bytecode.as_ref().ok_or_else(reject)?.opcodes;
+    let Some((
+        prefix,
+        [
+            (_, Opcode::Invokestatic(set)),
+            (_, Opcode::Putstatic(field)),
+            (_, Opcode::Return),
+        ],
+    )) = instructions.split_at_checked(instructions.len().saturating_sub(3))
+    else {
+        return Err(reject().into());
+    };
+    // The selected method has no static field reads. Accept only its unused immutable literal set.
+    let fields = class.fields.iter().filter(|candidate| {
+        candidate.name == field.name_and_type.name
+            && candidate.descriptor.to_string() == "Ljava/util/Set;"
+            && candidate.access_flags.contains(
+                FieldAccessFlags::PRIVATE | FieldAccessFlags::STATIC | FieldAccessFlags::FINAL,
+            )
+    });
+    let expected_set_descriptor = format!(
+        "({})Ljava/util/Set;",
+        "Ljava/lang/Object;".repeat(prefix.len())
+    );
+    if initializers.next().is_some()
+        || initializer.descriptor.to_string() != "()V"
+        || !initializer.access_flags.contains(MethodAccessFlags::STATIC)
+        || !(1..=10).contains(&prefix.len())
+        || prefix.len() > usize::from(body.max_stack)
+        || set.name_and_type.name != "of"
+        || !matches_member(set, "java/util/Set", &expected_set_descriptor)
+        || !matches_member(field, CLASS, "Ljava/util/Set;")
+        || fields.count() != 1
+    {
+        return Err(reject().into());
+    }
+    let mut literals = HashSet::new();
+    for (_, opcode) in prefix {
+        let (Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(value)))
+        | Opcode::LdcW(Loadable::LiteralConstant(LiteralConstant::String(value)))) = opcode
+        else {
+            return Err(reject().into());
+        };
+        if !literals.insert(value) {
+            return Err(reject().into());
+        }
+    }
+    Ok(())
 }
 
 pub fn translate(bytes: &[u8]) -> Result<Function> {

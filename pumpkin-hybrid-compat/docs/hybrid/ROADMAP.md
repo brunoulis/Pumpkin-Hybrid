@@ -11,6 +11,8 @@ Cada hito se verifica y queda en un commit de `feature/compat-runtime`. El compi
 
 ## 1. Primer módulo AOT sin JVM
 
+Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport Commands. El prototipo pasa la prueba diferencial, deja evidencia de la carga del ELF y detecta cambios de JAR y corrupción de caché. Los siguientes pasos extienden el compilador hacia el servidor y sirven para verificar invalidación con versiones y opciones adicionales. [Resultado y alcance](AOT.md)
+
 1. Leer el JAR fijado de Teleport Commands y resolver automáticamente un método real con descriptor exacto. Conservar los offsets de bytecode para los diagnósticos.
 2. Verificar la pila, los tipos y la inicialización de objetos del subconjunto de prueba. Traducir a la IR y emitir un objeto con Cranelift.
 3. Publicar el módulo y su manifiesto. Cargar y ejecutar desde un proceso Rust sin `java` ni `libjvm`, mediante la interfaz de compatibilidad versionada.

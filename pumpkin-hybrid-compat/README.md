@@ -1,6 +1,6 @@
 # Pumpkin Hybrid Compat
 
-Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR originales de mods y plugins a módulos nativos que ejecute Pumpkin sin JVM. El [diseño AOT](docs/hybrid/AOT.md) documenta la primera prueba propuesta y los resultados de referencia.
+Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR originales de mods y plugins a módulos nativos que ejecute Pumpkin sin JVM. El [prototipo AOT](docs/hybrid/AOT.md) compila un método de Teleport Commands y documenta la prueba diferencial y el comando para repetirla.
 
 ## Instancia Java de referencia
 

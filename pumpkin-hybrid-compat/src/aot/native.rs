@@ -1,7 +1,7 @@
 use super::bytecode::{Function, Operation};
 use crate::Result;
 use cranelift_codegen::{
-    ir::{AbiParam, InstBuilder, MemFlags, UserFuncName, condcodes::FloatCC, types},
+    ir::{AbiParam, InstBuilder, MemFlagsData, UserFuncName, condcodes::FloatCC, types},
     isa::TargetIsa,
     settings::{self, Configurable},
 };
@@ -29,6 +29,7 @@ pub fn emit(function: &Function, target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> 
         cranelift_module::default_libcall_names(),
     )?);
     let mut context = object.make_context();
+    let config = object.target_config();
     context
         .func
         .signature
@@ -44,12 +45,12 @@ pub fn emit(function: &Function, target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> 
         builder.seal_block(block);
         let version = builder.ins().iconst(types::I32, i64::from(ABI_VERSION));
         builder.ins().return_(&[version]);
-        builder.finalize();
+        builder.finalize(config);
     }
     object.define_function(abi, &mut context)?;
     object.clear_context(&mut context);
 
-    let pointer = object.target_config().pointer_type();
+    let pointer = config.pointer_type();
     context
         .func
         .signature
@@ -108,15 +109,15 @@ pub fn emit(function: &Function, target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> 
         for (value, offset) in function.coordinates.into_iter().zip([0, 4, 8]) {
             builder
                 .ins()
-                .store(MemFlags::new(), values[value], params[4], offset);
+                .store(MemFlagsData::new(), values[value], params[4], offset);
         }
         let success = builder.ins().iconst(types::I32, 0);
         builder.ins().return_(&[success]);
         builder.seal_all_blocks();
-        builder.finalize();
+        builder.finalize(config);
     }
     object.define_function(invoke, &mut context)?;
-    Ok(object.finish()?.emit()?)
+    Ok(object.finish().emit()?)
 }
 
 pub fn invoke(module: &Path, input: Option<[f64; 3]>) -> Result<Option<[i32; 3]>> {

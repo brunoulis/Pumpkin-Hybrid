@@ -27,6 +27,7 @@ pub fn execute(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Result<Exec
     let target = native::target()?;
 
     let mut key = Sha256::new();
+    key.update(native::ABI_VERSION.to_le_bytes());
     key.update(include_bytes!("../../Cargo.lock"));
     key.update(include_bytes!("bytecode.rs"));
     key.update(include_bytes!("native.rs"));
@@ -37,7 +38,7 @@ pub fn execute(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Result<Exec
     for flag in target.isa_flags() {
         key.update(flag.to_string());
     }
-    let key = format!("{:x}", key.finalize());
+    let key = digest_hex(key);
 
     fs::create_dir_all(cache)?;
     let directory = cache.canonicalize()?.join(&key);
@@ -117,7 +118,17 @@ fn digest(mut source: impl Read) -> io::Result<String> {
         }
         hash.update(&buffer[..size]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(digest_hex(hash))
+}
+
+fn digest_hex(hash: Sha256) -> String {
+    use std::fmt::Write;
+
+    let mut output = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(output, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    output
 }
 
 pub fn print_execution(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Result<()> {

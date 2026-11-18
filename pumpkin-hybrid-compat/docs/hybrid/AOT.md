@@ -61,7 +61,7 @@ Ejecuté el método del JAR original con Temurin 25.0.5+8 y las clases vanilla d
 | `-∞, -∞, +∞` | `-2147483648, 0, 2147483647` |
 | Referencia nula | `NullPointerException` |
 
-## Prueba Cranelift propuesta
+## Prueba Cranelift
 
 1. Leer `.class` directamente del JAR fijado y seleccionar el método por descriptor. Registrar clase, offsets, hash del bytecode y el conjunto de importaciones. Los valores de prueba se extraen del oráculo Java. La traducción debe funcionar con una variante del método que cambie una constante o una operación reconocida y produzca el resultado correspondiente.
 2. Bajar la IR mediante Cranelift, emitir un objeto y enlazarlo como módulo nativo. Exportar una entrada con versión, un manifiesto de importaciones y la función. Ejecutarla desde un binario Rust de prueba en un entorno sin `java` ni `libjvm`. Confirmar por símbolos o mapas de proceso que se cargó el módulo emitido.
@@ -69,4 +69,20 @@ Ejecuté el método del JAR original con Temurin 25.0.5+8 y las clases vanilla d
 4. Repetir con caché fría y caliente y registrar tiempo, CPU, RSS, tamaño de artefacto y número de compilaciones. Cambiar JAR, ABI y opciones en ensayos separados. Verificar que una entrada dañada o incompleta se descarta y que el módulo anterior continúa disponible hasta publicar un reemplazo válido.
 5. Tras la prueba del método, ampliar a un efecto del mod que use un servicio real de Pumpkin y a un plugin Java que coexista con él. La cobertura de un método es un hito del compilador. La compatibilidad del servidor se acepta con los criterios de juego del [roadmap](ROADMAP.md).
 
-El estado actual es de diseño y referencia Java comprobada. Está pendiente la emisión y ejecución del módulo Cranelift.
+### Resultado del prototipo
+
+El comando `aot-pilot` en Linux extrae la clase del JAR, verifica la pila del método y emite un objeto con Cranelift 0.137.1. Usa `cc -shared` para producir el ELF, valida su integridad y llama al símbolo `pumpkin_aot_block_pos` desde Rust. El símbolo `pumpkin_aot_abi` identifica el contrato del módulo. El perfil verificado usa Linux x86‑64 y Java 25 solo para generar la referencia diferencial.
+
+```bash
+cargo run --locked -- aot-pilot /ruta/teleport_commands-merged-26.3-v1.3.5.jar .local/aot -0.01 -2.5 44.999
+cargo run --locked -- aot-pilot /ruta/teleport_commands-merged-26.3-v1.3.5.jar .local/aot --null
+PUMPKIN_AOT_TEST_JAR=/ruta/teleport_commands-merged-26.3-v1.3.5.jar \
+  cargo test --locked -- --include-ignored
+```
+
+- El método generado dio los mismos valores y la misma excepción nula que los ocho casos de la tabla. Coincidió también con 548 pruebas frente al JAR original en Temurin, con 512 ternas de bits IEEE 754 aleatorias con semilla Python `2603` y 36 casos vecinos a empates y límites numéricos.
+- Cambiar el primer acceso de `Vec3.x()` a `Vec3.z()` en el bytecode cambió el resultado de `-1,-2,44` a `44,-2,44` y generó otro módulo. Una conversión con pila inválida se rechazó con el offset `@3` sin publicar un binario. Alterar el ELF en caché forzó una reconstrucción y conservó la entrada válida del JAR alternativo.
+- La compilación y la ejecución se realizaron con un entorno sin Java en `PATH`. `LD_DEBUG=files` confirmó la carga de `module.so`. `readelf` confirmó los dos símbolos exportados y la ausencia de dependencias dinámicas de Java en ese ELF. El módulo ocupa 15 000 bytes en ese equipo.
+- Una tanda exploratoria del CLI de desarrollo registró 38,05 ms para el proceso con caché fría y una mediana de 10,08 ms con caché caliente. Incluye lanzamiento, SHA-256, lectura del JAR y carga del módulo. La muestra se tomó durante trabajo concurrente en la máquina y no sirve para comparar rendimiento de servidores.
+
+El ABI del piloto usa un indicador de referencia presente, las tres componentes del valor y un área de salida de tres enteros. `BlockPos` se verifica como objeto sin inicializar en la pila y se materializa como esos enteros. Se verifica que el inicializador estático del JAR se limita a un conjunto privado de cadenas que el método seleccionado no usa. Quedan pendientes la inicialización Java general, los objetos gestionados y la integración con operaciones reales del mundo de Pumpkin. El caché usa directorios locales de confianza y comprueba hash y versión antes de cargar. El módulo sigue siendo código máquina con los permisos del proceso.
