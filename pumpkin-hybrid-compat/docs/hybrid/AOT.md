@@ -93,3 +93,18 @@ El crate `pumpkin-hybrid-host` inicia `PumpkinServer` y registra un adaptador co
 
 - En dos arranques de la misma instancia, la consola devolvió `AOT BlockPos -1 50 44` para `execute positioned -0.01 49.5 44.999 run aotblockpos`. La primera ejecución enlazó el ELF con un `PATH` que contenía solo las herramientas de enlace. La segunda reutilizó el mismo archivo con un `PATH` vacío de ejecutables y conservó su fecha de modificación. Los mapas de ambos procesos mostraron `module.so` y ausencia de `libjvm`.
 - Un cliente Minecraft 26.3 entró en esa instancia Pumpkin tras el reinicio. El chat recibió `AOT BlockPos -1 121 44` al ejecutar `/execute positioned -0.01 120.5 44.999 run aotblockpos`. Pumpkin guardó el mundo y salió normalmente con `stop`.
+
+### Referencia para el primer plugin Bukkit
+
+HNoJoinMessage 1.0.0 es un plugin Bukkit de una clase, compilada para Java 8. Su JAR anuncia `api-version: '1.13'` y su único punto de entrada es `com.hnojoinmessage.HNoJoinMessage`. El JAR de la prueba tiene SHA-256 `4dc6f5b7be8b026304fa70bb6a3f7684b8adb430d4327f3fa0c6cc7dd7314363`. [JAR original](https://cdn.modrinth.com/data/epuCx51k/versions/TUxQOobU/HNoJoinMessage-1.0.0.jar)
+
+La prueba de referencia ejecutó Paper 26.3 build 205 en Temurin 25.0.5. Se conectó y desconectó el mismo cliente Minecraft 26.3 en dos arranques del mismo mundo local. `list` confirmó al jugador en ambos. Con el plugin activo desaparecieron los anuncios de entrada y salida. El chat del cliente y la consola volvieron a mostrar la entrada en el control, y la consola registró también el anuncio de salida. [Paper 26.3 build 205](https://fill-data.papermc.io/v1/objects/a0a58f532f08054ea92eb916d3edb6ed3c86429d77175317304f6e995cce9968/paper-26.3-205.jar)
+
+| Contrato observado con `javap` | Criterio para el piloto nativo |
+| --- | --- |
+| El constructor delega en `JavaPlugin.<init>()`. | Verificar la clase e inicializar su instancia dentro del ciclo de vida de Pumpkin. |
+| `onEnable` llama a `PluginManager.registerEvents(this, this)`. Los dos métodos llevan `@EventHandler(priority = HIGHEST)`. | Resolver el punto de entrada desde `plugin.yml`, validar la API y registrar los callbacks en las posiciones de ejecución equivalentes para el perfil. |
+| En entrada y salida, el bytecode llama al setter del mensaje con `null`. | El ELF decide el efecto. El host aplica la supresión del anuncio y deja intacta la conexión y el mundo. |
+| `onDisable` llama a `HandlerList.unregisterAll(this)`. | Al desactivar el plugin, Pumpkin retira sus registros y los anuncios vuelven a aparecer. |
+
+La prueba del perfil nativo deberá verificar en el mismo arranque la llamada de Teleport Commands y los dos anuncios controlados por el plugin, con ambos ELF presentes en los mapas del proceso. Repetir con caché caliente y variar un método del plugin para demostrar que el bytecode determina su efecto. La traducción y el registro Bukkit siguen pendientes. Este caso fija el primer contrato de eventos antes de abordar los permisos de la instancia híbrida.
