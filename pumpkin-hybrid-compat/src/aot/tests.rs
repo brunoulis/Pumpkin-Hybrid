@@ -6,6 +6,72 @@ use std::{
 };
 
 #[test]
+#[ignore = "set PUMPKIN_AOT_CLUMPS_JAR to the original Clumps Fabric 26.3.2 JAR"]
+fn clumps_reduce_matches_java_empty_overflow_and_positive_cases() {
+    use sha2::{Digest, Sha256};
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CLUMPS_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let clumps = super::prepare_clumps(&jar, scratch.path()).unwrap();
+    assert!(!clumps.cache_hit);
+    for (entries, result) in [
+        (&[][..], (1, true)),
+        (&[[3, 1], [7, 1]], (10, true)),
+        (&[[3, 8], [7, 1]], (31, true)),
+        (&[[i32::MAX, 2]], (-2, false)),
+        (&[[i32::MAX, 1], [1, 1]], (i32::MIN, false)),
+        (&[[i32::MAX, 2], [3, 1]], (1, true)),
+        (&[[1, -1], [-1, -1]], (0, false)),
+        (&[[0, 10]], (0, false)),
+    ] {
+        assert_eq!(clumps.resolve(entries), result, "{entries:?}");
+    }
+    let mut hash = Sha256::new();
+    for seed in 0_u32..256 {
+        let entries = (0..seed % 17)
+            .map(|index| {
+                let value = 0x9e3779b9_u32.wrapping_mul(seed + 1).rotate_left(index * 3) ^ index;
+                let count = 1664525_u32
+                    .wrapping_mul(seed + 1)
+                    .wrapping_add(1013904223_u32.wrapping_mul(index + 1));
+                (value as i32, count as i32)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(value, count)| [value, count])
+            .collect::<Vec<_>>();
+        let (total, positive) = clumps.resolve(&entries);
+        hash.update(format!("{seed}:{total}:{positive}\n"));
+    }
+    // Actual Clumps Mixin on Fabric with the oracle from tests/fixtures/ClumpsOracle.java.
+    assert_eq!(
+        super::digest_hex(hash),
+        "db5ffb94fd7111953ebc20fd05021c207866c8f3002db26c66ead71cb3ecf605"
+    );
+    let warm = super::prepare_clumps(&jar, scratch.path()).unwrap();
+    assert_eq!(warm.module, clumps.module);
+    assert!(warm.cache_hit);
+    assert_eq!(warm.resolve(&[[3, 1], [7, 1]]), (10, true));
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_CLUMPS_JAR to the original Clumps Fabric 26.3.2 JAR"]
+fn clumps_rejects_changed_class_before_publishing() {
+    const ENTRY: &str = "com/blamejared/clumps/mixin/MixinExperienceOrb.class";
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CLUMPS_JAR").unwrap());
+    let mut archive = zip::ZipArchive::new(fs::File::open(jar).unwrap()).unwrap();
+    let mut class = bytecode::read_entry(&mut archive, ENTRY, 128 * 1024).unwrap();
+    *class.last_mut().unwrap() ^= 1;
+    let scratch = tempfile::tempdir().unwrap();
+    let changed = scratch.path().join("changed.jar");
+    write_plugin(&changed, &[(ENTRY, &class)]);
+    let cache = scratch.path().join("cache");
+    let error = super::prepare_clumps(&changed, &cache).err().unwrap();
+    assert!(error.to_string().contains("fuera del perfil AOT"));
+    assert!(!cache.exists());
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
 fn home_module_matches_first_home_and_destination_rules() {
     let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TEST_JAR").unwrap());

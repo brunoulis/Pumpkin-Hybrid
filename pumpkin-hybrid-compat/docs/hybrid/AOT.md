@@ -156,3 +156,38 @@ El host lee el formato original `TeleportCommands/storage.json` dentro del mundo
 - El host compiló seis ELF en el arranque en frío. Los reutilizó con `PATH` vacío y se comprobó que el proceso servidor carecía de `libjvm` durante los tres arranques. HNoJoinMessage y CommandBlocker se cargaron en la misma instancia.
 
 La prueba en juego cubre el guardado en condiciones normales y el reinicio ordenado. Quedan por verificar el teletransporte entre dimensiones y los efectos del mod. Los comandos para listar, borrar y cambiar el hogar predeterminado quedan pendientes.
+
+### Reducción de experiencia de Clumps
+
+El compilador lee `MixinExperienceOrb.class` del JAR Fabric 26.3.2 fijado en la referencia. Resuelve los sitios `invokedynamic` de `clumps$resolve` mediante `BootstrapMethods`, identifica la multiplicación del mapeador y el acumulador `Integer.sum`, y emite un bucle `i32` con Cranelift. El ELF devuelve el total con el desbordamiento de Java, el valor por defecto para un mapa vacío y el resultado de la comparación con cero. El ABI recibe pares de valor y cantidad con claves distintas. [Artefactos fijados](REFERENCE.md#clumps-en-la-referencia-fabric-263)
+
+El oráculo invoca el Mixin aplicado a un `ExperienceOrb` real de Fabric 26.3 en Temurin 25.0.5. El ELF coincidió en 264 casos, incluidos el mapa vacío, la suma de orbes de 3 y 7 XP y los desbordamientos del producto y del acumulador. La prueba Rust compara también el SHA-256 de la traza generada por el oráculo para los 256 mapas deterministas. [Oráculo Java](../../tests/fixtures/ClumpsOracle.java)
+
+```bash
+JAR=/ruta/Clumps-fabric-26.3-26.3.2.jar
+cargo run --locked -- aot-clumps-resolve "$JAR" .local/clumps-aot 3:1 7:1
+PUMPKIN_AOT_CLUMPS_JAR="$JAR" cargo test --locked --lib clumps_reduce_matches -- --include-ignored
+```
+
+El comando imprime `10:true`. En Linux x86-64, la primera invocación enlazó y cargó el ELF con un `PATH` que contenía solo las herramientas de enlace. La segunda devolvió `-2:false` para `2147483647:2` y reutilizó el mismo ELF con `PATH` vacío. La traza del cargador dinámico confirmó la carga del módulo y la ausencia de `libjvm`.
+
+Para repetir el oráculo Java, usa una instancia desechable de Fabric 26.3 preparada según la referencia y arráncala una vez para obtener sus bibliotecas. Desde este crate, con el JDK 25 en `PATH`:
+
+```bash
+ref=/ruta/absoluta/a/la/referencia-fabric
+oracle=$(mktemp -d)
+mkdir "$oracle/classes"
+api="$ref/mods/fabric-api-0.166.2+26.3.jar"
+unzip -p "$api" 'META-INF/jars/fabric-lifecycle-events-v1-*.jar' > "$oracle/lifecycle.jar"
+unzip -p "$api" 'META-INF/jars/fabric-api-base-*.jar' > "$oracle/api-base.jar"
+libs=$(find "$ref/libraries" -type f -name '*.jar' -print | paste -sd :)
+classpath="$ref/mods/*:$oracle/lifecycle.jar:$oracle/api-base.jar:$ref/versions/26.3/server-26.3.jar:$libs"
+javac -proc:none -cp "$classpath" -d "$oracle/classes" tests/fixtures/ClumpsOracle.java
+cat > "$oracle/classes/fabric.mod.json" <<'JSON'
+{"schemaVersion":1,"id":"clumps_oracle","version":"1.0.0","environment":"server","entrypoints":{"server":["compat.oracle.ClumpsOracle"]},"depends":{"clumps":"26.3.2","fabric-lifecycle-events-v1":"*"}}
+JSON
+jar --create --file "$ref/mods/clumps-oracle.jar" -C "$oracle/classes" .
+(cd "$ref" && java -jar fabric-server.jar nogui)
+```
+
+El servidor imprime 264 líneas con el prefijo `CLUMPS_ORACLE` y el resultado de cada entrada. Este paso comprueba el cálculo del valor de un orbe. La fusión, el NBT y la recogida en Pumpkin siguen pendientes. [Contratos de integración](REFERENCE.md#contrato-pendiente-en-pumpkin)

@@ -88,6 +88,32 @@ fn execute() -> Result<()> {
                 Some([x.parse()?, y.parse()?, z.parse()?]),
             )?;
         }
+        #[cfg(target_os = "linux")]
+        ["aot-clumps-resolve", jar, cache, pairs @ ..] => {
+            let mut entries = std::collections::BTreeMap::new();
+            for pair in pairs {
+                let (value, count) = pair.split_once(':').ok_or("Se esperaba <xp>:<cantidad>")?;
+                if entries
+                    .insert(value.parse::<i32>()?, count.parse::<i32>()?)
+                    .is_some()
+                {
+                    return Err(format!("Valor de orbe repetido: {value}").into());
+                }
+            }
+            let entries = entries
+                .into_iter()
+                .map(|(value, count)| [value, count])
+                .collect::<Vec<_>>();
+            let module = aot::prepare_clumps(Path::new(jar), Path::new(cache))?;
+            let (total, positive) = module.resolve(&entries);
+            println!("{total}:{positive}");
+            let status = if module.cache_hit {
+                "reutilizado"
+            } else {
+                "compilado"
+            };
+            eprintln!("Módulo AOT {status} en {}", module.module.display());
+        }
         ["prepare-teleport", instance] => teleport::prepare(Path::new(instance))?,
         ["check-fabric", instance] => teleport::check(Path::new(instance))?,
         ["run-fabric", instance, binary] => {
@@ -152,7 +178,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] | run-aot <instancia> <binario-host> [--command-blocker] | aot-pilot <jar> <caché> <x y z | --null>".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] | run-aot <instancia> <binario-host> [--command-blocker] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...]".into(),
             );
         }
     }
