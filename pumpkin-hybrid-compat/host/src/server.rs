@@ -50,23 +50,33 @@ const SEARCH_DESCRIPTION: &str = "Busca una posición segura con Teleport Comman
 
 pub async fn run() -> CompatResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (jar, bukkit) =
-        match args.as_slice() {
-            [jar] => (jar, None),
-            [jar, flag, bukkit] if flag == "--bukkit" => (jar, Some(bukkit)),
-            _ => return Err(
-                "Uso: pumpkin-hybrid-host <jar-teleport-commands> [--bukkit <jar-hnojoinmessage>]"
-                    .into(),
-            ),
-        };
+    const USAGE: &str = "Uso: pumpkin-hybrid-host <jar-teleport-commands> [--bukkit <jar-hnojoinmessage>] [--command-blocker <jar-commandblocker>]";
+    let (jar, options) = args.split_first().ok_or(USAGE)?;
     let jar = jar_path(Path::new(jar))?;
-    let bukkit = bukkit.map(|path| jar_path(Path::new(path))).transpose()?;
+    let mut bukkit = None;
+    let mut blocker = None;
+    for pair in options.chunks(2) {
+        let [flag, path] = pair else {
+            return Err(USAGE.into());
+        };
+        if flag == "--bukkit" && bukkit.is_none() {
+            bukkit = Some(jar_path(Path::new(path))?);
+        } else if flag == "--command-blocker" && blocker.is_none() {
+            blocker = Some(jar_path(Path::new(path))?);
+        } else {
+            return Err(USAGE.into());
+        }
+    }
     let directory = env::current_dir()?;
     let config = PumpkinConfig::load(&directory);
     if !config.advanced.plugins.enabled {
         return Err("Activa los plugins de Pumpkin para arrancar el piloto AOT".into());
     }
-    let names = [Some(PLUGIN), bukkit.as_ref().map(|_| BUKKIT_PLUGIN)];
+    let names = [
+        Some(PLUGIN),
+        bukkit.as_ref().map(|_| BUKKIT_PLUGIN),
+        blocker.as_ref().map(|_| command_blocker::NAME),
+    ];
     for name in names.into_iter().flatten() {
         if config
             .advanced
@@ -113,6 +123,17 @@ pub async fn run() -> CompatResult<()> {
                 "1.0.0",
                 "Disables vanilla join/quit messages.",
             ),
+            claimed: Arc::default(),
+        }));
+    }
+
+    if let Some(jar) = blocker {
+        let plugin = command_blocker::CommandBlocker::prepare(&jar, &cache_dir)?;
+        loaders.push(Arc::new(PilotLoader {
+            jar,
+            modules: vec![(plugin.module.module.clone(), plugin.module.cache_hit)],
+            instance: Arc::new(plugin),
+            metadata: metadata(command_blocker::NAME, "1.7.2", "Filter player commands."),
             claimed: Arc::default(),
         }));
     }
@@ -422,4 +443,5 @@ mod tests {
         assert!(loader.load(&loader.jar).await.is_ok());
     }
 }
+mod command_blocker;
 mod world_spawn;

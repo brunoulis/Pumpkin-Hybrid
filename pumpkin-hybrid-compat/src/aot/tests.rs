@@ -6,6 +6,50 @@ use std::{
 };
 
 #[test]
+#[ignore = "set PUMPKIN_AOT_BLOCKER_JAR to CommandBlocker 1.7.2"]
+fn command_blocker_controls_label_arguments_and_operator_bypass() {
+    use super::{CommandFilterMode, prepare_command_blocker};
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_BLOCKER_JAR").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let plugin = prepare_command_blocker(&jar, temp.path()).unwrap();
+    let rules = ["/worldspawn", "/home private"].map(str::to_owned);
+    for (mode, bypass, command, blocked) in [
+        (CommandFilterMode::Blacklist, false, "WORLDSPAWN true", true),
+        (CommandFilterMode::Blacklist, false, "home PRIVATE", true),
+        (
+            CommandFilterMode::Blacklist,
+            false,
+            "home private true",
+            true,
+        ),
+        (CommandFilterMode::Blacklist, false, "home privates", false),
+        (CommandFilterMode::Blacklist, false, "say something", false),
+        (CommandFilterMode::Blacklist, true, "worldspawn", false),
+        (
+            CommandFilterMode::Whitelist,
+            false,
+            "WORLDSPAWN true",
+            false,
+        ),
+        (CommandFilterMode::Whitelist, false, "home private", true),
+        (CommandFilterMode::Whitelist, false, "say something", true),
+        (CommandFilterMode::Whitelist, true, "say something", false),
+    ] {
+        assert_eq!(
+            plugin.blocks(mode, bypass, command, &rules),
+            blocked,
+            "{command}"
+        );
+    }
+    assert!(
+        prepare_command_blocker(&jar, temp.path())
+            .unwrap()
+            .cache_hit
+    );
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_TEST_JAR to the original Teleport Commands 1.3.5 JAR"]
 fn worldspawn_selects_safe_forced_and_already_there_paths() {
     use super::{WorldSpawnAction, prepare_world_spawn};

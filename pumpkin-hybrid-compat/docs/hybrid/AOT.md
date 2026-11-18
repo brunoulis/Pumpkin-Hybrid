@@ -134,3 +134,13 @@ El host registra el nombre leído de `worldspawn.class` y el argumento booleano 
 - La instancia compiló cuatro ELF y los reutilizó después de reiniciar con `PATH` vacío. Se comprobó la ausencia de `libjvm` en ambos procesos.
 
 El registro del comando, los mensajes en inglés y la entrega a la API de movimiento son adaptaciones del host. Quedan pendientes las traducciones y los efectos de sonido y partículas de `tools.Teleporter`, así como la equivalencia de autorización Bukkit dentro y fuera del mismo mundo. La prueba en juego cubre movimiento dentro del Overworld. La ruta entre mundos delega en el mecanismo existente de Pumpkin.
+
+### Autorización de /worldspawn con CommandBlocker
+
+El perfil fija el JAR original de CommandBlocker 1.7.2 y especializa el listener `PlayerCommandPreprocessListener` en un ELF. El separador, el permiso y el valor de cancelación se extraen de su bytecode. El módulo recorre las reglas y decide cuándo interrumpir el evento. Pumpkin resuelve el permiso, aplica la cancelación antes de despachar el comando y envía el mensaje. Se utiliza el mismo nombre de comando que resolverá el dispatcher, incluidas sus reglas para barras iniciales. El directorio de la instancia contiene el archivo de configuración y el permiso del host es `CommandBlocker:commandblocker.bypass`, concedido por defecto a operadores. [JAR original fijado](../../aot-artifacts.lock)
+
+El perfil admite `Mode` con `BLACKLIST` o `WHITELIST`, hasta 1024 reglas ASCII en `Commands` y mensajes planos opcionales en `Message` y `ActionBar`. Se aplica a comandos recibidos directamente de jugadores. La consola, autocompletado, MiniMessage, sonido, recarga dinámica y otros listeners del JAR están fuera de este perfil.
+
+- El listener original, ejecutado en Temurin 25 con objetos de prueba de Bukkit, y el ELF coincidieron en diez casos. La prueba cubrió coincidencias por argumentos, ambas listas y el permiso de excepción.
+- En Pumpkin 26.3, un cliente Java 26.3 ejecutó `/worldspawn` y sus variantes con argumento y barra adicional. CommandBlocker bloqueó las tres entradas, el cliente recibió el mensaje y el jugador conservó su posición `(14, 250, -8)`. Al conceder permiso de operador, el mismo comando lo movió a `(7, 249, -9)`. Tras retirar ese permiso y descargar el plugin, `/worldspawn` también volvió a funcionar.
+- El host ejecutó cinco ELF, incluidos los de Teleport Commands, HNoJoinMessage y CommandBlocker. En el reinicio los reutilizó con `PATH` vacío y sin `libjvm` cargada en el servidor.

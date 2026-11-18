@@ -39,24 +39,42 @@ fn execute() -> Result<()> {
         .as_slice()
     {
         #[cfg(target_os = "linux")]
-        ["prepare-aot", instance] => {
-            for artifact in aot_profile()? {
-                artifact.install(Path::new(instance))?;
+        ["prepare-aot", instance, options @ ..]
+            if matches!(options, [] | ["--command-blocker"]) =>
+        {
+            let instance = Path::new(instance);
+            let [mod_jar, plugin, blocker] = aot_profile()?;
+            mod_jar.install(instance)?;
+            plugin.install(instance)?;
+            if !options.is_empty() {
+                blocker.install(instance)?;
+                let directory = instance.join("plugins/CommandBlocker");
+                fs::create_dir_all(&directory)?;
+                write_default(
+                    &directory.join("config.yml"),
+                    "Mode: BLACKLIST\nCommands:\n  - /worldspawn\nMessage: \"You do not have access to that command.\"\n",
+                )?;
             }
         }
         #[cfg(target_os = "linux")]
-        ["run-aot", instance, binary] => {
+        ["run-aot", instance, binary, options @ ..]
+            if matches!(options, [] | ["--command-blocker"]) =>
+        {
             use std::os::unix::process::CommandExt;
 
             let instance = Path::new(instance).canonicalize()?;
-            let [mod_jar, plugin] = aot_profile()?;
+            let [mod_jar, plugin, blocker] = aot_profile()?;
             verify(&instance.join(mod_jar.path), mod_jar.hash)?;
             verify(&instance.join(plugin.path), plugin.hash)?;
-            let error = Command::new(Path::new(binary).canonicalize()?)
-                .current_dir(instance)
-                .args([mod_jar.path, "--bukkit", plugin.path])
-                .exec();
-            return Err(error.into());
+            let mut process = Command::new(Path::new(binary).canonicalize()?);
+            process
+                .current_dir(&instance)
+                .args([mod_jar.path, "--bukkit", plugin.path]);
+            if !options.is_empty() {
+                verify(&instance.join(blocker.path), blocker.hash)?;
+                process.args(["--command-blocker", blocker.path]);
+            }
+            return Err(process.exec().into());
         }
         #[cfg(target_os = "linux")]
         ["aot-pilot", jar, cache, "--null"] => {
@@ -134,7 +152,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> | run-aot <instancia> <binario-host> | aot-pilot <jar> <caché> <x y z | --null>".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] | run-aot <instancia> <binario-host> [--command-blocker] | aot-pilot <jar> <caché> <x y z | --null>".into(),
             );
         }
     }
@@ -142,18 +160,18 @@ fn execute() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn aot_profile() -> Result<[Artifact<'static>; 2]> {
+fn aot_profile() -> Result<[Artifact<'static>; 3]> {
     let entries = include_str!("../aot-artifacts.lock")
         .lines()
         .map(Artifact::parse)
         .collect::<Result<Vec<_>>>()?;
-    let [mod_jar, plugin] = entries
+    let [mod_jar, plugin, blocker] = entries
         .try_into()
-        .map_err(|_| "Se esperaban dos JAR en aot-artifacts.lock")?;
-    if mod_jar.role != "mod" || plugin.role != "plugin" {
-        return Err("Se esperaban un mod y un plugin en aot-artifacts.lock".into());
+        .map_err(|_| "Se esperaban tres JAR en aot-artifacts.lock")?;
+    if mod_jar.role != "mod" || plugin.role != "plugin" || blocker.role != "command-blocker" {
+        return Err("Roles incorrectos en aot-artifacts.lock".into());
     }
-    Ok([mod_jar, plugin])
+    Ok([mod_jar, plugin, blocker])
 }
 
 struct Artifact<'a> {
