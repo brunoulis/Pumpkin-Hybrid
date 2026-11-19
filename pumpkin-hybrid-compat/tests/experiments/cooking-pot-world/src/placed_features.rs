@@ -56,9 +56,9 @@ use pumpkin_world::{
                 BiomePlacementModifier, BlockFilterPlacementModifier,
                 CountOnEveryLayerPlacementModifier, CountPlacementModifier,
                 EnvironmentScanPlacementModifier, Feature, HeightRangePlacementModifier,
-                OffsetPlacementModifier, PlacedFeature, PlacedFeatureWrapper, PlacementModifier,
-                RarityFilterPlacementModifier, SquarePlacementModifier,
-                install_placed_feature_overrides,
+                NoiseBasedCountPlacementModifier, OffsetPlacementModifier, PlacedFeature,
+                PlacedFeatureWrapper, PlacementModifier, RarityFilterPlacementModifier,
+                SquarePlacementModifier, install_placed_feature_overrides,
             },
         },
         height_provider::{HeightProvider, TrapezoidHeightProvider, UniformHeightProvider},
@@ -86,6 +86,15 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
                 count: IntProvider::Constant(i32::from(count)),
             })
         }
+        Placement::NoiseBasedCount {
+            noise_to_count_ratio,
+            noise_factor,
+            noise_offset,
+        } => PlacementModifier::NoiseBasedCount(NoiseBasedCountPlacementModifier {
+            to_count_ratio: noise_to_count_ratio,
+            factor: noise_factor,
+            offset: noise_offset,
+        }),
         Placement::InSquare {} => PlacementModifier::InSquare(SquarePlacementModifier),
         Placement::Biome {} => PlacementModifier::Biome(BiomePlacementModifier),
         Placement::RarityFilter { chance } => {
@@ -599,7 +608,7 @@ impl Compiler<'_> {
         Ok(PlacedFeature { feature, placement })
     }
 
-    fn selector_choice(
+    fn placed_source(
         &self,
         source: &PlacedSource,
         sources: &mut FeatureSources,
@@ -660,15 +669,11 @@ impl Compiler<'_> {
                         .map(|entry| {
                             Ok(RandomFeatureEntry {
                                 chance: entry.chance,
-                                feature: self.selector_choice(
-                                    &entry.feature,
-                                    sources,
-                                    depth + 1,
-                                )?,
+                                feature: self.placed_source(&entry.feature, sources, depth + 1)?,
                             })
                         })
                         .collect::<Result<_>>()?,
-                    default: Box::new(self.selector_choice(default, sources, depth + 1)?),
+                    default: Box::new(self.placed_source(default, sources, depth + 1)?),
                 })
             }
             FeatureDefinition::SimpleBlock {
@@ -727,7 +732,7 @@ impl Compiler<'_> {
                         &mut sources.hash,
                     )?,
                     ground_state: state_provider(ground_state, &mut sources.hash)?,
-                    vegetation_feature: Box::new(self.placed(
+                    vegetation_feature: Box::new(self.placed_source(
                         vegetation_feature,
                         sources,
                         depth + 1,

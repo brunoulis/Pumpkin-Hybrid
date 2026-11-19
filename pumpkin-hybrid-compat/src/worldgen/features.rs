@@ -66,7 +66,7 @@ pub enum FeatureDefinition {
     VegetationPatch {
         replaceable: BlockSet,
         ground_state: StateProvider,
-        vegetation_feature: PlacedDefinition,
+        vegetation_feature: PlacedSource,
         surface: VerticalSurfaceType,
         depth: IntProvider,
         extra_bottom_block_chance: f32,
@@ -547,6 +547,44 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn validates_signed_noise_counts_and_their_candidate_limits() {
+        let placed = |ratio| {
+            serde_json::from_value::<PlacedDefinition>(json!({
+                "feature":"minecraft:no_op",
+                "placement":[{"type":"minecraft:count","count":250},{"type":"minecraft:count","count":2},
+                    {"type":"minecraft:noise_based_count","noise_to_count_ratio":ratio,
+                     "noise_factor":226,"noise_offset":0.25}]
+            })).unwrap()
+        };
+        placed(-10).validate().unwrap();
+        assert!(
+            placed(100000)
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("candidatos")
+        );
+    }
+
+    #[test]
+    fn visits_references_to_named_vegetation_placements() {
+        let mut feature: FeatureDefinition = serde_json::from_value(json!({
+            "type":"minecraft:vegetation_patch","surface":"floor","depth":1,"vertical_range":1,
+            "extra_bottom_block_chance":0,"extra_edge_column_chance":0,"vegetation_chance":1,
+            "xz_radius":0,"replaceable":"#nullscape:coral",
+            "ground_state":{"type":"minecraft:simple","state":{"id":"minecraft:dead_fire_coral_block"}},
+            "vegetation_feature":"nullscape:shadow/bone_tree"
+        })).unwrap();
+        feature.validate().unwrap();
+        let mut refs = Vec::new();
+        feature.visit_references(&mut |registry, id| refs.push((registry, id.to_owned())));
+        assert_eq!(
+            refs,
+            [("placed_feature", "nullscape:shadow/bone_tree".to_owned())]
+        );
+    }
 
     #[test]
     fn validates_nested_randomized_integer_provider_and_filtered_counts() {

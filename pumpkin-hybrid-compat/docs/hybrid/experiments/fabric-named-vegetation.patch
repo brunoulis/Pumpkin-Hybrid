@@ -1,0 +1,119 @@
+diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+@@ -54,2 +54,22 @@
+         }
++    }
++
++    #[expect(clippy::too_many_arguments)]
++    pub(crate) fn generate<T: GenerationCache>(
++        &self,
++        chunk: &mut T,
++        block_registry: &dyn WorldPortalExt,
++        min_y: i8,
++        height: u16,
++        parent: pumpkin_data::placed_feature::PlacedFeature,
++        random: &mut RandomGenerator,
++        pos: BlockPos,
++    ) -> bool {
++        let key = match self {
++            Self::Named(key) => *key,
++            Self::Direct(_) => parent,
++        };
++        self.get().is_some_and(|feature| {
++            feature.generate(chunk, block_registry, min_y, height, key, random, pos)
++        })
+     }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/vegetation_patch.rs b/crates/pumpkin-world/src/generation/feature/features/vegetation_patch.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/vegetation_patch.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/vegetation_patch.rs
+@@ -9,2 +9,3 @@
+ use crate::generation::block_state_provider::BlockStateProvider;
++use crate::generation::feature::placed_features::PlacedFeatureWrapper;
+ use crate::generation::proto_chunk::GenerationCache;
+@@ -15,3 +16,3 @@
+     pub ground_state: BlockStateProvider,
+-    pub vegetation_feature: Box<crate::generation::feature::placed_features::PlacedFeature>,
++    pub vegetation_feature: Box<PlacedFeatureWrapper>,
+     pub surface: VerticalSurfaceType,
+diff --git a/tools/pumpkin-codegen/src/configured_feature.rs b/tools/pumpkin-codegen/src/configured_feature.rs
+--- a/tools/pumpkin-codegen/src/configured_feature.rs
++++ b/tools/pumpkin-codegen/src/configured_feature.rs
+@@ -650,3 +650,3 @@
+             let ground_state = value_to_block_state_provider(&config["ground_state"]);
+-            let vegetation_feature = value_to_inline_placed_feature(&config["vegetation_feature"]);
++            let vegetation_feature = value_to_placed_feature_wrapper(&config["vegetation_feature"]);
+             let surface = match config["surface"].as_str().unwrap_or("floor") {
+diff --git a/crates/pumpkin-data/src/generated/configured_features_generated.rs b/crates/pumpkin-data/src/generated/configured_features_generated.rs
+--- a/crates/pumpkin-data/src/generated/configured_features_generated.rs
++++ b/crates/pumpkin-data/src/generated/configured_features_generated.rs
+@@ -699,3 +699,3 @@
+                     }),
+-                    vegetation_feature: Box::new(PlacedFeature {
++                    vegetation_feature: Box::new(PlacedFeatureWrapper::Direct(PlacedFeature {
+                         feature: Feature::Named(
+@@ -704,3 +704,3 @@
+                         placement: vec![],
+-                    }),
++                    })),
+                     surface: pumpkin_util::math::vertical_surface_type::VerticalSurfaceType::Floor,
+@@ -731,3 +731,3 @@
+             }),
+-            vegetation_feature: Box::new(PlacedFeature {
++            vegetation_feature: Box::new(PlacedFeatureWrapper::Direct(PlacedFeature {
+                 feature: Feature::Named(
+@@ -736,3 +736,3 @@
+                 placement: vec![],
+-            }),
++            })),
+             surface: pumpkin_util::math::vertical_surface_type::VerticalSurfaceType::Floor,
+@@ -2963,3 +2963,3 @@
+             }),
+-            vegetation_feature: Box::new(PlacedFeature {
++            vegetation_feature: Box::new(PlacedFeatureWrapper::Direct(PlacedFeature {
+                 feature: Feature::Named(
+@@ -2968,3 +2968,3 @@
+                 placement: vec![],
+-            }),
++            })),
+             surface: pumpkin_util::math::vertical_surface_type::VerticalSurfaceType::Floor,
+@@ -2991,3 +2991,3 @@
+             }),
+-            vegetation_feature: Box::new(PlacedFeature {
++            vegetation_feature: Box::new(PlacedFeatureWrapper::Direct(PlacedFeature {
+                 feature: Feature::Named(
+@@ -2996,3 +2996,3 @@
+                 placement: vec![],
+-            }),
++            })),
+             surface: pumpkin_util::math::vertical_surface_type::VerticalSurfaceType::Floor,
+@@ -3019,3 +3019,3 @@
+             }),
+-            vegetation_feature: Box::new(PlacedFeature {
++            vegetation_feature: Box::new(PlacedFeatureWrapper::Direct(PlacedFeature {
+                 feature: Feature::Named(
+@@ -3024,3 +3024,3 @@
+                 placement: vec![],
+-            }),
++            })),
+             surface: pumpkin_util::math::vertical_surface_type::VerticalSurfaceType::Ceiling,
+@@ -3361,3 +3361,3 @@
+             }),
+-            vegetation_feature: Box::new(PlacedFeature {
++            vegetation_feature: Box::new(PlacedFeatureWrapper::Direct(PlacedFeature {
+                 feature: Feature::Named(
+@@ -3366,3 +3366,3 @@
+                 placement: vec![],
+-            }),
++            })),
+             surface: pumpkin_util::math::vertical_surface_type::VerticalSurfaceType::Floor,
+@@ -3389,3 +3389,3 @@
+             }),
+-            vegetation_feature: Box::new(PlacedFeature {
++            vegetation_feature: Box::new(PlacedFeatureWrapper::Direct(PlacedFeature {
+                 feature: Feature::Named(
+@@ -3394,3 +3394,3 @@
+                 placement: vec![],
+-            }),
++            })),
+             surface: pumpkin_util::math::vertical_surface_type::VerticalSurfaceType::Floor,

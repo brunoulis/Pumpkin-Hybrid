@@ -1031,4 +1031,14 @@ Un segundo ensayo mantuvo intacta la columna original y la colocó una vez por c
 
 El host rechazó una edad de 26 y rechazó reabrir un guardado con un máximo cambiado de 25 a 24. Cada ensayo conservó los hashes de los 48 archivos de la copia del mundo. Se reabrió también el mundo de sculk del contrato anterior.
 
-El inventario del JAR completo supera la enredadera y llega a `data/nullscape/worldgen/feature/shadow/bone_trees1.json`, cuyo parche de vegetación referencia una decoración colocada por ID.
+El inventario del JAR completo supera la enredadera. [Parches de vegetación por referencia](#parches-de-vegetación-por-referencia-en-jars-fabric)
+
+## Parches de vegetación por referencia en JARs Fabric
+
+El campo `vegetation_feature` acepta una definición inline o una decoración colocada por ID. El host usa el registro de Pumpkin para resolver las referencias entre JAR e incorpora sus dependencias a la huella del mundo. `noise_based_count` usa el ruido de bioma de Pumpkin, admite multiplicadores negativos y comprueba su contribución al límite de candidatos. [Parche del host aislado](experiments/fabric-named-vegetation.patch)
+
+Se distribuyeron entre dos JAR los cuatro JSON originales del parche `shadow/bone_trees1` y su decoración `shadow/bone_tree` de Nullscape 2.0.1, además de la etiqueta original de coral. En un bioma de prueba con semilla `881` y terreno de coral de tubo muerto, el parche reemplazó parte del suelo por coral de fuego muerto y generó árboles de hueso con musgo. En 36 chunks decorados, Pumpkin generó 692 bloques de hueso, 181 de coral de fuego muerto y 2.837 de musgo colgante. Fabric 26.3 generó 686, 189 y 2.411, respectivamente. El primer ensayo midió 4.445 diferencias de posición o representación del estado. En ambos controles coincidieron los estados guardados.
+
+La reapertura de Pumpkin con el cliente Fabric, FreshGreeting desde caché y sin JVM reprodujo los resultados comparados. Cambiar la decoración referenciada, retirar su ID o crear un ciclo impidió reabrir tres copias del mundo y conservó los hashes de sus 48 archivos. El host reabrió también el mundo de enredaderas del contrato anterior.
+
+El inventario del JAR completo supera los parches por referencia y se detiene en `data/nullscape/worldgen/placed_feature/crystal/crystal.json`. El recurso ocupa 53.612 bytes y el lector de JSON admite actualmente 16.384 bytes por entrada.

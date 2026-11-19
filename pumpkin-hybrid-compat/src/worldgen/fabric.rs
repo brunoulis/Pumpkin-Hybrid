@@ -58,6 +58,13 @@ pub enum Placement {
     Count { count: IntProvider },
     #[serde(rename = "minecraft:count_on_every_layer")]
     CountOnEveryLayer { count: u16 },
+    #[serde(rename = "minecraft:noise_based_count")]
+    NoiseBasedCount {
+        noise_to_count_ratio: i32,
+        noise_factor: f64,
+        #[serde(default)]
+        noise_offset: f64,
+    },
     #[serde(rename = "minecraft:in_square")]
     InSquare {},
     #[serde(rename = "minecraft:biome")]
@@ -119,18 +126,37 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
     if placement.len() > 16 {
         return Err("placement admite hasta 16 modificadores".into());
     }
-    let mut candidates = 1u32;
+    let mut candidates = 1u64;
     for modifier in placement {
         match modifier {
             Placement::Count { count } => {
                 bounds(count, "count", 0, 256)?;
-                candidates *= count.get_max() as u32;
+                candidates *= count.get_max() as u64;
             }
             Placement::CountOnEveryLayer { count } => {
                 if *count > 256 {
                     return Err("count_on_every_layer supera 256 candidatos".into());
                 }
-                candidates *= u32::from(*count);
+                candidates *= u64::from(*count);
+            }
+            Placement::NoiseBasedCount {
+                noise_to_count_ratio,
+                noise_factor,
+                noise_offset,
+            } => {
+                if !noise_factor.is_finite() || *noise_factor == 0.0 || !noise_offset.is_finite() {
+                    return Err("noise_based_count requiere valores finitos y noise_factor distinto de cero".into());
+                }
+                let ratio = f64::from(*noise_to_count_ratio);
+                // Conservative bound for the single-octave simplex sample.
+                let max_count = ((*noise_offset * ratio) + 2.0 * ratio.abs()).ceil();
+                if max_count > f64::from(MAX_CANDIDATES) {
+                    return Err(format!(
+                        "placement supera {MAX_CANDIDATES} candidatos por elemento"
+                    )
+                    .into());
+                }
+                candidates *= max_count as u64;
             }
             Placement::RarityFilter { chance } if !(1..=i32::MAX as u32).contains(chance) => {
                 return Err("chance debe ser un entero positivo de Java".into());
@@ -180,7 +206,7 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
             }
             _ => {}
         }
-        if candidates > MAX_CANDIDATES {
+        if candidates > u64::from(MAX_CANDIDATES) {
             return Err(
                 format!("placement supera {MAX_CANDIDATES} candidatos por elemento").into(),
             );
