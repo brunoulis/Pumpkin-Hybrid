@@ -30,9 +30,10 @@ use pumpkin_world::{
     block::BlockStateCodec,
     generation::{
         block_predicate::{
-            AllOfBlockPredicate, AnyOfBlockPredicate, BlockPredicate, MatchingBlockTagPredicate,
+            AllOfBlockPredicate, AnyOfBlockPredicate, BlockPredicate,
+            InsideWorldBoundsBlockPredicate, MatchingBlockTagPredicate,
             MatchingBlocksBlockPredicate, MatchingBlocksWrapper, NotBlockPredicate,
-            OffsetBlocksBlockPredicate, SolidBlockPredicate,
+            OffsetBlocksBlockPredicate, ReplaceableBlockPredicate, SolidBlockPredicate,
         },
         block_state_provider::{
             BlockStateProvider, BlockStateRule, DatapackNoiseBlockStateProvider,
@@ -247,6 +248,16 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
                 offset: offset(*relative),
             }))
         }
+        FeaturePredicate::Replaceable { offset: relative } => {
+            Ok(BlockPredicate::Replaceable(ReplaceableBlockPredicate {
+                offset: offset(*relative),
+            }))
+        }
+        FeaturePredicate::InsideWorldBounds { offset: [x, y, z] } => Ok(
+            BlockPredicate::InsideWorldBounds(InsideWorldBoundsBlockPredicate {
+                offset: Vector3::new(*x, *y, *z),
+            }),
+        ),
         FeaturePredicate::Not { predicate } => Ok(BlockPredicate::Not(NotBlockPredicate {
             predicate: Box::new(block_predicate(predicate, sources)?),
         })),

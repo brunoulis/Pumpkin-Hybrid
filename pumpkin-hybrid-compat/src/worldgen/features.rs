@@ -242,6 +242,19 @@ pub enum FeaturePredicate {
         #[serde(default)]
         offset: [i32; 3],
     },
+    #[serde(rename = "minecraft:replaceable", alias = "replaceable")]
+    Replaceable {
+        #[serde(default)]
+        offset: [i32; 3],
+    },
+    #[serde(
+        rename = "minecraft:inside_world_bounds",
+        alias = "inside_world_bounds"
+    )]
+    InsideWorldBounds {
+        #[serde(default)]
+        offset: [i32; 3],
+    },
     #[serde(rename = "minecraft:matching_blocks", alias = "matching_blocks")]
     MatchingBlocks {
         #[serde(default)]
@@ -281,7 +294,9 @@ impl FeaturePredicate {
     pub(super) fn validate(&mut self) -> Result<()> {
         let offset = match self {
             Self::True {} => return Ok(()),
-            Self::Solid { offset } => offset,
+            Self::Solid { offset }
+            | Self::Replaceable { offset }
+            | Self::InsideWorldBounds { offset } => offset,
             Self::Not { predicate } => return predicate.validate(),
             Self::AllOf { predicates } | Self::AnyOf { predicates } => {
                 for predicate in predicates {
@@ -324,12 +339,21 @@ fn validate_weights(weights: impl Iterator<Item = i32>) -> Result<()> {
 
 pub(super) fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) -> Result<()> {
     match provider {
-        IntProvider::Constant(_)
-        | IntProvider::Object(
-            NormalIntProvider::Constant(_)
-            | NormalIntProvider::Uniform(_)
-            | NormalIntProvider::BiasedToBottom(_),
-        ) => {}
+        IntProvider::Constant(_) | IntProvider::Object(NormalIntProvider::Constant(_)) => {}
+        IntProvider::Object(
+            NormalIntProvider::Uniform(_) | NormalIntProvider::BiasedToBottom(_),
+        ) => {
+            if i64::from(provider.get_max()) - i64::from(provider.get_min()) >= i64::from(i32::MAX)
+            {
+                return Err(format!("{field}: rango de muestreo supera el entero de Java").into());
+            }
+        }
+        IntProvider::Object(NormalIntProvider::Clamped(clamped)) => {
+            if clamped.min_inclusive > clamped.max_inclusive {
+                return Err(format!("{field}: rango invertido en clamped").into());
+            }
+            bounds(&clamped.source, field, i32::MIN, i32::MAX)?;
+        }
         IntProvider::Object(NormalIntProvider::WeightedList(list)) => {
             validate_weights(list.distribution.iter().map(|entry| entry.weight))?;
             for entry in &list.distribution {
@@ -567,6 +591,26 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_replaceable_and_world_bounds_with_clamped_offsets() {
+        let mut input = json!({
+            "feature":{"type":"minecraft:no_op"},
+            "placement":[
+                {"type":"minecraft:block_predicate_filter","predicate":{"type":"minecraft:all_of",
+                    "predicates":[{"type":"minecraft:replaceable"},
+                        {"type":"minecraft:inside_world_bounds","offset":[0,16,0]}]}},
+                {"type":"minecraft:offset","x":0,"z":0,"y":{"type":"minecraft:clamped",
+                    "min_inclusive":0,"max_inclusive":16,
+                    "source":{"type":"minecraft:uniform","min_inclusive":-5,"max_inclusive":16}}}
+            ]
+        });
+        let mut placed: PlacedDefinition = serde_json::from_value(input.clone()).unwrap();
+        placed.validate().unwrap();
+        input["placement"][1]["y"]["source"]["min_inclusive"] = json!(i32::MIN);
+        let mut placed: PlacedDefinition = serde_json::from_value(input).unwrap();
+        assert!(placed.validate().unwrap_err().to_string().contains("rango"));
+    }
 
     #[test]
     fn validates_signed_noise_counts_and_their_candidate_limits() {
