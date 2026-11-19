@@ -196,3 +196,26 @@ Se verificaron también tres límites de la conexión directa, con el depósito 
 | El generador dispone de 80 unidades transferibles | 80 y 0 | 48 y 32 |
 
 La implementación de `PowerAcceptorBlockEntity.tick` recorre las seis caras antes de la producción del generador. `EnergyStorageUtil.move`, del JAR anidado Team Reborn Energy 5.0.0, primero simula la extracción y luego confirma la inserción y la extracción del mismo importe en una transacción. La unidad de baja tensión solo recibe energía por las caras distintas de su salida.
+
+### Transporte por cable de estaño
+
+Se congeló el mundo de Fabric 26.3 y se colocaron dos líneas de generador, cable y depósito dentro del mismo chunk. En cada fila, las cifras son la energía del generador, del cable y del depósito. Ambos generadores arrancaron con un carbón.
+
+| Orden al colocar los bloques | Después de producir las primeras 10 unidades | Un tick después |
+| --- | --- | --- |
+| Generador antes que cable | 0, 0, 10 | 0, 0, 20 |
+| Cable antes que generador | 10, 0, 0 | 10, 0, 10 |
+
+Tras guardar y reiniciar, se restauró el combustible y se pusieron a cero los búferes con `data merge block`, conservando los bloques. En dos reinicios se invirtió qué línea entregó energía en el mismo tick. La línea de Z=1 retuvo las primeras 10 unidades en el generador y la de Z=3 las entregó al depósito. Para comprobar la recarga hay que medir el orden efectivo de los tickers de esa carga.
+
+Se comprobaron otras tres topologías en el mismo experimento. Cada cable de estaño tiene capacidad de 128 y un límite de transferencia de 32 por destino. Los cables guardan su búfer en `energy` y usan el tipo de entidad `techreborn:cable`.
+
+| Caso | Estado inicial | Después del primer despacho | Un tick después |
+| --- | --- | --- | --- |
+| Dos cables contiguos aislados | 33, 0 | 16, 17 | 16, 17 |
+| Dos cables con exceso de energía en el NBT | 257, 0 | 128, 128 | 128, 128 |
+| Cable con dos depósitos de entrada | 65, 39.997, 0 | 30, 40.000, 32 | 0, 40.000, 62 |
+
+Para repetirlo, usa el perfil Fabric fijado y carga el chunk de las posiciones con `forceload add 1 1`. Ejecuta `tick freeze`, coloca la línea con el generador en `1 150 1`, el cable en `2 150 1` y el depósito en `3 150 1`. La segunda línea usa las mismas posiciones en Z=3 y coloca primero el cable. Carga el generador con `{Items:{Items:[{Slot:0b,id:"minecraft:coal",count:1}]}}` y el depósito con `[facing=east]`. Ejecuta `tick step 1` y consulta `data get block <posición> PowerAcceptor.energy` en generadores y depósitos, y `data get block <posición> energy` en los cables.
+
+Para la rama coloca `techreborn:tin_cable{energy:65L}` en `1 150 9`, el depósito casi lleno en `2 150 9` con `[facing=east]{PowerAcceptor:{energy:39997L}}` y el depósito vacío en `1 150 10` con `[facing=south]`. Para el reparto entre dos cables, ponlos contiguos y usa `{energy:33L}` o `{energy:257L}` en el primero. Avanza los ticks con el mundo congelado y registra el primer despacho efectivo.

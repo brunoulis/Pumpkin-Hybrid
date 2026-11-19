@@ -970,3 +970,38 @@ fn make_jar(path: &Path, class: &[u8]) {
     writer.write_all(class).unwrap();
     writer.finish().unwrap();
 }
+#[test]
+#[ignore = "set PUMPKIN_AOT_TECH_REBORN_JAR to Tech Reborn 6.2.1"]
+fn cable_budget_and_split_match_tech_reborn() {
+    use super::prepare_cable_tick;
+    use std::num::NonZeroU32;
+
+    let jar = std::env::var_os("PUMPKIN_AOT_TECH_REBORN_JAR").unwrap();
+    let jar = std::path::Path::new(&jar);
+    let cache = tempfile::tempdir().unwrap();
+    let cable = prepare_cable_tick(jar, cache.path()).unwrap();
+    assert!(!cable.cache_hit);
+    let counts = |count| NonZeroU32::new(count).unwrap();
+
+    for (amount, dispatched, pending, rate, expected) in [
+        (65, 0, 2, 32, 32),
+        (65, 3, 1, 32, 32),
+        (30, 0, 2, 32, 15),
+        (30, 0, 1, 32, 30),
+        (33, 0, 2, 32, 16),
+        (33, 16, 1, 32, 17),
+        (1, 0, 2, 32, 0),
+    ] {
+        assert_eq!(
+            cable.dispatch_limit(amount, dispatched, counts(pending), rate),
+            expected
+        );
+    }
+    for (energy, members, expected) in [(33, 2, 16), (17, 1, 17), (256, 2, 128)] {
+        assert_eq!(cable.buffer_share(energy, counts(members)), expected);
+    }
+    let warm = prepare_cable_tick(jar, cache.path()).unwrap();
+    assert!(warm.cache_hit);
+    assert_eq!(warm.module, cable.module);
+    assert_eq!(warm.buffer_share(33, counts(2)), 16);
+}

@@ -322,6 +322,12 @@ Pumpkin reprodujo cuatro casos durante el tick y después de recargar el mundo. 
 
 Con `--generator … --serve 25593`, el cliente Fabric 26.3 reconoció la unidad, su entidad y `facing=east` en `2 150 7`. La propiedad se registra con el orden de estados de Java para que la traducción de IDs de Fabric conserve su orientación. `data get block 2 150 7 PowerAcceptor.energy` mostró energía positiva mientras la olla conservaba su arroz cocinado. Las comprobaciones del ELF se pueden repetir con `cargo test --locked --lib aot::energy -- --include-ignored` y `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando a Tech Reborn 6.2.1. El alcance actual es la transferencia entre el generador y la unidad adyacente con límites predeterminados. La topología y el orden de actualización de los cables quedan pendientes.
 
+### Aritmética de transporte por cable
+
+`prepare_cable_tick` valida `CableTickManager.class` de Tech Reborn 6.2.1. Cranelift emite dos cálculos a partir de las secuencias verificadas. `dispatchTransfer@131` divide la energía pendiente entre los destinos restantes y aplica el límite del cable. `handleCableTick@222` divide el sobrante entre los cables restantes, de modo que el último conserva el resto entero. El ABI recibe divisores positivos. La prueba con el JAR original cubre ambos cálculos y la reutilización del ELF en caché. [Referencia de cableado en Fabric](REFERENCE.md#transporte-por-cable-de-estaño)
+
+Ejecuta `cargo test --locked --lib cable_budget_and_split -- --include-ignored` con `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando al JAR original. La integración en el mundo necesita ordenar los tickers de forma compatible al crearlos y cargarlos, recorrer la red de cables cargados una vez por tick y aplicar las transacciones de los depósitos.
+
 ### Farmer’s Delight, Tech Reborn y HNoJoinMessage en una instancia
 
 El ensayo de registros dinámicos comparte el cargador AOT del host y admite el JAR original de HNoJoinMessage 1.0.0 como plugin Bukkit. El gestor de Pumpkin activa sus callbacks antes de aceptar conexiones. El cliente Fabric 26.3 vio el generador y el depósito, abrió la olla y recogió el arroz de la ranura 8. En la misma sesión, Pumpkin leyó energía positiva del depósito y el ELF del plugin suprimió los anuncios de entrada y salida. El servidor cargó cuatro módulos nativos sin `libjvm` ni `libjli`. Las mismas comprobaciones pasaron en otro mundo de prueba con los cuatro módulos reutilizados desde caché y `PATH` vacío en el servidor.

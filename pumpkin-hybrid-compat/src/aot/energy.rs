@@ -13,6 +13,8 @@ use std::{
     sync::Arc,
 };
 
+pub(super) mod cable;
+
 const EMBEDDED_JAR: &str = "META-INF/jars/energy-5.0.0.jar";
 const EMBEDDED_HASH: &str = "889afc438d3e4add5cfdac76517da7987a2c495e4731690a56f2c5dee775db59";
 const MOVE_ENTRY: &str = "team/reborn/energy/api/EnergyStorageUtil.class";
@@ -76,8 +78,8 @@ fn opcodes<'a, 'bytes>(
         .iter()
         .find(|method| method.name == name)
         .ok_or_else(|| format!("{}: falta {name}", class.this_class))?;
-    // move has try-with-resources handlers. The host owns the transaction and
-    // the emitted arithmetic has no callbacks or exceptions.
+    // The pinned energy methods can have transaction cleanup handlers outside
+    // the checked instructions. Those handlers stay on the host side.
     let body = method
         .attributes
         .iter()

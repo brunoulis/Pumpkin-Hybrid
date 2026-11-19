@@ -17,6 +17,7 @@ pub use cooking_pot::{
     CookingProgress, CookingRecipe, CookingRecipes, CookingStack, CookingUpdate, MealOutput,
     PotItem, PreparedCookingPot, prepare_cooking_pot,
 };
+pub use energy::cable::{PreparedCableTick, prepare_cable_tick};
 pub use energy::{PreparedEnergyTransfer, prepare_energy_transfer};
 pub use homes::{PreparedHomes, prepare_homes};
 pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
