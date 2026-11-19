@@ -16,8 +16,8 @@ use pumpkin_hybrid_compat::{
     worldgen::{
         BlockSet, ColumnDirection, FabricConfiguredFeature, FabricPlacedFeature, FeatureDefinition,
         FeaturePredicate, FeatureSource, GeodeDefinition, HeightRange, MaterialBlock,
-        NoiseNormalization, NoiseParameters, PlacedDefinition, Placement, StateProvider,
-        VerticalAnchor,
+        NoiseNormalization, NoiseParameters, PlacedDefinition, PlacedSource, Placement,
+        StateProvider, VerticalAnchor,
     },
 };
 use pumpkin_util::{
@@ -43,6 +43,7 @@ use pumpkin_world::{
                 block_column::{BlockColumnFeature, Layer},
                 chorus_plant::ChorusPlantFeature,
                 geode::GeodeFeature,
+                random_selector::{RandomFeature, RandomFeatureEntry},
                 simple_block::SimpleBlockFeature,
                 spring_feature::BlockWrapper,
                 vegetation_patch::VegetationPatchFeature,
@@ -50,8 +51,8 @@ use pumpkin_world::{
             placed_features::{
                 BiomePlacementModifier, BlockFilterPlacementModifier,
                 CountOnEveryLayerPlacementModifier, CountPlacementModifier, Feature,
-                HeightRangePlacementModifier, PlacedFeature, PlacementModifier,
-                RarityFilterPlacementModifier, SquarePlacementModifier,
+                HeightRangePlacementModifier, PlacedFeature, PlacedFeatureWrapper,
+                PlacementModifier, RarityFilterPlacementModifier, SquarePlacementModifier,
                 install_placed_feature_overrides,
             },
         },
@@ -71,9 +72,7 @@ fn vertical_anchor(anchor: VerticalAnchor) -> YOffset {
 
 fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModifier> {
     Ok(match placement {
-        Placement::Count { count } => PlacementModifier::Count(CountPlacementModifier {
-            count: IntProvider::Constant(i32::from(count)),
-        }),
+        Placement::Count { count } => PlacementModifier::Count(CountPlacementModifier { count }),
         Placement::CountOnEveryLayer { count } => {
             PlacementModifier::CountOnEveryLayer(CountOnEveryLayerPlacementModifier {
                 count: IntProvider::Constant(i32::from(count)),
@@ -358,20 +357,30 @@ fn geode(definition: &GeodeDefinition, sources: &mut String) -> Result<GeodeFeat
     })
 }
 
+const MAX_PLACED_DEPTH: usize = 24;
+
+struct FeatureSources {
+    hash: String,
+    depth: usize,
+    links: Vec<(Key, usize)>,
+}
+
 struct Compiler<'a> {
     definitions: BTreeMap<&'a str, &'a FabricConfiguredFeature>,
+    keys: BTreeMap<&'a str, Key>,
 }
 
 impl Compiler<'_> {
     fn placed(
         &self,
         definition: &PlacedDefinition,
-        sources: &mut String,
+        sources: &mut FeatureSources,
         depth: usize,
     ) -> Result<PlacedFeature> {
-        if depth > 24 {
+        if depth > MAX_PLACED_DEPTH {
             return Err("ciclo o demasiados niveles de decoraciones anidadas".into());
         }
+        sources.depth = sources.depth.max(depth);
         let feature = match &definition.feature {
             FeatureSource::Named(id) => {
                 if let Some(name) = id.strip_prefix("minecraft:") {
@@ -390,7 +399,7 @@ impl Compiler<'_> {
                         .ok_or_else(|| format!("feature {id} desconocida"))?;
                     if !matches!(entry.definition, FeatureDefinition::ChorusPlant {}) {
                         // The previous host saved chorus using only the placed definition.
-                        sources.push_str(&entry.fingerprint);
+                        sources.hash.push_str(&entry.fingerprint);
                     }
                     Feature::Inlined(Box::new(self.feature(&entry.definition, sources, depth)?))
                 }
@@ -403,23 +412,65 @@ impl Compiler<'_> {
             .placement
             .iter()
             .cloned()
-            .map(|entry| modifier(entry, sources))
+            .map(|entry| modifier(entry, &mut sources.hash))
             .collect::<Result<_>>()?;
         Ok(PlacedFeature { feature, placement })
+    }
+
+    fn selector_choice(
+        &self,
+        source: &PlacedSource,
+        sources: &mut FeatureSources,
+        depth: usize,
+    ) -> Result<PlacedFeatureWrapper> {
+        Ok(match source {
+            PlacedSource::Inline(definition) => {
+                PlacedFeatureWrapper::Direct(self.placed(definition, sources, depth)?)
+            }
+            PlacedSource::Named(id) => {
+                let key = if let Some(&key) = self.keys.get(id.as_str()) {
+                    sources.links.push((key, depth));
+                    key
+                } else {
+                    id.strip_prefix("minecraft:")
+                        .and_then(Key::from_name)
+                        .ok_or_else(|| format!("placed_feature {id} desconocida"))?
+                };
+                PlacedFeatureWrapper::Named(key)
+            }
+        })
     }
 
     fn feature(
         &self,
         definition: &FeatureDefinition,
-        sources: &mut String,
+        sources: &mut FeatureSources,
         depth: usize,
     ) -> Result<ConfiguredFeature> {
         Ok(match definition {
             FeatureDefinition::ChorusPlant {} => ConfiguredFeature::ChorusPlant(ChorusPlantFeature),
             FeatureDefinition::Geode(definition) => {
-                ConfiguredFeature::Geode(Box::new(geode(definition, sources)?))
+                ConfiguredFeature::Geode(Box::new(geode(definition, &mut sources.hash)?))
             }
             FeatureDefinition::NoOp {} => ConfiguredFeature::NoOp,
+            FeatureDefinition::RandomSelector { features, default } => {
+                ConfiguredFeature::RandomSelector(RandomFeature {
+                    features: features
+                        .iter()
+                        .map(|entry| {
+                            Ok(RandomFeatureEntry {
+                                chance: entry.chance,
+                                feature: self.selector_choice(
+                                    &entry.feature,
+                                    sources,
+                                    depth + 1,
+                                )?,
+                            })
+                        })
+                        .collect::<Result<_>>()?,
+                    default: Box::new(self.selector_choice(default, sources, depth + 1)?),
+                })
+            }
             FeatureDefinition::SimpleBlock {
                 to_place,
                 schedule_tick,
@@ -452,7 +503,7 @@ impl Compiler<'_> {
                             })
                         })
                         .collect::<Result<_>>()?,
-                    allowed_placement: block_predicate(allowed_placement, sources)?,
+                    allowed_placement: block_predicate(allowed_placement, &mut sources.hash)?,
                     prioritize_tip: *prioritize_tip,
                 })
             }
@@ -473,7 +524,7 @@ impl Compiler<'_> {
                     replaceable: block_set(
                         replaceable,
                         OffsetBlocksBlockPredicate { offset: None },
-                        sources,
+                        &mut sources.hash,
                     )?,
                     ground_state: state_provider(ground_state)?,
                     vegetation_feature: Box::new(self.placed(
@@ -497,6 +548,39 @@ impl Compiler<'_> {
     }
 }
 
+fn resolve_fingerprint(
+    key: Key,
+    sources: &HashMap<Key, FeatureSources>,
+    resolved: &mut HashMap<Key, (String, usize)>,
+    depth: usize,
+) -> Result<()> {
+    // Limit both the active traversal and the full path through already resolved nodes.
+    let overflow = || format!("ciclo o demasiados niveles de placed_feature cerca de {key:?}");
+    if depth > MAX_PLACED_DEPTH {
+        return Err(overflow().into());
+    }
+    if resolved.contains_key(&key) {
+        return Ok(());
+    }
+    let entry = &sources[&key];
+    let mut height = entry.depth;
+    let mut hash = entry.hash.clone();
+    for &(target, levels) in &entry.links {
+        resolve_fingerprint(target, sources, resolved, depth + levels)?;
+        let (target_hash, target_height) = &resolved[&target];
+        height = height.max(levels + target_height);
+        if height > MAX_PLACED_DEPTH {
+            return Err(overflow().into());
+        }
+        hash.push_str(target_hash);
+    }
+    if !entry.links.is_empty() {
+        hash = digest(hash.as_bytes())?;
+    }
+    resolved.insert(key, (hash, height));
+    Ok(())
+}
+
 pub(super) fn install(
     jars: Vec<(
         PathBuf,
@@ -506,8 +590,9 @@ pub(super) fn install(
 ) -> Result<BTreeMap<String, (Key, String)>> {
     let mut compiler = Compiler {
         definitions: BTreeMap::new(),
+        keys: BTreeMap::new(),
     };
-    for (jar, _, definitions) in &jars {
+    for (jar, entries, definitions) in &jars {
         for (id, definition) in definitions {
             if compiler
                 .definitions
@@ -517,10 +602,6 @@ pub(super) fn install(
                 return Err(format!("{}: feature {id} duplicada", jar.display()).into());
             }
         }
-    }
-    let mut placed_features = BTreeMap::new();
-    let mut overrides = HashMap::new();
-    for (jar, entries, _) in &jars {
         for entry in entries {
             let placed = if entry.name.starts_with("minecraft:") {
                 Key::from_name(&entry.name).ok_or_else(|| {
@@ -533,24 +614,41 @@ pub(super) fn install(
             } else {
                 Key::Dynamic(entry.name.clone().leak())
             };
-            let mut sources = entry.fingerprint.clone();
-            let replacement = compiler
-                .placed(&entry.definition, &mut sources, 0)
-                .map_err(|error| {
-                    format!("{}: placed_feature {}: {error}", jar.display(), entry.name)
-                })?;
-            let fingerprint = if sources.len() == entry.fingerprint.len() {
-                sources
-            } else {
-                digest(sources.as_bytes())?
-            };
-            if overrides.insert(placed, replacement).is_some() {
+            if compiler.keys.insert(&entry.name, placed).is_some() {
                 return Err(
                     format!("{}: placed_feature {} duplicada", jar.display(), entry.name).into(),
                 );
             }
-            placed_features.insert(entry.name.clone(), (placed, fingerprint));
         }
+    }
+    let mut overrides = HashMap::new();
+    let mut sources = HashMap::new();
+    for (jar, entries, _) in &jars {
+        for entry in entries {
+            let key = compiler.keys[entry.name.as_str()];
+            let mut dependencies = FeatureSources {
+                hash: entry.fingerprint.clone(),
+                depth: 0,
+                links: Vec::new(),
+            };
+            let replacement = compiler
+                .placed(&entry.definition, &mut dependencies, 0)
+                .map_err(|error| {
+                    format!("{}: placed_feature {}: {error}", jar.display(), entry.name)
+                })?;
+            if dependencies.hash.len() != entry.fingerprint.len() {
+                dependencies.hash = digest(dependencies.hash.as_bytes())?;
+            }
+            overrides.insert(key, replacement);
+            sources.insert(key, dependencies);
+        }
+    }
+    let mut placed_features = BTreeMap::new();
+    let mut resolved = HashMap::new();
+    for (name, key) in compiler.keys {
+        resolve_fingerprint(key, &sources, &mut resolved, 0)
+            .map_err(|error| format!("placed_feature {name}: {error}"))?;
+        placed_features.insert(name.to_owned(), (key, resolved[&key].0.clone()));
     }
     if !overrides.is_empty() {
         let count = overrides.len();

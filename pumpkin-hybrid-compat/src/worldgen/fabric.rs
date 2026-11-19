@@ -2,7 +2,7 @@ use super::biomes::FabricBiome;
 use super::carvers::FabricCarver;
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
 use super::features::{
-    FabricConfiguredFeature, FeatureDefinition, FeaturePredicate, PlacedDefinition,
+    FabricConfiguredFeature, FeatureDefinition, FeaturePredicate, PlacedDefinition, bounds,
 };
 use super::functions::{FunctionPack, parse_function};
 use super::tags::{
@@ -17,6 +17,7 @@ use super::{FabricAdvancement, FabricStructureSet};
 use crate::checksum::digest;
 use crate::{Result, jar_reader::JarReader};
 use pumpkin_nbt::nbt_compress::read_gzip_compound_tag;
+use pumpkin_util::math::int_provider::IntProvider;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, io::Cursor, path::Path};
@@ -54,7 +55,7 @@ pub struct FabricPlacedFeature {
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Placement {
     #[serde(rename = "minecraft:count")]
-    Count { count: u16 },
+    Count { count: IntProvider },
     #[serde(rename = "minecraft:count_on_every_layer")]
     CountOnEveryLayer { count: u16 },
     #[serde(rename = "minecraft:in_square")]
@@ -100,7 +101,14 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
     let mut candidates = 1;
     for modifier in placement {
         match modifier {
-            Placement::Count { count } | Placement::CountOnEveryLayer { count } => {
+            Placement::Count { count } => {
+                bounds(count, "count", 0, 256)?;
+                candidates *= count.get_max() as u32;
+                if candidates > 256 {
+                    return Err("placement supera 256 candidatos por elemento".into());
+                }
+            }
+            Placement::CountOnEveryLayer { count } => {
                 candidates *= u32::from(*count);
                 if *count > 256 || candidates > 256 {
                     return Err("placement supera 256 candidatos por elemento".into());

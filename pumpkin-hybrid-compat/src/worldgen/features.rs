@@ -28,6 +28,11 @@ pub enum FeatureDefinition {
     Geode(Box<GeodeDefinition>),
     #[serde(rename = "minecraft:no_op", alias = "no_op")]
     NoOp {},
+    #[serde(rename = "minecraft:random_selector", alias = "random_selector")]
+    RandomSelector {
+        features: Vec<RandomFeatureEntry>,
+        default: Box<PlacedSource>,
+    },
     #[serde(rename = "minecraft:simple_block", alias = "simple_block")]
     SimpleBlock {
         to_place: StateProvider,
@@ -67,6 +72,20 @@ pub struct PlacedDefinition {
 pub enum FeatureSource {
     Named(String),
     Inline(Box<FeatureDefinition>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum PlacedSource {
+    Named(String),
+    Inline(PlacedDefinition),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RandomFeatureEntry {
+    pub feature: PlacedSource,
+    pub chance: f32,
 }
 
 #[derive(Deserialize)]
@@ -200,7 +219,7 @@ fn validate_weights(weights: impl Iterator<Item = i32>) -> Result<()> {
     Ok(())
 }
 
-fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) -> Result<()> {
+pub(super) fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) -> Result<()> {
     match provider {
         IntProvider::Constant(_)
         | IntProvider::Object(
@@ -286,10 +305,27 @@ impl PlacedDefinition {
         Ok(())
     }
 
-    pub fn referenced_feature(&self) -> Option<&str> {
+    pub fn visit_references(&self, visit: &mut impl FnMut(&'static str, &str)) {
         match &self.feature {
-            FeatureSource::Named(id) => Some(id),
-            FeatureSource::Inline(definition) => definition.referenced_feature(),
+            FeatureSource::Named(id) => visit("feature", id),
+            FeatureSource::Inline(definition) => definition.visit_references(visit),
+        }
+    }
+}
+
+impl PlacedSource {
+    fn validate(&mut self) -> Result<()> {
+        match self {
+            Self::Named(id) => *id = resource_id(id)?,
+            Self::Inline(definition) => definition.validate()?,
+        }
+        Ok(())
+    }
+
+    fn visit_references(&self, visit: &mut impl FnMut(&'static str, &str)) {
+        match self {
+            Self::Named(id) => visit("placed_feature", id),
+            Self::Inline(definition) => definition.visit_references(visit),
         }
     }
 }
@@ -299,6 +335,15 @@ impl FeatureDefinition {
         match self {
             Self::ChorusPlant {} | Self::NoOp {} => {}
             Self::Geode(definition) => definition.validate()?,
+            Self::RandomSelector { features, default } => {
+                for entry in features {
+                    if !(0.0..=1.0).contains(&entry.chance) {
+                        return Err("random_selector: chance fuera de 0..=1".into());
+                    }
+                    entry.feature.validate()?;
+                }
+                default.validate()?;
+            }
             Self::SimpleBlock { to_place, .. } => to_place.validate()?,
             Self::BlockColumn {
                 layers,
@@ -353,12 +398,18 @@ impl FeatureDefinition {
         Ok(())
     }
 
-    pub fn referenced_feature(&self) -> Option<&str> {
+    pub fn visit_references(&self, visit: &mut impl FnMut(&'static str, &str)) {
         match self {
             Self::VegetationPatch {
                 vegetation_feature, ..
-            } => vegetation_feature.referenced_feature(),
-            _ => None,
+            } => vegetation_feature.visit_references(visit),
+            Self::RandomSelector { features, default } => {
+                for entry in features {
+                    entry.feature.visit_references(visit);
+                }
+                default.visit_references(visit);
+            }
+            _ => {}
         }
     }
 }

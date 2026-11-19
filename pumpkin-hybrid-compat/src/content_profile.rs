@@ -424,25 +424,25 @@ impl ContentProfile {
                             .filter(|biome| !biome.carvers.is_empty())
                             .map(|biome| (path.clone(), biome.name.clone(), biome.carvers.clone())),
                     );
-                    for (owner, target) in worldgen
-                        .placed_features
-                        .iter()
-                        .map(|entry| (&entry.name, entry.definition.referenced_feature()))
-                        .chain(
-                            worldgen
-                                .configured_features
-                                .iter()
-                                .map(|(id, entry)| (id, entry.definition.referenced_feature())),
-                        )
-                    {
-                        if let Some(target) = target.filter(|id| !id.starts_with("minecraft:")) {
+                    let mut record_reference = |owner: &str, kind, target: &str| {
+                        if !target.starts_with("minecraft:") {
                             feature_references.push((
                                 path.clone(),
-                                owner.clone(),
-                                "feature",
+                                owner.to_owned(),
+                                kind,
                                 target.to_owned(),
                             ));
                         }
+                    };
+                    for entry in &worldgen.placed_features {
+                        entry.definition.visit_references(&mut |kind, target| {
+                            record_reference(&entry.name, kind, target);
+                        });
+                    }
+                    for (id, entry) in &worldgen.configured_features {
+                        entry.definition.visit_references(&mut |kind, target| {
+                            record_reference(id, kind, target);
+                        });
                     }
                     for biome in &worldgen.biomes {
                         for feature in biome.features.iter().flatten() {
@@ -895,6 +895,67 @@ mod tests {
     }
 
     #[test]
+    fn resolves_random_selector_branches_across_fabric_jars() {
+        let instance = tempfile::tempdir().unwrap();
+        let mods = instance.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let write = |id: &str, entries: &[(&str, &str)]| {
+            let mut jar =
+                zip::ZipWriter::new(File::create(mods.join(format!("{id}.jar"))).unwrap());
+            let metadata = format!(r#"{{"schemaVersion":1,"id":"{id}","version":"1"}}"#);
+            for (path, data) in std::iter::once(("fabric.mod.json", metadata.as_str()))
+                .chain(entries.iter().copied())
+            {
+                jar.start_file(path, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                jar.write_all(data.as_bytes()).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        let selector = r#"{"type":"minecraft:random_selector","features":[
+            {"chance":0.25,"feature":"library:branch"},
+            {"chance":0.75,"feature":{"feature":"library:inline","placement":[]}}
+        ],"default":"end_island_decorated"}"#;
+        let path = "data/pack/worldgen/feature/selector.json";
+        write("selector", &[(path, selector)]);
+        let profile = ContentProfile::load().unwrap();
+        let error = profile.resolve(instance.path(), None, false).err().unwrap();
+        assert!(
+            error.to_string().contains("placed_feature library:branch"),
+            "{error}"
+        );
+        write(
+            "library",
+            &[
+                (
+                    "data/library/worldgen/placed_feature/branch.json",
+                    r#"{"feature":{"type":"minecraft:no_op"},"placement":[]}"#,
+                ),
+                (
+                    "data/library/worldgen/feature/inline.json",
+                    r#"{"type":"minecraft:no_op"}"#,
+                ),
+            ],
+        );
+        assert_eq!(
+            profile
+                .resolve(instance.path(), None, false)
+                .unwrap()
+                .terrain,
+            [
+                Path::new("mods/library.jar"),
+                Path::new("mods/selector.jar")
+            ]
+        );
+        write("selector", &[(path, &selector.replace("0.25", "1.01"))]);
+        let error = profile.resolve(instance.path(), None, false).err().unwrap();
+        assert!(
+            error.to_string().contains(path) && error.to_string().contains("chance"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn resolves_canyon_carvers_across_fabric_jars() {
         let scratch = tempfile::tempdir().unwrap();
         let mods = scratch.path().join("mods");
@@ -1245,7 +1306,9 @@ mod tests {
         assert_eq!(spring.name, "minecraft:spring_lava");
         assert!(matches!(
             spring.definition.placement[..],
-            [pumpkin_hybrid_compat::worldgen::Placement::Count { count: 0 }]
+            [pumpkin_hybrid_compat::worldgen::Placement::Count {
+                count: pumpkin_util::math::int_provider::IntProvider::Constant(0)
+            }]
         ));
     }
 

@@ -979,4 +979,14 @@ El cliente Fabric 26.3 visitó las tres dimensiones y recibió los mensajes de F
 
 En una partida nueva de Fabric con los mismos recursos y semilla, se invirtió el orden de carga de los cuatro chunks solicitados de cada dimensión, de `(0, 0), (1, 0), (0, 1), (1, 1)` a `(1, 1), (0, 1), (1, 0), (0, 0)`. Los 17 bloques pasaron a ser aire en Fabric y los estados de los 108 chunks comparados coincidieron con el guardado de Pumpkin. El resultado de la variante especial depende del orden de carga en Fabric.
 
-El inventario del JAR completo supera las dos geodas y se detiene en `data/nullscape/worldgen/feature/float/end_island_decorated.json`, de tipo `minecraft:random_selector`.
+El inventario del JAR completo supera las dos geodas. [Selectores de decoraciones](#selectores-aleatorios-en-jars-fabric)
+
+## Selectores aleatorios en JARs Fabric
+
+Hybrid carga `minecraft:random_selector` con ramas por ID o definidas inline. Pumpkin evalúa las probabilidades en orden y ejecuta la primera rama seleccionada. Usa el valor por defecto cuando ninguna rama resulta seleccionada. La generación admite proveedores de enteros constantes, uniformes, sesgados hacia el mínimo y ponderados en `minecraft:count`, con un máximo acumulado de 256 candidatos por elemento. Las referencias entre JAR forman parte de la huella que se valida al reabrir el mundo.
+
+Con semilla `881`, una prueba repartió entre dos JAR un selector con una rama por ID, una inline y un valor por defecto por ID. Fabric 26.3 y el host nativo colocaron 110 bloques de cuarzo, 163 de redstone y 149 de oro en las mismas posiciones. En una segunda dimensión, la rama elegida siempre ejecutó `no_op` y el valor por defecto quedó sin colocar diamante. Una tercera dimensión sirvió de control. Coincidieron los 3.538.944 estados comparados en 108 chunks, al generar y después de reabrir el mundo con un cliente Fabric, FreshGreeting desde caché y sin JVM en el servidor.
+
+En dos copias del mundo, sustituir el cuarzo por hierro en el JAR de la rama o introducir un ciclo entre el selector y la rama rechazó el arranque. Los hashes de los 48 archivos de cada guardado se conservaron. El host también reabrió el mundo de geodas generado con el contrato anterior.
+
+Los dos pares de definiciones de isla `end_island_decorated` de Nullscape 2.0.1, con sus conteos ponderados originales, se cargaron en el mismo ensayo. El bioma de prueba activó el selector del ensayo. El inventario del JAR publicado avanza hasta `data/nullscape/worldgen/feature/glowstone/roots.json`, que incluye configuraciones inline de árboles y un `no_op` con campos adicionales.
