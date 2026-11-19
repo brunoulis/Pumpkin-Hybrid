@@ -843,7 +843,23 @@ mod tests {
             "noise_library",
             &[(
                 "data/shared/worldgen/density_function/ridge.json",
-                r#"{"type":"minecraft:noise","noise":"sampling:ridge","xz_scale":1,"y_scale":0}"#,
+                r#"{
+                    "type":"minecraft:cache",
+                    "input":{"type":"minecraft:add",
+                      "left":{"type":"minecraft:noise","noise":"sampling:ridge","xz_scale":1,"y_scale":0,
+                              "shift_x":"minecraft:shift_x","shift_z":"minecraft:shift_z"},
+                      "right":{"type":"minecraft:spline","spline":{
+                        "coordinate":"minecraft:y",
+                        "points":[
+                          {"location":0,"derivative":0,"value":{
+                            "coordinate":{"type":"minecraft:distance_to_point","point":[0,0,0],"metric":"euclidean"},
+                            "points":[{"location":0,"derivative":0,"value":0}]
+                          }},
+                          {"location":32,"derivative":0,"value":2}
+                        ]
+                      }}
+                    }
+                }"#,
             )],
         );
         write(
@@ -889,14 +905,27 @@ mod tests {
             "{error}"
         );
 
-        write(
-            "library.jar",
-            "noise_library",
-            &[(
-                "data/shared/worldgen/density_function/ridge.json",
-                r#"{"type":"minecraft:add","left":1,"right":"shared:ridge"}"#,
-            )],
+        let write_ridge = |source| {
+            write(
+                "library.jar",
+                "noise_library",
+                &[("data/shared/worldgen/density_function/ridge.json", source)],
+            );
+        };
+        write_ridge(
+            r#"{"type":"minecraft:spline","spline":{"coordinate":"minecraft:y","points":[
+                {"location":5,"derivative":0,"value":1},
+                {"location":5,"derivative":0,"value":2}
+            ]}}"#,
         );
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("ubicaciones estrictamente crecientes"),
+            "{error}"
+        );
+        write_ridge(r#"{"type":"minecraft:add","left":1,"right":"shared:ridge"}"#);
         let error = profile.resolve(scratch.path(), None, false).err().unwrap();
         assert!(error.to_string().contains("ciclo"), "{error}");
         fs::remove_file(mods.join("library.jar")).unwrap();

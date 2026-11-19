@@ -5,16 +5,17 @@ use pumpkin_data::{
     noise_router::{
         Axis, BaseMultiNoiseRouter, BaseNoiseFunctionComponent as Component, BaseNoiseRouter,
         BaseNoiseRouters, BaseSurfaceEstimator, BinaryData, BinaryOperation, ClampData,
-        GradientData, NoiseData, RangeChoiceData, ShiftedNoiseData, Tiling, UnaryData,
-        UnaryOperation, WrapperType,
+        DistanceMetric, DistanceToPointData, GradientData, NoiseData, RangeChoiceData,
+        ShiftedNoiseData, SplinePoint, SplineRepr, Tiling, UnaryData, UnaryOperation, WrapperType,
     },
     noise_settings::{GenerationShapeConfig, NoiseSettings},
 };
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
-        Binary, CompiledNoiseRouter, DensityAxis, DensityNode,
-        NoiseNormalization as JsonNormalization, NoiseRegistry, Tiling as DensityTiling, Unary,
+        Binary, CompiledNoiseRouter, DensityAxis, DensityNode, DistanceMetric as DensityMetric,
+        NoiseNormalization as JsonNormalization, NoiseRegistry, Spline, SplineValue,
+        Tiling as DensityTiling, Unary,
     },
 };
 use pumpkin_util::{
@@ -279,6 +280,30 @@ fn lower_stack(
                     }
                 }
             }
+            DensityNode::Cache(input_index) => Component::Wrapper {
+                input_index,
+                wrapper: WrapperType::Cache,
+            },
+            DensityNode::Spline(spline) => Component::Spline {
+                spline: Box::leak(Box::new(lower_spline(spline))),
+            },
+            DensityNode::DistanceToPoint { point, metric } => Component::DistanceToPoint {
+                data: Box::leak(Box::new(DistanceToPointData {
+                    point,
+                    metric: match metric {
+                        DensityMetric::Euclidean => DistanceMetric::Euclidean,
+                        DensityMetric::EuclideanSquared => DistanceMetric::EuclideanSquared,
+                        DensityMetric::Manhattan => DistanceMetric::Manhattan,
+                        DensityMetric::Chebyshev => DistanceMetric::Chebyshev,
+                    },
+                })),
+            },
+            DensityNode::ShiftX => Component::ShiftA {
+                noise_id: DoublePerlinNoiseParameters::OFFSET,
+            },
+            DensityNode::ShiftZ => Component::ShiftB {
+                noise_id: DoublePerlinNoiseParameters::OFFSET,
+            },
             DensityNode::BlendDensity(input_index) => Component::BlendDensity { input_index },
             DensityNode::BlendAlpha => Component::BlendAlpha,
             DensityNode::BlendOffset => Component::BlendOffset,
@@ -286,6 +311,28 @@ fn lower_stack(
         })
         .collect::<Vec<_>>()
         .leak()
+}
+
+fn lower_spline(spline: Spline) -> SplineRepr {
+    SplineRepr::Standard {
+        location_function_index: spline.coordinate,
+        points: spline
+            .points
+            .into_iter()
+            .map(|point| {
+                let value = match point.value {
+                    SplineValue::Fixed(value) => SplineRepr::Fixed { value },
+                    SplineValue::Curve(curve) => lower_spline(curve),
+                };
+                SplinePoint {
+                    location: point.location,
+                    derivative: point.derivative,
+                    value: Box::leak(Box::new(value)),
+                }
+            })
+            .collect::<Vec<_>>()
+            .leak(),
+    }
 }
 
 fn axis(axis: DensityAxis) -> Axis {

@@ -87,6 +87,8 @@ También puedes instalar JAR de datos con biomas propios para dimensiones planas
 
 Los generadores de ruido también pueden elegir ajustes, funciones y parámetros de octavas declarados por los JAR en `mods/`. Las referencias se resuelven por identificador, incluso entre JAR. Al reabrir un mundo, Pumpkin Hybrid comprueba los recursos de generación que usa cada dimensión. [Prueba de densidad](docs/hybrid/AOT.md#densidad-de-terreno-en-jars-fabric) · [Prueba de ruido propio](docs/hybrid/AOT.md#parámetros-de-ruido-en-jars-fabric)
 
+Las funciones de densidad admiten curvas cúbicas anidadas, distancia a un punto y caché. El host ejecutó el grafo de densidad de Nullscape en una dimensión de prueba con esos contratos. [Comparación con Fabric](docs/hybrid/AOT.md#curvas-de-densidad-en-jars-fabric)
+
 ## Dimensiones mineras en Pumpkin 26.3
 
 Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.

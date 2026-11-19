@@ -223,7 +223,7 @@ impl NoiseSettings {
         let dependencies = [&terrain.resolved, &surface.resolved, &climate.resolved]
             .into_iter()
             .flat_map(BTreeMap::keys)
-            .map(|id| (id, &registry.functions[id]))
+            .filter_map(|id| registry.functions.get(id).map(|function| (id, function)))
             .collect::<BTreeMap<_, _>>();
         let parameters = [
             &terrain.parameters,
@@ -234,12 +234,22 @@ impl NoiseSettings {
         .flatten()
         .map(|id| (id, &registry.parameters[id]))
         .collect::<BTreeMap<_, _>>();
+        if self.legacy_random_source
+            && (!parameters.is_empty()
+                || [&terrain.resolved, &surface.resolved, &climate.resolved]
+                    .into_iter()
+                    .any(|references| {
+                        references.contains_key("minecraft:shift_x")
+                            || references.contains_key("minecraft:shift_z")
+                    }))
+        {
+            return Err(
+                "los muestreadores de este grafo requieren legacy_random_source: false".into(),
+            );
+        }
         let bytes = if parameters.is_empty() {
             serde_json::to_vec(&(self, dependencies))?
         } else {
-            if self.legacy_random_source {
-                return Err("el ruido propio requiere legacy_random_source: false".into());
-            }
             serde_json::to_vec(&(self, dependencies, parameters))?
         };
         let fingerprint = digest(bytes.as_slice())?;
@@ -315,6 +325,32 @@ pub struct Gradient {
     pub to_value: f32,
 }
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DistanceMetric {
+    #[default]
+    Euclidean,
+    EuclideanSquared,
+    Manhattan,
+    Chebyshev,
+}
+
+pub struct Spline {
+    pub coordinate: usize,
+    pub points: Vec<SplinePoint>,
+}
+
+pub struct SplinePoint {
+    pub location: f32,
+    pub derivative: f32,
+    pub value: SplineValue,
+}
+
+pub enum SplineValue {
+    Fixed(f32),
+    Curve(Spline),
+}
+
 pub enum DensityNode {
     Constant(f32),
     Gradient(Gradient),
@@ -353,6 +389,14 @@ pub enum DensityNode {
         y_scale: f64,
         shifts: Option<[usize; 3]>,
     },
+    Cache(usize),
+    Spline(Spline),
+    DistanceToPoint {
+        point: [i32; 3],
+        metric: DistanceMetric,
+    },
+    ShiftX,
+    ShiftZ,
     BlendDensity(usize),
     BlendAlpha,
     BlendOffset,
@@ -370,6 +414,21 @@ struct TwoInputs {
 #[serde(deny_unknown_fields)]
 struct Input {
     input: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SplineInput {
+    coordinate: Value,
+    points: Vec<SplinePointInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SplinePointInput {
+    location: f32,
+    derivative: f32,
+    value: Value,
 }
 
 struct DensityCompiler<'a> {
@@ -394,6 +453,25 @@ impl<'a> DensityCompiler<'a> {
     fn reference(&mut self, id: &str, depth: usize) -> Result<usize> {
         let id = resource_id(id)?;
         if let Some(&index) = self.resolved.get(&id) {
+            return Ok(index);
+        }
+        let vanilla = match id.as_str() {
+            "minecraft:y" => Some(DensityNode::Gradient(Gradient {
+                axis: Axis::Y,
+                tiling: Tiling::ClampToEdge,
+                from_coordinate: -4064,
+                to_coordinate: 4062,
+                from_value: -4064.0,
+                to_value: 4062.0,
+            })),
+            "minecraft:shift_x" => Some(DensityNode::ShiftX),
+            "minecraft:shift_z" => Some(DensityNode::ShiftZ),
+            _ => None,
+        };
+        if let Some(node) = vanilla {
+            let index = self.nodes.len();
+            self.nodes.push(node);
+            self.resolved.insert(id, index);
             return Ok(index);
         }
         if !self.visiting.insert(id.clone()) {
@@ -598,10 +676,62 @@ impl<'a> DensityCompiler<'a> {
             SpecialOperator::BlendDensity { input } => {
                 Node::BlendDensity(self.compile(&input, depth)?)
             }
+            SpecialOperator::Cache { input } => Node::Cache(self.compile(&input, depth)?),
+            SpecialOperator::Spline { spline } => match self.spline(spline, depth)? {
+                SplineValue::Fixed(value) => Node::Constant(value),
+                SplineValue::Curve(curve) => Node::Spline(curve),
+            },
+            SpecialOperator::DistanceToPoint { point, metric } => {
+                if point
+                    .iter()
+                    .any(|coordinate| !(-30_000_000..=30_000_000).contains(coordinate))
+                {
+                    return Err("punto de referencia fuera del mundo".into());
+                }
+                Node::DistanceToPoint { point, metric }
+            }
             SpecialOperator::BlendAlpha {} => Node::BlendAlpha,
             SpecialOperator::BlendOffset {} => Node::BlendOffset,
             SpecialOperator::Beardifier {} => Node::Beardifier,
         })
+    }
+
+    fn spline(&mut self, input: Value, depth: usize) -> Result<SplineValue> {
+        if depth >= 96 {
+            return Err("anidación de spline fuera del límite del perfil".into());
+        }
+        if let Some(value) = input.as_f64() {
+            let value = value as f32;
+            if !value.is_finite() {
+                return Err("valor de spline fuera del rango f32".into());
+            }
+            return Ok(SplineValue::Fixed(value));
+        }
+        let SplineInput { coordinate, points } = serde_json::from_value(input)?;
+        if points.is_empty()
+            || points
+                .iter()
+                .any(|point| !point.location.is_finite() || !point.derivative.is_finite())
+            || points
+                .windows(2)
+                .any(|pair| pair[0].location >= pair[1].location)
+        {
+            return Err(
+                "el spline requiere puntos finitos con ubicaciones estrictamente crecientes".into(),
+            );
+        }
+        let coordinate = self.compile(&coordinate, depth + 1)?;
+        let points = points
+            .into_iter()
+            .map(|point| {
+                Ok(SplinePoint {
+                    location: point.location,
+                    derivative: point.derivative,
+                    value: self.spline(point.value, depth + 1)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(SplineValue::Curve(Spline { coordinate, points }))
     }
 }
 
@@ -646,6 +776,17 @@ enum SpecialOperator {
     },
     BlendDensity {
         input: Value,
+    },
+    Cache {
+        input: Value,
+    },
+    Spline {
+        spline: Value,
+    },
+    DistanceToPoint {
+        point: [i32; 3],
+        #[serde(default)]
+        metric: DistanceMetric,
     },
     BlendAlpha {},
     BlendOffset {},
