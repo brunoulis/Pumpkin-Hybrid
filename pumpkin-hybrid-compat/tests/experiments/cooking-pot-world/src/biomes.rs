@@ -80,6 +80,7 @@ fn prepare_spawns(data: MobSpawns) -> Result<SpawnRules> {
 pub(super) fn install(
     jars: Vec<(PathBuf, Vec<FabricBiome>)>,
     carver_jars: Vec<(PathBuf, BTreeMap<String, FabricCarver>)>,
+    placed_features: &BTreeMap<String, (PlacedFeature, String)>,
 ) -> Result<BTreeMap<String, String>> {
     let mut carvers = BTreeMap::new();
     for (jar, entries) in carver_jars {
@@ -226,16 +227,18 @@ pub(super) fn install(
                     }
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            let fingerprint = digest(sources.as_slice())?;
-            if saved.insert(biome.name.clone(), fingerprint).is_some() {
-                return Err(format!("{}: bioma {} duplicado", jar.display(), biome.name).into());
-            }
             let features = biome
                 .features
                 .into_iter()
                 .map(|step| {
                     step.into_iter()
                         .map(|id| {
+                            if let Some((feature @ PlacedFeature::Dynamic(_), fingerprint)) =
+                                placed_features.get(&id)
+                            {
+                                sources.extend_from_slice(fingerprint.as_bytes());
+                                return Ok(*feature);
+                            }
                             PlacedFeature::from_name(id.strip_prefix("minecraft:").unwrap_or(&id))
                                 .filter(|key| PLACED_FEATURES.contains_key(key))
                                 .ok_or_else(|| {
@@ -249,6 +252,10 @@ pub(super) fn install(
                         .collect::<std::result::Result<Vec<_>, _>>()
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
+            let fingerprint = digest(sources.as_slice())?;
+            if saved.insert(biome.name.clone(), fingerprint).is_some() {
+                return Err(format!("{}: bioma {} duplicado", jar.display(), biome.name).into());
+            }
             let weather = biome.weather;
             let spawn_rules = biome
                 .mob_spawns

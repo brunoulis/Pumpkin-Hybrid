@@ -11,6 +11,7 @@ use super::{
     read_resource_with_limit,
 };
 use super::{FabricAdvancement, FabricStructureSet};
+use crate::checksum::digest;
 use crate::{Result, jar_reader::JarReader};
 use pumpkin_nbt::nbt_compress::read_gzip_compound_tag;
 use serde::Deserialize;
@@ -18,13 +19,15 @@ use serde_json::Value;
 use std::{collections::BTreeMap, io::Cursor, path::Path};
 use zip::ZipArchive;
 
-const PREFIX: &str = "data/minecraft/worldgen/placed_feature/";
+const PLACED_FEATURE_PREFIX: &str = "worldgen/placed_feature/";
+const FEATURE_PREFIX: &str = "worldgen/feature/";
 const BLOCK_LOOT_PREFIX: &str = "loot_table/blocks/";
 const STRUCTURE_TEMPLATE_LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct FabricWorldgen {
-    pub placed_features: Vec<PlacedFeatureOverride>,
+    pub placed_features: Vec<FabricPlacedFeature>,
+    pub configured_features: BTreeMap<String, FabricConfiguredFeature>,
     pub dimensions: Vec<DimensionDefinition>,
     pub biome_tags: Vec<TagDefinition>,
     pub block_tags: Vec<TagDefinition>,
@@ -38,10 +41,18 @@ pub struct FabricWorldgen {
     pub noise: NoiseRegistry,
 }
 
-pub struct PlacedFeatureOverride {
+pub struct FabricPlacedFeature {
     pub name: String,
     pub configured_feature: String,
     pub placement: Vec<Placement>,
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum FabricConfiguredFeature {
+    #[serde(rename = "minecraft:chorus_plant", alias = "chorus_plant")]
+    ChorusPlant {},
 }
 
 #[derive(Deserialize)]
@@ -56,6 +67,8 @@ struct PlacedDefinition {
 pub enum Placement {
     #[serde(rename = "minecraft:count")]
     Count { count: u16 },
+    #[serde(rename = "minecraft:count_on_every_layer")]
+    CountOnEveryLayer { count: u16 },
     #[serde(rename = "minecraft:in_square")]
     InSquare {},
     #[serde(rename = "minecraft:biome")]
@@ -97,7 +110,7 @@ fn validate_placement(placement: &[Placement]) -> Result<()> {
     let mut candidates = 1;
     for modifier in placement {
         match modifier {
-            Placement::Count { count } => {
+            Placement::Count { count } | Placement::CountOnEveryLayer { count } => {
                 candidates *= u32::from(*count);
                 if *count > 256 || candidates > 256 {
                     return Err("placement supera 256 candidatos por elemento".into());
@@ -161,7 +174,8 @@ fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn worldgen_entry(name: &str) -> bool {
-    (name.starts_with(PREFIX) && name.ends_with(".json"))
+    worldgen_resource_name(name, PLACED_FEATURE_PREFIX).is_some()
+        || worldgen_resource_name(name, FEATURE_PREFIX).is_some()
         || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
         || biome_tag_name(name).is_some()
         || block_tag_name(name).is_some()
@@ -263,7 +277,8 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         if matches!(
             name.as_str(),
             "data/c/worldgen/biome_colors.json" | "data/c/worldgen/structure_icons.json"
-        ) {
+        ) || worldgen_resource_name(&name, "worldgen/configured_surface_builder/").is_some()
+        {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, BLOCK_LOOT_PREFIX) {
@@ -413,22 +428,35 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             }
             continue;
         }
-        let key = name
-            .strip_prefix(PREFIX)
-            .and_then(|name| name.strip_suffix(".json"))
-            .filter(|name| identifier_segment(name))
-            .ok_or_else(|| format!("{physical}: recurso fuera del contrato de generación"))?;
-        let PlacedDefinition { feature, placement } = read_json(&mut archive, &physical)?;
-        let configured_feature = feature.strip_prefix("minecraft:").unwrap_or(&feature);
-        if !identifier_segment(configured_feature) {
-            return Err(format!("{physical}: referencia fuera del contrato").into());
+        if let Some((namespace, key)) = worldgen_resource_name(&name, FEATURE_PREFIX) {
+            if namespace == "minecraft" {
+                return Err(
+                    format!("{physical}: se requiere un feature con namespace propio").into(),
+                );
+            }
+            result.configured_features.insert(
+                format!("{namespace}:{key}"),
+                read_json(&mut archive, &physical)?,
+            );
+            continue;
         }
-        validate_placement(&placement).map_err(|error| format!("{physical}: {error}"))?;
-        result.placed_features.push(PlacedFeatureOverride {
-            name: key.to_owned(),
-            configured_feature: configured_feature.to_owned(),
-            placement,
-        });
+        if let Some((namespace, key)) = worldgen_resource_name(&name, PLACED_FEATURE_PREFIX) {
+            let definition: Value = read_json(&mut archive, &physical)?;
+            let fingerprint = digest(serde_json::to_vec(&definition)?.as_slice())?;
+            let PlacedDefinition { feature, placement } = serde_json::from_value(definition)
+                .map_err(|error| format!("{physical}: {error}"))?;
+            let configured_feature =
+                resource_id(&feature).map_err(|error| format!("{physical}: {error}"))?;
+            validate_placement(&placement).map_err(|error| format!("{physical}: {error}"))?;
+            result.placed_features.push(FabricPlacedFeature {
+                name: format!("{namespace}:{key}"),
+                configured_feature,
+                placement,
+                fingerprint,
+            });
+            continue;
+        }
+        return Err(format!("{physical}: recurso fuera del contrato de generación").into());
     }
     for (name, entry) in definitions {
         let definition: Definition = read_json(&mut archive, &entry)?;

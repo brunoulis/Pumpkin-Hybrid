@@ -385,6 +385,7 @@ impl ContentProfile {
         let mut commands = Vec::new();
         let mut sources = BTreeMap::new();
         let mut biome_carvers = Vec::new();
+        let mut feature_references = Vec::new();
         let mut noise = NoiseRegistry::default();
         let mut functions = FunctionPack::default();
         let mut noise_dimensions = Vec::new();
@@ -423,10 +424,38 @@ impl ContentProfile {
                             .filter(|biome| !biome.carvers.is_empty())
                             .map(|biome| (path.clone(), biome.name.clone(), biome.carvers.clone())),
                     );
+                    for feature in &worldgen.placed_features {
+                        if !feature.configured_feature.starts_with("minecraft:") {
+                            feature_references.push((
+                                path.clone(),
+                                feature.name.clone(),
+                                "feature",
+                                feature.configured_feature.clone(),
+                            ));
+                        }
+                    }
+                    for biome in &worldgen.biomes {
+                        for feature in biome.features.iter().flatten() {
+                            if feature.contains(':') && !feature.starts_with("minecraft:") {
+                                feature_references.push((
+                                    path.clone(),
+                                    biome.name.clone(),
+                                    "placed_feature",
+                                    feature.clone(),
+                                ));
+                            }
+                        }
+                    }
                     let keys = worldgen
                         .placed_features
                         .into_iter()
-                        .map(|feature| ("placed_feature", format!("minecraft:{}", feature.name)))
+                        .map(|feature| ("placed_feature", feature.name))
+                        .chain(
+                            worldgen
+                                .configured_features
+                                .into_keys()
+                                .map(|key| ("feature", key)),
+                        )
                         .chain(
                             worldgen
                                 .biomes
@@ -528,6 +557,15 @@ impl ContentProfile {
                     )
                     .into());
                 }
+            }
+        }
+        for (path, owner, kind, target) in feature_references {
+            if !sources.contains_key(&(kind, target.clone())) {
+                return Err(format!(
+                    "{PROFILE}: {}: {owner} requiere {kind} {target}",
+                    path.display()
+                )
+                .into());
             }
         }
         functions
@@ -732,6 +770,61 @@ mod tests {
             .to_string();
         assert!(error.contains("comando /atlasnote se repite"), "{error}");
         assert!(!instance.path().join(".aot-cache").exists());
+    }
+
+    #[test]
+    fn resolves_placed_decorations_across_fabric_jars() {
+        let instance = tempfile::tempdir().unwrap();
+        let mods = instance.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let write = |id: &str, entries: &[(&str, &str)]| {
+            let mut jar =
+                zip::ZipWriter::new(File::create(mods.join(format!("{id}.jar"))).unwrap());
+            let metadata = format!(r#"{{"schemaVersion":1,"id":"{id}","version":"1"}}"#);
+            for (path, data) in std::iter::once(("fabric.mod.json", metadata.as_str()))
+                .chain(entries.iter().copied())
+            {
+                jar.start_file(path, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                jar.write_all(data.as_bytes()).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        write(
+            "decorations",
+            &[
+                (
+                    "data/pack/worldgen/configured_surface_builder/obsolete.json",
+                    "{}",
+                ),
+                (
+                    "data/pack/worldgen/placed_feature/caves/plant.json",
+                    r#"{"feature":"library:caves/plant","placement":[{"type":"minecraft:count_on_every_layer","count":8},{"type":"minecraft:biome"}]}"#,
+                ),
+                (
+                    "data/pack/worldgen/biome/garden.json",
+                    r#"{"has_precipitation":false,"temperature":0.5,"downfall":0.5,"effects":{"water_color":0},"features":[["pack:caves/plant"]],"carvers":[]}"#,
+                ),
+            ],
+        );
+        let profile = ContentProfile::load().unwrap();
+        let error = profile.resolve(instance.path(), None, false).err().unwrap();
+        assert!(error.to_string().contains("library:caves/plant"), "{error}");
+        write(
+            "library",
+            &[(
+                "data/library/worldgen/feature/caves/plant.json",
+                r#"{"type":"minecraft:chorus_plant"}"#,
+            )],
+        );
+        let plan = profile.resolve(instance.path(), None, false).unwrap();
+        assert_eq!(
+            plan.terrain,
+            [
+                Path::new("mods/decorations.jar"),
+                Path::new("mods/library.jar")
+            ]
+        );
     }
 
     #[test]
@@ -1082,7 +1175,7 @@ mod tests {
         let [spring] = terrain.placed_features.as_slice() else {
             panic!("expected one replacement");
         };
-        assert_eq!(spring.name, "spring_lava");
+        assert_eq!(spring.name, "minecraft:spring_lava");
         assert!(matches!(
             spring.placement[..],
             [pumpkin_hybrid_compat::worldgen::Placement::Count { count: 0 }]

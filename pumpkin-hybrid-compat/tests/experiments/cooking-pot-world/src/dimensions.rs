@@ -69,13 +69,18 @@ fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<
                 )
                 .into());
             }
-            if let Some(BiomeSource::Fixed { biome, .. }) = &generator.biome_source
-                && biome_registry::by_name(biome).is_none()
-            {
-                return Err(format!("bioma fijo {biome} desconocido").into());
+            if let Some(BiomeSource::Fixed { biome, .. }) = &generator.biome_source {
+                let biome = biome_registry::by_name(biome)
+                    .ok_or_else(|| format!("bioma fijo {biome} desconocido"))?;
+                pumpkin_world::generation::validate_biome_feature_order(&[biome])?;
             }
             if let Some(BiomeSource::WithParameters { biomes, .. }) = &generator.biome_source {
-                pumpkin_world::biome::explicit_biome_parameters(biomes)?;
+                let mut seen = BTreeSet::new();
+                let biomes = pumpkin_world::biome::explicit_biome_parameters(biomes)?
+                    .into_iter()
+                    .filter_map(|(_, biome)| seen.insert(biome.id).then_some(biome))
+                    .collect::<Vec<_>>();
+                pumpkin_world::generation::validate_biome_feature_order(&biomes)?;
             }
         }
         _ => return Err("ajustes del generador fuera del perfil".into()),

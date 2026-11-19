@@ -953,4 +953,12 @@ Hybrid carga archivos `worldgen/carver` de tipo `minecraft:canyon` con namespace
 
 El ensayo copió los nueve JSON originales de Nullscape 2.0.1 a un JAR de datos y asignó `nullscape:canyon` en un bioma de prueba de otro JAR. Una segunda dimensión usó la misma semilla `881`, el mismo terreno y una lista de carvers vacía. Fabric 26.3 recibió los mismos recursos como datapack. En los chunks `(0,3)`, `(0,4)`, `(1,4)` y `(-3,-4)` el cañón sustituyó 4.840 bloques de piedra del End por aire respecto al control. Los ocho chunks de 128 bloques de altura coincidieron bloque por bloque. Pumpkin guardó los resultados en Anvil, con un cliente Fabric conectado, FreshGreeting desde caché y sin JVM en el servidor. En una copia del mundo, cambiar la probabilidad de `0.02` a `0.05` provocó el rechazo del arranque y dejó intactos los 40 archivos guardados.
 
-Los biomas del JAR publicado de Nullscape declaran listas de carvers vacías. El inventario del JAR completo ahora se detiene en `data/nullscape/worldgen/configured_surface_builder/blackstone.json`.
+Los biomas del JAR publicado de Nullscape declaran listas de carvers vacías.
+
+## Decoraciones de bioma en JARs Fabric
+
+El inventario registra decoraciones configuradas de tipo `minecraft:chorus_plant` y decoraciones colocadas con namespace propio. Resuelve el identificador de la decoración configurada y las listas de los biomas entre JAR. Pumpkin usa el orden del generador de la dimensión, conserva la semilla por paso y ejecuta `count_on_every_layer` con su filtro de bioma. El cargador omite `worldgen/configured_surface_builder` porque Minecraft 26.3 carece de ese registro.
+
+La prueba distribuyó los dos JSON originales de `nullscape:chorus_plant` en JAR distintos y añadió un bioma de ensayo en el paso de vegetación. En cuatro chunks de la dimensión con semilla `881`, Pumpkin generó 827 bloques de planta o flor de chorus, y Fabric 26.3 generó 868. Coincidieron todos los estados de tres chunks decorados y de los cuatro controles, que quedaron sin chorus. En `(0,0)` hubo 57 diferencias en las tres columnas más próximas al borde oeste. Cambiar el orden de carga de los vecinos en Fabric también modificó sus bordes, aunque persistió la diferencia de `(0,0)` frente a Pumpkin. El resultado se conservó al reabrir el mundo con FreshGreeting desde caché y sin JVM en el servidor. Cambiar el conteo de colocación de 8 a 9 impidió reabrir una copia y preservó sus 40 archivos.
+
+El primer rechazo del inventario del JAR completo pasa a `data/nullscape/worldgen/feature/crystal/amethyst.json`, de tipo `minecraft:vegetation_patch`.

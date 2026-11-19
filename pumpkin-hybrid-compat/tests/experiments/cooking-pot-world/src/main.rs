@@ -620,7 +620,7 @@ async fn run() -> Result<()> {
         carver_jars.push((jar.clone(), worldgen.carvers));
         structure_set_jars.push((jar.clone(), worldgen.structure_sets));
         advancement_jars.push((jar.clone(), worldgen.advancements));
-        feature_overrides.push((jar, worldgen.placed_features));
+        feature_overrides.push((jar, worldgen.placed_features, worldgen.configured_features));
     }
     if !block_loot_tables.is_empty() {
         println!(
@@ -641,9 +641,9 @@ async fn run() -> Result<()> {
             .noise_settings()
             .map(|settings| (dimension.name.as_str(), settings))
     }))?;
-    placed_features::install(feature_overrides)?;
+    let placed_features = placed_features::install(feature_overrides)?;
     let saved_structure_sets = structure_sets::install(structure_set_jars)?;
-    let saved_biomes = biomes::install(biome_jars, carver_jars)?;
+    let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
     registry_tags::install_biomes(biome_tag_jars)?;
     let saved_noise = density::install(noise)?;
     let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions, &saved_noise)?;

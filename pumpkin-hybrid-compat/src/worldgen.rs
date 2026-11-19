@@ -31,7 +31,8 @@ pub use density::{
     Unary, is_builtin_noise_settings,
 };
 pub use fabric::{
-    FabricWorldgen, HeightRange, PlacedFeatureOverride, Placement, VerticalAnchor, fabric_worldgen,
+    FabricConfiguredFeature, FabricPlacedFeature, FabricWorldgen, HeightRange, Placement,
+    VerticalAnchor, fabric_worldgen,
 };
 pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};

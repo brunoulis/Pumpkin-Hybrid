@@ -1,0 +1,243 @@
+diff --git a/crates/pumpkin-data/src/generated/placed_feature.rs b/crates/pumpkin-data/src/generated/placed_feature.rs
+--- a/crates/pumpkin-data/src/generated/placed_feature.rs
++++ b/crates/pumpkin-data/src/generated/placed_feature.rs
+@@ -275,4 +275,5 @@
+     YellowPoplar,
+     YellowPoplarLeafLitter,
++    Dynamic(&'static str),
+ }
+ impl PlacedFeature {
+@@ -831,4 +832,5 @@
+             Self::YellowPoplar => "yellow_poplar",
+             Self::YellowPoplarLeafLitter => "yellow_poplar_leaf_litter",
++            Self::Dynamic(id) => id,
+         }
+     }
+diff --git a/crates/pumpkin-world/src/chunk_system/generation_cache.rs b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+--- a/crates/pumpkin-world/src/chunk_system/generation_cache.rs
++++ b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+@@ -740,9 +740,5 @@
+             StagedChunkEnum::Features => match generator {
+                 generator::WorldGenerator::Noise(noise_gen) => {
+-                    ProtoChunk::generate_features_and_structure(
+-                        self,
+-                        block_registry,
+-                        &noise_gen.random_config,
+-                    );
++                    ProtoChunk::generate_features_and_structure(self, block_registry, noise_gen);
+                 }
+                 generator::WorldGenerator::Flat(_) => {
+diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+@@ -25,12 +25,14 @@
+     LazyLock::new(|| PLACED_FEATURE_REGISTRY.get_or_init(build_placed_features));
+
+-/// Replaces existing entries before the first world accesses the registry.
++/// Installs additions and replacements before the first world accesses the registry.
+ pub fn install_placed_feature_overrides(overrides: Registry) -> Result<(), String> {
+     let mut registry = build_placed_features();
+     for (key, feature) in overrides {
+-        let current = registry
+-            .get_mut(&key)
+-            .ok_or_else(|| format!("placed_feature {key:?} is not implemented"))?;
+-        *current = feature;
++        if !matches!(key, pumpkin_data::placed_feature::PlacedFeature::Dynamic(_))
++            && !registry.contains_key(&key)
++        {
++            return Err(format!("placed_feature {key:?} is not implemented"));
++        }
++        registry.insert(key, feature);
+     }
+     PLACED_FEATURE_REGISTRY
+diff --git a/crates/pumpkin-world/src/generation/feature_order.rs b/crates/pumpkin-world/src/generation/feature_order.rs
+--- a/crates/pumpkin-world/src/generation/feature_order.rs
++++ b/crates/pumpkin-world/src/generation/feature_order.rs
+@@ -133,4 +133,8 @@
+ }
+
++pub fn validate_biome_feature_order(biomes: &[&Biome]) -> Result<(), String> {
++    sort_features_per_step(biomes).map(|_| ())
++}
++
+ pub fn select_features(biome_ids: &[u8], step: usize) -> Vec<(usize, PlacedFeature)> {
+     if biome_ids.iter().any(|b| NETHER_BIOME_IDS.contains(b)) {
+@@ -159,20 +163,30 @@
+     features_per_step: &FeatureOrder,
+ ) -> Vec<(usize, PlacedFeature)> {
++    select_ordered_features(
++        biome_ids
++            .iter()
++            .copied()
++            .filter(|id| allowed_biomes.contains(id)),
++        step,
++        features_per_step
++            .as_ref()
++            .expect("feature order was validated before starting world generation"),
++    )
++}
++
++pub fn select_ordered_features(
++    biome_ids: impl Iterator<Item = u8>,
++    step: usize,
++    features_per_step: &[Vec<PlacedFeature>],
++) -> Vec<(usize, PlacedFeature)> {
+     let mut selected = HashSet::new();
+-
+     for biome_id in biome_ids {
+-        if !allowed_biomes.contains(biome_id) {
+-            continue;
+-        }
+-        if let Some(features) = pumpkin_data::biome_registry::by_id(*biome_id)
+-            .and_then(|biome| biome.features.get(step))
++        if let Some(features) =
++            pumpkin_data::biome_registry::by_id(biome_id).and_then(|biome| biome.features.get(step))
+         {
+             selected.extend(features.iter().copied());
+         }
+     }
+-
+     features_per_step
+-        .as_ref()
+-        .expect("feature order was validated before starting world generation")
+         .get(step)
+         .into_iter()
+@@ -192,5 +206,5 @@
+ }
+
+-fn sort_features_per_step(biomes: &[&Biome]) -> FeatureOrder {
++pub(super) fn sort_features_per_step(biomes: &[&Biome]) -> FeatureOrder {
+     let mut feature_indices = HashMap::new();
+     let mut edges: BTreeMap<FeatureData, BTreeSet<FeatureData>> = BTreeMap::new();
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -187,4 +187,5 @@
+     pub uniform_carvers: Option<&'static [&'static pumpkin_data::carver::CarverConfig]>,
+     pub possible_biomes: FxHashSet<u16>,
++    pub(crate) feature_order: Option<Vec<Vec<pumpkin_data::placed_feature::PlacedFeature>>>,
+ }
+
+@@ -310,5 +311,42 @@
+         }
+
++        use crate::biome::ActiveBiomeSupplier;
++        use pumpkin_data::{biome::Biome, placed_feature::PlacedFeature};
++
+         let possible_biomes = biome_supplier.possible_biomes();
++        let feature_order = if possible_biomes.iter().any(|&id| {
++            pumpkin_data::biome_registry::by_id(id as u8).is_some_and(|biome| {
++                (usize::from(biome.id) >= Biome::ALL.len()
++                    && biome.features.iter().any(|step| !step.is_empty()))
++                    || biome
++                        .features
++                        .iter()
++                        .flat_map(|step| step.iter())
++                        .any(|feature| matches!(feature, PlacedFeature::Dynamic(_)))
++            })
++        }) {
++            let biomes = match &biome_supplier {
++                ActiveBiomeSupplier::Fixed(supplier) => vec![supplier.biome],
++                ActiveBiomeSupplier::Explicit(parameters) => {
++                    let mut seen = FxHashSet::default();
++                    parameters
++                        .values()
++                        .iter()
++                        .filter_map(|(_, biome)| seen.insert(biome.id).then_some(*biome))
++                        .collect()
++                }
++                _ => Vec::new(),
++            };
++            if biomes.is_empty() {
++                None
++            } else {
++                Some(
++                    crate::generation::feature_order::sort_features_per_step(&biomes)
++                        .expect("explicit biome feature order was validated by the host"),
++                )
++            }
++        } else {
++            None
++        };
+         let uniform_carvers = {
+             let mut iter = possible_biomes
+@@ -374,4 +412,5 @@
+             uniform_carvers,
+             possible_biomes,
++            feature_order,
+         }
+     }
+diff --git a/crates/pumpkin-world/src/generation/mod.rs b/crates/pumpkin-world/src/generation/mod.rs
+--- a/crates/pumpkin-world/src/generation/mod.rs
++++ b/crates/pumpkin-world/src/generation/mod.rs
+@@ -8,5 +8,5 @@
+ pub mod feature;
+ mod feature_order;
+-pub use feature_order::validate_feature_order;
++pub use feature_order::{validate_biome_feature_order, validate_feature_order};
+ pub mod generator;
+ pub mod height_limit;
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -21,8 +21,8 @@
+
+ use super::{
+-    GlobalRandomConfig, biome_coords,
++    GlobalRandomConfig, VanillaGenerator, biome_coords,
+     blender::{Blender, BlenderImpl},
+     feature::placed_features::PLACED_FEATURES,
+-    feature_order::select_features,
++    feature_order::{select_features, select_ordered_features},
+     noise::router::{
+         multi_noise_sampler::MultiNoiseSampler, proto_noise_router::DoublePerlinNoiseBuilder,
+@@ -1403,6 +1403,7 @@
+         cache: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        random_config: &GlobalRandomConfig,
++        generator: &VanillaGenerator,
+     ) {
++        let random_config = &generator.random_config;
+         let (center_x, center_z, min_y, generation_min_y, generation_height) = {
+             let chunk = cache.get_center_chunk();
+@@ -1458,5 +1459,10 @@
+             );
+
+-            let selected = select_features(&possible_biomes, step);
++            let selected = match &generator.feature_order {
++                Some(order) => {
++                    select_ordered_features(possible_biomes.iter().copied(), step, order)
++                }
++                None => select_features(&possible_biomes, step),
++            };
+
+             for (global_index, feature_enum) in selected {
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk_test/stage_parity.rs b/crates/pumpkin-world/src/generation/proto_chunk_test/stage_parity.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk_test/stage_parity.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk_test/stage_parity.rs
+@@ -717,9 +717,5 @@
+         };
+
+-        ProtoChunk::generate_features_and_structure(
+-            &mut grid_cache,
+-            &block_registry,
+-            &generator.random_config,
+-        );
++        ProtoChunk::generate_features_and_structure(&mut grid_cache, &block_registry, generator);
+
+         let center = grid_cache.chunks.get(&(cx, cz)).unwrap();
+diff --git a/tools/pumpkin-codegen/src/placed_feature.rs b/tools/pumpkin-codegen/src/placed_feature.rs
+--- a/tools/pumpkin-codegen/src/placed_feature.rs
++++ b/tools/pumpkin-codegen/src/placed_feature.rs
+@@ -59,4 +59,5 @@
+         pub enum PlacedFeature {
+             #(#variants)*
++            Dynamic(&'static str),
+         }
+
+@@ -73,4 +74,5 @@
+                 match self {
+                     #(#to_name_arms)*
++                    Self::Dynamic(id) => id,
+                 }
+             }
