@@ -127,12 +127,14 @@ impl BlockEntity for Generator {
         if block.name != ID {
             return;
         }
-        let result = MODULE.get().unwrap().tick_nbt(
-            &mut self.nbt.lock().unwrap(),
-            CAPACITY,
-            GENERATION,
-            get_fuel,
-        );
+        let result = {
+            let mut nbt = self.nbt.lock().unwrap();
+            super::energy::discharge(world, self.pos, &mut nbt, CAPACITY);
+            MODULE
+                .get()
+                .unwrap()
+                .tick_nbt(&mut nbt, CAPACITY, GENERATION, get_fuel)
+        };
         match result {
             Ok(update) => {
                 if let Some(active) = update.active {
@@ -184,26 +186,38 @@ pub fn seed(world: &Arc<World>, block: &Block) {
         (FULL, 2, 1600, 9995, None),
         (LAVA, 0, 0, 0, Some("minecraft:lava_bucket")),
     ] {
-        world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
-        let entity = world.get_block_entity(&pos).expect("generator was created");
-        let generator = entity.as_any().downcast_ref::<Generator>().unwrap();
-        let mut nbt = generator.nbt.lock().unwrap();
-        nbt.put_int("BurnTime", burn);
-        nbt.put_int("TotalBurnTime", duration);
-        let mut power = NbtCompound::new();
-        power.put_long("energy", energy);
-        nbt.put_compound("PowerAcceptor", power);
-        let mut inventory = NbtCompound::new();
-        let items = fuel.map(|id| {
-            let mut item = NbtCompound::new();
-            item.put_byte("Slot", 0);
-            item.put_string("id", id.into());
-            item.put_int("count", 1);
-            item.into()
-        });
-        inventory.put_list("Items", items.into_iter().collect());
-        nbt.put_compound("Items", inventory);
+        place_seed(world, block, pos, burn, duration, energy, fuel);
     }
+}
+
+pub fn place_seed(
+    world: &Arc<World>,
+    block: &Block,
+    pos: BlockPos,
+    burn: i32,
+    duration: i32,
+    energy: i64,
+    fuel: Option<&str>,
+) {
+    world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+    let entity = world.get_block_entity(&pos).expect("generator was created");
+    let generator = entity.as_any().downcast_ref::<Generator>().unwrap();
+    let mut nbt = generator.nbt.lock().unwrap();
+    nbt.put_int("BurnTime", burn);
+    nbt.put_int("TotalBurnTime", duration);
+    let mut power = NbtCompound::new();
+    power.put_long("energy", energy);
+    nbt.put_compound("PowerAcceptor", power);
+    let mut inventory = NbtCompound::new();
+    let items = fuel.map(|id| {
+        let mut item = NbtCompound::new();
+        item.put_byte("Slot", 0);
+        item.put_string("id", id.into());
+        item.put_int("count", 1);
+        item.into()
+    });
+    inventory.put_list("Items", items.into_iter().collect());
+    nbt.put_compound("Items", inventory);
 }
 
 pub fn assert_tick(world: &World, block: &Block, tick: i32) {

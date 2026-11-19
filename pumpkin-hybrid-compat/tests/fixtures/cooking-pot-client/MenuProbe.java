@@ -15,9 +15,12 @@ public final class MenuProbe implements ClientModInitializer {
     private static final Identifier RICE = Identifier.parse("farmersdelight:cooked_rice");
     private static final BlockPos GENERATOR_POS = new BlockPos(9, 150, 1);
     private static final Identifier GENERATOR = Identifier.parse("techreborn:solid_fuel_generator");
+    private static final BlockPos STORAGE_POS = new BlockPos(2, 150, 7);
+    private static final Identifier STORAGE = Identifier.parse("techreborn:low_voltage_su");
     private int stage;
     private int ticks;
     private boolean sawGenerator;
+    private boolean sawStorage;
     private boolean loadedLocalChunk;
 
     public void onInitializeClient() {
@@ -36,6 +39,16 @@ public final class MenuProbe implements ClientModInitializer {
                     && GENERATOR.equals(BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()))) {
                     System.out.println("TECH_REBORN_GENERATOR_CLIENT_READY " + state);
                     sawGenerator = true;
+                }
+            }
+            if (!sawStorage && client.level != null) {
+                var state = client.level.getBlockState(STORAGE_POS);
+                var entity = client.level.getBlockEntity(STORAGE_POS);
+                if (STORAGE.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()))
+                    && state.toString().contains("facing=east") && entity != null
+                    && STORAGE.equals(BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()))) {
+                    System.out.println("TECH_REBORN_STORAGE_CLIENT_READY " + state);
+                    sawStorage = true;
                 }
             }
             if (stage == 3 || player == null || client.level == null || client.gameMode == null

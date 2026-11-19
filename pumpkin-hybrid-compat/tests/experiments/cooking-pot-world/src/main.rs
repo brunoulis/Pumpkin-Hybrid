@@ -1,3 +1,4 @@
+mod energy;
 mod generator;
 mod menu;
 mod serve;
@@ -276,6 +277,7 @@ async fn main() -> Result<()> {
         let registration = generator::register(&jar)?;
         let block = registration.block;
         entities.push(registration);
+        entities.push(energy::register(&jar)?);
         Some(block)
     } else {
         None
@@ -334,12 +336,16 @@ async fn main() -> Result<()> {
         assert_eq!(cooled.get_int("CookTime"), Some(7));
         if let Some(generator) = generator {
             generator::assert_tick(&world, generator, 1);
+            energy::assert_tick(&world, 1);
         }
         server.tick_worlds();
         assert_eq!(read_pot(&world, hot).get_int("CookTime"), Some(1));
         assert_eq!(read_pot(&world, cold).get_int("CookTime"), Some(5));
         if let Some(generator) = generator {
             generator::assert_tick(&world, generator, 2);
+            energy::assert_tick(&world, 2);
+            server.tick_worlds();
+            energy::assert_tick(&world, 3);
         }
         world.set_block_state(&cold, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
         assert!(world.get_block_entity(&cold).is_none());
@@ -351,10 +357,12 @@ async fn main() -> Result<()> {
     let cold = add_pot(&world, block, 3, false, 9);
     if let Some(generator) = generator {
         generator::seed(&world, generator);
+        energy::seed(&world, generator);
     }
     server.tick_worlds();
     if let Some(generator) = generator {
         generator::assert_tick(&world, generator, 1);
+        energy::assert_tick(&world, 1);
     }
     let served = read_pot(&world, hot);
     let cooled = read_pot(&world, cold);

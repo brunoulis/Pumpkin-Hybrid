@@ -3,6 +3,7 @@ mod bytecode;
 mod clumps;
 mod command_blocker;
 mod cooking_pot;
+mod energy;
 mod homes;
 mod native;
 mod safe_position;
@@ -16,6 +17,7 @@ pub use cooking_pot::{
     CookingProgress, CookingRecipe, CookingRecipes, CookingStack, CookingUpdate, MealOutput,
     PotItem, PreparedCookingPot, prepare_cooking_pot,
 };
+pub use energy::{PreparedEnergyTransfer, prepare_energy_transfer};
 pub use homes::{PreparedHomes, prepare_homes};
 pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
 pub use solid_fuel::{GeneratorFuel, GeneratorTick, PreparedSolidFuel, prepare_solid_fuel};

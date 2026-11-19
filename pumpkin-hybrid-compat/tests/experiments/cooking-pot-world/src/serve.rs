@@ -59,6 +59,7 @@ pub async fn run(
     add_pot(&world, block, 3, false, 9);
     if let Some(generator) = generator {
         super::generator::seed(&world, generator);
+        super::energy::seed(&world, generator);
     }
     println!("FABRIC_EXPERIMENT_READY");
     app.start().await;
