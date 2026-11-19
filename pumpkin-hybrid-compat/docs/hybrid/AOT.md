@@ -89,6 +89,8 @@ El ABI del piloto usa un indicador de referencia presente, las tres componentes 
 
 La clave de la caché cubre el SHA-256 del JAR completo, el compilador, el ABI y la configuración de CPU. Tras verificar el manifiesto y el ELF bajo el bloqueo de esa clave, el arranque omite las clases que solo necesita el compilador. Farmer’s Delight y Tech Reborn siguen leyendo los datos de clase que usa el host durante el juego. Se comprueba si el archivo del JAR cambió durante su lectura para evitar publicar un módulo con una clave anterior. [Medición del arranque](PERFORMANCE.md#reutilización-de-módulos-en-el-arranque-del-perfil-completo)
 
+El lanzador comparte el cálculo SHA-256 del compilador. `check-content-aot` y el arranque con la caché completa funcionan con `PATH` vacío. En esa recarga, el cliente Fabric recuperó la olla y el hogar, CommandBlocker aplicó los permisos y Pumpkin reutilizó los once ELF sin JVM. La descarga inicial usa `curl` y la compilación o reparación de un ELF usa `cc`.
+
 ### Integración con el servidor Pumpkin
 
 El crate `pumpkin-hybrid-host` inicia `PumpkinServer` y registra un adaptador con `PluginLoader` y `Context::register_command`. La preparación y el enlace se completan antes de arrancar el motor. El comando entrega la posición del contexto de Pumpkin al ELF y publica el resultado en el chat o la consola. El adaptador mantiene la biblioteca en memoria mientras el comando puede ejecutarse. Una prueba elimina las copias del JAR y la caché tras preparar el módulo y comprueba que las llamadas siguen funcionando.

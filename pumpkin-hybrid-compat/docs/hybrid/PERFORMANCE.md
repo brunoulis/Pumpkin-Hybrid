@@ -169,3 +169,5 @@ Se comparó el cambio de caché con `d94a8e67f` en el mismo Intel Core i7-9750H 
 La tabla muestra las medianas de las siete pasadas por binario. La medición incluye la comprobación de JAR y dependencias del lanzador. Las cifras de RSS corresponden al final del arranque. Los resultados de carga durante el juego se recogen en el ensayo de redes.
 
 Los once ELF regenerados coincidieron byte por byte con los del host anterior. Con un cliente Fabric se verificaron la colocación de la olla, los permisos de CommandBlocker y los teletransportes. Al reabrir ese mundo, el host recuperó la olla y el hogar y reutilizó los once módulos, con un `PATH` que solo contenía `sha256sum`.
+
+Después se trasladó el cálculo SHA-256 al lanzador Rust. En nueve rondas alternadas de `check-content-aot` con los mismos cuatro mods y dos plugins, el binario de depuración tardó 132,2 ms de mediana con `sha256sum` externo y 130,7 ms con SHA-256 interno y la dependencia `sha2` optimizada. La variante interna sin esa optimización tardó 403,6 ms. La prueba mide la prevalidación hasta la salida del lanzador.

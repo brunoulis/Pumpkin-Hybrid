@@ -4,7 +4,7 @@ Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR origi
 
 ## Ensayo nativo con tres mods y un plugin
 
-En Linux, con Rust 1.100.0, `curl`, `sha256sum` y un enlazador C, ejecuta desde este workspace:
+En Linux, con Rust 1.100.0, `curl` para descargar los JAR y `cc` para el primer enlace, ejecuta desde este workspace:
 
 ```bash
 cargo +1.100.0 build --locked -p pumpkin-hybrid-compat
@@ -23,7 +23,7 @@ Para alojar una partida con cuentas de Minecraft Java, añade `--listen <IP>` al
 
 También puedes colocar los tres JAR originales en `mods/` y uno de los dos plugins verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos y las dependencias Fabric encontradas dentro de ellos antes de iniciar el servidor.
 
-`run-content-aot` abre los JAR admitidos, prepara automáticamente sus módulos nativos antes de cargar el mundo y reutiliza los ELF validados de `.aot-cache/`. El soporte actual depende de los contratos de cada extensión documentados para Fabric 26.3. [Alcance del perfil](docs/hybrid/ROADMAP.md#3-compatibilidad-incremental)
+`run-content-aot` abre los JAR admitidos, comprueba su SHA-256 dentro del proceso, prepara automáticamente sus módulos nativos antes de cargar el mundo y reutiliza los ELF validados de `.aot-cache/`. La recarga con caché completa funciona con `PATH` vacío. El soporte actual depende de los contratos de cada extensión documentados para Fabric 26.3. [Alcance del perfil](docs/hybrid/ROADMAP.md#3-compatibilidad-incremental)
 
 Si tienes varios plugins de anuncios en `plugins/`, elige el de la partida con `--bukkit plugins/NoJoinLeaveMessages.jar` al ejecutar `run-content-aot`. También puedes indicar así otro JAR de anuncios cuyo bytecode cumpla el perfil. [Plugins probados y alcance](docs/hybrid/AOT.md#descubrimiento-de-plugins-bukkit-por-descriptor)
 
@@ -33,7 +33,7 @@ Añade `--teleport-commands` a `prepare-content-aot` para instalar Teleport Comm
 
 ## Piloto AOT en Pumpkin 26.3
 
-En Linux, desde este workspace y con Rust 1.100, `curl`, `sha256sum` y un enlazador C:
+En Linux, desde este workspace y con Rust 1.100, `curl` y un enlazador C:
 
 ```bash
 cargo build --locked --release -p pumpkin-hybrid-compat -p pumpkin-hybrid-host
@@ -76,7 +76,7 @@ Para aplicar cambios en un JAR, reinicia la instancia. Pumpkin suprime los anunc
 
 El lanzador disponible reproduce un perfil de comparación con **Minecraft Java 1.21.1, NeoForge 21.1.192 y Arclight FeudalKings 1.0.1**.
 
-Desde este directorio, con Cargo, Java 21, `curl` y `sha256sum`:
+Desde este directorio, con Cargo, Java 21 y `curl`:
 
 ```bash
 cargo run --locked -- prepare

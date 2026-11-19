@@ -1,6 +1,6 @@
-use pumpkin_hybrid_compat::Result;
 #[cfg(target_os = "linux")]
 use pumpkin_hybrid_compat::aot;
+use pumpkin_hybrid_compat::{Result, checksum::digest};
 #[cfg(target_os = "linux")]
 use std::net::{IpAddr, SocketAddr};
 use std::{
@@ -8,7 +8,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::Path,
-    process::{Command, ExitCode, Stdio},
+    process::{Command, ExitCode},
 };
 
 #[cfg(target_os = "linux")]
@@ -475,19 +475,9 @@ fn verify(path: &Path, expected: &str) -> Result<()> {
 }
 
 fn checksum(path: &Path) -> Result<String> {
-    let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let checksum = Command::new("sha256sum")
-        .stdin(Stdio::from(file))
-        .output()?;
-    let output = std::str::from_utf8(&checksum.stdout)?;
-    if !checksum.status.success() {
-        return Err(format!("No se pudo calcular SHA-256 para {}", path.display()).into());
-    }
-    Ok(output
-        .split_whitespace()
-        .next()
-        .ok_or("sha256sum no devolvió un hash")?
-        .into())
+    File::open(path)
+        .and_then(digest)
+        .map_err(|error| format!("{}: {error}", path.display()).into())
 }
 
 #[cfg(test)]

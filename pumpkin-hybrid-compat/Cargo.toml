@@ -12,6 +12,12 @@ default-members = ["."]
 [profile.dev]
 debug = false
 
+[profile.dev.package.sha2]
+opt-level = 3
+
+[dependencies]
+sha2 = "0.11"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 cafebabe = "0.9.0"
 cranelift-codegen = { version = "=0.137.1", default-features = false, features = ["std", "host-arch"] }
@@ -24,6 +30,5 @@ pumpkin-nbt = { path = "../crates/pumpkin-nbt" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
-sha2 = "0.11"
 tempfile = "3"
 zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

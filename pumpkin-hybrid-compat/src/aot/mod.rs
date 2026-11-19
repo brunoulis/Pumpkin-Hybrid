@@ -29,12 +29,15 @@ pub use solid_fuel::{
 };
 pub use world_spawn::{PreparedWorldSpawn, WorldSpawnAction, prepare_world_spawn};
 
-use crate::Result;
+use crate::{
+    Result,
+    checksum::{digest, digest_hex},
+};
 use cranelift_codegen::isa::TargetIsa;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek},
+    io::{self, Seek},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
@@ -229,29 +232,6 @@ fn manifest_text(key: &str, module_hash: &str) -> String {
         "abi={}\nkey={key}\nsha256={module_hash}\n",
         native::ABI_VERSION
     )
-}
-
-fn digest(mut source: impl Read) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    let mut buffer = [0; 32 * 1024];
-    loop {
-        let size = source.read(&mut buffer)?;
-        if size == 0 {
-            break;
-        }
-        hash.update(&buffer[..size]);
-    }
-    Ok(digest_hex(hash))
-}
-
-fn digest_hex(hash: Sha256) -> String {
-    use std::fmt::Write;
-
-    let mut output = String::with_capacity(64);
-    for byte in hash.finalize() {
-        write!(output, "{byte:02x}").expect("writing to String cannot fail");
-    }
-    output
 }
 
 pub fn print_execution(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Result<()> {

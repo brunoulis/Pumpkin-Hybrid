@@ -35,7 +35,7 @@ jobs:
           content="$RUNNER_TEMP/pumpkin-hybrid-content"
           cargo +1.100.0 build --locked -p pumpkin-hybrid-compat
           target/debug/pumpkin-hybrid-compat prepare-content-aot "$content" --command-blocker --teleport-commands
-          target/debug/pumpkin-hybrid-compat check-content-aot "$content"
+          PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$content"
 
           read -r role path checksum url < <(awk '$1 == "announcements"' content-artifacts.lock)
           alternative="$RUNNER_TEMP/${path##*/}"
