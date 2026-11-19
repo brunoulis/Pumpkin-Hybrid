@@ -75,6 +75,18 @@ impl PilotLoader {
         ))
     }
 
+    pub(super) fn command_blocker(jar: PathBuf, cache: &Path) -> CompatResult<Self> {
+        use super::command_blocker::{CommandBlocker, NAME};
+
+        let plugin = CommandBlocker::prepare(&jar, cache)?;
+        Ok(Self::new(
+            jar,
+            vec![(plugin.module.module.clone(), plugin.module.cache_hit)],
+            Arc::new(plugin),
+            metadata(NAME, "1.7.2", "Filter player commands."),
+        ))
+    }
+
     pub(super) fn name(&self) -> &str {
         &self.metadata.name
     }

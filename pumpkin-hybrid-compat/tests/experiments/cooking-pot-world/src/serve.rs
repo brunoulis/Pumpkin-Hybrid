@@ -19,18 +19,21 @@ use std::{
 
 use super::{add_pot, aot_plugins::PilotLoader, load_test_chunk};
 
+pub struct Extensions {
+    pub bukkit: Option<PathBuf>,
+    pub clumps: Option<PathBuf>,
+    pub blocker: Option<PathBuf>,
+}
+
 pub async fn run(
     mut config: PumpkinConfig,
     block: &'static Block,
     generator: Option<&'static Block>,
-    bukkit_jar: Option<PathBuf>,
-    clumps_jar: Option<PathBuf>,
+    extensions: Extensions,
     port: u16,
     reload: bool,
 ) -> Result<()> {
-    let bukkit = if let Some(jar) = bukkit_jar {
-        let loader = PilotLoader::bukkit(jar.canonicalize()?, Path::new(".aot-cache"))?;
-        let name = loader.name();
+    let check_enabled = |name: &str| {
         if !config.advanced.plugins.enabled
             || config
                 .advanced
@@ -39,24 +42,28 @@ pub async fn run(
                 .get(name)
                 .is_some_and(|plugin| !plugin.enabled)
         {
-            return Err(format!("El piloto {name} está desactivado en pumpkin.toml").into());
+            Err(format!("El piloto {name} está desactivado en pumpkin.toml"))
+        } else {
+            Ok(())
         }
-        Some(Arc::new(loader))
-    } else {
-        None
     };
-    if let Some(jar) = clumps_jar {
-        if !config.advanced.plugins.enabled
-            || config
-                .advanced
-                .plugins
-                .overrides
-                .get("Clumps")
-                .is_some_and(|plugin| !plugin.enabled)
-        {
-            return Err("El piloto Clumps está desactivado en pumpkin.toml".into());
-        }
-        super::clumps::install(&jar, Path::new(".aot-cache"))?;
+    let cache = Path::new(".aot-cache");
+    let mut loaders = Vec::new();
+    if let Some(jar) = extensions.bukkit {
+        let loader = PilotLoader::bukkit(jar.canonicalize()?, cache)?;
+        check_enabled(loader.name())?;
+        loaders.push(Arc::new(loader));
+    }
+    if let Some(jar) = extensions.blocker {
+        check_enabled(super::command_blocker::NAME)?;
+        loaders.push(Arc::new(PilotLoader::command_blocker(
+            jar.canonicalize()?,
+            cache,
+        )?));
+    }
+    if let Some(jar) = extensions.clumps {
+        check_enabled("Clumps")?;
+        super::clumps::install(&jar, cache)?;
     }
     let payload = registry_payload(generator.is_some())?;
     println!(
@@ -80,14 +87,14 @@ pub async fn run(
         config.advanced,
         config.telemetry,
         VanillaData::load(),
-        bukkit
+        loaders
             .iter()
             .cloned()
             .map(|loader| loader as Arc<dyn PluginLoader>)
             .collect(),
     )
     .await?;
-    if let Some(loader) = bukkit {
+    for loader in loaders {
         loader.activate(&app).await?;
     }
     let world = load_test_chunk(&app.server).await;

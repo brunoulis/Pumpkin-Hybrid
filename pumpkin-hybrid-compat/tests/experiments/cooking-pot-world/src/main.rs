@@ -4,6 +4,8 @@ mod cable;
 #[path = "../../../../host/src/server/clumps.rs"]
 mod clumps;
 mod clumps_award;
+#[path = "../../../../host/src/server/command_blocker.rs"]
+mod command_blocker;
 mod energy;
 mod generator;
 mod menu;
@@ -216,7 +218,7 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--reload] [--serve <puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--reload] [--serve <puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
         args.next();
@@ -232,6 +234,11 @@ async fn main() -> Result<()> {
     };
     let clumps_jar = if args.peek().is_some_and(|arg| arg == "--clumps") {
         args.next();
+        Some(PathBuf::from(args.next().ok_or(usage)?))
+    } else {
+        None
+    };
+    let blocker_jar = if args.next_if(|arg| arg == "--command-blocker").is_some() {
         Some(PathBuf::from(args.next().ok_or(usage)?))
     } else {
         None
@@ -253,7 +260,7 @@ async fn main() -> Result<()> {
         }
         _ => return Err(usage.into()),
     };
-    if port.is_none() && bukkit_jar.is_some() {
+    if port.is_none() && (bukkit_jar.is_some() || blocker_jar.is_some()) {
         return Err(usage.into());
     }
     let pot = aot::prepare_cooking_pot(&jar, Path::new(".aot-cache"))?;
@@ -321,7 +328,16 @@ async fn main() -> Result<()> {
     pumpkin_core::init_logger(&config.advanced);
     if let Some(port) = port {
         return serve::run(
-            config, block, generator, bukkit_jar, clumps_jar, port, reload,
+            config,
+            block,
+            generator,
+            serve::Extensions {
+                bukkit: bukkit_jar,
+                clumps: clumps_jar,
+                blocker: blocker_jar,
+            },
+            port,
+            reload,
         )
         .await;
     }

@@ -140,7 +140,7 @@ En Pumpkin, `run-content-aot … --bukkit plugins/NoJoinLeaveMessages.jar` activ
 
 El lanzador busca los JAR al arrancar en `mods/` y `plugins/` de la instancia. Identifica las versiones fijadas por SHA-256, acepta los nombres de archivo elegidos por el administrador y avisa si falta un mod, hay copias duplicadas o aparece un JAR fuera del perfil. En este último caso lee el identificador y la versión del descriptor Fabric cuando están disponibles, o indica si detectó metadatos de Forge o NeoForge. La comprobación de dependencias depende de los artefactos fijados y del adaptador de cada JAR. Tech Reborn trae dentro los JAR de Reborn Core y Team Reborn Energy del perfil. [Configuración](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
 
-`check-content-aot` muestra la selección desde los directorios sin abrir el mundo. `prepare-content-aot` descarga los componentes que faltan y conserva las copias ya presentes aunque se hayan renombrado. Con un solo plugin fijado presente, se elige automáticamente HNoJoinMessage o NoJoinLeaveMessages. Para indicar un plugin expresamente al arrancar, usa `--bukkit`.
+`check-content-aot` muestra la selección desde los directorios sin abrir el mundo. `prepare-content-aot` descarga los componentes que faltan y conserva las copias ya presentes aunque se hayan renombrado. Con un solo plugin de anuncios fijado presente, se elige automáticamente HNoJoinMessage o NoJoinLeaveMessages. CommandBlocker se detecta por separado si está en `plugins/`. Para indicar un plugin expresamente al arrancar, usa `--bukkit`.
 
 Se verificó el flujo completo con cinco nombres locales distintos para los tres mods, Fabric API y NoJoinLeaveMessages. El cliente recogió arroz de la olla, una batería de Tech Reborn y el orbe de una botella. El reinicio reabrió el mismo mundo, conservó 90 unidades en la batería y entregó los 10 XP del orbe. En ambos arranques se verificaron seis módulos ELF y la ausencia de JVM, y el segundo reutilizó los seis archivos de caché.
 
@@ -173,6 +173,14 @@ El perfil admite `Mode` con `BLACKLIST` o `WHITELIST`, hasta 1024 reglas ASCII e
 - El listener original, ejecutado en Temurin 25 con objetos de prueba de Bukkit, y el ELF coincidieron en diez casos. La prueba cubrió coincidencias por argumentos, ambas listas y el permiso de excepción.
 - En Pumpkin 26.3, un cliente Java 26.3 ejecutó `/worldspawn` y sus variantes con argumento y barra adicional. CommandBlocker bloqueó las tres entradas, el cliente recibió el mensaje y el jugador conservó su posición `(14, 250, -8)`. Al conceder permiso de operador, el mismo comando lo movió a `(7, 249, -9)`. Tras retirar ese permiso y descargar el plugin, `/worldspawn` también volvió a funcionar.
 - El host ejecutó cinco ELF, incluidos los de Teleport Commands, HNoJoinMessage y CommandBlocker. En el reinicio los reutilizó con `PATH` vacío y sin `libjvm` cargada en el servidor.
+
+### CommandBlocker junto a los tres mods Fabric
+
+El lanzador detecta el JAR original de CommandBlocker 1.7.2 en `plugins/` y lo activa junto al plugin de anuncios. El host comparte el cargador y el filtro nativo con el piloto de Teleport Commands. Al preparar la instancia con `--command-blocker`, el lanzador descarga el JAR si falta y crea su configuración de ejemplo si todavía no existe. Un `Mode` inválido detiene el arranque antes de abrir el mundo.
+
+Se comparó el mismo archivo de configuración y el mismo JAR con un cliente real en Paper 26.3 build 205 y en el perfil nativo de Fabric 26.3. Con el permiso de operador retirado, `/msg` y `/tell` devolvieron el mensaje del filtro y no entregaron el mensaje privado. `/me` se ejecutó con normalidad. Al conceder permiso de operador, el mensaje privado llegó. Después de retirar el permiso y descargar CommandBlocker en Pumpkin, el comando volvió a funcionar.
+
+En Pumpkin se usaron Clumps, Farmer’s Delight, Tech Reborn, NoJoinLeaveMessages y CommandBlocker. El cliente recogió arroz y cargó la batería. Tras reiniciar el mismo mundo, recuperó la batería con 50 unidades y recogió los 11 XP del orbe guardado. Se comprobó la supresión del anuncio de entrada y el estado del filtro durante los dos arranques. El servidor reutilizó los siete módulos ELF y carecía de JVM en ambos procesos. [Configuración del perfil](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
 
 ### Hogares persistentes en Pumpkin
 

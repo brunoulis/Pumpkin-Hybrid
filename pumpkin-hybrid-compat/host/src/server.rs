@@ -124,13 +124,7 @@ pub async fn run() -> CompatResult<()> {
     }
 
     if let Some(jar) = blocker {
-        let plugin = command_blocker::CommandBlocker::prepare(&jar, &cache_dir)?;
-        loaders.push(Arc::new(PilotLoader::new(
-            jar,
-            vec![(plugin.module.module.clone(), plugin.module.cache_hit)],
-            Arc::new(plugin),
-            metadata(command_blocker::NAME, "1.7.2", "Filter player commands."),
-        )));
+        loaders.push(Arc::new(PilotLoader::command_blocker(jar, &cache_dir)?));
     }
 
     let _ = rustls::crypto::ring::default_provider().install_default();

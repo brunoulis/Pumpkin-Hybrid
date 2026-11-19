@@ -11,14 +11,16 @@ use pumpkin_hybrid_compat::Result;
 use serde::Deserialize;
 use zip::ZipArchive;
 
-use super::{Artifact, aot_profile, checksum};
+use super::{Artifact, aot_profile, checksum, write_default};
 
 const PROFILE: &str = "Fabric 26.3 AOT";
+const BLOCKER_CONFIG: &str = "plugins/CommandBlocker/config.yml";
 
 pub(super) struct ContentProfile {
     required: [Artifact<'static>; 3],
     fabric_api: Artifact<'static>,
-    plugins: [Artifact<'static>; 2],
+    announcements: [Artifact<'static>; 2],
+    blocker: Artifact<'static>,
 }
 
 pub(super) struct ContentPlan {
@@ -27,6 +29,7 @@ pub(super) struct ContentPlan {
     pub clumps: PathBuf,
     pub plugin: PathBuf,
     pub fabric_api: Option<PathBuf>,
+    pub command_blocker: Option<PathBuf>,
 }
 
 impl ContentProfile {
@@ -51,27 +54,40 @@ impl ContentProfile {
         ] {
             return Err("Roles incorrectos en content-artifacts.lock".into());
         }
-        let [_, plugin, _, clumps] = aot_profile()?;
+        let [_, plugin, blocker, clumps] = aot_profile()?;
         Ok(Self {
             required: [pot, tech_reborn, clumps],
             fabric_api,
-            plugins: [plugin, announcements],
+            announcements: [plugin, announcements],
+            blocker,
         })
     }
 
-    pub fn install(&self, instance: &Path) -> Result<()> {
+    pub fn install(&self, instance: &Path, command_blocker: bool) -> Result<()> {
         let found = self.installed_mods(instance)?;
-        let has_plugin = !jars(instance, "plugins")?.is_empty();
-        if has_plugin {
-            self.resolve_plugin(instance, None)?;
-        }
+        let (announcements, blocker) = self.resolve_plugins(instance, None)?;
         for artifact in &self.required {
             if !found.contains_key(artifact.role) {
                 artifact.install(instance)?;
             }
         }
-        if !has_plugin {
-            self.plugins[0].install(instance)?;
+        if announcements.is_none() {
+            self.announcements[0].install(instance)?;
+        }
+        if command_blocker || blocker.is_some() {
+            if blocker.is_none() {
+                self.blocker.install(instance)?;
+            }
+            let config = instance.join(BLOCKER_CONFIG);
+            fs::create_dir_all(
+                config
+                    .parent()
+                    .ok_or("Ruta de configuración de CommandBlocker inválida")?,
+            )?;
+            write_default(
+                &config,
+                "Mode: BLACKLIST\nCommands:\n  - /msg\n  - /tell\n  - /w\nMessage: \"CommandBlocker blocked that command.\"\n",
+            )?;
         }
         Ok(())
     }
@@ -84,11 +100,18 @@ impl ContentProfile {
                 .ok_or_else(|| format!("{PROFILE}: falta {role} en mods/"))
         };
         let [pot, tech_reborn, clumps] = &self.required;
+        let (plugin, command_blocker) = self.resolve_plugins(instance, custom_plugin)?;
+        let plugin = plugin
+            .ok_or_else(|| format!("{PROFILE}: falta un JAR Bukkit de anuncios en plugins/"))?;
+        if command_blocker.is_some() && !instance.join(BLOCKER_CONFIG).is_file() {
+            return Err(format!("{PROFILE}: falta {BLOCKER_CONFIG}. Ejecuta prepare-content-aot --command-blocker para prepararlo").into());
+        }
         Ok(ContentPlan {
             pot: take(pot.role)?,
             tech_reborn: take(tech_reborn.role)?,
             clumps: take(clumps.role)?,
-            plugin: self.resolve_plugin(instance, custom_plugin)?,
+            plugin,
+            command_blocker,
             fabric_api: found.remove(self.fabric_api.role),
         })
     }
@@ -124,42 +147,61 @@ impl ContentProfile {
         Ok(found)
     }
 
-    fn resolve_plugin(&self, instance: &Path, explicit: Option<&str>) -> Result<PathBuf> {
-        let path = if let Some(path) = explicit {
-            PathBuf::from(path)
-        } else {
-            let candidates = jars(instance, "plugins")?;
-            match candidates.as_slice() {
-                [] => return Err(format!("{PROFILE}: falta un JAR Bukkit en plugins/").into()),
-                [one] => one.clone(),
-                _ => {
-                    let paths = candidates
-                        .iter()
-                        .map(|path| path.to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join(", ");
+    fn resolve_plugins(
+        &self,
+        instance: &Path,
+        explicit: Option<&str>,
+    ) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+        let mut announcements = Vec::new();
+        let mut blocker = None;
+        for path in jars(instance, "plugins")? {
+            let hash = checksum(&instance.join(&path))?;
+            if hash == self.blocker.hash {
+                if let Some(previous) = blocker.replace(path.clone()) {
                     return Err(format!(
-                        "{PROFILE}: varios JAR en plugins/ ({paths}). Selecciona uno con --bukkit"
+                        "{PROFILE}: CommandBlocker duplicado en {} y {}",
+                        Path::display(&previous),
+                        path.display()
                     )
                     .into());
                 }
+            } else if explicit.is_none() {
+                announcements.push((path, hash));
+            }
+        }
+        let announcement = match (explicit, announcements.as_slice()) {
+            (Some(path), _) => {
+                let path = PathBuf::from(path);
+                if !instance.join(&path).is_file() {
+                    return Err(format!(
+                        "{PROFILE}: {} debe ser un archivo JAR de plugin",
+                        path.display()
+                    )
+                    .into());
+                }
+                Some(path)
+            }
+            (None, []) => None,
+            (None, [(path, hash)]) => {
+                if !self
+                    .announcements
+                    .iter()
+                    .any(|artifact| artifact.hash == *hash)
+                {
+                    return Err(format!("{PROFILE}: {} no coincide con un plugin fijado. Usa --bukkit para seleccionar un JAR propio", path.display()).into());
+                }
+                Some(path.clone())
+            }
+            (None, multiple) => {
+                let paths = multiple
+                    .iter()
+                    .map(|(path, _)| path.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!("{PROFILE}: varios JAR de anuncios en plugins/ ({paths}). Selecciona uno con --bukkit").into());
             }
         };
-        let absolute = instance.join(&path);
-        if !absolute.is_file() {
-            return Err(format!(
-                "{PROFILE}: {} debe ser un archivo JAR de plugin",
-                path.display()
-            )
-            .into());
-        }
-        if explicit.is_none() {
-            let hash = checksum(&absolute)?;
-            if !self.plugins.iter().any(|artifact| artifact.hash == hash) {
-                return Err(format!("{PROFILE}: {} no coincide con un plugin fijado. Usa --bukkit para seleccionar un JAR propio", path.display()).into());
-            }
-        }
-        Ok(path)
+        Ok((announcement, blocker))
     }
 }
 
@@ -237,7 +279,7 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    #[ignore = "set PUMPKIN_AOT_CONTENT_TEST_DIR to an instance prepared with prepare-content-aot"]
+    #[ignore = "set PUMPKIN_AOT_CONTENT_TEST_DIR to an instance prepared with prepare-content-aot --command-blocker"]
     fn resolves_original_jars_after_rename_and_rejects_conflicts() {
         let source = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CONTENT_TEST_DIR").unwrap());
         let scratch = tempfile::tempdir().unwrap();
@@ -253,16 +295,20 @@ mod tests {
             fs::copy(source.join(artifact.path), world.join(local_name)).unwrap();
         }
         let plugin = "plugins/anuncios.jar";
-        fs::copy(source.join(profile.plugins[0].path), world.join(plugin)).unwrap();
+        fs::copy(
+            source.join(profile.announcements[0].path),
+            world.join(plugin),
+        )
+        .unwrap();
 
         let plan = profile.resolve(world, None).unwrap();
         assert_eq!(plan.pot, Path::new("mods/cocina.jar"));
         assert_eq!(plan.tech_reborn, Path::new("mods/maquinas.jar"));
         assert_eq!(plan.clumps, Path::new("mods/experiencia.JAR"));
         assert_eq!(plan.plugin, Path::new(plugin));
-        profile.install(world).unwrap();
+        profile.install(world, false).unwrap();
         assert!(!world.join(profile.required[0].path).exists());
-        assert!(!world.join(profile.plugins[0].path).exists());
+        assert!(!world.join(profile.announcements[0].path).exists());
 
         let duplicate = world.join("mods/copia.jar");
         fs::copy(world.join(&plan.pot), &duplicate).unwrap();
@@ -283,6 +329,29 @@ mod tests {
         let error = profile.resolve(world, None).err().unwrap().to_string();
         assert!(error.contains("mods/otro.jar: JAR de NeoForge"), "{error}");
         fs::remove_file(other).unwrap();
+
+        let blocker = "plugins/filtro.jar";
+        fs::copy(source.join(profile.blocker.path), world.join(blocker)).unwrap();
+        let error = profile.resolve(world, None).err().unwrap().to_string();
+        assert!(error.contains(BLOCKER_CONFIG), "{error}");
+        profile.install(world, true).unwrap();
+        let config = world.join(BLOCKER_CONFIG);
+        let custom = "Mode: BLACKLIST\nCommands: [/tell]\n";
+        fs::write(&config, custom).unwrap();
+        profile.install(world, true).unwrap();
+        assert_eq!(fs::read_to_string(config).unwrap(), custom);
+        let plan = profile.resolve(world, None).unwrap();
+        assert_eq!(plan.command_blocker, Some(PathBuf::from(blocker)));
+        assert_eq!(plan.plugin, Path::new(plugin));
+        let duplicate = world.join("plugins/duplicado.jar");
+        fs::copy(world.join(blocker), &duplicate).unwrap();
+        let error = profile
+            .resolve(world, Some(plugin))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("CommandBlocker duplicado"), "{error}");
+        fs::remove_file(duplicate).unwrap();
 
         fs::copy(world.join(plugin), world.join("plugins/segundo.jar")).unwrap();
         let error = profile.resolve(world, None).err().unwrap().to_string();
