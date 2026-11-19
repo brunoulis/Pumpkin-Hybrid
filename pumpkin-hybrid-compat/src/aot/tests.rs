@@ -1587,3 +1587,56 @@ fn clumps_neoforge_uses_the_same_native_orb_operations() {
         assert_eq!(clumps.mend_step(7, 8), (8, 4));
     }
 }
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_CONCAT_BUKKIT_JAR to the original SimpleJoinMessages 1.0 JAR"]
+fn bukkit_compiles_the_real_string_concat_plugin() {
+    use super::{BukkitAnnouncement, BukkitEvent, prepare_bukkit};
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CONCAT_BUKKIT_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let cold = prepare_bukkit(&jar, cache.path()).unwrap();
+    assert_eq!(cold.descriptor.name, "SimpleJoinMessages");
+    assert!(!cold.cache_hit);
+    let warm = prepare_bukkit(&jar, cache.path()).unwrap();
+    assert!(warm.cache_hit);
+    assert_eq!(warm.module, cold.module);
+
+    for plugin in [cold, warm] {
+        for username in ["HybridProbe", "Ålex", ""] {
+            for (event, prefix) in [
+                (BukkitEvent::Join, "§8[§a+§8] §7"),
+                (BukkitEvent::Quit, "§8[§c-§8] §7"),
+            ] {
+                let BukkitAnnouncement::Replace(text) =
+                    plugin.announcement(event, username).unwrap()
+                else {
+                    panic!("expected a replacement message");
+                };
+                assert_eq!(text, format!("{prefix}{username}"));
+            }
+        }
+    }
+    let mut archive = zip::ZipArchive::new(fs::File::open(&jar).unwrap()).unwrap();
+    let entry = "me/crainerbunny/simpleJoinMessages/SimpleJoinMessages.class";
+    let mut class = read_zip_file(&mut archive, entry);
+    let bootstrap = b"java/lang/invoke/StringConcatFactory";
+    let offset = class
+        .windows(bootstrap.len())
+        .position(|bytes| bytes == bootstrap)
+        .unwrap();
+    class[offset] = b'J';
+    let descriptor = read_zip_file(&mut archive, "plugin.yml");
+    let changed = cache.path().join("changed.jar");
+    write_plugin(&changed, &[("plugin.yml", &descriptor), (entry, &class)]);
+    let invalid_cache = cache.path().join("invalid");
+    let error = prepare_bukkit(&changed, &invalid_cache)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("onPlayerJoin") && error.contains("@34"),
+        "{error}"
+    );
+    assert!(!invalid_cache.exists());
+}

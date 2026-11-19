@@ -24,7 +24,7 @@ pub(super) struct ContentProfile {
     neoforge_clumps: Artifact<'static>,
     fabric_api: Artifact<'static>,
     teleport: Artifact<'static>,
-    announcements: [Artifact<'static>; 2],
+    announcements: [Artifact<'static>; 3],
     blocker: Artifact<'static>,
 }
 
@@ -61,19 +61,21 @@ impl ContentProfile {
             .lines()
             .map(Artifact::parse)
             .collect::<Result<Vec<_>>>()?;
-        let [pot, tech_reborn, fabric_api, announcements] = entries
+        let [pot, tech_reborn, fabric_api, announcements, simple_join] = entries
             .try_into()
-            .map_err(|_| "Se esperaban cuatro JAR en content-artifacts.lock")?;
+            .map_err(|_| "Se esperaban cinco JAR en content-artifacts.lock")?;
         if [
             pot.role,
             tech_reborn.role,
             fabric_api.role,
             announcements.role,
+            simple_join.role,
         ] != [
             "farmers-delight",
             "tech-reborn",
             "fabric-api",
             "announcements",
+            "simple-join-messages",
         ] {
             return Err("Roles incorrectos en content-artifacts.lock".into());
         }
@@ -88,7 +90,7 @@ impl ContentProfile {
             neoforge_clumps,
             fabric_api,
             teleport,
-            announcements: [plugin, announcements],
+            announcements: [plugin, announcements, simple_join],
             blocker,
         })
     }

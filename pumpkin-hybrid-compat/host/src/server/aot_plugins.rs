@@ -12,8 +12,9 @@ use pumpkin_core::{
 };
 use pumpkin_hybrid_compat::{
     Result as CompatResult,
-    aot::{BukkitEvent, BukkitPriority, PreparedBukkit, prepare_bukkit},
+    aot::{BukkitAnnouncement, BukkitEvent, BukkitPriority, PreparedBukkit, prepare_bukkit},
 };
+use pumpkin_util::text::TextComponent;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -201,9 +202,19 @@ impl BukkitMessages {
         }
     }
 
-    fn update_announcement(&self, event: BukkitEvent, cancelled: &mut bool) {
-        match self.0.suppresses(event) {
-            Ok(suppress) => *cancelled |= suppress,
+    fn update_announcement(
+        &self,
+        event: BukkitEvent,
+        username: &str,
+        message: &mut TextComponent,
+        cancelled: &mut bool,
+    ) {
+        match self.0.announcement(event, username) {
+            Ok(BukkitAnnouncement::Keep) => {}
+            Ok(BukkitAnnouncement::Suppress) => *cancelled = true,
+            Ok(BukkitAnnouncement::Replace(text)) => {
+                *message = TextComponent::from_legacy_string(&text);
+            }
             Err(error) => tracing::error!("Error de ejecución Bukkit AOT: {error}"),
         }
     }
@@ -215,7 +226,14 @@ impl EventHandler<PlayerJoinEvent> for BukkitMessages {
         _server: &'a Arc<Server>,
         event: &'a mut PlayerJoinEvent,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { self.update_announcement(BukkitEvent::Join, &mut event.cancelled) })
+        Box::pin(async move {
+            self.update_announcement(
+                BukkitEvent::Join,
+                &event.player.gameprofile.name,
+                &mut event.join_message,
+                &mut event.cancelled,
+            );
+        })
     }
 }
 
@@ -225,7 +243,14 @@ impl EventHandler<PlayerLeaveEvent> for BukkitMessages {
         _server: &'a Arc<Server>,
         event: &'a mut PlayerLeaveEvent,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { self.update_announcement(BukkitEvent::Quit, &mut event.cancelled) })
+        Box::pin(async move {
+            self.update_announcement(
+                BukkitEvent::Quit,
+                &event.player.gameprofile.name,
+                &mut event.leave_message,
+                &mut event.cancelled,
+            );
+        })
     }
 }
 

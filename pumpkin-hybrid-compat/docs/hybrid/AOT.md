@@ -557,3 +557,12 @@ NeoForge 26.3.0.113 sobre Java 25 sirvió de referencia. Con dos orbes de 3 y 7 
 
 
 En Pumpkin, un cliente estándar Minecraft 26.3 entró en un mundo nuevo con Clumps NeoForge, HNoJoinMessage y CommandBlocker. El host cargó tres ELF y reprodujo el mapa y el valor de la referencia. Tras reiniciar con `PATH` vacío, los tres módulos conservaron su identidad en caché y el jugador recogió los 10 XP del orbe recuperado. Los procesos de Pumpkin funcionaron sin JVM. Una sesión adicional con un cliente instrumentado confirmó que seguían guardados los 10 XP y que CommandBlocker denegaba `/msg` en la misma instancia.
+
+
+### Avisos personalizados con SimpleJoinMessages
+
+Paper 26.3 compilación 205 ejecutó el JAR publicado de SimpleJoinMessages 1.0. El cliente recibió `[+] HybridPaperProbe` y el servidor registró `[-] HybridPaperProbe` al desconectarse. El JAR, su SHA-256 y la URL de descarga están fijados en el inventario. [Artefactos](../../content-artifacts.lock) · [SimpleJoinMessages](https://modrinth.com/plugin/simple-join-and-leave-messages)
+
+El compilador verifica la pila de los callbacks, la identidad de `java.lang.invoke.StringConcatFactory.makeConcatWithConstants` y la correspondencia de los argumentos con la receta. Admite argumentos `String`, separadores literales y el nombre obtenido desde `Player.getName()`. Cada callback nativo compone los fragmentos del aviso. El adaptador aplica el texto con la representación de colores de Pumpkin. Una prueba verifica los dos avisos, sus códigos de color y nombres ASCII y Unicode, y rechaza un bootstrap distinto con el offset de bytecode antes de publicar el módulo.
+
+En dos instancias de Pumpkin 26.3, una con Clumps Fabric y otra con Clumps NeoForge, el lanzador descubrió el plugin de anuncios aunque el JAR se había renombrado. Un cliente estándar recibió el aviso de entrada y el servidor registró el de salida. Cada instancia fusionó un orbe de 3 XP y otro de 7 XP. Después del reinicio, un jugador con otro nombre recibió los avisos correspondientes y Pumpkin recuperó el orbe de 10 XP. Ambos perfiles reutilizaron los dos ELF con `PATH` vacío y sin JVM en el proceso servidor.

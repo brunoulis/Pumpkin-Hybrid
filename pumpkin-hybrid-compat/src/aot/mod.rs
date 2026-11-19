@@ -12,7 +12,10 @@ mod safe_position;
 mod solid_fuel;
 mod world_spawn;
 
-pub use bukkit::{BukkitDescriptor, BukkitEvent, BukkitPriority, PreparedBukkit, prepare_bukkit};
+pub use bukkit::{
+    BukkitAnnouncement, BukkitDescriptor, BukkitEvent, BukkitPriority, PreparedBukkit,
+    prepare_bukkit,
+};
 pub use clumps::{PreparedClumps, prepare_clumps};
 pub use command_blocker::{CommandFilterMode, PreparedCommandBlocker, prepare_command_blocker};
 pub use cooking_pot::{

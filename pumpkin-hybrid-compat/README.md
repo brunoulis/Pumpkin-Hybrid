@@ -21,7 +21,7 @@ El servidor crea un mundo Anvil en el directorio que indica `default_level_name`
 
 Para alojar una partida con cuentas de Minecraft Java, añade `--listen <IP>` al comando de arranque. Usa la IPv4 o IPv6 de la interfaz elegida y mantén el puerto en su argumento habitual. Este modo habilita el cifrado y valida la sesión con el servicio de autenticación de Pumpkin, que usa Mojang por defecto. Si cambias una partida local a este modo, las cuentas autenticadas se reconocerán por sus propios UUID. Los inventarios, permisos y hogares previos siguen asociados a los UUID locales. [Arranque de un mundo de juego](docs/hybrid/AOT.md#arranque-de-un-mundo-de-juego)
 
-También puedes colocar los tres JAR originales en `mods/` y uno de los dos plugins verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos y las dependencias Fabric encontradas dentro de ellos antes de iniciar el servidor.
+También puedes colocar los tres JAR originales en `mods/` y uno de los plugins de anuncios verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos y las dependencias Fabric encontradas dentro de ellos antes de iniciar el servidor.
 
 Para empezar una partida con una selección propia, crea un directorio de instancia y copia solo los JAR admitidos que quieras activar. El arranque normal carga esa selección. `prepare-content-aot` sigue instalando el conjunto de demostración. `prepare-content-client .local/cliente-propio --instance .local/instancia-propia` prepara Fabric API y los mods de contenido seleccionados en un directorio de juego nuevo. El servidor registra los mods que dejan bloques, ítems u orbes en el mundo. Puedes añadirlos al reiniciar. Para volver a abrir un mundo que ya los utilizó, conserva sus JAR.
 
@@ -32,6 +32,10 @@ Si tienes varios plugins de anuncios en `plugins/`, elige el de la partida con `
 Para añadir CommandBlocker 1.7.2 al mismo perfil, ejecuta `prepare-content-aot .local/content-instance --command-blocker`. El lanzador detecta el JAR al arrancar, también si lo has renombrado. Edita `plugins/CommandBlocker/config.yml` para configurar las reglas. La configuración de demostración bloquea `/msg`, `/tell` y `/w` para jugadores sin permiso de excepción. [Prueba con ambos plugins](docs/hybrid/AOT.md#commandblocker-junto-a-los-tres-mods-fabric)
 
 Añade `--teleport-commands` a `prepare-content-aot` para instalar Teleport Commands 1.3.5. `run-content-aot` activa automáticamente su JAR original en `mods/`, incluso si tiene otro nombre. El perfil admite `/worldspawn`, `/sethome` y `/home`. Puedes añadir `/worldspawn` y `/sethome` a la lista de CommandBlocker para limitar esos comandos a operadores. [Prueba con los cuatro mods y ambos plugins](docs/hybrid/AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido)
+
+## Avisos personalizados con SimpleJoinMessages
+
+Coloca el JAR original SimpleJoinMessages 1.0 en `plugins/` y selecciónalo como plugin de anuncios de la instancia. Si es el único, el lanzador lo detecta aunque hayas renombrado el archivo. Los avisos `[+] nombre` y `[-] nombre` conservan los colores del plugin y funcionan con los perfiles Fabric y NeoForge admitidos. [Prueba de SimpleJoinMessages](docs/hybrid/AOT.md#avisos-personalizados-con-simplejoinmessages)
 
 ## Clumps NeoForge con plugins Bukkit
 

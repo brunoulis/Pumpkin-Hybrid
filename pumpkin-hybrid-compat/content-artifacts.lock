@@ -2,3 +2,4 @@ farmers-delight mods/FarmersDelight-26.3-3.6.30+refabricated.jar 930dcbc51aa2435
 tech-reborn mods/TechReborn-6.2.1.jar e1ffdb206e3386f93c556d65254d344c0cec1f480ebdef876390e87501c20cbc https://cdn.modrinth.com/data/3eMENr4V/versions/QexrQWIs/TechReborn-6.2.1.jar
 fabric-api mods/fabric-api-0.166.2+26.3.jar e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea https://cdn.modrinth.com/data/P7dR8mSH/versions/Zns5SSRA/fabric-api-0.166.2%2B26.3.jar
 announcements plugins/NoJoinLeaveMessages.jar aae31ba7794f0b48e74f2ab759161dea11018d26e9856c657e533c9ae0002c37 https://cdn.modrinth.com/data/KetAattu/versions/SHOpSWyu/NoJoinLeaveMessages.jar
+simple-join-messages plugins/SimpleJoinMessages-1.0.jar da8bd2ad911005e281d5adfe19765c55e1bcc10a319d1254dfd05ad05a2c02cd https://cdn.modrinth.com/data/R8C7Ws7T/versions/phxxvbX7/SimpleJoinMessages-1.0.jar

@@ -1,3 +1,7 @@
+mod announcement;
+
+pub use announcement::BukkitAnnouncement;
+
 use super::{
     bytecode::{code_body, matches_member, read_entry},
     native, prepare_cached,
@@ -129,34 +133,36 @@ impl PreparedBukkit {
         self.translation.disable_log.as_deref()
     }
 
-    pub fn suppresses(&self, event: BukkitEvent) -> Result<bool> {
+    pub fn announcement(&self, event: BukkitEvent, username: &str) -> Result<BukkitAnnouncement> {
         let callback = match event {
             BukkitEvent::Join => self.callbacks.join,
             BukkitEvent::Quit => self.callbacks.quit,
         };
-        // SAFETY: load validated the ABI and retained the library that owns these functions.
-        match unsafe { callback() } {
-            0 => Ok(false),
-            1 => Ok(true),
-            status => Err(format!("Estado de evento Bukkit AOT desconocido: {status}").into()),
-        }
+        announcement::invoke(callback, username)
+    }
+
+    pub fn suppresses(&self, event: BukkitEvent) -> Result<bool> {
+        Ok(matches!(
+            self.announcement(event, "")?,
+            BukkitAnnouncement::Suppress
+        ))
     }
 }
 
 struct Callbacks {
-    join: native::Status,
-    quit: native::Status,
+    join: announcement::Callback,
+    quit: announcement::Callback,
     _library: libloading::Library,
 }
 
 impl Callbacks {
     fn load(path: &Path) -> Result<Self> {
         let library = native::load_library(path)?;
-        // SAFETY: prepare_bukkit emits both symbols as no-argument i32 functions.
+        // SAFETY: prepare_bukkit emits both symbols with the Callback signature.
         let (join, quit) = unsafe {
             (
-                *library.get::<native::Status>(JOIN_SYMBOL.as_bytes())?,
-                *library.get::<native::Status>(QUIT_SYMBOL.as_bytes())?,
+                *library.get::<announcement::Callback>(JOIN_SYMBOL.as_bytes())?,
+                *library.get::<announcement::Callback>(QUIT_SYMBOL.as_bytes())?,
             )
         };
         Ok(Self {
@@ -172,7 +178,11 @@ pub fn prepare_bukkit(jar: &Path, cache: &Path) -> Result<PreparedBukkit> {
     let (callbacks, module, cache_hit) = prepare_cached(
         jar,
         cache,
-        include_bytes!("bukkit.rs"),
+        concat!(
+            include_str!("bukkit.rs"),
+            include_str!("bukkit/announcement.rs")
+        )
+        .as_bytes(),
         |archive, _| {
             let mut archive = zip::ZipArchive::new(archive)?;
             if archive.file_names().any(|name| name == "paper-plugin.yml") {
@@ -198,10 +208,10 @@ pub fn prepare_bukkit(jar: &Path, cache: &Path) -> Result<PreparedBukkit> {
             Ok(bytes)
         },
         |_, target| {
-            let [(_, join), (_, quit)] = verified.get().expect("verified descriptor").1.events;
+            let [(_, join), (_, quit)] = &verified.get().expect("verified descriptor").1.events;
             let mut object = native::new_module(target)?;
-            native::define_status(&mut object, JOIN_SYMBOL, i32::from(join))?;
-            native::define_status(&mut object, QUIT_SYMBOL, i32::from(quit))?;
+            announcement::emit(&mut object, JOIN_SYMBOL, join)?;
+            announcement::emit(&mut object, QUIT_SYMBOL, quit)?;
             Ok(object.finish().emit()?)
         },
         |path, _| Callbacks::load(path),
@@ -217,7 +227,7 @@ pub fn prepare_bukkit(jar: &Path, cache: &Path) -> Result<PreparedBukkit> {
 }
 
 struct Translation {
-    events: [(BukkitPriority, bool); 2],
+    events: [(BukkitPriority, announcement::Effect); 2],
     enable_log: Option<String>,
     disable_log: Option<String>,
 }
@@ -334,15 +344,16 @@ fn verify_lifecycle(class: &ClassFile<'_>) -> Result<(Option<String>, Option<Str
     };
 
     let disable_method = method(class, "onDisable", "()V")?;
-    let disable = instructions(owner, disable_method, 1, 1)?;
+    let disable = instructions(owner, disable_method, 0, 1)?;
     let disable_log = match disable {
         [(_, Aload(0)), (_, Invokestatic(unregister)), (_, Return)]
-            if call(
-                unregister,
-                "org/bukkit/event/HandlerList",
-                "unregisterAll",
-                "(Lorg/bukkit/plugin/Plugin;)V",
-            ) =>
+            if code_body(disable_method)?.max_stack >= 1
+                && call(
+                    unregister,
+                    "org/bukkit/event/HandlerList",
+                    "unregisterAll",
+                    "(Lorg/bukkit/plugin/Plugin;)V",
+                ) =>
         {
             None
         }
@@ -395,7 +406,7 @@ fn translate_event(
     class: &ClassFile<'_>,
     event: &str,
     setter: &str,
-) -> Result<(BukkitPriority, bool)> {
+) -> Result<(BukkitPriority, announcement::Effect)> {
     let owner = format!("org/bukkit/event/player/{event}");
     let signature = format!("(L{owner};)V");
     let class_name = class.this_class.as_ref();
@@ -456,42 +467,10 @@ fn translate_event(
         _ => return Err(format!("{class_name}.{name}: falta @EventHandler").into()),
     };
 
-    use Opcode::{AconstNull, Aload, Invokevirtual, Nop, Return};
     let body = code_body(method)?;
     let code = instructions(class_name, method, 0, 2)?;
-    let invalid = |offset| {
+    let effect = announcement::effect(class, &owner, setter, code, body.max_stack, |offset| {
         format!("{class_name}.{name}{signature}, bytecode @{offset}: cuerpo fuera del perfil")
-    };
-    let (last_offset, last) = code.last().ok_or_else(|| invalid(0))?;
-    if !matches!(last, Return) {
-        return Err(invalid(*last_offset).into());
-    }
-    let mut code = code.iter().filter(|(_, opcode)| !matches!(opcode, Nop));
-    let (first_offset, first) = code.next().ok_or_else(|| invalid(0))?;
-    let suppress = match first {
-        Return => false,
-        Aload(1) if body.max_stack >= 2 => {
-            match code.next() {
-                Some((_, AconstNull)) => {}
-                Some((offset, _)) => return Err(invalid(*offset).into()),
-                None => return Err(invalid(*first_offset).into()),
-            }
-            match code.next() {
-                Some((_, Invokevirtual(member)))
-                    if call(member, &owner, setter, "(Ljava/lang/String;)V") => {}
-                Some((offset, _)) => return Err(invalid(*offset).into()),
-                None => return Err(invalid(*first_offset).into()),
-            }
-            match code.next() {
-                Some((_, Return)) => true,
-                Some((offset, _)) => return Err(invalid(*offset).into()),
-                None => return Err(invalid(*first_offset).into()),
-            }
-        }
-        _ => return Err(invalid(*first_offset).into()),
-    };
-    if let Some((offset, _)) = code.next() {
-        return Err(invalid(*offset).into());
-    }
-    Ok((priority, suppress))
+    })?;
+    Ok((priority, effect))
 }
