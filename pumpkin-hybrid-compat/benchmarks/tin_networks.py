@@ -147,13 +147,12 @@ def fabric_command(java):
 
 def verify_fabric_template(directory):
     workspace = Path(__file__).resolve().parents[1]
-    expected = {"fabric-api-0.166.2+26.3.jar":
-                "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea"}
+    expected = {}
     paths = [workspace / name for name in ("aot-artifacts.lock", "content-artifacts.lock")]
     for lock in paths:
         for line in lock.read_text().splitlines():
             role, path, digest, _ = line.split()
-            if role in {"clumps", "farmers-delight", "tech-reborn"}:
+            if role in {"clumps", "farmers-delight", "tech-reborn", "fabric-api"}:
                 expected[Path(path).name] = digest
     jars = {path.name: path for path in (directory / "mods").glob("*.jar")}
     if jars.keys() != expected.keys():

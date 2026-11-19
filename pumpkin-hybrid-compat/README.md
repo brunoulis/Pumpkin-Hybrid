@@ -10,12 +10,15 @@ En Linux, con Rust 1.100.0, `curl`, `sha256sum` y un enlazador C, ejecuta desde 
 cargo +1.100.0 build --locked -p pumpkin-hybrid-compat
 content_host=$(bash tools/build-content-host.sh .local/content-host)
 ./target/debug/pumpkin-hybrid-compat prepare-content-aot .local/content-instance
+./target/debug/pumpkin-hybrid-compat check-content-aot .local/content-instance
 ./target/debug/pumpkin-hybrid-compat run-content-aot .local/content-instance "$content_host" 25593
 ```
 
 El lanzador descarga y comprueba los JAR de Clumps, Farmer’s Delight Refabricated, Tech Reborn y HNoJoinMessage. El host crea un mundo de prueba y escucha en `127.0.0.1:25593`. Conecta un cliente Minecraft 26.3 con Fabric Loader 0.20.1, Fabric API 0.166.2+26.3 y los tres JAR de `mods/`. Guarda con `stop` en la consola. Para volver al mismo mundo, repite `run-content-aot` con `--reload` al final. El host reutiliza el código máquina de `.aot-cache/`. [Acciones verificadas y alcance](docs/hybrid/AOT.md#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin)
 
-Para usar otro plugin de anuncios compatible, coloca su JAR en `plugins/` de la instancia y añade `--bukkit plugins/NoJoinLeaveMessages.jar` a `run-content-aot`. El host lee `plugin.yml` y compila el subconjunto admitido antes de abrir el mundo. [Plugins probados y alcance](docs/hybrid/AOT.md#descubrimiento-de-plugins-bukkit-por-descriptor)
+También puedes colocar los tres JAR originales en `mods/` y uno de los dos plugins verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos antes de iniciar el servidor. Puedes conservar el JAR fijado de Fabric API junto a los mods para preparar el cliente. El servidor nativo implementa los contratos del perfil en Pumpkin.
+
+Si tienes varios JAR en `plugins/`, elige el de la partida con `--bukkit plugins/NoJoinLeaveMessages.jar` al ejecutar `run-content-aot`. También puedes indicar así otro JAR de anuncios cuyo bytecode cumpla el perfil. [Plugins probados y alcance](docs/hybrid/AOT.md#descubrimiento-de-plugins-bukkit-por-descriptor)
 
 ## Piloto AOT en Pumpkin 26.3
 

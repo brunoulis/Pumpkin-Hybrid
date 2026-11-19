@@ -136,6 +136,14 @@ Las pruebas verifican caché fría y caliente para ambos JAR, cambian el efecto 
 
 En Pumpkin, `run-content-aot … --bukkit plugins/NoJoinLeaveMessages.jar` activó el JAR junto a Clumps, Farmer’s Delight y Tech Reborn. El cliente Fabric recogió arroz de la olla y retiró la batería roja con 70 unidades. Después de reiniciar el mismo mundo, conservó la carga y Pumpkin reutilizó seis módulos ELF. Ninguno de los dos procesos cargó `libjvm` ni `libjli`. Los anuncios se omitieron en ambos arranques. En el segundo, `plugin unload NoJoinLeaveMessages` imprimió el mensaje original de desactivación y los anuncios volvieron al conectar y desconectar al mismo jugador.
 
+### Inventario del perfil de contenido
+
+El lanzador busca los JAR al arrancar en `mods/` y `plugins/` de la instancia. Identifica las versiones fijadas por SHA-256, acepta los nombres de archivo elegidos por el administrador y avisa si falta un mod, hay copias duplicadas o aparece un JAR fuera del perfil. En este último caso lee el identificador y la versión del descriptor Fabric cuando están disponibles, o indica si detectó metadatos de Forge o NeoForge. La comprobación de dependencias depende de los artefactos fijados y del adaptador de cada JAR. Tech Reborn trae dentro los JAR de Reborn Core y Team Reborn Energy del perfil. [Configuración](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
+
+`check-content-aot` muestra la selección desde los directorios sin abrir el mundo. `prepare-content-aot` descarga los componentes que faltan y conserva las copias ya presentes aunque se hayan renombrado. Con un solo plugin fijado presente, se elige automáticamente HNoJoinMessage o NoJoinLeaveMessages. Para indicar un plugin expresamente al arrancar, usa `--bukkit`.
+
+Se verificó el flujo completo con cinco nombres locales distintos para los tres mods, Fabric API y NoJoinLeaveMessages. El cliente recogió arroz de la olla, una batería de Tech Reborn y el orbe de una botella. El reinicio reabrió el mismo mundo, conservó 90 unidades en la batería y entregó los 10 XP del orbe. En ambos arranques se verificaron seis módulos ELF y la ausencia de JVM, y el segundo reutilizó los seis archivos de caché.
+
 ### Búsqueda nativa con lecturas del mundo
 
 El ELF exporta `pumpkin_aot_safe_block_pos` y ejecuta `getSafeBlockPos` e `isBlockPosSafe` del JAR original de Teleport Commands. El compilador traduce el control de flujo, los enteros, los tipos admitidos de la pila y los locales, y verifica los frames `StackMapTable` del subconjunto. Las llamadas entre los dos métodos se enlazan en el módulo. Los nombres del conjunto de bloques peligrosos provienen del inicializador original. Un callback síncrono obtiene el estado de bloque de Pumpkin en cada llamada `ServerLevel.getBlockState`.

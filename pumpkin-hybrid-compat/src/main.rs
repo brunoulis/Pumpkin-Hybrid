@@ -9,6 +9,8 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
+#[cfg(target_os = "linux")]
+mod content_profile;
 mod teleport;
 
 const PROFILE: &str = include_str!("../artifacts.lock");
@@ -83,8 +85,23 @@ fn execute() -> Result<()> {
         }
         #[cfg(target_os = "linux")]
         ["prepare-content-aot", instance] => {
-            for artifact in content_aot_profile()? {
-                artifact.install(Path::new(instance))?;
+            content_profile::ContentProfile::load()?.install(Path::new(instance))?;
+        }
+        #[cfg(target_os = "linux")]
+        ["check-content-aot", instance] => {
+            let plan =
+                content_profile::ContentProfile::load()?.resolve(Path::new(instance), None)?;
+            println!("Fabric 26.3 AOT");
+            for (role, path) in [
+                ("Farmer’s Delight", &plan.pot),
+                ("Tech Reborn", &plan.tech_reborn),
+                ("Clumps", &plan.clumps),
+                ("Bukkit", &plan.plugin),
+            ] {
+                println!("{role}  {}", path.display());
+            }
+            if let Some(api) = plan.fabric_api {
+                println!("Fabric API para el cliente  {}", api.display());
             }
         }
         #[cfg(target_os = "linux")]
@@ -109,23 +126,18 @@ fn execute() -> Result<()> {
                 return Err(USAGE.into());
             }
             let instance = Path::new(instance).canonicalize()?;
-            let [pot, tech_reborn, plugin, clumps] = content_aot_profile()?;
-            for artifact in [&pot, &tech_reborn, &clumps] {
-                verify(&instance.join(artifact.path), artifact.hash)?;
-            }
-            if custom_plugin.is_none() {
-                verify(&instance.join(plugin.path), plugin.hash)?;
-            }
+            let plan =
+                content_profile::ContentProfile::load()?.resolve(&instance, custom_plugin)?;
             let mut process = Command::new(Path::new(binary).canonicalize()?);
-            process.current_dir(&instance).args([
-                pot.path,
-                "--generator",
-                tech_reborn.path,
-                "--bukkit",
-                custom_plugin.unwrap_or(plugin.path),
-                "--clumps",
-                clumps.path,
-            ]);
+            process
+                .current_dir(&instance)
+                .arg(plan.pot)
+                .arg("--generator")
+                .arg(plan.tech_reborn)
+                .arg("--bukkit")
+                .arg(plan.plugin)
+                .arg("--clumps")
+                .arg(plan.clumps);
             if reload {
                 process.arg("--reload");
             }
@@ -267,7 +279,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }
@@ -314,22 +326,6 @@ fn aot_profile() -> Result<[Artifact<'static>; 4]> {
         return Err("Roles incorrectos en aot-artifacts.lock".into());
     }
     Ok([mod_jar, plugin, blocker, clumps])
-}
-
-#[cfg(target_os = "linux")]
-fn content_aot_profile() -> Result<[Artifact<'static>; 4]> {
-    let entries = include_str!("../content-artifacts.lock")
-        .lines()
-        .map(Artifact::parse)
-        .collect::<Result<Vec<_>>>()?;
-    let [pot, tech_reborn] = entries
-        .try_into()
-        .map_err(|_| "Se esperaban dos JAR en content-artifacts.lock")?;
-    if [pot.role, tech_reborn.role] != ["farmers-delight", "tech-reborn"] {
-        return Err("Roles incorrectos en content-artifacts.lock".into());
-    }
-    let [_, plugin, _, clumps] = aot_profile()?;
-    Ok([pot, tech_reborn, plugin, clumps])
 }
 
 struct Artifact<'a> {
@@ -404,15 +400,26 @@ fn write_default(path: &Path, text: &str) -> io::Result<()> {
 }
 
 fn verify(path: &Path, expected: &str) -> Result<()> {
+    if checksum(path)? != expected {
+        return Err(format!("SHA-256 incorrecto para {}", path.display()).into());
+    }
+    Ok(())
+}
+
+fn checksum(path: &Path) -> Result<String> {
     let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let checksum = Command::new("sha256sum")
         .stdin(Stdio::from(file))
         .output()?;
     let output = std::str::from_utf8(&checksum.stdout)?;
-    if !checksum.status.success() || output.split_whitespace().next() != Some(expected) {
-        return Err(format!("SHA-256 incorrecto para {}", path.display()).into());
+    if !checksum.status.success() {
+        return Err(format!("No se pudo calcular SHA-256 para {}", path.display()).into());
     }
-    Ok(())
+    Ok(output
+        .split_whitespace()
+        .next()
+        .ok_or("sha256sum no devolvió un hash")?
+        .into())
 }
 
 #[cfg(test)]

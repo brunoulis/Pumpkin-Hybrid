@@ -1,0 +1,303 @@
+//! Inventory for the pinned Minecraft 26.3 Fabric content profile.
+
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{Read, Seek},
+    path::{Path, PathBuf},
+};
+
+use pumpkin_hybrid_compat::Result;
+use serde::Deserialize;
+use zip::ZipArchive;
+
+use super::{Artifact, aot_profile, checksum};
+
+const PROFILE: &str = "Fabric 26.3 AOT";
+
+pub(super) struct ContentProfile {
+    required: [Artifact<'static>; 3],
+    fabric_api: Artifact<'static>,
+    plugins: [Artifact<'static>; 2],
+}
+
+pub(super) struct ContentPlan {
+    pub pot: PathBuf,
+    pub tech_reborn: PathBuf,
+    pub clumps: PathBuf,
+    pub plugin: PathBuf,
+    pub fabric_api: Option<PathBuf>,
+}
+
+impl ContentProfile {
+    pub fn load() -> Result<Self> {
+        let entries = include_str!("../content-artifacts.lock")
+            .lines()
+            .map(Artifact::parse)
+            .collect::<Result<Vec<_>>>()?;
+        let [pot, tech_reborn, fabric_api, announcements] = entries
+            .try_into()
+            .map_err(|_| "Se esperaban cuatro JAR en content-artifacts.lock")?;
+        if [
+            pot.role,
+            tech_reborn.role,
+            fabric_api.role,
+            announcements.role,
+        ] != [
+            "farmers-delight",
+            "tech-reborn",
+            "fabric-api",
+            "announcements",
+        ] {
+            return Err("Roles incorrectos en content-artifacts.lock".into());
+        }
+        let [_, plugin, _, clumps] = aot_profile()?;
+        Ok(Self {
+            required: [pot, tech_reborn, clumps],
+            fabric_api,
+            plugins: [plugin, announcements],
+        })
+    }
+
+    pub fn install(&self, instance: &Path) -> Result<()> {
+        let found = self.installed_mods(instance)?;
+        let has_plugin = !jars(instance, "plugins")?.is_empty();
+        if has_plugin {
+            self.resolve_plugin(instance, None)?;
+        }
+        for artifact in &self.required {
+            if !found.contains_key(artifact.role) {
+                artifact.install(instance)?;
+            }
+        }
+        if !has_plugin {
+            self.plugins[0].install(instance)?;
+        }
+        Ok(())
+    }
+
+    pub fn resolve(&self, instance: &Path, custom_plugin: Option<&str>) -> Result<ContentPlan> {
+        let mut found = self.installed_mods(instance)?;
+        let mut take = |role| {
+            found
+                .remove(role)
+                .ok_or_else(|| format!("{PROFILE}: falta {role} en mods/"))
+        };
+        let [pot, tech_reborn, clumps] = &self.required;
+        Ok(ContentPlan {
+            pot: take(pot.role)?,
+            tech_reborn: take(tech_reborn.role)?,
+            clumps: take(clumps.role)?,
+            plugin: self.resolve_plugin(instance, custom_plugin)?,
+            fabric_api: found.remove(self.fabric_api.role),
+        })
+    }
+
+    fn installed_mods(&self, instance: &Path) -> Result<BTreeMap<&'static str, PathBuf>> {
+        let mut found = BTreeMap::new();
+        for path in jars(instance, "mods")? {
+            let hash = checksum(&instance.join(&path))?;
+            let artifact = self
+                .required
+                .iter()
+                .chain([&self.fabric_api])
+                .find(|artifact| artifact.hash == hash);
+            let Some(artifact) = artifact else {
+                let actual =
+                    describe_mod(&instance.join(&path)).unwrap_or_else(|error| error.to_string());
+                return Err(format!(
+                    "{PROFILE}: {}: {actual}. SHA-256 fuera del perfil",
+                    path.display()
+                )
+                .into());
+            };
+            if let Some(previous) = found.insert(artifact.role, path.clone()) {
+                return Err(format!(
+                    "{PROFILE}: {} duplicado en {} y {}",
+                    artifact.role,
+                    previous.display(),
+                    path.display()
+                )
+                .into());
+            }
+        }
+        Ok(found)
+    }
+
+    fn resolve_plugin(&self, instance: &Path, explicit: Option<&str>) -> Result<PathBuf> {
+        let path = if let Some(path) = explicit {
+            PathBuf::from(path)
+        } else {
+            let candidates = jars(instance, "plugins")?;
+            match candidates.as_slice() {
+                [] => return Err(format!("{PROFILE}: falta un JAR Bukkit en plugins/").into()),
+                [one] => one.clone(),
+                _ => {
+                    let paths = candidates
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(format!(
+                        "{PROFILE}: varios JAR en plugins/ ({paths}). Selecciona uno con --bukkit"
+                    )
+                    .into());
+                }
+            }
+        };
+        let absolute = instance.join(&path);
+        if !absolute.is_file() {
+            return Err(format!(
+                "{PROFILE}: {} debe ser un archivo JAR de plugin",
+                path.display()
+            )
+            .into());
+        }
+        if explicit.is_none() {
+            let hash = checksum(&absolute)?;
+            if !self.plugins.iter().any(|artifact| artifact.hash == hash) {
+                return Err(format!("{PROFILE}: {} no coincide con un plugin fijado. Usa --bukkit para seleccionar un JAR propio", path.display()).into());
+            }
+        }
+        Ok(path)
+    }
+}
+
+fn jars(instance: &Path, folder: &str) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    let directory = instance.join(folder);
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+        Err(error) => return Err(format!("{}: {error}", directory.display()).into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = Path::new(folder).join(entry.file_name());
+        if !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("jar"))
+            || entry.file_type()?.is_dir()
+        {
+            continue;
+        }
+        if !entry.path().is_file() {
+            return Err(format!("{} debe ser un archivo JAR", path.display()).into());
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+#[derive(Deserialize)]
+struct FabricIdentity {
+    id: String,
+    version: String,
+}
+
+fn describe_mod(path: &Path) -> Result<String> {
+    let mut archive = ZipArchive::new(File::open(path)?)?;
+    if archive
+        .file_names()
+        .any(|name| name == "META-INF/neoforge.mods.toml")
+    {
+        return Ok("JAR de NeoForge".into());
+    }
+    if archive
+        .file_names()
+        .any(|name| name == "META-INF/mods.toml")
+    {
+        return Ok("JAR de Forge".into());
+    }
+    if archive.file_names().any(|name| name == "fabric.mod.json") {
+        let identity: FabricIdentity = serde_json::from_slice(&read_metadata(&mut archive)?)?;
+        return Ok(format!(
+            "mod Fabric {:?} (versión {:?})",
+            identity.id, identity.version
+        ));
+    }
+    Ok("JAR sin metadatos Fabric, NeoForge o Forge".into())
+}
+
+fn read_metadata(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Vec<u8>> {
+    let entry = archive.by_name("fabric.mod.json")?;
+    const LIMIT: u64 = 128 * 1024;
+    let mut bytes = Vec::new();
+    entry.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("fabric.mod.json excede 128 KiB".into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    #[ignore = "set PUMPKIN_AOT_CONTENT_TEST_DIR to an instance prepared with prepare-content-aot"]
+    fn resolves_original_jars_after_rename_and_rejects_conflicts() {
+        let source = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CONTENT_TEST_DIR").unwrap());
+        let scratch = tempfile::tempdir().unwrap();
+        let world = scratch.path();
+        let profile = ContentProfile::load().unwrap();
+        fs::create_dir(world.join("mods")).unwrap();
+        fs::create_dir(world.join("plugins")).unwrap();
+        for (artifact, local_name) in profile.required.iter().zip([
+            "mods/cocina.jar",
+            "mods/maquinas.jar",
+            "mods/experiencia.JAR",
+        ]) {
+            fs::copy(source.join(artifact.path), world.join(local_name)).unwrap();
+        }
+        let plugin = "plugins/anuncios.jar";
+        fs::copy(source.join(profile.plugins[0].path), world.join(plugin)).unwrap();
+
+        let plan = profile.resolve(world, None).unwrap();
+        assert_eq!(plan.pot, Path::new("mods/cocina.jar"));
+        assert_eq!(plan.tech_reborn, Path::new("mods/maquinas.jar"));
+        assert_eq!(plan.clumps, Path::new("mods/experiencia.JAR"));
+        assert_eq!(plan.plugin, Path::new(plugin));
+        profile.install(world).unwrap();
+        assert!(!world.join(profile.required[0].path).exists());
+        assert!(!world.join(profile.plugins[0].path).exists());
+
+        let duplicate = world.join("mods/copia.jar");
+        fs::copy(world.join(&plan.pot), &duplicate).unwrap();
+        let error = profile.resolve(world, None).err().unwrap().to_string();
+        assert!(error.contains("farmers-delight duplicado"), "{error}");
+        fs::remove_file(duplicate).unwrap();
+
+        let other = world.join("mods/otro.jar");
+        let mut archive = zip::ZipWriter::new(File::create(&other).unwrap());
+        archive
+            .start_file(
+                "META-INF/neoforge.mods.toml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        archive.write_all(b"modLoader=\"javafml\"").unwrap();
+        archive.finish().unwrap();
+        let error = profile.resolve(world, None).err().unwrap().to_string();
+        assert!(error.contains("mods/otro.jar: JAR de NeoForge"), "{error}");
+        fs::remove_file(other).unwrap();
+
+        fs::copy(world.join(plugin), world.join("plugins/segundo.jar")).unwrap();
+        let error = profile.resolve(world, None).err().unwrap().to_string();
+        assert!(error.contains("--bukkit"), "{error}");
+        assert_eq!(
+            profile.resolve(world, Some(plugin)).unwrap().plugin,
+            Path::new(plugin)
+        );
+        fs::remove_file(world.join(plan.clumps)).unwrap();
+        let error = profile
+            .resolve(world, Some(plugin))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("falta clumps"), "{error}");
+        assert!(!world.join(".aot-cache").exists());
+    }
+}
