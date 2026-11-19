@@ -1,4 +1,5 @@
 //! Inventory for the pinned Minecraft 26.3 Fabric content profile.
+mod dependencies;
 
 use std::{
     collections::BTreeMap,
@@ -32,6 +33,7 @@ pub(super) struct ContentPlan {
     pub fabric_api: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
     pub command_blocker: Option<PathBuf>,
+    pub fabric_mods: Vec<dependencies::Mod>,
 }
 
 impl ContentProfile {
@@ -123,14 +125,25 @@ impl ContentProfile {
         if command_blocker.is_some() && !instance.join(BLOCKER_CONFIG).is_file() {
             return Err(format!("{PROFILE}: falta {BLOCKER_CONFIG}. Ejecuta prepare-content-aot --command-blocker para prepararlo").into());
         }
+        let pot = take(pot.role)?;
+        let tech_reborn = take(tech_reborn.role)?;
+        let clumps = take(clumps.role)?;
+        let teleport = found.remove(self.teleport.role);
+        let fabric_mods = dependencies::resolve(
+            instance,
+            [pot.as_path(), tech_reborn.as_path(), clumps.as_path()]
+                .into_iter()
+                .chain(teleport.as_deref()),
+        )?;
         Ok(ContentPlan {
-            pot: take(pot.role)?,
-            tech_reborn: take(tech_reborn.role)?,
-            clumps: take(clumps.role)?,
+            pot,
+            tech_reborn,
+            clumps,
             plugin,
             command_blocker,
             fabric_api: found.remove(self.fabric_api.role),
-            teleport: found.remove(self.teleport.role),
+            teleport,
+            fabric_mods,
         })
     }
 
@@ -325,6 +338,16 @@ mod tests {
         assert_eq!(plan.clumps, Path::new("mods/experiencia.JAR"));
         assert_eq!(plan.plugin, Path::new(plugin));
         assert_eq!(plan.teleport, None);
+        assert!(plan.fabric_mods.iter().any(|module| {
+            module.id == "reborncore"
+                && module.version == "6.2.1"
+                && module.source == "mods/maquinas.jar!/META-INF/jars/RebornCore-6.2.1.jar"
+        }));
+        assert!(plan.fabric_mods.iter().any(|module| {
+            module.id == "team_reborn_energy"
+                && module.version == "5.0.0"
+                && module.source == "mods/maquinas.jar!/META-INF/jars/energy-5.0.0.jar"
+        }));
         profile.install(world, false, false).unwrap();
         assert!(!world.join(profile.required[0].path).exists());
         assert!(!world.join(profile.announcements[0].path).exists());

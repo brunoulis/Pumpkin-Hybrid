@@ -126,6 +126,9 @@ fn execute() -> Result<()> {
             if let Some(api) = plan.fabric_api {
                 println!("Fabric API para el cliente  {}", api.display());
             }
+            for module in plan.fabric_mods {
+                println!("Fabric {} {}  {}", module.id, module.version, module.source);
+            }
         }
         #[cfg(target_os = "linux")]
         ["run-content-aot", instance, binary, port, options @ ..] => {

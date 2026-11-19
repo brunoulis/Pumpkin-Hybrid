@@ -138,11 +138,15 @@ En Pumpkin, `run-content-aot … --bukkit plugins/NoJoinLeaveMessages.jar` activ
 
 ### Inventario del perfil de contenido
 
-El lanzador busca los JAR al arrancar en `mods/` y `plugins/` de la instancia. Identifica las versiones fijadas por SHA-256, acepta los nombres de archivo elegidos por el administrador y avisa si falta un mod, hay copias duplicadas o aparece un JAR fuera del perfil. En este último caso lee el identificador y la versión del descriptor Fabric cuando están disponibles, o indica si detectó metadatos de Forge o NeoForge. La comprobación de dependencias depende de los artefactos fijados y del adaptador de cada JAR. Tech Reborn trae dentro los JAR de Reborn Core y Team Reborn Energy del perfil. [Configuración](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
+El lanzador busca los JAR al arrancar en `mods/` y `plugins/` de la instancia. Identifica las versiones fijadas por SHA-256, acepta los nombres de archivo elegidos por el administrador y avisa si falta un mod, hay copias duplicadas o aparece un JAR fuera del perfil. En este último caso lee el identificador y la versión del descriptor Fabric cuando están disponibles, o indica si detectó metadatos de Forge o NeoForge. [Configuración](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
+
+Antes de abrir el mundo, `check-content-aot` y `run-content-aot` leen `fabric.mod.json` de los mods admitidos y de sus JAR anidados para servidor. Validan los requisitos `depends`, las incompatibilidades `breaks` y los alias `provides` contra los mods disponibles en el servidor y los contratos de Minecraft, Fabric Loader, Java y Fabric API declarados por el perfil nativo. Tech Reborn incluye RebornCore 6.2.1 y dos copias idénticas de Team Reborn Energy 5.0.0, que se resuelven como una sola dependencia. La prueba diferencial comparó 17 predicados de versión con Fabric Loader 0.20.1. La selección de versiones alternativas y las dependencias entre plugins Bukkit quedan pendientes.
 
 `check-content-aot` muestra la selección desde los directorios sin abrir el mundo. `prepare-content-aot` descarga los componentes que faltan y conserva las copias ya presentes aunque se hayan renombrado. Con un solo plugin de anuncios fijado presente, se elige automáticamente HNoJoinMessage o NoJoinLeaveMessages. CommandBlocker se detecta por separado si está en `plugins/`. Para indicar un plugin expresamente al arrancar, usa `--bukkit`.
 
 Se verificó el flujo completo con cinco nombres locales distintos para los tres mods, Fabric API y NoJoinLeaveMessages. El cliente recogió arroz de la olla, una batería de Tech Reborn y el orbe de una botella. El reinicio reabrió el mismo mundo, conservó 90 unidades en la batería y entregó los 10 XP del orbe. En ambos arranques se verificaron seis módulos ELF y la ausencia de JVM, y el segundo reutilizó los seis archivos de caché.
+
+Con el resolvedor de dependencias activo se repitió el perfil de cuatro mods y dos plugins. En el primer arranque, el cliente Fabric retiró arroz de la olla y comprobó el bloqueo y la autorización de los comandos de Teleport Commands. Tras reabrir el mundo, conservó el hogar y volvió a verificar el filtro de CommandBlocker. El servidor reutilizó los once ELF del primer arranque y se comprobó en ambos procesos la ausencia de `libjvm` y `libjli`.
 
 ### Búsqueda nativa con lecturas del mundo
 

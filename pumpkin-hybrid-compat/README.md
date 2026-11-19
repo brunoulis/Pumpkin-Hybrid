@@ -17,7 +17,7 @@ content_host=$(bash tools/build-content-host.sh .local/content-host)
 
 El lanzador descarga y comprueba los JAR de Clumps, Farmer’s Delight Refabricated, Tech Reborn y HNoJoinMessage. En el launcher de Minecraft, usa `.local/content-client` como directorio de juego de un perfil Minecraft 26.3 con Fabric Loader 0.20.1. `prepare-content-client` instala Fabric API 0.166.2+26.3 y los tres mods en el directorio indicado. Usa un directorio dedicado al perfil para evitar mezclar mods. El host escucha en `127.0.0.1:25593`. Guarda con `stop` en la consola. Para volver al mismo mundo, añade `--reload` al comando de arranque. El host reutiliza el código máquina de `.aot-cache/`. [Acciones verificadas y alcance](docs/hybrid/AOT.md#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin)
 
-También puedes colocar los tres JAR originales en `mods/` y uno de los dos plugins verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos antes de iniciar el servidor.
+También puedes colocar los tres JAR originales en `mods/` y uno de los dos plugins verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos y las dependencias Fabric encontradas dentro de ellos antes de iniciar el servidor.
 
 `run-content-aot` abre los JAR admitidos, prepara automáticamente sus módulos nativos antes de cargar el mundo y reutiliza los ELF validados de `.aot-cache/`. El soporte actual depende de los contratos de cada extensión documentados para Fabric 26.3. [Alcance del perfil](docs/hybrid/ROADMAP.md#3-compatibilidad-incremental)
 
