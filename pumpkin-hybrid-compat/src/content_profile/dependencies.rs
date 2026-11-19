@@ -14,12 +14,13 @@ use super::{PROFILE, read_metadata};
 mod version;
 
 // These versions describe the contracts supplied by the native profile.
-const BUILT_INS: [(&str, &str); 5] = [
+const BUILT_INS: [(&str, &str); 6] = [
     ("minecraft", "26.3"),
     ("fabricloader", "0.20.1"),
     ("java", "25"),
     ("fabric-api", "0.166.2+26.3"),
     ("fabric-transfer-api-v1", "8.0.27+c8357e785d"),
+    ("fabric-resource-loader-v0", "3.3.27+4fc5413f5d"),
 ];
 
 #[derive(Debug, Deserialize)]

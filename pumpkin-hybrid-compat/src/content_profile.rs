@@ -8,7 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pumpkin_hybrid_compat::{Result, aot::inspect_bukkit, jar_reader::JarReader};
+use pumpkin_hybrid_compat::{
+    Result, aot::inspect_bukkit, jar_reader::JarReader, worldgen::placed_feature_overrides,
+};
 use serde::Deserialize;
 use zip::ZipArchive;
 
@@ -76,6 +78,12 @@ pub(super) struct ContentPlan {
     pub random_item: Option<PathBuf>,
     pub command_blocker: Option<PathBuf>,
     pub fabric_mods: Vec<dependencies::Mod>,
+    pub terrain: Vec<PathBuf>,
+}
+
+struct InstalledMods {
+    known: BTreeMap<&'static str, PathBuf>,
+    terrain: Vec<PathBuf>,
 }
 
 impl ContentProfile {
@@ -134,7 +142,7 @@ impl ContentProfile {
     }
 
     pub fn install(&self, instance: &Path, command_blocker: bool, teleport: bool) -> Result<()> {
-        let found = self.installed_mods(instance)?;
+        let InstalledMods { known: found, .. } = self.installed_mods(instance)?;
         let loader = Loader::from_mods(&found);
         if loader != Loader::Fabric {
             return Err(format!(
@@ -156,7 +164,7 @@ impl ContentProfile {
     }
 
     pub fn install_mining(&self, instance: &Path, command_blocker: bool) -> Result<()> {
-        let found = self.installed_mods(instance)?;
+        let InstalledMods { known: found, .. } = self.installed_mods(instance)?;
         let loader = Loader::from_mods(&found);
         if loader != Loader::Fabric {
             return Err(format!(
@@ -187,8 +195,11 @@ impl ContentProfile {
         artifact: &Artifact<'_>,
     ) -> Result<()> {
         let loader = Loader::from_role(artifact.role);
-        let found = self.installed_mods(instance)?;
-        if !found.is_empty() && !found.contains_key(artifact.role) {
+        let InstalledMods {
+            known: found,
+            terrain,
+        } = self.installed_mods(instance)?;
+        if !terrain.is_empty() || (!found.is_empty() && !found.contains_key(artifact.role)) {
             return Err(format!(
                 "{}: la instancia ya contiene mods del perfil {}",
                 loader.profile(),
@@ -232,7 +243,9 @@ impl ContentProfile {
 
     pub fn install_client(&self, directory: &Path, instance: Option<&Path>) -> Result<Loader> {
         let selected = instance.map(|path| self.installed_mods(path)).transpose()?;
-        let loader = selected.as_ref().map_or(Loader::Fabric, Loader::from_mods);
+        let loader = selected
+            .as_ref()
+            .map_or(Loader::Fabric, |mods| Loader::from_mods(&mods.known));
         let wanted: Vec<_> = self
             .content
             .iter()
@@ -243,7 +256,7 @@ impl ContentProfile {
                     && (artifact.role == self.fabric_api.role
                         || selected
                             .as_ref()
-                            .is_none_or(|mods| mods.contains_key(artifact.role)))
+                            .is_none_or(|mods| mods.known.contains_key(artifact.role)))
             })
             .collect();
 
@@ -251,7 +264,18 @@ impl ContentProfile {
         // Keep the destination inventory and installation under the same lock.
         let lock = File::open(directory)?;
         lock.lock()?;
-        let found = self.installed_mods(directory)?;
+        let InstalledMods {
+            known: found,
+            terrain,
+        } = self.installed_mods(directory)?;
+        if let Some(path) = terrain.first() {
+            return Err(format!(
+                "{}: {} pertenece al generador del servidor",
+                directory.display(),
+                path.display()
+            )
+            .into());
+        }
         for (role, path) in &found {
             if (instance.is_some() || Loader::from_role(role) != Loader::Fabric)
                 && !wanted.iter().any(|artifact| artifact.role == *role)
@@ -268,7 +292,7 @@ impl ContentProfile {
             }
             let source = instance
                 .zip(selected.as_ref())
-                .and_then(|(instance, mods)| Some(instance.join(mods.get(artifact.role)?)));
+                .and_then(|(instance, mods)| Some(instance.join(mods.known.get(artifact.role)?)));
             match source {
                 Some(source) => copy_client_jar(artifact, &source, directory)?,
                 None => artifact.install(directory)?,
@@ -283,7 +307,10 @@ impl ContentProfile {
         custom_plugin: Option<&str>,
         demo: bool,
     ) -> Result<ContentPlan> {
-        let mut found = self.installed_mods(instance)?;
+        let InstalledMods {
+            known: mut found,
+            terrain,
+        } = self.installed_mods(instance)?;
         let loader = Loader::from_mods(&found);
         if demo && loader != Loader::Fabric {
             return Err(format!(
@@ -295,8 +322,8 @@ impl ContentProfile {
         let neoforge = found.remove(NEOFORGE_CLUMPS);
         let random_item = found.remove(FORGE_RANDOM_ITEM);
         let mining = found.remove(MINING_DIMENSIONS);
-        if demo && mining.is_some() {
-            return Err("Every Mining Dimension requiere el arranque de un mundo de juego".into());
+        if demo && (mining.is_some() || !terrain.is_empty()) {
+            return Err("Los mods de generación requieren el arranque de un mundo de juego".into());
         }
         let mut take = |role| {
             let path = found.remove(role);
@@ -321,7 +348,8 @@ impl ContentProfile {
             instance,
             [&pot, &tech_reborn, &fabric_clumps, &teleport, &mining]
                 .into_iter()
-                .filter_map(|path| path.as_deref()),
+                .filter_map(|path| path.as_deref())
+                .chain(terrain.iter().map(PathBuf::as_path)),
         )?;
         Ok(ContentPlan {
             loader,
@@ -335,11 +363,14 @@ impl ContentProfile {
             random_item,
             mining,
             fabric_mods,
+            terrain,
         })
     }
 
-    fn installed_mods(&self, instance: &Path) -> Result<BTreeMap<&'static str, PathBuf>> {
+    fn installed_mods(&self, instance: &Path) -> Result<InstalledMods> {
         let mut found = BTreeMap::new();
+        let mut terrain = Vec::new();
+        let mut feature_sources = BTreeMap::new();
         for path in jars(instance, "mods")? {
             let hash = checksum(&instance.join(&path))?;
             let artifact = self
@@ -354,6 +385,25 @@ impl ContentProfile {
                 ])
                 .find(|artifact| artifact.hash == hash);
             let Some(artifact) = artifact else {
+                let overrides = placed_feature_overrides(&instance.join(&path))
+                    .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
+                if let Some(overrides) = overrides {
+                    for feature in overrides {
+                        if let Some(previous) =
+                            feature_sources.insert(feature.name.clone(), path.clone())
+                        {
+                            return Err(format!(
+                                "{PROFILE}: placed_feature minecraft:{} se repite en {} y {}",
+                                feature.name,
+                                previous.display(),
+                                path.display()
+                            )
+                            .into());
+                        }
+                    }
+                    terrain.push(path);
+                    continue;
+                }
                 let actual =
                     describe_mod(&instance.join(&path)).unwrap_or_else(|error| error.to_string());
                 return Err(format!(
@@ -372,13 +422,16 @@ impl ContentProfile {
                 .into());
             }
         }
-        if found.contains_key(FORGE_RANDOM_ITEM) && found.len() > 1 {
+        if found.contains_key(FORGE_RANDOM_ITEM) && (found.len() > 1 || !terrain.is_empty()) {
             return Err("Una instancia de Minecraft 26.3 requiere un solo cargador. Se encontraron JAR de Forge y otro cargador en mods/".into());
         }
-        if found.contains_key(NEOFORGE_CLUMPS) && found.len() > 1 {
+        if found.contains_key(NEOFORGE_CLUMPS) && (found.len() > 1 || !terrain.is_empty()) {
             return Err("Una instancia de Minecraft 26.3 requiere un solo cargador. Se encontraron JAR de Fabric y NeoForge en mods/".into());
         }
-        Ok(found)
+        Ok(InstalledMods {
+            known: found,
+            terrain,
+        })
     }
 
     fn resolve_plugins(
@@ -527,6 +580,66 @@ fn read_metadata(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Vec<u8>> 
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn discovers_unlisted_fabric_worldgen_and_rejects_executable_content() {
+        let scratch = tempfile::tempdir().unwrap();
+        let relative = Path::new("mods/custom-terrain.jar");
+        let jar = scratch.path().join(relative);
+        fs::create_dir(jar.parent().unwrap()).unwrap();
+        let write_jar = |extra: Option<(&str, &str)>| {
+            let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+            let entries = [
+                (
+                    "fabric.mod.json",
+                    r#"{"schemaVersion":1,"id":"test_worldgen","version":"1.0","depends":{"minecraft":"26.3"}}"#,
+                ),
+                (
+                    "data/minecraft/worldgen/placed_feature/ore_diamond.json",
+                    r#"{"feature":"minecraft:ore_diamond_small","placement":[{"type":"minecraft:count","count":0}]}"#,
+                ),
+            ];
+            for (name, data) in entries.into_iter().chain(extra) {
+                archive
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                archive.write_all(data.as_bytes()).unwrap();
+            }
+            archive.finish().unwrap();
+        };
+        let profile = ContentProfile::load().unwrap();
+        write_jar(None);
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(plan.fabric_mods[0].id, "test_worldgen");
+        assert_eq!(plan.fabric_mods[0].source, relative.to_string_lossy());
+        assert_eq!(plan.terrain, [relative]);
+
+        let duplicate = jar.with_file_name("duplicate.jar");
+        fs::copy(&jar, &duplicate).unwrap();
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("minecraft:ore_diamond se repite"), "{error}");
+        fs::remove_file(duplicate).unwrap();
+
+        for (name, detail) in [
+            ("Injected.class", ".class"),
+            (
+                "data/minecraft/worldgen/biome/plains.json",
+                "biome/plains.json",
+            ),
+        ] {
+            write_jar(Some((name, "{}")));
+            let error = profile
+                .resolve(scratch.path(), None, false)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.contains(detail), "{error}");
+        }
+    }
 
     #[test]
     fn describes_fabric_identity_in_a_multiloader_jar() {

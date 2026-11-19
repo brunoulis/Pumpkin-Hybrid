@@ -48,6 +48,16 @@ jobs:
           target/debug/pumpkin-hybrid-compat prepare-content-aot "$mining" --mining-dimensions
           PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$mining"
 
+          terrain="$RUNNER_TEMP/pumpkin-hybrid-terrain"
+          mkdir -p "$terrain/mods"
+          read -r role path checksum url < <(awk '$1 == "no-surface-lava"' worldgen-artifacts.lock)
+          destination="$terrain/mods/custom-terrain.jar"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+            --proto '=https' --proto-redir '=https' --output "$destination" "$url"
+          printf '%s  %s\n' "$checksum" "$destination" | sha256sum --check --strict
+          PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$terrain" |
+            grep -F 'Fabric no_surface_lava 1.2  mods/custom-terrain.jar'
+
           for artifact_role in announcements simple-join-messages fabric-api; do
             read -r role path checksum url < <(awk -v role="$artifact_role" '$1 == role' content-artifacts.lock)
             destination="$RUNNER_TEMP/${path##*/}"

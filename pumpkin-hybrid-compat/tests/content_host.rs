@@ -46,7 +46,7 @@ fn rejects_unrecognized_host_before_it_can_write_to_the_instance() {
 fn refuses_a_wrong_protocol_or_unsuccessful_probe_even_with_a_banner() {
     for script in [
         "printf 'pumpkin-hybrid-content-host 3 26.3 777\\n'",
-        "printf 'pumpkin-hybrid-content-host 4 26.3 776\\n'",
+        "printf 'pumpkin-hybrid-content-host 5 26.3 776\\n'",
         "printf 'pumpkin-hybrid-content-host 3 26.3 777\\n'; exit 1",
     ] {
         let (scratch, output) = launch_with(script);
@@ -67,7 +67,7 @@ fn launches_a_compatible_host_with_the_original_arguments() {
         r#"if [ "$1" = "--content-host-info" ]; then
     test "$2" = "--init-settings" || exit 2
     test ! -e keep.txt || exit 3
-    printf 'pumpkin-hybrid-content-host 4 26.3 777\n'
+    printf 'pumpkin-hybrid-content-host 5 26.3 777\n'
 else
     printf '%s\n' "$@" > received
 fi"#,

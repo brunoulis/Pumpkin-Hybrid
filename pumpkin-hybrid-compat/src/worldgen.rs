@@ -7,6 +7,9 @@ use std::{
 };
 use zip::ZipArchive;
 
+mod placed;
+pub use placed::{PlacedFeatureOverride, placed_feature_overrides};
+
 const NAMESPACE: &str = "everyminingdimension";
 const DIMENSIONS: [&str; 3] = [
     "everyminingdimension:overworld_mining_dimension",

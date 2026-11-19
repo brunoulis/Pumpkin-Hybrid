@@ -178,6 +178,9 @@ fn execute() -> Result<()> {
             if let Some(api) = plan.fabric_api {
                 println!("Fabric API para el cliente  {}", api.display());
             }
+            for path in plan.terrain {
+                println!("Generación Fabric  {}", path.display());
+            }
             for module in plan.fabric_mods {
                 println!("Fabric {} {}  {}", module.id, module.version, module.source);
             }
@@ -228,6 +231,9 @@ fn execute() -> Result<()> {
             }
             if let Some(mining) = plan.mining {
                 process.arg("--mining-dimensions").arg(mining);
+            }
+            for jar in plan.terrain {
+                process.arg("--placed-features").arg(jar);
             }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);

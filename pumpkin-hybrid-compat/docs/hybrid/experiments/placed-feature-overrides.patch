@@ -1,0 +1,40 @@
+--- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+@@ -3,7 +3,7 @@
+ use pumpkin_util::HeightMap;
+ use std::collections::HashMap;
+ use std::iter;
+-use std::sync::LazyLock;
++use std::sync::{LazyLock, OnceLock};
+
+ use pumpkin_util::biome::FOLIAGE_NOISE;
+ use pumpkin_util::math::int_provider::IntProvider;
+@@ -18,9 +18,25 @@
+
+ use super::configured_features::{CONFIGURED_FEATURES, ConfiguredFeature};
+
+-pub static PLACED_FEATURES: LazyLock<
+-    HashMap<pumpkin_data::placed_feature::PlacedFeature, PlacedFeature>,
+-> = LazyLock::new(build_placed_features);
++type Registry = HashMap<pumpkin_data::placed_feature::PlacedFeature, PlacedFeature>;
++
++static PLACED_FEATURE_REGISTRY: OnceLock<Registry> = OnceLock::new();
++pub static PLACED_FEATURES: LazyLock<&Registry> =
++    LazyLock::new(|| PLACED_FEATURE_REGISTRY.get_or_init(build_placed_features));
++
++/// Replaces existing entries before the first world accesses the registry.
++pub fn install_placed_feature_overrides(overrides: Registry) -> Result<(), String> {
++    let mut registry = build_placed_features();
++    for (key, feature) in overrides {
++        let current = registry
++            .get_mut(&key)
++            .ok_or_else(|| format!("placed_feature {key:?} is not implemented"))?;
++        *current = feature;
++    }
++    PLACED_FEATURE_REGISTRY
++        .set(registry)
++        .map_err(|_| "the placed feature registry has already been initialized".into())
++}
+
+ pub enum PlacedFeatureWrapper {
+     Direct(PlacedFeature),
