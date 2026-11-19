@@ -1,0 +1,255 @@
+diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
+--- a/crates/pumpkin-core/src/block/registry.rs
++++ b/crates/pumpkin-core/src/block/registry.rs
+@@ -876,7 +876,8 @@
+         );
+
+         if let Some(ref stack) = held_stack
+-            && placed_block.default_state.block_entity_type != u16::MAX
++            && (placed_block.default_state.block_entity_type != u16::MAX
++                || crate::block::entities::dynamic_block_entity_for(placed_block).is_some())
+         {
+             if let Some(block_entity_data) =
+                 stack.get_data_component::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
+diff --git a/crates/pumpkin-data/src/data_component_impl/mod.rs b/crates/pumpkin-data/src/data_component_impl/mod.rs
+--- a/crates/pumpkin-data/src/data_component_impl/mod.rs
++++ b/crates/pumpkin-data/src/data_component_impl/mod.rs
+@@ -598,9 +598,97 @@
+     }
+ }
+
++pub type CookingPotMealImpl = CookingPotStack<true>;
++pub type CookingPotContainerImpl = CookingPotStack<false>;
++
++#[derive(Clone)]
++pub struct CookingPotStack<const MEAL: bool>(crate::item_stack::ItemStack);
++
++impl<const MEAL: bool> PartialEq for CookingPotStack<MEAL> {
++    fn eq(&self, other: &Self) -> bool {
++        self.0.are_equal(&other.0)
++    }
++}
++
++impl<const MEAL: bool> CookingPotStack<MEAL> {
++    pub fn new(stack: crate::item_stack::ItemStack) -> Option<Self> {
++        (stack.patch.is_empty() && stack.item_count <= 99).then_some(Self(stack))
++    }
++
++    pub fn stack(&self) -> &crate::item_stack::ItemStack {
++        &self.0
++    }
++
++    fn read_data(data: &NbtTag) -> Option<Self> {
++        let NbtTag::Compound(tag) = data else { return None };
++        if tag.child_tags.is_empty() {
++            return Self::new(crate::item_stack::ItemStack::EMPTY.clone());
++        }
++        if tag.get("components").is_some() || tag.child_tags.len() > 2 {
++            return None;
++        }
++        let item = crate::item::Item::from_registry_key(tag.get_string("id")?)?;
++        let count = match tag.get("count") {
++            Some(NbtTag::Int(count @ 1..=99)) => u8::try_from(*count).ok()?,
++            None => 1,
++            _ => return None,
++        };
++        Self::new(crate::item_stack::ItemStack::new(count, item))
++    }
++
++    fn write_stack(&self) -> NbtTag {
++        let mut tag = NbtCompound::new();
++        if !self.0.is_empty() {
++            tag.put_string("id", self.0.item.resource_location().into_owned());
++            tag.put_int("count", i32::from(self.0.item_count));
++        }
++        NbtTag::Compound(tag)
++    }
++
++    fn stack_hash(&self) -> i32 {
++        // HashOps hashes the optional stack as a map ordered by unsigned key hash.
++        let mut digest = Digest::new();
++        digest.update(&[2]);
++        if !self.0.is_empty() {
++            let mut fields = [
++                (get_str_hash("id"), get_str_hash(self.0.item.resource_location().as_ref())),
++                (get_str_hash("count"), get_i32_hash(i32::from(self.0.item_count))),
++            ];
++            fields.sort_unstable();
++            for (key, value) in fields {
++                digest.update(&key.to_le_bytes());
++                digest.update(&value.to_le_bytes());
++            }
++        }
++        digest.update(&[3]);
++        digest.finalize() as i32
++    }
++}
++
++macro_rules! cooking_pot_component {
++    ($meal:literal, $variant:ident) => {
++        impl DataComponentImpl for CookingPotStack<$meal> {
++            default_impl!($variant);
++
++            fn write_data(&self) -> NbtTag {
++                self.write_stack()
++            }
++
++            fn get_hash(&self) -> i32 {
++                self.stack_hash()
++            }
++        }
++    };
++}
++
++cooking_pot_component!(true, CookingPotMeal);
++cooking_pot_component!(false, CookingPotContainer);
++
+ #[must_use]
+ pub fn read_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataComponentImpl>> {
+     match id {
++        DataComponent::CookingPotMeal => Some(CookingPotMealImpl::read_data(data)?.to_dyn()),
++        DataComponent::CookingPotContainer => Some(CookingPotContainerImpl::read_data(data)?.to_dyn()),
+         DataComponent::TeamRebornEnergy => {
+             Some(TeamRebornEnergyImpl::new(data.extract_long()?)?.to_dyn())
+         }
+diff --git a/crates/pumpkin-data/src/generated/data_component.rs b/crates/pumpkin-data/src/generated/data_component.rs
+--- a/crates/pumpkin-data/src/generated/data_component.rs
++++ b/crates/pumpkin-data/src/generated/data_component.rs
+@@ -126,6 +126,8 @@
+     Waxed = 120u8,
+     CushionColor = 121u8,
+     TeamRebornEnergy = 122u8,
++    CookingPotMeal = 123u8,
++    CookingPotContainer = 124u8,
+ }
+ impl DataComponent {
+     #[must_use]
+@@ -259,6 +261,8 @@
+             120u8 => Some(Self::Waxed),
+             121u8 => Some(Self::CushionColor),
+             122u8 => Some(Self::TeamRebornEnergy),
++            123u8 => Some(Self::CookingPotMeal),
++            124u8 => Some(Self::CookingPotContainer),
+             _ => None,
+         }
+     }
+@@ -433,6 +437,8 @@
+             "minecraft:waxed" | "waxed" => Some(Self::Waxed),
+             "minecraft:cushion/color" | "cushion_color" => Some(Self::CushionColor),
+             "team_reborn_energy:energy" => Some(Self::TeamRebornEnergy),
++            "farmersdelight:meal" => Some(Self::CookingPotMeal),
++            "farmersdelight:container" => Some(Self::CookingPotContainer),
+             _ => None,
+         }
+     }
+@@ -563,6 +569,8 @@
+             Self::Waxed => "minecraft:waxed",
+             Self::CushionColor => "minecraft:cushion/color",
+             Self::TeamRebornEnergy => "team_reborn_energy:energy",
++            Self::CookingPotMeal => "farmersdelight:meal",
++            Self::CookingPotContainer => "farmersdelight:container",
+         }
+     }
+     #[must_use]
+@@ -692,6 +700,8 @@
+             Self::Waxed => true,
+             Self::CushionColor => true,
+             Self::TeamRebornEnergy => true,
++            Self::CookingPotMeal => true,
++            Self::CookingPotContainer => true,
+         }
+     }
+     #[must_use]
+@@ -826,6 +836,8 @@
+             Self::Waxed => false,
+             Self::CushionColor => false,
+             Self::TeamRebornEnergy => false,
++            Self::CookingPotMeal => false,
++            Self::CookingPotContainer => false,
+         }
+     }
+ }
+diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -941,11 +941,35 @@
+ }
+
+ #[allow(clippy::too_many_lines)]
++fn read_cooking_pot_stack<const MEAL: bool>(
++    seq: &mut impl NetworkReadExt,
++) -> Result<CookingPotStack<MEAL>, ReadingError> {
++    use pumpkin_data::{item::Item, item_stack::ItemStack};
++
++    let invalid = || ReadingError::Message("Invalid Farmer's Delight stack component".into());
++    let count = seq.get_var_int()?.0;
++    let stack = if count == 0 {
++        ItemStack::EMPTY.clone()
++    } else {
++        let count = u8::try_from(count).map_err(|_| invalid())?;
++        let id = u16::try_from(seq.get_var_int()?.0).map_err(|_| invalid())?;
++        let item = Item::from_id(id).filter(|item| item.id != 0).ok_or_else(invalid)?;
++        // The profile supports plain nested stacks. A patch would require recursive decoding.
++        if seq.get_var_int()?.0 != 0 || seq.get_var_int()?.0 != 0 {
++            return Err(invalid());
++        }
++        ItemStack::new(count, item)
++    };
++    CookingPotStack::new(stack).ok_or_else(invalid)
++}
++
+ pub fn deserialize(
+     id: DataComponent,
+     seq: &mut impl NetworkReadExt,
+ ) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
+     match id {
++        DataComponent::CookingPotMeal => Ok(read_cooking_pot_stack::<true>(seq)?.to_dyn()),
++        DataComponent::CookingPotContainer => Ok(read_cooking_pot_stack::<false>(seq)?.to_dyn()),
+         DataComponent::TeamRebornEnergy => TeamRebornEnergyImpl::new(seq.get_var_long()?.0)
+             .map(DataComponentImpl::to_dyn)
+             .ok_or_else(|| ReadingError::Message("Negative Team Reborn Energy component".into())),
+@@ -1113,6 +1137,12 @@
+     seq: &mut impl NetworkWriteExt,
+ ) -> Result<(), WritingError> {
+     match id {
++        DataComponent::CookingPotMeal => crate::codec::item_stack_seralizer::ItemStackSerializer::from(
++            get::<CookingPotMealImpl>(value).stack().clone(),
++        ).write(seq),
++        DataComponent::CookingPotContainer => crate::codec::item_stack_seralizer::ItemStackSerializer::from(
++            get::<CookingPotContainerImpl>(value).stack().clone(),
++        ).write(seq),
+         DataComponent::TeamRebornEnergy => {
+             seq.write_var_long(&VarLong(get::<TeamRebornEnergyImpl>(value).energy()))
+         }
+diff --git a/tools/pumpkin-codegen/src/data_component.rs b/tools/pumpkin-codegen/src/data_component.rs
+--- a/tools/pumpkin-codegen/src/data_component.rs
++++ b/tools/pumpkin-codegen/src/data_component.rs
+@@ -104,7 +104,7 @@
+         });
+     }
+
+-    // The isolated Fabric profile appends one component to the vanilla registry.
++    // The isolated Fabric profile appends mod components to the vanilla registry.
+     let energy_id = data_component_vec
+         .last()
+         .unwrap()
+@@ -118,6 +118,19 @@
+     enum_to_name.extend(quote! { Self::TeamRebornEnergy => "team_reborn_energy:energy", });
+     enum_to_persistent.extend(quote! { Self::TeamRebornEnergy => true, });
+     enum_to_ignore_swap.extend(quote! { Self::TeamRebornEnergy => false, });
++
++    for (offset, variant, name) in [
++        (1, format_ident!("CookingPotMeal"), "farmersdelight:meal"),
++        (2, format_ident!("CookingPotContainer"), "farmersdelight:container"),
++    ] {
++        let id = energy_id.checked_add(offset).unwrap();
++        enum_variants.extend(quote! { #variant = #id, });
++        id_to_enum.extend(quote! { #id => Some(Self::#variant), });
++        name_to_enum.extend(quote! { #name => Some(Self::#variant), });
++        enum_to_name.extend(quote! { Self::#variant => #name, });
++        enum_to_persistent.extend(quote! { Self::#variant => true, });
++        enum_to_ignore_swap.extend(quote! { Self::#variant => false, });
++    }
+
+     quote! {
+         use crate::data_component_impl::*;

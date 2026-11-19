@@ -360,7 +360,9 @@ git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-
 git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
 compat="$trial/engine/pumpkin-hybrid-compat"
-git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component,clumps-mending-player,java-player-tracking-order}.patch
+for patch in "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component,clumps-mending-player,java-player-tracking-order,fabric-cooking-pot-components}.patch; do
+    git -C "$trial/engine" apply "$patch"
+done
 fixture="$compat/tests/experiments/cooking-pot-world"
 cp "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$trial/target"
@@ -388,7 +390,17 @@ El compilador identifica en `CookingPotBlockEntity.splitAndSpawnExperience` la m
 
 Con una copia Anvil del mundo de referencia de Fabric, el host anterior permitió retirar arroz, conservó `RecipesUsed` y concedió cero puntos. El host actualizado reprodujo los 10 puntos de la primera retirada con cursor, mantuvo el total al retirar la segunda porción y entregó otros 10 con Mayús + clic en la segunda olla. La consola confirmó cuatro arroces en el inventario y los dos contadores vacíos. Tras guardar, reiniciar y reconectar, el jugador conservó los 20 puntos acumulados. Ambos contadores seguían vacíos. El servidor ejecutó siete módulos nativos con los tres mods y dos plugins, sin JVM, y reutilizó los siete archivos en el segundo arranque. [Preparación y resultado en Fabric](REFERENCE.md#experiencia-de-la-olla-en-fabric)
 
-La entrega cubre la retirada con el cursor y Mayús + clic. Quedan el desbloqueo de recetas, `ItemStack.onCraftedBy`, la experiencia al romper la olla, el recetario y la automatización.
+La entrega cubre la retirada con el cursor y Mayús + clic. Quedan el desbloqueo de recetas, `ItemStack.onCraftedBy`, el recetario y la automatización.
+
+### Rotura y recolocación de la olla
+
+El JAR de Farmer’s Delight excluye la ranura 6 de `getDroppableInventory`. Su tabla de botín copia `farmersdelight:meal` y `farmersdelight:container` al ítem de la olla. El host usa el ciclo de vida de entidades de bloque de Pumpkin para copiar esos componentes, soltar las demás ranuras y conceder la experiencia acumulada mediante el ELF de la olla. La colocación devuelve la comida sin servir a la ranura 6 y recupera su recipiente. El parche del checkout aislado sincroniza los nombres de los componentes con Fabric y codifica pilas simples con el formato de `ItemStack.OPTIONAL_STREAM_CODEC`. [Parche aislado](experiments/fabric-cooking-pot-components.patch)
+
+El jugador rompió con un pico de diamante la olla de una copia Anvil del mundo Fabric. Tanto en Fabric 26.3 como en Pumpkin recogió tres arroces crudos, cuatro botellas de cristal, dos arroces servidos y una olla con dos guisos de champiñones y su cuenco. Recibió siete puntos de experiencia por los 20 usos de la receta de arroz guardados antes de la rotura. La olla recolocada conservó el guiso y el cuenco en el NBT y su contador de experiencia quedó vacío. Tras reiniciar Pumpkin, el jugador conservó los siete puntos y la olla seguía cargada. El servidor reutilizó los siete ELF del perfil sin JVM. [Prueba de referencia en Fabric](REFERENCE.md#botín-y-componentes-de-la-olla)
+
+En una segunda copia Anvil, con arroz cocido en la ranura 6 y sin `Container`, la olla recogida conservó el cuenco implícito. Al recolocar la olla, el servidor recuperó las dos porciones y el cuenco.
+
+La prueba cubre la rotura con herramienta en supervivencia por un jugador y el contenido interno de pilas simples. Quedan por verificar la rotura en creativo, las explosiones, las pilas internas con componentes propios y el formato de nombres con estilo. Dos roturas simultáneas de la misma posición requieren que el motor resuelva qué jugador reclama el bloque antes de emitir el botín.
 
 ### Generador de combustible sólido
 

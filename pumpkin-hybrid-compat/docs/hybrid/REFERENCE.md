@@ -221,6 +221,14 @@ En el mundo de referencia Fabric 26.3, se colocaron dos ollas frías con dos arr
 
 El primer clic derecho en la salida llevó el arroz al cursor y concedió los 10 puntos. Retirar el arroz restante de la misma olla conservó ese total. Mayús + clic en la salida de la segunda olla entregó los otros 10 puntos. El servidor confirmó ambos contadores vacíos, cuatro arroces en el inventario y nivel 2 con 4 puntos. [Ensayo nativo](AOT.md#experiencia-al-retirar-el-resultado-de-la-olla)
 
+### Botín y componentes de la olla
+
+En Fabric 26.3 con el JAR fijado de Farmer’s Delight, se preparó una olla fría con tres arroces crudos en la ranura 0, dos guisos de champiñones en la 6, cuatro botellas de cristal en la 7 y dos arroces servidos en la 8. El campo `Container` contenía un cuenco y `RecipesUsed` guardaba 20 usos de `farmersdelight:cooking/cooked_rice`.
+
+Al romperla con un pico de diamante en supervivencia, el jugador recogió los ingredientes de la 0, las botellas de la 7 y el arroz servido de la 8. El ítem de olla llevó `farmersdelight:meal = {id: "minecraft:mushroom_stew", count: 2}` y `farmersdelight:container = {id: "minecraft:bowl", count: 1}`. Los orbes concedieron siete puntos de experiencia. Tras recolocarla con el cliente Fabric, el servidor confirmó los dos guisos en la ranura 6, el cuenco en `Container` y el contador `RecipesUsed` vacío. [Ensayo en Pumpkin](AOT.md#rotura-y-recolocación-de-la-olla)
+
+Con dos porciones de arroz cocido en la ranura 6 y el campo `Container` ausente, `getContainer` obtuvo el cuenco del resultado. Fabric volvió a incluir ambos componentes en el ítem y restauró el cuenco y las dos porciones al recolocarlo.
+
 ## Transiciones del generador de Tech Reborn
 
 Se probaron tres generadores de combustible sólido sin máquinas conectadas en Fabric 26.3 con los tres JAR fijados. La configuración generada por Tech Reborn establece 10 unidades de energía por tick, un búfer de 10.000 y un máximo de transferencia de 32 por tick. Se congeló el mundo con `tick freeze`, se escribió el NBT inicial y se leyó el resultado después de cada `tick step 1`. [JAR y referencia del perfil](#tres-mods-en-una-instancia-fabric-263)

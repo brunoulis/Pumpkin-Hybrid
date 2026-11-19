@@ -9,6 +9,7 @@ mod command_blocker;
 mod energy;
 mod generator;
 mod menu;
+mod pot_loot;
 mod serve;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
@@ -80,6 +81,18 @@ impl BlockEntity for FixturePot {
         Some(self.nbt.lock().unwrap().clone())
     }
 
+    fn collect_item_components(&self, stack: &mut ItemStack) {
+        pot_loot::collect(self, stack);
+    }
+
+    fn apply_item_components(&self, stack: &ItemStack) {
+        pot_loot::apply(self, stack);
+    }
+
+    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
+        pot_loot::scatter(&self, world, position);
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let source = BlockPos::new(self.position.0.x, self.position.0.y - 1, self.position.0.z);
         let state = world.get_block_state(&source);
@@ -106,7 +119,7 @@ impl BlockEntity for FixturePot {
                 |id| {
                     Item::from_registry_key(id).map(|item| aot::PotItem {
                         stack_limit: ItemStack::new(1, item).get_max_stack_size(),
-                        remainder: (id == "farmersdelight:cooked_rice").then_some("minecraft:bowl"),
+                        remainder: pot_loot::rice_remainder(id),
                     })
                 },
             )
@@ -146,9 +159,118 @@ fn register_pot() -> Result<&'static Block> {
         collision_shape: ShapeDefinition::Empty,
         selection_shape: ShapeDefinition::FullCube,
         connect_rules: Vec::new(),
-        drops: BlockDrops::Nothing,
+        drops: BlockDrops::SelfItem,
         tags: Vec::new(),
     })?)
+}
+
+#[test]
+fn pot_item_preserves_only_the_unserved_meal_and_its_container() {
+    use pumpkin_data::data_component_impl::{
+        CookingPotContainerImpl, CookingPotMealImpl, DataComponentImpl,
+    };
+    use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
+
+    let pos = BlockPos::new(0, 150, 0);
+    let mut nbt = NbtCompound::new();
+    let mut inventory = NbtCompound::new();
+    inventory.put_list(
+        "Items",
+        vec![
+            fixture_stack(0, "minecraft:carrot", 3),
+            fixture_stack(6, "minecraft:mushroom_stew", 2),
+            fixture_stack(8, "minecraft:mushroom_stew", 1),
+        ],
+    );
+    nbt.put_compound("Inventory", inventory);
+    let NbtTag::Compound(container) = fixture_stack(7, "minecraft:bowl", 1) else {
+        unreachable!()
+    };
+    nbt.put_compound("Container", container);
+    let original = FixturePot::from_nbt(&nbt, pos);
+    let restored = FixturePot::from_nbt(&NbtCompound::new(), pos);
+    let mut stack = ItemStack::new(1, &Item::POTATO);
+    original.collect_item_components(&mut stack);
+    let mut saved = NbtCompound::new();
+    stack.write_item_stack(&mut saved);
+    let components = saved.get_compound("components").unwrap();
+    assert_eq!(
+        components
+            .get_compound("farmersdelight:meal")
+            .unwrap()
+            .get_int("count"),
+        Some(2)
+    );
+    let stack = ItemStack::read_item_stack(&saved).unwrap();
+    assert_eq!(
+        stack
+            .get_data_component::<CookingPotMealImpl>()
+            .unwrap()
+            .get_hash(),
+        165990497
+    );
+    assert_eq!(
+        stack
+            .get_data_component::<CookingPotContainerImpl>()
+            .unwrap()
+            .get_hash(),
+        -1426405511
+    );
+    let mut bytes = Vec::new();
+    ItemStackSerializer::from(stack.clone())
+        .write(&mut bytes)
+        .unwrap();
+    let decoded = ItemStackSerializer::read(&mut std::io::Cursor::new(bytes))
+        .unwrap()
+        .to_stack();
+    assert!(decoded.are_equal(&stack));
+    restored.apply_item_components(&decoded);
+    let mut nbt = restored.nbt.lock().unwrap();
+    assert!(menu::get_slot(&nbt, "Inventory", 0).is_empty());
+    assert_eq!(menu::get_slot(&nbt, "Inventory", 6).item_count, 2);
+    assert!(menu::get_slot(&nbt, "Inventory", 8).is_empty());
+    assert_eq!(
+        nbt.get_compound("Container").unwrap().get_string("id"),
+        Some("minecraft:bowl")
+    );
+    nbt.child_tags.remove("Inventory");
+    drop(nbt);
+    let mut empty = ItemStack::new(1, &Item::POTATO);
+    restored.collect_item_components(&mut empty);
+    assert!(empty.get_data_component::<CookingPotMealImpl>().is_none());
+    assert!(
+        empty
+            .get_data_component::<CookingPotContainerImpl>()
+            .is_none()
+    );
+}
+
+#[test]
+fn pot_item_restores_rice_bowl_when_saved_meal_has_no_container() {
+    Item::register_dynamic(ItemRegistration {
+        key: "farmersdelight:cooked_rice".to_owned(),
+        components: Vec::new(),
+        max_stack_size: Some(16),
+    })
+    .unwrap();
+    let pos = BlockPos::new(0, 150, 0);
+    let mut inventory = NbtCompound::new();
+    inventory.put_list(
+        "Items",
+        vec![fixture_stack(6, "farmersdelight:cooked_rice", 2)],
+    );
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("Inventory", inventory);
+    let original = FixturePot::from_nbt(&nbt, pos);
+    let restored = FixturePot::from_nbt(&NbtCompound::new(), pos);
+    let mut stack = ItemStack::new(1, &Item::POTATO);
+    original.collect_item_components(&mut stack);
+    restored.apply_item_components(&stack);
+    let nbt = restored.nbt.lock().unwrap();
+    let container = nbt.get_compound("Container").unwrap();
+    assert_eq!(container.get_string("id"), Some("minecraft:bowl"));
+    assert_eq!(container.get_int("count"), Some(1));
+    assert_eq!(menu::get_slot(&nbt, "Inventory", 6).item_count, 2);
 }
 
 fn handled_state(block: &Block) -> pumpkin_data::BlockStateId {

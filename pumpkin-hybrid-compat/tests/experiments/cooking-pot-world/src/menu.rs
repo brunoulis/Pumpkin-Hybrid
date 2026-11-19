@@ -219,6 +219,8 @@ impl ScreenHandler for ModScreen {
         };
         let pos = self.entity.get_position();
         player.can_interact_with_block_at(&pos, 1.0)
+            && (!self.entity.as_any().is::<FixturePot>()
+                || player.world().get_block(&pos).resource_location().as_ref() == POT_ID)
             && player
                 .world()
                 .get_block_entity(&pos)
@@ -233,10 +235,13 @@ impl ScreenHandler for ModScreen {
         player: &dyn InventoryPlayer,
     ) {
         let entity = self.entity.clone();
-        let _action = entity
+        let action_guard = entity
             .as_any()
             .downcast_ref::<FixturePot>()
             .map(|pot| pot.inventory_action.lock().unwrap());
+        if action_guard.is_some() && !self.can_use(player) {
+            return;
+        }
         self.internal_on_slot_click(slot, button, action, player);
     }
 
@@ -521,7 +526,7 @@ fn slot_index(nbt: &NbtCompound) -> usize {
     nbt.get_byte("Slot").unwrap_or(0) as usize
 }
 
-fn read_stack(nbt: &NbtCompound) -> Option<ItemStack> {
+pub(super) fn read_stack(nbt: &NbtCompound) -> Option<ItemStack> {
     if nbt.get("count").is_none() {
         let mut nbt = nbt.clone();
         nbt.put_int("count", 1);

@@ -196,16 +196,15 @@ fn registry_payload(has_generator: bool) -> Result<Vec<u8>> {
             entries: &block_entity_ids,
         },
     ];
-    let component_ids: Vec<_> = (0..=DataComponent::TeamRebornEnergy.to_id())
+    let component_ids: Vec<_> = (0..=DataComponent::CookingPotContainer.to_id())
         .filter_map(DataComponent::try_from_id)
+        .filter(|component| has_generator || *component != DataComponent::TeamRebornEnergy)
         .map(|component| (component.to_name(), u16::from(component.to_id())))
         .collect();
-    if has_generator {
-        registries.push(Registry {
-            key: "minecraft:data_component_type",
-            optional: false,
-            entries: &component_ids,
-        });
-    }
+    registries.push(Registry {
+        key: "minecraft:data_component_type",
+        optional: false,
+        entries: &component_ids,
+    });
     encode(&registries)
 }
