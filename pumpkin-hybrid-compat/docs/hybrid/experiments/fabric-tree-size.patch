@@ -1,0 +1,7 @@
+diff --git a/crates/pumpkin-world/src/generation/feature/mod.rs b/crates/pumpkin-world/src/generation/feature/mod.rs
+--- a/crates/pumpkin-world/src/generation/feature/mod.rs
++++ b/crates/pumpkin-world/src/generation/feature/mod.rs
+@@ -8,2 +8,2 @@
+ pub mod features;
+-mod size;
++pub mod size;

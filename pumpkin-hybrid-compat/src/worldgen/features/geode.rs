@@ -171,11 +171,11 @@ impl GeodeDefinition {
         self.blocks.cannot_replace.validate()?;
         self.blocks.invalid_blocks.validate()?;
         for provider in [
-            &self.blocks.filling_provider,
-            &self.blocks.inner_layer_provider,
-            &self.blocks.alternate_inner_layer_provider,
-            &self.blocks.middle_layer_provider,
-            &self.blocks.outer_layer_provider,
+            &mut self.blocks.filling_provider,
+            &mut self.blocks.inner_layer_provider,
+            &mut self.blocks.alternate_inner_layer_provider,
+            &mut self.blocks.middle_layer_provider,
+            &mut self.blocks.outer_layer_provider,
         ] {
             provider.validate()?;
         }

@@ -989,4 +989,14 @@ Con semilla `881`, una prueba repartió entre dos JAR un selector con una rama p
 
 En dos copias del mundo, sustituir el cuarzo por hierro en el JAR de la rama o introducir un ciclo entre el selector y la rama rechazó el arranque. Los hashes de los 48 archivos de cada guardado se conservaron. El host también reabrió el mundo de geodas generado con el contrato anterior.
 
-Los dos pares de definiciones de isla `end_island_decorated` de Nullscape 2.0.1, con sus conteos ponderados originales, se cargaron en el mismo ensayo. El bioma de prueba activó el selector del ensayo. El inventario del JAR publicado avanza hasta `data/nullscape/worldgen/feature/glowstone/roots.json`, que incluye configuraciones inline de árboles y un `no_op` con campos adicionales.
+Los dos pares de definiciones de isla `end_island_decorated` de Nullscape 2.0.1, con sus conteos ponderados originales, se cargaron en el mismo ensayo. El bioma de prueba activó el selector del ensayo. [Árboles dentro de selectores](#árboles-en-jars-fabric)
+
+## Árboles en JARs Fabric
+
+El cargador convierte los recursos `minecraft:tree` a la configuración de árboles de Pumpkin. Admite troncos rectos, gigantes, bifurcados y curvos con un estado simple y follajes de arbusto, pino y acacia. El tamaño de dos capas conserva los valores predeterminados de Minecraft. El proveedor de suelo admite reglas, negación de predicados y etiquetas de bloques. Los miembros de las etiquetas referenciadas forman parte de la huella del bioma. El decorador de musgo pálido admite probabilidades en tronco y hojas con probabilidad de suelo igual a cero. `no_op` acepta los demás campos de su configuración como en Minecraft. [Parche de visibilidad del host aislado](experiments/fabric-tree-size.patch)
+
+Se cargaron las nueve configuraciones de árbol extraídas de Nullscape 2.0.1 junto con su selector original `glowstone/roots.json`. Un ensayo de arranque registró los nueve árboles como decoraciones colocadas. Los biomas de la prueba de generación activaron el árbol recto y el gigante de ese selector en dimensiones separadas con semilla `881`. Fabric 26.3 y Pumpkin colocaron los mismos 802 y 1.039 bloques de piedra negra, 44 y 131 de piedra luminosa de tronco y 11 y 40 debajo del tronco. Los 108 chunks de ambas dimensiones y del control coincidieron en los 3.538.944 estados comparados entre Y=0 e Y=127.
+
+Se obtuvo el mismo resultado tras reabrir el mundo con un cliente Fabric y FreshGreeting desde la caché AOT. El servidor nativo funcionó sin JVM. Añadir piedra del End a la etiqueta de bloques protegidos bajo el tronco provocó el rechazo al reabrir una copia y conservó los hashes de sus 48 archivos. El host reabrió también el mundo de selectores del contrato anterior.
+
+El JAR completo supera `glowstone/roots.json` y alcanza `data/nullscape/worldgen/feature/glowstone/roots_first.json`, que usa una decoración `minecraft:ore` inline.

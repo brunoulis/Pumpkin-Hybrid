@@ -31,11 +31,12 @@ use pumpkin_world::{
     generation::{
         block_predicate::{
             BlockPredicate, MatchingBlockTagPredicate, MatchingBlocksBlockPredicate,
-            MatchingBlocksWrapper, OffsetBlocksBlockPredicate,
+            MatchingBlocksWrapper, NotBlockPredicate, OffsetBlocksBlockPredicate,
         },
         block_state_provider::{
-            BlockStateProvider, DatapackNoiseBlockStateProvider, DatapackSlowPalette,
-            SimpleStateProvider, WeightedBlockStateProvider,
+            BlockStateProvider, BlockStateRule, DatapackNoiseBlockStateProvider,
+            DatapackSlowPalette, RuleBasedBlockStateProvider, SimpleStateProvider,
+            WeightedBlockStateProvider,
         },
         feature::{
             configured_features::{CONFIGURED_FEATURES, ConfiguredFeature},
@@ -59,6 +60,8 @@ use pumpkin_world::{
         height_provider::{HeightProvider, TrapezoidHeightProvider, UniformHeightProvider},
     },
 };
+
+mod tree;
 
 fn vertical_anchor(anchor: VerticalAnchor) -> YOffset {
     match anchor {
@@ -178,6 +181,9 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
     };
     match predicate {
         FeaturePredicate::True {} => Ok(BlockPredicate::AlwaysTrue),
+        FeaturePredicate::Not { predicate } => Ok(BlockPredicate::Not(NotBlockPredicate {
+            predicate: Box::new(block_predicate(predicate, sources)?),
+        })),
         FeaturePredicate::MatchingBlocks {
             offset: relative,
             blocks,
@@ -189,7 +195,7 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
     }
 }
 
-fn state_provider(provider: &StateProvider) -> Result<BlockStateProvider> {
+fn state_provider(provider: &StateProvider, sources: &mut String) -> Result<BlockStateProvider> {
     let block_state = super::material::block_state;
     Ok(match provider {
         StateProvider::Simple { state } => BlockStateProvider::Simple(SimpleStateProvider {
@@ -203,6 +209,23 @@ fn state_provider(provider: &StateProvider) -> Result<BlockStateProvider> {
                         Ok(Weighted {
                             data: block_state(entry.data.clone())?,
                             weight: entry.weight,
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            })
+        }
+        StateProvider::RuleBased { fallback, rules } => {
+            BlockStateProvider::Rule(RuleBasedBlockStateProvider {
+                fallback: fallback
+                    .as_ref()
+                    .map(|provider| state_provider(provider, sources).map(Box::new))
+                    .transpose()?,
+                rules: rules
+                    .iter()
+                    .map(|rule| {
+                        Ok(BlockStateRule {
+                            if_true: block_predicate(&rule.if_true, sources)?,
+                            then: state_provider(&rule.then, sources)?,
                         })
                     })
                     .collect::<Result<_>>()?,
@@ -329,11 +352,14 @@ fn geode(definition: &GeodeDefinition, sources: &mut String) -> Result<GeodeFeat
         })
         .collect::<Result<_>>()?;
     Ok(GeodeFeature {
-        filling_provider: state_provider(&blocks.filling_provider)?,
-        inner_layer_provider: state_provider(&blocks.inner_layer_provider)?,
-        alternate_inner_layer_provider: state_provider(&blocks.alternate_inner_layer_provider)?,
-        middle_layer_provider: state_provider(&blocks.middle_layer_provider)?,
-        outer_layer_provider: state_provider(&blocks.outer_layer_provider)?,
+        filling_provider: state_provider(&blocks.filling_provider, sources)?,
+        inner_layer_provider: state_provider(&blocks.inner_layer_provider, sources)?,
+        alternate_inner_layer_provider: state_provider(
+            &blocks.alternate_inner_layer_provider,
+            sources,
+        )?,
+        middle_layer_provider: state_provider(&blocks.middle_layer_provider, sources)?,
+        outer_layer_provider: state_provider(&blocks.outer_layer_provider, sources)?,
         inner_placements,
         cannot_replace: geode_blocks(&blocks.cannot_replace, sources)?,
         invalid_blocks: geode_blocks(&blocks.invalid_blocks, sources)?,
@@ -452,7 +478,10 @@ impl Compiler<'_> {
             FeatureDefinition::Geode(definition) => {
                 ConfiguredFeature::Geode(Box::new(geode(definition, &mut sources.hash)?))
             }
-            FeatureDefinition::NoOp {} => ConfiguredFeature::NoOp,
+            FeatureDefinition::NoOp(_) => ConfiguredFeature::NoOp,
+            FeatureDefinition::Tree(definition) => {
+                ConfiguredFeature::Tree(Box::new(tree::compile(definition, &mut sources.hash)?))
+            }
             FeatureDefinition::RandomSelector { features, default } => {
                 ConfiguredFeature::RandomSelector(RandomFeature {
                     features: features
@@ -475,7 +504,7 @@ impl Compiler<'_> {
                 to_place,
                 schedule_tick,
             } => ConfiguredFeature::SimpleBlock(SimpleBlockFeature {
-                to_place: state_provider(to_place)?,
+                to_place: state_provider(to_place, &mut sources.hash)?,
                 schedule_tick: *schedule_tick,
             }),
             FeatureDefinition::BlockColumn {
@@ -499,7 +528,7 @@ impl Compiler<'_> {
                         .map(|layer| {
                             Ok(Layer {
                                 height: layer.height.clone(),
-                                provider: state_provider(&layer.provider)?,
+                                provider: state_provider(&layer.provider, &mut sources.hash)?,
                             })
                         })
                         .collect::<Result<_>>()?,
@@ -526,7 +555,7 @@ impl Compiler<'_> {
                         OffsetBlocksBlockPredicate { offset: None },
                         &mut sources.hash,
                     )?,
-                    ground_state: state_provider(ground_state)?,
+                    ground_state: state_provider(ground_state, &mut sources.hash)?,
                     vegetation_feature: Box::new(self.placed(
                         vegetation_feature,
                         sources,

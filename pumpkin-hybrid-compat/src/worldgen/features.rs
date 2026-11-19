@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 mod geode;
 pub use geode::GeodeDefinition;
+pub mod tree;
 
 pub struct FabricConfiguredFeature {
     pub definition: FeatureDefinition,
@@ -27,7 +28,7 @@ pub enum FeatureDefinition {
     #[serde(rename = "minecraft:geode", alias = "geode")]
     Geode(Box<GeodeDefinition>),
     #[serde(rename = "minecraft:no_op", alias = "no_op")]
-    NoOp {},
+    NoOp(EmptyFeature),
     #[serde(rename = "minecraft:random_selector", alias = "random_selector")]
     RandomSelector {
         features: Vec<RandomFeatureEntry>,
@@ -38,6 +39,8 @@ pub enum FeatureDefinition {
         to_place: StateProvider,
         schedule_tick: Option<bool>,
     },
+    #[serde(rename = "minecraft:tree", alias = "tree")]
+    Tree(Box<tree::TreeDefinition>),
     #[serde(rename = "minecraft:block_column", alias = "block_column")]
     BlockColumn {
         layers: Vec<ColumnLayer>,
@@ -59,6 +62,10 @@ pub enum FeatureDefinition {
         extra_edge_column_chance: f32,
     },
 }
+
+// Minecraft's no-op codec ignores the contents of its configuration.
+#[derive(Deserialize)]
+pub struct EmptyFeature {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,6 +122,11 @@ pub enum StateProvider {
     Weighted {
         entries: Vec<Weighted<MaterialBlock>>,
     },
+    #[serde(rename = "minecraft:rule_based", alias = "rule_based")]
+    RuleBased {
+        fallback: Option<Box<StateProvider>>,
+        rules: Vec<StateRule>,
+    },
     #[serde(rename = "minecraft:noise", alias = "noise")]
     Noise {
         seed: i64,
@@ -132,6 +144,13 @@ pub enum StateProvider {
         slow_noise: NoiseParameters,
         slow_scale: f32,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateRule {
+    pub if_true: FeaturePredicate,
+    pub then: StateProvider,
 }
 
 #[derive(Deserialize)]
@@ -165,6 +184,8 @@ pub enum FeaturePredicate {
         offset: [i32; 3],
         tag: String,
     },
+    #[serde(rename = "minecraft:not", alias = "not")]
+    Not { predicate: Box<FeaturePredicate> },
 }
 
 impl BlockSet {
@@ -186,6 +207,7 @@ impl FeaturePredicate {
     pub(super) fn validate(&mut self) -> Result<()> {
         let offset = match self {
             Self::True {} => return Ok(()),
+            Self::Not { predicate } => return predicate.validate(),
             Self::MatchingBlocks { offset, blocks } => {
                 blocks.validate()?;
                 offset
@@ -244,7 +266,7 @@ pub(super) fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) ->
 }
 
 impl StateProvider {
-    fn validate(&self) -> Result<()> {
+    fn validate(&mut self) -> Result<()> {
         let validate_scale = |scale: f32| {
             if !scale.is_finite() || scale <= 0.0 {
                 return Err("la escala de ruido debe ser positiva y finita");
@@ -264,6 +286,15 @@ impl StateProvider {
             Self::Simple { .. } => {}
             Self::Weighted { entries } => {
                 validate_weights(entries.iter().map(|entry| entry.weight))?
+            }
+            Self::RuleBased { fallback, rules } => {
+                for rule in rules {
+                    rule.if_true.validate()?;
+                    rule.then.validate()?;
+                }
+                if let Some(fallback) = fallback {
+                    fallback.validate()?;
+                }
             }
             Self::Noise {
                 noise,
@@ -333,8 +364,9 @@ impl PlacedSource {
 impl FeatureDefinition {
     pub(super) fn validate(&mut self) -> Result<()> {
         match self {
-            Self::ChorusPlant {} | Self::NoOp {} => {}
+            Self::ChorusPlant {} | Self::NoOp(_) => {}
             Self::Geode(definition) => definition.validate()?,
+            Self::Tree(definition) => definition.validate()?,
             Self::RandomSelector { features, default } => {
                 for entry in features {
                     if !(0.0..=1.0).contains(&entry.chance) {
@@ -418,6 +450,45 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_trees_inside_selectors_and_validates_trunk_height() {
+        let input = json!({
+            "type": "minecraft:random_selector",
+            "features": [{
+                "chance": 0.055,
+                "feature": {
+                    "placement": [],
+                    "feature": {
+                        "type": "minecraft:tree", "ignore_vines": false, "decorators": [],
+                        "minimum_size": {"type": "minecraft:two_layers_feature_size"},
+                        "trunk_placer": {"type": "minecraft:straight_trunk_placer",
+                            "base_height": 4, "height_rand_a": 0, "height_rand_b": 0},
+                        "foliage_placer": {"type": "minecraft:bush_foliage_placer",
+                            "radius": {"type": "minecraft:uniform", "min_inclusive": 0, "max_inclusive": 0},
+                            "offset": 0, "height": 6},
+                        "below_trunk_provider": {"type": "minecraft:rule_based", "rules": [{
+                            "if_true": {"type": "minecraft:not", "predicate": {
+                                "type": "minecraft:matching_block_tag",
+                                "tag": "minecraft:cannot_replace_below_tree_trunk"
+                            }},
+                            "then": {"type": "minecraft:simple", "state": "minecraft:glowstone"}
+                        }]},
+                        "trunk_provider": {"type": "minecraft:simple", "state": "minecraft:glowstone"},
+                        "foliage_provider": {"type": "minecraft:simple", "state": "minecraft:blackstone"}
+                    }
+                }
+            }],
+            "default": {"placement": [], "feature": {"type": "minecraft:no_op", "size": 55}}
+        });
+        let mut definition: FeatureDefinition = serde_json::from_value(input.clone()).unwrap();
+        definition.validate().unwrap();
+        let mut invalid = input;
+        invalid["features"][0]["feature"]["feature"]["trunk_placer"]["base_height"] = json!(33);
+        let mut definition: FeatureDefinition = serde_json::from_value(invalid).unwrap();
+        let error = definition.validate().unwrap_err();
+        assert!(error.to_string().contains("base_height"), "{error}");
+    }
 
     #[test]
     fn reads_geode_with_fractional_crack_offset_and_biased_distribution() {
