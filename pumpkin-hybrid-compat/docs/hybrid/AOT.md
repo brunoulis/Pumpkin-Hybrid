@@ -1023,7 +1023,7 @@ El inventario del JAR completo supera las decoraciones de sculk. [Enredaderas de
 
 ## Enredaderas y propiedades enteras en JARs Fabric
 
-El host usa el proveedor `minecraft:randomized_int` de Pumpkin para variar una propiedad entera. Antes de abrir el mundo, verifica el intervalo contra los estados de los bloques que puede emitir la fuente simple, ponderada o de ruido. Los filtros admiten `minecraft:all_of` y evalúan sus predicados en orden. Cada conteo admite hasta 256 repeticiones. El producto admite hasta 262.144 candidatos por elemento. La cadena de Nullscape evalúa 3.840 posiciones iniciales y repite 64 veces solo las que pasan el primer filtro.
+El host usa el proveedor `minecraft:randomized_int` de Pumpkin para variar una propiedad entera. Antes de abrir el mundo, verifica el intervalo contra los estados de los bloques que puede emitir la fuente simple, ponderada o de ruido. Los filtros admiten `minecraft:all_of` y evalúan sus predicados en orden. La cadena de Nullscape evalúa 3.840 posiciones iniciales y repite 64 veces solo las que pasan el primer filtro.
 
 Con semilla `881` se activaron los dos JSON intactos de `infestation/twisting_vines` de Nullscape 2.0.1 en una dimensión de prueba sobre bloques de verruga distorsionada. En 36 chunks, Fabric 26.3 generó 7.410 puntas y 14.344 tallos. Pumpkin generó 7.426 puntas y 14.401 tallos. Ambos obtuvieron todas las edades entre 17 y 25. Hubo 23.820 diferencias de estado o posición. En Fabric, invertir el orden de carga produjo 23.521 diferencias frente a su propio primer guardado. Ambos controles coincidieron. La reapertura con la caché AOT y FreshGreeting conservó 7.426 puntas. Con los ticks aleatorios activos se observaron 31 tallos adicionales y cambios en la distribución de edades.
 
@@ -1084,3 +1084,11 @@ La decoración `minecraft:template` resuelve plantillas NBT entre JAR, seleccion
 Se activó el selector intacto `infestation/spike/22_5.json` de Nullscape 2.0.1 con sus NBT originales en una dimensión de prueba. Fabric 26.3 y Pumpkin colocaron 14.562 bloques de obsidiana en las mismas posiciones. Un segundo ensayo combinó dos plantillas originales con pesos distintos y una lista explícita de rotaciones. Coincidieron 12.976 bloques de obsidiana, incluida la última capa de la dimensión. Los 108 chunks comparados, incluido el control, coincidieron bloque por bloque entre Y=0 e Y=127. El parche convierte la altura exclusiva del mapa de superficie antes de recorrer las capas de iluminación del cielo. [Parche del host aislado](experiments/fabric-template-features.patch)
 
 Pumpkin conservó los estados al reabrir los 108 chunks con FreshGreeting desde caché, `PATH` vacío y sin JVM en el proceso. Cambiar la obsidiana por obsidiana llorosa en una de las plantillas rechazó la reapertura de una copia y conservó los hashes de los 42 archivos del guardado. El inventario del JAR publicado supera los picos y llega al conteo de `shadow/basalt.json`.
+
+## Conteos de colocación de Minecraft 26.3
+
+El validador admite hasta 4.096 intentos por modificador `minecraft:count`, el rango del códec de Minecraft 26.3. La validación conserva el límite combinado de 262.144 candidatos por cadena de colocación. Las pruebas rechazan tanto 4.097 intentos en un modificador como un producto de 4.096 por 65.
+
+Los dos JSON originales de `shadow/basalt` de Nullscape 2.0.1 se cargaron con su conteo de 3.400 en un bioma de prueba. El filtro final produjo cero bloques de basalto adicionales sobre la superficie del ensayo en ambos servidores. Una segunda dimensión probó el máximo de 4.096 intentos con dispersión horizontal y alturas entre Y=90 e Y=120. Los 115.090 bloques de oro coincidieron en posición y los 108 chunks de las tres dimensiones, incluido el control, coincidieron bloque por bloque entre Y=0 e Y=127.
+
+Pumpkin conservó esos estados al reabrir el mundo con FreshGreeting desde caché, `PATH` vacío y sin JVM en el servidor. El inventario del JAR publicado acepta `shadow/basalt.json` y se detiene en el límite combinado de `shadow/pillar.json`.

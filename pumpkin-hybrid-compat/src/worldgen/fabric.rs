@@ -43,6 +43,30 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn admits_vanilla_count_limit_and_still_checks_combined_candidates() {
+        let check = |placement| -> Result<()> {
+            let mut placed: PlacedDefinition = serde_json::from_value(serde_json::json!({
+                "feature": "minecraft:no_op", "placement": placement
+            }))?;
+            placed.validate()
+        };
+        let count = |count| serde_json::json!({"type":"minecraft:count", "count":count});
+        check([count(4096), count(64)]).unwrap();
+        assert!(
+            check([count(4097), count(1)])
+                .unwrap_err()
+                .to_string()
+                .contains("count")
+        );
+        assert!(
+            check([count(4096), count(65)])
+                .unwrap_err()
+                .to_string()
+                .contains("candidatos")
+        );
+    }
+
+    #[test]
     fn reads_biased_height_anchors_and_rejects_invalid_inner() {
         let read = |inner: Option<i64>| -> Result<()> {
             let mut height = serde_json::json!({
@@ -213,7 +237,7 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
     for modifier in placement {
         match modifier {
             Placement::Count { count } => {
-                bounds(count, "count", 0, 256)?;
+                bounds(count, "count", 0, 4096)?;
                 candidates *= count.get_max() as u64;
             }
             Placement::CountOnEveryLayer { count } => {
