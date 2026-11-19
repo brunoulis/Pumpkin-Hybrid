@@ -26,7 +26,11 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use super::{COOKING, FixturePot, POT_ID, generator::Generator};
+use super::{
+    COOKING, FixturePot, POT_ID,
+    generator::{self, Generator},
+};
+use pumpkin_hybrid_compat::aot::TransferSlot;
 
 const SLOTS: usize = 9;
 const CONTAINER_SLOT: usize = 7;
@@ -220,8 +224,8 @@ impl ScreenHandler for ModScreen {
         };
         let pos = self.entity.get_position();
         player.can_interact_with_block_at(&pos, 1.0)
-            && (!self.entity.as_any().is::<FixturePot>()
-                || player.world().get_block(&pos).resource_location().as_ref() == POT_ID)
+            && player.world().get_block(&pos).resource_location().as_ref()
+                == self.entity.resource_location()
             && player
                 .world()
                 .get_block_entity(&pos)
@@ -236,20 +240,22 @@ impl ScreenHandler for ModScreen {
         player: &dyn InventoryPlayer,
     ) {
         let entity = self.entity.clone();
+        let generator = entity.as_any().downcast_ref::<Generator>();
         let action_guard = entity
             .as_any()
             .downcast_ref::<FixturePot>()
-            .map(|pot| pot.inventory_action.lock().unwrap());
-        if action_guard.is_some() && !self.can_use(player) {
+            .map(|pot| pot.inventory_action.lock().unwrap())
+            .or_else(|| generator.map(|generator| generator.inventory_action.lock().unwrap()));
+        if action_guard.is_some()
+            && (!self.can_use(player)
+                || generator.is_some_and(|generator| !generator.has_writable_inventory()))
+        {
             return;
         }
         self.internal_on_slot_click(slot, button, action, player);
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let Some(pot) = self.entity.as_any().downcast_ref::<FixturePot>() else {
-            return ItemStack::EMPTY.clone();
-        };
         let Some(slot) = usize::try_from(slot_index)
             .ok()
             .and_then(|i| self.behaviour.slots.get(i))
@@ -261,6 +267,12 @@ impl ScreenHandler for ModScreen {
         if original.is_empty() || !slot.can_take_items(player) {
             return ItemStack::EMPTY.clone();
         }
+        if self.generator_sync.is_some() {
+            return self.shift_generator(slot_index as usize, slot.as_ref(), original, player);
+        }
+        let Some(pot) = self.entity.as_any().downcast_ref::<FixturePot>() else {
+            return ItemStack::EMPTY.clone();
+        };
         let (start, end, reverse) = COOKING
             .get()
             .unwrap()
@@ -283,6 +295,65 @@ impl ScreenHandler for ModScreen {
     }
 }
 
+impl ModScreen {
+    fn shift_generator(
+        &self,
+        source_index: usize,
+        source: &dyn Slot,
+        original: ItemStack,
+        player: &dyn InventoryPlayer,
+    ) -> ItemStack {
+        const PLAYER_SLOTS: usize = 36;
+        let range = if source_index < PLAYER_SLOTS {
+            PLAYER_SLOTS..self.behaviour.slots.len()
+        } else {
+            0..PLAYER_SLOTS
+        };
+        let slots = &self.behaviour.slots[range];
+        let mut before = Vec::with_capacity(slots.len());
+        let mut plan = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let stack = slot.get_stack();
+            let allowed = slot.can_insert(&original)
+                && (stack.is_empty() || stack.are_items_and_components_equal(&original));
+            let count = if stack.is_empty() {
+                0
+            } else {
+                stack.item_count
+            };
+            plan.push(TransferSlot::new(count, slot.get_max_item_count(), allowed));
+            before.push(stack);
+        }
+        let remaining = generator::MODULE.get().unwrap().shift_stack(
+            original.item_count,
+            original.get_max_stack_size(),
+            &mut plan,
+        );
+        if remaining == original.item_count {
+            return ItemStack::EMPTY.clone();
+        }
+        for ((slot, mut stack), entry) in slots.iter().zip(before).zip(plan) {
+            let moved = entry.moved();
+            if moved == 0 {
+                continue;
+            }
+            if stack.is_empty() {
+                stack = original.clone();
+                stack.set_count(moved);
+            } else {
+                stack.set_count(stack.item_count + moved);
+            }
+            slot.set_stack(stack);
+            slot.mark_dirty();
+        }
+        let mut rest = original.clone();
+        rest.set_count(remaining);
+        source.set_stack(rest.clone());
+        source.on_take_item(player, &rest);
+        original
+    }
+}
+
 struct GeneratorSlot(NormalSlot);
 
 impl Slot for GeneratorSlot {
@@ -300,6 +371,10 @@ impl Slot for GeneratorSlot {
     }
     fn can_insert(&self, stack: &ItemStack) -> bool {
         self.0.inventory.is_valid_slot_for(self.0.index, stack)
+    }
+    fn get_max_item_count(&self) -> u8 {
+        // RebornCore's FilteredSlot caps both generator slots at 64.
+        64
     }
 }
 

@@ -432,7 +432,15 @@ Para repetir ese caso, añade `--generator /ruta/al/TechReborn-6.2.1.jar` antes 
 
 Pumpkin abre `techreborn:generator` con la API de menús extendidos de Fabric y la posición del bloque. El cliente usa su pantalla original, con las 36 ranuras del jugador, la ranura de combustible en el índice 36 y la de batería en el 37. Los clics normales actualizan la ranura en el mismo NBT del mundo que consume el tick AOT. Una extensión del ciclo de actualización del inventario transmite la energía, el tiempo restante y la duración de combustión con el formato de RebornCore. [Gancho del ensayo](experiments/fabric-menu-content-updates.patch)
 
-En Fabric y en el perfil nativo, la sonda tomó dos carbones de la ranura 27 y los colocó en la 36. La pantalla recibió 10 unidades de energía con 399 ticks de combustión restantes y el NBT del servidor conservó un carbón. Tras guardar y abrir el mismo mundo en Pumpkin, el carbón restante, la combustión y la energía reaparecieron con los seis módulos en caché. La ranura de batería, los controles de configuración y el movimiento rápido quedan pendientes. [Sonda del cliente](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
+En Fabric y en el perfil nativo, la sonda tomó dos carbones de la ranura 27 y los colocó en la 36. La pantalla recibió 10 unidades de energía con 399 ticks de combustión restantes y el NBT del servidor conservó un carbón. Tras guardar y abrir el mismo mundo en Pumpkin, el carbón restante, la combustión y la energía reaparecieron con los seis módulos en caché. [Sonda del cliente](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
+
+### Mayús + clic en el generador de Tech Reborn
+
+El compilador lee `BuiltScreenHandler.shiftItemStack` de RebornCore 6.2.1, incluido en el JAR original de Tech Reborn. Valida el recorrido hacia delante y los cálculos de capacidad y emite el símbolo `pumpkin_aot_reborn_shift_stack` dentro del ELF del generador. Primero completa pilas compatibles y después ocupa ranuras libres. RebornCore ordena y une los rangos contiguos del inventario principal y la barra rápida. Pumpkin usa ese orden de ranuras, valida los ítems y sus componentes, y serializa los clics con el tick del generador.
+
+Con la misma copia Anvil y un cliente Fabric 26.3, una pila de cuatro carbones completó el hueco de uno en el generador y dejó tres en el jugador. El host anterior conservaba los cuatro. Una zanahoria quedó en el jugador. La batería roja se movió a la ranura de carga y volvió al inventario con energía. Al retirar el carbón del generador, ambas referencias dejaron una pila de 64 y otra de tres en las mismas ranuras del jugador. La carga acumulada durante la interacción depende de los ticks transcurridos.
+
+Al reabrir el mundo de Pumpkin, la batería conservó sus 288 unidades y el cliente volvió a trasladar el carbón en ambos sentidos. El proceso servidor reutilizó los siete ELF sin JVM. La prueba de módulo cubre capacidad limitada, orden de las dos pasadas, destinos rechazados y un rango vacío. [Secuencia de referencia](REFERENCE.md#mayús--clic-en-el-generador-de-tech-reborn)
 
 ### Carga de la batería roja en Pumpkin
 

@@ -43,7 +43,7 @@ const INVENTORY: &str = "Items";
 const COAL: BlockPos = BlockPos::new(7, 150, 1);
 const FULL: BlockPos = BlockPos::new(9, 150, 1);
 const LAVA: BlockPos = BlockPos::new(11, 150, 1);
-static MODULE: OnceLock<PreparedSolidFuel> = OnceLock::new();
+pub(super) static MODULE: OnceLock<PreparedSolidFuel> = OnceLock::new();
 
 pub fn register(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
     let generator = prepare_solid_fuel(jar, Path::new(".aot-cache"))?;
@@ -106,8 +106,25 @@ pub fn register(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
 pub(super) struct Generator {
     pos: BlockPos,
     pub(super) nbt: Mutex<NbtCompound>,
+    pub(super) inventory_action: Mutex<()>,
     order: u64,
     reported_error: AtomicBool,
+}
+
+impl Generator {
+    pub(super) fn has_writable_inventory(&self) -> bool {
+        match self.nbt.lock().unwrap().get(INVENTORY) {
+            None => true,
+            Some(NbtTag::Compound(items)) => match items.get("Items") {
+                None => true,
+                Some(NbtTag::List(entries)) => entries
+                    .iter()
+                    .all(|entry| matches!(entry, NbtTag::Compound(_))),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
 }
 
 impl BlockEntity for Generator {
@@ -126,6 +143,7 @@ impl BlockEntity for Generator {
         Self {
             pos,
             nbt: Mutex::new(nbt),
+            inventory_action: Mutex::default(),
             order: energy::register_tick(),
             reported_error: AtomicBool::new(false),
         }
@@ -155,6 +173,7 @@ impl BlockEntity for Generator {
             return;
         }
         let result = {
+            let _action = self.inventory_action.lock().unwrap();
             let mut nbt = self.nbt.lock().unwrap();
             energy::discharge(world, self.pos, &mut nbt, CAPACITY);
             charge_battery(&mut nbt);
@@ -524,6 +543,19 @@ mod tests {
     use pumpkin_protocol::ser::NetworkWriteExt;
     use pumpkin_util::version::JavaMinecraftVersion;
     use std::io::Cursor;
+
+    #[test]
+    fn menu_inventory_rejects_unwritable_nbt() {
+        let pos = BlockPos::new(0, 150, 0);
+        let mut root = NbtCompound::new();
+        assert!(Generator::from_nbt(&root, pos).has_writable_inventory());
+        root.put_int(INVENTORY, 1);
+        assert!(!Generator::from_nbt(&root, pos).has_writable_inventory());
+        let mut inventory = NbtCompound::new();
+        inventory.put_list("Items", vec![NbtTag::Int(1)]);
+        root.put_compound(INVENTORY, inventory);
+        assert!(!Generator::from_nbt(&root, pos).has_writable_inventory());
+    }
 
     #[test]
     fn battery_stack_preserves_charge_in_nbt_and_packets() {

@@ -13,7 +13,9 @@ use std::{
 };
 
 mod nbt;
+mod transfer;
 pub use nbt::GeneratorFuel;
+pub use transfer::TransferSlot;
 
 const CLASS: &str = "techreborn/blockentity/generator/basic/SolidFuelGeneratorBlockEntity";
 const ENTRY: &str = "techreborn/blockentity/generator/basic/SolidFuelGeneratorBlockEntity.class";
@@ -34,6 +36,7 @@ pub struct GeneratorTick {
 
 pub struct PreparedSolidFuel {
     tick: Tick,
+    shift: transfer::Transfer,
     _library: libloading::Library,
     fuel_divisor: i32,
     pub module: PathBuf,
@@ -41,6 +44,22 @@ pub struct PreparedSolidFuel {
 }
 
 impl PreparedSolidFuel {
+    /// Fills each destination's moved count and returns the untouched part of the source.
+    pub fn shift_stack(&self, count: u8, capacity: u8, slots: &mut [TransferSlot]) -> u8 {
+        for slot in slots.iter_mut() {
+            slot.moved = 0;
+        }
+        // SAFETY: emit reads and writes exactly this slice, with no callbacks.
+        unsafe {
+            (self.shift)(
+                i32::from(count),
+                i32::from(capacity),
+                slots.as_mut_ptr(),
+                slots.len(),
+            ) as u8
+        }
+    }
+
     /// Advances the generator after discharge. The host resolves fuel duration and capacity.
     /// The caller applies the result and handles inventory remainders and neighbor transfers.
     pub fn tick(
@@ -75,10 +94,15 @@ impl PreparedSolidFuel {
 }
 
 pub fn prepare_solid_fuel(jar: &Path, cache: &Path) -> Result<PreparedSolidFuel> {
-    let ((library, tick, fuel_divisor), module, cache_hit) = prepare_cached(
+    let shift = std::cell::Cell::new(None);
+    let ((library, tick, native_shift, fuel_divisor), module, cache_hit) = prepare_cached(
         jar,
         cache,
-        include_bytes!("solid_fuel.rs"),
+        concat!(
+            include_str!("solid_fuel.rs"),
+            include_str!("solid_fuel/transfer.rs")
+        )
+        .as_bytes(),
         |file| {
             let mut archive = zip::ZipArchive::new(file)?;
             let class = bytecode::read_entry(&mut archive, ENTRY, 128 * 1024)?;
@@ -86,18 +110,28 @@ pub fn prepare_solid_fuel(jar: &Path, cache: &Path) -> Result<PreparedSolidFuel>
             if digest(class.as_slice())? != HASH {
                 return Err(format!("{ENTRY}: fuera del perfil Tech Reborn 6.2.1").into());
             }
+            shift.set(Some(transfer::read(&mut archive)?));
             Ok(class)
         },
-        emit,
+        |class, target| {
+            emit(
+                class,
+                target,
+                &shift.take().ok_or("Falta el menú de RebornCore")?,
+            )
+        },
         |path, class| {
             let library = native::load_library(path)?;
             // SAFETY: emit defines this exported symbol and its C ABI.
             let tick = unsafe { *library.get::<Tick>(SYMBOL.as_bytes())? };
-            Ok((library, tick, fuel_divisor(class)?))
+            let native_shift =
+                unsafe { *library.get::<transfer::Transfer>(transfer::SYMBOL.as_bytes())? };
+            Ok((library, tick, native_shift, fuel_divisor(class)?))
         },
     )?;
     Ok(PreparedSolidFuel {
         tick,
+        shift: native_shift,
         _library: library,
         fuel_divisor,
         module,
@@ -178,7 +212,7 @@ fn lower(class_bytes: &[u8]) -> Result<i64> {
     }
 }
 
-fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
+fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>, shift: &[u8]) -> Result<Vec<u8>> {
     let decrement = lower(bytes)?;
     let mut object = native::new_module(target)?;
     let config = object.target_config();
@@ -246,6 +280,7 @@ fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     builder.seal_all_blocks();
     builder.finalize(config);
     object.define_function(function, &mut ctx)?;
+    transfer::emit(&mut object, shift)?;
     Ok(object.finish().emit()?)
 }
 
@@ -288,4 +323,30 @@ mod tests {
             assert_eq!(warm.tick(burn, total, 10000 - energy, 10, fuel), want);
         }
     }
+}
+#[test]
+#[ignore = "set PUMPKIN_AOT_TECH_REBORN_JAR to Tech Reborn 6.2.1"]
+fn shift_stack_merges_before_filling_and_respects_slot_limits() {
+    use super::{TransferSlot, prepare_solid_fuel};
+    let jar = std::path::PathBuf::from(std::env::var_os("PUMPKIN_AOT_TECH_REBORN_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let native = prepare_solid_fuel(&jar, cache.path()).unwrap();
+    let mut slots = [
+        TransferSlot::new(0, 64, true),
+        TransferSlot::new(60, 64, true),
+        TransferSlot::new(63, 64, false),
+    ];
+    assert_eq!(native.shift_stack(6, 64, &mut slots), 0);
+    assert_eq!(slots.map(|slot| slot.moved()), [2, 4, 0]);
+    assert_eq!(native.shift_stack(2, 64, &mut slots), 0);
+    assert_eq!(slots.map(|slot| slot.moved()), [0, 2, 0]);
+    let warm = prepare_solid_fuel(&jar, cache.path()).unwrap();
+    assert!(warm.cache_hit);
+    let mut slots = [
+        TransferSlot::new(9, 64, true),
+        TransferSlot::new(0, 64, false),
+    ];
+    assert_eq!(warm.shift_stack(10, 10, &mut slots), 9);
+    assert_eq!(slots.map(|slot| slot.moved()), [1, 0]);
+    assert_eq!(warm.shift_stack(7, 64, &mut []), 7);
 }

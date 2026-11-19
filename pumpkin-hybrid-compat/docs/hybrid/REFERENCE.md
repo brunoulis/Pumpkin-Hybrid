@@ -233,6 +233,20 @@ Con dos porciones de arroz cocido en la ranura 6 y el campo `Container` ausente,
 
 En Fabric 26.3, un comparador con `facing=north` al sur de la olla dio 1 con dos arroces cocidos en la ranura 6 y cuatro botellas en la 7. Se sustituyó el inventario por tres pilas de 64 arroces crudos en las ranuras 0 a 2 y la salida subió a 5. Con piedra entre la olla y el comparador, `OutputSignal` confirmó 0 con el inventario vacío y 5 al volver a cargar las tres pilas. Al retirarlas de una en una con Mayús + clic en el menú original, la señal pasó de 5 a 4, 2 y 0. El inventario del jugador recibió las tres pilas completas. [Ensayo nativo](AOT.md#señal-de-comparador-de-la-olla)
 
+### Mayús + clic en el generador de Tech Reborn
+
+En Fabric 26.3 con Tech Reborn y RebornCore 6.2.1, el generador tenía 63 carbones en la ranura 36 del menú y combustible ya encendido. El jugador tenía cuatro carbones, una zanahoria y una batería roja en las ranuras 27, 28 y 29 del menú. Los clics con Mayús en las ranuras 27, 28, 29, 37 y 36 completaron la pila de combustible, dejaron la zanahoria donde estaba, insertaron y retiraron la batería, y devolvieron los 64 carbones del generador. El inventario final del jugador contenía carbón ×64, zanahoria ×1, batería con carga positiva y carbón ×3 en los índices NBT 0, 1, 9 y 10. [Ensayo nativo](AOT.md#mayús--clic-en-el-generador-de-tech-reborn)
+
+Para repetir la preparación en Fabric, coloca el generador sobre una plataforma y usa un jugador con inventario vacío. Después abre el menú y ejecuta la secuencia anterior.
+
+```text
+setblock 8 150 1 techreborn:solid_fuel_generator
+data merge block 8 150 1 {BurnTime:60000,TotalBurnTime:60000,Items:{Items:[{Slot:0b,id:"minecraft:coal",count:63}]}}
+give <jugador> minecraft:coal 4
+give <jugador> minecraft:carrot 1
+give <jugador> techreborn:red_cell_battery 1
+```
+
 ## Transiciones del generador de Tech Reborn
 
 Se probaron tres generadores de combustible sólido sin máquinas conectadas en Fabric 26.3 con los tres JAR fijados. La configuración generada por Tech Reborn establece 10 unidades de energía por tick, un búfer de 10.000 y un máximo de transferencia de 32 por tick. Se congeló el mundo con `tick freeze`, se escribió el NBT inicial y se leyó el resultado después de cada `tick step 1`. [JAR y referencia del perfil](#tres-mods-en-una-instancia-fabric-263)
