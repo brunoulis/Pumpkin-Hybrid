@@ -11,12 +11,13 @@ cargo +1.100.0 build --locked -p pumpkin-hybrid-compat
 content_host=$(bash tools/build-content-host.sh .local/content-host)
 ./target/debug/pumpkin-hybrid-compat prepare-content-aot .local/content-instance
 ./target/debug/pumpkin-hybrid-compat check-content-aot .local/content-instance
+./target/debug/pumpkin-hybrid-compat prepare-content-client .local/content-client
 ./target/debug/pumpkin-hybrid-compat run-content-aot .local/content-instance "$content_host" 25593
 ```
 
-El lanzador descarga y comprueba los JAR de Clumps, Farmer’s Delight Refabricated, Tech Reborn y HNoJoinMessage. El host crea un mundo de prueba y escucha en `127.0.0.1:25593`. Conecta un cliente Minecraft 26.3 con Fabric Loader 0.20.1, Fabric API 0.166.2+26.3 y los tres JAR de `mods/`. Guarda con `stop` en la consola. Para volver al mismo mundo, repite `run-content-aot` con `--reload` al final. El host reutiliza el código máquina de `.aot-cache/`. [Acciones verificadas y alcance](docs/hybrid/AOT.md#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin)
+El lanzador descarga y comprueba los JAR de Clumps, Farmer’s Delight Refabricated, Tech Reborn y HNoJoinMessage. En el launcher de Minecraft, usa `.local/content-client` como directorio de juego de un perfil Minecraft 26.3 con Fabric Loader 0.20.1. `prepare-content-client` instala Fabric API 0.166.2+26.3 y los tres mods en el directorio indicado. Usa un directorio dedicado al perfil para evitar mezclar mods. El host escucha en `127.0.0.1:25593`. Guarda con `stop` en la consola. Para volver al mismo mundo, añade `--reload` al comando de arranque. El host reutiliza el código máquina de `.aot-cache/`. [Acciones verificadas y alcance](docs/hybrid/AOT.md#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin)
 
-También puedes colocar los tres JAR originales en `mods/` y uno de los dos plugins verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos antes de iniciar el servidor. Puedes conservar el JAR fijado de Fabric API junto a los mods para preparar el cliente. El servidor nativo implementa los contratos del perfil en Pumpkin.
+También puedes colocar los tres JAR originales en `mods/` y uno de los dos plugins verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos antes de iniciar el servidor.
 
 Si tienes varios plugins de anuncios en `plugins/`, elige el de la partida con `--bukkit plugins/NoJoinLeaveMessages.jar` al ejecutar `run-content-aot`. También puedes indicar así otro JAR de anuncios cuyo bytecode cumpla el perfil. [Plugins probados y alcance](docs/hybrid/AOT.md#descubrimiento-de-plugins-bukkit-por-descriptor)
 

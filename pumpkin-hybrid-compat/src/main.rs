@@ -100,6 +100,11 @@ fn execute() -> Result<()> {
             )?;
         }
         #[cfg(target_os = "linux")]
+        ["prepare-content-client", directory] => {
+            content_profile::ContentProfile::load()?.install_client(Path::new(directory))?;
+            println!("Cliente Minecraft 26.3 · Fabric Loader 0.20.1 · mods en {directory}/mods");
+        }
+        #[cfg(target_os = "linux")]
         ["check-content-aot", instance] => {
             let plan =
                 content_profile::ContentProfile::load()?.resolve(Path::new(instance), None)?;
@@ -303,7 +308,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | prepare-content-client <directorio-cliente> | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }

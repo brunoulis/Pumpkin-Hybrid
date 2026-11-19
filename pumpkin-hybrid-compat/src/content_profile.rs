@@ -99,6 +99,16 @@ impl ContentProfile {
         Ok(())
     }
 
+    pub fn install_client(&self, directory: &Path) -> Result<()> {
+        let found = self.installed_mods(directory)?;
+        for artifact in self.required.iter().chain([&self.fabric_api]) {
+            if !found.contains_key(artifact.role) {
+                artifact.install(directory)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn resolve(&self, instance: &Path, custom_plugin: Option<&str>) -> Result<ContentPlan> {
         let mut found = self.installed_mods(instance)?;
         let mut take = |role| {
