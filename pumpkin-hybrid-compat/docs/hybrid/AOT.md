@@ -861,11 +861,11 @@ Una prueba ejecutó `ForestRockFeature` sobre un chunk del End. La colocación s
 
 ## Funciones de datapack desde JARs Fabric
 
-El lector descubre archivos `.mcfunction` y sus etiquetas, une comandos continuados con una barra invertida y resuelve referencias entre JARs. Conserva el orden de los miembros, evita ejecutar duplicados dentro de una etiqueta y omite los miembros opcionales ausentes. Rechaza ciclos, referencias obligatorias ausentes, `replace: true` y líneas de macro. El [parche del host aislado](experiments/fabric-functions.patch) incorpora los cuerpos y las etiquetas al cargador nativo en el arranque y en `/reload`. El comando `schedule` usa el mismo analizador de nombres que `/function`.
+El lector descubre archivos `.mcfunction` y sus etiquetas, une comandos continuados con una barra invertida y resuelve referencias entre JARs. Conserva el orden de los miembros, evita ejecutar duplicados dentro de una etiqueta y omite los miembros opcionales ausentes. Rechaza ciclos, referencias obligatorias ausentes y `replace: true`. El [parche del host aislado](experiments/fabric-functions.patch) incorpora los cuerpos y las etiquetas al cargador nativo en el arranque y en `/reload`. El comando `schedule` usa el mismo analizador de nombres que `/function`.
 
 Se empaquetaron sin editar la etiqueta de inicio original de Nullscape y sus funciones `setup`, `wait_for_player` y `toast`. Pumpkin creó los objetivos `tr.first` y `nullscape.temp`, programó `wait_for_player` y obtuvo `%USED = 2` al ejecutarla. La función programó después `toast`. La prueba se ejecutó sin jugadores, por lo que el aviso de esa función quedó sin destinatario. El comando para el objetivo con la estadística de minería de sculk sigue fuera del ejecutor.
 
-Dos JARs adicionales verificaron el orden de las funciones de carga, la continuación de un comando y una etiqueta de tick que referencia una etiqueta de otro JAR. Los ticks siguieron incrementando el marcador después de `/reload`. Una llamada recursiva quedó limitada y el servidor siguió respondiendo. FreshGreeting se cargó desde su caché nativa, con `PATH` vacío y sin JVM. La macro con parámetros NBT de los portales de Nullscape sigue pendiente.
+Dos JARs adicionales verificaron el orden de las funciones de carga, la continuación de un comando y una etiqueta de tick que referencia una etiqueta de otro JAR. Los ticks siguieron incrementando el marcador después de `/reload`. Una llamada recursiva quedó limitada y el servidor siguió respondiendo. FreshGreeting se cargó desde su caché nativa, con `PATH` vacío y sin JVM.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
@@ -931,4 +931,12 @@ El lanzador descubre `data/<namespace>/advancement/` y valida los criterios ante
 
 En el ensayo se conservó intacto `data/nullscape/advancement/root.json` del JAR publicado de Nullscape 2.0.1. Un JAR de prueba fijó el End al bioma `nullscape:infestation` y la etiqueta del avance incluyó ese bioma. El selector comprobó que el avance seguía incompleto en el Overworld. Tras viajar al End, un cliente Fabric 26.3 recibió el avance «Desolation» y la partida guardó el criterio `nullscape`. En el segundo arranque, con el JAR de prueba renombrado y `PATH` vacío, se conservó la misma fecha de obtención y FreshGreeting reutilizó su módulo nativo. El proceso del servidor funcionó sin JVM.
 
-El inventario del JAR completo de Nullscape ahora llega a `data/nullscape/function/link_rift/position_other_side.mcfunction`, línea 8. Aún falta admitir esa macro y verificar las demás funciones y recursos del JAR completo.
+En ese ensayo, el inventario del JAR completo de Nullscape llegó a la macro de `data/nullscape/function/link_rift/position_other_side.mcfunction`.
+
+## Macros de funciones con NBT
+
+El lector acepta líneas de macro con parámetros `$(nombre)` y valida la sintaxis al descubrir el JAR. El host admite un compuesto directo o un compuesto leído de una entidad, un bloque o el almacenamiento de comandos. Una macro puede sustituir cadenas y números NBT finitos. El host verifica los argumentos y analiza los comandos expandidos antes de ejecutar el cuerpo de la función. Las listas y los compuestos como valores de sustitución quedan pendientes. [Parche del host aislado](experiments/fabric-function-macros.patch)
+
+El NBT de una entidad marcador aportó el compuesto `data.nullscape.exit` para el archivo original `position_other_side.mcfunction` de Nullscape 2.0.1. La prueba conservó el archivo intacto y sustituyó la función de destino por una que coloca un marcador para leer su posición. Fabric 26.3 y Pumpkin Hybrid coincidieron en `(2.25, 96.75, 3.5)` al combinar coordenadas NBT de tipos `double`, `float` y `long`. Ambos conservaron el marcador de puntuación inicial al omitir un parámetro y obtuvieron 42 y −31 con argumentos de almacenamiento y directos. En Pumpkin, un argumento que expandía un comando inválido también conservó la puntuación inicial. Con un cliente conectado, otra macro leyó `x=4` del NBT de un cofre. Pumpkin ejecutó la macro tras `/reload`, funcionó con `PATH` vacío y reutilizó el módulo de FreshGreeting sin cargar JVM.
+
+El inventario del JAR completo de Nullscape supera las funciones y se detiene en `data/nullscape/structure/crashed_ship/loot/brewing_stand_0.nbt`. El portal completo y sus estructuras siguen pendientes de verificación.

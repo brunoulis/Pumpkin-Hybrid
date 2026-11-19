@@ -99,11 +99,6 @@ pub(super) fn parse_function(path: &str, content: &[u8]) -> Result<Vec<String>> 
             continue;
         }
         let line = line.strip_prefix('/').unwrap_or(line);
-        if line.starts_with('$') {
-            return Err(
-                format!("{path}:{}: macro de función fuera del contrato", index + 1).into(),
-            );
-        }
         let mut command = line.to_owned();
         while command.ends_with('\\') {
             command.pop();
@@ -111,6 +106,19 @@ pub(super) fn parse_function(path: &str, content: &[u8]) -> Result<Vec<String>> 
                 format!("{path}:{}: continuación de comando incompleta", index + 1)
             })?;
             command.push_str(continuation.trim());
+        }
+        if let Some(mut template) = command.strip_prefix('$') {
+            let error = || format!("{path}:{}: macro de función inválida", index + 1);
+            if !template.contains("$(") {
+                return Err(error().into());
+            }
+            while let Some((_, tail)) = template.split_once("$(") {
+                let (name, remaining) = tail.split_once(')').ok_or_else(error)?;
+                if !name.chars().all(|c| c == '_' || c.is_alphanumeric()) {
+                    return Err(error().into());
+                }
+                template = remaining;
+            }
         }
         commands.push(command);
     }

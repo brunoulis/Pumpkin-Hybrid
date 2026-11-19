@@ -1,0 +1,346 @@
+diff --git a/crates/pumpkin-core/src/command/commands/data.rs b/crates/pumpkin-core/src/command/commands/data.rs
+--- a/crates/pumpkin-core/src/command/commands/data.rs
++++ b/crates/pumpkin-core/src/command/commands/data.rs
+@@ -827,7 +827,7 @@
+
+ // ---------------- REGISTRATION ----------------
+
+-fn make_target_arg(
++pub(super) fn make_target_arg(
+     kind: TargetKind,
+     name: &'static str,
+ ) -> crate::command::argument_builder::RequiredArgumentBuilder {
+diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpkin-core/src/command/commands/function.rs
+--- a/crates/pumpkin-core/src/command/commands/function.rs
++++ b/crates/pumpkin-core/src/command/commands/function.rs
+@@ -1,10 +1,15 @@
+ use pumpkin_data::translation;
++use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
++
++use super::data::{TargetKind, get_single_tag, make_target_arg};
+ use pumpkin_util::PermissionLvl;
+ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
+ use pumpkin_util::text::TextComponent;
+
+-use crate::command::argument_builder::{ArgumentBuilder, argument, command};
++use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
+ use crate::command::argument_types::function::FunctionArgumentType;
++use crate::command::argument_types::nbt::{EXPECTED_COMPOUND_ERROR_TYPE, NbtCompoundArgumentType};
++use crate::command::argument_types::nbt_path::{NbtPath, NbtPathArgumentType};
+ use crate::command::context::command_context::CommandContext;
+ use crate::command::errors::error_types::CommandErrorType;
+ use crate::command::node::dispatcher::CommandDispatcher;
+@@ -37,21 +42,55 @@
+     }
+ }
+
+-struct FunctionExecutor;
++static ERROR_INSTANTIATION: CommandErrorType<2> = CommandErrorType::new(
++    translation::java::COMMANDS_FUNCTION_INSTANTIATIONFAILURE,
++    translation::java::COMMANDS_FUNCTION_INSTANTIATIONFAILURE,
++);
++
++enum Arguments {
++    None,
++    Inline,
++    From(TargetKind, bool),
++}
++
++struct FunctionExecutor(Arguments);
+
+ impl CommandExecutor for FunctionExecutor {
+     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+         let name_str = FunctionArgumentType::get(context, "name")?;
+         let server = context.server();
+
+-        let Ok(executed_count) =
+-            server
+-                .datapack_manager
+-                .execute_function(server, &context.source, name_str)
+-        else {
+-            return Err(ERROR_UNKNOWN_FUNCTION
+-                .create_without_context(TextComponent::text(name_str.to_string())));
++        let arguments = match self.0 {
++            Arguments::None => None,
++            Arguments::Inline => Some(context.get_argument::<NbtCompound>("arguments")?.clone()),
++            Arguments::From(kind, has_path) => {
++                let accessor = kind.access(context, "source")?;
++                if has_path {
++                    let path = context.get_argument::<NbtPath>("path")?;
++                    let NbtTag::Compound(compound) = get_single_tag(path, accessor.as_ref())?
++                    else {
++                        return Err(EXPECTED_COMPOUND_ERROR_TYPE.create_without_context());
++                    };
++                    Some(compound)
++                } else {
++                    Some(accessor.get_data()?)
++                }
++            }
+         };
++        let executed_count = server
++            .datapack_manager
++            .execute_function_with(server, &context.source, name_str, arguments.as_ref())
++            .map_err(|error| {
++                if error.starts_with("Unknown function") {
++                    ERROR_UNKNOWN_FUNCTION
++                        .create_without_context(TextComponent::text(name_str.to_owned()))
++                } else {
++                    ERROR_INSTANTIATION.create_without_context(
++                        TextComponent::text(name_str.to_owned()),
++                        TextComponent::text(error),
++                    )
++                }
++            })?;
+
+         if name_str.starts_with('#') {
+             context.source.send_feedback(
+@@ -90,11 +129,33 @@
+         PermissionDefault::Op(PermissionLvl::Two),
+     ));
+
++    let mut with = literal("with");
++    for (name, kind) in [
++        ("entity", TargetKind::Entity),
++        ("block", TargetKind::Block),
++        ("storage", TargetKind::Storage),
++    ] {
++        with = with.then(
++            literal(name).then(
++                make_target_arg(kind, "source")
++                    .executes(FunctionExecutor(Arguments::From(kind, false)))
++                    .then(
++                        argument("path", NbtPathArgumentType)
++                            .executes(FunctionExecutor(Arguments::From(kind, true))),
++                    ),
++            ),
++        );
++    }
+     dispatcher.register(
+         command("function", DESCRIPTION).requires(PERMISSION).then(
+             argument("name", FunctionArgumentType)
+                 .suggests(FunctionSuggestionProvider)
+-                .executes(FunctionExecutor),
++                .executes(FunctionExecutor(Arguments::None))
++                .then(
++                    argument("arguments", NbtCompoundArgumentType)
++                        .executes(FunctionExecutor(Arguments::Inline)),
++                )
++                .then(with),
+         ),
+     );
+ }
+diff --git a/crates/pumpkin-core/src/data/datapack/function_macro.rs b/crates/pumpkin-core/src/data/datapack/function_macro.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-core/src/data/datapack/function_macro.rs
+@@ -0,0 +1,51 @@
++use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
++
++const MAX_COMMAND_BYTES: usize = 2_000_000;
++
++pub(super) fn expand(template: &str, arguments: &NbtCompound) -> Result<String, String> {
++    if !template.contains("$(") {
++        return Err("Macro has no parameters".into());
++    }
++
++    let mut rest = template;
++    let mut command = String::new();
++    while let Some((prefix, tail)) = rest.split_once("$(") {
++        let (name, remaining) = tail.split_once(')').ok_or("Unclosed macro parameter")?;
++        if !name.chars().all(|c| c == '_' || c.is_alphanumeric()) {
++            return Err(format!("Invalid macro parameter {name}"));
++        }
++        let argument = arguments
++            .get(name)
++            .ok_or_else(|| format!("Missing argument {name}"))?;
++        let value = match argument {
++            NbtTag::String(value) => std::borrow::Cow::Borrowed(value.as_ref()),
++            NbtTag::Byte(value) => value.to_string().into(),
++            NbtTag::Short(value) => value.to_string().into(),
++            NbtTag::Int(value) => value.to_string().into(),
++            NbtTag::Long(value) => value.to_string().into(),
++            NbtTag::Float(value) if value.is_finite() => decimal(f64::from(*value)).into(),
++            NbtTag::Double(value) if value.is_finite() => decimal(*value).into(),
++            _ => return Err(format!("Unsupported NBT type for macro argument {name}")),
++        };
++        if value.contains(['\n', '\r']) {
++            return Err(format!("Macro argument {name} contains a line break"));
++        }
++        if command.len() + prefix.len() + value.len() > MAX_COMMAND_BYTES {
++            return Err("Expanded macro command is too long".into());
++        }
++        command.push_str(prefix);
++        command.push_str(&value);
++        rest = remaining;
++    }
++    if command.len() + rest.len() > MAX_COMMAND_BYTES {
++        return Err("Expanded macro command is too long".into());
++    }
++    command.push_str(rest);
++    Ok(command)
++}
++
++fn decimal(value: f64) -> String {
++    let mut text = format!("{value:.15}");
++    text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
++    text
++}
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -4,6 +4,7 @@
+ pub mod dynamic_registry_loader;
+ pub mod dynamic_registry_manager;
+ pub mod function_loader;
++mod function_macro;
+ pub mod item_modifier_loader;
+ pub mod item_tag_loader;
+ pub mod loot_table_loader;
+@@ -1062,17 +1063,47 @@
+         source: &CommandSource,
+         name: &str,
+     ) -> Result<usize, String> {
+-        self.visit_function_lines(name, |line| {
+-            server
+-                .command_dispatcher
+-                .load()
+-                .handle_command(source, line);
+-        })
++        self.execute_function_with(server, source, name, None)
++    }
++
++    pub fn execute_function_with(
++        &self,
++        server: &Arc<Server>,
++        source: &CommandSource,
++        name: &str,
++        arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
++    ) -> Result<usize, String> {
++        self.visit_function_lines(
++            name,
++            arguments,
++            |line| {
++                let dispatcher = server.command_dispatcher.load();
++                let mut reader = pumpkin_command::string_reader::StringReader::new(line);
++                let parsed = dispatcher.parse(&mut reader, source);
++                if parsed.reader.peek().is_some()
++                    || pumpkin_command::context::command_context::ContextChain::try_flatten(
++                        &parsed.context.build(line),
++                    )
++                    .is_none()
++                {
++                    return Err(format!("Invalid macro command: {line}"));
++                }
++                Ok(())
++            },
++            |line| {
++                server
++                    .command_dispatcher
++                    .load()
++                    .handle_command(source, line);
++            },
++        )
+     }
+
+     fn visit_function_lines(
+         &self,
+         name: &str,
++        arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
++        mut validate: impl FnMut(&str) -> Result<(), String>,
+         mut visit: impl FnMut(&str),
+     ) -> Result<usize, String> {
+         let _call = FUNCTION_DEPTH.with(|depth| {
+@@ -1108,15 +1139,32 @@
+                     }
+                     continue;
+                 };
+-                functions.push(Arc::clone(lines));
++                functions.push((fn_id, Arc::clone(lines)));
+             }
+             functions
+         };
+
+         let mut total_executed = 0;
+-        for lines in functions {
+-            for line in lines.iter() {
+-                visit(line);
++        for (id, lines) in functions {
++            let mut expanded = Vec::new();
++            for (index, line) in lines.iter().enumerate() {
++                let Some(template) = line.strip_prefix('$') else {
++                    continue;
++                };
++                let args =
++                    arguments.ok_or_else(|| format!("Missing arguments to function {id}"))?;
++                let command = function_macro::expand(template, args)
++                    .map_err(|error| format!("{id}: {error}"))?;
++                validate(&command)?;
++                expanded.push((index, command));
++            }
++            let mut expanded = expanded.iter().peekable();
++            for (index, line) in lines.iter().enumerate() {
++                if expanded.peek().is_some_and(|(at, _)| *at == index) {
++                    visit(&expanded.next().expect("expanded command").1);
++                } else {
++                    visit(line);
++                }
+                 total_executed += 1;
+             }
+         }
+@@ -2178,14 +2226,19 @@
+
+         let mut visited = Vec::new();
+         let executed = manager
+-            .visit_function_lines("test:reentrant", |line| {
+-                let functions = manager
+-                    .functions
+-                    .try_write()
+-                    .expect("function dispatch must not hold the functions read lock");
+-                drop(functions);
+-                visited.push(line.to_string());
+-            })
++            .visit_function_lines(
++                "test:reentrant",
++                None,
++                |_| Ok(()),
++                |line| {
++                    let functions = manager
++                        .functions
++                        .try_write()
++                        .expect("function dispatch must not hold the functions read lock");
++                    drop(functions);
++                    visited.push(line.to_string());
++                },
++            )
+             .expect("execute function lines");
+
+         assert_eq!(executed, 2);
+@@ -2214,20 +2267,25 @@
+
+         let mut visited = Vec::new();
+         let executed = manager
+-            .visit_function_lines("#test:mixed", |line| visited.push(line.to_string()))
++            .visit_function_lines(
++                "#test:mixed",
++                None,
++                |_| Ok(()),
++                |line| visited.push(line.to_string()),
++            )
+             .expect("execute function tag");
+         assert_eq!(executed, 1);
+         assert_eq!(visited, ["known command"]);
+
+         assert_eq!(
+             manager
+-                .visit_function_lines("test:missing", |_| {})
++                .visit_function_lines("test:missing", None, |_| Ok(()), |_| {})
+                 .expect_err("unknown function must fail"),
+             "Unknown function: test:missing"
+         );
+         assert_eq!(
+             manager
+-                .visit_function_lines("#test:missing", |_| {})
++                .visit_function_lines("#test:missing", None, |_| Ok(()), |_| {})
+                 .expect_err("unknown function tag must fail"),
+             "Unknown function tag: #test:missing"
+         );

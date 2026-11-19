@@ -875,6 +875,18 @@ mod tests {
             "datapack_startup",
             "# comment\n$say $(value)\n",
         );
+        profile.resolve(scratch.path(), None, false).unwrap();
+        let resource = fabric_worldgen(&mods.join("startup.jar")).unwrap().unwrap();
+        assert_eq!(
+            resource.functions.bodies["example:setup"],
+            ["$say $(value)"]
+        );
+
+        write(
+            "startup.jar",
+            "datapack_startup",
+            "# comment\n$say $(value\n",
+        );
         let error = profile.resolve(scratch.path(), None, false).err().unwrap();
         assert!(
             error.to_string().contains(&format!("{entry}:2: macro")),
