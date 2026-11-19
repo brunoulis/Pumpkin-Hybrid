@@ -61,6 +61,8 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 
 ## 4. Consumo, rendimiento y publicación
 
+Con cuatro mods, dos plugins y once módulos nativos en caché, diferir las lecturas de clases del compilador redujo la mediana de arranque de 1,36 a 1,17 s en el binario de depuración. [Medición del arranque](PERFORMANCE.md#reutilización-de-módulos-en-el-arranque-del-perfil-completo)
+
 Comparar el motor nativo con Fabric, Paper y Arclight bajo el mismo hardware, escenario, versión y carga en la medida en que los perfiles permitan equivalencia. Registrar TPS, MSPT y percentiles, CPU, RSS, asignaciones, pausas de GC o gestión equivalente, arranque, coste del runtime y tiempos de compilación y caché. Probar comportamiento y persistencia con la misma carga. El [banco de pruebas](PERFORMANCE.md) ya registra el coste fijo de los perfiles de referencia y de los dos perfiles AOT con la caché caliente.
 
 El perfil nativo de contenido se midió con 64 redes y 512 tramos contra Fabric 26.3, importando los mismos mundos. Los 64 depósitos recibieron la misma energía por tick. Pumpkin usó 90,8 MiB y 1,12 ms por tick. Fabric usó 699,1 MiB y 0,80 ms por tick. El perfilado permitió bajar Pumpkin a 0,86 ms por tick en una comparación posterior de dos binarios nativos. Con un cliente Fabric conectado y 512 tramos activos, Pumpkin registró 119,3 MiB de RSS y 0,97 ms por tick frente a 756,0 MiB y 1,10 ms de Fabric. Los 64 depósitos recibieron las mismas 2.040 unidades en 204 ticks en cada una de las tres rondas por servidor. [Resultados con un cliente](PERFORMANCE.md#redes-de-estaño-con-un-cliente-fabric-conectado)

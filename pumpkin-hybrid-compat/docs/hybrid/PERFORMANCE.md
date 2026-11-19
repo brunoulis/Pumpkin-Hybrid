@@ -156,3 +156,16 @@ La segunda serie mantuvo el equipo, la afinidad, las ventanas de diez segundos y
 | Fabric Java, 0 redes | 10,312 | 773,3 | 777,6 | 16,8 | 0,60 | 0,40 | 1,20 | 5,90 |
 | Pumpkin AOT, 64 redes | 0,503 | 116,7 | 118,5 | 6,5 | 1,19 | 1,19 | 1,38 | 1,65 |
 | Fabric Java, 64 redes | 10,112 | 734,1 | 759,8 | 22,2 | 1,10 | 1,00 | 2,00 | 5,40 |
+
+## Reutilización de módulos en el arranque del perfil completo
+
+Se comparó el cambio de caché con `d94a8e67f` en el mismo Intel Core i7-9750H y con Rust 1.100.0 en modo de depuración. Cada uno de los siete pares alternados arrancó una copia del mismo mundo Anvil con cuatro mods Fabric, dos plugins Bukkit y las entradas de caché correspondientes a su binario. Se midió desde el lanzamiento de `run-content-aot` hasta `FABRIC_EXPERIMENT_READY`, sin clientes, con `RAYON_NUM_THREADS=4`. Los catorce arranques cargaron los once ELF sin regenerarlos y se apagaron hasta completar el guardado.
+
+| Versión | Arranque (s) | CPU acumulada del proceso principal (ms) | RSS al anunciar disponibilidad (MiB) |
+| --- | ---: | ---: | ---: |
+| Anterior | 1,362 | 1 300 | 121,1 |
+| Lectura diferida de clases | 1,168 | 1 110 | 118,8 |
+
+La tabla muestra las medianas de las siete pasadas por binario. La medición incluye la comprobación de JAR y dependencias del lanzador. Las cifras de RSS corresponden al final del arranque. Los resultados de carga durante el juego se recogen en el ensayo de redes.
+
+Los once ELF regenerados coincidieron byte por byte con los del host anterior. Con un cliente Fabric se verificaron la colocación de la olla, los permisos de CommandBlocker y los teletransportes. Al reabrir ese mundo, el host recuperó la olla y el hogar y reutilizó los once módulos, con un `PATH` que solo contenía `sha256sum`.

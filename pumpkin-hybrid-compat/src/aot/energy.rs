@@ -45,7 +45,7 @@ pub fn prepare_energy_transfer(jar: &Path, cache: &Path) -> Result<PreparedEnerg
         jar,
         cache,
         include_bytes!("energy.rs"),
-        |file| {
+        super::compile_only(|file| {
             let mut archive = zip::ZipArchive::new(file)?;
             let energy = bytecode::read_entry(&mut archive, EMBEDDED_JAR, 1024 * 1024)?;
             // shortcut: only the pinned Team Reborn Energy API is lowered for this host contract.
@@ -53,7 +53,7 @@ pub fn prepare_energy_transfer(jar: &Path, cache: &Path) -> Result<PreparedEnerg
                 return Err(format!("{EMBEDDED_JAR}: fuera del perfil de energía 5.0.0").into());
             }
             Ok(energy)
-        },
+        }),
         emit,
         |path, _| {
             let library = native::load_library(path)?;

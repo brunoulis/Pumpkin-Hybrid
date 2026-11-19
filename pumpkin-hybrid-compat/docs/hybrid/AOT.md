@@ -87,6 +87,8 @@ PUMPKIN_AOT_TEST_JAR=/ruta/teleport_commands-merged-26.3-v1.3.5.jar \
 
 El ABI del piloto usa un indicador de referencia presente, las tres componentes del valor y un área de salida de tres enteros. `BlockPos` se verifica como objeto sin inicializar en la pila y se materializa como esos enteros. Se verifica que el inicializador estático del JAR se limita a un conjunto privado de cadenas que el método seleccionado no usa. Quedan pendientes la inicialización Java general y los objetos gestionados. La caché usa directorios locales de confianza y comprueba hash y versión antes de cargar. El módulo sigue siendo código máquina con los permisos del proceso.
 
+La clave de la caché cubre el SHA-256 del JAR completo, el compilador, el ABI y la configuración de CPU. Tras verificar el manifiesto y el ELF bajo el bloqueo de esa clave, el arranque omite las clases que solo necesita el compilador. Farmer’s Delight y Tech Reborn siguen leyendo los datos de clase que usa el host durante el juego. Se comprueba si el archivo del JAR cambió durante su lectura para evitar publicar un módulo con una clave anterior. [Medición del arranque](PERFORMANCE.md#reutilización-de-módulos-en-el-arranque-del-perfil-completo)
+
 ### Integración con el servidor Pumpkin
 
 El crate `pumpkin-hybrid-host` inicia `PumpkinServer` y registra un adaptador con `PluginLoader` y `Context::register_command`. La preparación y el enlace se completan antes de arrancar el motor. El comando entrega la posición del contexto de Pumpkin al ELF y publica el resultado en el chat o la consola. El adaptador mantiene la biblioteca en memoria mientras el comando puede ejecutarse. Una prueba elimina las copias del JAR y la caché tras preparar el módulo y comprueba que las llamadas siguen funcionando.

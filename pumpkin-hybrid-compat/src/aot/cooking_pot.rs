@@ -158,7 +158,7 @@ pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPo
             include_str!("flow.rs")
         )
         .as_bytes(),
-        |file| {
+        |file, cache_hit| {
             let mut archive = zip::ZipArchive::new(file)?;
             let bytes = bytecode::read_entry(&mut archive, ENTRY, 128 * 1024)?;
             // shortcut: pin the class while world queries and Java objects are supplied by the host.
@@ -167,6 +167,9 @@ pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPo
                     "{ENTRY}: fuera del perfil Farmer’s Delight Refabricated 26.3-3.6.30"
                 )
                 .into());
+            }
+            if cache_hit {
+                return Ok(bytes);
             }
             let menu_class = bytecode::read_entry(&mut archive, MENU_ENTRY, 128 * 1024)?;
             if digest(menu_class.as_slice())? != MENU_HASH {

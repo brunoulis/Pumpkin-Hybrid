@@ -125,7 +125,7 @@ pub fn prepare_world_spawn(jar: &Path, cache: &Path) -> Result<PreparedWorldSpaw
         jar,
         cache,
         include_bytes!("world_spawn.rs"),
-        |file| {
+        |file, _| {
             let mut archive = zip::ZipArchive::new(file)?;
             let bytes = bytecode::read_entry(&mut archive, CLASS_ENTRY, 64 * 1024)?;
             // shortcut: the first lowering verifies the exact command class until its

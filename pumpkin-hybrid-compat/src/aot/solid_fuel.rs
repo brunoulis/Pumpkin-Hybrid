@@ -113,12 +113,15 @@ pub fn prepare_solid_fuel(jar: &Path, cache: &Path) -> Result<PreparedSolidFuel>
                 include_str!("solid_fuel/redstone.rs")
             )
             .as_bytes(),
-            |file| {
+            |file, cache_hit| {
                 let mut archive = zip::ZipArchive::new(file)?;
                 let class = bytecode::read_entry(&mut archive, ENTRY, 128 * 1024)?;
                 // shortcut: target the original class while Java object and energy APIs are host contracts.
                 if digest(class.as_slice())? != HASH {
                     return Err(format!("{ENTRY}: fuera del perfil Tech Reborn 6.2.1").into());
+                }
+                if cache_hit {
+                    return Ok(class);
                 }
                 let nested = "META-INF/jars/RebornCore-6.2.1.jar";
                 let reborn = bytecode::read_entry(&mut archive, nested, 4 * 1024 * 1024)?;

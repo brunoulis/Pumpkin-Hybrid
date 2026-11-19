@@ -92,7 +92,7 @@ pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
         jar,
         cache,
         concat!(include_str!("clumps.rs"), include_str!("fabric_mixins.rs")).as_bytes(),
-        |file| {
+        super::compile_only(|file| {
             let mut archive = zip::ZipArchive::new(file)?;
             let bytes = orb_mixin(&mut archive)?;
             if bytecode::read_entry(&mut archive, PLATFORM_SERVICE, 256)?.trim_ascii()
@@ -116,7 +116,7 @@ pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
                 }
             }
             Ok(bytes)
-        },
+        }),
         emit,
         |path, _| {
             let library = native::load_library(path)?;

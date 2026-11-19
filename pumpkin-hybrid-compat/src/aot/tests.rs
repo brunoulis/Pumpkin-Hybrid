@@ -6,6 +6,119 @@ use std::{
 };
 
 #[test]
+fn warm_artifact_skips_compiler_input_and_revalidates_a_changed_jar() {
+    let scratch = tempfile::tempdir().unwrap();
+    let jar = scratch.path().join("mod.jar");
+    let cache = scratch.path().join("cache");
+    let calls = std::cell::Cell::new(0);
+    let prepare = |expected: &[u8]| {
+        super::prepare_cached(
+            &jar,
+            &cache,
+            b"test-compile-only",
+            super::compile_only(|file| {
+                use std::io::Read;
+
+                calls.set(calls.get() + 1);
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                assert_eq!(&bytes, expected);
+                Ok(bytes)
+            }),
+            |bytes, target| {
+                assert_eq!(bytes, expected);
+                Ok(super::native::new_module(target)?.finish().emit()?)
+            },
+            |path, _| super::native::load_library(path),
+        )
+        .unwrap()
+    };
+    fs::write(&jar, b"original").unwrap();
+    let (library, module, hit) = prepare(b"original");
+    drop(library);
+    assert!(!hit);
+    let (library, same_module, hit) = prepare(b"original");
+    drop(library);
+    assert!(hit && same_module == module);
+    assert_eq!(calls.get(), 1);
+
+    fs::write(&module, b"damaged").unwrap();
+    let (library, _, hit) = prepare(b"original");
+    drop(library);
+    assert!(!hit);
+    assert_eq!(calls.get(), 2);
+
+    fs::write(&jar, b"changed!").unwrap();
+    let (_, new_module, hit) = prepare(b"changed!");
+    assert!(!hit);
+    assert_ne!(module, new_module);
+    assert_eq!(calls.get(), 3);
+}
+
+#[test]
+fn warm_cache_loads_the_same_artifact_if_its_directory_alias_changes() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let jar = scratch.path().join("mod.jar");
+    let cache = scratch.path().join("original");
+    let alias = scratch.path().join("alias");
+    let other = scratch.path().join("other");
+    fs::write(&jar, b"original").unwrap();
+    fs::create_dir(&other).unwrap();
+    symlink(&cache, &alias).unwrap();
+    let (_, module, hit) = super::prepare_cached(
+        &jar,
+        &cache,
+        b"test-cache-alias",
+        |_, _| Ok(Vec::new()),
+        |_, target| Ok(super::native::new_module(target)?.finish().emit()?),
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    assert!(!hit);
+
+    let (_, actual, hit) = super::prepare_cached(
+        &jar,
+        &alias,
+        b"test-cache-alias",
+        |_, hit| {
+            assert!(hit);
+            fs::remove_file(&alias)?;
+            symlink(&other, &alias)?;
+            Ok(Vec::new())
+        },
+        |_, _| panic!("a cache hit reached the compiler"),
+        |path, _| super::native::load_library(path),
+    )
+    .unwrap();
+    assert!(hit);
+    assert_eq!(actual, module);
+}
+
+#[test]
+fn cache_refuses_to_publish_if_the_original_input_changes_while_reading() {
+    let scratch = tempfile::tempdir().unwrap();
+    let jar = scratch.path().join("mod.jar");
+    let cache = scratch.path().join("cache");
+    fs::write(&jar, b"original").unwrap();
+    let error = super::prepare_cached(
+        &jar,
+        &cache,
+        b"test-mutating-input",
+        |_, _| {
+            fs::write(&jar, b"same-len")?;
+            Ok(Vec::new())
+        },
+        |_, _| panic!("changed input reached the compiler"),
+        |_, _| -> super::Result<()> { panic!("changed input reached the loader") },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("JAR cambió"));
+    assert!(!cache.exists());
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_FARMERS_JAR to Farmer's Delight Refabricated 26.3-3.6.30"]
 fn farmers_recipes_preserve_original_inputs_and_defaults() {
     let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_FARMERS_JAR").unwrap());

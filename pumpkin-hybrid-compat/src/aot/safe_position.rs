@@ -121,7 +121,7 @@ pub fn prepare_safe_position(jar: &Path, cache: &Path) -> Result<PreparedSafePos
             include_str!("flow.rs")
         )
         .as_bytes(),
-        bytecode::read_class,
+        |file, _| bytecode::read_class(file),
         compiler::emit,
         |path, bytes| {
             let class = cafebabe::parse_class(bytes)?;

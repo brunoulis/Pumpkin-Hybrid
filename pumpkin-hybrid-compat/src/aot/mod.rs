@@ -35,9 +35,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read, Seek},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 #[cfg(test)]
@@ -75,7 +76,7 @@ pub fn prepare(jar: &Path, cache: &Path) -> Result<PreparedModule> {
         jar,
         cache,
         b"teleport-block-position",
-        bytecode::read_class,
+        compile_only(|file| bytecode::read_class(file)),
         |class, target| native::emit(&bytecode::translate(class)?, target),
         |path, _| native::CompiledMethod::load(path),
     )?;
@@ -86,29 +87,47 @@ pub fn prepare(jar: &Path, cache: &Path) -> Result<PreparedModule> {
     })
 }
 
+fn compile_only(
+    read: impl FnOnce(&mut File) -> Result<Vec<u8>>,
+) -> impl FnOnce(&mut File, bool) -> Result<Vec<u8>> {
+    |archive, cache_hit| {
+        if cache_hit {
+            Ok(Vec::new())
+        } else {
+            read(archive)
+        }
+    }
+}
+
 fn prepare_cached<T>(
     jar: &Path,
     cache: &Path,
     profile: &[u8],
-    read_class: impl FnOnce(File) -> Result<Vec<u8>>,
+    read_class: impl FnOnce(&mut File, bool) -> Result<Vec<u8>>,
     emit: impl FnOnce(&[u8], Arc<dyn TargetIsa>) -> Result<Vec<u8>>,
     load: impl FnOnce(&Path, &[u8]) -> Result<T>,
 ) -> Result<(T, PathBuf, bool)> {
     let mut archive = File::open(jar)?;
+    let original_metadata = archive.metadata()?;
     let jar_hash = digest(&mut archive)?;
     archive.rewind()?;
-    let class = read_class(archive)?;
     let target = native::target()?;
 
-    let mut key = Sha256::new();
-    key.update(native::ABI_VERSION.to_le_bytes());
-    key.update(include_bytes!("../../Cargo.lock"));
+    static COMPILER_PREFIX: OnceLock<Sha256> = OnceLock::new();
+    let mut key = COMPILER_PREFIX
+        .get_or_init(|| {
+            let mut hash = Sha256::new();
+            hash.update(native::ABI_VERSION.to_le_bytes());
+            hash.update(include_bytes!("../../Cargo.lock"));
+            hash.update(include_bytes!("bytecode.rs"));
+            hash.update(include_bytes!("native.rs"));
+            hash.update(include_bytes!("mod.rs"));
+            hash
+        })
+        .clone();
     key.update(Sha256::digest(profile));
-    key.update(include_bytes!("bytecode.rs"));
-    key.update(include_bytes!("native.rs"));
-    key.update(include_bytes!("mod.rs"));
+    // The complete original archive also covers every derived class and embedded JAR.
     key.update(jar_hash.as_bytes());
-    key.update(Sha256::digest(&class));
     key.update(target.flags().to_string());
     key.update(target.triple().to_string());
     for flag in target.isa_flags() {
@@ -116,20 +135,37 @@ fn prepare_cached<T>(
     }
     let key = digest_hex(key);
 
-    fs::create_dir_all(cache)?;
-    let directory = cache.canonicalize()?.join(&key);
-    fs::create_dir_all(&directory)?;
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(directory.join(".lock"))?;
-    lock.lock()?;
-
+    let directory = cache.join(&key);
+    let existing_entry = directory
+        .try_exists()?
+        .then(|| open_cache_entry(&directory, &key))
+        .transpose()?;
+    let cache_hit = existing_entry.as_ref().is_some_and(|(_, _, hit)| *hit);
+    let class = read_class(&mut archive, cache_hit)?;
+    let metadata = archive.metadata()?;
+    // Replace an installed JAR atomically. In-place edits observed during hashing or
+    // class extraction must not publish code or metadata under the earlier fingerprint.
+    if metadata.len() != original_metadata.len()
+        || (metadata.mtime(), metadata.mtime_nsec())
+            != (original_metadata.mtime(), original_metadata.mtime_nsec())
+        || (metadata.ctime(), metadata.ctime_nsec())
+            != (original_metadata.ctime(), original_metadata.ctime_nsec())
+    {
+        return Err(format!(
+            "El JAR cambió durante la preparación AOT: {}",
+            jar.display()
+        )
+        .into());
+    }
+    let (directory, _lock, cache_hit) = match existing_entry {
+        Some(entry) => entry,
+        None => {
+            fs::create_dir_all(&directory)?;
+            // Another process may have published the same module while we read its input.
+            open_cache_entry(&directory, &key)?
+        }
+    };
     let module = directory.join("module.so");
-    let manifest = directory.join("manifest");
-    let cache_hit = has_valid_artifact(&module, &manifest, &key)?;
     if !cache_hit {
         let generated = emit(&class, target)?;
         let staging = tempfile::tempdir_in(&directory)?;
@@ -149,10 +185,27 @@ fn prepare_cached<T>(
         let declaration = staging.path().join("manifest");
         fs::write(&declaration, manifest_text(&key, &hash))?;
         fs::rename(library, &module)?;
-        fs::rename(declaration, &manifest)?;
+        fs::rename(declaration, directory.join("manifest"))?;
     }
 
     Ok((load(&module, &class)?, module, cache_hit))
+}
+
+fn open_cache_entry(directory: &Path, key: &str) -> Result<(PathBuf, File, bool)> {
+    let directory = directory.canonicalize()?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join(".lock"))?;
+    lock.lock()?;
+    let hit = has_valid_artifact(
+        &directory.join("module.so"),
+        &directory.join("manifest"),
+        key,
+    )?;
+    Ok((directory, lock, hit))
 }
 
 fn has_valid_artifact(library: &Path, manifest: &Path, key: &str) -> Result<bool> {

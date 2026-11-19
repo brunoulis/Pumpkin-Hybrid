@@ -62,7 +62,7 @@ pub fn prepare_cable_tick(jar: &Path, cache: &Path) -> Result<PreparedCableTick>
         jar,
         cache,
         concat!(include_str!("cable.rs"), include_str!("../energy.rs")).as_bytes(),
-        |file| {
+        crate::aot::compile_only(|file| {
             let mut archive = zip::ZipArchive::new(file)?;
             let class = bytecode::read_entry(&mut archive, ENTRY, 16 * 1024)?;
             // shortcut: pin the scheduler until its Fabric transaction callbacks can be linked.
@@ -72,7 +72,7 @@ pub fn prepare_cable_tick(jar: &Path, cache: &Path) -> Result<PreparedCableTick>
                 );
             }
             Ok(class)
-        },
+        }),
         emit,
         |path, _| {
             let library = native::load_library(path)?;

@@ -74,7 +74,7 @@ pub fn prepare_homes(jar: &Path, cache: &Path) -> Result<PreparedHomes> {
         jar,
         cache,
         include_bytes!("homes.rs"),
-        |file| {
+        |file, _| {
             let mut zip = zip::ZipArchive::new(file)?;
             let bytes = bytecode::read_entry(&mut zip, ENTRY, 128 * 1024)?;
             // shortcut: pin the command graph until Brigadier registration and the remaining methods are lowered.

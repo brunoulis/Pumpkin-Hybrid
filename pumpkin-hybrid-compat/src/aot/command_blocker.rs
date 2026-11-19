@@ -114,7 +114,7 @@ pub fn prepare_command_blocker(jar: &Path, cache: &Path) -> Result<PreparedComma
         jar,
         cache,
         include_bytes!("command_blocker.rs"),
-        |file| {
+        |file, _| {
             let mut bytes = Vec::new();
             file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
             // shortcut: the listener and its config/lifecycle dependencies are fixed to this release.

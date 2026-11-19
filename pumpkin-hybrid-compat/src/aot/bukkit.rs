@@ -173,7 +173,7 @@ pub fn prepare_bukkit(jar: &Path, cache: &Path) -> Result<PreparedBukkit> {
         jar,
         cache,
         include_bytes!("bukkit.rs"),
-        |archive| {
+        |archive, _| {
             let mut archive = zip::ZipArchive::new(archive)?;
             if archive.file_names().any(|name| name == "paper-plugin.yml") {
                 return Err("El perfil Bukkit AOT no admite paper-plugin.yml".into());
