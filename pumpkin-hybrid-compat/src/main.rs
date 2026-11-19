@@ -1,6 +1,8 @@
 use pumpkin_hybrid_compat::Result;
 #[cfg(target_os = "linux")]
 use pumpkin_hybrid_compat::aot;
+#[cfg(target_os = "linux")]
+use std::net::{IpAddr, SocketAddr};
 use std::{
     env,
     fs::{self, File},
@@ -134,31 +136,17 @@ fn execute() -> Result<()> {
         ["run-content-aot", instance, binary, port, options @ ..] => {
             use std::os::unix::process::CommandExt;
 
-            const USAGE: &str = "Uso: run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--demo | --reload]";
-            let (custom_plugin, mode) = match options {
-                [] => (None, Some("--play")),
-                ["--demo"] => (None, None),
-                ["--reload"] => (None, Some("--reload")),
-                ["--bukkit", jar] if !jar.is_empty() && !jar.starts_with("--") => {
-                    (Some(*jar), Some("--play"))
-                }
-                ["--bukkit", jar, mode] | [mode, "--bukkit", jar]
-                    if !jar.is_empty() && !jar.starts_with("--") =>
-                {
-                    match *mode {
-                        "--demo" => (Some(*jar), None),
-                        "--reload" => (Some(*jar), Some("--reload")),
-                        _ => return Err(USAGE.into()),
-                    }
-                }
-                _ => return Err(USAGE.into()),
+            let options = ContentOptions::parse(options)?;
+            let port = port
+                .parse::<std::num::NonZeroU16>()
+                .map_err(|_| CONTENT_USAGE)?;
+            let endpoint = match options.listen {
+                Some(ip) => SocketAddr::new(ip, port.get()).to_string(),
+                None => port.to_string(),
             };
-            if !port.parse::<u16>().is_ok_and(|port| port != 0) {
-                return Err(USAGE.into());
-            }
             let instance = Path::new(instance).canonicalize()?;
-            let plan =
-                content_profile::ContentProfile::load()?.resolve(&instance, custom_plugin)?;
+            let plan = content_profile::ContentProfile::load()?
+                .resolve(&instance, options.custom_plugin)?;
             let mut process = Command::new(Path::new(binary).canonicalize()?);
             process
                 .current_dir(&instance)
@@ -175,8 +163,8 @@ fn execute() -> Result<()> {
             if let Some(teleport) = plan.teleport {
                 process.arg("--teleport-commands").arg(teleport);
             }
-            process.args(mode);
-            process.args(["--serve", port]);
+            process.args(options.mode);
+            process.args(["--serve", &endpoint]);
             return Err(process.exec().into());
         }
         #[cfg(target_os = "linux")]
@@ -314,7 +302,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | prepare-content-client <directorio-cliente> | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | prepare-content-client <directorio-cliente> | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }
@@ -326,6 +314,51 @@ fn execute() -> Result<()> {
 struct AotOptions {
     command_blocker: bool,
     clumps: bool,
+}
+
+#[cfg(target_os = "linux")]
+const CONTENT_USAGE: &str = "Uso: run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload]";
+
+#[cfg(target_os = "linux")]
+struct ContentOptions<'a> {
+    custom_plugin: Option<&'a str>,
+    mode: Option<&'static str>,
+    listen: Option<IpAddr>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> ContentOptions<'a> {
+    fn parse(args: &[&'a str]) -> Result<Self> {
+        let mut options = Self {
+            custom_plugin: None,
+            mode: Some("--play"),
+            listen: None,
+        };
+        let mut args = args.iter().copied();
+        while let Some(flag) = args.next() {
+            match flag {
+                "--bukkit" if options.custom_plugin.is_none() => {
+                    options.custom_plugin = Some(
+                        args.next()
+                            .filter(|jar| !jar.is_empty() && !jar.starts_with("--"))
+                            .ok_or(CONTENT_USAGE)?,
+                    );
+                }
+                "--listen" if options.listen.is_none() && options.mode == Some("--play") => {
+                    options.listen = Some(args.next().ok_or(CONTENT_USAGE)?.parse().map_err(|_| {
+                        "--listen requiere una dirección IPv4 o IPv6. El puerto se indica por separado."
+                    })?);
+                }
+                "--demo" | "--reload"
+                    if options.mode == Some("--play") && options.listen.is_none() =>
+                {
+                    options.mode = (flag == "--reload").then_some("--reload");
+                }
+                _ => return Err(CONTENT_USAGE.into()),
+            }
+        }
+        Ok(options)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -471,6 +504,33 @@ mod tests {
         assert!(!original.clumps && !original.command_blocker);
         assert!(AotOptions::parse(&["--clumps", "--clumps"]).is_err());
         assert!(AotOptions::parse(&["--fabric"]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn content_listen_requires_play_and_accepts_both_ip_families() {
+        let local = ContentOptions::parse(&["--bukkit", "plugin.jar"]).unwrap();
+        assert!(local.listen.is_none());
+        assert_eq!(local.mode, Some("--play"));
+        let online = ContentOptions::parse(&["--bukkit", "plugin.jar", "--listen", "::"]).unwrap();
+        assert_eq!(online.custom_plugin, Some("plugin.jar"));
+        assert_eq!(online.listen, Some(std::net::Ipv6Addr::UNSPECIFIED.into()));
+        assert_eq!(
+            ContentOptions::parse(&["--listen", "192.0.2.1"])
+                .unwrap()
+                .listen,
+            Some(std::net::Ipv4Addr::new(192, 0, 2, 1).into())
+        );
+        for bad in [
+            &["--listen"][..],
+            &["--listen", "localhost"],
+            &["--listen", "127.0.0.1:25565"],
+            &["--demo", "--listen", "127.0.0.1"],
+            &["--listen", "127.0.0.1", "--reload"],
+            &["--listen", "::", "--listen", "::1"],
+        ] {
+            assert!(ContentOptions::parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

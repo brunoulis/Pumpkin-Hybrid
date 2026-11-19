@@ -17,6 +17,8 @@ use pumpkin_world::chunk::io::converter::{RegionFormat, parse_region_file_name};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::ErrorKind,
+    net::SocketAddr,
+    num::NonZeroU16,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -37,6 +39,45 @@ pub struct Demo {
     pub block: &'static Block,
     pub generator: Option<&'static Block>,
     pub reload: bool,
+}
+
+pub enum Listen {
+    Local(NonZeroU16),
+    Online(SocketAddr),
+}
+
+impl Listen {
+    pub fn parse(value: &str, play: bool) -> Result<Self> {
+        if let Ok(port) = value.parse::<NonZeroU16>() {
+            return Ok(Self::Local(port));
+        }
+        if play
+            && let Ok(address) = value.parse::<SocketAddr>()
+            && address.port() != 0
+        {
+            return Ok(Self::Online(address));
+        }
+        Err("El modo local requiere un puerto válido. La escucha autenticada requiere --play y una dirección IP con puerto.".into())
+    }
+
+    pub fn configure(self, config: &mut PumpkinConfig) {
+        let java = &mut config.advanced.networking.java;
+        java.enabled = true;
+        match self {
+            Self::Local(port) => {
+                java.address = ([127, 0, 0, 1], port.get()).into();
+                java.online_mode = false;
+                java.encryption = false;
+            }
+            Self::Online(address) => {
+                java.address = address;
+                java.online_mode = true;
+                java.encryption = true;
+                java.authentication.enabled = true;
+                config.advanced.networking.proxy = Default::default();
+            }
+        }
+    }
 }
 
 pub fn prepare_world(config: &BasicConfiguration, demo_reload: Option<bool>) -> Result<File> {
@@ -166,8 +207,9 @@ pub async fn run(
     mut config: PumpkinConfig,
     demo: Option<Demo>,
     extensions: Extensions,
-    port: u16,
+    listen: Listen,
 ) -> Result<()> {
+    listen.configure(&mut config);
     let check_enabled = |name: &str| {
         if !config.advanced.plugins.enabled
             || config
@@ -223,11 +265,6 @@ pub async fn run(
     );
     install_fabric_registry_payload(payload.into_boxed_slice())?;
 
-    // This test instance only accepts local Java clients.
-    config.advanced.networking.java.enabled = true;
-    config.advanced.networking.java.address = ([127, 0, 0, 1], port).into();
-    config.advanced.networking.java.online_mode = false;
-    config.advanced.networking.java.encryption = false;
     config.advanced.networking.bedrock.enabled = false;
     config.advanced.networking.query.enabled = false;
     config.advanced.networking.lan_broadcast.enabled = false;
@@ -360,6 +397,45 @@ fn registry_payload(has_generator: bool) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listen_keeps_local_trials_and_requires_direct_authentication_on_other_binds() {
+        let mut config = PumpkinConfig::default();
+        config.advanced.networking.java.motd = "compat".into();
+        config.advanced.networking.java.authentication.enabled = false;
+        config.advanced.networking.proxy.enabled = true;
+        config.advanced.networking.proxy.bungeecord.enabled = true;
+        config.advanced.networking.proxy.velocity.enabled = true;
+        config.advanced.networking.proxy.vine.enabled = true;
+
+        Listen::parse("25593", false)
+            .unwrap()
+            .configure(&mut config);
+        let java = &config.advanced.networking.java;
+        assert_eq!(
+            java.address,
+            "127.0.0.1:25593".parse::<SocketAddr>().unwrap()
+        );
+        assert!(!java.online_mode && !java.encryption);
+
+        Listen::parse("[::1]:25594", true)
+            .unwrap()
+            .configure(&mut config);
+        let java = &config.advanced.networking.java;
+        assert_eq!(java.address, "[::1]:25594".parse::<SocketAddr>().unwrap());
+        assert!(java.enabled && java.online_mode && java.encryption && java.authentication.enabled);
+        let proxy = &config.advanced.networking.proxy;
+        assert!(
+            !proxy.enabled
+                && !proxy.bungeecord.enabled
+                && !proxy.velocity.enabled
+                && !proxy.vine.enabled
+        );
+        assert_eq!(java.motd, "compat");
+        assert!(Listen::parse("0.0.0.0:25595", false).is_err());
+        assert!(Listen::parse("0.0.0.0:0", true).is_err());
+        assert!(Listen::parse("0", true).is_err());
+    }
 
     #[test]
     fn play_accepts_anvil_and_rejects_regions_pumpkin_would_convert() {

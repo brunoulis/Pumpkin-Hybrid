@@ -401,7 +401,7 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--reload | --play] [--serve <puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--reload | --play] [--serve <puerto | IP:puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
         args.next();
@@ -433,23 +433,21 @@ async fn main() -> Result<()> {
     };
     let reload = args.next_if(|arg| arg == "--reload").is_some();
     let play = !reload && args.next_if(|arg| arg == "--play").is_some();
-    let port = match args.next() {
+    let listen = match args.next() {
         None => None,
         Some(flag) if flag == "--serve" => {
-            let port = args
+            let endpoint = args
                 .next()
                 .and_then(|value| value.into_string().ok())
-                .and_then(|value| value.parse::<u16>().ok())
-                .filter(|port| *port != 0)
                 .ok_or(usage)?;
             if args.next().is_some() {
                 return Err(usage.into());
             }
-            Some(port)
+            Some(serve::Listen::parse(&endpoint, play)?)
         }
         _ => return Err(usage.into()),
     };
-    if port.is_none()
+    if listen.is_none()
         && (play || bukkit_jar.is_some() || blocker_jar.is_some() || teleport_jar.is_some())
     {
         return Err(usage.into());
@@ -522,7 +520,7 @@ async fn main() -> Result<()> {
 
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);
-    if let Some(port) = port {
+    if let Some(listen) = listen {
         serve::stop_on_signal()?;
         return serve::run(
             config,
@@ -538,7 +536,7 @@ async fn main() -> Result<()> {
                 teleport: teleport_jar,
                 generator: generator_jar,
             },
-            port,
+            listen,
         )
         .await;
     }
