@@ -25,6 +25,8 @@ pub struct CookingRecipe {
     recipe_type: String,
     #[serde(rename = "cookingtime", default = "default_duration")]
     pub duration: i32,
+    #[serde(default)]
+    pub experience: f32,
     ingredients: Vec<Ingredient>,
     pub result: CookingStack,
     pub container: Option<CookingStack>,
@@ -77,6 +79,8 @@ impl CookingRecipes {
             if recipe.recipe_type != "farmersdelight:cooking"
                 || !(1..=MAX_INPUTS).contains(&recipe.ingredients.len())
                 || !recipe.ingredients.iter().all(Ingredient::supported)
+                || !recipe.experience.is_finite()
+                || recipe.experience < 0.0
                 || !recipe.result.valid()
                 || recipe
                     .container

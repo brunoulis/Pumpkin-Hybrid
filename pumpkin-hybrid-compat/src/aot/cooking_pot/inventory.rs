@@ -19,6 +19,37 @@ pub struct PotItem<'a> {
 }
 
 impl PreparedCookingPot {
+    /// Computes one award per known recipe and clears the counter after successful validation.
+    pub fn take_experience(
+        &self,
+        nbt: &mut NbtCompound,
+        recipes: &CookingRecipes,
+        mut roll: impl FnMut() -> f64,
+    ) -> Result<Vec<u32>> {
+        let used = match nbt.get(RECIPES) {
+            None => return Ok(Vec::new()),
+            Some(NbtTag::Compound(used)) if used.child_tags.is_empty() => return Ok(Vec::new()),
+            Some(NbtTag::Compound(used)) => used,
+            _ => return Err(format!("Olla: {RECIPES} debe ser un compuesto NBT").into()),
+        };
+        let mut awards = Vec::new();
+        for id in used.child_tags.keys() {
+            let Some(recipe) = recipes.get(id) else {
+                continue;
+            };
+            let count = integer(used, id)?;
+            if count > 0 && recipe.experience > 0.0 {
+                // SAFETY: The emitter exports a pure calculation with these three inputs.
+                let award = unsafe { (self.experience)(count, recipe.experience, roll()) };
+                if award > 0 {
+                    awards.push(award as u32);
+                }
+            }
+        }
+        nbt.put_compound(RECIPES, NbtCompound::new());
+        Ok(awards)
+    }
+
     /// Applies one tick to a recognized cooking pot compound after validating its inputs.
     /// This profile accepts plain stacks and recipes without ingredient remainders.
     pub fn tick_nbt<'a>(

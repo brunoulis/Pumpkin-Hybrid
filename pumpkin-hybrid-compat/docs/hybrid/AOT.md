@@ -380,7 +380,15 @@ El ensayo abre la olla de `5 150 1` con un cliente Fabric. Prepara el inventario
 
 Con el manejador anterior y la misma escena, el primer clic dejó ambos inventarios intactos. El perfil actualizado con Clumps, Farmer’s Delight, Tech Reborn, NoJoinLeaveMessages y CommandBlocker produjo los mismos inventarios que Fabric. Tras guardar, reiniciar y volver a conectar el cliente, el servidor conservó ambos inventarios y reutilizó los siete ELF de caché. El proceso servidor carecía de `libjvm` y `libjli` en ambos arranques.
 
-El alcance cubre el arroz, los cuencos y las pilas simples del ensayo. Quedan los efectos de `CookingPotResultSlot.onTake`, que llama a `onCraftedBy` y concede experiencia y recetas registradas, además del recetario y la automatización del inventario.
+El alcance cubre el arroz, los cuencos y las pilas simples del ensayo.
+
+### Experiencia al retirar el resultado de la olla
+
+El compilador identifica en `CookingPotBlockEntity.splitAndSpawnExperience` la multiplicación en precisión `float`, la parte entera, la comparación de la fracción con una tirada aleatoria y el incremento. Cranelift añade la decisión al ELF de la olla. Las tasas proceden del campo `experience` en las recetas del JAR. Al retirar comida de la ranura 8, el host resuelve `RecipesUsed`, calcula una recompensa por receta conocida y vacía el contador. Pumpkin genera los orbes en la posición del jugador mediante la misma ruta de experiencia que usa Clumps. [Código del módulo](../../src/aot/cooking_pot.rs)
+
+Con una copia Anvil del mundo de referencia de Fabric, el host anterior permitió retirar arroz, conservó `RecipesUsed` y concedió cero puntos. El host actualizado reprodujo los 10 puntos de la primera retirada con cursor, mantuvo el total al retirar la segunda porción y entregó otros 10 con Mayús + clic en la segunda olla. La consola confirmó cuatro arroces en el inventario y los dos contadores vacíos. Tras guardar, reiniciar y reconectar, el jugador conservó los 20 puntos acumulados. Ambos contadores seguían vacíos. El servidor ejecutó siete módulos nativos con los tres mods y dos plugins, sin JVM, y reutilizó los siete archivos en el segundo arranque. [Preparación y resultado en Fabric](REFERENCE.md#experiencia-de-la-olla-en-fabric)
+
+La entrega cubre la retirada con el cursor y Mayús + clic. Quedan el desbloqueo de recetas, `ItemStack.onCraftedBy`, la experiencia al romper la olla, el recetario y la automatización.
 
 ### Generador de combustible sólido
 

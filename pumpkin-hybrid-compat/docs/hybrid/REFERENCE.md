@@ -215,6 +215,12 @@ En Fabric 26.3, con Farmer’s Delight Refabricated 26.3-3.6.30, la olla fría c
 
 La consola confirmó el inventario de la olla `{0: arroz crudo ×64, 6: arroz cocinado ×1, 7: cuencos ×64}` y el del jugador `{1: cuencos ×2, 8: arroz cocinado ×2, 9: arroz crudo ×1}`. Los índices del jugador en NBT son los de su inventario y difieren de los del menú. [Ensayo en Pumpkin](AOT.md#mayús--clic-en-la-olla-de-farmers-delight)
 
+### Experiencia de la olla en Fabric
+
+En el mundo de referencia Fabric 26.3, se colocaron dos ollas frías con dos arroces cocinados en la ranura 8 de cada una. `RecipesUsed` registraba 20 usos de `farmersdelight:cooking/cooked_rice` y 3 de `farmersdelight:cooking/mushroom_stew` por olla. Las tasas del JAR son 0,35 y 1,0 respectivamente. El resultado acumulado fue de 10 puntos de experiencia por olla.
+
+El primer clic derecho en la salida llevó el arroz al cursor y concedió los 10 puntos. Retirar el arroz restante de la misma olla conservó ese total. Mayús + clic en la salida de la segunda olla entregó los otros 10 puntos. El servidor confirmó ambos contadores vacíos, cuatro arroces en el inventario y nivel 2 con 4 puntos. [Ensayo nativo](AOT.md#experiencia-al-retirar-el-resultado-de-la-olla)
+
 ## Transiciones del generador de Tech Reborn
 
 Se probaron tres generadores de combustible sólido sin máquinas conectadas en Fabric 26.3 con los tres JAR fijados. La configuración generada por Tech Reborn establece 10 unidades de energía por tick, un búfer de 10.000 y un máximo de transferencia de 32 por tick. Se congeló el mundo con `tick freeze`, se escribió el NBT inicial y se leyó el resultado después de cada `tick step 1`. [JAR y referencia del perfil](#tres-mods-en-una-instancia-fabric-263)

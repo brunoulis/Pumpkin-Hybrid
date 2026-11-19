@@ -20,8 +20,13 @@ fn farmers_recipes_preserve_original_inputs_and_defaults() {
     };
     let rice = recipes.get("farmersdelight:cooking/cooked_rice").unwrap();
     assert_eq!(
-        (rice.duration, rice.result.id.as_str(), rice.result.count),
-        (100, "farmersdelight:cooked_rice", 1)
+        (
+            rice.duration,
+            rice.result.id.as_str(),
+            rice.result.count,
+            rice.experience
+        ),
+        (100, "farmersdelight:cooked_rice", 1, 0.35)
     );
     assert!(rice.matches(&["farmersdelight:rice"], in_tag));
     assert!(!rice.matches(&["farmersdelight:rice", "minecraft:coal"], in_tag));
@@ -246,6 +251,52 @@ fn cooking_pot_nbt_serves_recipes_and_preserves_other_fields() {
             .finish_recipe
     );
     assert_eq!(items(&nbt), [stack(6, "farmersdelight:cooked_rice", 1)]);
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_FARMERS_JAR to Farmer's Delight Refabricated 26.3-3.6.30"]
+fn cooking_pot_collects_experience_once_and_keeps_unrelated_nbt() {
+    use pumpkin_nbt::NbtCompound;
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_FARMERS_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let recipes = super::CookingRecipes::load(&jar).unwrap();
+    for cache_hit in [false, true] {
+        let pot = super::prepare_cooking_pot(&jar, cache.path()).unwrap();
+        assert_eq!(pot.cache_hit, cache_hit);
+        for (roll, expected) in [(0.0, 1), (f64::from(0.35_f32), 0), (0.99, 0)] {
+            let mut nbt = NbtCompound::new();
+            nbt.put_int("CookTime", 0);
+            let mut used = NbtCompound::new();
+            used.put_int("farmersdelight:cooking/cooked_rice", 1);
+            used.put_int("farmersdelight:cooking/mushroom_stew", 3);
+            used.put_int("farmersdelight:cooking/removed_recipe", 50);
+            nbt.put_compound("RecipesUsed", used);
+            let mut awards = pot.take_experience(&mut nbt, &recipes, || roll).unwrap();
+            awards.sort_unstable();
+            assert_eq!(awards, if expected == 0 { vec![3] } else { vec![1, 3] });
+            assert_eq!(nbt.get_int("CookTime"), Some(0));
+            assert!(
+                nbt.get_compound("RecipesUsed")
+                    .unwrap()
+                    .child_tags
+                    .is_empty()
+            );
+            assert!(
+                pot.take_experience(&mut nbt, &recipes, || panic!("cleared"))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let mut nbt = NbtCompound::new();
+        let mut used = NbtCompound::new();
+        used.put_string("farmersdelight:cooking/cooked_rice", "invalid".into());
+        used.put_int("farmersdelight:cooking/mushroom_stew", 3);
+        nbt.put_compound("RecipesUsed", used);
+        let before = nbt.clone();
+        assert!(pot.take_experience(&mut nbt, &recipes, || 0.0).is_err());
+        assert_eq!(nbt, before);
+    }
 }
 
 #[test]

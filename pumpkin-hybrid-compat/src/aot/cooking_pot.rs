@@ -2,7 +2,11 @@ use super::{bytecode, digest, native, prepare_cached};
 use crate::Result;
 use cafebabe::{ClassFile, bytecode::Opcode};
 use cranelift_codegen::{
-    ir::{AbiParam, InstBuilder, MemFlagsData, UserFuncName, condcodes::IntCC, types},
+    ir::{
+        AbiParam, InstBuilder, MemFlagsData, UserFuncName,
+        condcodes::{FloatCC, IntCC},
+        types,
+    },
     isa::TargetIsa,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -26,6 +30,7 @@ const CLASS_HASH: &str = "95616c7f73bdf9d72a224665ca5cf4368cc8e9b0961040085cee6e
 const PROGRESS: &str = "pumpkin_aot_cooking_progress";
 const OUTPUT: &str = "pumpkin_aot_cooking_output";
 const QUICK_MOVE: &str = "pumpkin_aot_cooking_quick_move";
+const EXPERIENCE: &str = "pumpkin_aot_cooking_experience";
 const MENU_ENTRY: &str =
     "vectorwing/farmersdelight/common/block/entity/container/CookingPotMenu.class";
 const MENU_HASH: &str = "3df092760b2dd209b3ce8aba3d9d8a7d2a90abdb818f9b2225c7d50acc124658";
@@ -33,6 +38,7 @@ const MENU_HASH: &str = "3df092760b2dd209b3ce8aba3d9d8a7d2a90abdb818f9b2225c7d50
 type Progress = unsafe extern "C" fn(i32, i32, i32, i32, i32, i32, *mut i32) -> i32;
 type Output = unsafe extern "C" fn(i32, i32, i32) -> i32;
 type QuickMove = unsafe extern "C" fn(i32, i32) -> i32;
+type Experience = unsafe extern "C" fn(i32, f32, f64) -> i32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CookingProgress {
@@ -57,6 +63,7 @@ pub struct PreparedCookingPot {
     progress: Progress,
     output: Output,
     quick_move: QuickMove,
+    experience: Experience,
     slots: [usize; 3],
     remainder_overrides: BTreeMap<String, String>,
     _library: libloading::Library,
@@ -124,7 +131,7 @@ impl PreparedCookingPot {
 
 pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPot> {
     let menu = Cell::new(None);
-    let ((library, progress, output, quick_move, layout), module, cache_hit) = prepare_cached(
+    let ((library, symbols, layout), module, cache_hit) = prepare_cached(
         jar,
         cache,
         include_bytes!("cooking_pot.rs"),
@@ -149,20 +156,23 @@ pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPo
         |path, class| {
             let library = native::load_library(path)?;
             // SAFETY: The export signatures are defined by this module's emitters.
-            let (progress, output, quick_move) = unsafe {
+            let symbols = unsafe {
                 (
                     *library.get::<Progress>(PROGRESS.as_bytes())?,
                     *library.get::<Output>(OUTPUT.as_bytes())?,
                     *library.get::<QuickMove>(QUICK_MOVE.as_bytes())?,
+                    *library.get::<Experience>(EXPERIENCE.as_bytes())?,
                 )
             };
-            Ok((library, progress, output, quick_move, lower(class)?))
+            Ok((library, symbols, lower(class)?))
         },
     )?;
+    let (progress, output, quick_move, experience) = symbols;
     Ok(PreparedCookingPot {
         progress,
         output,
         quick_move,
+        experience,
         slots: layout.slots.map(usize::from),
         remainder_overrides: layout.remainder_overrides,
         _library: library,
@@ -202,6 +212,7 @@ struct CookingConstants {
     decrease: i64,
     minimum: i64,
     reset: i64,
+    experience_increment: i64,
     slots: [u8; 3],
     remainder_overrides: BTreeMap<String, String>,
 }
@@ -281,6 +292,7 @@ fn lower(bytes: &[u8]) -> Result<CookingConstants> {
         decrease,
         minimum,
         reset: value(cook, "processCooking", 38)?,
+        experience_increment: lower_experience(&class)?,
         slots: [slot(4)?, slot(14)?, slot(24)?],
         remainder_overrides: remainder_overrides(&class)?,
     })
@@ -455,13 +467,87 @@ fn emit_quick_move(object: &mut ObjectModule, layout: &MenuLayout) -> Result<()>
 fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>, menu: &MenuLayout) -> Result<Vec<u8>> {
     let constants = lower(bytes)?;
     let mut object = native::new_module(target)?;
-    emit_progress(&mut object, constants)?;
+    emit_progress(&mut object, &constants)?;
     emit_output(&mut object)?;
     emit_quick_move(&mut object, menu)?;
+    emit_experience(&mut object, constants.experience_increment)?;
     Ok(object.finish().emit()?)
 }
 
-fn emit_progress(object: &mut ObjectModule, constants: CookingConstants) -> Result<()> {
+fn lower_experience(class: &ClassFile<'_>) -> Result<i64> {
+    use Opcode::*;
+    let method = "splitAndSpawnExperience";
+    let code = instructions(
+        class,
+        method,
+        "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/phys/Vec3;IF)V",
+    )?;
+    for (offset, owner, name, descriptor) in [
+        (4, "net/minecraft/util/Mth", "floor", "(F)I"),
+        (13, "net/minecraft/util/Mth", "frac", "(F)F"),
+        (25, "java/lang/Math", "random", "()D"),
+        (
+            42,
+            "net/minecraft/world/entity/ExperienceOrb",
+            "award",
+            "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/phys/Vec3;I)V",
+        ),
+    ] {
+        if !matches!(at(code, offset), Some(Invokestatic(member))
+            if bytecode::matches_member(member, owner, descriptor) && member.name_and_type.name == name)
+        {
+            return Err(format!("{CLASS}.{method}@{offset}: se esperaba {owner}.{name}").into());
+        }
+    }
+    match (
+        at(code, 3),
+        at(code, 12),
+        at(code, 31),
+        at(code, 32),
+        at(code, 35),
+    ) {
+        (Some(Fmul), Some(Fmul), Some(Dcmpg), Some(Ifge(6)), Some(Iinc(4, amount @ 1))) => {
+            Ok(i64::from(*amount))
+        }
+        _ => Err(format!("{CLASS}.{method}@35: redondeo incompatible").into()),
+    }
+}
+
+fn emit_experience(object: &mut ObjectModule, increment: i64) -> Result<()> {
+    let config = object.target_config();
+    let mut ctx = object.make_context();
+    ctx.func
+        .signature
+        .params
+        .extend([types::I32, types::F32, types::F64].map(AbiParam::new));
+    ctx.func.signature.returns.push(AbiParam::new(types::I32));
+    let function = object.declare_function(EXPERIENCE, Linkage::Export, &ctx.func.signature)?;
+    ctx.func.name = UserFuncName::user(0, function.as_u32());
+    let mut frontend = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut frontend);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let &[count, experience, roll] = b.block_params(entry) else {
+        unreachable!()
+    };
+    let count = b.ins().fcvt_from_sint(types::F32, count);
+    let product = b.ins().fmul(count, experience);
+    let whole = b.ins().fcvt_to_sint_sat(types::I32, product);
+    let base = b.ins().fcvt_from_sint(types::F32, whole);
+    let fraction = b.ins().fsub(product, base);
+    let fraction = b.ins().fpromote(types::F64, fraction);
+    let round_up = b.ins().fcmp(FloatCC::LessThan, roll, fraction);
+    let bumped = b.ins().iadd_imm_s(whole, increment);
+    let result = b.ins().select(round_up, bumped, whole);
+    b.ins().return_(&[result]);
+    b.seal_all_blocks();
+    b.finalize(config);
+    object.define_function(function, &mut ctx)?;
+    Ok(())
+}
+
+fn emit_progress(object: &mut ObjectModule, constants: &CookingConstants) -> Result<()> {
     let config = object.target_config();
     let mut ctx = object.make_context();
     ctx.func

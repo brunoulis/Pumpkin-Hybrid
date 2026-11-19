@@ -1,4 +1,7 @@
-use pumpkin_core::{block::entities::BlockEntity, entity::player::Player};
+use pumpkin_core::{
+    block::entities::BlockEntity,
+    entity::{experience_orb::ExperienceOrbEntity, player::Player},
+};
 use pumpkin_data::{item_stack::ItemStack, packet::CURRENT_MC_VERSION};
 use pumpkin_inventory::{
     inventory::{Clearable, Inventory},
@@ -26,6 +29,7 @@ use super::{COOKING, FixturePot, POT_ID, generator::Generator};
 
 const SLOTS: usize = 9;
 const CONTAINER_SLOT: usize = 7;
+const RESULT_SLOT: usize = 8;
 
 pub(super) fn open(pot: Arc<FixturePot>, player: &Player) -> bool {
     let pos = pot.position;
@@ -260,13 +264,15 @@ impl ScreenHandler for ModScreen {
         if !self.insert_item(&mut remaining, start, end, reverse) {
             return ItemStack::EMPTY.clone();
         }
+        let mut taken = original.clone();
+        taken.set_count(original.item_count - remaining.item_count);
         let result = if remaining.is_empty() {
             ItemStack::EMPTY.clone()
         } else {
             remaining
         };
-        slot.set_stack(result.clone());
-        slot.on_take_item(player, &result);
+        slot.set_stack(result);
+        slot.on_take_item(player, &taken);
         original
     }
 }
@@ -313,6 +319,36 @@ impl Slot for PotSlot {
 
     fn can_take_items(&self, _player: &dyn InventoryPlayer) -> bool {
         self.0.index != 6
+    }
+
+    fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
+        self.mark_dirty();
+        if self.0.index != RESULT_SLOT || stack.is_empty() {
+            return;
+        }
+        let Some(player) = player.as_any().downcast_ref::<Player>() else {
+            return;
+        };
+        let Some(pot) = self.0.inventory.as_any().downcast_ref::<FixturePot>() else {
+            return;
+        };
+        let runtime = COOKING.get().unwrap();
+        let awards = runtime.pot.take_experience(
+            &mut pot.nbt.lock().unwrap(),
+            &runtime.recipes,
+            rand::random::<f64>,
+        );
+        match awards {
+            Ok(awards) if !awards.is_empty() => {
+                let world = player.world();
+                let position = player.position();
+                for amount in awards {
+                    ExperienceOrbEntity::spawn(&world, position, amount);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!("No se pudo conceder experiencia de la olla: {error}"),
+        }
     }
 }
 
