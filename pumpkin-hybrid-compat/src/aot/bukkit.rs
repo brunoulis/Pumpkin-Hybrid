@@ -6,7 +6,7 @@ use super::{
     bytecode::{code_body, matches_member, read_entry},
     native, prepare_cached,
 };
-use crate::Result;
+use crate::{Result, jar_reader::JarReader};
 use cafebabe::{
     ClassAccessFlags, ClassFile, MethodAccessFlags, MethodInfo,
     attributes::{AnnotationElementValue, AttributeData},
@@ -16,6 +16,7 @@ use cafebabe::{
 use serde::Deserialize;
 use std::{
     cell::OnceCell,
+    io::{Read, Seek},
     path::{Path, PathBuf},
 };
 
@@ -184,28 +185,10 @@ pub fn prepare_bukkit(jar: &Path, cache: &Path) -> Result<PreparedBukkit> {
         )
         .as_bytes(),
         |archive, _| {
-            let mut archive = zip::ZipArchive::new(archive)?;
-            if archive.file_names().any(|name| name == "paper-plugin.yml") {
-                return Err("El perfil Bukkit AOT no admite paper-plugin.yml".into());
-            }
-            let plugin = BukkitDescriptor::parse(&read_entry(&mut archive, "plugin.yml", 4096)?)?;
-            let class = plugin.main.replace('.', "/");
-            let entry = format!("{class}.class");
-            if archive
-                .file_names()
-                .any(|name| name.ends_with(".class") && name != entry)
-            {
-                return Err(format!("{class}: el perfil de anuncios admite una sola clase").into());
-            }
-            let bytes = read_entry(&mut archive, &entry, 64 * 1024)?;
-            let parsed = cafebabe::parse_class(&bytes)?;
-            if *parsed.this_class != class {
-                return Err(format!("plugin.yml: {entry} contiene otra clase").into());
-            }
             verified
-                .set((plugin, translate(&parsed)?))
+                .set(read_plugin(archive)?)
                 .map_err(|_| "El descriptor Bukkit ya se leyó")?;
-            Ok(bytes)
+            Ok(Vec::new())
         },
         |_, target| {
             let [(_, join), (_, quit)] = &verified.get().expect("verified descriptor").1.events;
@@ -224,6 +207,35 @@ pub fn prepare_bukkit(jar: &Path, cache: &Path) -> Result<PreparedBukkit> {
         module,
         cache_hit,
     })
+}
+
+/// Verifies that the descriptor, lifecycle and callbacks can be translated.
+/// This performs no native compilation and does not create a cache.
+pub fn inspect_bukkit(jar: &Path) -> Result<BukkitDescriptor> {
+    let (descriptor, _) = read_plugin(JarReader::open(jar)?)?;
+    Ok(descriptor)
+}
+
+fn read_plugin(jar: impl Read + Seek) -> Result<(BukkitDescriptor, Translation)> {
+    let mut archive = zip::ZipArchive::new(jar)?;
+    if archive.file_names().any(|name| name == "paper-plugin.yml") {
+        return Err("El perfil Bukkit AOT no admite paper-plugin.yml".into());
+    }
+    let plugin = BukkitDescriptor::parse(&read_entry(&mut archive, "plugin.yml", 4096)?)?;
+    let class = plugin.main.replace('.', "/");
+    let entry = format!("{class}.class");
+    if archive
+        .file_names()
+        .any(|name| name.ends_with(".class") && name != entry)
+    {
+        return Err(format!("{class}: el perfil de anuncios admite una sola clase").into());
+    }
+    let bytes = read_entry(&mut archive, &entry, 64 * 1024)?;
+    let parsed = cafebabe::parse_class(&bytes)?;
+    if *parsed.this_class != class {
+        return Err(format!("plugin.yml: {entry} contiene otra clase").into());
+    }
+    Ok((plugin, translate(&parsed)?))
 }
 
 struct Translation {

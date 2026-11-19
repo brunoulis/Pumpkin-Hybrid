@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pumpkin_hybrid_compat::{Result, jar_reader::JarReader};
+use pumpkin_hybrid_compat::{Result, aot::inspect_bukkit, jar_reader::JarReader};
 use serde::Deserialize;
 use zip::ZipArchive;
 
@@ -28,7 +28,7 @@ pub(super) struct ContentProfile {
     fabric_api: Artifact<'static>,
     teleport: Artifact<'static>,
     mining: Artifact<'static>,
-    announcements: [Artifact<'static>; 3],
+    default_announcement: Artifact<'static>,
     blocker: Artifact<'static>,
 }
 
@@ -128,7 +128,7 @@ impl ContentProfile {
             neoforge_clumps,
             fabric_api,
             teleport,
-            announcements: [plugin, announcements, simple_join],
+            default_announcement: plugin,
             blocker,
         })
     }
@@ -210,7 +210,7 @@ impl ContentProfile {
         (announcements, blocker): (Option<PathBuf>, Option<PathBuf>),
     ) -> Result<()> {
         if announcements.is_none() {
-            self.announcements[0].install(instance)?;
+            self.default_announcement.install(instance)?;
         }
         if command_blocker || blocker.is_some() {
             if blocker.is_none() {
@@ -402,7 +402,7 @@ impl ContentProfile {
                     .into());
                 }
             } else if explicit.is_none() {
-                announcements.push((path, hash));
+                announcements.push(path);
             }
         }
         let announcement = match (explicit, announcements.as_slice()) {
@@ -418,25 +418,20 @@ impl ContentProfile {
                 Some(path)
             }
             (None, []) => None,
-            (None, [(path, hash)]) => {
-                if !self
-                    .announcements
-                    .iter()
-                    .any(|artifact| artifact.hash == *hash)
-                {
-                    return Err(format!("{profile}: {} no coincide con un plugin fijado. Usa --bukkit para seleccionar un JAR propio", path.display()).into());
-                }
-                Some(path.clone())
-            }
+            (None, [path]) => Some(path.clone()),
             (None, multiple) => {
                 let paths = multiple
                     .iter()
-                    .map(|(path, _)| path.to_string_lossy())
+                    .map(|path| path.to_string_lossy())
                     .collect::<Vec<_>>()
                     .join(", ");
                 return Err(format!("{profile}: varios JAR de anuncios en plugins/ ({paths}). Selecciona uno con --bukkit").into());
             }
         };
+        if let Some(path) = &announcement {
+            inspect_bukkit(&instance.join(path))
+                .map_err(|error| format!("{profile}: {}: {error}", path.display()))?;
+        }
         Ok((announcement, blocker))
     }
 }
@@ -552,6 +547,57 @@ mod tests {
             describe_mod(&jar).unwrap(),
             r#"mod Fabric "example" (versión "1.2.3")"#
         );
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_AOT_CONCAT_BUKKIT_JAR to the published SimpleJoinMessages 1.0 JAR"]
+    fn discovers_an_unlisted_bukkit_jar_by_its_bytecode() {
+        let path = std::env::var_os("PUMPKIN_AOT_CONCAT_BUKKIT_JAR").unwrap();
+        let mut original = ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let relative = Path::new("plugins/renamed.jar");
+        let destination = scratch.path().join(relative);
+        fs::create_dir(destination.parent().unwrap()).unwrap();
+        let create_variant = |dependency: bool, original: &mut ZipArchive<File>| {
+            let mut jar = zip::ZipWriter::new(File::create(&destination).unwrap());
+            for index in 0..original.len() {
+                let mut entry = original.by_index(index).unwrap();
+                if !entry.is_file() {
+                    continue;
+                }
+                let descriptor = entry.name() == "plugin.yml";
+                jar.start_file(entry.name(), zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                io::copy(&mut entry, &mut jar).unwrap();
+                if descriptor && dependency {
+                    jar.write_all(b"\ndepend: [PluginNotInstalled]\n").unwrap();
+                }
+            }
+            jar.set_comment("Different archive, same event code")
+                .unwrap();
+            jar.finish().unwrap();
+        };
+        create_variant(false, &mut original);
+        let profile = ContentProfile::load().unwrap();
+        assert_eq!(
+            profile
+                .resolve(scratch.path(), None, false)
+                .unwrap()
+                .plugin
+                .as_deref(),
+            Some(relative)
+        );
+        create_variant(true, &mut original);
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("plugins/renamed.jar") && error.contains("depend"),
+            "{error}"
+        );
+        assert!(!scratch.path().join(".aot-cache").exists());
     }
 
     #[test]
@@ -733,7 +779,7 @@ mod tests {
         }
         let plugin = "plugins/anuncios.jar";
         fs::copy(
-            source.join(profile.announcements[0].path),
+            source.join(profile.default_announcement.path),
             world.join(plugin),
         )
         .unwrap();
@@ -762,7 +808,7 @@ mod tests {
         }));
         profile.install(world, false, false).unwrap();
         assert!(!world.join(profile.content[0].path).exists());
-        assert!(!world.join(profile.announcements[0].path).exists());
+        assert!(!world.join(profile.default_announcement.path).exists());
 
         let homes = "mods/hogares.jar";
         fs::copy(source.join(profile.teleport.path), world.join(homes)).unwrap();

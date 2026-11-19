@@ -23,7 +23,7 @@ El servidor crea un mundo Anvil en el directorio que indica `default_level_name`
 
 Para alojar una partida con cuentas de Minecraft Java, añade `--listen <IP>` al comando de arranque. Usa la IPv4 o IPv6 de la interfaz elegida y mantén el puerto en su argumento habitual. Este modo habilita el cifrado y valida la sesión con el servicio de autenticación de Pumpkin, que usa Mojang por defecto. Si cambias una partida local a este modo, las cuentas autenticadas se reconocerán por sus propios UUID. Los inventarios, permisos y hogares previos siguen asociados a los UUID locales. [Arranque de un mundo de juego](docs/hybrid/AOT.md#arranque-de-un-mundo-de-juego)
 
-También puedes colocar los tres JAR originales en `mods/` y uno de los plugins de anuncios verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos y las dependencias Fabric encontradas dentro de ellos antes de iniciar el servidor.
+También puedes colocar los tres JAR originales en `mods/` y un plugin Bukkit de anuncios en `plugins/`. El lanzador identifica los mods de este perfil y CommandBlocker por SHA-256. Para el plugin de anuncios, lee `plugin.yml` y comprueba que puede traducir su bytecode. Este perfil carga un JAR compatible aunque sea nuevo para el lanzador. `check-content-aot` muestra los archivos elegidos y las dependencias Fabric antes de iniciar el servidor.
 
 Para empezar una partida con una selección propia, crea un directorio de instancia y copia solo los JAR admitidos que quieras activar. El arranque normal carga esa selección. `prepare-content-aot` sigue instalando el conjunto de demostración. `prepare-content-client .local/cliente-propio --instance .local/instancia-propia` prepara Fabric API y los mods de contenido seleccionados. Puedes reutilizar el directorio si sus mods pertenecen a esa selección. Si hay un JAR sobrante, el comando indica su ruta antes de instalar archivos. El servidor registra los mods que dejan bloques, ítems u orbes en el mundo. Puedes añadirlos al reiniciar. Para volver a abrir un mundo que ya los utilizó, conserva sus JAR.
 
@@ -37,7 +37,7 @@ Añade `--teleport-commands` a `prepare-content-aot` para instalar Teleport Comm
 
 ## Avisos personalizados con SimpleJoinMessages
 
-Coloca el JAR original SimpleJoinMessages 1.0 en `plugins/` y selecciónalo como plugin de anuncios de la instancia. Si es el único, el lanzador lo detecta aunque hayas renombrado el archivo. Los avisos `[+] nombre` y `[-] nombre` conservan los colores del plugin y funcionan con los perfiles Fabric y NeoForge admitidos. [Prueba de SimpleJoinMessages](docs/hybrid/AOT.md#avisos-personalizados-con-simplejoinmessages)
+Coloca el JAR original SimpleJoinMessages 1.0 en `plugins/`. Si es el único plugin de anuncios, el lanzador lo detecta aunque hayas renombrado el archivo. Los avisos `[+] nombre` y `[-] nombre` conservan los colores del plugin y funcionan con los perfiles Fabric y NeoForge admitidos. [Prueba de SimpleJoinMessages](docs/hybrid/AOT.md#avisos-personalizados-con-simplejoinmessages)
 
 ## Clumps NeoForge con plugins Bukkit
 

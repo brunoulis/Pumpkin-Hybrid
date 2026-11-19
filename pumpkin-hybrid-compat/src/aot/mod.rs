@@ -17,7 +17,7 @@ mod world_spawn;
 
 pub use bukkit::{
     BukkitAnnouncement, BukkitDescriptor, BukkitEvent, BukkitPriority, PreparedBukkit,
-    prepare_bukkit,
+    inspect_bukkit, prepare_bukkit,
 };
 pub use clumps::{PreparedClumps, prepare_clumps};
 pub use command_blocker::{CommandFilterMode, PreparedCommandBlocker, prepare_command_blocker};
