@@ -6,6 +6,7 @@ use super::features::{
 };
 use super::functions::{FunctionPack, parse_function};
 use super::jigsaw_resources::{FabricProcessorList, FabricTemplatePool};
+use super::jigsaw_structure::FabricStructure;
 use super::tags::{
     TagDefinition, biome_tag_name, block_tag_name, resource_name, valid_resource_id,
     worldgen_resource_name,
@@ -42,6 +43,39 @@ fn read_feature_json(
 mod tests {
     use super::*;
     use std::{fs::File, io::Write};
+
+    #[test]
+    fn reads_jigsaw_structures_with_inline_and_uniform_heights() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("structures.jar");
+        let entry = "data/example/worldgen/structure/ship.json";
+        let write = |value: &Value| {
+            let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            jar.start_file("fabric.mod.json", options).unwrap();
+            jar.write_all(br#"{"schemaVersion":1,"id":"example","version":"1"}"#)
+                .unwrap();
+            jar.start_file(entry, options).unwrap();
+            serde_json::to_writer(&mut jar, value).unwrap();
+            jar.finish().unwrap();
+        };
+        let mut definition = serde_json::json!({
+            "type":"minecraft:jigsaw","biomes":"#example:has_ship","step":"surface_structures",
+            "spawn_overrides":{},"start_pool":"example:ship","size":3,"start_height":{"absolute":-9},
+            "dimension_padding":20,"max_distance_from_center":1,"project_start_to_heightmap":"WORLD_SURFACE_WG",
+            "use_expansion_hack":false
+        });
+        write(&definition);
+        assert!(fabric_worldgen(&path).unwrap().is_some());
+        definition["start_height"] = serde_json::json!({"type":"minecraft:uniform",
+            "min_inclusive":{"absolute":20},"max_inclusive":{"absolute":240}});
+        write(&definition);
+        assert!(fabric_worldgen(&path).unwrap().is_some());
+        definition["size"] = serde_json::json!(21);
+        write(&definition);
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(error.contains(entry) && error.contains("size"), "{error}");
+    }
 
     #[test]
     fn admits_vanilla_count_limit_and_still_checks_combined_candidates() {
@@ -165,6 +199,7 @@ pub struct FabricWorldgen {
     pub block_loot_tables: BTreeMap<String, Value>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
+    pub structures: BTreeMap<String, FabricStructure>,
     pub structure_templates: BTreeMap<String, Vec<u8>>,
     pub processor_lists: BTreeMap<String, FabricProcessorList>,
     pub template_pools: BTreeMap<String, FabricTemplatePool>,
@@ -402,6 +437,7 @@ fn worldgen_entry(name: &str) -> bool {
         || resource_name(name, "function/", ".mcfunction").is_some()
         || worldgen_resource_name(name, "tags/function/").is_some()
         || worldgen_resource_name(name, "worldgen/structure_set/").is_some()
+        || worldgen_resource_name(name, "worldgen/structure/").is_some()
         || worldgen_resource_name(name, "worldgen/processor_list/").is_some()
         || worldgen_resource_name(name, "worldgen/template_pool/").is_some()
         || resource_name(name, "structure/", ".nbt").is_some()
@@ -584,6 +620,23 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             set.validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
             result.structure_sets.push(set);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/structure/") {
+            if namespace == "minecraft" {
+                return Err(
+                    format!("{physical}: se requiere una estructura con namespace propio").into(),
+                );
+            }
+            let mut definition: FabricStructure =
+                serde_json::from_value(read_feature_json(&mut archive, &physical)?)
+                    .map_err(|error| format!("{physical}: {error}"))?;
+            definition
+                .validate()
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result
+                .structures
+                .insert(format!("{namespace}:{key}"), definition);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/processor_list/") {

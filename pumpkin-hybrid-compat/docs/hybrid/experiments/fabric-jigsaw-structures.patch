@@ -1,0 +1,315 @@
+diff --git a/crates/pumpkin-command/src/argument_types/registry_id.rs b/crates/pumpkin-command/src/argument_types/registry_id.rs
+index 6ce0168..be4016c 100644
+--- a/crates/pumpkin-command/src/argument_types/registry_id.rs
++++ b/crates/pumpkin-command/src/argument_types/registry_id.rs
+@@ -67,9 +67,8 @@ impl RegistryIdArgumentType {
+                 identifier: Identifier::vanilla_static("worldgen/structure"),
+             },
+             || {
+-                pumpkin_data::structures::StructureKeys::all_names()
+-                    .iter()
+-                    .map(|name| (*name).to_owned())
++                pumpkin_data::structure_registry::names()
++                    .map(str::to_owned)
+                     .collect()
+             },
+             &["minecraft:village_plains", "minecraft:ancient_city"],
+diff --git a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
+index 116155b..96ae4ce 100644
+--- a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
++++ b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
+@@ -1,4 +1,3 @@
+-use pumpkin_data::structures::StructureKeys;
+ use pumpkin_data::tag::{self, RegistryKey};
+ use pumpkin_data::translation;
+ use pumpkin_util::identifier::Identifier;
+@@ -80,9 +79,7 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
+     let tag_names = |key: RegistryKey| tag::get_latest_map(key).keys().map(|tag| format!("#{tag}"));
+
+     if *registry == STRUCTURE_REGISTRY {
+-        let structures = StructureKeys::all_names()
+-            .iter()
+-            .map(|&name| name.to_string());
++        let structures = pumpkin_data::structure_registry::names().map(str::to_owned);
+         builder
+             .filter_and_suggest_iter(structures.chain(tag_names(RegistryKey::WorldgenStructure)))
+             .build()
+diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
+index 866121d..79d9d27 100644
+--- a/crates/pumpkin-core/src/command/commands/locate.rs
++++ b/crates/pumpkin-core/src/command/commands/locate.rs
+@@ -126,11 +126,9 @@ fn result_name(searched: &ResourceOrTag, found: &str) -> String {
+ /// `None` means the id or tag is unknown; a known empty tag is still valid.
+ fn wanted_structures(searched: &ResourceOrTag) -> Option<Vec<StructureKeys>> {
+     match searched {
+-        ResourceOrTag::Resource(id) => id
+-            .is_vanilla()
+-            .then(|| StructureKeys::from_name(id.path()))
+-            .flatten()
+-            .map(|key| vec![key]),
++        ResourceOrTag::Resource(id) => {
++            StructureKeys::from_name(&id.to_string()).map(|key| vec![key])
++        }
+         ResourceOrTag::Tag(id) => {
+             tag::get_tag_values(RegistryKey::WorldgenStructure, &id.to_string()).map(|names| {
+                 names
+@@ -276,7 +274,13 @@ impl CommandExecutor for LocateStructureExecutor {
+             context,
+             translation::java::COMMANDS_LOCATE_STRUCTURE_SUCCESS,
+             translation::bedrock::COMMANDS_LOCATE_STRUCTURE_SUCCESS,
+-            result_name(searched, &format!("minecraft:{}", key.to_name())),
++            result_name(
++                searched,
++                &match key {
++                    StructureKeys::Dynamic(id) => id.to_owned(),
++                    _ => format!("minecraft:{}", key.to_name()),
++                },
++            ),
+             &target,
+             false,
+             distance,
+diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-data/src/generated/structures.rs
+index 31dd2a0..07cb789 100644
+--- a/crates/pumpkin-data/src/generated/structures.rs
++++ b/crates/pumpkin-data/src/generated/structures.rs
+@@ -59,6 +59,7 @@ pub enum StructureKeys {
+     AbandonedCampTaiga,
+     AbandonedCampWindsweptForest,
+     AbandonedCampWoodedBadlands,
++    Dynamic(&'static str),
+ }
+ impl StructureKeys {
+     pub fn from_name(name: &str) -> Option<Self> {
+@@ -120,7 +121,7 @@ impl StructureKeys {
+             "village_savanna" => Some(Self::VillageSavanna),
+             "village_snowy" => Some(Self::VillageSnowy),
+             "village_taiga" => Some(Self::VillageTaiga),
+-            _ => None,
++            _ => crate::structure_registry::key(name),
+         }
+     }
+     #[must_use]
+@@ -178,6 +179,7 @@ impl StructureKeys {
+             Self::VillageSavanna => "village_savanna",
+             Self::VillageSnowy => "village_snowy",
+             Self::VillageTaiga => "village_taiga",
++            Self::Dynamic(name) => name,
+         }
+     }
+     #[must_use]
+@@ -1977,7 +1979,7 @@ impl Structure {
+         structure_type: StructureType::Jigsaw,
+     };
+     #[must_use]
+-    pub const fn get(key: &StructureKeys) -> &'static Self {
++    pub fn get(key: &StructureKeys) -> &'static Self {
+         match *key {
+             StructureKeys::AbandonedCampBambooJungle => &Self::ABANDONED_CAMP_BAMBOO_JUNGLE,
+             StructureKeys::AbandonedCampBirchForest => &Self::ABANDONED_CAMP_BIRCH_FOREST,
+@@ -2037,6 +2039,7 @@ impl Structure {
+             StructureKeys::VillageSavanna => &Self::VILLAGE_SAVANNA,
+             StructureKeys::VillageSnowy => &Self::VILLAGE_SNOWY,
+             StructureKeys::VillageTaiga => &Self::VILLAGE_TAIGA,
++            StructureKeys::Dynamic(name) => crate::structure_registry::get(name),
+         }
+     }
+ }
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+index 5889ab2..af8cf3c 100644
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -352,6 +352,7 @@ pub mod status_effect;
+ pub mod structures;
+
+ #[cfg(feature = "structures")]
++pub mod structure_registry;
+ pub mod structure_sets;
+
+ #[cfg(feature = "structures")]
+diff --git a/crates/pumpkin-data/src/structure_registry.rs b/crates/pumpkin-data/src/structure_registry.rs
+new file mode 100644
+index 0000000..3aae6f7
+--- /dev/null
++++ b/crates/pumpkin-data/src/structure_registry.rs
+@@ -0,0 +1,58 @@
++use std::{collections::BTreeMap, sync::OnceLock};
++
++use crate::structures::{Structure, StructureKeys};
++
++pub struct Registration {
++    pub structure: Structure,
++    pub biomes: Vec<u16>,
++}
++
++static REGISTRY: OnceLock<BTreeMap<String, Registration>> = OnceLock::new();
++
++pub fn install(entries: Vec<(String, Registration)>) -> Result<(), String> {
++    let mut registry = BTreeMap::new();
++    for (name, entry) in entries {
++        if !name.contains(':') || StructureKeys::from_name(&name).is_some() {
++            return Err(format!("invalid or duplicate structure {name}"));
++        }
++        match registry.entry(name) {
++            std::collections::btree_map::Entry::Vacant(slot) => {
++                slot.insert(entry);
++            }
++            std::collections::btree_map::Entry::Occupied(slot) => {
++                return Err(format!("duplicate structure {}", slot.key()));
++            }
++        }
++    }
++    REGISTRY
++        .set(registry)
++        .map_err(|_| "structures already installed".into())
++}
++
++pub fn names() -> impl Iterator<Item = &'static str> {
++    StructureKeys::all_names().iter().copied().chain(
++        REGISTRY
++            .get()
++            .into_iter()
++            .flat_map(|registry| registry.keys().map(String::as_str)),
++    )
++}
++
++pub(crate) fn key(name: &str) -> Option<StructureKeys> {
++    REGISTRY
++        .get()?
++        .get_key_value(name)
++        .map(|(name, _)| StructureKeys::Dynamic(name.as_str()))
++}
++
++pub(crate) fn get(name: &str) -> &'static Structure {
++    &REGISTRY.get().expect("dynamic structures installed")[name].structure
++}
++
++#[must_use]
++pub fn biomes(name: &str) -> &'static [u16] {
++    REGISTRY
++        .get()
++        .and_then(|registry| registry.get(name))
++        .map_or(&[], |entry| entry.biomes.as_slice())
++}
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+index 608c554..b058734 100644
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -1499,7 +1499,7 @@ impl ProtoChunk {
+     ) {
+         static STRUCTURES_PER_STEP: LazyLock<[Vec<StructureKeys>; 11]> = LazyLock::new(|| {
+             let mut steps: [Vec<StructureKeys>; 11] = Default::default();
+-            for name in StructureKeys::all_names() {
++            for name in pumpkin_data::structure_registry::names() {
+                 if let Some(key) = StructureKeys::from_name(name) {
+                     let s = Structure::get(&key);
+                     steps[s.step.ordinal()].push(key);
+@@ -1604,6 +1604,9 @@ impl ProtoChunk {
+     /// The biomes a structure may start in (vanilla `Structure.biomes()`).
+     #[must_use]
+     pub fn structure_biomes(key: StructureKeys) -> &'static [u16] {
++        if let StructureKeys::Dynamic(name) = key {
++            return pumpkin_data::structure_registry::biomes(name);
++        }
+         let structure = Structure::get(&key);
+         get_tag_ids(
+             RegistryKey::WorldgenBiome,
+diff --git a/crates/pumpkin-world/src/generation/structure/mod.rs b/crates/pumpkin-world/src/generation/structure/mod.rs
+index 1df5e72..6a60773 100644
+--- a/crates/pumpkin-world/src/generation/structure/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/mod.rs
+@@ -1,7 +1,4 @@
+-use pumpkin_data::{
+-    structures::{Structure, StructureKeys},
+-    tag::{RegistryKey, get_tag_ids},
+-};
++use pumpkin_data::structures::{Structure, StructureKeys};
+
+ use crate::{
+     ProtoChunk,
+@@ -116,7 +113,8 @@ fn generate_structure_position_checked(
+         | StructureKeys::BastionRemnant
+         | StructureKeys::PillagerOutpost
+         | StructureKeys::TrailRuins
+-        | StructureKeys::TrialChambers => {
++        | StructureKeys::TrialChambers
++        | StructureKeys::Dynamic(_) => {
+             let (Some(start_pool), Some(size)) = (structure.start_pool, structure.size) else {
+                 return None;
+             };
+@@ -193,13 +191,10 @@ pub fn try_generate_structure(
+     sea_level: i32,
+     height_sampler: Option<&mut dyn crate::generation::structure::structures::HeightSampler>,
+ ) -> Option<StructurePosition> {
+-    let biomes = get_tag_ids(
+-        RegistryKey::WorldgenBiome,
+-        structure
+-            .biomes
+-            .strip_prefix('#')
+-            .unwrap_or(structure.biomes),
+-    )?;
++    let biomes = ProtoChunk::structure_biomes(*key);
++    if biomes.is_empty() {
++        return None;
++    }
+     let random = create_chunk_random(seed, chunk.x, chunk.z);
+     let context = StructureGeneratorContext {
+         seed,
+@@ -236,13 +231,10 @@ pub fn lazily_generate_structure(
+     biome_supplier: &dyn BiomeSupplier,
+     multi_noise_sampler: &mut MultiNoiseSampler,
+ ) -> Option<StructurePosition> {
+-    let biomes = get_tag_ids(
+-        RegistryKey::WorldgenBiome,
+-        structure
+-            .biomes
+-            .strip_prefix('#')
+-            .unwrap_or(structure.biomes),
+-    )?;
++    let biomes = ProtoChunk::structure_biomes(*key);
++    if biomes.is_empty() {
++        return None;
++    }
+     if *key == StructureKeys::Monument {
+         let center_x = crate::generation::positions::chunk_pos::get_center_x(context.chunk_x);
+         let center_z = crate::generation::positions::chunk_pos::get_center_z(context.chunk_z);
+diff --git a/tools/pumpkin-codegen/src/structures.rs b/tools/pumpkin-codegen/src/structures.rs
+index c7a739b..583fd76 100644
+--- a/tools/pumpkin-codegen/src/structures.rs
++++ b/tools/pumpkin-codegen/src/structures.rs
+@@ -866,6 +866,7 @@ pub fn build() -> TokenStream {
+             AbandonedCampTaiga,
+             AbandonedCampWindsweptForest,
+             AbandonedCampWoodedBadlands,
++            Dynamic(&'static str),
+         }
+
+         impl StructureKeys {
+@@ -873,7 +874,7 @@ pub fn build() -> TokenStream {
+                 let name = name.strip_prefix("minecraft:").unwrap_or(name);
+                 match name {
+                     #(#structure_from_name_arms)*
+-                    _ => None,
++                    _ => crate::structure_registry::key(name),
+                 }
+             }
+
+@@ -881,6 +882,7 @@ pub fn build() -> TokenStream {
+             pub const fn to_name(&self) -> &'static str {
+                 match self {
+                     #(#structure_to_name_arms)*
++                    Self::Dynamic(name) => name,
+                 }
+             }
+
+@@ -1186,9 +1188,10 @@ pub fn build() -> TokenStream {
+             #structure_const_defs
+
+             #[must_use]
+-            pub const fn get(key: &StructureKeys) -> &'static Self {
++            pub fn get(key: &StructureKeys) -> &'static Self {
+                 match *key {
+                     #structure_lookup_arms
++                    StructureKeys::Dynamic(name) => crate::structure_registry::get(name),
+                 }
+             }
+         }

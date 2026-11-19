@@ -14,6 +14,7 @@ mod energy;
 mod fabric_command;
 mod generator;
 mod jigsaw;
+mod jigsaw_structures;
 mod material;
 mod menu;
 mod mining_portals;
@@ -568,6 +569,8 @@ async fn run() -> Result<()> {
     let mut custom_dimensions = Vec::new();
     let mut feature_overrides = Vec::new();
     let mut structure_set_jars = Vec::new();
+    let mut structure_jars = Vec::new();
+    let mut structure_assets = std::collections::BTreeSet::new();
     let mut advancement_jars = Vec::new();
     let mut biome_tag_jars = Vec::new();
     let mut block_tag_jars = Vec::new();
@@ -589,6 +592,15 @@ async fn run() -> Result<()> {
         functions
             .extend(worldgen.functions)
             .map_err(|error| format!("{}: {error}", jar.display()))?;
+        if !worldgen.structures.is_empty()
+            || !worldgen.template_pools.is_empty()
+            || !worldgen.processor_lists.is_empty()
+            || !worldgen.structure_templates.is_empty()
+        {
+            structure_assets.insert(pumpkin_hybrid_compat::checksum::digest(
+                std::fs::File::open(&jar)?,
+            )?);
+        }
         for (id, bytes) in worldgen.structure_templates {
             StructureTemplate::from_nbt_bytes(&bytes)
                 .map_err(|error| format!("{}: structure_template {id}: {error}", jar.display()))?;
@@ -624,6 +636,7 @@ async fn run() -> Result<()> {
         processor_jars.push((jar.clone(), worldgen.processor_lists));
         pool_jars.push((jar.clone(), worldgen.template_pools));
         structure_set_jars.push((jar.clone(), worldgen.structure_sets));
+        structure_jars.push((jar.clone(), worldgen.structures));
         advancement_jars.push((jar.clone(), worldgen.advancements));
         feature_overrides.push((jar, worldgen.placed_features, worldgen.configured_features));
     }
@@ -688,9 +701,11 @@ async fn run() -> Result<()> {
     let processor_lists = jigsaw::processors(processor_jars)?;
     let template_pools = jigsaw::pools(pool_jars, &structure_templates, &processor_lists)?;
     let placed_features = placed_features::install(feature_overrides, &structure_templates)?;
-    let saved_structure_sets = structure_sets::install(structure_set_jars)?;
     let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
     registry_tags::install_biomes(biome_tag_jars)?;
+    jigsaw_structures::install(structure_jars, |id| template_pools.contains_key(id))?;
+    let assets: String = structure_assets.into_iter().collect();
+    let saved_structure_sets = structure_sets::install(structure_set_jars, &assets)?;
     let saved_noise = density::install(noise)?;
     let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions, &saved_noise)?;
     for entry in &dimensions.entries {

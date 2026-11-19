@@ -444,6 +444,16 @@ impl ContentProfile {
                             record_reference(id, kind, target);
                         });
                     }
+                    for (id, structure) in &worldgen.structures {
+                        record_reference(id, "template_pool", structure.start_pool());
+                    }
+                    for set in &worldgen.structure_sets {
+                        for structure in &set.structures {
+                            if structure.structure.contains(':') {
+                                record_reference(&set.name, "structure", &structure.structure);
+                            }
+                        }
+                    }
                     for (id, pool) in &worldgen.template_pools {
                         pool.visit_references(&mut |kind, target| {
                             record_reference(id, kind, target)
@@ -502,6 +512,7 @@ impl ContentProfile {
                                 .into_keys()
                                 .map(|id| ("processor_list", id)),
                         )
+                        .chain(worldgen.structures.into_keys().map(|id| ("structure", id)))
                         .chain(
                             worldgen
                                 .template_pools

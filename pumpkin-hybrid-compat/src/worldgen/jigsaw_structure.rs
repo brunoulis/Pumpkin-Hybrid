@@ -1,0 +1,149 @@
+use serde::Deserialize;
+
+use super::{density::resource_id, fabric::VerticalAnchor};
+use crate::Result;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum FabricStructure {
+    #[serde(rename = "minecraft:jigsaw")]
+    Jigsaw(JigsawStructure),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JigsawStructure {
+    pub biomes: BiomeSelection,
+    #[serde(rename = "step")]
+    _step: SurfaceStructures,
+    #[serde(default)]
+    pub terrain_adaptation: TerrainAdaptation,
+    #[serde(default, rename = "spawn_overrides")]
+    _spawn_overrides: Empty,
+    pub start_pool: String,
+    pub start_jigsaw_name: Option<String>,
+    pub size: i32,
+    pub start_height: StartHeight,
+    pub project_start_to_heightmap: Option<SurfaceHeightmap>,
+    pub dimension_padding: Option<i32>,
+    pub max_distance_from_center: i32,
+    pub use_expansion_hack: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SurfaceStructures {
+    SurfaceStructures,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum BiomeSelection {
+    Id(String),
+    List(Vec<String>),
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerrainAdaptation {
+    #[default]
+    None,
+    BeardThin,
+    BeardBox,
+    Bury,
+    Encapsulate,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SurfaceHeightmap {
+    WorldSurface,
+    WorldSurfaceWg,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum StartHeight {
+    Provider(HeightProvider),
+    Anchor(VerticalAnchor),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum HeightProvider {
+    #[serde(rename = "minecraft:constant")]
+    Constant { value: VerticalAnchor },
+    #[serde(rename = "minecraft:uniform")]
+    Uniform {
+        min_inclusive: VerticalAnchor,
+        max_inclusive: VerticalAnchor,
+    },
+}
+
+impl FabricStructure {
+    pub(super) fn validate(&mut self) -> Result<()> {
+        let Self::Jigsaw(structure) = self;
+        if !(0..=20).contains(&structure.size) {
+            return Err("jigsaw: size fuera de 0..=20".into());
+        }
+        let max_distance = if matches!(structure.terrain_adaptation, TerrainAdaptation::None) {
+            128
+        } else {
+            116
+        };
+        if !(1..=max_distance).contains(&structure.max_distance_from_center)
+            || structure
+                .dimension_padding
+                .is_some_and(|value| !(0..=2032).contains(&value))
+        {
+            return Err(
+                "jigsaw: max_distance_from_center o dimension_padding fuera de rango".into(),
+            );
+        }
+        structure.start_pool = resource_id(&structure.start_pool)?;
+        if let Some(name) = &mut structure.start_jigsaw_name {
+            *name = resource_id(name)?;
+        }
+        match &mut structure.biomes {
+            BiomeSelection::Id(id) => {
+                *id = match id.strip_prefix('#') {
+                    Some(tag) => format!("#{}", resource_id(tag)?),
+                    None => resource_id(id)?,
+                };
+            }
+            BiomeSelection::List(ids) => {
+                for id in ids {
+                    *id = resource_id(id)?;
+                }
+            }
+        }
+        let validate_anchor = |anchor: &VerticalAnchor| {
+            if let VerticalAnchor::Absolute { absolute } = anchor
+                && !(-2032..=2031).contains(absolute)
+            {
+                return Err("jigsaw: altura absoluta fuera de rango".into());
+            }
+            Ok(())
+        };
+        match &structure.start_height {
+            StartHeight::Anchor(value)
+            | StartHeight::Provider(HeightProvider::Constant { value }) => validate_anchor(value),
+            StartHeight::Provider(HeightProvider::Uniform {
+                min_inclusive,
+                max_inclusive,
+            }) => {
+                validate_anchor(min_inclusive)?;
+                validate_anchor(max_inclusive)
+            }
+        }
+    }
+
+    pub fn start_pool(&self) -> &str {
+        let Self::Jigsaw(structure) = self;
+        &structure.start_pool
+    }
+}

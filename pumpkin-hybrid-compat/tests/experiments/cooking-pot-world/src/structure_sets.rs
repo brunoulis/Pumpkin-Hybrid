@@ -16,12 +16,22 @@ use pumpkin_hybrid_compat::{
 
 pub(super) fn install(
     jars: Vec<(PathBuf, Vec<FabricStructureSet>)>,
+    assets: &str,
 ) -> Result<BTreeMap<String, String>> {
     let mut saved = BTreeMap::new();
     let mut sets = Vec::new();
     for (jar, entries) in jars {
         for set in entries {
-            let fingerprint = digest(serde_json::to_vec(&set)?.as_slice())?;
+            let mut source = serde_json::to_vec(&set)?;
+            if set.structures.iter().any(|entry| {
+                matches!(
+                    StructureKeys::from_name(&entry.structure),
+                    Some(StructureKeys::Dynamic(_))
+                )
+            }) {
+                source.extend_from_slice(assets.as_bytes());
+            }
+            let fingerprint = digest(source.as_slice())?;
             if saved.insert(set.name.clone(), fingerprint).is_some() {
                 return Err(format!(
                     "{}: conjunto de estructuras {} duplicado",

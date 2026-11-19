@@ -16,6 +16,7 @@ mod fabric;
 mod features;
 mod functions;
 pub mod jigsaw_resources;
+pub mod jigsaw_structure;
 mod material;
 mod overlays;
 mod spawns;
