@@ -1,0 +1,118 @@
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -12,6 +12,7 @@
+     pub name: String,
+     pub weather: Weather,
+     pub features: Vec<Vec<PlacedFeature>>,
++    pub carvers: Vec<&'static crate::carver::CarverConfig>,
+     pub network_data: Box<[u8]>,
+     pub spawn_rules: Option<SpawnRules>,
+ }
+@@ -133,6 +134,7 @@
+             be_network_id,
+             weather: entry.weather,
+             features,
++            carvers: entry.carvers.leak(),
+             ..Biome::THE_VOID
+         };
+         if base.is_some() {
+diff --git a/crates/pumpkin-data/src/generated/carver.rs b/crates/pumpkin-data/src/generated/carver.rs
+--- a/crates/pumpkin-data/src/generated/carver.rs
++++ b/crates/pumpkin-data/src/generated/carver.rs
+@@ -10,6 +10,12 @@
+ use pumpkin_util::y_offset::{AboveBottom, Absolute, BelowTop, RelativeToSeaLevel, YOffset};
+ #[derive(Clone, Debug)]
+ pub enum HeightProvider {
++    Constant(YOffset),
++    BiasedToBottom {
++        min_inclusive: YOffset,
++        max_inclusive: YOffset,
++        inner: std::num::NonZero<u32>,
++    },
+     Uniform(UniformHeightProvider),
+     Trapezoid(TrapezoidHeightProvider),
+     VeryBiasedToBottom(VeryBiasedToBottomHeightProvider),
+diff --git a/crates/pumpkin-world/src/generation/carver/cave.rs b/crates/pumpkin-world/src/generation/carver/cave.rs
+--- a/crates/pumpkin-world/src/generation/carver/cave.rs
++++ b/crates/pumpkin-world/src/generation/carver/cave.rs
+@@ -267,6 +267,23 @@
+
+ pub fn get_height(p: &HeightProvider, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+     match p {
++        HeightProvider::Constant(anchor) => anchor.get_y(min_y as i16, height),
++        HeightProvider::BiasedToBottom {
++            min_inclusive,
++            max_inclusive,
++            inner,
++        } => {
++            let min = min_inclusive.get_y(min_y as i16, height);
++            let max = max_inclusive.get_y(min_y as i16, height);
++            let inner = i32::try_from(inner.get()).unwrap_or(i32::MAX);
++            let range = max - min + 1;
++            if range <= inner {
++                min
++            } else {
++                let limit = random.next_bounded_i32(range - inner);
++                min + random.next_bounded_i32(limit + inner)
++            }
++        }
+         HeightProvider::Uniform(p) => {
+             let min = p.min_inclusive.get_y(min_y as i16, height);
+             let max = p.max_inclusive.get_y(min_y as i16, height);
+diff --git a/tools/pumpkin-codegen/src/carver.rs b/tools/pumpkin-codegen/src/carver.rs
+--- a/tools/pumpkin-codegen/src/carver.rs
++++ b/tools/pumpkin-codegen/src/carver.rs
+@@ -119,6 +119,12 @@
+
+         #[derive(Clone, Debug)]
+         pub enum HeightProvider {
++            Constant(YOffset),
++            BiasedToBottom {
++                min_inclusive: YOffset,
++                max_inclusive: YOffset,
++                inner: std::num::NonZero<u32>,
++            },
+             Uniform(UniformHeightProvider),
+             Trapezoid(TrapezoidHeightProvider),
+             VeryBiasedToBottom(VeryBiasedToBottomHeightProvider),
+@@ -281,6 +287,23 @@
+                     min_inclusive: #min,
+                     max_inclusive: #max,
+                 })
++            }
++        }
++        "minecraft:biased_to_bottom" => {
++            let min = value_to_y_offset(&v["min_inclusive"]);
++            let max = value_to_y_offset(&v["max_inclusive"]);
++            let inner = v["inner"].as_u64().unwrap_or(1);
++            let inner = u32::try_from(inner).expect("Carver height inner must fit in a u32");
++            assert!(
++                (1..=i32::MAX as u32).contains(&inner),
++                "Carver height inner must be a positive i32"
++            );
++            quote! {
++                HeightProvider::BiasedToBottom {
++                    min_inclusive: #min,
++                    max_inclusive: #max,
++                    inner: std::num::NonZero::new(#inner).unwrap(),
++                }
+             }
+         }
+         "minecraft:trapezoid" => {
+@@ -301,13 +324,8 @@
+             }
+         }
+         _ => {
+-            let zero = value_to_y_offset(&Value::Null);
+-            quote! {
+-                HeightProvider::Uniform(UniformHeightProvider {
+-                    min_inclusive: #zero,
+-                    max_inclusive: #zero,
+-                })
+-            }
++            let anchor = value_to_y_offset(v);
++            quote! { HeightProvider::Constant(#anchor) }
+         }
+     }
+ }

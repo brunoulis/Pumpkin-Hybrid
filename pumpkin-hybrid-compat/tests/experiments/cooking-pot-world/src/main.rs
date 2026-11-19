@@ -571,6 +571,7 @@ async fn run() -> Result<()> {
     let mut biome_tag_jars = Vec::new();
     let mut block_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
+    let mut carver_jars = Vec::new();
     let mut block_loot_tables = HashMap::new();
     let mut structure_templates = HashMap::new();
     let mut functions = pumpkin_hybrid_compat::worldgen::FunctionPack::default();
@@ -616,6 +617,7 @@ async fn run() -> Result<()> {
         biome_tag_jars.push((jar.clone(), worldgen.biome_tags));
         block_tag_jars.push((jar.clone(), worldgen.block_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
+        carver_jars.push((jar.clone(), worldgen.carvers));
         structure_set_jars.push((jar.clone(), worldgen.structure_sets));
         advancement_jars.push((jar.clone(), worldgen.advancements));
         feature_overrides.push((jar, worldgen.placed_features));
@@ -641,7 +643,7 @@ async fn run() -> Result<()> {
     }))?;
     placed_features::install(feature_overrides)?;
     let saved_structure_sets = structure_sets::install(structure_set_jars)?;
-    let saved_biomes = biomes::install(biome_jars)?;
+    let saved_biomes = biomes::install(biome_jars, carver_jars)?;
     registry_tags::install_biomes(biome_tag_jars)?;
     let saved_noise = density::install(noise)?;
     let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions, &saved_noise)?;

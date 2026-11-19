@@ -27,6 +27,7 @@ cranelift-native = "=0.137.1"
 cranelift-object = "=0.137.1"
 libloading = "0.9.0"
 pumpkin-nbt = { path = "../crates/pumpkin-nbt" }
+pumpkin-util = { path = "../crates/pumpkin-util" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }

@@ -12,7 +12,7 @@ use pumpkin_hybrid_compat::{
     Result,
     aot::{fabric_command::inspect_fabric_command, inspect_bukkit},
     jar_reader::JarReader,
-    worldgen::{FunctionPack, NoiseRegistry, fabric_worldgen},
+    worldgen::{BuiltinCarver, FunctionPack, NoiseRegistry, fabric_worldgen},
 };
 use serde::Deserialize;
 use zip::ZipArchive;
@@ -384,6 +384,7 @@ impl ContentProfile {
         let mut terrain = Vec::new();
         let mut commands = Vec::new();
         let mut sources = BTreeMap::new();
+        let mut biome_carvers = Vec::new();
         let mut noise = NoiseRegistry::default();
         let mut functions = FunctionPack::default();
         let mut noise_dimensions = Vec::new();
@@ -415,6 +416,13 @@ impl ContentProfile {
                             .noise_settings()
                             .map(|settings| (dimension.name.clone(), settings.to_owned()))
                     }));
+                    biome_carvers.extend(
+                        worldgen
+                            .biomes
+                            .iter()
+                            .filter(|biome| !biome.carvers.is_empty())
+                            .map(|biome| (path.clone(), biome.name.clone(), biome.carvers.clone())),
+                    );
                     let keys = worldgen
                         .placed_features
                         .into_iter()
@@ -425,6 +433,7 @@ impl ContentProfile {
                                 .into_iter()
                                 .map(|biome| ("biome", biome.name)),
                         )
+                        .chain(worldgen.carvers.into_keys().map(|key| ("carver", key)))
                         .chain(
                             worldgen
                                 .block_loot_tables
@@ -506,6 +515,19 @@ impl ContentProfile {
                     path.display()
                 )
                 .into());
+            }
+        }
+        for (path, biome, carvers) in biome_carvers {
+            for id in carvers {
+                if BuiltinCarver::from_id(&id).is_none()
+                    && !sources.contains_key(&("carver", id.clone()))
+                {
+                    return Err(format!(
+                        "{PROFILE}: {}: bioma {biome} requiere el carver {id}",
+                        path.display()
+                    )
+                    .into());
+                }
             }
         }
         functions
@@ -710,6 +732,60 @@ mod tests {
             .to_string();
         assert!(error.contains("comando /atlasnote se repite"), "{error}");
         assert!(!instance.path().join(".aot-cache").exists());
+    }
+
+    #[test]
+    fn resolves_canyon_carvers_across_fabric_jars() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let write = |id: &str, resource: &str, content: &str| {
+            let mut jar =
+                zip::ZipWriter::new(File::create(mods.join(format!("{id}.jar"))).unwrap());
+            for (name, text) in [
+                (
+                    "fabric.mod.json",
+                    format!(r#"{{"schemaVersion":1,"id":"{id}","version":"1"}}"#),
+                ),
+                (resource, content.to_owned()),
+            ] {
+                jar.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                jar.write_all(text.as_bytes()).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        write(
+            "terrain",
+            "data/terrain/worldgen/biome/ravine.json",
+            r#"{"effects":{"water_color":0},"features":[],"carvers":["minecraft:cave","shared:ravine"],"has_precipitation":false,"temperature":0.5,"downfall":0.5}"#,
+        );
+        let path = "data/shared/worldgen/carver/ravine.json";
+        let canyon = r#"{"type":"minecraft:canyon","probability":0.25,"y":{"type":"minecraft:biased_to_bottom","min_inclusive":{"absolute":20},"max_inclusive":{"absolute":67},"inner":8},"vertical_rotation":0,"shape":{"width_smoothness":3,"y_scale":3,"horizontal_radius_factor":1,"vertical_radius_default_factor":1,"vertical_radius_center_factor":0,"distance_factor":1,"thickness":4}}"#;
+        let profile = ContentProfile::load().unwrap();
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("bioma terrain:ravine requiere el carver shared:ravine"),
+            "{error}"
+        );
+        write("shared", path, canyon);
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(
+            plan.terrain,
+            [Path::new("mods/shared.jar"), Path::new("mods/terrain.jar")]
+        );
+        write(
+            "shared",
+            path,
+            &canyon.replace(r#""width_smoothness":3"#, r#""width_smoothness":0"#),
+        );
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error.to_string().contains(path) && error.to_string().contains("width_smoothness"),
+            "{error}"
+        );
     }
 
     #[test]

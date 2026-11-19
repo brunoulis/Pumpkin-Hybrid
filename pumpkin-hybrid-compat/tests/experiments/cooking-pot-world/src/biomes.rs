@@ -3,6 +3,10 @@ use std::{collections::BTreeMap, path::PathBuf};
 use pumpkin_data::{
     biome::{Biome, SpawnCosts, Spawner},
     biome_registry::{Registration, SpawnRoster, SpawnRules},
+    carver::{
+        self, CanyonCarverConfig, CanyonShapeConfig, CarverAdditionalConfig, CarverConfig,
+        HeightProvider, TrapezoidHeightProvider, UniformHeightProvider,
+    },
     entity::{EntityType, MobCategory},
     particle::Particle,
     placed_feature::PlacedFeature,
@@ -11,7 +15,10 @@ use pumpkin_data::{
 use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
-    worldgen::{FabricBiome, MobSpawns, SpawnCategory, TemperatureModifier},
+    worldgen::{
+        BuiltinCarver, CarverHeight, FabricBiome, FabricCarver, HeightDistribution, MobSpawns,
+        SpawnCategory, TemperatureModifier,
+    },
 };
 use pumpkin_util::biome::{TemperatureModifier as EngineModifier, Weather};
 use pumpkin_world::generation::feature::placed_features::PLACED_FEATURES;
@@ -70,7 +77,69 @@ fn prepare_spawns(data: MobSpawns) -> Result<SpawnRules> {
     Ok(rules)
 }
 
-pub(super) fn install(jars: Vec<(PathBuf, Vec<FabricBiome>)>) -> Result<BTreeMap<String, String>> {
+pub(super) fn install(
+    jars: Vec<(PathBuf, Vec<FabricBiome>)>,
+    carver_jars: Vec<(PathBuf, BTreeMap<String, FabricCarver>)>,
+) -> Result<BTreeMap<String, String>> {
+    let mut carvers = BTreeMap::new();
+    for (jar, entries) in carver_jars {
+        for (id, entry) in entries {
+            let canyon = entry.canyon;
+            let y = match canyon.y {
+                CarverHeight::Constant(anchor) => HeightProvider::Constant(anchor),
+                CarverHeight::Provider(provider) => match provider {
+                    HeightDistribution::Uniform {
+                        min_inclusive,
+                        max_inclusive,
+                    } => HeightProvider::Uniform(UniformHeightProvider {
+                        min_inclusive,
+                        max_inclusive,
+                    }),
+                    HeightDistribution::Trapezoid {
+                        min_inclusive,
+                        max_inclusive,
+                        plateau,
+                    } => HeightProvider::Trapezoid(TrapezoidHeightProvider {
+                        min_inclusive,
+                        max_inclusive,
+                        plateau: Some(i32::from(plateau)),
+                    }),
+                    HeightDistribution::BiasedToBottom {
+                        min_inclusive,
+                        max_inclusive,
+                        inner,
+                    } => HeightProvider::BiasedToBottom {
+                        min_inclusive,
+                        max_inclusive,
+                        inner,
+                    },
+                },
+            };
+            let shape = canyon.shape;
+            let config: &'static CarverConfig = Box::leak(Box::new(CarverConfig {
+                probability: canyon.probability,
+                y,
+                additional: CarverAdditionalConfig::Canyon(CanyonCarverConfig {
+                    vertical_rotation: canyon.vertical_rotation,
+                    shape: CanyonShapeConfig {
+                        distance_factor: shape.distance_factor,
+                        thickness: shape.thickness,
+                        width_smoothness: shape.width_smoothness,
+                        horizontal_radius_factor: shape.horizontal_radius_factor,
+                        vertical_radius_default_factor: shape.vertical_radius_default_factor,
+                        vertical_radius_center_factor: shape.vertical_radius_center_factor,
+                        y_scale: shape.y_scale,
+                    },
+                }),
+            }));
+            if carvers
+                .insert(id.clone(), (config, entry.fingerprint))
+                .is_some()
+            {
+                return Err(format!("{}: carver {id} duplicado", jar.display()).into());
+            }
+        }
+    }
     let mut saved = BTreeMap::new();
     let mut registrations = Vec::new();
     for (jar, biomes) in jars {
@@ -133,7 +202,31 @@ pub(super) fn install(jars: Vec<(PathBuf, Vec<FabricBiome>)>) -> Result<BTreeMap
                     .into());
                 }
             }
-            let fingerprint = digest(serde_json::to_vec(&biome.definition)?.as_slice())?;
+            let mut sources = serde_json::to_vec(&biome.definition)?;
+            let biome_carvers = biome
+                .carvers
+                .iter()
+                .map(|id| {
+                    if let Some((config, fingerprint)) = carvers.get(id) {
+                        sources.extend_from_slice(fingerprint.as_bytes());
+                        return Ok(*config);
+                    }
+                    match BuiltinCarver::from_id(id) {
+                        Some(BuiltinCarver::Cave) => Ok(&carver::CAVE),
+                        Some(BuiltinCarver::CaveExtraUnderground) => {
+                            Ok(&carver::CAVE_EXTRA_UNDERGROUND)
+                        }
+                        Some(BuiltinCarver::Canyon) => Ok(&carver::CANYON),
+                        Some(BuiltinCarver::NetherCave) => Ok(&carver::NETHER_CAVE),
+                        None => Err(format!(
+                            "{}: bioma {} requiere el carver {id}",
+                            jar.display(),
+                            biome.name
+                        )),
+                    }
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let fingerprint = digest(sources.as_slice())?;
             if saved.insert(biome.name.clone(), fingerprint).is_some() {
                 return Err(format!("{}: bioma {} duplicado", jar.display(), biome.name).into());
             }
@@ -174,6 +267,7 @@ pub(super) fn install(jars: Vec<(PathBuf, Vec<FabricBiome>)>) -> Result<BTreeMap
                     weather.downfall,
                 ),
                 features,
+                carvers: biome_carvers,
                 spawn_rules,
                 network_data: pumpkin_core::data::datapack::dynamic_registry_loader::json_to_registry_nbt_bytes(&biome.definition),
             });
@@ -205,6 +299,7 @@ mod tests {
             name: name.to_owned(),
             weather: Weather::new(false, 0.125, EngineModifier::None, 0.5),
             features,
+            carvers: Vec::new(),
             network_data: Vec::new().into_boxed_slice(),
             spawn_rules,
         };

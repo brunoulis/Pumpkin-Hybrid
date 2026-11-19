@@ -4,12 +4,14 @@ use serde_json::{Map, Value};
 
 use super::ambient::AmbientReferences;
 use super::spawns::MobSpawns;
+use super::tags::valid_resource_id;
 
 pub struct FabricBiome {
     pub name: String,
     pub definition: Value,
     pub weather: BiomeWeather,
     pub features: Vec<Vec<String>>,
+    pub carvers: Vec<String>,
     pub ambient: AmbientReferences,
     pub mob_spawns: Option<MobSpawns>,
 }
@@ -22,8 +24,15 @@ struct Definition {
     #[serde(default)]
     attributes: Map<String, Value>,
     effects: Map<String, Value>,
-    carvers: Vec<Value>,
+    carvers: CarverList,
     features: Vec<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CarverList {
+    Many(Vec<String>),
+    One(String),
 }
 
 #[derive(Deserialize)]
@@ -55,10 +64,21 @@ impl FabricBiome {
         let decoded: Definition = serde_json::from_value(definition.clone())?;
         if !decoded.weather.temperature.is_finite()
             || !decoded.weather.downfall.is_finite()
-            || !decoded.carvers.is_empty()
             || decoded.features.len() > 11
         {
-            return Err("bioma fuera del contrato de clima, carvers y features".into());
+            return Err("bioma fuera del contrato de clima y features".into());
+        }
+        let mut carvers = match decoded.carvers {
+            CarverList::One(id) => vec![id],
+            CarverList::Many(ids) => ids,
+        };
+        for id in &mut carvers {
+            if !valid_resource_id(id) {
+                return Err(format!("carvers: identificador {id:?} fuera del contrato").into());
+            }
+            if !id.contains(':') {
+                *id = format!("minecraft:{id}");
+            }
         }
         if !decoded.effects.contains_key("water_color") {
             return Err("el bioma requiere effects.water_color".into());
@@ -97,6 +117,7 @@ impl FabricBiome {
             definition,
             weather: decoded.weather,
             features: decoded.features,
+            carvers,
             ambient,
             mob_spawns,
         })

@@ -1,4 +1,5 @@
 use super::biomes::FabricBiome;
+use super::carvers::FabricCarver;
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
 use super::functions::{FunctionPack, parse_function};
 use super::tags::{
@@ -28,6 +29,7 @@ pub struct FabricWorldgen {
     pub biome_tags: Vec<TagDefinition>,
     pub block_tags: Vec<TagDefinition>,
     pub biomes: Vec<FabricBiome>,
+    pub carvers: BTreeMap<String, FabricCarver>,
     pub block_loot_tables: BTreeMap<String, Value>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
@@ -170,6 +172,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "advancement/").is_some()
         || worldgen_resource_name(name, BLOCK_LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
+        || worldgen_resource_name(name, "worldgen/carver/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
         || worldgen_resource_name(name, "worldgen/density_function/").is_some()
         || worldgen_resource_name(name, "worldgen/noise/").is_some()
@@ -363,6 +366,17 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             )
             .map_err(|error| format!("{physical}: {error}"))?;
             result.biomes.push(biome);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/carver/") {
+            if namespace == "minecraft" {
+                return Err(
+                    format!("{physical}: se requiere un carver con namespace propio").into(),
+                );
+            }
+            let config = FabricCarver::parse(read_json(&mut archive, &physical)?)
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result.carvers.insert(format!("{namespace}:{key}"), config);
             continue;
         }
         if let Some((namespace, key)) = resource_name(&name, "function/", ".mcfunction") {

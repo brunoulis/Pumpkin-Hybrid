@@ -10,6 +10,7 @@ use zip::ZipArchive;
 mod advancements;
 mod ambient;
 mod biomes;
+mod carvers;
 mod density;
 mod fabric;
 mod functions;
@@ -23,6 +24,7 @@ pub use advancements::{
     PlayerCondition as AdvancementPlayerCondition,
 };
 pub use biomes::{FabricBiome, TemperatureModifier};
+pub use carvers::{BuiltinCarver, CarverHeight, FabricCarver, HeightDistribution};
 pub use density::{
     Axis as DensityAxis, Binary, CompiledNoiseRouter, DensityNode, DistanceMetric,
     NoiseNormalization, NoiseParameters, NoiseRegistry, NoiseSettings, Spline, SplineValue, Tiling,

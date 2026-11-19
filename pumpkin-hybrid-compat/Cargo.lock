@@ -2576,6 +2576,7 @@ dependencies = [
  "cranelift-object",
  "libloading",
  "pumpkin-nbt",
+ "pumpkin-util",
  "serde",
  "serde-saphyr",
  "serde_json",

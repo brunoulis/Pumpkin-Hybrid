@@ -945,4 +945,12 @@ El lanzador descubre plantillas `data/<namespace>/structure/<ruta>.nbt` en JARs 
 
 La prueba copió los bytes de `crashed_ship/loot/brewing_stand_0.nbt` de Nullscape 2.0.1 a un JAR mínimo con descriptor Fabric y a un datapack de referencia de Fabric 26.3. Con `/place template nullscape:crashed_ship/loot/brewing_stand_0`, ambos servidores colocaron un soporte para pociones vacío y un bloque jigsaw con orientación `up_south` y el mismo objetivo NBT. El datapack de sustitución aportó `brewing_stand_1.nbt` bajo el primer ID. Ambos servidores colocaron la poción de curación fuerte con el datapack activo, incluida la recarga, y recuperaron el soporte vacío al deshabilitarlo. Fabric imprimió `minecraft:strong_healing` y Pumpkin imprimió su ID de registro `25`. En el host se repitió la prueba con un cliente Fabric 26.3, FreshGreeting desde la caché AOT y sin JVM en el servidor.
 
-El inventario del JAR completo supera las 27 plantillas y se detiene en `data/nullscape/worldgen/carver/canyon.json`. Quedan el portal completo y la generación natural de las estructuras, sus pools y el procesamiento de sus piezas.
+El inventario del JAR completo supera las 27 plantillas. Quedan el portal completo y la generación natural de las estructuras, sus pools y el procesamiento de sus piezas.
+
+## Carvers de cañones en JARs Fabric
+
+Hybrid carga archivos `worldgen/carver` de tipo `minecraft:canyon` con namespace propio. Los biomas admitidos seleccionan por ID los cañones de cualquier JAR instalado y los carvers integrados de Minecraft. El orden de la lista se conserva para la semilla de generación. Se admiten alturas constantes, uniformes, trapezoidales y sesgadas hacia abajo. Cambiar un carver referenciado cambia la huella del bioma que se comprueba antes de reabrir el mundo.
+
+El ensayo copió los nueve JSON originales de Nullscape 2.0.1 a un JAR de datos y asignó `nullscape:canyon` en un bioma de prueba de otro JAR. Una segunda dimensión usó la misma semilla `881`, el mismo terreno y una lista de carvers vacía. Fabric 26.3 recibió los mismos recursos como datapack. En los chunks `(0,3)`, `(0,4)`, `(1,4)` y `(-3,-4)` el cañón sustituyó 4.840 bloques de piedra del End por aire respecto al control. Los ocho chunks de 128 bloques de altura coincidieron bloque por bloque. Pumpkin guardó los resultados en Anvil, con un cliente Fabric conectado, FreshGreeting desde caché y sin JVM en el servidor. En una copia del mundo, cambiar la probabilidad de `0.02` a `0.05` provocó el rechazo del arranque y dejó intactos los 40 archivos guardados.
+
+Los biomas del JAR publicado de Nullscape declaran listas de carvers vacías. El inventario del JAR completo ahora se detiene en `data/nullscape/worldgen/configured_surface_builder/blackstone.json`.
