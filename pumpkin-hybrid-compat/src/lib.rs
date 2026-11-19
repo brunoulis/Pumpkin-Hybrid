@@ -2,6 +2,7 @@
 pub mod aot;
 
 pub mod checksum;
+pub mod content_host;
 pub mod fabric_sync;
 
 #[cfg(target_os = "linux")]

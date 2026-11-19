@@ -31,7 +31,7 @@ use pumpkin_data::block_registry::{
 use pumpkin_data::item::Item;
 use pumpkin_data::item_registry::ItemRegistration;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_hybrid_compat::{Result, aot};
+use pumpkin_hybrid_compat::{Result, aot, content_host};
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use std::path::{Path, PathBuf};
@@ -449,8 +449,27 @@ fn register_cooking(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
     })
 }
 
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|flag| flag == content_host::INFO_ARG)
+    {
+        if args.next().is_some_and(|flag| flag != "--init-settings") || args.next().is_some() {
+            return Err("Uso: cooking-pot-world-test --content-host-info".into());
+        }
+        let minecraft = pumpkin_data::packet::CURRENT_MC_VERSION;
+        println!(
+            "{}",
+            content_host::identity(minecraft, minecraft.protocol_version())
+        );
+        return Ok(());
+    }
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--reload | --play] [--serve <puerto | IP:puerto>]";
     let pot_jar = args.next().ok_or(usage)?;

@@ -13,6 +13,8 @@ use std::{
 
 #[cfg(target_os = "linux")]
 mod content_profile;
+#[cfg(target_os = "linux")]
+mod host_probe;
 mod teleport;
 
 const PROFILE: &str = include_str!("../artifacts.lock");
@@ -184,7 +186,9 @@ fn execute() -> Result<()> {
                 options.custom_plugin,
                 options.mode != Some("--play"),
             )?;
-            let mut process = Command::new(Path::new(binary).canonicalize()?);
+            let binary = Path::new(binary).canonicalize()?;
+            host_probe::verify(&binary)?;
+            let mut process = Command::new(binary);
             process.current_dir(&instance).arg(
                 plan.pot
                     .as_deref()

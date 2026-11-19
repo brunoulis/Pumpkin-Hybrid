@@ -192,3 +192,8 @@ taskset -c 0,1,2,3 python3 benchmarks/content_start.py /ruta/instancia /ruta/res
   --before-launcher /ruta/lanzador-anterior --before-host /ruta/host-anterior \
   --after-launcher /ruta/lanzador-actual --after-host /ruta/host-actual
 ```
+
+
+### Comprobación del binario del host
+
+Con el mismo banco, equipo, afinidad y perfil de 11 ELF, comparamos `ab8c822e6` con la validación del contrato del host. En nueve pares con caché caliente y `PATH` vacío, la mediana subió de 345,3 ms a 367,4 ms. La mediana de las diferencias por par fue de 21,3 ms. La medición incluye la consulta al ejecutable en un directorio temporal. Las comprobaciones se realizan al arrancar el proceso.
