@@ -23,6 +23,8 @@ Para alojar una partida con cuentas de Minecraft Java, añade `--listen <IP>` al
 
 También puedes colocar los tres JAR originales en `mods/` y uno de los dos plugins verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos y las dependencias Fabric encontradas dentro de ellos antes de iniciar el servidor.
 
+Para empezar una partida con una selección propia, crea un directorio de instancia y copia solo los JAR admitidos que quieras activar. El arranque normal carga esa selección. `prepare-content-aot` sigue instalando el conjunto de demostración. `prepare-content-client .local/cliente-propio --instance .local/instancia-propia` prepara Fabric API y los mods de contenido seleccionados en un directorio de juego nuevo. El servidor registra los mods que dejan bloques, ítems u orbes en el mundo. Puedes añadirlos al reiniciar. Para volver a abrir un mundo que ya los utilizó, conserva sus JAR.
+
 `run-content-aot` abre los JAR admitidos, comprueba su SHA-256 dentro del proceso, prepara automáticamente sus módulos nativos antes de cargar el mundo y reutiliza los ELF validados de `.aot-cache/`. La recarga con caché completa funciona con `PATH` vacío. El soporte actual depende de los contratos de cada extensión documentados para Fabric 26.3. [Alcance del perfil](docs/hybrid/ROADMAP.md#3-compatibilidad-incremental)
 
 Si tienes varios plugins de anuncios en `plugins/`, elige el de la partida con `--bukkit plugins/NoJoinLeaveMessages.jar` al ejecutar `run-content-aot`. También puedes indicar así otro JAR de anuncios cuyo bytecode cumpla el perfil. [Plugins probados y alcance](docs/hybrid/AOT.md#descubrimiento-de-plugins-bukkit-por-descriptor)

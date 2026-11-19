@@ -18,7 +18,7 @@ const PROFILE: &str = "Fabric 26.3 AOT";
 const BLOCKER_CONFIG: &str = "plugins/CommandBlocker/config.yml";
 
 pub(super) struct ContentProfile {
-    required: [Artifact<'static>; 3],
+    content: [Artifact<'static>; 3],
     fabric_api: Artifact<'static>,
     teleport: Artifact<'static>,
     announcements: [Artifact<'static>; 2],
@@ -26,10 +26,10 @@ pub(super) struct ContentProfile {
 }
 
 pub(super) struct ContentPlan {
-    pub pot: PathBuf,
-    pub tech_reborn: PathBuf,
-    pub clumps: PathBuf,
-    pub plugin: PathBuf,
+    pub pot: Option<PathBuf>,
+    pub tech_reborn: Option<PathBuf>,
+    pub clumps: Option<PathBuf>,
+    pub plugin: Option<PathBuf>,
     pub fabric_api: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
     pub command_blocker: Option<PathBuf>,
@@ -61,7 +61,7 @@ impl ContentProfile {
         let [mut teleport, plugin, blocker, clumps] = aot_profile()?;
         teleport.role = "teleport-commands";
         Ok(Self {
-            required: [pot, tech_reborn, clumps],
+            content: [pot, tech_reborn, clumps],
             fabric_api,
             teleport,
             announcements: [plugin, announcements],
@@ -72,7 +72,7 @@ impl ContentProfile {
     pub fn install(&self, instance: &Path, command_blocker: bool, teleport: bool) -> Result<()> {
         let found = self.installed_mods(instance)?;
         let (announcements, blocker) = self.resolve_plugins(instance, None)?;
-        for artifact in &self.required {
+        for artifact in &self.content {
             if !found.contains_key(artifact.role) {
                 artifact.install(instance)?;
             }
@@ -101,9 +101,19 @@ impl ContentProfile {
         Ok(())
     }
 
-    pub fn install_client(&self, directory: &Path) -> Result<()> {
+    pub fn install_client(&self, directory: &Path, instance: Option<&Path>) -> Result<()> {
         let found = self.installed_mods(directory)?;
-        for artifact in self.required.iter().chain([&self.fabric_api]) {
+        let selected = instance
+            .map(|instance| self.installed_mods(instance))
+            .transpose()?;
+        for artifact in self.content.iter().chain([&self.fabric_api]) {
+            if artifact.role != self.fabric_api.role
+                && selected
+                    .as_ref()
+                    .is_some_and(|mods| !mods.contains_key(artifact.role))
+            {
+                continue;
+            }
             if !found.contains_key(artifact.role) {
                 artifact.install(directory)?;
             }
@@ -111,17 +121,25 @@ impl ContentProfile {
         Ok(())
     }
 
-    pub fn resolve(&self, instance: &Path, custom_plugin: Option<&str>) -> Result<ContentPlan> {
+    pub fn resolve(
+        &self,
+        instance: &Path,
+        custom_plugin: Option<&str>,
+        demo: bool,
+    ) -> Result<ContentPlan> {
         let mut found = self.installed_mods(instance)?;
         let mut take = |role| {
-            found
-                .remove(role)
-                .ok_or_else(|| format!("{PROFILE}: falta {role} en mods/"))
+            let path = found.remove(role);
+            if demo && path.is_none() {
+                return Err(format!("{PROFILE}: falta {role} en mods/"));
+            }
+            Ok(path)
         };
-        let [pot, tech_reborn, clumps] = &self.required;
+        let [pot, tech_reborn, clumps] = &self.content;
         let (plugin, command_blocker) = self.resolve_plugins(instance, custom_plugin)?;
-        let plugin = plugin
-            .ok_or_else(|| format!("{PROFILE}: falta un JAR Bukkit de anuncios en plugins/"))?;
+        if demo && plugin.is_none() {
+            return Err(format!("{PROFILE}: falta un JAR Bukkit de anuncios en plugins/").into());
+        }
         if command_blocker.is_some() && !instance.join(BLOCKER_CONFIG).is_file() {
             return Err(format!("{PROFILE}: falta {BLOCKER_CONFIG}. Ejecuta prepare-content-aot --command-blocker para prepararlo").into());
         }
@@ -131,9 +149,9 @@ impl ContentProfile {
         let teleport = found.remove(self.teleport.role);
         let fabric_mods = dependencies::resolve(
             instance,
-            [pot.as_path(), tech_reborn.as_path(), clumps.as_path()]
+            [&pot, &tech_reborn, &clumps, &teleport]
                 .into_iter()
-                .chain(teleport.as_deref()),
+                .filter_map(|path| path.as_deref()),
         )?;
         Ok(ContentPlan {
             pot,
@@ -152,7 +170,7 @@ impl ContentProfile {
         for path in jars(instance, "mods")? {
             let hash = checksum(&instance.join(&path))?;
             let artifact = self
-                .required
+                .content
                 .iter()
                 .chain([&self.fabric_api, &self.teleport])
                 .find(|artifact| artifact.hash == hash);
@@ -310,6 +328,17 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn empty_game_profile_is_valid_but_demo_requires_content() {
+        let instance = tempfile::tempdir().unwrap();
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(instance.path(), None, false).unwrap();
+        assert!(plan.pot.is_none() && plan.tech_reborn.is_none() && plan.clumps.is_none());
+        assert!(plan.plugin.is_none() && plan.command_blocker.is_none());
+        assert!(plan.fabric_mods.is_empty());
+        assert!(profile.resolve(instance.path(), None, true).is_err());
+    }
+
+    #[test]
     #[ignore = "set PUMPKIN_AOT_CONTENT_TEST_DIR to an instance prepared with prepare-content-aot --command-blocker --teleport-commands"]
     fn resolves_original_jars_after_rename_and_rejects_conflicts() {
         let source = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CONTENT_TEST_DIR").unwrap());
@@ -318,7 +347,7 @@ mod tests {
         let profile = ContentProfile::load().unwrap();
         fs::create_dir(world.join("mods")).unwrap();
         fs::create_dir(world.join("plugins")).unwrap();
-        for (artifact, local_name) in profile.required.iter().zip([
+        for (artifact, local_name) in profile.content.iter().zip([
             "mods/cocina.jar",
             "mods/maquinas.jar",
             "mods/experiencia.JAR",
@@ -332,11 +361,17 @@ mod tests {
         )
         .unwrap();
 
-        let plan = profile.resolve(world, None).unwrap();
-        assert_eq!(plan.pot, Path::new("mods/cocina.jar"));
-        assert_eq!(plan.tech_reborn, Path::new("mods/maquinas.jar"));
-        assert_eq!(plan.clumps, Path::new("mods/experiencia.JAR"));
-        assert_eq!(plan.plugin, Path::new(plugin));
+        let plan = profile.resolve(world, None, false).unwrap();
+        assert_eq!(plan.pot.as_deref(), Some(Path::new("mods/cocina.jar")));
+        assert_eq!(
+            plan.tech_reborn.as_deref(),
+            Some(Path::new("mods/maquinas.jar"))
+        );
+        assert_eq!(
+            plan.clumps.as_deref(),
+            Some(Path::new("mods/experiencia.JAR"))
+        );
+        assert_eq!(plan.plugin.as_deref(), Some(Path::new(plugin)));
         assert_eq!(plan.teleport, None);
         assert!(plan.fabric_mods.iter().any(|module| {
             module.id == "reborncore"
@@ -349,23 +384,31 @@ mod tests {
                 && module.source == "mods/maquinas.jar!/META-INF/jars/energy-5.0.0.jar"
         }));
         profile.install(world, false, false).unwrap();
-        assert!(!world.join(profile.required[0].path).exists());
+        assert!(!world.join(profile.content[0].path).exists());
         assert!(!world.join(profile.announcements[0].path).exists());
 
         let homes = "mods/hogares.jar";
         fs::copy(source.join(profile.teleport.path), world.join(homes)).unwrap();
-        let plan = profile.resolve(world, None).unwrap();
+        let plan = profile.resolve(world, None, false).unwrap();
         assert_eq!(plan.teleport, Some(PathBuf::from(homes)));
         profile.install(world, false, true).unwrap();
         assert!(!world.join(profile.teleport.path).exists());
         fs::copy(world.join(homes), world.join(profile.teleport.path)).unwrap();
-        let error = profile.resolve(world, None).err().unwrap().to_string();
+        let error = profile
+            .resolve(world, None, false)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("teleport-commands duplicado"), "{error}");
         fs::remove_file(world.join(profile.teleport.path)).unwrap();
 
         let duplicate = world.join("mods/copia.jar");
-        fs::copy(world.join(&plan.pot), &duplicate).unwrap();
-        let error = profile.resolve(world, None).err().unwrap().to_string();
+        fs::copy(world.join(plan.pot.as_ref().unwrap()), &duplicate).unwrap();
+        let error = profile
+            .resolve(world, None, false)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("farmers-delight duplicado"), "{error}");
         fs::remove_file(duplicate).unwrap();
 
@@ -379,13 +422,21 @@ mod tests {
             .unwrap();
         archive.write_all(b"modLoader=\"javafml\"").unwrap();
         archive.finish().unwrap();
-        let error = profile.resolve(world, None).err().unwrap().to_string();
+        let error = profile
+            .resolve(world, None, false)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("mods/otro.jar: JAR de NeoForge"), "{error}");
         fs::remove_file(other).unwrap();
 
         let blocker = "plugins/filtro.jar";
         fs::copy(source.join(profile.blocker.path), world.join(blocker)).unwrap();
-        let error = profile.resolve(world, None).err().unwrap().to_string();
+        let error = profile
+            .resolve(world, None, false)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains(BLOCKER_CONFIG), "{error}");
         profile.install(world, true, false).unwrap();
         let config = world.join(BLOCKER_CONFIG);
@@ -393,13 +444,13 @@ mod tests {
         fs::write(&config, custom).unwrap();
         profile.install(world, true, false).unwrap();
         assert_eq!(fs::read_to_string(config).unwrap(), custom);
-        let plan = profile.resolve(world, None).unwrap();
+        let plan = profile.resolve(world, None, false).unwrap();
         assert_eq!(plan.command_blocker, Some(PathBuf::from(blocker)));
-        assert_eq!(plan.plugin, Path::new(plugin));
+        assert_eq!(plan.plugin.as_deref(), Some(Path::new(plugin)));
         let duplicate = world.join("plugins/duplicado.jar");
         fs::copy(world.join(blocker), &duplicate).unwrap();
         let error = profile
-            .resolve(world, Some(plugin))
+            .resolve(world, Some(plugin), false)
             .err()
             .unwrap()
             .to_string();
@@ -407,19 +458,30 @@ mod tests {
         fs::remove_file(duplicate).unwrap();
 
         fs::copy(world.join(plugin), world.join("plugins/segundo.jar")).unwrap();
-        let error = profile.resolve(world, None).err().unwrap().to_string();
+        let error = profile
+            .resolve(world, None, false)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("--bukkit"), "{error}");
         assert_eq!(
-            profile.resolve(world, Some(plugin)).unwrap().plugin,
-            Path::new(plugin)
+            profile
+                .resolve(world, Some(plugin), false)
+                .unwrap()
+                .plugin
+                .as_deref(),
+            Some(Path::new(plugin))
         );
-        fs::remove_file(world.join(plan.clumps)).unwrap();
+        fs::remove_file(world.join(plan.clumps.unwrap())).unwrap();
         let error = profile
-            .resolve(world, Some(plugin))
+            .resolve(world, Some(plugin), true)
             .err()
             .unwrap()
             .to_string();
         assert!(error.contains("falta clumps"), "{error}");
+        let selected = profile.resolve(world, Some(plugin), false).unwrap();
+        assert!(selected.clumps.is_none());
+        assert_eq!(selected.fabric_mods.len(), 5);
         assert!(!world.join(".aot-cache").exists());
     }
 }

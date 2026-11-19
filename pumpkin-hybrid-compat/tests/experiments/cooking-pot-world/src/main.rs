@@ -405,11 +405,56 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
     nbt
 }
 
+fn register_cooking(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
+    let pot = aot::prepare_cooking_pot(jar, Path::new(".aot-cache"))?;
+    println!(
+        "ELF: {} (cache hit: {})",
+        pot.module.display(),
+        pot.cache_hit
+    );
+    let recipes = aot::CookingRecipes::load(jar)?;
+    let rice_tag = aot::CookingRecipes::jar_tag(jar, "c:crops/rice")?;
+    let serving_containers =
+        aot::CookingRecipes::jar_tag(jar, "farmersdelight:serving_containers")?;
+    COOKING
+        .set(CookingRuntime {
+            pot,
+            recipes,
+            rice_tag,
+            serving_containers,
+        })
+        .map_err(|_| "cooking runtime installed twice")?;
+
+    register_pot()?;
+    for (key, stack_limit) in [
+        (POT_ID, 1),
+        ("farmersdelight:rice", 64),
+        ("farmersdelight:cooked_rice", 16),
+    ] {
+        Item::register_dynamic(ItemRegistration {
+            key: key.to_owned(),
+            components: Vec::new(),
+            max_stack_size: Some(stack_limit),
+        })?;
+    }
+    let block = Block::link_dynamic_item(POT_ID, Item::from_registry_key(POT_ID).unwrap().id)?;
+    Ok(DynamicBlockEntityRegistration {
+        block,
+        id: POT_ID,
+        create: |nbt, position| {
+            let mut data = nbt.clone();
+            data.put_string("id", POT_ID.to_owned());
+            Arc::new(FixturePot::from_nbt(&data, position))
+        },
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--reload | --play] [--serve <puerto | IP:puerto>]";
-    let jar = PathBuf::from(args.next().ok_or(usage)?);
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--reload | --play] [--serve <puerto | IP:puerto>]";
+    let pot_jar = args.next().ok_or(usage)?;
+    let pot_jar = (pot_jar != "--no-cooking-pot").then(|| PathBuf::from(pot_jar));
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
         args.next();
         Some(PathBuf::from(args.next().ok_or(usage)?))
@@ -454,8 +499,9 @@ async fn main() -> Result<()> {
         }
         _ => return Err(usage.into()),
     };
-    if listen.is_none()
-        && (play || bukkit_jar.is_some() || blocker_jar.is_some() || teleport_jar.is_some())
+    if (!play && pot_jar.is_none())
+        || listen.is_none()
+            && (play || bukkit_jar.is_some() || blocker_jar.is_some() || teleport_jar.is_some())
     {
         return Err(usage.into());
     }
@@ -470,47 +516,16 @@ async fn main() -> Result<()> {
     if !play || !matches!(config.advanced.world.chunk, ChunkConfig::Anvil(_)) {
         config.advanced.world.chunk = ChunkConfig::Anvil(Default::default());
     }
-    let pot = aot::prepare_cooking_pot(&jar, Path::new(".aot-cache"))?;
-    println!(
-        "ELF: {} (cache hit: {})",
-        pot.module.display(),
-        pot.cache_hit
-    );
-    let recipes = aot::CookingRecipes::load(&jar)?;
-    let rice_tag = aot::CookingRecipes::jar_tag(&jar, "c:crops/rice")?;
-    let serving_containers =
-        aot::CookingRecipes::jar_tag(&jar, "farmersdelight:serving_containers")?;
-    COOKING
-        .set(CookingRuntime {
-            pot,
-            recipes,
-            rice_tag,
-            serving_containers,
-        })
-        .map_err(|_| "cooking runtime installed twice")?;
-
-    register_pot()?;
-    for (key, stack_limit) in [
-        (POT_ID, 1),
-        ("farmersdelight:rice", 64),
-        ("farmersdelight:cooked_rice", 16),
-    ] {
-        Item::register_dynamic(ItemRegistration {
-            key: key.to_owned(),
-            components: Vec::new(),
-            max_stack_size: Some(stack_limit),
-        })?;
-    }
-    let block = Block::link_dynamic_item(POT_ID, Item::from_registry_key(POT_ID).unwrap().id)?;
-    let mut entities = vec![DynamicBlockEntityRegistration {
-        block,
-        id: POT_ID,
-        create: |nbt, position| {
-            let mut data = nbt.clone();
-            data.put_string("id", POT_ID.to_owned());
-            Arc::new(FixturePot::from_nbt(&data, position))
-        },
-    }];
+    let mut entities = Vec::new();
+    let block = pot_jar
+        .as_deref()
+        .map(register_cooking)
+        .transpose()?
+        .map(|registration| {
+            let block = registration.block;
+            entities.push(registration);
+            block
+        });
     let generator = if let Some(jar) = &generator_jar {
         let registration = generator::register(jar)?;
         let block = registration.block;
@@ -521,7 +536,9 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    pot_food::register(&jar)?;
+    if let Some(jar) = &pot_jar {
+        pot_food::register(jar)?;
+    }
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     Block::freeze_dynamic_registry();
@@ -532,12 +549,13 @@ async fn main() -> Result<()> {
         serve::stop_on_signal()?;
         return serve::run(
             config,
-            (!play).then_some(serve::Demo {
-                block,
+            (!play).then(|| serve::Demo {
+                block: block.expect("the demonstration requires Farmer’s Delight"),
                 generator,
                 reload,
             }),
             serve::Extensions {
+                has_cooking_pot: block.is_some(),
                 bukkit: bukkit_jar,
                 clumps: clumps_jar,
                 blocker: blocker_jar,
@@ -548,6 +566,7 @@ async fn main() -> Result<()> {
         )
         .await;
     }
+    let block = block.expect("the world test requires Farmer’s Delight");
     if let Some(jar) = &clumps_jar {
         clumps::install(jar, Path::new(".aot-cache"))?;
     }

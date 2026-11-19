@@ -384,7 +384,7 @@ git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-
 git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
 compat="$trial/engine/pumpkin-hybrid-compat"
-for patch in "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component,clumps-mending-player,java-player-tracking-order,fabric-cooking-pot-components,dynamic-comparator-output}.patch; do
+for patch in "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component,clumps-mending-player,java-player-tracking-order,fabric-cooking-pot-components,fabric-component-wire-ids,dynamic-comparator-output}.patch; do
     git -C "$trial/engine" apply "$patch"
 done
 fixture="$compat/tests/experiments/cooking-pot-world"
@@ -537,3 +537,13 @@ Se creó `partida` con las tres dimensiones y se colocó una olla de Farmer’s 
 `--listen <IP>` habilita conexiones directas autenticadas para Java en una dirección IPv4 o IPv6 elegida. Pumpkin exige cifrado y valida la sesión con su servicio de autenticación. El host desactiva los perfiles reenviados por proxy en este modo. Los ensayos locales conservan su configuración en loopback.
 
 La prueba de protocolo 26.3 usó la IPv4 de una interfaz de red y la dirección IPv6 `::1`. Con un servicio de sesiones local de prueba, ambos listeners rechazaron una sesión sin verificar y aceptaron una sesión autorizada después del intercambio cifrado. El servidor devolvió el UUID del servicio y arrancó con los 11 módulos nativos del perfil completo, sin JVM.
+
+### Selección de extensiones por instancia
+
+El arranque de juego activa los JAR admitidos que encuentra en `mods/` y `plugins/`. El inventario valida las dependencias de esa selección. `prepare-content-client <directorio-cliente> --instance <instancia>` instala Fabric API y los mods de contenido seleccionados en un directorio nuevo. Cuando se carga Farmer’s Delight o Tech Reborn, el host anuncia el registro Fabric y asigna IDs consecutivos a los componentes presentes. El códec Java usa la misma asignación y el guardado conserva los nombres de los componentes. [Parche del checkout aislado](experiments/fabric-component-wire-ids.patch)
+
+El marcador `.pumpkin-hybrid-fabric-26.3` del mundo guarda los mods que pueden haber escrito bloques, ítems u orbes. Los guardados con el marcador vacío se consideran parte del perfil completo de contenido. Los dos modos de demostración conservan su selección histórica. En una copia del mundo con solo Teleport Commands y CommandBlocker, se añadió Farmer’s Delight y se cargaron seis módulos. Tras retirar su JAR, el host identificó el requisito antes de abrir el mundo. Los SHA-256 de todos los archivos del guardado coincidieron antes y después del rechazo.
+
+Con solo Teleport Commands y CommandBlocker, un cliente Fabric verificó el bloqueo de comandos, el permiso de operador y la persistencia del hogar con cinco módulos. Con el perfil completo, el cliente verificó esas acciones y la recarga de la olla con once módulos. Se repitieron los arranques con caché caliente, `PATH` vacío y sin JVM en el proceso servidor. Una instancia vacía arrancó dos veces con `PATH` vacío y sin crear `.aot-cache/`.
+
+Una instancia con solo Farmer’s Delight partió de un guardado de prueba con una olla preparada. El cliente Fabric rompió la olla en supervivencia, recibió siete puntos de experiencia y recolocó la olla con el estofado y el cuenco. El host recuperó esos datos con un solo ELF en caché y `PATH` vacío. Con solo Tech Reborn, el cliente Fabric entró al mundo, Pumpkin colocó un generador y lo recuperó al reiniciar con tres ELF reutilizados. Los dos perfiles se ejecutaron sin JVM en el servidor.

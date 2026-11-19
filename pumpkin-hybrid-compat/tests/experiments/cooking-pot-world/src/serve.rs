@@ -12,11 +12,12 @@ use pumpkin_hybrid_compat::{
     fabric_sync::{Registry, encode},
 };
 use pumpkin_nbt::NbtCompound;
+use pumpkin_protocol::codec::data_component::{component_wire_id, install_fabric_component_ids};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::chunk::io::converter::{RegionFormat, parse_region_file_name};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     net::SocketAddr,
     num::NonZeroU16,
     path::{Path, PathBuf},
@@ -28,11 +29,65 @@ use super::{
 };
 
 pub struct Extensions {
+    pub has_cooking_pot: bool,
     pub bukkit: Option<PathBuf>,
     pub clumps: Option<PathBuf>,
     pub blocker: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
     pub generator: Option<PathBuf>,
+}
+
+const WORLD_PROFILE: &str = ".pumpkin-hybrid-fabric-26.3";
+const WORLD_MODS: [&str; 3] = ["farmers-delight", "tech-reborn", "clumps"];
+
+fn save_world_mods(world: &Path, selected: [bool; 3]) -> Result<()> {
+    let marker = world.join(WORLD_PROFILE);
+    let previous = fs::read_to_string(&marker)?;
+    let mut required = [false; 3];
+    if previous.is_empty() {
+        // Empty markers on saved worlds predate selectable mods and imply the full profile.
+        required.fill(world.join("level.dat").try_exists()?);
+    } else {
+        let mut lines = previous.lines();
+        if lines.next() != Some("v1") {
+            return Err(format!("{}: versión de perfil desconocida", marker.display()).into());
+        }
+        for role in lines {
+            let index = WORLD_MODS
+                .iter()
+                .position(|candidate| *candidate == role)
+                .ok_or_else(|| {
+                    format!("{}: mod persistente desconocido {role:?}", marker.display())
+                })?;
+            if std::mem::replace(&mut required[index], true) {
+                return Err(
+                    format!("{}: mod persistente duplicado {role:?}", marker.display()).into(),
+                );
+            }
+        }
+    }
+    for ((role, required), present) in WORLD_MODS.into_iter().zip(required).zip(selected) {
+        if required && !present {
+            return Err(format!(
+                "{}: falta el JAR de {role} requerido por el mundo",
+                world.display()
+            )
+            .into());
+        }
+    }
+    if previous.is_empty() || required != selected {
+        let mut next = tempfile::NamedTempFile::new_in(world)?;
+        writeln!(next, "v1")?;
+        for (role, present) in WORLD_MODS.into_iter().zip(selected) {
+            if present {
+                writeln!(next, "{role}")?;
+            }
+        }
+        next.as_file().sync_all()?;
+        next.persist(marker)?;
+        File::open(world)?.sync_all()?;
+    }
+    Ok(())
 }
 
 pub struct Demo {
@@ -105,7 +160,7 @@ pub fn prepare_world(config: &BasicConfiguration, demo_reload: Option<bool>) -> 
     }
     check_anvil_world(&world, config)?;
     let has_level = world.join("level.dat").try_exists()?;
-    let profile = world.join(".pumpkin-hybrid-fabric-26.3");
+    let profile = world.join(WORLD_PROFILE);
     let owned = profile.try_exists()?;
     match demo_reload {
         None if has_level && !owned => {
@@ -227,6 +282,8 @@ pub async fn run(
     let cache = Path::new(".aot-cache");
     let mut loaders = Vec::new();
     let has_generator = extensions.generator.is_some();
+    let has_clumps = extensions.clumps.is_some();
+    let has_cooking_pot = extensions.has_cooking_pot;
     if let Some(jar) = extensions.generator {
         let loader = super::reborn_payload::loader(jar.canonicalize()?);
         check_enabled(loader.name())?;
@@ -258,12 +315,22 @@ pub async fn run(
         check_enabled("Clumps")?;
         super::clumps::install(&jar, cache)?;
     }
-    let payload = registry_payload(has_generator)?;
-    println!(
-        "Fabric registry payload from Pumpkin ({} bytes)",
-        payload.len()
-    );
-    install_fabric_registry_payload(payload.into_boxed_slice())?;
+    install_fabric_component_ids(has_generator, has_cooking_pot)?;
+    if has_generator || has_cooking_pot {
+        let payload = registry_payload()?;
+        println!(
+            "Fabric registry payload from Pumpkin ({} bytes)",
+            payload.len()
+        );
+        install_fabric_registry_payload(payload.into_boxed_slice())?;
+    }
+
+    if demo.is_none() {
+        save_world_mods(
+            &config.basic.get_world_path(),
+            [has_cooking_pot, has_generator, has_clumps],
+        )?;
+    }
 
     config.advanced.networking.bedrock.enabled = false;
     config.advanced.networking.query.enabled = false;
@@ -338,7 +405,7 @@ fn seed_demo(
     }
 }
 
-fn registry_payload(has_generator: bool) -> Result<Vec<u8>> {
+fn registry_payload() -> Result<Vec<u8>> {
     let blocks: Vec<_> = (0..Block::vanilla_block_count())
         .filter_map(BlockId::new)
         .map(Block::from_id)
@@ -383,8 +450,7 @@ fn registry_payload(has_generator: bool) -> Result<Vec<u8>> {
     ];
     let component_ids: Vec<_> = (0..=DataComponent::CookingPotContainer.to_id())
         .filter_map(DataComponent::try_from_id)
-        .filter(|component| has_generator || *component != DataComponent::TeamRebornEnergy)
-        .map(|component| (component.to_name(), u16::from(component.to_id())))
+        .filter_map(|component| Some((component.to_name(), component_wire_id(component)?.into())))
         .collect();
     registries.push(Registry {
         key: "minecraft:data_component_type",
@@ -486,6 +552,34 @@ mod tests {
         drop(first);
         assert!(prepare_world(&config, None).is_ok());
         assert!(prepare_world(&config, Some(true)).is_err());
+    }
+
+    #[test]
+    fn world_profile_allows_additions_and_preserves_persistent_mod_requirements() {
+        let world = tempfile::tempdir().unwrap();
+        let marker = world.path().join(WORLD_PROFILE);
+        File::create_new(&marker).unwrap();
+        save_world_mods(world.path(), [false; 3]).unwrap();
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "v1\n");
+        fs::write(world.path().join("level.dat"), b"metadata").unwrap();
+        save_world_mods(world.path(), [false, true, false]).unwrap();
+        let error = save_world_mods(world.path(), [false, false, true])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("falta el JAR de tech-reborn"), "{error}");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "v1\ntech-reborn\n");
+        save_world_mods(world.path(), [true, true, true]).unwrap();
+        let full = fs::read_to_string(&marker).unwrap();
+        assert_eq!(full, "v1\nfarmers-delight\ntech-reborn\nclumps\n");
+
+        fs::write(&marker, "").unwrap();
+        let legacy = save_world_mods(world.path(), [true, true, false])
+            .unwrap_err()
+            .to_string();
+        assert!(legacy.contains("falta el JAR de clumps"), "{legacy}");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "");
+        save_world_mods(world.path(), [true, true, true]).unwrap();
+        assert_eq!(fs::read_to_string(&marker).unwrap(), full);
     }
 
     #[test]

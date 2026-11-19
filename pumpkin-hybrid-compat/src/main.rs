@@ -102,14 +102,27 @@ fn execute() -> Result<()> {
             )?;
         }
         #[cfg(target_os = "linux")]
-        ["prepare-content-client", directory] => {
-            content_profile::ContentProfile::load()?.install_client(Path::new(directory))?;
+        ["prepare-content-client", directory, options @ ..] => {
+            let instance =
+                match options {
+                    [] => None,
+                    ["--instance", path] => Some(Path::new(path)),
+                    _ => return Err(
+                        "Uso: prepare-content-client <directorio-cliente> [--instance <instancia>]"
+                            .into(),
+                    ),
+                };
+            content_profile::ContentProfile::load()?
+                .install_client(Path::new(directory), instance)?;
             println!("Cliente Minecraft 26.3 · Fabric Loader 0.20.1 · mods en {directory}/mods");
         }
         #[cfg(target_os = "linux")]
         ["check-content-aot", instance] => {
-            let plan =
-                content_profile::ContentProfile::load()?.resolve(Path::new(instance), None)?;
+            let plan = content_profile::ContentProfile::load()?.resolve(
+                Path::new(instance),
+                None,
+                false,
+            )?;
             println!("Fabric 26.3 AOT");
             for (role, path) in [
                 ("Farmer’s Delight", &plan.pot),
@@ -117,7 +130,9 @@ fn execute() -> Result<()> {
                 ("Clumps", &plan.clumps),
                 ("Bukkit", &plan.plugin),
             ] {
-                println!("{role}  {}", path.display());
+                if let Some(path) = path {
+                    println!("{role}  {}", path.display());
+                }
             }
             if let Some(blocker) = plan.command_blocker {
                 println!("CommandBlocker  {}", blocker.display());
@@ -145,18 +160,26 @@ fn execute() -> Result<()> {
                 None => port.to_string(),
             };
             let instance = Path::new(instance).canonicalize()?;
-            let plan = content_profile::ContentProfile::load()?
-                .resolve(&instance, options.custom_plugin)?;
+            let plan = content_profile::ContentProfile::load()?.resolve(
+                &instance,
+                options.custom_plugin,
+                options.mode != Some("--play"),
+            )?;
             let mut process = Command::new(Path::new(binary).canonicalize()?);
-            process
-                .current_dir(&instance)
-                .arg(plan.pot)
-                .arg("--generator")
-                .arg(plan.tech_reborn)
-                .arg("--bukkit")
-                .arg(plan.plugin)
-                .arg("--clumps")
-                .arg(plan.clumps);
+            process.current_dir(&instance).arg(
+                plan.pot
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new("--no-cooking-pot")),
+            );
+            for (option, jar) in [
+                ("--generator", plan.tech_reborn),
+                ("--bukkit", plan.plugin),
+                ("--clumps", plan.clumps),
+            ] {
+                if let Some(jar) = jar {
+                    process.arg(option).arg(jar);
+                }
+            }
             if let Some(blocker) = plan.command_blocker {
                 process.arg("--command-blocker").arg(blocker);
             }
@@ -302,7 +325,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | prepare-content-client <directorio-cliente> | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }

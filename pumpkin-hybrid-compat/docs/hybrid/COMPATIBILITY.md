@@ -13,6 +13,8 @@ El perfil nativo verificado usa Minecraft Java 26.3, Fabric Loader 0.20.1 en el 
 
 La cobertura de Fabric y Bukkit es parcial. Forge y NeoForge quedan pendientes como cargadores nativos. Arclight 1.21.1 con NeoForge sirve de referencia Java para Clumps, Farmer’s Delight, Create y LuckPerms. Paper y PatchBukkit sirven de referencia Java para el comportamiento de plugins. [Resultados de referencia](REFERENCE.md) · [Referencia PatchBukkit](NATIVE.md)
 
+El arranque de juego acepta subconjuntos de este perfil. La preparación de la demostración instala el conjunto completo. [Selección de extensiones](AOT.md#selección-de-extensiones-por-instancia)
+
 El motor Pumpkin aporta sus APIs nativa y Wasm. La matriz del host híbrido registra resultados para las combinaciones que tienen una prueba publicada en este repositorio. La importación de mundos externos y la cobertura general del runtime Java siguen en la [hoja de ruta](ROADMAP.md).
 
 La CI del workspace comprueba el formato, ejecuta Clippy, prepara los JAR fijados y verifica la compilación AOT y la caché. Las pruebas de juego con cliente Fabric y las mediciones se documentan con el escenario que se ejecutó. [Workflow](../../../.github/workflows/hybrid-compat.yml) · [Mediciones](PERFORMANCE.md)

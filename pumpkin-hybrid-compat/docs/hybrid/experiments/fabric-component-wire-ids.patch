@@ -1,0 +1,245 @@
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -1,6 +1,6 @@
+ #![allow(clippy::wildcard_imports)]
+
+-use std::borrow::Cow;
++use std::{borrow::Cow, sync::OnceLock};
+
+ use crate::codec::var_int::VarInt;
+ use crate::codec::var_long::VarLong;
+@@ -17,6 +17,63 @@
+
+ const MAX_STATUS_EFFECTS: usize = 128;
+
++const FIRST_FABRIC_COMPONENT: u8 = DataComponent::TeamRebornEnergy.to_id();
++const FABRIC_COMPONENTS: [DataComponent; 3] = [
++    DataComponent::TeamRebornEnergy,
++    DataComponent::CookingPotMeal,
++    DataComponent::CookingPotContainer,
++];
++static FABRIC_WIRE_COMPONENTS: OnceLock<&'static [DataComponent]> = OnceLock::new();
++
++/// Select the contiguous Java wire IDs before accepting any clients.
++pub fn install_fabric_component_ids(energy: bool, cooking: bool) -> Result<(), &'static str> {
++    let selected = match (energy, cooking) {
++        (true, true) => &FABRIC_COMPONENTS[..],
++        (true, false) => &FABRIC_COMPONENTS[..1],
++        (false, true) => &FABRIC_COMPONENTS[1..],
++        (false, false) => &[],
++    };
++    FABRIC_WIRE_COMPONENTS
++        .set(selected)
++        .map_err(|_| "Fabric component IDs are already installed")
++}
++
++#[must_use]
++pub fn component_wire_id(component: DataComponent) -> Option<u8> {
++    let id = component.to_id();
++    if id < FIRST_FABRIC_COMPONENT {
++        return Some(id);
++    }
++    let selected = FABRIC_WIRE_COMPONENTS
++        .get()
++        .copied()
++        .unwrap_or(&FABRIC_COMPONENTS);
++    selected
++        .iter()
++        .zip(FIRST_FABRIC_COMPONENT..)
++        .find_map(|(registered, wire_id)| (*registered == component).then_some(wire_id))
++}
++
++pub(crate) fn component_from_wire_id(id: u8) -> Option<DataComponent> {
++    let Some(index) = id.checked_sub(FIRST_FABRIC_COMPONENT) else {
++        return DataComponent::try_from_id(id);
++    };
++    FABRIC_WIRE_COMPONENTS
++        .get()
++        .copied()
++        .unwrap_or(&FABRIC_COMPONENTS)
++        .get(usize::from(index))
++        .copied()
++}
++
++pub(crate) fn encode_component_id(component: DataComponent) -> Result<VarInt, WritingError> {
++    component_wire_id(component)
++        .map(VarInt::from)
++        .ok_or_else(|| {
++            WritingError::Message(format!("Unregistered component {}", component.to_name()))
++        })
++}
++
+ #[must_use]
+ pub fn data_to_proto_sound(id_or: &IdOr<SoundEvent>) -> crate::IdOr<crate::SoundEvent> {
+     match id_or {
+@@ -1356,7 +1413,7 @@
+
+     for _ in 0..num_to_add {
+         let id_val = seq.get_var_int()?.0;
+-        let id = DataComponent::try_from_id(id_val as u8)
++        let id = component_from_wire_id(id_val as u8)
+             .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))?;
+
+         let _byte_len = seq.get_var_int()?;
+@@ -1367,7 +1424,7 @@
+
+     for _ in 0..num_to_remove {
+         let id_val = seq.get_var_int()?.0;
+-        let id = DataComponent::try_from_id(id_val as u8)
++        let id = component_from_wire_id(id_val as u8)
+             .ok_or_else(|| ReadingError::Message("Unknown component ID".into()))?;
+         patch.push((id, None));
+     }
+@@ -1401,14 +1458,14 @@
+
+     for (id, data) in &stack.patch {
+         if let Some(data) = data {
+-            seq.write_var_int(&VarInt::from(id.to_id()))?;
++            seq.write_var_int(&encode_component_id(*id)?)?;
+             serialize(*id, data.as_ref(), seq)?;
+         }
+     }
+
+     for (id, data) in &stack.patch {
+         if data.is_none() {
+-            seq.write_var_int(&VarInt::from(id.to_id()))?;
++            seq.write_var_int(&encode_component_id(*id)?)?;
+         }
+     }
+
+@@ -1744,7 +1801,7 @@
+         let exact_len = seq.get_var_int()?.0;
+         for _ in 0..exact_len {
+             let comp_id = seq.get_var_int()?.0 as u8;
+-            if let Some(comp) = DataComponent::try_from_id(comp_id) {
++            if let Some(comp) = component_from_wire_id(comp_id) {
+                 let _ = deserialize(comp, seq)?;
+             }
+         }
+--- a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
++++ b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
+@@ -1,5 +1,8 @@
+ use crate::VarInt;
+-use crate::codec::data_component::{DataComponentCodec, deserialize, serialize};
++use crate::codec::data_component::{
++    DataComponentCodec, component_from_wire_id, component_wire_id, deserialize,
++    encode_component_id, serialize,
++};
+ use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
+ use pumpkin_data::data_component::DataComponent;
+ use pumpkin_data::data_component_impl::{
+@@ -49,14 +52,14 @@
+
+             for (id, data) in &stack.patch {
+                 if let Some(data) = data {
+-                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
++                    write.put_var_int(&encode_component_id(*id)?)?;
+                     serialize(*id, data.as_ref(), write)?;
+                 }
+             }
+
+             for (id, data) in &stack.patch {
+                 if data.is_none() {
+-                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
++                    write.put_var_int(&encode_component_id(*id)?)?;
+                 }
+             }
+
+@@ -114,7 +117,7 @@
+
+             for (id, data) in &stack.patch {
+                 if let Some(data) = data {
+-                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
++                    write.put_var_int(&encode_component_id(*id)?)?;
+                     let mut comp_buf = Vec::new();
+                     serialize(*id, data.as_ref(), &mut comp_buf)?;
+                     write.put_var_int(&VarInt::from(comp_buf.len() as i32))?;
+@@ -124,7 +127,7 @@
+
+             for (id, data) in &stack.patch {
+                 if data.is_none() {
+-                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
++                    write.put_var_int(&encode_component_id(*id)?)?;
+                 }
+             }
+
+@@ -154,7 +157,7 @@
+     write.put_var_int(&VarInt(component_count))?;
+     for (id, data) in &stack.patch {
+         if let Some(data) = data {
+-            write.put_var_int(&VarInt(i32::from(id.to_id())))?;
++            write.put_var_int(&encode_component_id(*id)?)?;
+             serialize(*id, data.as_ref(), write)?;
+         }
+     }
+@@ -166,7 +169,7 @@
+     let id_u8 = id_val
+         .try_into()
+         .map_err(|_| ReadingError::Message(format!("Invalid component ID: {id_val}")))?;
+-    DataComponent::try_from_id(id_u8)
++    component_from_wire_id(id_u8)
+         .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))
+ }
+
+@@ -438,7 +441,7 @@
+
+         for _ in 0..num_to_add {
+             let id_val = read.get_var_int()?.0;
+-            let id = DataComponent::try_from_id(id_val as u8)
++            let id = component_from_wire_id(id_val as u8)
+                 .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))?;
+
+             let component_impl = if id == DataComponent::CustomData {
+@@ -451,7 +454,7 @@
+
+         for _ in 0..num_to_remove {
+             let id_val = read.get_var_int()?.0;
+-            let id = DataComponent::try_from_id(id_val as u8)
++            let id = component_from_wire_id(id_val as u8)
+                 .ok_or_else(|| ReadingError::Message("Unknown component ID".into()))?;
+             patch.push((id, None));
+         }
+@@ -618,14 +621,14 @@
+
+         for (id, data) in &self.0.patch {
+             if let Some(data) = data {
+-                write.put_var_int(&VarInt(i32::from(id.to_id())))?;
++                write.put_var_int(&encode_component_id(*id)?)?;
+                 serialize(*id, data.as_ref(), write)?;
+             }
+         }
+
+         for (id, data) in &self.0.patch {
+             if data.is_none() {
+-                write.put_var_int(&VarInt(i32::from(id.to_id())))?;
++                write.put_var_int(&encode_component_id(*id)?)?;
+             }
+         }
+
+@@ -771,21 +774,20 @@
+                 return false;
+             }
+             for (other_id, data) in &other.patch {
++                let Some(wire_id) = component_wire_id(*other_id).map(VarInt::from) else {
++                    return false;
++                };
+                 if let Some(data) = data {
+                     let checksum = data.get_hash();
+                     for (id, hash) in &hash.components.added {
+-                        if id == &VarInt::from(other_id.to_id()) {
++                        if id == &wire_id {
+                             if hash == &checksum {
+                                 break;
+                             }
+                             return false;
+                         }
+                     }
+-                } else if !hash
+-                    .components
+-                    .removed
+-                    .contains(&VarInt::from(other_id.to_id()))
+-                {
++                } else if !hash.components.removed.contains(&wire_id) {
+                     return false;
+                 }
+             }
