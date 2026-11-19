@@ -53,3 +53,34 @@ Se usó el mismo host optimizado con Rust 1.100.0 en Linux 7.3.4-1-cachyos, Inte
 | Método de Teleport Commands y callbacks de HNoJoinMessage | 0,101 | 74,4 | 74,4 | 1,40 | 0,19 | 0,19 | 0,27 | 0,35 |
 
 Las celdas muestran las medianas de las tres rondas. El arranque se sondeó cada 100 ms. Estas cifras miden el coste fijo de mantener cargados los módulos con caché caliente. El coste de ejecutar callbacks y comandos con jugadores requiere una carga que los invoque.
+
+## Redes activas de Tech Reborn en Fabric 26.3 y Pumpkin
+
+El banco crea dos mundos planos en Fabric 26.3 con semilla `1`. En uno activa 64 redes independientes dentro de un chunk forzado. Cada red tiene un generador, ocho tramos de estaño y un depósito orientado al este. El otro mundo conserva el mismo terreno, reglas y chunk forzado y sirve de línea base. Se ejecutan copias de esos archivos Anvil en ambos servidores. El banco comprueba que cada depósito gana 10 unidades por tick entre dos lecturas con el mundo congelado. [Contrato de la red de estaño](AOT.md#red-de-estaño-en-pumpkin)
+
+Usa Python 3.11 o posterior. Prepara una instancia Java con los JAR de referencia, `fabric-server.jar` y su primer arranque completado, y una instancia nativa con los seis módulos en `.aot-cache/`. Compila el host de contenido con `cargo +1.100.0 build --release` sobre el manifiesto de `tests/experiments/cooking-pot-world` del checkout aislado. El directorio de resultados debe ser nuevo. [Instancia Java de referencia](REFERENCE.md#tres-mods-en-una-instancia-fabric-263) · [Preparación nativa](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
+
+```bash
+python3 benchmarks/tin_networks.py \
+  --java /ruta/a/java25/bin/java \
+  --launcher /ruta/a/pumpkin-hybrid-compat \
+  --host /ruta/a/release/cooking-pot-world-test \
+  --fabric-template /ruta/a/fabric-26.3 \
+  --native-template /ruta/a/content-instance \
+  --work /ruta/nueva/a/tin-networks > tin-networks.json
+```
+
+El banco mide tres rondas alternadas, con ocho segundos de estabilización y diez segundos de muestreo por perfil. Registra CPU, RSS, arranque y el informe de los últimos 100 ticks. Verifica los hashes de los mods en ambos perfiles, Fabric Loader 0.20.1 en Java y seis módulos de caché sin JVM en Pumpkin. Fabric ejecuta los mods completos y carga las dimensiones Java. El host nativo ejecuta los contratos implementados de los tres mods y carga HNoJoinMessage. La sesión tiene cero jugadores. Las cifras se aplican a esta carga de maquinaria y a las dos implementaciones probadas.
+
+### Resultados del 19 de noviembre de 2026
+
+Las doce ejecuciones se limitaron a cuatro núcleos físicos del Intel Core i7-9750H en Linux 7.3.4-1-cachyos. Se usaron el host optimizado con Rust 1.100.0 y Temurin 25.0.5+8 con heap inicial de 384 MiB y máximo de 1.200 MiB. Cada celda es la mediana de tres rondas. En cada ejecución con redes, los 64 depósitos ganaron 2.040 unidades en 204 ticks entre lecturas. El intervalo verificado incluye los comandos de consulta y congelación que cierran la ventana de muestreo.
+
+| Servidor y carga | Arranque (s) | RSS (MiB) | Pico RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pumpkin AOT, 0 redes | 0,301 | 84,6 | 84,6 | 0,1 | 0,04 | 0,03 | 0,06 | 0,09 |
+| Fabric Java, 0 redes | 9,921 | 694,4 | 694,4 | 1,2 | 0,10 | 0,10 | 0,20 | 0,30 |
+| Pumpkin AOT, 64 redes | 0,301 | 90,8 | 90,8 | 2,3 | 1,12 | 1,09 | 1,40 | 1,72 |
+| Fabric Java, 64 redes | 9,824 | 699,1 | 699,2 | 2,6 | 0,80 | 0,80 | 0,90 | 1,20 |
+
+Con 512 tramos activos, Pumpkin AOT usó el 13 % de la memoria residente de Fabric y registró 1,12 ms por tick frente a 0,80 ms. La medición fija una referencia para reducir el coste de las redes en Pumpkin. El coste con jugadores conectados, la concurrencia entre chunks y la comparación de carga de juego con Paper o Arclight siguen pendientes.

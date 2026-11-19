@@ -49,3 +49,5 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 ## 4. Consumo, rendimiento y publicación
 
 Comparar el motor nativo con Fabric, Paper y Arclight bajo el mismo hardware, escenario, versión y carga en la medida en que los perfiles permitan equivalencia. Registrar TPS, MSPT y percentiles, CPU, RSS, asignaciones, pausas de GC o gestión equivalente, arranque, coste del runtime y tiempos de compilación y caché. Probar comportamiento y persistencia con la misma carga. El [banco de pruebas](PERFORMANCE.md) ya registra el coste fijo de los perfiles de referencia y de los dos perfiles AOT con la caché caliente.
+
+El perfil nativo de contenido se midió con 64 redes y 512 tramos contra Fabric 26.3, importando los mismos mundos. Los 64 depósitos recibieron la misma energía por tick. Pumpkin usó 90,8 MiB y 1,12 ms por tick. Fabric usó 699,1 MiB y 0,80 ms por tick. Quedan el perfilado del coste de red y las pruebas con jugadores conectados. [Metodología y resultados](PERFORMANCE.md#redes-activas-de-tech-reborn-en-fabric-263-y-pumpkin)
