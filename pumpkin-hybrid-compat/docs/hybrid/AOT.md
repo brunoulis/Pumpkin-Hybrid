@@ -486,9 +486,11 @@ Con `--generator … --serve 25593`, el cliente Fabric 26.3 reconoció la unidad
 
 ### Aritmética de transporte por cable
 
-`prepare_cable_tick` valida `CableTickManager.class` de Tech Reborn 6.2.1. Cranelift emite dos cálculos a partir de las secuencias verificadas. `dispatchTransfer@131` divide la energía pendiente entre los destinos restantes y aplica el límite del cable. `handleCableTick@222` divide el sobrante entre los cables restantes, de modo que el último conserva el resto entero. El ABI recibe divisores positivos. La prueba con el JAR original cubre ambos cálculos y la reutilización del ELF en caché. [Referencia de cableado en Fabric](REFERENCE.md#transporte-por-cable-de-estaño)
+`prepare_cable_tick` lee `CableTickManager.class` del JAR fijado de Tech Reborn 6.2.1. El compilador traduce las instrucciones de `dispatchTransfer@131` y `handleCableTick@222` a Cranelift con la misma pila tipada y el mismo verificador de locales. El adaptador proporciona las lecturas del mundo y la tasa del cable mediante el ABI existente. La división se emite cuando el divisor procede de un contador positivo comprobado. Pumpkin conserva el recorrido de la red y la escritura de la energía. [Referencia de cableado en Fabric](REFERENCE.md#transporte-por-cable-de-estaño)
 
-Ejecuta `cargo test --locked --lib cable_budget_and_split -- --include-ignored` con `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando al JAR original.
+Una prueba sobre una copia de la clase cambia `lsub` por `ladd` y comprueba que el ELF devuelve 13 en lugar de 7. Una lectura desde la segunda ranura de un `long` produce un diagnóstico con el offset de la instrucción. Con el JAR publicado, el desensamblado de las dos funciones coincide con el de la emisión anterior en x86-64. Ejecuta `cargo test --locked --lib cable_ -- --include-ignored` con `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando al JAR original.
+
+Con el mismo mundo de prueba, 64 redes de ocho tramos y un cliente Fabric 26.3 conectado, los 64 depósitos recibieron 1.040 unidades en 104 ticks tanto en Fabric sobre Java 25 como en Pumpkin. El arranque de Pumpkin compiló seis ELF y la ejecución del banco los reutilizó sin JVM. [Banco de redes](PERFORMANCE.md#redes-de-estaño-con-un-cliente-fabric-conectado)
 
 ### Red de estaño en Pumpkin
 

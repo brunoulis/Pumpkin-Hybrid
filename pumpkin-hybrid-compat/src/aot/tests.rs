@@ -1473,13 +1473,23 @@ fn cable_budget_and_split_match_tech_reborn() {
         (33, 0, 2, 32, 16),
         (33, 16, 1, 32, 17),
         (1, 0, 2, 32, 0),
+        (-33, 0, 2, 32, -16),
+        (i64::MIN, 1, 2, i64::MAX, 4_611_686_018_427_387_903),
+        (i64::MAX, 0, u32::MAX, i64::MAX, 2_147_483_648),
+        (i64::MAX, 0, 1, 2_147_483_656, 2_147_483_656),
     ] {
         assert_eq!(
             cable.dispatch_limit(amount, dispatched, counts(pending), rate),
             expected
         );
     }
-    for (energy, members, expected) in [(33, 2, 16), (17, 1, 17), (256, 2, 128)] {
+    for (energy, members, expected) in [
+        (33, 2, 16),
+        (-33, 2, -16),
+        (17, 1, 17),
+        (256, 2, 128),
+        (i64::MAX, u32::MAX, 2_147_483_648),
+    ] {
         assert_eq!(cable.buffer_share(energy, counts(members)), expected);
     }
     let warm = prepare_cable_tick(jar, cache.path()).unwrap();
