@@ -2,7 +2,8 @@ use super::aot_plugins::{PilotLoader, metadata};
 use pumpkin_command::{errors::error_types::LiteralCommandErrorType, node::CommandExecutorResult};
 use pumpkin_core::{
     command::{
-        argument_builder::{ArgumentBuilder, command},
+        argument_builder::{ArgumentBuilder, argument, command},
+        argument_types::core::integer::IntegerArgumentType,
         context::command_context::CommandContext,
         node::CommandExecutor,
     },
@@ -54,10 +55,19 @@ impl Plugin for FabricCommand {
                 "",
                 PermissionDefault::Allow,
             ))?;
-            context.register_command(
-                command(info.command.clone(), "").executes(FabricCommand(self.0.clone())),
-                permission,
-            );
+            let node = command(info.command.clone(), "");
+            let executor = FabricCommand(self.0.clone());
+            let node = match &info.argument {
+                Some(spec) => node.then(
+                    argument(
+                        spec.name.clone(),
+                        IntegerArgumentType::new(spec.min, spec.max),
+                    )
+                    .executes(executor),
+                ),
+                None => node.executes(executor),
+            };
+            context.register_command(node, permission);
             Ok(())
         })
     }
@@ -67,13 +77,20 @@ impl CommandExecutor for FabricCommand {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         static FAILED: LiteralCommandErrorType =
             LiteralCommandErrorType::new("Falló el callback AOT del comando Fabric");
-        let (message, result) = self.0.run().map_err(|error| {
+        let argument = self
+            .0
+            .identity
+            .argument
+            .as_ref()
+            .map(|spec| IntegerArgumentType::get(context, &spec.name))
+            .transpose()?;
+        let (message, result) = self.0.run(argument).map_err(|error| {
             tracing::error!("{}: {error}", self.0.identity.command);
             FAILED.create_without_context()
         })?;
         context
             .source
-            .send_message(TextComponent::text(message.to_owned()));
+            .send_message(TextComponent::text(message.into_owned()));
         Ok(result)
     }
 }

@@ -33,10 +33,28 @@ def main(bundle, loader, api, output):
              "summitnote", "Summit-online", 2, ""),
             ("rejected", "Atlas", "main", "onInitialize", "ModInitializer",
              "atlasnote", "Coordinates-ready", 7, 'System.out.println("extra effect");'),
+            ("arithmetic", "Counter", "main", "onInitialize", "ModInitializer",
+             "scalevalue", "Total=", 0, ""),
+            ("bad_argument", "Counter", "main", "onInitialize", "ModInitializer",
+             "scalevalue", "Total=", 0, ""),
         ]:
+            builder = f'Commands.literal("{command}").executes(ctx -> {{'
+            body = f'ctx.getSource().sendSystemMessage(Component.literal("{text}")); {extra} return {result};'
+            if module in {"arithmetic", "bad_argument"}:
+                name = "amount" if module == "arithmetic" else "other"
+                builder = f'''Commands.literal("{command}").then(
+                    Commands.argument("amount", IntegerArgumentType.integer(-2147483648, 40)).executes(ctx -> {{'''
+                body = f'''int amount = IntegerArgumentType.getInteger(ctx, "{name}");
+                    int total = amount * 3 + 2;
+                    ctx.getSource().sendSystemMessage(Component.literal("{text}" + total + " points"));
+                    return total;
+                }}))'''
+            else:
+                body += "})"
             source = root / f"{cls}.java"
             source.write_text(f"""
 package {module};
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.api.{kind};
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.commands.Commands;
@@ -45,11 +63,7 @@ import net.minecraft.network.chat.Component;
 public final class {cls} implements {kind} {{
     public void {method}() {{
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
-            dispatcher.register(Commands.literal("{command}").executes(ctx -> {{
-                ctx.getSource().sendSystemMessage(Component.literal("{text}"));
-                {extra}
-                return {result};
-            }})));
+            dispatcher.register({builder} {body}));
     }}
 }}
 """, encoding="utf-8")

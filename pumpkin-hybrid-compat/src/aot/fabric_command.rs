@@ -1,8 +1,13 @@
-use super::{bytecode, native, prepare_cached};
+use super::{
+    bytecode,
+    flow::Instruction,
+    integer::{IntProgram, int_literal},
+    native, prepare_cached,
+};
 use crate::{Result, jar_reader::JarReader};
 use cafebabe::{
     ClassAccessFlags, ClassFile, MethodAccessFlags,
-    attributes::AttributeData,
+    attributes::{AttributeData, CodeData},
     bytecode::Opcode,
     constant_pool::{
         BootstrapArgument, InvokeDynamic, LiteralConstant, Loadable, MemberRef, ObjectArrayType,
@@ -17,6 +22,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, Linkage, Module};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     cell::OnceCell,
     io::{Read, Seek},
     path::{Path, PathBuf},
@@ -32,6 +38,8 @@ const REGISTER_SIGNATURE: &str = concat!(
 const BRIGADIER_CONTEXT: &str = "com/mojang/brigadier/context/CommandContext";
 const RUN_SIGNATURE: &str = "(Lcom/mojang/brigadier/context/CommandContext;)I";
 const BUILDER: &str = "com/mojang/brigadier/builder/LiteralArgumentBuilder";
+const ARGUMENT_BUILDER: &str = "com/mojang/brigadier/builder/RequiredArgumentBuilder";
+const INTEGER: &str = "com/mojang/brigadier/arguments/IntegerArgumentType";
 const SOURCE: &str = "net/minecraft/commands/CommandSourceStack";
 const LAMBDA_SIGNATURE: &str = concat!(
     "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;",
@@ -39,18 +47,31 @@ const LAMBDA_SIGNATURE: &str = concat!(
     "Ljava/lang/invoke/CallSite;"
 );
 const SYMBOL: &str = "pumpkin_fabric_run_command";
-type Callback = unsafe extern "C" fn(*mut *const u8) -> i32;
+type Callback = unsafe extern "C" fn(i32, *mut *const u8, *mut i32) -> i32;
+
+pub struct IntegerArgument {
+    pub name: String,
+    pub min: i32,
+    pub max: i32,
+}
 
 pub struct FabricCommand {
     pub id: String,
     pub version: String,
     pub command: String,
+    pub argument: Option<IntegerArgument>,
 }
 
 struct Translation {
     identity: FabricCommand,
+    body: CommandBody,
+}
+
+struct CommandBody {
     message: String,
-    result: i32,
+    number: Option<(usize, usize)>,
+    result: usize,
+    program: IntProgram,
 }
 
 pub struct PreparedFabricCommand {
@@ -59,20 +80,37 @@ pub struct PreparedFabricCommand {
     pub cache_hit: bool,
     callback: Callback,
     message_len: usize,
+    prefix_len: Option<usize>,
     _library: libloading::Library,
 }
 
 impl PreparedFabricCommand {
-    pub fn run(&self) -> Result<(&str, i32)> {
+    pub fn run(&self, argument: Option<i32>) -> Result<(Cow<'_, str>, i32)> {
+        let argument = match (self.identity.argument.as_ref(), argument) {
+            (None, None) => 0,
+            (Some(spec), Some(value)) if (spec.min..=spec.max).contains(&value) => value,
+            _ => return Err("Argumento del comando Fabric fuera del contrato".into()),
+        };
         let mut message = std::ptr::null();
-        // SAFETY: the generated function writes the address of its read-only literal.
-        let result = unsafe { (self.callback)(&mut message) };
+        let mut number = 0;
+        // SAFETY: the generated function writes the literal's address and optional integer.
+        let result = unsafe { (self.callback)(argument, &mut message, &mut number) };
         if message.is_null() {
             return Err("El callback Fabric no devolvió el texto".into());
         }
         // SAFETY: the live library owns the literal with the verified length.
         let bytes = unsafe { std::slice::from_raw_parts(message, self.message_len) };
-        Ok((std::str::from_utf8(bytes)?, result))
+        let text = std::str::from_utf8(bytes)?;
+        let message = match self.prefix_len {
+            None => Cow::Borrowed(text),
+            Some(split) => {
+                let (prefix, suffix) = text
+                    .split_at_checked(split)
+                    .ok_or("Plantilla Fabric inválida")?;
+                Cow::Owned(format!("{prefix}{number}{suffix}"))
+            }
+        };
+        Ok((message, result))
     }
 }
 
@@ -85,7 +123,11 @@ pub fn prepare_fabric_command(jar: &Path, cache: &Path) -> Result<PreparedFabric
     let ((library, callback), module, cache_hit) = prepare_cached(
         jar,
         cache,
-        include_bytes!("fabric_command.rs"),
+        concat!(
+            include_str!("fabric_command.rs"),
+            include_str!("integer.rs")
+        )
+        .as_bytes(),
         |archive, _| {
             let command = read(archive)?.ok_or("Falta un comando Fabric admitido")?;
             verified
@@ -107,7 +149,8 @@ pub fn prepare_fabric_command(jar: &Path, cache: &Path) -> Result<PreparedFabric
         module,
         cache_hit,
         callback,
-        message_len: translation.message.len(),
+        message_len: translation.body.message.len(),
+        prefix_len: translation.body.number.map(|(_, prefix)| prefix),
         _library: library,
     })
 }
@@ -225,28 +268,28 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
     {
         return Err(format!("{name}: clase de entrada fuera del contrato de comandos").into());
     }
-    let code = method(&class, "<init>", "()V", false, 1, 1)?;
+    let code = opcodes(method(&class, "<init>", "()V", false, 1, 1)?);
     if !matches!(code, [(_, Opcode::Aload(0)), (_, Opcode::Invokespecial(member)), (_, Opcode::Return)]
         if call(member, "java/lang/Object", "<init>", "()V"))
     {
         return Err(format!("{name}.<init>: constructor fuera del contrato").into());
     }
     let register = registration(&class, initializer)?;
-    let (command, execute) = command_declaration(&class, register)?;
-    let (message, result) = command_body(&class, execute)?;
+    let (command, argument, execute) = command_declaration(&class, register)?;
+    let body = command_body(&class, execute, argument.as_ref())?;
     Ok(Some(Translation {
         identity: FabricCommand {
             id,
             version,
             command: command.to_owned(),
+            argument,
         },
-        message: message.to_owned(),
-        result,
+        body,
     }))
 }
 
 fn registration<'a>(class: &'a ClassFile<'_>, initializer: &str) -> Result<&'a str> {
-    let code = method(class, initializer, "()V", false, 2, 1)?;
+    let code = opcodes(method(class, initializer, "()V", false, 2, 1)?);
     if let [
         (_, Opcode::Getstatic(event)),
         (_, Opcode::Invokedynamic(listener)),
@@ -277,104 +320,247 @@ fn registration<'a>(class: &'a ClassFile<'_>, initializer: &str) -> Result<&'a s
     .into())
 }
 
-fn command_declaration<'a>(class: &'a ClassFile<'_>, name: &str) -> Result<(&'a str, &'a str)> {
-    let code = method(class, name, REGISTER_SIGNATURE, true, 3, 3)?;
-    if let [
+fn command_declaration<'a>(
+    class: &'a ClassFile<'_>,
+    name: &str,
+) -> Result<(&'a str, Option<IntegerArgument>, &'a str)> {
+    let body = method(class, name, REGISTER_SIGNATURE, true, 3, 3)?;
+    let invalid = || {
+        format!(
+            "{}.{name}: se esperaba un comando literal con un callback sin captura",
+            class.this_class
+        )
+    };
+    let [
         (_, Opcode::Aload(0)),
         (_, literal),
         (_, Opcode::Invokestatic(builder)),
-        (_, Opcode::Invokedynamic(listener)),
-        (_, Opcode::Invokevirtual(executes)),
+        branch @ ..,
         (_, Opcode::Checkcast(ObjectArrayType::BinaryName(cast))),
         (_, Opcode::Invokevirtual(register)),
         (_, Opcode::Pop),
         (_, Opcode::Return),
-    ] = code
-        && call(
-            builder,
-            "net/minecraft/commands/Commands",
-            "literal",
-            "(Ljava/lang/String;)Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;",
-        )
-        && call(
-            executes,
-            BUILDER,
-            "executes",
-            "(Lcom/mojang/brigadier/Command;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
-        )
-        && cast == BUILDER
-        && call(
+    ] = opcodes(body)
+    else {
+        return Err(invalid().into());
+    };
+    if !call(
+        builder,
+        "net/minecraft/commands/Commands",
+        "literal",
+        "(Ljava/lang/String;)Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;",
+    ) || cast != BUILDER
+        || !call(
             register,
             "com/mojang/brigadier/CommandDispatcher",
             "register",
             "(Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;)Lcom/mojang/brigadier/tree/LiteralCommandNode;",
         )
-        && let Some(target) = lambda(
-            class,
-            listener,
-            "run",
-            "()Lcom/mojang/brigadier/Command;",
-            RUN_SIGNATURE,
-        )
-        && let Some(command) = string(literal).filter(|command| {
-            (1..=64).contains(&command.len())
-                && command.bytes().all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || matches!(byte, b'_' | b'-')
-                })
-        })
     {
-        return Ok((command, target));
+        return Err(invalid().into());
     }
-    Err(format!(
-        "{}.{name}: se esperaba un comando literal con un callback sin captura",
-        class.this_class
+    let command = string(literal)
+        .filter(|name| valid_identifier(name, false))
+        .ok_or_else(invalid)?;
+    let (argument, listener, executes, owner) = match branch {
+        [
+            (_, Opcode::Invokedynamic(listener)),
+            (_, Opcode::Invokevirtual(executes)),
+        ] => (None, listener, executes, BUILDER),
+        [
+            (_, literal),
+            bounds @ ..,
+            (_, Opcode::Invokestatic(integer)),
+            (_, Opcode::Invokestatic(argument)),
+            (_, Opcode::Invokedynamic(listener)),
+            (_, Opcode::Invokevirtual(executes)),
+            (_, Opcode::Invokevirtual(then)),
+        ] if call(
+            argument,
+            "net/minecraft/commands/Commands",
+            "argument",
+            "(Ljava/lang/String;Lcom/mojang/brigadier/arguments/ArgumentType;)Lcom/mojang/brigadier/builder/RequiredArgumentBuilder;",
+        ) && call(
+            then,
+            BUILDER,
+            "then",
+            "(Lcom/mojang/brigadier/builder/ArgumentBuilder;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
+        ) =>
+        {
+            let name = string(literal)
+                .filter(|name| valid_identifier(name, true))
+                .ok_or_else(invalid)?;
+            let (min, max, descriptor) = match bounds {
+                [] => (
+                    i32::MIN,
+                    i32::MAX,
+                    "()Lcom/mojang/brigadier/arguments/IntegerArgumentType;",
+                ),
+                [(_, min)] => (
+                    int_literal(min).ok_or_else(invalid)?,
+                    i32::MAX,
+                    "(I)Lcom/mojang/brigadier/arguments/IntegerArgumentType;",
+                ),
+                [(_, min), (_, max)] => (
+                    int_literal(min).ok_or_else(invalid)?,
+                    int_literal(max).ok_or_else(invalid)?,
+                    "(II)Lcom/mojang/brigadier/arguments/IntegerArgumentType;",
+                ),
+                _ => return Err(invalid().into()),
+            };
+            if min > max
+                || usize::from(body.max_stack) < (bounds.len() + 3).max(4)
+                || !call(integer, INTEGER, "integer", descriptor)
+            {
+                return Err(invalid().into());
+            }
+            (
+                Some(IntegerArgument {
+                    name: name.to_owned(),
+                    min,
+                    max,
+                }),
+                listener,
+                executes,
+                ARGUMENT_BUILDER,
+            )
+        }
+        _ => return Err(invalid().into()),
+    };
+    if !call(
+        executes,
+        owner,
+        "executes",
+        "(Lcom/mojang/brigadier/Command;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
+    ) {
+        return Err(invalid().into());
+    }
+    let target = lambda(
+        class,
+        listener,
+        "run",
+        "()Lcom/mojang/brigadier/Command;",
+        RUN_SIGNATURE,
     )
-    .into())
+    .ok_or_else(invalid)?;
+    Ok((command, argument, target))
 }
 
-fn command_body<'a>(class: &'a ClassFile<'_>, name: &str) -> Result<(&'a str, i32)> {
-    let code = method(class, name, RUN_SIGNATURE, true, 2, 1)?;
-    if let [
-        (_, Opcode::Aload(0)),
-        (_, Opcode::Invokevirtual(source)),
-        (_, Opcode::Checkcast(ObjectArrayType::BinaryName(cast))),
-        (_, literal),
-        (_, Opcode::Invokestatic(component)),
-        (_, Opcode::Invokevirtual(send)),
-        (_, result),
-        (_, Opcode::Ireturn),
-    ] = code
-        && call(
-            source,
-            BRIGADIER_CONTEXT,
-            "getSource",
-            "()Ljava/lang/Object;",
+fn valid_identifier(name: &str, upper: bool) -> bool {
+    (1..=64).contains(&name.len())
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'_' | b'-')
+                || upper && byte.is_ascii_uppercase()
+        })
+}
+
+fn command_body(
+    class: &ClassFile<'_>,
+    name: &str,
+    argument: Option<&IntegerArgument>,
+) -> Result<CommandBody> {
+    let parsed = method(class, name, RUN_SIGNATURE, true, 2, 1)?;
+    let code = opcodes(parsed);
+    let invalid = || {
+        format!(
+            "{}.{name}: se esperaba un mensaje literal al emisor y un retorno entero",
+            class.this_class
         )
-        && cast == SOURCE
-        && call(
-            component,
-            "net/minecraft/network/chat/Component",
-            "literal",
-            "(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;",
-        )
-        && call(
-            send,
-            SOURCE,
-            "sendSystemMessage",
-            "(Lnet/minecraft/network/chat/Component;)V",
-        )
-        && let Some(message) = string(literal).filter(|message| message.len() <= 4096)
-        && let Some(result) = integer(result)
+    };
+    let beginning = code.windows(3).position(|window| {
+        matches!(window, [(_, Opcode::Aload(0)), (_, Opcode::Invokevirtual(source)),
+            (_, Opcode::Checkcast(ObjectArrayType::BinaryName(cast)))]
+            if cast == SOURCE && call(source, BRIGADIER_CONTEXT, "getSource", "()Ljava/lang/Object;"))
+    }).ok_or_else(invalid)?;
+    let rest = &code[beginning + 3..];
+    let finish = rest.windows(2).position(|window| {
+        matches!(window, [(_, Opcode::Invokestatic(component)), (_, Opcode::Invokevirtual(send))]
+            if call(component, "net/minecraft/network/chat/Component", "literal",
+                "(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;")
+                && call(send, SOURCE, "sendSystemMessage", "(Lnet/minecraft/network/chat/Component;)V"))
+    }).ok_or_else(invalid)?;
+    let read_argument = |instructions: &[Instruction<'_>]| {
+        matches!(instructions, [
+            (_, Opcode::Aload(0)), (_, literal), (_, Opcode::Invokestatic(get)), ..
+        ] if argument.is_some_and(|argument| string(literal) == Some(argument.name.as_str()))
+            && call(get, INTEGER, "getInteger", "(Lcom/mojang/brigadier/context/CommandContext;Ljava/lang/String;)I"))
+    };
+    let mut program = IntProgram::new(parsed.max_locals);
+    let translate_error = |error| format!("{}.{name}: {error}", class.this_class);
+    if !program
+        .translate(&code[..beginning], parsed.max_stack, read_argument)
+        .map_err(translate_error)?
+        .is_empty()
     {
-        return Ok((message, result));
+        return Err(invalid().into());
     }
-    Err(format!(
-        "{}.{name}: se esperaba un mensaje literal al emisor y un retorno entero",
-        class.this_class
-    )
-    .into())
+    let (message, number) = match &rest[..finish] {
+        [(_, literal)] => (
+            string(literal)
+                .filter(|message| message.len() <= 4096)
+                .ok_or_else(invalid)?
+                .to_owned(),
+            None,
+        ),
+        [expression @ .., (_, Opcode::Invokedynamic(site))] => {
+            let (prefix, suffix) = decimal_template(class, site).ok_or_else(invalid)?;
+            let values = program
+                .translate(expression, parsed.max_stack - 1, read_argument)
+                .map_err(translate_error)?;
+            let [number] = values.as_slice() else {
+                return Err(invalid().into());
+            };
+            (format!("{prefix}{suffix}"), Some((*number, prefix.len())))
+        }
+        _ => return Err(invalid().into()),
+    };
+    let [expression @ .., (_, Opcode::Ireturn)] = &rest[finish + 2..] else {
+        return Err(invalid().into());
+    };
+    let values = program
+        .translate(expression, parsed.max_stack, read_argument)
+        .map_err(translate_error)?;
+    let [result] = values.as_slice() else {
+        return Err(invalid().into());
+    };
+    Ok(CommandBody {
+        message,
+        number,
+        result: *result,
+        program,
+    })
+}
+
+fn decimal_template<'a>(
+    class: &'a ClassFile<'_>,
+    site: &InvokeDynamic<'_>,
+) -> Option<(&'a str, &'a str)> {
+    const NAME: &str = "makeConcatWithConstants";
+    const DESCRIPTOR: &str = concat!(
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;",
+        "Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;"
+    );
+    let bootstrap = bootstrap(class, site)?;
+    let handle = &bootstrap.method;
+    if site.name_and_type.name != NAME
+        || site.name_and_type.descriptor != "(I)Ljava/lang/String;"
+        || !matches!(handle.kind, ReferenceKind::InvokeStatic)
+        || handle.class_name != "java/lang/invoke/StringConcatFactory"
+        || handle.member_ref.name != NAME
+        || handle.member_ref.descriptor != DESCRIPTOR
+    {
+        return None;
+    }
+    let [BootstrapArgument::LiteralConstant(LiteralConstant::String(recipe))] =
+        bootstrap.arguments.as_slice()
+    else {
+        return None;
+    };
+    let (prefix, suffix) = recipe.split_once('\u{1}')?;
+    (recipe.len() <= 4096 && !recipe.contains('\u{2}') && !suffix.contains('\u{1}'))
+        .then_some((prefix, suffix))
 }
 
 fn method<'a, 'bytes>(
@@ -384,7 +570,7 @@ fn method<'a, 'bytes>(
     static_method: bool,
     stack: u16,
     locals: u16,
-) -> Result<&'a [(usize, Opcode<'bytes>)]> {
+) -> Result<&'a CodeData<'bytes>> {
     use MethodAccessFlags as Flags;
     let unsupported = || {
         format!(
@@ -415,7 +601,25 @@ fn method<'a, 'bytes>(
     if entries.next().is_some() || body.max_stack < stack || body.max_locals < locals {
         return Err(unsupported().into());
     }
-    Ok(&body.bytecode.as_ref().ok_or_else(unsupported)?.opcodes)
+    body.bytecode.as_ref().ok_or_else(unsupported)?;
+    Ok(body)
+}
+
+fn opcodes<'a, 'bytes>(body: &'a CodeData<'bytes>) -> &'a [Instruction<'bytes>] {
+    &body.bytecode.as_ref().expect("verified method").opcodes
+}
+
+fn bootstrap<'a, 'bytes>(
+    class: &'a ClassFile<'bytes>,
+    site: &InvokeDynamic<'_>,
+) -> Option<&'a cafebabe::attributes::BootstrapMethodEntry<'bytes>> {
+    class
+        .attributes
+        .iter()
+        .find_map(|attribute| match &attribute.data {
+            AttributeData::BootstrapMethods(methods) => methods.get(usize::from(site.attr_index)),
+            _ => None,
+        })
 }
 
 fn call(member: &MemberRef<'_>, owner: &str, name: &str, descriptor: &str) -> bool {
@@ -429,13 +633,7 @@ fn lambda<'a>(
     descriptor: &str,
     method: &str,
 ) -> Option<&'a str> {
-    let bootstrap = class
-        .attributes
-        .iter()
-        .find_map(|attribute| match &attribute.data {
-            AttributeData::BootstrapMethods(methods) => methods.get(usize::from(site.attr_index)),
-            _ => None,
-        })?;
+    let bootstrap = bootstrap(class, site)?;
     let [
         BootstrapArgument::MethodType(sam),
         BootstrapArgument::MethodHandle(target),
@@ -467,35 +665,22 @@ fn string<'a>(opcode: &'a Opcode<'_>) -> Option<&'a str> {
     }
 }
 
-fn integer(opcode: &Opcode<'_>) -> Option<i32> {
-    Some(match opcode {
-        Opcode::IconstM1 => -1,
-        Opcode::Iconst0 => 0,
-        Opcode::Iconst1 => 1,
-        Opcode::Iconst2 => 2,
-        Opcode::Iconst3 => 3,
-        Opcode::Iconst4 => 4,
-        Opcode::Iconst5 => 5,
-        Opcode::Bipush(value) => i32::from(*value),
-        Opcode::Sipush(value) => i32::from(*value),
-        Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::Integer(value)))
-        | Opcode::LdcW(Loadable::LiteralConstant(LiteralConstant::Integer(value))) => *value,
-        _ => return None,
-    })
-}
-
 fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     let mut object = native::new_module(isa)?;
     let data = object.declare_data("command_text", Linkage::Local, false, false)?;
     let mut description = DataDescription::new();
-    let mut message = command.message.as_bytes().to_vec();
+    let mut message = command.body.message.as_bytes().to_vec();
     message.push(0);
     description.define(message.into_boxed_slice());
     object.define_data(data, &description)?;
     let config = object.target_config();
     let pointer = config.pointer_type();
     let mut context = object.make_context();
-    context.func.signature.params.push(AbiParam::new(pointer));
+    context
+        .func
+        .signature
+        .params
+        .extend([types::I32, pointer, pointer].map(AbiParam::new));
     context
         .func
         .signature
@@ -509,11 +694,17 @@ fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     builder.append_block_params_for_function_params(entry);
     builder.switch_to_block(entry);
     builder.seal_block(entry);
-    let output = builder.block_params(entry)[0];
+    let [argument, output, number]: [_; 3] = builder.block_params(entry).try_into()?;
     let address = object.declare_data_in_func(data, builder.func);
     let text = builder.ins().symbol_value(pointer, address);
     builder.ins().store(MemFlagsData::new(), text, output, 0);
-    let result = builder.ins().iconst(types::I32, i64::from(command.result));
+    let values = command.body.program.emit(&mut builder, argument);
+    if let Some((id, _)) = command.body.number {
+        builder
+            .ins()
+            .store(MemFlagsData::new(), values[id], number, 0);
+    }
+    let result = values[command.body.result];
     builder.ins().return_(&[result]);
     builder.finalize(config);
     object.define_function(function, &mut context)?;

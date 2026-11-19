@@ -1670,13 +1670,35 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         let warm = prepare_fabric_command(&jar, cache.path()).unwrap();
         assert!(!cold.cache_hit && warm.cache_hit);
         assert_eq!(cold.module, warm.module);
-        assert_eq!(cold.run().unwrap(), (text, result));
-        assert_eq!(warm.run().unwrap(), (text, result));
+        for module in [&cold, &warm] {
+            let (message, value) = module.run(None).unwrap();
+            assert_eq!((message.as_ref(), value), (text, result));
+        }
     }
     let rejected = root.join("rejected.jar");
     let error = inspect_fabric_command(&rejected).err().unwrap().to_string();
-    assert!(error.contains("se esperaba un mensaje literal"), "{error}");
+    assert!(error.contains("bytecode @"), "{error}");
     assert!(prepare_fabric_command(&rejected, cache.path()).is_err());
+
+    let jar = root.join("arithmetic.jar");
+    let module = prepare_fabric_command(&jar, cache.path()).unwrap();
+    let argument = module.identity.argument.as_ref().unwrap();
+    assert_eq!(
+        (argument.name.as_str(), argument.min, argument.max),
+        ("amount", i32::MIN, 40)
+    );
+    for (input, result) in [(i32::MIN, -2147483646), (-8, -22), (0, 2), (40, 122)] {
+        let (message, value) = module.run(Some(input)).unwrap();
+        assert_eq!(message, format!("Total={result} points"));
+        assert_eq!(value, result);
+    }
+    assert!(module.run(None).is_err());
+    assert!(module.run(Some(41)).is_err());
+    let error = inspect_fabric_command(&root.join("bad_argument.jar"))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("bytecode @0"), "{error}");
 }
 
 #[test]

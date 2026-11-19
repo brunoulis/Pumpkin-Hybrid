@@ -1,8 +1,163 @@
 use super::{bytecode, flow::Instruction};
 use crate::Result;
-use cafebabe::bytecode::Opcode;
-use cranelift_codegen::ir::{InstBuilder, Value};
+use cafebabe::{
+    bytecode::Opcode,
+    constant_pool::{LiteralConstant, Loadable},
+};
+use cranelift_codegen::ir::{InstBuilder, Value, types};
 use cranelift_frontend::FunctionBuilder;
+
+pub(super) fn int_literal(opcode: &Opcode<'_>) -> Option<i32> {
+    Some(match opcode {
+        Opcode::IconstM1 => -1,
+        Opcode::Iconst0 => 0,
+        Opcode::Iconst1 => 1,
+        Opcode::Iconst2 => 2,
+        Opcode::Iconst3 => 3,
+        Opcode::Iconst4 => 4,
+        Opcode::Iconst5 => 5,
+        Opcode::Bipush(value) => i32::from(*value),
+        Opcode::Sipush(value) => i32::from(*value),
+        Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::Integer(value)))
+        | Opcode::LdcW(Loadable::LiteralConstant(LiteralConstant::Integer(value))) => *value,
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum BinaryInt {
+    Add,
+    Sub,
+    Mul,
+    And,
+    Or,
+    Xor,
+}
+
+enum IntNode {
+    Argument,
+    Constant(i32),
+    Negate(usize),
+    Binary(BinaryInt, usize, usize),
+}
+
+/// A verified straight-line JVM int expression; indices refer to earlier nodes.
+pub(super) struct IntProgram {
+    nodes: Vec<IntNode>,
+    locals: Vec<Option<usize>>,
+}
+
+impl IntProgram {
+    pub(super) fn new(locals: u16) -> Self {
+        Self {
+            nodes: Vec::new(),
+            locals: vec![None; usize::from(locals)],
+        }
+    }
+
+    fn append(&mut self, node: IntNode) -> usize {
+        let index = self.nodes.len();
+        self.nodes.push(node);
+        index
+    }
+
+    pub(super) fn translate(
+        &mut self,
+        mut code: &[Instruction<'_>],
+        stack_limit: u16,
+        argument_read: impl Fn(&[Instruction<'_>]) -> bool,
+    ) -> Result<Vec<usize>> {
+        let mut stack = Vec::new();
+        while let Some(((offset, opcode), rest)) = code.split_first() {
+            let invalid =
+                || format!("bytecode @{offset}: operación o local fuera del perfil de enteros");
+            let read_local = |slot: u16| {
+                self.locals
+                    .get(usize::from(slot))
+                    .copied()
+                    .flatten()
+                    .ok_or_else(invalid)
+            };
+            let mut value = None;
+            if argument_read(code) {
+                if stack.len() + 2 > usize::from(stack_limit) {
+                    return Err(invalid().into());
+                }
+                value = Some(self.append(IntNode::Argument));
+                code = &code[3..];
+            } else {
+                code = rest;
+                match opcode {
+                    Opcode::Iload(slot) => value = Some(read_local(*slot)?),
+                    Opcode::Istore(slot) if *slot > 0 => {
+                        let local = self
+                            .locals
+                            .get_mut(usize::from(*slot))
+                            .ok_or_else(invalid)?;
+                        *local = Some(stack.pop().ok_or_else(invalid)?);
+                    }
+                    Opcode::Iinc(slot, amount) => {
+                        let left = read_local(*slot)?;
+                        let right = self.append(IntNode::Constant(i32::from(*amount)));
+                        self.locals[usize::from(*slot)] =
+                            Some(self.append(IntNode::Binary(BinaryInt::Add, left, right)));
+                    }
+                    Opcode::Ineg => {
+                        let input = stack.pop().ok_or_else(invalid)?;
+                        value = Some(self.append(IntNode::Negate(input)));
+                    }
+                    _ => {
+                        if let Some(constant) = int_literal(opcode) {
+                            value = Some(self.append(IntNode::Constant(constant)));
+                        } else {
+                            let op = match opcode {
+                                Opcode::Iadd => BinaryInt::Add,
+                                Opcode::Isub => BinaryInt::Sub,
+                                Opcode::Imul => BinaryInt::Mul,
+                                Opcode::Iand => BinaryInt::And,
+                                Opcode::Ior => BinaryInt::Or,
+                                Opcode::Ixor => BinaryInt::Xor,
+                                _ => return Err(invalid().into()),
+                            };
+                            let right = stack.pop().ok_or_else(invalid)?;
+                            let left = stack.pop().ok_or_else(invalid)?;
+                            value = Some(self.append(IntNode::Binary(op, left, right)));
+                        }
+                    }
+                }
+            }
+            stack.extend(value);
+            if stack.len() > usize::from(stack_limit) {
+                return Err(invalid().into());
+            }
+        }
+        Ok(stack)
+    }
+
+    pub(super) fn emit(&self, builder: &mut FunctionBuilder<'_>, argument: Value) -> Vec<Value> {
+        let mut values = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let value = match *node {
+                IntNode::Argument => argument,
+                IntNode::Constant(value) => builder.ins().iconst(types::I32, i64::from(value)),
+                IntNode::Negate(input) => builder.ins().ineg(values[input]),
+                IntNode::Binary(op, left, right) => {
+                    let (left, right) = (values[left], values[right]);
+                    match op {
+                        BinaryInt::Add => builder.ins().iadd(left, right),
+                        BinaryInt::Sub => builder.ins().isub(left, right),
+                        BinaryInt::Mul => builder.ins().imul(left, right),
+                        BinaryInt::And => builder.ins().band(left, right),
+                        BinaryInt::Or => builder.ins().bor(left, right),
+                        BinaryInt::Xor => builder.ins().bxor(left, right),
+                    }
+                }
+            };
+            values.push(value);
+        }
+        values
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Operand {
