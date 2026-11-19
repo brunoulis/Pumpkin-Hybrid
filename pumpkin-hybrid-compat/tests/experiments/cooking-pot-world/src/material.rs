@@ -91,7 +91,7 @@ fn lower_condition(
     })
 }
 
-fn block_state(source: MaterialBlock) -> Result<&'static BlockState> {
+pub(super) fn block_state(source: MaterialBlock) -> Result<&'static BlockState> {
     let (name, properties) = match source {
         MaterialBlock::Name(name) => (name, BTreeMap::new()),
         MaterialBlock::State { id, properties } => (id, properties),

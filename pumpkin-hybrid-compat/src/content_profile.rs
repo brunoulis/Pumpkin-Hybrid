@@ -424,13 +424,23 @@ impl ContentProfile {
                             .filter(|biome| !biome.carvers.is_empty())
                             .map(|biome| (path.clone(), biome.name.clone(), biome.carvers.clone())),
                     );
-                    for feature in &worldgen.placed_features {
-                        if !feature.configured_feature.starts_with("minecraft:") {
+                    for (owner, target) in worldgen
+                        .placed_features
+                        .iter()
+                        .map(|entry| (&entry.name, entry.definition.referenced_feature()))
+                        .chain(
+                            worldgen
+                                .configured_features
+                                .iter()
+                                .map(|(id, entry)| (id, entry.definition.referenced_feature())),
+                        )
+                    {
+                        if let Some(target) = target.filter(|id| !id.starts_with("minecraft:")) {
                             feature_references.push((
                                 path.clone(),
-                                feature.name.clone(),
+                                owner.clone(),
                                 "feature",
-                                feature.configured_feature.clone(),
+                                target.to_owned(),
                             ));
                         }
                     }
@@ -770,6 +780,63 @@ mod tests {
             .to_string();
         assert!(error.contains("comando /atlasnote se repite"), "{error}");
         assert!(!instance.path().join(".aot-cache").exists());
+    }
+
+    #[test]
+    fn discovers_vegetation_patches_with_inline_columns() {
+        let instance = tempfile::tempdir().unwrap();
+        let mods = instance.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let feature_path = "data/example/worldgen/feature/patch.json";
+        let patch = r##"{
+            "type":"minecraft:vegetation_patch","surface":"floor","depth":2,
+            "vertical_range":32,"extra_bottom_block_chance":0.5,"extra_edge_column_chance":0.5,
+            "vegetation_chance":1,"xz_radius":3,"replaceable":"#minecraft:base_stone_overworld",
+            "ground_state":{"type":"minecraft:weighted","entries":[
+                {"weight":8,"data":{"id":"minecraft:amethyst_block"}},
+                {"weight":1,"data":{"id":"minecraft:crying_obsidian"}}]},
+            "vegetation_feature":{"feature":{"type":"minecraft:block_column","direction":"up",
+                "allowed_placement":{"type":"minecraft:matching_blocks","blocks":["minecraft:air"]},
+                "prioritize_tip":true,"layers":[{"height":{"type":"minecraft:weighted_list",
+                    "distribution":[{"weight":1,"data":2}]},"provider":{"type":"minecraft:simple",
+                    "state":{"id":"minecraft:amethyst_block"}}}]},"placement":[]}
+        }"##;
+        let jar = mods.join("plants.jar");
+        let write = |patch: &str| {
+            let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+            for (path, data) in [
+                (
+                    "fabric.mod.json",
+                    r#"{"schemaVersion":1,"id":"plants","version":"1"}"#,
+                ),
+                (feature_path, patch),
+                (
+                    "data/example/worldgen/placed_feature/patch.json",
+                    r#"{"feature":"example:patch","placement":[]}"#,
+                ),
+            ] {
+                archive
+                    .start_file(path, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                archive.write_all(data.as_bytes()).unwrap();
+            }
+            archive.finish().unwrap();
+        };
+        let profile = ContentProfile::load().unwrap();
+        write(patch);
+        assert_eq!(
+            profile
+                .resolve(instance.path(), None, false)
+                .unwrap()
+                .terrain,
+            [Path::new("mods/plants.jar")]
+        );
+        write(&patch.replace(r#""weight":1,"data":2"#, r#""weight":-1,"data":2"#));
+        let error = profile.resolve(instance.path(), None, false).err().unwrap();
+        assert!(
+            error.to_string().contains(feature_path) && error.to_string().contains("weight"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1177,7 +1244,7 @@ mod tests {
         };
         assert_eq!(spring.name, "minecraft:spring_lava");
         assert!(matches!(
-            spring.placement[..],
+            spring.definition.placement[..],
             [pumpkin_hybrid_compat::worldgen::Placement::Count { count: 0 }]
         ));
     }

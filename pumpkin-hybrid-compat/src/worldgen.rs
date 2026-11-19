@@ -13,6 +13,7 @@ mod biomes;
 mod carvers;
 mod density;
 mod fabric;
+mod features;
 mod functions;
 mod material;
 mod overlays;
@@ -31,8 +32,11 @@ pub use density::{
     Unary, is_builtin_noise_settings,
 };
 pub use fabric::{
-    FabricConfiguredFeature, FabricPlacedFeature, FabricWorldgen, HeightRange, Placement,
-    VerticalAnchor, fabric_worldgen,
+    FabricPlacedFeature, FabricWorldgen, HeightRange, Placement, VerticalAnchor, fabric_worldgen,
+};
+pub use features::{
+    BlockSet, ColumnDirection, FabricConfiguredFeature, FeatureDefinition, FeaturePredicate,
+    FeatureSource, PlacedDefinition, StateProvider,
 };
 pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};

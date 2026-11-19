@@ -1,6 +1,9 @@
 use super::biomes::FabricBiome;
 use super::carvers::FabricCarver;
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
+use super::features::{
+    FabricConfiguredFeature, FeatureDefinition, FeaturePredicate, PlacedDefinition,
+};
 use super::functions::{FunctionPack, parse_function};
 use super::tags::{
     TagDefinition, biome_tag_name, block_tag_name, resource_name, valid_resource_id,
@@ -43,26 +46,11 @@ pub struct FabricWorldgen {
 
 pub struct FabricPlacedFeature {
     pub name: String,
-    pub configured_feature: String,
-    pub placement: Vec<Placement>,
+    pub definition: PlacedDefinition,
     pub fingerprint: String,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
-pub enum FabricConfiguredFeature {
-    #[serde(rename = "minecraft:chorus_plant", alias = "chorus_plant")]
-    ChorusPlant {},
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlacedDefinition {
-    feature: String,
-    placement: Vec<Placement>,
-}
-
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Placement {
     #[serde(rename = "minecraft:count")]
@@ -77,9 +65,11 @@ pub enum Placement {
     RarityFilter { chance: u32 },
     #[serde(rename = "minecraft:height_range")]
     HeightRange { height: HeightRange },
+    #[serde(rename = "minecraft:block_predicate_filter")]
+    BlockPredicateFilter { predicate: FeaturePredicate },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum HeightRange {
     #[serde(rename = "minecraft:uniform")]
@@ -95,7 +85,7 @@ pub enum HeightRange {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum VerticalAnchor {
     Absolute { absolute: i16 },
@@ -103,7 +93,7 @@ pub enum VerticalAnchor {
     BelowTop { below_top: i8 },
 }
 
-fn validate_placement(placement: &[Placement]) -> Result<()> {
+pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
     if placement.len() > 16 {
         return Err("placement admite hasta 16 modificadores".into());
     }
@@ -142,6 +132,7 @@ fn validate_placement(placement: &[Placement]) -> Result<()> {
                     }
                 }
             }
+            Placement::BlockPredicateFilter { predicate } => predicate.validate()?,
             _ => {}
         }
     }
@@ -434,24 +425,33 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
                     format!("{physical}: se requiere un feature con namespace propio").into(),
                 );
             }
+            let raw: Value = read_json(&mut archive, &physical)?;
+            let fingerprint = digest(serde_json::to_vec(&raw)?.as_slice())?;
+            let mut definition: FeatureDefinition =
+                serde_json::from_value(raw).map_err(|error| format!("{physical}: {error}"))?;
+            definition
+                .validate()
+                .map_err(|error| format!("{physical}: {error}"))?;
             result.configured_features.insert(
                 format!("{namespace}:{key}"),
-                read_json(&mut archive, &physical)?,
+                FabricConfiguredFeature {
+                    definition,
+                    fingerprint,
+                },
             );
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, PLACED_FEATURE_PREFIX) {
             let definition: Value = read_json(&mut archive, &physical)?;
             let fingerprint = digest(serde_json::to_vec(&definition)?.as_slice())?;
-            let PlacedDefinition { feature, placement } = serde_json::from_value(definition)
+            let mut definition: PlacedDefinition = serde_json::from_value(definition)
                 .map_err(|error| format!("{physical}: {error}"))?;
-            let configured_feature =
-                resource_id(&feature).map_err(|error| format!("{physical}: {error}"))?;
-            validate_placement(&placement).map_err(|error| format!("{physical}: {error}"))?;
+            definition
+                .validate()
+                .map_err(|error| format!("{physical}: {error}"))?;
             result.placed_features.push(FabricPlacedFeature {
                 name: format!("{namespace}:{key}"),
-                configured_feature,
-                placement,
+                definition,
                 fingerprint,
             });
             continue;

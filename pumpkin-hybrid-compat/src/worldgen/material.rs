@@ -34,7 +34,7 @@ pub enum MaterialRule {
     Condition(MaterialCondition, Box<MaterialRule>),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum MaterialBlock {
     Name(String),

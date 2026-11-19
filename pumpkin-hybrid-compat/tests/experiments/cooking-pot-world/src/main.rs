@@ -641,31 +641,11 @@ async fn run() -> Result<()> {
             .noise_settings()
             .map(|settings| (dimension.name.as_str(), settings))
     }))?;
-    let placed_features = placed_features::install(feature_overrides)?;
-    let saved_structure_sets = structure_sets::install(structure_set_jars)?;
-    let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
-    registry_tags::install_biomes(biome_tag_jars)?;
-    let saved_noise = density::install(noise)?;
-    let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions, &saved_noise)?;
     let mut config = PumpkinConfig::load(&std::env::current_dir()?);
     if !play {
         config.basic.default_level_name = "cooking-pot-test-world".into();
         config.basic.allow_end = false;
         config.basic.allow_nether = false;
-    }
-    for entry in &dimensions.entries {
-        use pumpkin_data::dimension::Dimension;
-        if entry.dimension.minecraft_name == Dimension::THE_END.minecraft_name
-            && !config.basic.allow_end
-            || entry.dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
-                && !config.basic.allow_nether
-        {
-            return Err(format!(
-                "{}: la dimensión está desactivada en pumpkin.toml",
-                entry.dimension.minecraft_name
-            )
-            .into());
-        }
     }
     use pumpkin_config::chunk::ChunkConfig;
     if !play || !matches!(config.advanced.world.chunk, ChunkConfig::Anvil(_)) {
@@ -700,6 +680,26 @@ async fn run() -> Result<()> {
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
+    let placed_features = placed_features::install(feature_overrides)?;
+    let saved_structure_sets = structure_sets::install(structure_set_jars)?;
+    let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
+    registry_tags::install_biomes(biome_tag_jars)?;
+    let saved_noise = density::install(noise)?;
+    let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions, &saved_noise)?;
+    for entry in &dimensions.entries {
+        use pumpkin_data::dimension::Dimension;
+        if entry.dimension.minecraft_name == Dimension::THE_END.minecraft_name
+            && !config.basic.allow_end
+            || entry.dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
+                && !config.basic.allow_nether
+        {
+            return Err(format!(
+                "{}: la dimensión está desactivada en pumpkin.toml",
+                entry.dimension.minecraft_name
+            )
+            .into());
+        }
+    }
     advancements::install(advancement_jars)?;
     Block::freeze_dynamic_registry();
     let _world_lock = serve::prepare_world(
