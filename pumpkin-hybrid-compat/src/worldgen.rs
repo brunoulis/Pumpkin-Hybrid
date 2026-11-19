@@ -32,11 +32,13 @@ pub use density::{
     Unary, is_builtin_noise_settings,
 };
 pub use fabric::{
-    FabricPlacedFeature, FabricWorldgen, HeightRange, Placement, VerticalAnchor, fabric_worldgen,
+    FabricPlacedFeature, FabricWorldgen, HeightRange, Placement, ScanDirection, VerticalAnchor,
+    fabric_worldgen,
 };
 pub use features::{
     BlockSet, ColumnDirection, FabricConfiguredFeature, FeatureDefinition, FeaturePredicate,
-    FeatureSource, GeodeDefinition, PlacedDefinition, PlacedSource, StateProvider, ore, tree,
+    FeatureSource, GeodeDefinition, MultifaceGrowth, PlacedDefinition, PlacedSource, StateProvider,
+    ore, tree,
 };
 pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};

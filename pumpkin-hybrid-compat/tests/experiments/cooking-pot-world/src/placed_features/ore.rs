@@ -1,4 +1,3 @@
-use pumpkin_data::{Block, BlockId};
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::ore::{OreDefinition, Rule},
@@ -12,7 +11,7 @@ use pumpkin_world::generation::{
     },
 };
 
-use super::block_tag;
+use super::{block_id, block_tag};
 use crate::material::block_state;
 
 pub(super) fn compile(definition: &OreDefinition, sources: &mut String) -> Result<OreFeature> {
@@ -34,11 +33,6 @@ pub(super) fn compile(definition: &OreDefinition, sources: &mut String) -> Resul
 }
 
 fn rule(definition: &Rule, sources: &mut String) -> Result<RuleTest> {
-    let block_id = |name: &str| -> Result<BlockId> {
-        Block::from_name(name)
-            .map(|block| block.id)
-            .ok_or_else(|| format!("bloque {name} desconocido").into())
-    };
     Ok(match definition {
         Rule::AlwaysTrue {} => RuleTest::AlwaysTrue,
         Rule::BlockMatch { block } => RuleTest::BlockMatch(BlockMatchRuleTest {
@@ -90,6 +84,7 @@ fn rule(definition: &Rule, sources: &mut String) -> Result<RuleTest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_data::Block;
     use pumpkin_util::random::{RandomGenerator, RandomImpl, xoroshiro128::Xoroshiro};
 
     #[test]

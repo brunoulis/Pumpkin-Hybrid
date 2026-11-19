@@ -28,6 +28,8 @@ pub enum FeatureDefinition {
     ChorusPlant {},
     #[serde(rename = "minecraft:geode", alias = "geode")]
     Geode(Box<GeodeDefinition>),
+    #[serde(rename = "minecraft:multiface_growth", alias = "multiface_growth")]
+    MultifaceGrowth(MultifaceGrowth),
     #[serde(
         rename = "minecraft:netherrack_replace_blobs",
         alias = "netherrack_replace_blobs"
@@ -81,6 +83,31 @@ pub struct EmptyFeature {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct MultifaceGrowth {
+    pub block: String,
+    #[serde(default = "default_growth_range")]
+    pub search_range: u8,
+    #[serde(default)]
+    pub can_place_on_floor: bool,
+    #[serde(default)]
+    pub can_place_on_ceiling: bool,
+    #[serde(default)]
+    pub can_place_on_wall: bool,
+    #[serde(default = "default_growth_chance")]
+    pub chance_of_spreading: f32,
+    pub can_be_placed_on: BlockSet,
+}
+
+fn default_growth_range() -> u8 {
+    10
+}
+
+fn default_growth_chance() -> f32 {
+    0.5
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlacedDefinition {
     pub feature: FeatureSource,
     pub placement: Vec<Placement>,
@@ -126,7 +153,7 @@ pub enum ColumnDirection {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
+#[serde(remote = "Self", tag = "type", deny_unknown_fields)]
 pub enum StateProvider {
     #[serde(rename = "minecraft:simple", alias = "simple")]
     Simple { state: MaterialBlock },
@@ -158,6 +185,21 @@ pub enum StateProvider {
     },
 }
 
+impl<'de> Deserialize<'de> for StateProvider {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("type").is_some() {
+            Self::deserialize(value).map_err(serde::de::Error::custom)
+        } else {
+            MaterialBlock::deserialize(value)
+                .map(|state| Self::Simple { state })
+                .map_err(serde::de::Error::custom)
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateRule {
@@ -184,6 +226,11 @@ pub enum BlockSet {
 pub enum FeaturePredicate {
     #[serde(rename = "minecraft:true", alias = "true")]
     True {},
+    #[serde(rename = "minecraft:solid", alias = "solid")]
+    Solid {
+        #[serde(default)]
+        offset: [i32; 3],
+    },
     #[serde(rename = "minecraft:matching_blocks", alias = "matching_blocks")]
     MatchingBlocks {
         #[serde(default)]
@@ -219,6 +266,7 @@ impl FeaturePredicate {
     pub(super) fn validate(&mut self) -> Result<()> {
         let offset = match self {
             Self::True {} => return Ok(()),
+            Self::Solid { offset } => offset,
             Self::Not { predicate } => return predicate.validate(),
             Self::MatchingBlocks { offset, blocks } => {
                 blocks.validate()?;
@@ -378,6 +426,16 @@ impl FeatureDefinition {
         match self {
             Self::ChorusPlant {} | Self::NoOp(_) => {}
             Self::Geode(definition) => definition.validate()?,
+            Self::MultifaceGrowth(definition) => {
+                definition.block = resource_id(&definition.block)?;
+                definition.can_be_placed_on.validate()?;
+                if !(1..=64).contains(&definition.search_range) {
+                    return Err("multiface_growth: search_range fuera de 1..=64".into());
+                }
+                if !(0.0..=1.0).contains(&definition.chance_of_spreading) {
+                    return Err("multiface_growth: chance_of_spreading fuera de 0..=1".into());
+                }
+            }
             Self::ReplaceBlobs { radius, .. } => bounds(radius, "radius", 0, 12)?,
             Self::Ore(definition) => definition.validate()?,
             Self::Tree(definition) => definition.validate()?,
@@ -464,6 +522,42 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_abbreviated_states_in_nested_features() {
+        let mut definition: FeatureDefinition = serde_json::from_value(json!({
+            "type":"minecraft:random_selector","features":[],
+            "default":{"placement":[],"feature":{"type":"minecraft:simple_block",
+                "to_place":{"id":"minecraft:sculk_sensor","properties":{"waterlogged":"false"}}}}
+        }))
+        .unwrap();
+        definition.validate().unwrap();
+    }
+
+    #[test]
+    fn reads_multiface_growth_with_stacked_counts_and_scan() {
+        let mut input = json!({
+            "feature":{"type":"minecraft:multiface_growth","block":"minecraft:sculk_vein",
+                "can_be_placed_on":["minecraft:sculk","minecraft:end_stone","minecraft:warped_wart_block"],
+                "can_place_on_ceiling":true,"can_place_on_floor":true,"can_place_on_wall":true,
+                "chance_of_spreading":1.0,"search_range":20},
+            "placement":[{"type":"minecraft:count","count":256},{"type":"minecraft:count","count":20},
+                {"type":"minecraft:environment_scan","direction_of_search":"down","max_steps":32,
+                    "target_condition":{"type":"minecraft:solid"}},
+                {"type":"minecraft:offset","x":0,"y":1,"z":0}]
+        });
+        let mut placed: PlacedDefinition = serde_json::from_value(input.clone()).unwrap();
+        placed.validate().unwrap();
+        input["placement"][1]["count"] = json!(256);
+        let mut placed: PlacedDefinition = serde_json::from_value(input).unwrap();
+        assert!(
+            placed
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("candidatos")
+        );
+    }
 
     #[test]
     fn reads_radius_of_a_block_replacement_blob() {

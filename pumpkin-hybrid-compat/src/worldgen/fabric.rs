@@ -68,6 +68,26 @@ pub enum Placement {
     HeightRange { height: HeightRange },
     #[serde(rename = "minecraft:block_predicate_filter")]
     BlockPredicateFilter { predicate: FeaturePredicate },
+    #[serde(rename = "minecraft:environment_scan")]
+    EnvironmentScan {
+        direction_of_search: ScanDirection,
+        max_steps: u8,
+        target_condition: FeaturePredicate,
+        allowed_search_condition: Option<FeaturePredicate>,
+    },
+    #[serde(rename = "minecraft:offset")]
+    Offset {
+        x: IntProvider,
+        y: IntProvider,
+        z: IntProvider,
+    },
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanDirection {
+    Down,
+    Up,
 }
 
 #[derive(Clone, Deserialize)]
@@ -98,21 +118,18 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
     if placement.len() > 16 {
         return Err("placement admite hasta 16 modificadores".into());
     }
-    let mut candidates = 1;
+    let mut candidates = 1u32;
     for modifier in placement {
         match modifier {
             Placement::Count { count } => {
                 bounds(count, "count", 0, 256)?;
                 candidates *= count.get_max() as u32;
-                if candidates > 256 {
-                    return Err("placement supera 256 candidatos por elemento".into());
-                }
             }
             Placement::CountOnEveryLayer { count } => {
-                candidates *= u32::from(*count);
-                if *count > 256 || candidates > 256 {
-                    return Err("placement supera 256 candidatos por elemento".into());
+                if *count > 256 {
+                    return Err("count_on_every_layer supera 256 candidatos".into());
                 }
+                candidates *= u32::from(*count);
             }
             Placement::RarityFilter { chance } if !(1..=i32::MAX as u32).contains(chance) => {
                 return Err("chance debe ser un entero positivo de Java".into());
@@ -141,7 +158,29 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
                 }
             }
             Placement::BlockPredicateFilter { predicate } => predicate.validate()?,
+            Placement::EnvironmentScan {
+                max_steps,
+                target_condition,
+                allowed_search_condition,
+                ..
+            } => {
+                if !(1..=32).contains(max_steps) {
+                    return Err("environment_scan: max_steps fuera de 1..=32".into());
+                }
+                target_condition.validate()?;
+                if let Some(allowed) = allowed_search_condition {
+                    allowed.validate()?;
+                }
+            }
+            Placement::Offset { x, y, z } => {
+                for (axis, value) in [("x", x), ("y", y), ("z", z)] {
+                    bounds(value, axis, -16, 16)?;
+                }
+            }
             _ => {}
+        }
+        if candidates > 8192 {
+            return Err("placement supera 8192 candidatos por elemento".into());
         }
     }
     Ok(())

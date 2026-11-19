@@ -16,8 +16,8 @@ use pumpkin_hybrid_compat::{
     worldgen::{
         BlockSet, ColumnDirection, FabricConfiguredFeature, FabricPlacedFeature, FeatureDefinition,
         FeaturePredicate, FeatureSource, GeodeDefinition, HeightRange, MaterialBlock,
-        NoiseNormalization, NoiseParameters, PlacedDefinition, PlacedSource, Placement,
-        StateProvider, VerticalAnchor,
+        MultifaceGrowth, NoiseNormalization, NoiseParameters, PlacedDefinition, PlacedSource,
+        Placement, ScanDirection, StateProvider, VerticalAnchor,
     },
 };
 use pumpkin_util::{
@@ -32,6 +32,7 @@ use pumpkin_world::{
         block_predicate::{
             BlockPredicate, MatchingBlockTagPredicate, MatchingBlocksBlockPredicate,
             MatchingBlocksWrapper, NotBlockPredicate, OffsetBlocksBlockPredicate,
+            SolidBlockPredicate,
         },
         block_state_provider::{
             BlockStateProvider, BlockStateRule, DatapackNoiseBlockStateProvider,
@@ -44,6 +45,7 @@ use pumpkin_world::{
                 block_column::{BlockColumnFeature, Layer},
                 chorus_plant::ChorusPlantFeature,
                 geode::GeodeFeature,
+                multiface_growth::MultifaceGrowthFeature,
                 netherrack_replace_blobs::ReplaceBlobsFeature,
                 random_selector::{RandomFeature, RandomFeatureEntry},
                 simple_block::SimpleBlockFeature,
@@ -52,9 +54,10 @@ use pumpkin_world::{
             },
             placed_features::{
                 BiomePlacementModifier, BlockFilterPlacementModifier,
-                CountOnEveryLayerPlacementModifier, CountPlacementModifier, Feature,
-                HeightRangePlacementModifier, PlacedFeature, PlacedFeatureWrapper,
-                PlacementModifier, RarityFilterPlacementModifier, SquarePlacementModifier,
+                CountOnEveryLayerPlacementModifier, CountPlacementModifier,
+                EnvironmentScanPlacementModifier, Feature, HeightRangePlacementModifier,
+                OffsetPlacementModifier, PlacedFeature, PlacedFeatureWrapper, PlacementModifier,
+                RarityFilterPlacementModifier, SquarePlacementModifier,
                 install_placed_feature_overrides,
             },
         },
@@ -114,6 +117,26 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
                 predicate: block_predicate(&predicate, sources)?,
             })
         }
+        Placement::EnvironmentScan {
+            direction_of_search,
+            max_steps,
+            target_condition,
+            allowed_search_condition,
+        } => PlacementModifier::EnvironmentScan(EnvironmentScanPlacementModifier {
+            direction_of_search: match direction_of_search {
+                ScanDirection::Down => BlockDirection::Down,
+                ScanDirection::Up => BlockDirection::Up,
+            },
+            max_steps: i32::from(max_steps),
+            target_condition: block_predicate(&target_condition, sources)?,
+            allowed_search_condition: allowed_search_condition
+                .as_ref()
+                .map(|condition| block_predicate(condition, sources))
+                .transpose()?,
+        }),
+        Placement::Offset { x, y, z } => {
+            PlacementModifier::Offset(OffsetPlacementModifier { x, y, z })
+        }
     })
 }
 
@@ -134,6 +157,12 @@ fn tag_members(tag: &str, sources: &mut String) -> Result<(&'static [u16], Vec<u
     let bytes = serde_json::to_vec(&members)?;
     sources.push_str(&digest(bytes.as_slice())?);
     Ok((ids, members))
+}
+
+fn block_id(name: &str) -> Result<BlockId> {
+    Block::from_name(name)
+        .map(|block| block.id)
+        .ok_or_else(|| format!("bloque {name} desconocido").into())
 }
 
 fn tag_predicate(
@@ -187,6 +216,11 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
     };
     match predicate {
         FeaturePredicate::True {} => Ok(BlockPredicate::AlwaysTrue),
+        FeaturePredicate::Solid { offset: relative } => {
+            Ok(BlockPredicate::Solid(SolidBlockPredicate {
+                offset: offset(*relative),
+            }))
+        }
         FeaturePredicate::Not { predicate } => Ok(BlockPredicate::Not(NotBlockPredicate {
             predicate: Box::new(block_predicate(predicate, sources)?),
         })),
@@ -389,6 +423,43 @@ fn geode(definition: &GeodeDefinition, sources: &mut String) -> Result<GeodeFeat
     })
 }
 
+fn multiface_growth(
+    definition: &MultifaceGrowth,
+    sources: &mut String,
+) -> Result<MultifaceGrowthFeature> {
+    let place_block = block_id(&definition.block)?;
+    if ![Block::GLOW_LICHEN.id, Block::SCULK_VEIN.id].contains(&place_block) {
+        return Err(format!(
+            "multiface_growth: bloque {} fuera del contrato",
+            definition.block
+        )
+        .into());
+    }
+    let can_be_placed_on = match &definition.can_be_placed_on {
+        BlockSet::One(tag) if tag.starts_with('#') => tag_members(&tag[1..], sources)?
+            .1
+            .into_iter()
+            .map(|id| {
+                BlockId::from_raw(id).ok_or_else(|| format!("ID de bloque {id} desconocido").into())
+            })
+            .collect::<Result<_>>()?,
+        BlockSet::One(block) => vec![block_id(block)?],
+        BlockSet::Many(blocks) => blocks
+            .iter()
+            .map(|block| block_id(block))
+            .collect::<Result<_>>()?,
+    };
+    Ok(MultifaceGrowthFeature {
+        place_block,
+        search_range: i32::from(definition.search_range),
+        can_place_on_floor: definition.can_place_on_floor,
+        can_place_on_ceiling: definition.can_place_on_ceiling,
+        can_place_on_wall: definition.can_place_on_wall,
+        chance_of_spreading: definition.chance_of_spreading,
+        can_be_placed_on,
+    })
+}
+
 const MAX_PLACED_DEPTH: usize = 24;
 
 struct FeatureSources {
@@ -483,6 +554,9 @@ impl Compiler<'_> {
             FeatureDefinition::ChorusPlant {} => ConfiguredFeature::ChorusPlant(ChorusPlantFeature),
             FeatureDefinition::Geode(definition) => {
                 ConfiguredFeature::Geode(Box::new(geode(definition, &mut sources.hash)?))
+            }
+            FeatureDefinition::MultifaceGrowth(definition) => {
+                ConfiguredFeature::MultifaceGrowth(multiface_growth(definition, &mut sources.hash)?)
             }
             FeatureDefinition::ReplaceBlobs {
                 target,
