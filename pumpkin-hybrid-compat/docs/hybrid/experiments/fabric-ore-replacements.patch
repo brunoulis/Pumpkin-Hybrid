@@ -1,0 +1,25 @@
+diff --git a/crates/pumpkin-world/src/generation/rule/random_block_match.rs b/crates/pumpkin-world/src/generation/rule/random_block_match.rs
+--- a/crates/pumpkin-world/src/generation/rule/random_block_match.rs
++++ b/crates/pumpkin-world/src/generation/rule/random_block_match.rs
+@@ -9,5 +9,5 @@
+ impl RandomBlockMatchRuleTest {
+     pub fn test(&self, state: BlockStateId, random: &mut RandomGenerator) -> bool {
+-        self.block.as_u16() == state.as_u16() && random.next_f32() < self.probability
++        self.block == state.to_block_id() && random.next_f32() < self.probability
+     }
+ }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/netherrack_replace_blobs.rs b/crates/pumpkin-world/src/generation/feature/features/netherrack_replace_blobs.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/netherrack_replace_blobs.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/netherrack_replace_blobs.rs
+@@ -22,6 +22,10 @@
+         _feature: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
+         random: &mut RandomGenerator,
+-        pos: BlockPos,
++        mut pos: BlockPos,
+     ) -> bool {
++        let min_y = i32::from(chunk.bottom_y()) + 1;
++        let max_y = i32::from(chunk.top_y()) - 1;
++        pos.0.y = pos.0.y.clamp(min_y, max_y);
++
+         let target = Block::from_state_id(self.target.id);
+         let state = &self.state;

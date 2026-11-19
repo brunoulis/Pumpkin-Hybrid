@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 mod geode;
 pub use geode::GeodeDefinition;
+pub mod ore;
 pub mod tree;
 
 pub struct FabricConfiguredFeature {
@@ -27,8 +28,19 @@ pub enum FeatureDefinition {
     ChorusPlant {},
     #[serde(rename = "minecraft:geode", alias = "geode")]
     Geode(Box<GeodeDefinition>),
+    #[serde(
+        rename = "minecraft:netherrack_replace_blobs",
+        alias = "netherrack_replace_blobs"
+    )]
+    ReplaceBlobs {
+        target: MaterialBlock,
+        state: MaterialBlock,
+        radius: IntProvider,
+    },
     #[serde(rename = "minecraft:no_op", alias = "no_op")]
     NoOp(EmptyFeature),
+    #[serde(rename = "minecraft:ore", alias = "ore")]
+    Ore(Box<ore::OreDefinition>),
     #[serde(rename = "minecraft:random_selector", alias = "random_selector")]
     RandomSelector {
         features: Vec<RandomFeatureEntry>,
@@ -366,6 +378,8 @@ impl FeatureDefinition {
         match self {
             Self::ChorusPlant {} | Self::NoOp(_) => {}
             Self::Geode(definition) => definition.validate()?,
+            Self::ReplaceBlobs { radius, .. } => bounds(radius, "radius", 0, 12)?,
+            Self::Ore(definition) => definition.validate()?,
             Self::Tree(definition) => definition.validate()?,
             Self::RandomSelector { features, default } => {
                 for entry in features {
@@ -450,6 +464,45 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_radius_of_a_block_replacement_blob() {
+        let mut input = json!({
+            "type": "minecraft:netherrack_replace_blobs",
+            "target": {"id": "minecraft:blackstone"},
+            "state": {"id": "minecraft:glowstone"},
+            "radius": 0
+        });
+        let mut feature: FeatureDefinition = serde_json::from_value(input.clone()).unwrap();
+        feature.validate().unwrap();
+        input["radius"] = json!(13);
+        let mut feature: FeatureDefinition = serde_json::from_value(input).unwrap();
+        assert!(
+            feature
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("radius")
+        );
+    }
+
+    #[test]
+    fn reads_ore_with_random_block_targets_and_validates_probability() {
+        let mut input = json!({
+            "type": "minecraft:ore", "size": 39, "discard_chance_on_air_exposure": 0.0,
+            "targets": [{
+                "target": {"predicate_type": "minecraft:random_block_match",
+                    "block": "minecraft:end_stone", "probability": 0.15},
+                "state": {"id": "minecraft:blackstone"}
+            }]
+        });
+        let mut ore: FeatureDefinition = serde_json::from_value(input.clone()).unwrap();
+        ore.validate().unwrap();
+        input["targets"][0]["target"]["probability"] = json!(1.01);
+        let mut ore: FeatureDefinition = serde_json::from_value(input).unwrap();
+        let error = ore.validate().unwrap_err();
+        assert!(error.to_string().contains("probability"), "{error}");
+    }
 
     #[test]
     fn reads_trees_inside_selectors_and_validates_trunk_height() {

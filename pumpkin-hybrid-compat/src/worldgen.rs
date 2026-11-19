@@ -36,7 +36,7 @@ pub use fabric::{
 };
 pub use features::{
     BlockSet, ColumnDirection, FabricConfiguredFeature, FeatureDefinition, FeaturePredicate,
-    FeatureSource, GeodeDefinition, PlacedDefinition, PlacedSource, StateProvider, tree,
+    FeatureSource, GeodeDefinition, PlacedDefinition, PlacedSource, StateProvider, ore, tree,
 };
 pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};

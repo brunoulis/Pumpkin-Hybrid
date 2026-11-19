@@ -999,4 +999,14 @@ Se cargaron las nueve configuraciones de árbol extraídas de Nullscape 2.0.1 ju
 
 Se obtuvo el mismo resultado tras reabrir el mundo con un cliente Fabric y FreshGreeting desde la caché AOT. El servidor nativo funcionó sin JVM. Añadir piedra del End a la etiqueta de bloques protegidos bajo el tronco provocó el rechazo al reabrir una copia y conservó los hashes de sus 48 archivos. El host reabrió también el mundo de selectores del contrato anterior.
 
-El JAR completo supera `glowstone/roots.json` y alcanza `data/nullscape/worldgen/feature/glowstone/roots_first.json`, que usa una decoración `minecraft:ore` inline.
+El JAR completo supera `glowstone/roots.json`. [Vetas y reemplazos dentro de selectores](#vetas-y-reemplazos-en-jars-fabric)
+
+## Vetas y reemplazos en JARs Fabric
+
+El cargador traduce `minecraft:ore` y `minecraft:netherrack_replace_blobs` a los generadores de Pumpkin. Las vetas admiten reglas por bloque, estado o etiqueta, probabilidades, intervalos de altura, composición de reglas y descarte junto al aire. El host incluye los miembros de las etiquetas en la huella del mundo. El parche del motor compara IDs de bloque al evaluar `random_block_match` y ajusta la posición inicial de los reemplazos al rango vertical de la dimensión. [Parche del host aislado](experiments/fabric-ore-replacements.patch)
+
+El ensayo usó `glowstone/roots_first.json` y `tags/block/end_stone.json` de Nullscape 2.0.1, intactos. Se activó el selector en un bioma de prueba con semilla `881`. En los 36 chunks comparados, Fabric 26.3 colocó 1.815 bloques de piedra negra y Pumpkin 1.820. Las cinco diferencias se concentraron en el chunk `(-2, 3)` en el borde de la zona. Invertir el orden de las cuatro solicitudes centrales en Fabric mantuvo la diferencia. Solicitar antes el chunk exterior `(-3, 4)` en Fabric cambió la distribución de piedra negra y produjo 92 diferencias frente al mismo guardado de Pumpkin.
+
+En la misma dimensión, el ensayo de una veta por etiqueta e intervalo de altura colocó 7.159 bloques de mineral de hierro en las mismas posiciones. En otra dimensión, la configuración original de reemplazo incluida en el selector cambió 72 bloques a piedra luminosa con radio cero. El control quedó sin decoraciones. Se compararon 3.538.944 estados en 108 chunks. La reapertura del mundo con el cliente Fabric, FreshGreeting desde caché y sin JVM en el servidor reprodujo el resultado. Cambiar los miembros de la etiqueta de la veta rechazó la apertura de una copia y conservó los hashes de sus 48 archivos.
+
+El JAR completo supera `glowstone/roots_first.json`. El lanzador se detiene en `data/nullscape/worldgen/feature/infestation/sculk_related.json`, que usa un estado simple como proveedor de suelo.

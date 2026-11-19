@@ -8,7 +8,7 @@ use pumpkin_data::{
     configured_feature::ConfiguredFeature as ConfiguredKey,
     dynamic_tag,
     placed_feature::PlacedFeature as Key,
-    tag::{RegistryKey, get_tag_ids, get_tag_values},
+    tag::{RegistryKey, Tag, get_tag_ids, get_tag_values},
 };
 use pumpkin_hybrid_compat::{
     Result,
@@ -44,6 +44,7 @@ use pumpkin_world::{
                 block_column::{BlockColumnFeature, Layer},
                 chorus_plant::ChorusPlantFeature,
                 geode::GeodeFeature,
+                netherrack_replace_blobs::ReplaceBlobsFeature,
                 random_selector::{RandomFeature, RandomFeatureEntry},
                 simple_block::SimpleBlockFeature,
                 spring_feature::BlockWrapper,
@@ -61,6 +62,7 @@ use pumpkin_world::{
     },
 };
 
+mod ore;
 mod tree;
 
 fn vertical_anchor(anchor: VerticalAnchor) -> YOffset {
@@ -139,14 +141,18 @@ fn tag_predicate(
     offset: OffsetBlocksBlockPredicate,
     sources: &mut String,
 ) -> Result<BlockPredicate> {
-    let (ids, _) = tag_members(tag, sources)?;
-    let names = get_tag_values(RegistryKey::Block, tag).unwrap_or_default();
     Ok(BlockPredicate::MatchingBlockTag(
         MatchingBlockTagPredicate {
             offset,
-            tag: (names, ids, tag.to_owned().leak()),
+            tag: block_tag(tag, sources)?,
         },
     ))
+}
+
+fn block_tag(tag: &str, sources: &mut String) -> Result<Tag> {
+    let (ids, _) = tag_members(tag, sources)?;
+    let names = get_tag_values(RegistryKey::Block, tag).unwrap_or_default();
+    Ok((names, ids, tag.to_owned().leak()))
 }
 
 fn block_set(
@@ -478,7 +484,19 @@ impl Compiler<'_> {
             FeatureDefinition::Geode(definition) => {
                 ConfiguredFeature::Geode(Box::new(geode(definition, &mut sources.hash)?))
             }
+            FeatureDefinition::ReplaceBlobs {
+                target,
+                state,
+                radius,
+            } => ConfiguredFeature::NetherrackReplaceBlobs(ReplaceBlobsFeature {
+                target: super::material::block_state(target.clone())?,
+                state: super::material::block_state(state.clone())?,
+                radius: radius.clone(),
+            }),
             FeatureDefinition::NoOp(_) => ConfiguredFeature::NoOp,
+            FeatureDefinition::Ore(definition) => {
+                ConfiguredFeature::Ore(ore::compile(definition, &mut sources.hash)?)
+            }
             FeatureDefinition::Tree(definition) => {
                 ConfiguredFeature::Tree(Box::new(tree::compile(definition, &mut sources.hash)?))
             }
