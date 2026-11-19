@@ -1013,10 +1013,22 @@ El JAR completo supera `glowstone/roots_first.json`. [Decoraciones de sculk](#sc
 
 ## Sculk y crecimiento en caras en JARs Fabric
 
-El cargador reconoce estados simples escritos directamente en los campos de proveedor, como `{"id":"minecraft:sculk"}`. Pumpkin ejecuta `multiface_growth` para líquenes y vetas de sculk, con soportes definidos por bloque o etiqueta, y ejecuta `environment_scan` con el predicado `solid` y `offset` con proveedores enteros. Cada conteo admite hasta 256 repeticiones. El producto de los conteos admite hasta 8.192 candidatos por elemento, incluidos los 5.120 intentos de la veta original.
+El cargador reconoce estados simples escritos directamente en los campos de proveedor, como `{"id":"minecraft:sculk"}`. Pumpkin ejecuta `multiface_growth` para líquenes y vetas de sculk, con soportes definidos por bloque o etiqueta, y ejecuta `environment_scan` con el predicado `solid` y `offset` con proveedores enteros. La colocación de la veta original combina dos conteos para hacer 5.120 intentos.
 
 Se conservaron los cuatro JSON originales de decoración y colocación de `infestation/sculk_related` y `infestation/sculk_vein` de Nullscape 2.0.1. Biomas de prueba los ejecutaron en dimensiones separadas con semilla `881`. En 36 chunks por dimensión, Pumpkin generó 152 sensores, 4 catalizadores y 4.293 vetas. Fabric 26.3 generó 148 sensores, 5 catalizadores y 4.311 vetas. Hubo 225 diferencias de colocación y 42 diferencias de representación de propiedades en sensores y catalizadores coincidentes. Las vetas en ambos servidores tenían la cara inferior activa y hubo 96 diferencias de posición. El control coincidió.
 
 Invertir el orden de carga en una partida nueva de Fabric cambió 201 posiciones de sensores y catalizadores y 25 de vetas respecto a la primera partida de Fabric. La reapertura de Pumpkin con el cliente Fabric y FreshGreeting desde caché mantuvo el resultado nativo sin JVM en el servidor. En una copia, cambiar el segundo conteo de la veta de 20 a 19 rechazó el arranque y conservó los hashes de los 48 archivos del mundo. El host reabrió también el mundo de vetas del contrato anterior.
 
-El inventario del JAR completo supera las decoraciones de sculk y llega a `data/nullscape/worldgen/feature/infestation/twisting_vines.json`, que requiere el proveedor `minecraft:randomized_int`.
+El inventario del JAR completo supera las decoraciones de sculk. [Enredaderas de Nullscape](#enredaderas-y-propiedades-enteras-en-jars-fabric)
+
+## Enredaderas y propiedades enteras en JARs Fabric
+
+El host usa el proveedor `minecraft:randomized_int` de Pumpkin para variar una propiedad entera. Antes de abrir el mundo, verifica el intervalo contra los estados de los bloques que puede emitir la fuente simple, ponderada o de ruido. Los filtros admiten `minecraft:all_of` y evalúan sus predicados en orden. Cada conteo admite hasta 256 repeticiones. El producto admite hasta 262.144 candidatos por elemento. La cadena de Nullscape evalúa 3.840 posiciones iniciales y repite 64 veces solo las que pasan el primer filtro.
+
+Con semilla `881` se activaron los dos JSON intactos de `infestation/twisting_vines` de Nullscape 2.0.1 en una dimensión de prueba sobre bloques de verruga distorsionada. En 36 chunks, Fabric 26.3 generó 7.410 puntas y 14.344 tallos. Pumpkin generó 7.426 puntas y 14.401 tallos. Ambos obtuvieron todas las edades entre 17 y 25. Hubo 23.820 diferencias de estado o posición. En Fabric, invertir el orden de carga produjo 23.521 diferencias frente a su propio primer guardado. Ambos controles coincidieron. La reapertura con la caché AOT y FreshGreeting conservó 7.426 puntas. Con los ticks aleatorios activos se observaron 31 tallos adicionales y cambios en la distribución de edades.
+
+Un segundo ensayo mantuvo intacta la columna original y la colocó una vez por chunk a Y=88, con los ticks aleatorios desactivados en ambos servidores. Las 36 puntas y los 73 tallos coincidieron en posición y edad con Fabric, junto con los estados de ambos controles. Los 1.179.648 estados de la dimensión decorada de Pumpkin coincidieron antes y después de reabrir el guardado con FreshGreeting desde caché y sin JVM en el servidor.
+
+El host rechazó una edad de 26 y rechazó reabrir un guardado con un máximo cambiado de 25 a 24. Cada ensayo conservó los hashes de los 48 archivos de la copia del mundo. Se reabrió también el mundo de sculk del contrato anterior.
+
+El inventario del JAR completo supera la enredadera y llega a `data/nullscape/worldgen/feature/shadow/bone_trees1.json`, cuyo parche de vegetación referencia una decoración colocada por ID.

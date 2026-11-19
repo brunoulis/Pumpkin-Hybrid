@@ -166,6 +166,12 @@ pub enum StateProvider {
         fallback: Option<Box<StateProvider>>,
         rules: Vec<StateRule>,
     },
+    #[serde(rename = "minecraft:randomized_int", alias = "randomized_int")]
+    RandomizedInt {
+        property: String,
+        source: Box<StateProvider>,
+        values: IntProvider,
+    },
     #[serde(rename = "minecraft:noise", alias = "noise")]
     Noise {
         seed: i64,
@@ -245,6 +251,8 @@ pub enum FeaturePredicate {
     },
     #[serde(rename = "minecraft:not", alias = "not")]
     Not { predicate: Box<FeaturePredicate> },
+    #[serde(rename = "minecraft:all_of", alias = "all_of")]
+    AllOf { predicates: Vec<FeaturePredicate> },
 }
 
 impl BlockSet {
@@ -268,6 +276,12 @@ impl FeaturePredicate {
             Self::True {} => return Ok(()),
             Self::Solid { offset } => offset,
             Self::Not { predicate } => return predicate.validate(),
+            Self::AllOf { predicates } => {
+                for predicate in predicates {
+                    predicate.validate()?;
+                }
+                return Ok(());
+            }
             Self::MatchingBlocks { offset, blocks } => {
                 blocks.validate()?;
                 offset
@@ -355,6 +369,17 @@ impl StateProvider {
                 if let Some(fallback) = fallback {
                     fallback.validate()?;
                 }
+            }
+            Self::RandomizedInt {
+                property,
+                source,
+                values,
+            } => {
+                if property.is_empty() {
+                    return Err("randomized_int requiere una propiedad".into());
+                }
+                bounds(values, "randomized_int values", 0, 255)?;
+                source.validate()?;
             }
             Self::Noise {
                 noise,
@@ -524,6 +549,32 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn validates_nested_randomized_integer_provider_and_filtered_counts() {
+        let mut input = json!({
+            "feature":{"type":"minecraft:simple_block","to_place":{"type":"minecraft:randomized_int",
+                "property":"age","source":{"id":"minecraft:twisting_vines","properties":{"age":"0"}},
+                "values":{"type":"minecraft:uniform","min_inclusive":17,"max_inclusive":25}}},
+            "placement":[{"type":"minecraft:count","count":256},{"type":"minecraft:count","count":15},
+                {"type":"minecraft:block_predicate_filter","predicate":{"type":"minecraft:all_of","predicates":[
+                    {"type":"minecraft:matching_block_tag","tag":"air"},
+                    {"type":"minecraft:matching_blocks","blocks":["warped_wart_block"],"offset":[0,-1,0]}
+                ]}},
+                {"type":"minecraft:count","count":64}]
+        });
+        let mut placed: PlacedDefinition = serde_json::from_value(input.clone()).unwrap();
+        placed.validate().unwrap();
+        input["feature"]["to_place"]["values"]["min_inclusive"] = json!(-1);
+        let mut placed: PlacedDefinition = serde_json::from_value(input).unwrap();
+        assert!(
+            placed
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("values")
+        );
+    }
+
+    #[test]
     fn reads_abbreviated_states_in_nested_features() {
         let mut definition: FeatureDefinition = serde_json::from_value(json!({
             "type":"minecraft:random_selector","features":[],
@@ -549,6 +600,10 @@ mod tests {
         let mut placed: PlacedDefinition = serde_json::from_value(input.clone()).unwrap();
         placed.validate().unwrap();
         input["placement"][1]["count"] = json!(256);
+        input["placement"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"minecraft:count","count":5}));
         let mut placed: PlacedDefinition = serde_json::from_value(input).unwrap();
         assert!(
             placed

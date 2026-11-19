@@ -3,7 +3,7 @@
 pub const INFO_ARG: &str = "--content-host-info";
 
 /// Bump when the launcher arguments or the host's persistent content contract change.
-pub const CONTRACT: u32 = 37;
+pub const CONTRACT: u32 = 38;
 pub const MINECRAFT: &str = "26.3";
 pub const JAVA_PROTOCOL: i32 = 777;
 

@@ -1849,8 +1849,8 @@ mod tests {
 
         for (placement, detail) in [
             (
-                r#"[{"type":"minecraft:count","count":256},{"type":"minecraft:count","count":33}]"#,
-                "8192",
+                r#"[{"type":"minecraft:count","count":256},{"type":"minecraft:count","count":256},{"type":"minecraft:count","count":5}]"#,
+                "262144",
             ),
             (
                 r#"[{"type":"minecraft:rarity_filter","chance":0}]"#,

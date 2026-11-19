@@ -4,7 +4,7 @@ use std::{
 };
 
 use pumpkin_data::{
-    Block, BlockDirection, BlockId,
+    Block, BlockDirection, BlockId, BlockState, Property, PropertyKey,
     configured_feature::ConfiguredFeature as ConfiguredKey,
     dynamic_tag,
     placed_feature::PlacedFeature as Key,
@@ -30,14 +30,14 @@ use pumpkin_world::{
     block::BlockStateCodec,
     generation::{
         block_predicate::{
-            BlockPredicate, MatchingBlockTagPredicate, MatchingBlocksBlockPredicate,
-            MatchingBlocksWrapper, NotBlockPredicate, OffsetBlocksBlockPredicate,
-            SolidBlockPredicate,
+            AllOfBlockPredicate, BlockPredicate, MatchingBlockTagPredicate,
+            MatchingBlocksBlockPredicate, MatchingBlocksWrapper, NotBlockPredicate,
+            OffsetBlocksBlockPredicate, SolidBlockPredicate,
         },
         block_state_provider::{
             BlockStateProvider, BlockStateRule, DatapackNoiseBlockStateProvider,
-            DatapackSlowPalette, RuleBasedBlockStateProvider, SimpleStateProvider,
-            WeightedBlockStateProvider,
+            DatapackSlowPalette, RandomizedIntBlockStateProvider, RuleBasedBlockStateProvider,
+            SimpleStateProvider, WeightedBlockStateProvider,
         },
         feature::{
             configured_features::{CONFIGURED_FEATURES, ConfiguredFeature},
@@ -224,6 +224,12 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
         FeaturePredicate::Not { predicate } => Ok(BlockPredicate::Not(NotBlockPredicate {
             predicate: Box::new(block_predicate(predicate, sources)?),
         })),
+        FeaturePredicate::AllOf { predicates } => Ok(BlockPredicate::AllOf(AllOfBlockPredicate {
+            predicates: predicates
+                .iter()
+                .map(|predicate| block_predicate(predicate, sources))
+                .collect::<Result<_>>()?,
+        })),
         FeaturePredicate::MatchingBlocks {
             offset: relative,
             blocks,
@@ -271,6 +277,44 @@ fn state_provider(provider: &StateProvider, sources: &mut String) -> Result<Bloc
                     .collect::<Result<_>>()?,
             })
         }
+        StateProvider::RandomizedInt {
+            property,
+            source,
+            values,
+        } => {
+            let source = state_provider(source, sources)?;
+            let property = PropertyKey::from_str(property)
+                .filter(|key| Property::from_key_and_int(*key, 0).is_some())
+                .ok_or_else(|| {
+                    format!("randomized_int: propiedad entera desconocida {property}")
+                })?;
+            let states: Box<dyn Iterator<Item = &'static BlockState>> = match &source {
+                BlockStateProvider::Simple(provider) => Box::new(std::iter::once(provider.state)),
+                BlockStateProvider::Weighted(provider) => {
+                    Box::new(provider.entries.iter().map(|entry| entry.data))
+                }
+                BlockStateProvider::DatapackNoise(provider) => {
+                    Box::new(provider.states.iter().copied())
+                }
+                _ => {
+                    return Err(
+                        "randomized_int requiere una fuente simple, ponderada o de ruido".into(),
+                    );
+                }
+            };
+            let mut checked = std::collections::HashSet::new();
+            for state in states {
+                let block = Block::from_state_id(state.id);
+                if checked.insert(block.id) {
+                    validate_randomized_property(block, property, values)?;
+                }
+            }
+            BlockStateProvider::RandomizedInt(RandomizedIntBlockStateProvider {
+                source: Box::new(source),
+                property,
+                values: values.clone(),
+            })
+        }
         StateProvider::Noise {
             seed,
             noise,
@@ -298,6 +342,41 @@ fn state_provider(provider: &StateProvider, sources: &mut String) -> Result<Bloc
             }),
         )?,
     })
+}
+
+fn validate_randomized_property(
+    block: &Block,
+    key: PropertyKey,
+    values: &IntProvider,
+) -> Result<()> {
+    let mut properties = block
+        .properties(block.default_state.id)
+        .map(|values| values.to_props())
+        .unwrap_or_default();
+    let position = properties
+        .iter()
+        .position(|property| property.key() == key)
+        .ok_or_else(|| format!("randomized_int: {} carece de {}", block.name, key.to_str()))?;
+    for value in values.get_min()..=values.get_max() {
+        let property = u8::try_from(value)
+            .ok()
+            .and_then(|value| Property::from_key_and_int(key, value))
+            .ok_or_else(|| format!("randomized_int: valor inválido {}={value}", key.to_str()))?;
+        properties[position] = property;
+        let id = block.from_properties(&properties).to_state_id(block);
+        if !block
+            .properties(id)
+            .is_some_and(|resolved| resolved.to_props().contains(&property))
+        {
+            return Err(format!(
+                "randomized_int: {} no admite {}={value}",
+                block.name,
+                key.to_str()
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn seed_noise(seed: i64, settings: &NoiseParameters) -> NormalNoise {

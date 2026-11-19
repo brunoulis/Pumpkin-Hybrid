@@ -115,6 +115,7 @@ pub enum VerticalAnchor {
 }
 
 pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
+    const MAX_CANDIDATES: u32 = 262_144;
     if placement.len() > 16 {
         return Err("placement admite hasta 16 modificadores".into());
     }
@@ -179,8 +180,10 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
             }
             _ => {}
         }
-        if candidates > 8192 {
-            return Err("placement supera 8192 candidatos por elemento".into());
+        if candidates > MAX_CANDIDATES {
+            return Err(
+                format!("placement supera {MAX_CANDIDATES} candidatos por elemento").into(),
+            );
         }
     }
     Ok(())
