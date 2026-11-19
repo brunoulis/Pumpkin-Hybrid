@@ -321,3 +321,14 @@ El ensayo con `--generator` añade `techreborn:low_voltage_su`. `prepare_energy_
 Pumpkin reprodujo cuatro casos durante el tick y después de recargar el mundo. Un generador con carbón produjo 10 unidades en el tick 2 y las entregó en el tick 3. Un depósito casi lleno aceptó 3 unidades, su cara de salida rechazó la entrada y una reserva de 80 entregó como máximo 32 por tick. La ejecución en frío generó tres ELF y el reinicio cargó los tres desde caché con `PATH` vacío. Ambos procesos se verificaron sin `libjvm` ni `libjli`. [Resultados de referencia](REFERENCE.md#transferencia-a-la-unidad-de-baja-tensión)
 
 Con `--generator … --serve 25593`, el cliente Fabric 26.3 reconoció la unidad, su entidad y `facing=east` en `2 150 7`. La propiedad se registra con el orden de estados de Java para que la traducción de IDs de Fabric conserve su orientación. `data get block 2 150 7 PowerAcceptor.energy` mostró energía positiva mientras la olla conservaba su arroz cocinado. Las comprobaciones del ELF se pueden repetir con `cargo test --locked --lib aot::energy -- --include-ignored` y `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando a Tech Reborn 6.2.1. El alcance actual es la transferencia entre el generador y la unidad adyacente con límites predeterminados. La topología y el orden de actualización de los cables quedan pendientes.
+
+### Farmer’s Delight, Tech Reborn y HNoJoinMessage en una instancia
+
+El ensayo de registros dinámicos comparte el cargador AOT del host y admite el JAR original de HNoJoinMessage 1.0.0 como plugin Bukkit. El gestor de Pumpkin activa sus callbacks antes de aceptar conexiones. El cliente Fabric 26.3 vio el generador y el depósito, abrió la olla y recogió el arroz de la ranura 8. En la misma sesión, Pumpkin leyó energía positiva del depósito y el ELF del plugin suprimió los anuncios de entrada y salida. El servidor cargó cuatro módulos nativos sin `libjvm` ni `libjli`. Las mismas comprobaciones pasaron en otro mundo de prueba con los cuatro módulos reutilizados desde caché y `PATH` vacío en el servidor.
+
+Repite la prueba con el binario del [ensayo de la olla](#tick-y-reinicio-en-un-mundo-de-pumpkin) desde un directorio de trabajo nuevo. El cliente lleva los JAR Fabric y sus dependencias de la [referencia 26.3](REFERENCE.md#tres-mods-en-una-instancia-fabric-263). Conéctalo a `127.0.0.1:25593` y sigue los pasos anteriores para abrir la olla y consultar la energía. El alcance de cada módulo sigue limitado a los contratos documentados.
+
+```bash
+"$trial/target/debug/cooking-pot-world-test" "$jar" \
+  --generator "$tech_reborn_jar" --bukkit "$hnojoinmessage_jar" --serve 25593
+```

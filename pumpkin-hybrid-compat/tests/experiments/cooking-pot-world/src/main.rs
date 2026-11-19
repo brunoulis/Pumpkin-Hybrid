@@ -1,3 +1,5 @@
+#[path = "../../../../host/src/server/aot_plugins.rs"]
+mod aot_plugins;
 mod energy;
 mod generator;
 mod menu;
@@ -210,9 +212,15 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--reload | --serve <puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--reload | [--bukkit <JAR HNoJoinMessage>] --serve <puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
+        args.next();
+        Some(PathBuf::from(args.next().ok_or(usage)?))
+    } else {
+        None
+    };
+    let bukkit_jar = if args.peek().is_some_and(|arg| arg == "--bukkit") {
         args.next();
         Some(PathBuf::from(args.next().ok_or(usage)?))
     } else {
@@ -235,6 +243,9 @@ async fn main() -> Result<()> {
         }
         _ => return Err(usage.into()),
     };
+    if bukkit_jar.is_some() && port.is_none() {
+        return Err(usage.into());
+    }
     let pot = aot::prepare_cooking_pot(&jar, Path::new(".aot-cache"))?;
     println!(
         "ELF: {} (cache hit: {})",
@@ -298,7 +309,7 @@ async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);
     if let Some(port) = port {
-        return serve::run(config, block, generator, port).await;
+        return serve::run(config, block, generator, bukkit_jar, port).await;
     }
     let server = Server::new(
         config.basic,
@@ -409,6 +420,12 @@ async fn main() -> Result<()> {
 async fn load_test_chunk(server: &Server) -> Arc<World> {
     let world = server.worlds.load()[0].clone();
     let chunk = Vector2::new(0, 0);
+    // The fetch releases its own ticket before the fixture writes any blocks.
+    {
+        let mut loading = world.level.chunk_loading.lock().unwrap();
+        loading.add_force_ticket(chunk);
+        loading.send_change();
+    }
     world.level.get_or_fetch_chunk(chunk, |_| ()).await;
     world.forced_chunks.lock().unwrap().insert(chunk);
     world

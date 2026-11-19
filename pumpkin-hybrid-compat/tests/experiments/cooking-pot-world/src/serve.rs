@@ -1,6 +1,7 @@
 use pumpkin_config::PumpkinConfig;
 use pumpkin_core::block::entities::dynamic_block_entity_ids;
 use pumpkin_core::data::VanillaData;
+use pumpkin_core::plugin::loader::PluginLoader;
 use pumpkin_core::world::BlockFlags;
 use pumpkin_core::{PumpkinServer, net::java::install_fabric_registry_payload};
 use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
@@ -11,15 +12,44 @@ use pumpkin_hybrid_compat::{
     fabric_sync::{Registry, encode},
 };
 use pumpkin_util::math::position::BlockPos;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use super::{add_pot, load_test_chunk};
+use super::{
+    add_pot,
+    aot_plugins::{BUKKIT_PLUGIN, PilotLoader},
+    load_test_chunk,
+};
 
 pub async fn run(
     mut config: PumpkinConfig,
     block: &'static Block,
     generator: Option<&'static Block>,
+    bukkit_jar: Option<PathBuf>,
     port: u16,
 ) -> Result<()> {
+    let bukkit = if let Some(jar) = bukkit_jar {
+        if !config.advanced.plugins.enabled
+            || config
+                .advanced
+                .plugins
+                .overrides
+                .get(BUKKIT_PLUGIN)
+                .is_some_and(|plugin| !plugin.enabled)
+        {
+            return Err(
+                format!("El piloto {BUKKIT_PLUGIN} está desactivado en pumpkin.toml").into(),
+            );
+        }
+        Some(Arc::new(PilotLoader::bukkit(
+            jar.canonicalize()?,
+            Path::new(".aot-cache"),
+        )?))
+    } else {
+        None
+    };
     let payload = registry_payload()?;
     println!(
         "Fabric registry payload from Pumpkin ({} bytes)",
@@ -42,9 +72,16 @@ pub async fn run(
         config.advanced,
         config.telemetry,
         VanillaData::load(),
-        Vec::new(),
+        bukkit
+            .iter()
+            .cloned()
+            .map(|loader| loader as Arc<dyn PluginLoader>)
+            .collect(),
     )
     .await?;
+    if let Some(loader) = bukkit {
+        loader.activate(&app).await?;
+    }
     let world = load_test_chunk(&app.server).await;
     for x in 0..=5 {
         for z in 2..=5 {

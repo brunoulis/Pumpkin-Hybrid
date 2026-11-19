@@ -6,6 +6,12 @@ publish = false
 
 [workspace]
 
+[features]
+
+# The pinned dynamic registry draft predates the current PluginLoader API.
+default = ["registry-draft"]
+registry-draft = []
+
 [profile.dev]
 debug = false
 
@@ -20,3 +26,4 @@ pumpkin-protocol = { path = "../../../../crates/pumpkin-protocol" }
 pumpkin-util = { path = "../../../../crates/pumpkin-util" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
