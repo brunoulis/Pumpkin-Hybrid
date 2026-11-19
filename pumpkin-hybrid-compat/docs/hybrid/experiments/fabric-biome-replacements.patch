@@ -1,0 +1,332 @@
+diff --git a/crates/pumpkin-core/src/net/java/login/known_packs.rs b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+--- a/crates/pumpkin-core/src/net/java/login/known_packs.rs
++++ b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+@@ -17,15 +17,19 @@
+             .find(|reg| reg.registry_id == "minecraft:dimension_type")
+         {
+             for entry in &server.additional_dimension_types {
+-                if let Some(existing) = dimensions.registry_entries.iter_mut().find(|candidate| {
+-                    candidate.entry_id == entry.entry_id
+-                }) {
++                if let Some(existing) = dimensions
++                    .registry_entries
++                    .iter_mut()
++                    .find(|candidate| candidate.entry_id == entry.entry_id)
++                {
+                     existing.data = entry.data.clone();
+                 } else {
+-                    dimensions.registry_entries.push(pumpkin_data::registry::RegistryEntryData {
+-                        entry_id: entry.entry_id.clone(),
+-                        data: entry.data.clone(),
+-                    });
++                    dimensions
++                        .registry_entries
++                        .push(pumpkin_data::registry::RegistryEntryData {
++                            entry_id: entry.entry_id.clone(),
++                            data: entry.data.clone(),
++                        });
+                 }
+             }
+         }
+@@ -33,14 +37,22 @@
+             .iter_mut()
+             .find(|reg| reg.registry_id == "minecraft:worldgen/biome")
+         {
+-            biomes.registry_entries.extend(
+-                pumpkin_data::biome_registry::network_entries()
+-                    .iter()
+-                    .map(|(name, data)| pumpkin_data::registry::RegistryEntryData {
+-                        entry_id: name.clone(),
+-                        data: Some(data.clone()),
+-                    }),
+-            );
++            for (name, data) in pumpkin_data::biome_registry::network_entries() {
++                if let Some(entry) = biomes
++                    .registry_entries
++                    .iter_mut()
++                    .find(|entry| entry.entry_id == *name)
++                {
++                    entry.data = Some(data.clone());
++                } else {
++                    biomes
++                        .registry_entries
++                        .push(pumpkin_data::registry::RegistryEntryData {
++                            entry_id: name.clone(),
++                            data: Some(data.clone()),
++                        });
++                }
++            }
+         }
+         for reg in &registry {
+             if reg.registry_id == "minecraft:damage_type" {
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -13,6 +13,7 @@
+ }
+
+ struct BiomeRegistry {
++    replacements: BTreeMap<u8, Biome>,
+     custom: Vec<Biome>,
+     ids: BTreeMap<&'static str, u8>,
+     network: Vec<(String, Box<[u8]>)>,
+@@ -24,7 +25,11 @@
+ static CUSTOM: OnceLock<BiomeRegistry> = OnceLock::new();
+
+ pub fn install(registrations: Vec<Registration>) -> Result<(), &'static str> {
+-    if FIRST_CUSTOM + registrations.len() > PALETTE_CAPACITY {
++    let custom_count = registrations
++        .iter()
++        .filter(|entry| !entry.name.starts_with("minecraft:"))
++        .count();
++    if FIRST_CUSTOM + custom_count > PALETTE_CAPACITY {
+         return Err("custom biomes exceed the Java biome palette capacity");
+     }
+     if registrations
+@@ -33,36 +38,59 @@
+     {
+         return Err("custom biome names must be unique and ordered");
+     }
+-    if registrations
+-        .iter()
+-        .any(|entry| entry.name.starts_with("minecraft:") || !entry.name.contains(':'))
+-    {
+-        return Err("custom biomes require a custom namespace");
++    if registrations.iter().any(|entry| !entry.name.contains(':')) {
++        return Err("biomes require a namespace");
+     }
+-    let mut custom = Vec::with_capacity(registrations.len());
++    if registrations.iter().any(|entry| {
++        entry
++            .name
++            .strip_prefix("minecraft:")
++            .is_some_and(|name| Biome::from_name(name).is_none())
++    }) {
++        return Err("unknown vanilla biome replacement");
++    }
++    let mut custom = Vec::with_capacity(custom_count);
++    let mut replacements = BTreeMap::new();
+     let mut ids = BTreeMap::new();
+     let mut network = Vec::with_capacity(registrations.len());
+-    for (index, entry) in registrations.into_iter().enumerate() {
+-        let id = u8::try_from(FIRST_CUSTOM + index).map_err(|_| "custom biome id exceeds 255")?;
+-        let name: &'static str = entry.name.clone().leak();
++    for entry in registrations {
++        let base = entry
++            .name
++            .strip_prefix("minecraft:")
++            .and_then(Biome::from_name);
++        let (id, name, be_network_id) = if let Some(base) = base {
++            (base.id, base.registry_id, base.be_network_id)
++        } else {
++            let id = u8::try_from(FIRST_CUSTOM + custom.len())
++                .map_err(|_| "custom biome id exceeds 255")?;
++            let name: &'static str = entry.name.clone().leak();
++            (id, name, Biome::THE_VOID.be_network_id)
++        };
+         let features = entry
+             .features
+             .into_iter()
+             .map(|step| -> &'static [PlacedFeature] { step.leak() })
+             .collect::<Vec<_>>()
+             .leak();
+-        custom.push(Biome {
++        let biome = Biome {
+             id,
+             registry_id: name,
++            be_network_id,
+             weather: entry.weather,
+             features,
+             ..Biome::THE_VOID
+-        });
+-        ids.insert(name, id);
++        };
++        if base.is_some() {
++            replacements.insert(id, biome);
++        } else {
++            custom.push(biome);
++            ids.insert(name, id);
++        }
+         network.push((entry.name, entry.network_data));
+     }
+     CUSTOM
+         .set(BiomeRegistry {
++            replacements,
+             custom,
+             ids,
+             network,
+@@ -73,18 +101,22 @@
+ #[must_use]
+ pub fn by_name(name: &str) -> Option<&'static Biome> {
+     if let Some(vanilla) = Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name)) {
+-        return Some(vanilla);
++        return by_id(vanilla.id);
+     }
+     by_id(*CUSTOM.get()?.ids.get(name)?)
+ }
+
+ #[must_use]
+ pub fn by_id(id: u8) -> Option<&'static Biome> {
++    let registry = CUSTOM.get();
+     if let Some(vanilla) = Biome::from_id(id) {
+-        return Some(vanilla);
++        return Some(
++            registry
++                .and_then(|registry| registry.replacements.get(&id))
++                .unwrap_or(vanilla),
++        );
+     }
+-    CUSTOM
+-        .get()?
++    registry?
+         .custom
+         .get(usize::from(id).checked_sub(FIRST_CUSTOM)?)
+ }
+diff --git a/crates/pumpkin-world/src/generation/feature_order.rs b/crates/pumpkin-world/src/generation/feature_order.rs
+--- a/crates/pumpkin-world/src/generation/feature_order.rs
++++ b/crates/pumpkin-world/src/generation/feature_order.rs
+@@ -103,20 +103,34 @@
+     &Biome::END_BARRENS,
+ ];
+
+-static OVERWORLD_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
+-    LazyLock::new(|| sort_features_per_step(OVERWORLD_BIOMES));
++type FeatureOrder = Result<Vec<Vec<PlacedFeature>>, String>;
++
++static OVERWORLD_FEATURES_PER_STEP: LazyLock<FeatureOrder> =
++    LazyLock::new(|| sort_registered_features(OVERWORLD_BIOMES));
+ static OVERWORLD_BIOME_IDS: LazyLock<HashSet<u8>> =
+     LazyLock::new(|| OVERWORLD_BIOMES.iter().map(|biome| biome.id).collect());
+
+-static NETHER_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
+-    LazyLock::new(|| sort_features_per_step(NETHER_BIOMES));
++static NETHER_FEATURES_PER_STEP: LazyLock<FeatureOrder> =
++    LazyLock::new(|| sort_registered_features(NETHER_BIOMES));
+ static NETHER_BIOME_IDS: LazyLock<HashSet<u8>> =
+     LazyLock::new(|| NETHER_BIOMES.iter().map(|biome| biome.id).collect());
+
+-static END_FEATURES_PER_STEP: LazyLock<Vec<Vec<PlacedFeature>>> =
+-    LazyLock::new(|| sort_features_per_step(END_BIOMES));
++static END_FEATURES_PER_STEP: LazyLock<FeatureOrder> =
++    LazyLock::new(|| sort_registered_features(END_BIOMES));
+ static END_BIOME_IDS: LazyLock<HashSet<u8>> =
+     LazyLock::new(|| END_BIOMES.iter().map(|biome| biome.id).collect());
++
++/// Verifies the feature order after the host installs biome replacements.
++pub fn validate_feature_order() -> Result<(), String> {
++    for order in [
++        &OVERWORLD_FEATURES_PER_STEP,
++        &NETHER_FEATURES_PER_STEP,
++        &END_FEATURES_PER_STEP,
++    ] {
++        order.as_ref().map_err(Clone::clone)?;
++    }
++    Ok(())
++}
+
+ pub fn select_features(biome_ids: &[u8], step: usize) -> Vec<(usize, PlacedFeature)> {
+     if biome_ids.iter().any(|b| NETHER_BIOME_IDS.contains(b)) {
+@@ -142,7 +156,7 @@
+     biome_ids: &[u8],
+     step: usize,
+     allowed_biomes: &HashSet<u8>,
+-    features_per_step: &[Vec<PlacedFeature>],
++    features_per_step: &FeatureOrder,
+ ) -> Vec<(usize, PlacedFeature)> {
+     let mut selected = HashSet::new();
+
+@@ -158,6 +172,8 @@
+     }
+
+     features_per_step
++        .as_ref()
++        .expect("feature order was validated before starting world generation")
+         .get(step)
+         .into_iter()
+         .flatten()
+@@ -167,7 +183,15 @@
+         .collect()
+ }
+
+-fn sort_features_per_step(biomes: &[&Biome]) -> Vec<Vec<PlacedFeature>> {
++fn sort_registered_features(biomes: &[&Biome]) -> FeatureOrder {
++    let registered = biomes
++        .iter()
++        .filter_map(|biome| pumpkin_data::biome_registry::by_id(biome.id))
++        .collect::<Vec<_>>();
++    sort_features_per_step(&registered)
++}
++
++fn sort_features_per_step(biomes: &[&Biome]) -> FeatureOrder {
+     let mut feature_indices = HashMap::new();
+     let mut edges: BTreeMap<FeatureData, BTreeSet<FeatureData>> = BTreeMap::new();
+     let mut max_steps = 0;
+@@ -199,7 +223,7 @@
+     let mut visiting = BTreeSet::new();
+     let mut sorted = Vec::with_capacity(edges.len());
+     for &feature in edges.keys() {
+-        visit_feature(feature, &edges, &mut discovered, &mut visiting, &mut sorted);
++        visit_feature(feature, &edges, &mut discovered, &mut visiting, &mut sorted)?;
+     }
+     sorted.reverse();
+
+@@ -207,7 +231,7 @@
+     for feature in sorted {
+         per_step[feature.step].push(feature.feature);
+     }
+-    per_step
++    Ok(per_step)
+ }
+
+ fn visit_feature(
+@@ -216,22 +240,22 @@
+     discovered: &mut BTreeSet<FeatureData>,
+     visiting: &mut BTreeSet<FeatureData>,
+     sorted: &mut Vec<FeatureData>,
+-) {
++) -> Result<(), String> {
+     if discovered.contains(&feature) {
+-        return;
+-    }
+-    assert!(
+-        visiting.insert(feature),
+-        "feature order cycle contains {feature:?}"
+-    );
++        return Ok(());
++    }
++    if !visiting.insert(feature) {
++        return Err(format!("feature order cycle contains {feature:?}"));
++    }
+     if let Some(next_features) = edges.get(&feature) {
+         for &next in next_features {
+-            visit_feature(next, edges, discovered, visiting, sorted);
++            visit_feature(next, edges, discovered, visiting, sorted)?;
+         }
+     }
+     visiting.remove(&feature);
+     discovered.insert(feature);
+     sorted.push(feature);
++    Ok(())
+ }
+
+ #[cfg(test)]
+@@ -240,7 +264,7 @@
+
+     #[test]
+     fn dry_grass_uses_vanilla_global_feature_index() {
+-        let step = &OVERWORLD_FEATURES_PER_STEP[9];
++        let step = &OVERWORLD_FEATURES_PER_STEP.as_ref().unwrap()[9];
+         assert_eq!(
+             step.iter()
+                 .position(|feature| *feature == PlacedFeature::PatchDryGrassDesert),
+diff --git a/crates/pumpkin-world/src/generation/mod.rs b/crates/pumpkin-world/src/generation/mod.rs
+--- a/crates/pumpkin-world/src/generation/mod.rs
++++ b/crates/pumpkin-world/src/generation/mod.rs
+@@ -7,6 +7,7 @@
+ pub mod carver;
+ pub mod feature;
+ mod feature_order;
++pub use feature_order::validate_feature_order;
+ pub mod generator;
+ pub mod height_limit;
+ pub mod height_provider;

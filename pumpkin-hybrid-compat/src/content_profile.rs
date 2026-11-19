@@ -776,6 +776,38 @@ mod tests {
     }
 
     #[test]
+    fn discovers_a_vanilla_biome_replacement_from_a_fabric_jar() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar = mods.join("renamed.jar");
+        let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+        for (path, data) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"end_palette","version":"1","depends":{"minecraft":"26.3"}}"#,
+            ),
+            (
+                "data/minecraft/worldgen/biome/end_barrens.json",
+                r#"{"temperature":0.5,"downfall":0.5,"has_precipitation":false,"effects":{"water_color":9995221},"carvers":[],"features":[]}"#,
+            ),
+        ] {
+            archive
+                .start_file(path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(data.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+        let plan = ContentProfile::load()
+            .unwrap()
+            .resolve(scratch.path(), None, false)
+            .unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
+        let resources = fabric_worldgen(&jar).unwrap().unwrap();
+        assert_eq!(resources.biomes[0].name, "minecraft:end_barrens");
+    }
+
+    #[test]
     fn discovers_fabric_datapack_functions_and_tags() {
         let scratch = tempfile::tempdir().unwrap();
         let mods = scratch.path().join("mods");

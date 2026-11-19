@@ -325,11 +325,6 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/biome/") {
-            if namespace == "minecraft" {
-                return Err(
-                    format!("{physical}: se requiere un bioma con namespace propio").into(),
-                );
-            }
             let biome = FabricBiome::parse(
                 format!("{namespace}:{key}"),
                 read_json(&mut archive, &physical)?,
