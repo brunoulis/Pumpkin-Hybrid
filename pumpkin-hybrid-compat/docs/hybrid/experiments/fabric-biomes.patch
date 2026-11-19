@@ -1,0 +1,593 @@
+diff --git a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
+--- a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
++++ b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
+@@ -69,14 +69,16 @@
+             .filter_and_suggest_iter(structures.chain(tag_names(RegistryKey::WorldgenStructure)))
+             .build()
+     } else if *registry == BIOME_REGISTRY {
+-        let biomes = pumpkin_data::biome::Biome::ALL
+-            .iter()
+-            .map(|biome| format!("minecraft:{}", biome.registry_id));
++        let biomes = pumpkin_data::biome_registry::suggestions();
+         let builder = builder.filter_and_suggest_iter(biomes);
+         if let Some(tags) = pumpkin_data::biome_tags::all() {
+-            builder.filter_and_suggest_iter(tags.keys().map(|tag| format!("#{tag}"))).build()
++            builder
++                .filter_and_suggest_iter(tags.keys().map(|tag| format!("#{tag}")))
++                .build()
+         } else {
+-            builder.filter_and_suggest_iter(tag_names(RegistryKey::WorldgenBiome)).build()
++            builder
++                .filter_and_suggest_iter(tag_names(RegistryKey::WorldgenBiome))
++                .build()
+         }
+     } else if *registry == POI_REGISTRY {
+         // There is no generated POI type registry (yet), so offer the types
+@@ -167,8 +169,7 @@
+         match &value {
+             ResourceOrTag::Resource(id) => {
+                 if self.0 == BIOME_REGISTRY
+-                    && !(id.is_vanilla()
+-                        && pumpkin_data::biome::Biome::from_name(id.path()).is_some())
++                    && pumpkin_data::biome_registry::by_name(&id.to_string()).is_none()
+                 {
+                     return Err(ERROR_UNKNOWN_RESOURCE.create_without_context(
+                         TextComponent::text(id.to_string()),
+diff --git a/crates/pumpkin-core/src/command/argument_types/resource_key.rs b/crates/pumpkin-core/src/command/argument_types/resource_key.rs
+--- a/crates/pumpkin-core/src/command/argument_types/resource_key.rs
++++ b/crates/pumpkin-core/src/command/argument_types/resource_key.rs
+@@ -62,9 +62,7 @@
+                 .filter_and_suggest_iter(advancements.iter().map(ToString::to_string))
+                 .build()
+         } else if self.0 == BIOME_REGISTRY {
+-            let biomes = pumpkin_data::biome::Biome::ALL
+-                .iter()
+-                .map(|biome| format!("minecraft:{}", biome.registry_id));
++            let biomes = pumpkin_data::biome_registry::suggestions();
+             suggestions_builder.filter_and_suggest_iter(biomes).build()
+         } else {
+             Suggestions::empty()
+@@ -113,11 +111,13 @@
+     ) -> Result<&'static pumpkin_data::biome::Biome, CommandSyntaxError> {
+         let resource_key: &ResourceKey =
+             Self::get_registry_key(context, name, BIOME_REGISTRY, &ERROR_INVALID_BIOME)?;
+-        let path = resource_key.identifier.path();
+-        pumpkin_data::biome::Biome::from_name(path).ok_or_else(|| {
+-            ERROR_INVALID_BIOME
+-                .create_without_context(TextComponent::text(resource_key.identifier.to_string()))
+-        })
++        pumpkin_data::biome_registry::by_name(&resource_key.identifier.to_string()).ok_or_else(
++            || {
++                ERROR_INVALID_BIOME.create_without_context(TextComponent::text(
++                    resource_key.identifier.to_string(),
++                ))
++            },
++        )
+     }
+
+     /// Returns a [`CommandContext`]'s parsed resource key argument in the form of a [`ResourceKey`].
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -48,7 +48,6 @@
+ use crate::entity::r#type::from_type;
+ use crate::world::scoreboard::Scoreboard;
+ use crate::world::stopwatches::Stopwatches;
+-use pumpkin_data::biome::Biome;
+ use pumpkin_data::tag::{self, RegistryKey};
+ use pumpkin_data::translation;
+ use pumpkin_nbt::tag::NbtTag;
+@@ -383,7 +382,7 @@
+     if let Some(ref world) = context.source.world {
+         let biome = world.get_biome(&pos);
+         let targets: FxHashSet<u8> = match &biome_arg {
+-            ResourceOrTag::Resource(id) => Biome::from_name(id.path())
++            ResourceOrTag::Resource(id) => pumpkin_data::biome_registry::by_name(&id.to_string())
+                 .map(|b| b.id)
+                 .into_iter()
+                 .collect(),
+@@ -391,7 +390,7 @@
+                 tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
+                     .into_iter()
+                     .flatten()
+-                    .filter_map(|name| Biome::from_name(*name))
++                    .filter_map(|name| pumpkin_data::biome_registry::by_name(*name))
+                     .map(|b| b.id)
+                     .collect()
+             }
+@@ -413,7 +412,7 @@
+     if let Some(ref world) = context.source.world {
+         let biome = world.get_biome(&pos);
+         let targets: FxHashSet<u8> = match &biome_arg {
+-            ResourceOrTag::Resource(id) => Biome::from_name(id.path())
++            ResourceOrTag::Resource(id) => pumpkin_data::biome_registry::by_name(&id.to_string())
+                 .map(|b| b.id)
+                 .into_iter()
+                 .collect(),
+@@ -421,7 +420,7 @@
+                 tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
+                     .into_iter()
+                     .flatten()
+-                    .filter_map(|name| Biome::from_name(*name))
++                    .filter_map(|name| pumpkin_data::biome_registry::by_name(*name))
+                     .map(|b| b.id)
+                     .collect()
+             }
+diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
+--- a/crates/pumpkin-core/src/command/commands/locate.rs
++++ b/crates/pumpkin-core/src/command/commands/locate.rs
+@@ -1,6 +1,5 @@
+ use std::borrow::Cow;
+
+-use pumpkin_data::biome::Biome;
+ use pumpkin_data::structures::{StructureKeys, StructurePlacementType, StructureSet};
+ use pumpkin_data::tag::{self, RegistryKey};
+ use pumpkin_data::translation;
+@@ -306,7 +305,7 @@
+         let searched = context.get_argument::<ResourceOrTag>(ARG_BIOME)?.clone();
+
+         let targets: FxHashSet<u8> = match &searched {
+-            ResourceOrTag::Resource(id) => Biome::from_name(id.path())
++            ResourceOrTag::Resource(id) => pumpkin_data::biome_registry::by_name(&id.to_string())
+                 .map(|biome| biome.id)
+                 .into_iter()
+                 .collect(),
+@@ -314,7 +313,7 @@
+                 tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
+                     .into_iter()
+                     .flatten()
+-                    .filter_map(|name| Biome::from_name(name))
++                    .filter_map(|name| pumpkin_data::biome_registry::by_name(name))
+                     .map(|biome| biome.id)
+                     .collect()
+             }
+@@ -350,7 +349,7 @@
+             context,
+             translation::java::COMMANDS_LOCATE_BIOME_SUCCESS,
+             translation::bedrock::COMMANDS_LOCATE_BIOME_SUCCESS,
+-            result_name(&searched, &format!("minecraft:{}", biome.registry_id)),
++            result_name(&searched, &pumpkin_data::biome_registry::key(biome)),
+             &target,
+             true,
+             distance,
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -332,7 +332,7 @@
+                 if !self.has_advancement(Advancement::NETHER_EXPLORE_NETHER) {
+                     let pos = self.position().to_block_pos();
+                     let biome = self.world().level.get_rough_biome(&pos);
+-                    let biome_resource = format!("minecraft:{}", biome.registry_id);
++                    let biome_resource = pumpkin_data::biome_registry::key(biome).into_owned();
+                     let nether_biomes = [
+                         "minecraft:basalt_deltas",
+                         "minecraft:crimson_forest",
+@@ -351,7 +351,7 @@
+                 if !self.has_advancement(Advancement::ADVENTURE_ADVENTURING_TIME) {
+                     let pos = self.position().to_block_pos();
+                     let biome = self.world().level.get_rough_biome(&pos);
+-                    let biome_resource = format!("minecraft:{}", biome.registry_id);
++                    let biome_resource = pumpkin_data::biome_registry::key(biome).into_owned();
+                     let overworld_biomes = [
+                         "minecraft:badlands",
+                         "minecraft:bamboo_jungle",
+diff --git a/crates/pumpkin-core/src/net/java/login/known_packs.rs b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+--- a/crates/pumpkin-core/src/net/java/login/known_packs.rs
++++ b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+@@ -16,12 +16,27 @@
+             .iter_mut()
+             .find(|reg| reg.registry_id == "minecraft:dimension_type")
+         {
+-            dimensions.registry_entries.extend(server.additional_dimension_types.iter().map(
+-                |entry| pumpkin_data::registry::RegistryEntryData {
+-                    entry_id: entry.entry_id.clone(),
+-                    data: entry.data.clone(),
+-                },
+-            ));
++            dimensions
++                .registry_entries
++                .extend(server.additional_dimension_types.iter().map(|entry| {
++                    pumpkin_data::registry::RegistryEntryData {
++                        entry_id: entry.entry_id.clone(),
++                        data: entry.data.clone(),
++                    }
++                }));
++        }
++        if let Some(biomes) = registry
++            .iter_mut()
++            .find(|reg| reg.registry_id == "minecraft:worldgen/biome")
++        {
++            biomes.registry_entries.extend(
++                pumpkin_data::biome_registry::network_entries()
++                    .iter()
++                    .map(|(name, data)| pumpkin_data::registry::RegistryEntryData {
++                        entry_id: name.clone(),
++                        data: Some(data.clone()),
++                    }),
++            );
+         }
+         for reg in &registry {
+             if reg.registry_id == "minecraft:damage_type" {
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -5746,7 +5746,7 @@
+                     (position.0.z & 15) as usize,
+                 )
+                 .unwrap_or(0);
+-            Biome::from_id(id).unwrap_or(&Biome::PLAINS)
++            pumpkin_data::biome_registry::by_id(id).unwrap_or(&Biome::PLAINS)
+         } else {
+             &Biome::PLAINS
+         }
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -0,0 +1,117 @@
++//! Biomes provided by an embedding host before world generation starts.
++
++use std::{borrow::Cow, collections::BTreeMap, sync::OnceLock};
++
++use crate::{biome::Biome, placed_feature::PlacedFeature};
++use pumpkin_util::biome::Weather;
++
++pub struct Registration {
++    pub name: String,
++    pub weather: Weather,
++    pub features: Vec<Vec<PlacedFeature>>,
++    pub network_data: Box<[u8]>,
++}
++
++struct BiomeRegistry {
++    custom: Vec<Biome>,
++    ids: BTreeMap<&'static str, u8>,
++    network: Vec<(String, Box<[u8]>)>,
++}
++
++// Vanilla biome ids are contiguous. Java's direct biome palette takes seven bits.
++const FIRST_CUSTOM: usize = Biome::ALL.len();
++const PALETTE_CAPACITY: usize = 1 << 7;
++static CUSTOM: OnceLock<BiomeRegistry> = OnceLock::new();
++
++pub fn install(registrations: Vec<Registration>) -> Result<(), &'static str> {
++    if FIRST_CUSTOM + registrations.len() > PALETTE_CAPACITY {
++        return Err("custom biomes exceed the Java biome palette capacity");
++    }
++    if registrations
++        .windows(2)
++        .any(|pair| pair[0].name >= pair[1].name)
++    {
++        return Err("custom biome names must be unique and ordered");
++    }
++    if registrations
++        .iter()
++        .any(|entry| entry.name.starts_with("minecraft:") || !entry.name.contains(':'))
++    {
++        return Err("custom biomes require a custom namespace");
++    }
++    let mut custom = Vec::with_capacity(registrations.len());
++    let mut ids = BTreeMap::new();
++    let mut network = Vec::with_capacity(registrations.len());
++    for (index, entry) in registrations.into_iter().enumerate() {
++        let id = u8::try_from(FIRST_CUSTOM + index).map_err(|_| "custom biome id exceeds 255")?;
++        let name: &'static str = entry.name.clone().leak();
++        let features = entry
++            .features
++            .into_iter()
++            .map(|step| -> &'static [PlacedFeature] { step.leak() })
++            .collect::<Vec<_>>()
++            .leak();
++        custom.push(Biome {
++            id,
++            registry_id: name,
++            weather: entry.weather,
++            features,
++            ..Biome::THE_VOID
++        });
++        ids.insert(name, id);
++        network.push((entry.name, entry.network_data));
++    }
++    CUSTOM
++        .set(BiomeRegistry {
++            custom,
++            ids,
++            network,
++        })
++        .map_err(|_| "custom biome registry already installed")
++}
++
++#[must_use]
++pub fn by_name(name: &str) -> Option<&'static Biome> {
++    if let Some(vanilla) = Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name)) {
++        return Some(vanilla);
++    }
++    by_id(*CUSTOM.get()?.ids.get(name)?)
++}
++
++#[must_use]
++pub fn by_id(id: u8) -> Option<&'static Biome> {
++    if let Some(vanilla) = Biome::from_id(id) {
++        return Some(vanilla);
++    }
++    CUSTOM
++        .get()?
++        .custom
++        .get(usize::from(id).checked_sub(FIRST_CUSTOM)?)
++}
++
++#[must_use]
++pub fn key(biome: &Biome) -> Cow<'_, str> {
++    if biome.registry_id.contains(':') {
++        return Cow::Borrowed(biome.registry_id);
++    }
++    Cow::Owned(format!("minecraft:{}", biome.registry_id))
++}
++
++pub fn suggestions() -> impl Iterator<Item = String> {
++    Biome::ALL
++        .iter()
++        .map(|biome| key(biome).into_owned())
++        .chain(
++            CUSTOM
++                .get()
++                .into_iter()
++                .flat_map(|registry| registry.ids.keys().map(ToString::to_string)),
++        )
++}
++
++#[must_use]
++pub fn network_entries() -> &'static [(String, Box<[u8]>)] {
++    CUSTOM
++        .get()
++        .map_or(&[], |registry| registry.network.as_slice())
++}
+diff --git a/crates/pumpkin-data/src/biome_tags.rs b/crates/pumpkin-data/src/biome_tags.rs
+--- a/crates/pumpkin-data/src/biome_tags.rs
++++ b/crates/pumpkin-data/src/biome_tags.rs
+@@ -47,7 +47,7 @@
+             .map(|&id| {
+                 u8::try_from(id)
+                     .ok()
+-                    .and_then(crate::biome::Biome::from_id)
++                    .and_then(crate::biome_registry::by_id)
+                     .map(|biome| biome.registry_id)
+                     .ok_or("invalid biome tag member")
+             })
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -131,6 +131,9 @@
+ #[rustfmt::skip]
+ #[path = "generated/biome.rs"]
+ pub mod biome;
++
++#[cfg(feature = "biome")]
++pub mod biome_registry;
+
+ #[cfg(feature = "chunk_status")]
+ #[rustfmt::skip]
+diff --git a/crates/pumpkin-world/src/biome/mod.rs b/crates/pumpkin-world/src/biome/mod.rs
+--- a/crates/pumpkin-world/src/biome/mod.rs
++++ b/crates/pumpkin-world/src/biome/mod.rs
+@@ -127,8 +127,10 @@
+             let name = entry["biome"]
+                 .as_str()
+                 .ok_or_else(|| format!("biome_source.biomes[{index}]: missing biome"))?;
+-            let biome = Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
+-                .ok_or_else(|| format!("biome_source.biomes[{index}]: unknown biome {name}"))?;
++            let biome = pumpkin_data::biome_registry::by_name(
++                name.strip_prefix("minecraft:").unwrap_or(name),
++            )
++            .ok_or_else(|| format!("biome_source.biomes[{index}]: unknown biome {name}"))?;
+             let parameters = &entry["parameters"];
+             let parameter = |key: &str| {
+                 decode_climate_range(&parameters[key]).ok_or_else(|| {
+@@ -194,7 +196,7 @@
+             }
+             Some(crate::world_info::BiomeSource::Fixed { biome, .. }) => {
+                 let clean = biome.strip_prefix("minecraft:").unwrap_or(biome);
+-                let resolved = pumpkin_data::biome::Biome::from_name(clean)
++                let resolved = pumpkin_data::biome_registry::by_name(clean)
+                     .unwrap_or(&pumpkin_data::biome::Biome::PLAINS);
+                 Self::Fixed(FixedBiomeSupplier::new(resolved))
+             }
+@@ -308,7 +310,7 @@
+                     biome_id,
+                     calculated_biome.id,
+                     "Expected {:?} was {:?} at {},{},{} ({},{})",
+-                    Biome::from_id(biome_id),
++                    pumpkin_data::biome_registry::by_id(biome_id),
+                     calculated_biome,
+                     biome_x,
+                     biome_y,
+@@ -333,7 +335,7 @@
+     fn proper_network_bits_per_entry() {
+         let id_to_test = 1 << BIOME_NETWORK_MAX_BITS;
+         assert!(
+-            Biome::from_id(id_to_test).is_none(),
++            pumpkin_data::biome_registry::by_id(id_to_test).is_none(),
+             "We need to update our constants!"
+         );
+     }
+@@ -379,13 +381,15 @@
+             "basalt_deltas",
+         ]
+         .iter()
+-        .map(|name| Biome::from_name(name).unwrap().id)
++        .map(|name| pumpkin_data::biome_registry::by_name(name).unwrap().id)
+         .collect();
+
+         let leaked: Vec<&str> = nether
+             .iter()
+             .filter(|id| !nether_ids.contains(id))
+-            .filter_map(|id| Biome::from_id(*id).map(|biome| biome.registry_id))
++            .filter_map(|id| {
++                pumpkin_data::biome_registry::by_id(*id).map(|biome| biome.registry_id)
++            })
+             .collect();
+         assert!(
+             leaked.is_empty(),
+diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
+--- a/crates/pumpkin-world/src/chunk/format/mod.rs
++++ b/crates/pumpkin-world/src/chunk/format/mod.rs
+@@ -214,7 +214,7 @@
+                     pumpkin_nbt::tag::NbtTag::Short(x) => *x as u8,
+                     pumpkin_nbt::tag::NbtTag::String(s) => {
+                         let name = s.strip_prefix("minecraft:").unwrap_or(s);
+-                        pumpkin_data::biome::Biome::from_name(name).map_or(0, |b| b.id)
++                        pumpkin_data::biome_registry::by_name(name).map_or(0, |b| b.id)
+                     }
+                     _ => 0,
+                 })
+@@ -656,9 +656,9 @@
+                 .palette
+                 .iter()
+                 .map(|&val| {
+-                    let name = pumpkin_data::biome::Biome::from_id(val)
++                    let name = pumpkin_data::biome_registry::by_id(val)
+                         .map_or("plains", |b| b.registry_id);
+-                    let full_name = if name.starts_with("minecraft:") {
++                    let full_name = if name.contains(':') {
+                         name.to_string()
+                     } else {
+                         format!("minecraft:{name}")
+@@ -1755,7 +1755,11 @@
+         let read = extract_block_palette(palette, &mut unresolved).unwrap();
+         assert_eq!(
+             *read,
+-            [Block::STONE.default_state.id, block.default_state.id, supported]
++            [
++                Block::STONE.default_state.id,
++                block.default_state.id,
++                supported
++            ]
+         );
+         assert!(!unresolved);
+         let missing = NbtTag::List(vec![NbtTag::String("example:unknown_block".into())]);
+@@ -1863,11 +1867,11 @@
+         assert_eq!(result.len(), 2);
+         assert_eq!(
+             result[0],
+-            pumpkin_data::biome::Biome::from_name("plains").unwrap().id
++            pumpkin_data::biome_registry::by_name("plains").unwrap().id
+         );
+         assert_eq!(
+             result[1],
+-            pumpkin_data::biome::Biome::from_name("the_void")
++            pumpkin_data::biome_registry::by_name("the_void")
+                 .unwrap()
+                 .id
+         );
+diff --git a/crates/pumpkin-world/src/chunk_system/generation_cache.rs b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+--- a/crates/pumpkin-world/src/chunk_system/generation_cache.rs
++++ b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+@@ -446,7 +446,7 @@
+         match &self.chunks[(dx * self.size + dz) as usize] {
+             Chunk::Level(data) => {
+                 // Could this happen?
+-                Biome::from_id(
++                pumpkin_data::biome_registry::by_id(
+                     data.section
+                         .get_rough_biome_absolute_y(
+                             (biome_coords::to_block(biome_pos.x) & 15) as usize,
+diff --git a/crates/pumpkin-world/src/generation/feature_order.rs b/crates/pumpkin-world/src/generation/feature_order.rs
+--- a/crates/pumpkin-world/src/generation/feature_order.rs
++++ b/crates/pumpkin-world/src/generation/feature_order.rs
+@@ -150,7 +150,8 @@
+         if !allowed_biomes.contains(biome_id) {
+             continue;
+         }
+-        if let Some(features) = Biome::from_id(*biome_id).and_then(|biome| biome.features.get(step))
++        if let Some(features) = pumpkin_data::biome_registry::by_id(*biome_id)
++            .and_then(|biome| biome.features.get(step))
+         {
+             selected.extend(features.iter().copied());
+         }
+diff --git a/crates/pumpkin-world/src/generation/generator/biome_finder.rs b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+--- a/crates/pumpkin-world/src/generation/generator/biome_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+@@ -37,7 +37,7 @@
+             // Superflat worlds use a single fixed biome everywhere, matching
+             // the resolution in `FlatGenerator::step_to_biomes`.
+             let name = flat.biome.strip_prefix("minecraft:").unwrap_or(&flat.biome);
+-            let biome = Biome::from_name(name).unwrap_or(&Biome::PLAINS);
++            let biome = pumpkin_data::biome_registry::by_name(name).unwrap_or(&Biome::PLAINS);
+             targets.contains(&biome.id).then_some((origin, biome))
+         }
+         WorldGenerator::Noise(generator) => find_in_noise_world(
+diff --git a/crates/pumpkin-world/src/generation/generator/flat.rs b/crates/pumpkin-world/src/generation/generator/flat.rs
+--- a/crates/pumpkin-world/src/generation/generator/flat.rs
++++ b/crates/pumpkin-world/src/generation/generator/flat.rs
+@@ -31,7 +31,7 @@
+
+     pub fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
+         let clean_biome = self.biome.strip_prefix("minecraft:").unwrap_or(&self.biome);
+-        let biome_id = pumpkin_data::chunk::Biome::from_name(clean_biome)
++        let biome_id = pumpkin_data::biome_registry::by_name(clean_biome)
+             .map_or(pumpkin_data::chunk::Biome::PLAINS.id, |b| b.id);
+         chunk.flat_biome_map.fill(biome_id);
+         chunk.stage = StagedChunkEnum::Biomes;
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -694,7 +694,7 @@
+     #[inline]
+     #[must_use]
+     pub fn get_biome(&self, x: i32, y: i32, z: i32) -> &'static Biome {
+-        Biome::from_id(self.get_biome_id(x, y, z)).unwrap_or(&Biome::PLAINS)
++        pumpkin_data::biome_registry::by_id(self.get_biome_id(x, y, z)).unwrap_or(&Biome::PLAINS)
+     }
+
+     #[inline]
+@@ -1072,7 +1072,8 @@
+
+     #[must_use]
+     pub fn get_terrain_gen_biome(&self, x: i32, y: i32, z: i32) -> &'static Biome {
+-        Biome::from_id(self.get_terrain_gen_biome_id(x, y, z)).unwrap_or(&Biome::PLAINS)
++        pumpkin_data::biome_registry::by_id(self.get_terrain_gen_biome_id(x, y, z))
++            .unwrap_or(&Biome::PLAINS)
+     }
+
+     #[expect(clippy::too_many_lines)]
+@@ -1214,7 +1215,8 @@
+                         ) else {
+                             panic!("surface biome neighborhood must cover fuzzy biome lookup");
+                         };
+-                        context.biome = Biome::from_id(biome_id).unwrap_or(&Biome::PLAINS);
++                        context.biome =
++                            pumpkin_data::biome_registry::by_id(biome_id).unwrap_or(&Biome::PLAINS);
+                         let new_state = try_apply_material_rule(
+                             generator.surface_rule,
+                             self,
+@@ -1233,7 +1235,7 @@
+
+                     terrain_cache.terrain_builder.place_iceberg(
+                         self,
+-                        Biome::from_id(this_biome).unwrap_or(&Biome::PLAINS),
++                        pumpkin_data::biome_registry::by_id(this_biome).unwrap_or(&Biome::PLAINS),
+                         x,
+                         z,
+                         surface_estimate,
+diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.rs
+--- a/crates/pumpkin-world/src/level.rs
++++ b/crates/pumpkin-world/src/level.rs
+@@ -213,7 +213,8 @@
+         let settings = match settings {
+             Some(settings) => Some(settings),
+             None => {
+-                saved_settings = crate::world_info::data_files::read_world_gen_settings(main_folder);
++                saved_settings =
++                    crate::world_info::data_files::read_world_gen_settings(main_folder);
+                 saved_settings.as_ref()
+             }
+         };
+@@ -946,7 +947,7 @@
+                 relative.z as usize,
+             )
+         });
+-        Biome::from_id(id.flatten().unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
++        pumpkin_data::biome_registry::by_id(id.flatten().unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
+     }
+
+     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {

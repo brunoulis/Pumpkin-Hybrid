@@ -405,6 +405,12 @@ impl ContentProfile {
                         .placed_features
                         .into_iter()
                         .map(|feature| ("placed_feature", format!("minecraft:{}", feature.name)))
+                        .chain(
+                            worldgen
+                                .biomes
+                                .into_iter()
+                                .map(|biome| ("biome", biome.name)),
+                        )
                         .chain(worldgen.dimensions.into_iter().flat_map(|dimension| {
                             [
                                 Some(("dimension", dimension.name)),
@@ -655,6 +661,48 @@ mod tests {
             .to_string();
         assert!(error.contains("comando /atlasnote se repite"), "{error}");
         assert!(!instance.path().join(".aot-cache").exists());
+    }
+
+    #[test]
+    fn discovers_namespaced_biomes_from_fabric_packages() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let path = mods.join("renamed.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (name, content) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"biome_definition","version":"1.0","depends":{"minecraft":"26.3"}}"#,
+            ),
+            (
+                "data/terrain/worldgen/biome/orchard/bloom.json",
+                r##"{"attributes":{"minecraft:visual/sky_color":"#336633"},"effects":{"water_color":"#3f76e4"},"carvers":[],"features":[],"temperature":0.6,"downfall":0.4,"has_precipitation":true}"##,
+            ),
+        ] {
+            jar.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            jar.write_all(content.as_bytes()).unwrap();
+        }
+        jar.finish().unwrap();
+        let profile = ContentProfile::load().unwrap();
+        assert_eq!(
+            profile
+                .resolve(scratch.path(), None, false)
+                .unwrap()
+                .terrain,
+            [Path::new("mods/renamed.jar")]
+        );
+        fs::copy(path, mods.join("duplicate.jar")).unwrap();
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("biome terrain:orchard/bloom se repite"),
+            "{error}"
+        );
     }
 
     #[test]

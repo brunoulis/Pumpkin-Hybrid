@@ -8,9 +8,11 @@ use std::{
 use zip::ZipArchive;
 
 mod biome_tags;
+mod biomes;
 mod fabric;
 mod overlays;
 pub use biome_tags::{BiomeTag, TagEntry};
+pub use biomes::{FabricBiome, TemperatureModifier};
 pub use fabric::{
     FabricWorldgen, HeightRange, PlacedFeatureOverride, Placement, VerticalAnchor, fabric_worldgen,
 };

@@ -1,7 +1,6 @@
 use pumpkin_core::server::AdditionalDimension;
 use pumpkin_data::{
-    Block,
-    chunk::Biome,
+    Block, biome_registry,
     dimension::Dimension,
     material_rule::MaterialRule,
     noise_router::BaseNoiseRouters,
@@ -45,7 +44,7 @@ fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<
                     .map(|layer| i64::from(layer.height))
                     .sum::<i64>()
                     > i64::from(height)
-                || Biome::from_name(settings.biome.trim_start_matches("minecraft:")).is_none()
+                || biome_registry::by_name(&settings.biome).is_none()
             {
                 return Err("capas o bioma plano fuera del perfil".into());
             }
@@ -65,7 +64,7 @@ fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<
                 .into());
             }
             if let Some(BiomeSource::Fixed { biome, .. }) = &generator.biome_source
-                && Biome::from_name(biome.strip_prefix("minecraft:").unwrap_or(biome)).is_none()
+                && biome_registry::by_name(biome).is_none()
             {
                 return Err(format!("bioma fijo {biome} desconocido").into());
             }

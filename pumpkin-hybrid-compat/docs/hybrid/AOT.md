@@ -665,9 +665,9 @@ El JAR publicado de Nullscape 2.0.1 ya supera la lectura de sus `overlays`. Tamb
 
 ### Listas de biomas por clima en JARs Fabric
 
-El lector acepta `biome_source.type = minecraft:multi_noise` con una lista `biomes` además de los presets vanilla. Cada entrada resuelve un bioma del registro vanilla y define temperatura, humedad, continentalidad, erosión, profundidad, rareza y `offset`. Se admiten puntos y rangos inclusivos de −2 a 2 para los seis ejes y un `offset` de 0 a 1. El host valida nombres y rangos antes de abrir el mundo.
+El lector acepta `biome_source.type = minecraft:multi_noise` con una lista `biomes` además de los presets vanilla. Cada entrada resuelve un bioma del registro y define temperatura, humedad, continentalidad, erosión, profundidad, rareza y `offset`. Se admiten puntos y rangos inclusivos de −2 a 2 para los seis ejes y un `offset` de 0 a 1. El host valida nombres y rangos antes de abrir el mundo.
 
-Pumpkin construye un índice R-tree por lista durante el arranque y lo usa para generar los biomas de los chunks y consultar `locate biome`. El guardado conserva la lista y el perfil verifica su huella al reabrir el mundo. Quedan los registros de biomas propios y la paridad de selección cuando dos entradas tienen la misma distancia climática. [Parche del host aislado](experiments/explicit-climate-biomes.patch)
+Pumpkin construye un índice R-tree por lista durante el arranque y lo usa para generar los biomas de los chunks y consultar `locate biome`. El guardado conserva la lista y el perfil verifica su huella al reabrir el mundo. Queda verificar la paridad de selección cuando dos entradas tienen la misma distancia climática. [Parche del host aislado](experiments/explicit-climate-biomes.patch)
 
 Con semilla 881, Fabric Loader 0.20.1 sobre Java 25 y Pumpkin 26.3 leyeron los mismos dos JAR con nombres de archivo distintos de sus identificadores. El JAR del End alternó `end_midlands` y `the_end` según la erosión. El de `climate:valley` eligió bosque a Y=−32 y llanura a Y=168 en las dos columnas comprobadas. Coincidieron los biomas de los ocho puntos. En Pumpkin, `locate biome` localizó bosque en `(8, -32, 8)` y `end_midlands` en `(8, 63, 8)`. Un rango de erosión invertido se rechazó antes de crear un mundo.
 
@@ -677,13 +677,23 @@ Un cliente estándar visitó ambas dimensiones y, tras reiniciar, recuperó su p
 
 El lector admite `data/<namespace>/tags/worldgen/biome/<ruta>.json` en JAR Fabric de datos. El host combina las entradas de una etiqueta de varios JAR, resuelve las referencias `#etiqueta` declaradas por ellos y conserva los miembros vanilla de una etiqueta ampliada. Las referencias opcionales ausentes se omiten. Los ciclos, miembros obligatorios ausentes y declaraciones `replace: true` se rechazan antes de abrir el mundo.
 
-El host publica las etiquetas resueltas una vez y Pumpkin reutiliza sus IDs en los comandos, las comprobaciones de bioma y el registro que recibe Minecraft Java 26.3. El contrato cubre biomas vanilla. Las referencias anidadas de los JAR se resuelven durante el arranque y las etiquetas vanilla incorporadas en Pumpkin parten de su lista de miembros precompilada. [Parche del host aislado](experiments/fabric-biome-tags.patch)
+El host publica las etiquetas resueltas una vez y Pumpkin reutiliza sus IDs en los comandos, las comprobaciones de bioma y el registro que recibe Minecraft Java 26.3. Las referencias anidadas de los JAR se resuelven durante el arranque y las etiquetas vanilla incorporadas en Pumpkin parten de su lista de miembros precompilada. [Parche del host aislado](experiments/fabric-biome-tags.patch)
 
 Se copiaron los mismos dos JAR de etiquetas a Fabric Loader 0.20.1 sobre Java 25 y a Pumpkin 26.3. Ambos combinaron dos definiciones de `grove:group/wooded`. `grove:search` referenció el grupo, y el primer JAR añadió el bosque a `minecraft:is_end`. Los seis resultados de `execute if biome` coincidieron entre el valle de prueba y el End. En Pumpkin, `locate biome #grove:search` devolvió `forest` y `end_midlands` en las posiciones comprobadas.
 
 Un cliente 26.3 instrumentado leyó `forest` con ID 22 y `end_midlands` con ID 19 en `grove:search`. También comprobó que `minecraft:is_end` conservaba los biomas vanilla y añadía el bosque. Tras reiniciar, se repitieron las consultas, se recuperaron los dos bloques de diamante guardados y el plugin FreshGreeting reutilizó su ELF. El servidor funcionó sin JVM en ambos arranques.
 
-El inventario de Nullscape 2.0.1 ya lee `data/c/tags/worldgen/biome/end_islands.json` y se detiene en `data/c/worldgen/biome_colors.json`. La ejecución del mod sigue requiriendo sus biomas propios y el resto de sus datos de generación.
+El inventario de Nullscape 2.0.1 ya lee `data/c/tags/worldgen/biome/end_islands.json` y se detiene en `data/c/worldgen/biome_colors.json`. La ejecución del mod sigue requiriendo las sustituciones de biomas vanilla, atributos y comportamientos adicionales de sus biomas propios y otros registros de generación.
+
+### Biomas propios en JARs Fabric
+
+El lector descubre `data/<namespace>/worldgen/biome/<ruta>.json` en JAR Fabric de datos. El perfil admite biomas con namespace propio, clima, colores de agua, cielo, niebla y vegetación, y referencias a elementos de generación vanilla que Pumpkin implementa. Los carvers, las reglas de aparición de criaturas, los atributos de audio y partículas y las sustituciones de biomas vanilla quedan pendientes.
+
+El host ordena las definiciones por identificador, asigna hasta 61 IDs adicionales dentro de la paleta Java de siete bits de Pumpkin 26.3 y sincroniza su NBT con el cliente. El generador, las etiquetas y las consultas del juego usan el mismo registro. Anvil guarda nombres completos. El perfil registra las huellas de las definiciones y exige conservarlas al reabrir el mundo. [Parche del host aislado](experiments/fabric-biomes.patch)
+
+Dos JAR con nombres de archivo distintos de sus identificadores añadieron `orchard:bloom` y `orchard:frost`. La lista climática de `orchard:basin` seleccionó Bloom a Y=−32 y Frost a Y=168 en `(8,8)` y `(42,48)`. Fabric Loader 0.20.1 sobre Java 25 y Pumpkin 26.3 coincidieron en las consultas y en los nombres de las paletas Anvil de las cuatro posiciones. Un cliente 26.3 instrumentado comprobó el bioma de los chunks recibidos, los colores de agua, la precipitación y la etiqueta `orchard:samples`.
+
+Se añadió `a:mist` y se renombró uno de los JAR antes de reiniciar el mismo mundo. Bloom y Frost pasaron de los IDs 67 y 68 a 68 y 69. El cliente volvió a recibir los biomas correctos, recuperó los cuatro bloques de diamante y recibió el saludo de FreshGreeting. Se reutilizó su ELF y el proceso servidor carecía de JVM en ambos arranques. En dos copias del guardado, retirar Mist o cambiar el color de Frost provocó un rechazo con los SHA-256 de los 32 archivos intactos.
 
 ### Dimensiones mineras de Every Mining Dimension
 

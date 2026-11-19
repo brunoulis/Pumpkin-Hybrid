@@ -46,12 +46,22 @@ fn valid_path(path: &str) -> bool {
 }
 
 pub(super) fn biome_tag_name(path: &str) -> Option<(&str, &str)> {
+    worldgen_resource_name(path, "tags/worldgen/biome/")
+}
+
+pub(super) fn worldgen_resource_name<'a>(
+    path: &'a str,
+    prefix: &str,
+) -> Option<(&'a str, &'a str)> {
     let (namespace, path) = path.strip_prefix("data/")?.split_once('/')?;
-    let name = path
-        .strip_prefix("tags/worldgen/biome/")?
-        .strip_suffix(".json")?;
+    let name = path.strip_prefix(prefix)?.strip_suffix(".json")?;
     (!namespace.is_empty() && namespace.bytes().all(namespace_char) && valid_path(name))
         .then_some((namespace, name))
+}
+
+pub(super) fn valid_resource_id(id: &str) -> bool {
+    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    !namespace.is_empty() && namespace.bytes().all(namespace_char) && valid_path(path)
 }
 
 impl BiomeTag {
@@ -62,8 +72,7 @@ impl BiomeTag {
         for value in &self.values {
             let (id, _) = value.parts();
             let id = id.strip_prefix('#').unwrap_or(id);
-            let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
-            if namespace.is_empty() || !namespace.bytes().all(namespace_char) || !valid_path(path) {
+            if !valid_resource_id(id) {
                 return Err(format!("identificador de etiqueta o bioma inválido {id:?}").into());
             }
         }

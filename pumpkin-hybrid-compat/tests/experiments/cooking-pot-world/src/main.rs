@@ -1,6 +1,7 @@
 #[path = "../../../../host/src/server/aot_plugins.rs"]
 mod aot_plugins;
 mod biome_tags;
+mod biomes;
 mod cable;
 #[path = "../../../../host/src/server/clumps.rs"]
 mod clumps;
@@ -559,17 +560,20 @@ async fn run() -> Result<()> {
     let mut custom_dimensions = Vec::new();
     let mut feature_overrides = Vec::new();
     let mut biome_tag_jars = Vec::new();
+    let mut biome_jars = Vec::new();
     for jar in terrain_jars {
         let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(&jar)
             .map_err(|error| format!("{}: {error}", jar.display()))?
             .ok_or_else(|| format!("{}: el JAR no declara generación admitida", jar.display()))?;
         custom_dimensions.extend(worldgen.dimensions);
         biome_tag_jars.push((jar.clone(), worldgen.biome_tags));
+        biome_jars.push((jar.clone(), worldgen.biomes));
         feature_overrides.push((jar, worldgen.placed_features));
     }
-    let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions)?;
     placed_features::install(feature_overrides)?;
+    let saved_biomes = biomes::install(biome_jars)?;
     biome_tags::install(biome_tag_jars)?;
+    let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions)?;
     let mut config = PumpkinConfig::load(&std::env::current_dir()?);
     if !play {
         config.basic.default_level_name = "cooking-pot-test-world".into();
@@ -649,6 +653,7 @@ async fn run() -> Result<()> {
                 random_item: random_item_jar,
                 fabric_commands,
                 dimensions,
+                saved_biomes,
                 generator: generator_jar,
             },
             listen,

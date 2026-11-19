@@ -1,4 +1,5 @@
-use super::biome_tags::{BiomeTag, biome_tag_name};
+use super::biome_tags::{BiomeTag, biome_tag_name, valid_resource_id, worldgen_resource_name};
+use super::biomes::FabricBiome;
 use super::{Definition, DimensionDefinition, overlays::active_directories, read_json};
 use crate::{Result, jar_reader::JarReader};
 use serde::Deserialize;
@@ -13,6 +14,7 @@ pub struct FabricWorldgen {
     pub placed_features: Vec<PlacedFeatureOverride>,
     pub dimensions: Vec<DimensionDefinition>,
     pub biome_tags: Vec<BiomeTag>,
+    pub biomes: Vec<FabricBiome>,
 }
 
 pub struct PlacedFeatureOverride {
@@ -138,6 +140,7 @@ fn worldgen_entry(name: &str) -> bool {
     (name.starts_with(PREFIX) && name.ends_with(".json"))
         || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
         || biome_tag_name(name).is_some()
+        || worldgen_resource_name(name, "worldgen/biome/").is_some()
 }
 
 /// Reads the supported data-only Fabric world generation contracts.
@@ -219,6 +222,20 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
     for (name, (_, physical)) in entries {
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/biome/") {
+            if namespace == "minecraft" {
+                return Err(
+                    format!("{physical}: se requiere un bioma con namespace propio").into(),
+                );
+            }
+            let biome = FabricBiome::parse(
+                format!("{namespace}:{key}"),
+                read_json(&mut archive, &physical)?,
+            )
+            .map_err(|error| format!("{physical}: {error}"))?;
+            result.biomes.push(biome);
+            continue;
+        }
         if let Some((namespace, tag_name)) = biome_tag_name(&name) {
             let mut tag: BiomeTag = read_json(&mut archive, &physical)?;
             tag.set_name(format!("{namespace}:{tag_name}"))
@@ -303,9 +320,7 @@ fn validate_flat_generator(generator: &Value) -> Result<()> {
         .ok_or("faltan los ajustes planos")?;
     for (key, value) in settings {
         let supported = match key.as_str() {
-            "biome" => value
-                .as_str()
-                .is_some_and(|s| identifier_segment(s.strip_prefix("minecraft:").unwrap_or(s))),
+            "biome" => value.as_str().is_some_and(valid_resource_id),
             "layers" => value.as_array().is_some_and(|layers| {
                 layers.iter().all(|layer| {
                     layer.as_object().is_some_and(|layer| {
@@ -357,7 +372,7 @@ fn validate_noise_generator(generator: &Value) -> Result<()> {
         (Some("minecraft:fixed"), 2) => source
             .get("biome")
             .and_then(Value::as_str)
-            .is_some_and(|id| identifier_segment(id.strip_prefix("minecraft:").unwrap_or(id))),
+            .is_some_and(valid_resource_id),
         (Some("minecraft:multi_noise"), 2) => {
             if let Some(biomes) = source.get("biomes") {
                 validate_climate_biomes(biomes)?;
@@ -384,14 +399,11 @@ fn validate_climate_biomes(biomes: &Value) -> Result<()> {
         .filter(|entries| !entries.is_empty())
         .ok_or("biome_source.biomes requiere una lista no vacía")?;
     for (index, entry) in entries.iter().enumerate() {
-        let vanilla_biome = entry["biome"]
-            .as_str()
-            .is_some_and(|id| identifier_segment(id.strip_prefix("minecraft:").unwrap_or(id)));
-        if !vanilla_biome || !entry["parameters"].is_object() {
-            return Err(format!(
-                "biome_source.biomes[{index}]: se requiere un bioma vanilla y parameters"
-            )
-            .into());
+        let biome_id = entry["biome"].as_str().is_some_and(valid_resource_id);
+        if !biome_id || !entry["parameters"].is_object() {
+            return Err(
+                format!("biome_source.biomes[{index}]: se requiere un bioma y parameters").into(),
+            );
         }
     }
     Ok(())

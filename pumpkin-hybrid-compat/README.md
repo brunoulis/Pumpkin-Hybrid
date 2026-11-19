@@ -83,6 +83,8 @@ Las dimensiones por ruido pueden declarar una lista `multi_noise` con parámetro
 
 Los JAR Fabric de datos también pueden añadir etiquetas de biomas o ampliar etiquetas vanilla. Se usan en consultas de juego y se sincronizan con el cliente Java 26.3. [Etiquetas de biomas](docs/hybrid/AOT.md#etiquetas-de-biomas-en-jars-fabric)
 
+También puedes instalar JAR de datos con biomas propios para dimensiones planas o por ruido. El cliente recibe el registro al conectarse y los chunks guardan el nombre completo del bioma. Conserva sus definiciones para reabrir el mundo. [Biomas propios](docs/hybrid/AOT.md#biomas-propios-en-jars-fabric)
+
 ## Dimensiones mineras en Pumpkin 26.3
 
 Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use pumpkin_data::{
-    biome::Biome,
+    biome_registry,
     tag::{RegistryKey, get_tag_ids},
 };
 use pumpkin_hybrid_compat::{
@@ -48,7 +48,7 @@ fn resolve<'a>(
                 false
             }
         } else {
-            let biome = Biome::from_name(id.strip_prefix("minecraft:").unwrap_or(id));
+            let biome = biome_registry::by_name(id);
             ids.extend(biome.map(|biome| u16::from(biome.id)));
             biome.is_some()
         };
