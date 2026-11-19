@@ -3,7 +3,7 @@ use pumpkin_core::{
     world::{BlockFlags, World},
 };
 use pumpkin_data::{
-    Block, BlockDirection,
+    Block, BlockDirection, BlockStateId,
     block_registry::{
         BlockDrops, BlockRegistration, PropertyDefinition, PropertyKind, ShapeDefinition,
     },
@@ -43,6 +43,48 @@ const PROPERTIES: [&str; 8] = [
     "west",
 ];
 static MODULE: OnceLock<PreparedCableTick> = OnceLock::new();
+static STATES: OnceLock<TinStates> = OnceLock::new();
+
+struct TinStates {
+    base: u16,
+    bare: [bool; 1 << PROPERTIES.len()],
+    connected: [BlockStateId; 1 << FACING.len()],
+}
+
+impl TinStates {
+    fn new(block: &Block) -> Self {
+        let info = block.dynamic_info().unwrap();
+        let mut bare = [false; 1 << PROPERTIES.len()];
+        let connected = std::array::from_fn(|mask| {
+            let properties = BlockDirection::all().map(|direction| {
+                let name = FACING[usize::from(direction.to_index())];
+                let value = if mask & usize::from(bit(direction)) != 0 {
+                    "true"
+                } else {
+                    "false"
+                };
+                (name, value)
+            });
+            let index = usize::from(info.strict_index_from_props(&properties).unwrap());
+            bare[index] = true;
+            block.states[index].id
+        });
+        Self {
+            base: info.base_state_id(),
+            bare,
+            connected,
+        }
+    }
+
+    fn is_bare(&self, state: BlockStateId) -> bool {
+        state
+            .as_u16()
+            .checked_sub(self.base)
+            .and_then(|index| self.bare.get(usize::from(index)))
+            .copied()
+            .unwrap_or(false)
+    }
+}
 
 pub(super) fn register(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
     let module = prepare_cable_tick(jar, Path::new(".aot-cache"))?;
@@ -55,7 +97,7 @@ pub(super) fn register(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
         .set(module)
         .map_err(|_| "Tech Reborn Cable module already installed")?;
     let core = ShapeDefinition::Boxes(vec![[0.375, 0.375, 0.375, 0.625, 0.625, 0.625]]);
-    Block::register_dynamic(BlockRegistration {
+    let block = Block::register_dynamic(BlockRegistration {
         key: TIN.into(),
         properties: PROPERTIES
             .map(|name| PropertyDefinition {
@@ -81,6 +123,9 @@ pub(super) fn register(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
         drops: BlockDrops::SelfItem,
         tags: Vec::new(),
     })?;
+    STATES
+        .set(TinStates::new(block))
+        .map_err(|_| "Tech Reborn tin cable states already installed")?;
     let item = Item::register_dynamic(ItemRegistration {
         key: TIN.into(),
         components: Vec::new(),
@@ -139,7 +184,11 @@ impl BlockEntity for Cable {
 
     fn tick(&self, world: &Arc<World>) {
         let tick = world.get_world_age();
-        if self.last_tick.load(Ordering::Relaxed) == tick || !self.is_tin(world) {
+        if self.last_tick.load(Ordering::Relaxed) == tick
+            || !world
+                .get_block_state_id_if_loaded(&self.pos)
+                .is_some_and(|state| STATES.get().unwrap().is_bare(state))
+        {
             return;
         }
         let Some(root) = world.get_block_entity(&self.pos) else {
@@ -166,21 +215,10 @@ impl BlockEntity for Cable {
 }
 
 impl Cable {
-    fn is_tin(&self, world: &World) -> bool {
-        let (block, state) = world.get_block_and_state(&self.pos);
-        if block.name != TIN {
-            return false;
-        }
-        let info = block.dynamic_info().unwrap();
-        let index = info.state_index(state.id).unwrap();
-        // shortcut: this profile registers the states for the client and ticks only dry, bare tin.
-        ["covered", "waterlogged"]
-            .into_iter()
-            .all(|name| info.value(index, name) == Some("false"))
-    }
-
-    pub(super) fn accept(&self, world: &World, side: BlockDirection, limit: i64) -> i64 {
-        if !self.is_tin(world) || self.blocked.load(Ordering::Relaxed) & bit(side) != 0 {
+    pub(super) fn accept(&self, state: BlockStateId, side: BlockDirection, limit: i64) -> i64 {
+        if !STATES.get().unwrap().is_bare(state)
+            || self.blocked.load(Ordering::Relaxed) & bit(side) != 0
+        {
             return 0;
         }
         let mut nbt = self.nbt.lock().unwrap();
@@ -205,47 +243,55 @@ impl Cable {
         endpoints: &mut Vec<Endpoint>,
     ) {
         self.blocked.store(0, Ordering::Relaxed);
-        let (block, state) = world.get_block_and_state(&self.pos);
-        let Some(info) = block.dynamic_info().filter(|_| block.name == TIN) else {
+        let states = STATES.get().unwrap();
+        let Some(state) = world
+            .get_block_state_id_if_loaded(&self.pos)
+            .filter(|&state| states.is_bare(state))
+        else {
             return;
         };
-        let mut index = info.state_index(state.id).unwrap();
+        let mut mask = 0;
         for direction in BlockDirection::all() {
             let pos = self.pos.offset(direction.to_offset());
-            let mut connected = false;
-            if world.level.is_chunk_loaded(&pos.chunk_position())
-                && matches!(
-                    world.get_block(&pos).name,
-                    TIN | super::generator::ID | super::energy::STORAGE
+            let Some(neighbor) = world.get_block_state_id_if_loaded(&pos) else {
+                continue;
+            };
+            let is_cable = states.is_bare(neighbor);
+            if !is_cable
+                && !matches!(
+                    Block::from_state_id(neighbor).name,
+                    super::generator::ID | super::energy::STORAGE
                 )
-                && let Some(entity) = world.get_block_entity(&pos)
             {
-                if let Some(cable) = entity.as_any().downcast_ref::<Cable>() {
-                    connected = cable.is_tin(world);
-                    if connected && cable.last_tick.swap(tick, Ordering::Relaxed) != tick {
-                        cables.push(entity);
-                    }
-                } else if machine_port(world, entity.as_ref(), direction.opposite()).is_some() {
-                    connected = true;
-                    endpoints.push(Endpoint {
-                        cable: source.clone(),
-                        machine: entity,
-                        direction,
-                    });
-                }
+                continue;
             }
-            index = info
-                .with_value(
-                    index,
-                    FACING[usize::from(direction.to_index())],
-                    if connected { "true" } else { "false" },
-                )
-                .unwrap();
+            let Some(entity) = world.get_block_entity(&pos) else {
+                continue;
+            };
+            if is_cable {
+                let Some(cable) = entity.as_any().downcast_ref::<Self>() else {
+                    continue;
+                };
+                if cable.last_tick.load(Ordering::Relaxed) != tick {
+                    // Cable ticks run in the serial block-entity phase.
+                    cable.last_tick.store(tick, Ordering::Relaxed);
+                    cables.push(entity);
+                }
+            } else if machine_port(entity.as_ref(), neighbor, direction.opposite()).is_some() {
+                endpoints.push(Endpoint {
+                    cable: source.clone(),
+                    machine: entity,
+                    direction,
+                });
+            } else {
+                continue;
+            }
+            mask |= bit(direction);
         }
-        let next = block.states[usize::from(index)].id;
-        if state.id != next {
+        let next = states.connected[usize::from(mask)];
+        if state != next {
             world.set_block_state_if(&self.pos, next, BlockFlags::NOTIFY_LISTENERS, |id| {
-                id == state.id
+                id == state
             });
         }
     }
@@ -274,7 +320,10 @@ impl Endpoint {
         {
             return 0;
         }
-        machine_port(world, self.machine.as_ref(), self.direction.opposite())
+        let Some(state) = world.get_block_state_id_if_loaded(&pos) else {
+            return 0;
+        };
+        machine_port(self.machine.as_ref(), state, self.direction.opposite())
             .map_or(0, |port| port.transfer(flow, limit, commit))
     }
 }
@@ -465,10 +514,28 @@ pub(super) fn break_line(world: &Arc<World>) -> (BlockPos, i64) {
     let link = BlockPos::new(14, 150, LINE_Z[0]);
     let target = BlockPos::new(15, 150, LINE_Z[0]);
     world.set_block_state(&link, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+    for (z, property) in [(7, "waterlogged"), (9, "covered")] {
+        let pos = BlockPos::new(10, 150, z);
+        let (block, state) = world.get_block_and_state(&pos);
+        let info = block.dynamic_info().unwrap();
+        let index = info.state_index(state.id).unwrap();
+        let next = info.with_value(index, property, "true").unwrap();
+        world.set_block_state(
+            &pos,
+            block.states[usize::from(next)].id,
+            BlockFlags::NOTIFY_ALL,
+        );
+    }
     (target, read(world, target))
 }
 
 pub(super) fn assert_disconnected(world: &World, (target, expected): (BlockPos, i64)) {
     assert_eq!(read(world, target), expected);
+    for z in [7, 9] {
+        let (block, state) = world.get_block_and_state(&BlockPos::new(11, 150, z));
+        let info = block.dynamic_info().unwrap();
+        let index = info.state_index(state.id).unwrap();
+        assert_eq!(info.value(index, "west"), Some("false"));
+    }
     println!("TECH_REBORN_CABLE_BREAK_OK");
 }

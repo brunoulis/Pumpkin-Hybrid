@@ -84,3 +84,16 @@ Las doce ejecuciones se limitaron a cuatro núcleos físicos del Intel Core i7-9
 | Fabric Java, 64 redes | 9,824 | 699,1 | 699,2 | 2,6 | 0,80 | 0,80 | 0,90 | 1,20 |
 
 Con 512 tramos activos, Pumpkin AOT usó el 13 % de la memoria residente de Fabric y registró 1,12 ms por tick frente a 0,80 ms. La medición fija una referencia para reducir el coste de las redes en Pumpkin. El coste con jugadores conectados, la concurrencia entre chunks y la comparación de carga de juego con Paper o Arclight siguen pendientes.
+
+### Lecturas de vecinos y estados de cable
+
+Una compilación instrumentada separó el recorrido y el reparto de las redes. En tres muestras de 100 ticks con 64 redes, el recorrido costó entre 0,56 y 0,58 ms por tick y el reparto entre 0,26 y 0,27 ms por tick. La versión optimizada consulta una vez el estado cargado de cada vecino y reutiliza ese ID para identificar el cable o el puerto. Los 64 estados de conexiones para el estaño seco y sin cubierta se calculan al registrar el bloque. El recorrido mantiene las comprobaciones de entidades y vuelve a consultar la topología del mundo en cada tick.
+
+Se compararon los dos binarios optimizados de Pumpkin, con la instrumentación retirada, sobre copias del mismo mundo de 512 cables. Se alternó el orden en tres rondas y se mantuvieron el equipo, la afinidad de CPU y las ventanas anteriores. Cada depósito ganó 2.040 unidades en 204 ticks en las seis ejecuciones.
+
+| Pumpkin AOT, 64 redes | RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Antes | 91,7 | 2,4 | 1,12 | 1,10 | 1,40 | 1,75 |
+| Después | 91,7 | 1,8 | 0,86 | 0,85 | 1,06 | 1,46 |
+
+El tiempo medio por tick bajó un 23 % en esta prueba. Los resultados de Fabric en la tabla anterior corresponden a otra serie de ejecuciones.

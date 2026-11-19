@@ -3,7 +3,7 @@ use pumpkin_core::{
     world::{BlockFlags, World},
 };
 use pumpkin_data::{
-    Block, BlockDirection,
+    Block, BlockDirection, BlockStateId,
     block_registry::{
         BlockDrops, BlockRegistration, PropertyDefinition, PropertyKind, ShapeDefinition,
     },
@@ -133,12 +133,13 @@ pub(super) fn discharge(
     };
     for direction in BlockDirection::all() {
         let target_pos = pos.offset(direction.to_offset());
-        if !world.level.is_chunk_loaded(&target_pos.chunk_position())
-            || !matches!(
-                world.get_block(&target_pos).name,
-                STORAGE | super::cable::TIN
-            )
-        {
+        let Some(state) = world.get_block_state_id_if_loaded(&target_pos) else {
+            continue;
+        };
+        if !matches!(
+            Block::from_state_id(state).name,
+            STORAGE | super::cable::TIN
+        ) {
             continue;
         }
         let Some(entity) = world.get_block_entity(&target_pos) else {
@@ -147,8 +148,8 @@ pub(super) fn discharge(
         let side = direction.opposite();
         let limit = available.min(GENERATOR_OUTPUT);
         let moved = if let Some(cable) = entity.as_any().downcast_ref::<super::cable::Cable>() {
-            cable.accept(world, side, limit)
-        } else if let Some(port) = machine_port(world, entity.as_ref(), side) {
+            cable.accept(state, side, limit)
+        } else if let Some(port) = machine_port(entity.as_ref(), state, side) {
             port.transfer(Flow::Insert, limit, true)
         } else {
             0
@@ -209,12 +210,12 @@ impl MachinePort<'_> {
     }
 }
 
-pub(super) fn machine_port<'a>(
-    world: &World,
-    entity: &'a dyn BlockEntity,
+pub(super) fn machine_port(
+    entity: &dyn BlockEntity,
+    state: BlockStateId,
     side: BlockDirection,
-) -> Option<MachinePort<'a>> {
-    let (block, state) = world.get_block_and_state(&entity.get_position());
+) -> Option<MachinePort<'_>> {
+    let block = Block::from_state_id(state);
     if let Some(generator) = entity
         .as_any()
         .downcast_ref::<super::generator::Generator>()
@@ -232,7 +233,7 @@ pub(super) fn machine_port<'a>(
         return None;
     }
     let info = block.dynamic_info()?;
-    let index = info.state_index(state.id)?;
+    let index = info.state_index(state)?;
     let output_side = info.value(index, "facing")? == FACING[usize::from(side.to_index())];
     Some(MachinePort {
         nbt: &storage.nbt,
