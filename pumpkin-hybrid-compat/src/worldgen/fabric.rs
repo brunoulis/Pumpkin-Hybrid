@@ -1,4 +1,4 @@
-use super::{Definition, DimensionDefinition, read_json};
+use super::{Definition, DimensionDefinition, overlays::active_directories, read_json};
 use crate::{Result, jar_reader::JarReader};
 use serde::Deserialize;
 use serde_json::Value;
@@ -132,18 +132,54 @@ fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
     .then_some((namespace, kind, key))
 }
 
+fn worldgen_entry(name: &str) -> bool {
+    (name.starts_with(PREFIX) && name.ends_with(".json"))
+        || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
+}
+
 /// Reads the supported data-only Fabric world generation contracts.
 /// Other JARs return None so the caller can report its usual inventory error.
 pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
     if archive.index_for_name("fabric.mod.json").is_none()
         || !archive.file_names().any(|name| {
-            (name.starts_with(PREFIX) && name.ends_with(".json"))
-                || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
+            worldgen_entry(name)
+                || name
+                    .split_once('/')
+                    .is_some_and(|(_, relative)| worldgen_entry(relative))
         })
     {
         return Ok(None);
     }
+    let pack: Value = if archive.index_for_name("pack.mcmeta").is_some() {
+        read_json(&mut archive, "pack.mcmeta")?
+    } else {
+        Value::Null
+    };
+    let overlays = active_directories(&pack)?;
+    let mut entries = BTreeMap::new();
+    for physical in archive.file_names().filter(|name| !name.ends_with('/')) {
+        let (logical, priority) = if physical.starts_with("data/") {
+            (physical, 0)
+        } else if let Some((folder, relative)) = physical.split_once('/')
+            && relative.starts_with("data/")
+            && let Some(&priority) = overlays.get(folder)
+        {
+            (relative, priority)
+        } else {
+            continue;
+        };
+        let entry = entries
+            .entry(logical.to_owned())
+            .or_insert((priority, physical.to_owned()));
+        if priority > entry.0 {
+            *entry = (priority, physical.to_owned());
+        }
+    }
+    if !entries.keys().any(|name| worldgen_entry(name)) {
+        return Ok(None);
+    }
+
     let metadata: Value = read_json(&mut archive, "fabric.mod.json")?;
     for field in [
         "entrypoints",
@@ -165,36 +201,27 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     if metadata["environment"] == "client" {
         return Err("fabric.mod.json: el mod es exclusivo del cliente".into());
     }
-    if archive.index_for_name("pack.mcmeta").is_some() {
-        let pack: Value = read_json(&mut archive, "pack.mcmeta")?;
-        for field in ["overlays", "filter", "features"] {
-            if pack.get(field).is_some() {
-                return Err(format!("pack.mcmeta: {field} fuera del contrato").into());
-            }
+    for field in ["filter", "features"] {
+        if pack.get(field).is_some() {
+            return Err(format!("pack.mcmeta: {field} fuera del contrato").into());
         }
     }
-    let mut entries: Vec<_> = archive
+    if let Some(name) = archive
         .file_names()
-        .filter(|name| !name.ends_with('/'))
-        .map(str::to_owned)
-        .collect();
-    entries.sort_unstable();
+        .find(|name| name.ends_with(".class") || name.ends_with(".jar"))
+    {
+        return Err(format!("{name}: código Java fuera del contrato de generación").into());
+    }
     let mut result = FabricWorldgen::default();
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
-    for name in entries {
-        if name.ends_with(".class") || name.ends_with(".jar") {
-            return Err(format!("{name}: código Java fuera del contrato de generación").into());
-        }
-        if !name.starts_with("data/") {
-            continue;
-        }
+    for (name, (_, physical)) in entries {
         if let Some((namespace, kind, key)) = dimension_entry(&name) {
             let id = format!("{namespace}:{key}");
             if kind == "dimension_type" {
-                types.insert(id, name);
+                types.insert(id, physical);
             } else {
-                definitions.push((id, name));
+                definitions.push((id, physical));
             }
             continue;
         }
@@ -202,13 +229,13 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             .strip_prefix(PREFIX)
             .and_then(|name| name.strip_suffix(".json"))
             .filter(|name| identifier_segment(name))
-            .ok_or_else(|| format!("{name}: recurso fuera del contrato de generación"))?;
-        let PlacedDefinition { feature, placement } = read_json(&mut archive, &name)?;
+            .ok_or_else(|| format!("{physical}: recurso fuera del contrato de generación"))?;
+        let PlacedDefinition { feature, placement } = read_json(&mut archive, &physical)?;
         let configured_feature = feature.strip_prefix("minecraft:").unwrap_or(&feature);
         if !identifier_segment(configured_feature) {
-            return Err(format!("{name}: referencia fuera del contrato").into());
+            return Err(format!("{physical}: referencia fuera del contrato").into());
         }
-        validate_placement(&placement).map_err(|error| format!("{name}: {error}"))?;
+        validate_placement(&placement).map_err(|error| format!("{physical}: {error}"))?;
         result.placed_features.push(PlacedFeatureOverride {
             name: key.to_owned(),
             configured_feature: configured_feature.to_owned(),

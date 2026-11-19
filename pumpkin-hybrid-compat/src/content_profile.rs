@@ -658,6 +658,56 @@ mod tests {
     }
 
     #[test]
+    fn resolves_worldgen_overlays_in_server_pack_order() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar = mods.join("renamed.jar");
+        let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+        for (name, content) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"layered_terrain","version":"1.0","depends":{"minecraft":"26.3"}}"#,
+            ),
+            (
+                "pack.mcmeta",
+                r#"{"pack":{"min_format":121,"max_format":121,"description":"test"},"overlays":{"entries":[{"directory":"First","min_format":[121,0],"max_format":121},{"directory":"Last.26","min_format":121,"max_format":[121,0]},{"directory":"future","min_format":[121,1],"max_format":121}]}}"#,
+            ),
+            (
+                "First/data/minecraft/worldgen/placed_feature/spring_lava.json",
+                r#"{"feature":"minecraft:spring_lava","placement":[{"type":"minecraft:count","count":3}]}"#,
+            ),
+            (
+                "Last.26/data/minecraft/worldgen/placed_feature/spring_lava.json",
+                r#"{"feature":"minecraft:spring_lava","placement":[{"type":"minecraft:count","count":0}]}"#,
+            ),
+            (
+                "future/data/minecraft/worldgen/placed_feature/spring_lava.json",
+                "not JSON",
+            ),
+            ("future/data/minecraft/worldgen/biome/plains.json", "{}"),
+        ] {
+            archive
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(content.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
+        let terrain = fabric_worldgen(&jar).unwrap().unwrap();
+        let [spring] = terrain.placed_features.as_slice() else {
+            panic!("expected one replacement");
+        };
+        assert_eq!(spring.name, "spring_lava");
+        assert!(matches!(
+            spring.placement[..],
+            [pumpkin_hybrid_compat::worldgen::Placement::Count { count: 0 }]
+        ));
+    }
+
+    #[test]
     fn discovers_a_vanilla_dimension_generator_override() {
         let scratch = tempfile::tempdir().unwrap();
         let mods = scratch.path().join("mods");

@@ -77,6 +77,8 @@ El mismo arranque descubre JAR Fabric de datos con un tipo propio por dimensión
 
 Un JAR Fabric de datos también puede sustituir el generador del Overworld, Nether o End y conservar su tipo de dimensión vanilla. El generador se aplica a los chunks que se creen después. Conserva el JAR para reabrir el guardado con la misma configuración. [Generadores de dimensiones vanilla](docs/hybrid/AOT.md#generadores-de-dimensiones-vanilla-desde-jars-fabric)
 
+Para JAR con `overlays`, Pumpkin Hybrid selecciona los recursos de generación del formato de datos de Minecraft 26.3. Si varias capas activas declaran el mismo recurso, prevalece la última en `pack.mcmeta`. [Selección de recursos](docs/hybrid/AOT.md#overlays-de-datos-en-jars-fabric)
+
 ## Dimensiones mineras en Pumpkin 26.3
 
 Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.

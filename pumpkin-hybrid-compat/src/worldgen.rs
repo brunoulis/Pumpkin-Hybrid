@@ -8,6 +8,7 @@ use std::{
 use zip::ZipArchive;
 
 mod fabric;
+mod overlays;
 pub use fabric::{
     FabricWorldgen, HeightRange, PlacedFeatureOverride, Placement, VerticalAnchor, fabric_worldgen,
 };

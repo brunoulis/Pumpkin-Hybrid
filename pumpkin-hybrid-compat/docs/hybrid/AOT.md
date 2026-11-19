@@ -653,7 +653,15 @@ Con la semilla 881, dos JAR de prueba aplicaron un generador plano al Overworld 
 
 Un cliente estándar recorrió las tres dimensiones y, tras reiniciar, recuperó los bloques de diamante colocados en cada una. FreshGreeting ejecutó sus callbacks de conexión en ambos arranques y reutilizó su módulo ELF. El servidor no cargó JVM. Retirar el JAR del End o cambiar su bioma provocó un rechazo sin alterar los archivos del mundo. Una copia del guardado del ensayo anterior con dimensiones nuevas también abrió con sus huellas originales.
 
-El JAR publicado de Nullscape 2.0.1 aún se rechaza por los `overlays` de `pack.mcmeta`. También requiere sus sustituciones de tipos, biomas, ruido, funciones de densidad, reglas de materiales y otros registros. [Referencia de Nullscape en Fabric](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
+### Overlays de datos en JARs Fabric
+
+El lector selecciona los `overlays.entries` de `pack.mcmeta` para el formato de datos **121.0** de Minecraft 26.3. Usa los límites inclusivos `min_format` y `max_format` y comprueba los rangos `formats` en los JAR con compatibilidad antigua. La última capa activa prevalece sobre las anteriores y sobre el recurso raíz. El lanzador descubre recursos aunque solo existan en una capa activa. Los diagnósticos indican la ruta física del recurso seleccionado.
+
+En Fabric Loader 0.20.1 sobre Java 25 y en Pumpkin 26.3, el mismo JAR de prueba declaró capas de oro, hierro y esmeralda para el Overworld. Los dos servidores generaron esmeralda en `(8, -61, 8)` desde la última capa activa. Otro JAR declaró `overlay:copper_hills` solo dentro de un overlay y ambos servidores generaron cobre en `(8, 3, 8)`.
+
+Un cliente estándar visitó ambos mundos en Pumpkin con FreshGreeting activo y recuperó los dos bloques de diamante que había guardado. Entre arranques se renombró el JAR del Overworld y se alteró un recurso de una capa inactiva. Se reutilizó el ELF del plugin y el servidor funcionó sin JVM. Cambiar en una copia el recurso de la capa activa provocó el rechazo y dejó intactos los 34 archivos del guardado.
+
+El JAR publicado de Nullscape 2.0.1 ya supera la lectura de sus `overlays`. El primer recurso que se rechaza es `data/c/tags/worldgen/biome/end_islands.json`. Nullscape también requiere sus sustituciones de tipos, biomas, ruido, funciones de densidad, reglas de materiales y otros registros. [Referencia de Nullscape en Fabric](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
 
 ### Dimensiones mineras de Every Mining Dimension
 
