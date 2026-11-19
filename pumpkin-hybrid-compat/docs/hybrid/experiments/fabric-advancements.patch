@@ -1,0 +1,371 @@
+diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+--- a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
++++ b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+@@ -9,7 +9,6 @@
+ use crate::entity::EntityBase;
+ use crate::entity::player::Player;
+ use crate::world::World;
+-use pumpkin_data::Advancement;
+ use pumpkin_data::entity::EntityType;
+ use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_nbt::tag::NbtTag;
+@@ -556,7 +555,9 @@
+                     return false;
+                 };
+                 for (adv_id, expected_done) in advancements_map {
+-                    if let Some(advancement) = Advancement::from_name(adv_id) {
++                    if let Some(advancement) =
++                        pumpkin_data::advancement_data::find_advancement(adv_id)
++                    {
+                         let is_done = player.has_advancement(advancement);
+                         if is_done != *expected_done {
+                             return false;
+diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs b/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs
+--- a/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs
++++ b/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs
+@@ -401,7 +401,9 @@
+                 let mut advancements = std::collections::HashMap::new();
+                 while parser.reader.can_read_char() && parser.reader.peek() != Some('}') {
+                     parser.reader.skip_whitespace();
+-                    let advancement_id = parser.reader.read_unquoted_string();
++                    let advancement_id =
++                        pumpkin_util::identifier::Identifier::from_reader(&mut parser.reader)?
++                            .to_string();
+                     parser.reader.skip_whitespace();
+                     parser.reader.expect('=')?;
+                     parser.reader.skip_whitespace();
+diff --git a/crates/pumpkin-core/src/command/argument_types/resource_key.rs b/crates/pumpkin-core/src/command/argument_types/resource_key.rs
+--- a/crates/pumpkin-core/src/command/argument_types/resource_key.rs
++++ b/crates/pumpkin-core/src/command/argument_types/resource_key.rs
+@@ -108,11 +108,14 @@
+             ADVANCEMENT_REGISTRY,
+             &ERROR_INVALID_ADVANCEMENT,
+         )?;
+-        Advancement::from_name(resource_key.identifier.path()).ok_or_else(|| {
+-            ERROR_INVALID_ADVANCEMENT.create_without_context(TextComponent::text(
+-                resource_key.identifier.path().to_string(),
+-            ))
+-        })
++        pumpkin_data::advancement_data::advancement_tree()
++            .get_node_from_id(&resource_key.identifier)
++            .map(|node| node.value)
++            .ok_or_else(|| {
++                ERROR_INVALID_ADVANCEMENT.create_without_context(TextComponent::text(
++                    resource_key.identifier.to_string(),
++                ))
++            })
+     }
+
+     /// Returns a [`CommandContext`]'s parsed resource key argument as a [`Biome`](pumpkin_data::biome::Biome).
+diff --git a/crates/pumpkin-core/src/command/commands/advancement.rs b/crates/pumpkin-core/src/command/commands/advancement.rs
+--- a/crates/pumpkin-core/src/command/commands/advancement.rs
++++ b/crates/pumpkin-core/src/command/commands/advancement.rs
+@@ -14,7 +14,8 @@
+ use crate::entity::player::Player;
+ use crate::entity::player::advancement::{AdvancementAward, PlayerAdvancement};
+ use pumpkin_data::advancement_data::AdvancementNode;
+-use pumpkin_data::{ADVANCEMENT_TREE, Advancement, translation};
++use pumpkin_data::advancement_data::advancement_tree;
++use pumpkin_data::{Advancement, translation};
+ use pumpkin_util::PermissionLvl;
+ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
+ use pumpkin_util::text::TextComponent;
+@@ -266,7 +267,7 @@
+ /// A vector of references to advancements matching the specified mode. If the target advancement
+ /// is not found in the tree, a vector containing only the target is returned.
+ fn get_advancements(target: &Advancement, mode: Mode) -> Vec<&Advancement> {
+-    let tree = &ADVANCEMENT_TREE;
++    let tree = advancement_tree();
+     let target_node = tree.get_node_from_id(&target.id);
+     target_node.map_or_else(
+         || vec![target],
+@@ -291,7 +292,7 @@
+
+ fn add_children(parent: &AdvancementNode, output: &mut Vec<&Advancement>) {
+     for child in &parent.children {
+-        let node = &ADVANCEMENT_TREE.nodes_vector[*child];
++        let node = &advancement_tree().nodes_vector[*child];
+         output.push(node.value);
+         add_children(node, output);
+     }
+@@ -586,7 +587,11 @@
+             &context.source,
+             &EntityArgumentType::get_players(context, ARG_TARGETS)?,
+             action,
+-            &Advancement::get_advancements_list(),
++            &advancement_tree()
++                .nodes_vector
++                .iter()
++                .map(|node| node.value)
++                .collect::<Vec<_>>(),
+             show_advancement,
+         )
+     }
+diff --git a/crates/pumpkin-core/src/data/advancement_data.rs b/crates/pumpkin-core/src/data/advancement_data.rs
+--- a/crates/pumpkin-core/src/data/advancement_data.rs
++++ b/crates/pumpkin-core/src/data/advancement_data.rs
+@@ -1,6 +1,6 @@
+ use crate::entity::player::Player;
+ use crate::entity::player::advancement::{AdvancementDataError, PlayerAdvancement};
+-use pumpkin_data::Advancement;
++use pumpkin_data::advancement_data::advancement_tree;
+ use pumpkin_util::identifier::Identifier;
+ use std::fs::create_dir_all;
+ use std::path::PathBuf;
+@@ -39,7 +39,7 @@
+     #[must_use]
+     #[inline]
+     pub fn get_advancements(&self) -> Vec<Identifier> {
+-        Advancement::get_identifier_list().to_vec()
++        advancement_tree().nodes.keys().cloned().collect()
+     }
+
+     /// Creates and returns a new instance of `PlayerAdvancement` with the configured path.
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/visibility_evaluator.rs b/crates/pumpkin-core/src/entity/player/advancement/visibility_evaluator.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/visibility_evaluator.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/visibility_evaluator.rs
+@@ -1,6 +1,7 @@
+ use crate::entity::player::advancement::PlayerAdvancement;
++use pumpkin_data::Advancement;
+ use pumpkin_data::advancement_data::AdvancementNode;
+-use pumpkin_data::{ADVANCEMENT_TREE, Advancement};
++use pumpkin_data::advancement_data::advancement_tree;
+ use std::cmp::PartialEq;
+
+ static VISIBILITY_DEPTH: usize = 3;
+@@ -38,7 +39,7 @@
+     is_done_test: &mut impl FnMut(&mut PlayerAdvancement, &AdvancementNode) -> bool,
+     output: &mut impl FnMut(&mut PlayerAdvancement, &AdvancementNode, bool),
+ ) -> bool {
+-    let tree = &ADVANCEMENT_TREE.nodes_vector;
++    let tree = &advancement_tree().nodes_vector;
+     let is_self_done = is_done_test(player_advancement, node);
+     let descendant_visibility = evaluate_visibility_rule(node.value, is_self_done);
+     let mut is_self_or_descendant_done = is_self_done;
+diff --git a/crates/pumpkin-core/src/entity/player/advancement.rs b/crates/pumpkin-core/src/entity/player/advancement.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement.rs
+@@ -9,7 +9,8 @@
+ use pumpkin_data::advancement_data::{
+     AdvancementNode, AdvancementProgressData, AdvancementRequirement, AdvancementReward, Criteria,
+ };
+-use pumpkin_data::{ADVANCEMENT_TREE, Advancement, translation};
++use pumpkin_data::advancement_data::{advancement_tree, find_advancement};
++use pumpkin_data::{Advancement, translation};
+ use pumpkin_protocol::bedrock::server::text::SText;
+ use pumpkin_protocol::java::client::play::{
+     CSelectAdvancementsTab, CSystemChatMessage, CUpdateAdvancements,
+@@ -217,11 +218,11 @@
+     }
+ }
+
+-static VANILLA_CONDITIONS_CACHE: std::sync::LazyLock<
++static CONDITIONS_CACHE: std::sync::LazyLock<
+     HashMap<(&'static Advancement, &'static str), Arc<predicate::CriterionConditions>>,
+ > = std::sync::LazyLock::new(|| {
+     let mut map = HashMap::new();
+-    for node in &ADVANCEMENT_TREE.nodes_vector {
++    for node in &advancement_tree().nodes_vector {
+         for crit in node.value.criteria_definitions {
+             let parsed = Arc::new(predicate::CriterionConditions::from(crit.conditions));
+             map.insert((node.value, crit.name), parsed);
+@@ -310,7 +311,7 @@
+     /// Registers active listeners for all incomplete criteria across all advancements.
+     pub fn register_all_listeners(&mut self) {
+         self.active_listeners.clear();
+-        for node in &ADVANCEMENT_TREE.nodes_vector {
++        for node in &advancement_tree().nodes_vector {
+             self.register_listeners(node.value);
+         }
+     }
+@@ -324,7 +325,7 @@
+             if !progress.is_done() {
+                 for criterion_def in advancement.criteria_definitions {
+                     if !progress.is_criterion_done(criterion_def.name) {
+-                        let conditions = VANILLA_CONDITIONS_CACHE
++                        let conditions = CONDITIONS_CACHE
+                             .get(&(advancement, criterion_def.name))
+                             .cloned()
+                             .unwrap_or_else(|| {
+@@ -346,7 +347,7 @@
+         } else {
+             // Not in progress map means 0 criteria completed: register all criteria
+             for criterion_def in advancement.criteria_definitions {
+-                let conditions = VANILLA_CONDITIONS_CACHE
++                let conditions = CONDITIONS_CACHE
+                     .get(&(advancement, criterion_def.name))
+                     .cloned()
+                     .unwrap_or_else(|| {
+@@ -452,7 +453,7 @@
+
+         self.progress.clear();
+         for (advancement_id, mut progress) in loaded_data {
+-            if let Some(advancement_ref) = Advancement::from_minecraft_name(&advancement_id) {
++            if let Some(advancement_ref) = find_advancement(&advancement_id) {
+                 progress.update(AdvancementRequirement::from_const(
+                     advancement_ref.requirements,
+                 ));
+@@ -468,7 +469,7 @@
+     }
+
+     fn mark_for_visibility_update(&mut self, advancement: &'static Advancement) {
+-        let node = ADVANCEMENT_TREE.get_node_from_id(&advancement.id);
++        let node = advancement_tree().get_node_from_id(&advancement.id);
+         if let Some(node) = node {
+             self.roots_to_update.insert(node.root());
+         }
+diff --git a/crates/pumpkin-core/src/net/java/play/mod.rs b/crates/pumpkin-core/src/net/java/play/mod.rs
+--- a/crates/pumpkin-core/src/net/java/play/mod.rs
++++ b/crates/pumpkin-core/src/net/java/play/mod.rs
+@@ -42,7 +42,7 @@
+ use pumpkin_data::item::Item;
+ use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::sound::{Sound, SoundCategory};
+-use pumpkin_data::{Advancement, Block, BlockDirection, translation};
++use pumpkin_data::{Block, BlockDirection, translation};
+ use pumpkin_inventory::InventoryError;
+ use pumpkin_inventory::merchant::merchant_screen_handler::MerchantScreenHandler;
+ use pumpkin_inventory::player::player_inventory::PlayerInventory;
+diff --git a/crates/pumpkin-core/src/net/java/play/seen_advancement.rs b/crates/pumpkin-core/src/net/java/play/seen_advancement.rs
+--- a/crates/pumpkin-core/src/net/java/play/seen_advancement.rs
++++ b/crates/pumpkin-core/src/net/java/play/seen_advancement.rs
+@@ -4,7 +4,9 @@
+ impl JavaClient {
+     pub fn handle_seen_advancement(&self, player: &Arc<Player>, packet: &SSeenAdvancement) {
+         if let SSeenAdvancement::OpenTab(tab) = packet {
+-            let advancement = Advancement::from_minecraft_name(&tab.to_string());
++            let advancement = pumpkin_data::advancement_data::advancement_tree()
++                .get_node_from_id(tab)
++                .map(|node| node.value);
+             if advancement.is_some() {
+                 player
+                     .advancements
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -11,7 +11,7 @@
+ use std::collections::BTreeMap;
+ use std::fmt::Display;
+ use std::hash::{Hash, Hasher};
+-use std::sync::Arc;
++use std::sync::{Arc, OnceLock};
+
+ #[derive(Clone)]
+ pub struct AdvancementDisplay {
+@@ -103,6 +103,7 @@
+     pub recipes: &'static [ItemRecipe],
+ }
+
++#[derive(Clone)]
+ pub struct AdvancementNode {
+     pub children: Vec<usize>,
+     pub parent: Option<usize>,
+@@ -132,7 +133,7 @@
+     pub fn root(&self) -> &AdvancementNode {
+         let mut advancement_node = self;
+         while let Some(parent) = &advancement_node.parent {
+-            advancement_node = &ADVANCEMENT_TREE.nodes_vector[*parent];
++            advancement_node = &advancement_tree().nodes_vector[*parent];
+         }
+         advancement_node
+     }
+@@ -157,7 +158,7 @@
+     }
+ }
+
+-#[derive(Default)]
++#[derive(Clone, Default)]
+ pub struct AdvancementTree {
+     pub nodes: BTreeMap<Identifier, usize>,
+     pub nodes_vector: Vec<AdvancementNode>,
+@@ -456,3 +457,90 @@
+     }
+ }
+ pub trait Criterion {}
++
++static INSTALLED_ADVANCEMENTS: OnceLock<AdvancementTree> = OnceLock::new();
++
++pub fn advancement_tree() -> &'static AdvancementTree {
++    INSTALLED_ADVANCEMENTS.get().unwrap_or(&ADVANCEMENT_TREE)
++}
++
++pub fn find_advancement(id: &str) -> Option<&'static Advancement> {
++    advancement_tree()
++        .get_node_from_id(&Identifier::parse(id).ok()?)
++        .map(|node| node.value)
++}
++
++/// Installs additional advancement nodes before players create their listeners.
++pub fn install_advancements(
++    mut additions: BTreeMap<Identifier, Advancement>,
++) -> Result<(), String> {
++    if additions.is_empty() {
++        return Ok(());
++    }
++    let mut tree = ADVANCEMENT_TREE.clone();
++    for (id, advancement) in &additions {
++        if tree.nodes.contains_key(id) {
++            return Err(format!("duplicate advancement {id}"));
++        }
++        if let Some(parent) = &advancement.parent
++            && !tree.nodes.contains_key(parent)
++            && !additions.contains_key(parent)
++        {
++            return Err(format!("advancement {id} requires unknown parent {parent}"));
++        }
++    }
++
++    while !additions.is_empty() {
++        let ready: Vec<_> = additions
++            .iter()
++            .filter(|(_, advance)| {
++                advance
++                    .parent
++                    .as_ref()
++                    .is_none_or(|parent| tree.nodes.contains_key(parent))
++            })
++            .map(|(id, _)| id.clone())
++            .collect();
++        if ready.is_empty() {
++            return Err(format!(
++                "advancement parent cycle in {}",
++                additions.keys().next().unwrap()
++            ));
++        }
++        for id in ready {
++            let mut advance = additions
++                .remove(&id)
++                .expect("entry selected from additions");
++            let index = tree.nodes_vector.len();
++            let parent = advance
++                .parent
++                .as_ref()
++                .and_then(|parent| tree.get_idx(parent));
++            if let Some(parent) = parent {
++                if let (Some(parent_display), Some(display)) =
++                    (tree.nodes_vector[parent].value.display, advance.display)
++                {
++                    let mut display = display.clone();
++                    display.x = parent_display.x + 1.0;
++                    display.y = tree
++                        .nodes_vector
++                        .iter()
++                        .filter_map(|node| node.value.display)
++                        .filter(|candidate| candidate.x == display.x)
++                        .fold(parent_display.y, |y, candidate| y.max(candidate.y + 1.0));
++                    advance.display = Some(Box::leak(Box::new(display)));
++                }
++                tree.nodes_vector[parent].add_child(index);
++                tree.tasks.push(index);
++            } else {
++                tree.roots.push(index);
++            }
++            tree.nodes.insert(id, index);
++            tree.nodes_vector
++                .push(AdvancementNode::new(Box::leak(Box::new(advance)), parent));
++        }
++    }
++    INSTALLED_ADVANCEMENTS
++        .set(tree)
++        .map_err(|_| "advancements already installed".into())
++}

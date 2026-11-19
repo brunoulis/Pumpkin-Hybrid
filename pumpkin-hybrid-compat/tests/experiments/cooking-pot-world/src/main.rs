@@ -1,3 +1,4 @@
+mod advancements;
 #[path = "../../../../host/src/server/aot_plugins.rs"]
 mod aot_plugins;
 mod biomes;
@@ -565,6 +566,7 @@ async fn run() -> Result<()> {
     let mut custom_dimensions = Vec::new();
     let mut feature_overrides = Vec::new();
     let mut structure_set_jars = Vec::new();
+    let mut advancement_jars = Vec::new();
     let mut biome_tag_jars = Vec::new();
     let mut block_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
@@ -603,6 +605,7 @@ async fn run() -> Result<()> {
         block_tag_jars.push((jar.clone(), worldgen.block_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
         structure_set_jars.push((jar.clone(), worldgen.structure_sets));
+        advancement_jars.push((jar.clone(), worldgen.advancements));
         feature_overrides.push((jar, worldgen.placed_features));
     }
     if !block_loot_tables.is_empty() {
@@ -683,6 +686,7 @@ async fn run() -> Result<()> {
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
+    advancements::install(advancement_jars)?;
     Block::freeze_dynamic_registry();
     let _world_lock = serve::prepare_world(
         &config.basic,

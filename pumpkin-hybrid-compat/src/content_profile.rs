@@ -437,6 +437,12 @@ impl ContentProfile {
                                 .into_iter()
                                 .map(|set| ("structure_set", set.name)),
                         )
+                        .chain(
+                            worldgen
+                                .advancements
+                                .into_keys()
+                                .map(|id| ("advancement", id)),
+                        )
                         .chain(worldgen.dimensions.into_iter().flat_map(|dimension| {
                             [
                                 Some(("dimension", dimension.name)),
@@ -1220,6 +1226,51 @@ mod tests {
             error
                 .to_string()
                 .contains("función de densidad desconocida minecraft:terrain_library/ridge"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn discovers_fabric_location_advancement() {
+        let root = tempfile::tempdir().unwrap();
+        let mods = root.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar = mods.join("travel.jar");
+        let write = |predicate: serde_json::Value| {
+            let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+            for (name, value) in [
+                (
+                    "fabric.mod.json",
+                    serde_json::json!({"schemaVersion":1,"id":"travel","version":"1"}),
+                ),
+                (
+                    "data/travel/advancement/end/visit.json",
+                    serde_json::json!({
+                        "parent":"minecraft:end/enter_end_gateway",
+                        "criteria":{"visit":{"trigger":"minecraft:location","conditions":{
+                            "player":{"type":"minecraft:location_check","predicate":predicate}
+                        }}}
+                    }),
+                ),
+            ] {
+                archive
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                serde_json::to_writer(&mut archive, &value).unwrap();
+            }
+            archive.finish().unwrap();
+        };
+        let profile = ContentProfile::load().unwrap();
+        write(serde_json::json!({"biomes":"#travel:where","dimension":"minecraft:the_end"}));
+        let plan = profile.resolve(root.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/travel.jar")]);
+        write(serde_json::json!({"biomes":"#travel:where","structures":"minecraft:end_city"}));
+        let error = profile.resolve(root.path(), None, false).err().unwrap();
+        assert!(error.to_string().contains("structures"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("data/travel/advancement/end/visit.json"),
             "{error}"
         );
     }

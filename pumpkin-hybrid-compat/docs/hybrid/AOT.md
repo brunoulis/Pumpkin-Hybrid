@@ -923,4 +923,12 @@ Se abrió además una copia de un mundo creado por el host anterior con Clumps, 
 
 La traza del cliente mostró que una actualización de vista de la dimensión anterior podía llegar después del nuevo centro. Se protegieron las actualizaciones de vista, los movimientos del cliente y las entregas por lotes durante el cambio. La sonda esperó al chunk central y a la posición final en cada salto. En **48 cambios consecutivos** entre el Overworld y el End, el cliente aceptó todos los chunks centrales con cero descartes por distancia. La prueba cubrió transiciones secuenciales. Si coinciden dos cambios del mismo jugador, la transferencia en curso tiene prioridad.
 
-El script de construcción fija ahora `f38758a86` y aplica el [parche del host](experiments/upstream-f38758a86.patch) en un checkout aislado. La revisión nueva lee los JSON de avances de datapacks. Para Nullscape todavía falta conectarlos con el registro visible para el jugador y otorgar el criterio por bioma.
+El script de construcción fija `f38758a86` y aplica el [parche del host](experiments/upstream-f38758a86.patch) en un checkout aislado.
+
+## Avances de ubicación en JARs Fabric
+
+El lanzador descubre `data/<namespace>/advancement/` y valida los criterios antes de arrancar. El host resuelve IDs, etiquetas de biomas y padres, y añade los avances al árbol y los listeners que Pumpkin usa para otorgar y guardar el progreso. El contrato admite `minecraft:location` con un bioma o una etiqueta y una dimensión opcional, `minecraft:impossible`, grupos de criterios y recompensas de experiencia. Admite iconos de ítem y textos con `translate`. Las definiciones se cargan al iniciar el servidor.
+
+En el ensayo se conservó intacto `data/nullscape/advancement/root.json` del JAR publicado de Nullscape 2.0.1. Un JAR de prueba fijó el End al bioma `nullscape:infestation` y la etiqueta del avance incluyó ese bioma. El selector comprobó que el avance seguía incompleto en el Overworld. Tras viajar al End, un cliente Fabric 26.3 recibió el avance «Desolation» y la partida guardó el criterio `nullscape`. En el segundo arranque, con el JAR de prueba renombrado y `PATH` vacío, se conservó la misma fecha de obtención y FreshGreeting reutilizó su módulo nativo. El proceso del servidor funcionó sin JVM.
+
+El inventario del JAR completo de Nullscape ahora llega a `data/nullscape/function/link_rift/position_other_side.mcfunction`, línea 8. Aún falta admitir esa macro y verificar las demás funciones y recursos del JAR completo.

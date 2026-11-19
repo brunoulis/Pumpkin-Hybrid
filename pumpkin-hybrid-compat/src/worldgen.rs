@@ -7,6 +7,7 @@ use std::{
 };
 use zip::ZipArchive;
 
+mod advancements;
 mod ambient;
 mod biomes;
 mod density;
@@ -17,6 +18,10 @@ mod overlays;
 mod spawns;
 mod structure_sets;
 mod tags;
+pub use advancements::{
+    Criterion as AdvancementCriterion, FabricAdvancement, Frame as AdvancementFrame,
+    PlayerCondition as AdvancementPlayerCondition,
+};
 pub use biomes::{FabricBiome, TemperatureModifier};
 pub use density::{
     Axis as DensityAxis, Binary, CompiledNoiseRouter, DensityNode, DistanceMetric,
