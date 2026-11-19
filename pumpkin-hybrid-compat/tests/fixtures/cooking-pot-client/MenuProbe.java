@@ -13,12 +13,31 @@ public final class MenuProbe implements ClientModInitializer {
     private static final BlockPos POS = new BlockPos(1, 150, 1);
     private static final Identifier POT = Identifier.parse("farmersdelight:cooking_pot");
     private static final Identifier RICE = Identifier.parse("farmersdelight:cooked_rice");
+    private static final BlockPos GENERATOR_POS = new BlockPos(9, 150, 1);
+    private static final Identifier GENERATOR = Identifier.parse("techreborn:solid_fuel_generator");
     private int stage;
     private int ticks;
+    private boolean sawGenerator;
+    private boolean loadedLocalChunk;
 
     public void onInitializeClient() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             var player = client.player;
+            if (!loadedLocalChunk && player != null && client.level != null
+                && client.level.hasChunkAt(player.blockPosition())) {
+                System.out.println("PUMPKIN_PROBE_CHUNK_READY");
+                loadedLocalChunk = true;
+            }
+            if (!sawGenerator && client.level != null) {
+                var state = client.level.getBlockState(GENERATOR_POS);
+                var entity = client.level.getBlockEntity(GENERATOR_POS);
+                if (GENERATOR.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()))
+                    && state.toString().contains("active=true") && entity != null
+                    && GENERATOR.equals(BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()))) {
+                    System.out.println("TECH_REBORN_GENERATOR_CLIENT_READY " + state);
+                    sawGenerator = true;
+                }
+            }
             if (stage == 3 || player == null || client.level == null || client.gameMode == null
                 || player.distanceToSqr(Vec3.atCenterOf(POS)) > 16) return;
             if (stage <= 1 && player.containerMenu == player.inventoryMenu && ++ticks % 20 == 0 && POT.equals(BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(POS).getBlock()))) {

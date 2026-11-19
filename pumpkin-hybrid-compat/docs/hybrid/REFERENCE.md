@@ -180,3 +180,9 @@ Se probaron tres generadores de combustible sólido sin máquinas conectadas en 
 El bytecode de `SolidFuelGeneratorBlockEntity.tick` llama primero a `PowerAcceptorBlockEntity.tick` de Reborn Core. Después comprueba el espacio para la producción de energía. Con combustible activo puede descontar un tick y producir energía. También puede consumir el siguiente combustible. Este contrato sirve para probar la traducción del generador aislado. La transferencia, los recipientes de combustible, la interfaz y la red de máquinas requieren casos propios.
 
 En un segundo ensayo, un generador con un tick de combustión y 9.990 unidades produjo 10 y llegó a 10.000. Sin combustible de reserva puso ambos contadores a cero. Con otro carbón, lo consumió y restauró los contadores a 400 en el mismo tick. Un generador frío y lleno también consumió el primer carbón y quedó pausado en 400. El valor de combustión `-1` se conservó al probarlo con espacio y un carbón en la ranura. [Traducción AOT](AOT.md#generador-de-combustible-sólido)
+
+Un cubo de lava produjo `BurnTime:5000` y dejó un cubo vacío al cargarse. En el siguiente tick bajó a 4.999 y añadió 10 unidades de energía. El generador con 9.995 unidades y dos ticks de combustible mantuvo ambos valores, pero cambió `active` de falso a verdadero porque quedaba espacio en el búfer.
+
+### Transferencia a la unidad de baja tensión
+
+Se compararon un generador pegado a `techreborn:low_voltage_su[facing=east]` y otro separado por un bloque de `techreborn:tin_cable`. Ambos empezaron con un carbón y sin energía. En el tick 2 la conexión directa dejó 10 unidades en el generador y cero en el depósito. Con cable, las 10 unidades ya estaban en el depósito. En el tick 6 la conexión directa tenía 10 en el generador y 40 en el depósito, mientras que con cable tenía cero y 50. El transporte directo y el transporte por cable necesitan pruebas de orden distintas al integrarse en Pumpkin.

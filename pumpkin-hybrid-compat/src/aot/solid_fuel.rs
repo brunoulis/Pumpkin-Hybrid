@@ -12,6 +12,9 @@ use std::{
     sync::Arc,
 };
 
+mod nbt;
+pub use nbt::GeneratorFuel;
+
 const CLASS: &str = "techreborn/blockentity/generator/basic/SolidFuelGeneratorBlockEntity";
 const ENTRY: &str = "techreborn/blockentity/generator/basic/SolidFuelGeneratorBlockEntity.class";
 const HASH: &str = "a0bf856fc29f68f057fd8bc2f8c32cd56b256b1462b96966f6d03e65c5f037b9";
@@ -26,11 +29,13 @@ pub struct GeneratorTick {
     pub total_burn_time: i32,
     pub produced: i32,
     pub consume_fuel: bool,
+    pub active: Option<bool>,
 }
 
 pub struct PreparedSolidFuel {
     tick: Tick,
     _library: libloading::Library,
+    fuel_divisor: i32,
     pub module: PathBuf,
     pub cache_hit: bool,
 }
@@ -46,8 +51,8 @@ impl PreparedSolidFuel {
         generation: i32,
         fuel_time: i32,
     ) -> GeneratorTick {
-        let mut output = [0; 3];
-        // SAFETY: The generated symbol writes three i32s synchronously to the provided buffer.
+        let mut output = [0; 4];
+        // SAFETY: The generated symbol writes four i32s synchronously to the provided buffer.
         let consume_fuel = unsafe {
             (self.tick)(
                 burn_time,
@@ -58,18 +63,19 @@ impl PreparedSolidFuel {
                 output.as_mut_ptr(),
             )
         } != 0;
-        let [burn_time, total_burn_time, produced] = output;
+        let [burn_time, total_burn_time, produced, active] = output;
         GeneratorTick {
             burn_time,
             total_burn_time,
             produced,
             consume_fuel,
+            active: (active >= 0).then_some(active != 0),
         }
     }
 }
 
 pub fn prepare_solid_fuel(jar: &Path, cache: &Path) -> Result<PreparedSolidFuel> {
-    let ((library, tick), module, cache_hit) = prepare_cached(
+    let ((library, tick, fuel_divisor), module, cache_hit) = prepare_cached(
         jar,
         cache,
         include_bytes!("solid_fuel.rs"),
@@ -83,19 +89,40 @@ pub fn prepare_solid_fuel(jar: &Path, cache: &Path) -> Result<PreparedSolidFuel>
             Ok(class)
         },
         emit,
-        |path, _| {
+        |path, class| {
             let library = native::load_library(path)?;
             // SAFETY: emit defines this exported symbol and its C ABI.
             let tick = unsafe { *library.get::<Tick>(SYMBOL.as_bytes())? };
-            Ok((library, tick))
+            Ok((library, tick, fuel_divisor(class)?))
         },
     )?;
     Ok(PreparedSolidFuel {
         tick,
         _library: library,
+        fuel_divisor,
         module,
         cache_hit,
     })
+}
+
+fn fuel_divisor(class_bytes: &[u8]) -> Result<i32> {
+    use Opcode::*;
+    let class = cafebabe::parse_class(class_bytes)?;
+    let method = class
+        .methods
+        .iter()
+        .find(|method| method.name == "getItemBurnTime")
+        .ok_or("Tech Reborn: falta getItemBurnTime")?;
+    let body = bytecode::code_body(method)?;
+    let code = &body
+        .bytecode
+        .as_ref()
+        .ok_or("Tech Reborn: falta el bytecode del combustible")?
+        .opcodes;
+    match code.as_slice() {
+        [.., (15, Iconst4), (16, Idiv), (17, Ireturn)] => Ok(4),
+        _ => Err(format!("{CLASS}.getItemBurnTime@15: divisor incompatible").into()),
+    }
 }
 
 fn lower(class_bytes: &[u8]) -> Result<i64> {
@@ -123,6 +150,8 @@ fn lower(class_bytes: &[u8]) -> Result<i64> {
         (67, matches!(at(67), Some(Isub))),
         (111, matches!(at(111), Some(Ifne(150)))),
         (148, matches!(at(148), Some(Ifle(113)))),
+        (130, matches!(at(130), Some(Iconst0))),
+        (256, matches!(at(256), Some(Iconst1))),
         (
             87,
             matches!(at(87), Some(Invokevirtual(method)) if method.name_and_type.name == "addEnergy"),
@@ -193,9 +222,26 @@ fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     let fuel_valid = builder.ins().icmp_imm_s(IntCC::SignedGreaterThan, fuel, 0);
     let consumed = builder.ins().band(refuel, fuel_valid);
     let consumed = builder.ins().uextend(types::I32, consumed);
+    // The original tick calls updateState when blocked or checking for new fuel.
+    let blocked = builder.ins().icmp_imm_s(IntCC::Equal, room, 0);
+    let update_active = builder.ins().bor(blocked, refuel);
+    let produced_long = builder.ins().sextend(types::I64, produced);
+    let free_after = builder.ins().isub(free, produced_long);
+    let has_space = builder
+        .ins()
+        .icmp_imm_s(IntCC::SignedGreaterThan, free_after, 0);
+    let has_fuel = builder
+        .ins()
+        .icmp_imm_s(IntCC::SignedGreaterThan, next_burn, 0);
+    let active = builder.ins().band(has_space, has_fuel);
+    let active = builder.ins().uextend(types::I32, active);
+    let unchanged = builder.ins().iconst(types::I32, -1);
+    let active = builder.ins().select(update_active, active, unchanged);
+
     builder.ins().store(MemFlagsData::new(), next_burn, out, 0);
     builder.ins().store(MemFlagsData::new(), next_total, out, 4);
     builder.ins().store(MemFlagsData::new(), produced, out, 8);
+    builder.ins().store(MemFlagsData::new(), active, out, 12);
     builder.ins().return_(&[consumed]);
     builder.seal_all_blocks();
     builder.finalize(config);
@@ -217,25 +263,26 @@ mod tests {
         assert!(!generator.cache_hit);
         let cases = [
             // burn, total, energy, next fuel, next burn, next total, energy delta, consumes fuel
-            (0, 0, 0, 400, 400, 400, 0, true),
-            (400, 400, 0, 0, 399, 400, 10, false),
-            (399, 400, 10, 0, 398, 400, 10, false),
-            (2, 1600, 9995, 0, 2, 1600, 0, false),
-            (0, 0, 0, 0, 0, 0, 0, false),
-            (1, 400, 9990, 0, 0, 0, 10, false),
-            (1, 400, 9990, 400, 400, 400, 10, true),
-            (0, 0, 10000, 400, 400, 400, 0, true),
-            (-1, 400, 40, 400, -1, 400, 0, false),
+            (0, 0, 0, 400, 400, 400, 0, true, Some(true)),
+            (400, 400, 0, 0, 399, 400, 10, false, None),
+            (399, 400, 10, 0, 398, 400, 10, false, None),
+            (2, 1600, 9995, 0, 2, 1600, 0, false, Some(true)),
+            (0, 0, 0, 0, 0, 0, 0, false, Some(false)),
+            (1, 400, 9990, 0, 0, 0, 10, false, Some(false)),
+            (1, 400, 9990, 400, 400, 400, 10, true, Some(false)),
+            (0, 0, 10000, 400, 400, 400, 0, true, Some(false)),
+            (-1, 400, 40, 400, -1, 400, 0, false, None),
         ];
         let warm = prepare_solid_fuel(&jar, cache.path()).unwrap();
         assert!(warm.cache_hit);
         assert_eq!(warm.module, generator.module);
-        for (burn, total, energy, fuel, next, next_total, produced, consumed) in cases {
+        for (burn, total, energy, fuel, next, next_total, produced, consumed, active) in cases {
             let want = GeneratorTick {
                 burn_time: next,
                 total_burn_time: next_total,
                 produced,
                 consume_fuel: consumed,
+                active,
             };
             assert_eq!(generator.tick(burn, total, 10000 - energy, 10, fuel), want);
             assert_eq!(warm.tick(burn, total, 10000 - energy, 10, fuel), want);

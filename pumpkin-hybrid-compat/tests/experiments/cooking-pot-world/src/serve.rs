@@ -14,7 +14,12 @@ use pumpkin_util::math::position::BlockPos;
 
 use super::{add_pot, load_test_chunk};
 
-pub async fn run(mut config: PumpkinConfig, block: &'static Block, port: u16) -> Result<()> {
+pub async fn run(
+    mut config: PumpkinConfig,
+    block: &'static Block,
+    generator: Option<&'static Block>,
+    port: u16,
+) -> Result<()> {
     let payload = registry_payload()?;
     println!(
         "Fabric registry payload from Pumpkin ({} bytes)",
@@ -52,6 +57,9 @@ pub async fn run(mut config: PumpkinConfig, block: &'static Block, port: u16) ->
     }
     add_pot(&world, block, 1, true, 99);
     add_pot(&world, block, 3, false, 9);
+    if let Some(generator) = generator {
+        super::generator::seed(&world, generator);
+    }
     println!("FABRIC_EXPERIMENT_READY");
     app.start().await;
     Ok(())

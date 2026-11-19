@@ -18,7 +18,7 @@ pub use cooking_pot::{
 };
 pub use homes::{PreparedHomes, prepare_homes};
 pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
-pub use solid_fuel::{GeneratorTick, PreparedSolidFuel, prepare_solid_fuel};
+pub use solid_fuel::{GeneratorFuel, GeneratorTick, PreparedSolidFuel, prepare_solid_fuel};
 pub use world_spawn::{PreparedWorldSpawn, WorldSpawnAction, prepare_world_spawn};
 
 use crate::Result;

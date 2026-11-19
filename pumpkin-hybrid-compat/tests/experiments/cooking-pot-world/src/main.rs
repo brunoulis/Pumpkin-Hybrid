@@ -1,3 +1,4 @@
+mod generator;
 mod menu;
 mod serve;
 
@@ -207,9 +208,15 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1);
-    let usage = "cooking-pot-world-test <JAR original> [--reload | --serve <puerto>]";
+    let mut args = std::env::args_os().skip(1).peekable();
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--reload | --serve <puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
+    let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
+        args.next();
+        Some(PathBuf::from(args.next().ok_or(usage)?))
+    } else {
+        None
+    };
     let (reload, port) = match args.next() {
         None => (false, None),
         Some(flag) if flag == "--reload" && args.next().is_none() => (true, None),
@@ -256,8 +263,7 @@ async fn main() -> Result<()> {
         })?;
     }
     let block = Block::link_dynamic_item(POT_ID, Item::from_registry_key(POT_ID).unwrap().id)?;
-    Item::freeze_dynamic_registry();
-    register_dynamic_block_entities(vec![DynamicBlockEntityRegistration {
+    let mut entities = vec![DynamicBlockEntityRegistration {
         block,
         id: POT_ID,
         create: |nbt, position| {
@@ -265,7 +271,17 @@ async fn main() -> Result<()> {
             data.put_string("id", POT_ID.to_owned());
             Arc::new(FixturePot::from_nbt(&data, position))
         },
-    }])?;
+    }];
+    let generator = if let Some(jar) = generator_jar {
+        let registration = generator::register(&jar)?;
+        let block = registration.block;
+        entities.push(registration);
+        Some(block)
+    } else {
+        None
+    };
+    Item::freeze_dynamic_registry();
+    register_dynamic_block_entities(entities)?;
     Block::freeze_dynamic_registry();
 
     let mut config = PumpkinConfig::load(&std::env::current_dir()?);
@@ -280,7 +296,7 @@ async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);
     if let Some(port) = port {
-        return serve::run(config, block, port).await;
+        return serve::run(config, block, generator, port).await;
     }
     let server = Server::new(
         config.basic,
@@ -316,9 +332,15 @@ async fn main() -> Result<()> {
             Some(5)
         );
         assert_eq!(cooled.get_int("CookTime"), Some(7));
+        if let Some(generator) = generator {
+            generator::assert_tick(&world, generator, 1);
+        }
         server.tick_worlds();
         assert_eq!(read_pot(&world, hot).get_int("CookTime"), Some(1));
         assert_eq!(read_pot(&world, cold).get_int("CookTime"), Some(5));
+        if let Some(generator) = generator {
+            generator::assert_tick(&world, generator, 2);
+        }
         world.set_block_state(&cold, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
         assert!(world.get_block_entity(&cold).is_none());
         println!("WORLD_RELOAD_AND_REPLACEMENT_OK {served}");
@@ -327,7 +349,13 @@ async fn main() -> Result<()> {
     }
     let hot = add_pot(&world, block, 1, true, 99);
     let cold = add_pot(&world, block, 3, false, 9);
+    if let Some(generator) = generator {
+        generator::seed(&world, generator);
+    }
     server.tick_worlds();
+    if let Some(generator) = generator {
+        generator::assert_tick(&world, generator, 1);
+    }
     let served = read_pot(&world, hot);
     let cooled = read_pot(&world, cold);
     assert_eq!(served.get_string("id"), Some(POT_ID));
