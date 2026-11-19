@@ -1,6 +1,7 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
+    sync::Arc,
 };
 
 use pumpkin_data::{
@@ -53,6 +54,7 @@ use pumpkin_world::{
                 simple_block::SimpleBlockFeature,
                 simple_random_selector::SimpleRandomFeature,
                 spring_feature::BlockWrapper,
+                template::{TemplateBlocks, TemplateFeature},
                 vegetation_patch::VegetationPatchFeature,
             },
             placed_features::{
@@ -73,6 +75,7 @@ use pumpkin_world::{
 };
 
 mod ore;
+mod template;
 mod tree;
 
 fn vertical_anchor(anchor: VerticalAnchor) -> YOffset {
@@ -594,6 +597,7 @@ struct FeatureSources {
 struct Compiler<'a> {
     definitions: BTreeMap<&'a str, &'a FabricConfiguredFeature>,
     keys: BTreeMap<&'a str, Key>,
+    templates: BTreeMap<String, (String, Arc<TemplateBlocks>)>,
 }
 
 impl Compiler<'_> {
@@ -724,6 +728,21 @@ impl Compiler<'_> {
                         .collect::<Result<_>>()?,
                 })
             }
+            FeatureDefinition::Template { templates } => {
+                ConfiguredFeature::Template(TemplateFeature {
+                    templates: templates
+                        .iter()
+                        .map(|entry| {
+                            let (fingerprint, blocks) = &self.templates[&entry.data.id];
+                            sources.hash.push_str(fingerprint);
+                            Weighted {
+                                data: template::entry(&entry.data, blocks.clone()),
+                                weight: entry.weight,
+                            }
+                        })
+                        .collect(),
+                })
+            }
             FeatureDefinition::SimpleBlock {
                 to_place,
                 schedule_tick,
@@ -840,10 +859,35 @@ pub(super) fn install(
         Vec<FabricPlacedFeature>,
         BTreeMap<String, FabricConfiguredFeature>,
     )>,
+    structure_templates: &HashMap<String, Arc<[u8]>>,
 ) -> Result<BTreeMap<String, (Key, String)>> {
+    let mut template_ids = BTreeSet::new();
+    let mut record = |kind, id: &str| {
+        if kind == "structure_template" {
+            template_ids.insert(id.to_owned());
+        }
+    };
+    for (_, entries, definitions) in &jars {
+        for entry in entries {
+            entry.definition.visit_references(&mut record);
+        }
+        for entry in definitions.values() {
+            entry.definition.visit_references(&mut record);
+        }
+    }
+    let templates = template_ids
+        .into_iter()
+        .map(|id| {
+            let bytes = structure_templates.get(&id).map(Arc::as_ref);
+            let compiled = template::compile(&id, bytes)
+                .map_err(|error| format!("structure_template {id}: {error}"))?;
+            Ok((id, compiled))
+        })
+        .collect::<Result<_>>()?;
     let mut compiler = Compiler {
         definitions: BTreeMap::new(),
         keys: BTreeMap::new(),
+        templates,
     };
     for (jar, entries, definitions) in &jars {
         for (id, definition) in definitions {

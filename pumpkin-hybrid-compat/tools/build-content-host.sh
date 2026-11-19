@@ -31,6 +31,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-ore-replacement
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-named-vegetation.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-simple-random.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-biased-heights.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-template-features.patch"
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 printf '%s\n' "$target/debug/cooking-pot-world-test"

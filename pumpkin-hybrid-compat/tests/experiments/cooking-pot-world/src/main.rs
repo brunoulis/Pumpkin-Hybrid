@@ -680,7 +680,7 @@ async fn run() -> Result<()> {
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
-    let placed_features = placed_features::install(feature_overrides)?;
+    let placed_features = placed_features::install(feature_overrides, &structure_templates)?;
     let saved_structure_sets = structure_sets::install(structure_set_jars)?;
     let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
     registry_tags::install_biomes(biome_tag_jars)?;

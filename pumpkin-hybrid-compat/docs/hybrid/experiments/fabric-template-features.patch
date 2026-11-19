@@ -1,0 +1,121 @@
+diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+index cdede78..a785757 100644
+--- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+@@ -63,6 +63,7 @@ use super::features::{
+     seagrass::SeagrassFeature,
+     simple_block::SimpleBlockFeature,
+     simple_random_selector::SimpleRandomFeature,
++    template::TemplateFeature,
+     single_block_pillar::SingleBlockPillarFeature,
+     spring_feature::SpringFeatureFeature,
+     stepped_column_cluster::SteppedColumnClusterFeature,
+@@ -100,6 +101,7 @@ pub static BONE_MEAL_FEATURES: LazyLock<
+
+ pub enum ConfiguredFeature {
+     NoOp,
++    Template(TemplateFeature),
+     Tree(Box<TreeFeature>),
+     FallenTree(FallenTreeFeature),
+     Flower(RandomPatchFeature),
+@@ -537,6 +539,7 @@ impl ConfiguredFeature {
+                 feature.generate(chunk, block_registry, random, pos)
+             }
+             Self::NoOp => false,
++            Self::Template(feature) => feature.generate(chunk, random, pos),
+         }
+     }
+ }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/mod.rs b/crates/pumpkin-world/src/generation/feature/features/mod.rs
+index b566437..909f8c7 100644
+--- a/crates/pumpkin-world/src/generation/feature/features/mod.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/mod.rs
+@@ -50,6 +50,7 @@ pub mod sea_pickle;
+ pub mod seagrass;
+ pub mod simple_block;
+ pub mod simple_random_selector;
++pub mod template;
+ pub mod single_block_pillar;
+ pub mod spring_feature;
+ pub mod stepped_column_cluster;
+diff --git a/crates/pumpkin-world/src/generation/feature/features/template.rs b/crates/pumpkin-world/src/generation/feature/features/template.rs
+new file mode 100644
+index 0000000..89218fc
+--- /dev/null
++++ b/crates/pumpkin-world/src/generation/feature/features/template.rs
+@@ -0,0 +1,62 @@
++use std::sync::Arc;
++
++use pumpkin_data::{BlockState, Mirror, Rotation};
++use pumpkin_util::{
++    math::{
++        pool::{Pool, Weighted},
++        position::BlockPos,
++        vector3::Vector3,
++    },
++    random::{RandomGenerator, RandomImpl},
++};
++
++use crate::generation::{proto_chunk::GenerationCache, structure::template::StructureTemplate};
++
++pub struct TemplateBlocks {
++    pub size: Vector3<i32>,
++    pub blocks: Vec<(Vector3<i32>, usize)>,
++    pub palette: Vec<[&'static BlockState; 4]>,
++}
++
++pub struct TemplateEntry {
++    pub blocks: Arc<TemplateBlocks>,
++    pub rotations: Vec<Rotation>,
++}
++
++pub struct TemplateFeature {
++    pub templates: Vec<Weighted<TemplateEntry>>,
++}
++
++impl TemplateFeature {
++    pub fn generate<T: GenerationCache>(
++        &self,
++        chunk: &mut T,
++        random: &mut RandomGenerator,
++        pos: BlockPos,
++    ) -> bool {
++        let Some(entry) = Pool::get(&self.templates, random) else {
++            return false;
++        };
++        let template = &entry.blocks;
++        let rotation =
++            entry.rotations[random.next_bounded_i32(entry.rotations.len() as i32) as usize];
++        // Vanilla samples its palette even when the template has only one.
++        random.next_bounded_i32(1);
++
++        let (x, z) = rotation.rotate_offset(-template.size.x / 2, -template.size.z / 2);
++        let origin = pos.0 + Vector3::new(x, 0, z);
++        for &(relative, index) in &template.blocks {
++            let offset = StructureTemplate::transform_block_pos(
++                relative,
++                Mirror::None,
++                rotation,
++                Vector3::new(0, 0, 0),
++            );
++            chunk.set_block_state(
++                &(origin + offset),
++                template.palette[index][rotation as usize],
++            );
++        }
++        true
++    }
++}
+diff --git a/crates/pumpkin-world/src/lighting/engine.rs b/crates/pumpkin-world/src/lighting/engine.rs
+index 7b05c8e..21d20e1 100644
+--- a/crates/pumpkin-world/src/lighting/engine.rs
++++ b/crates/pumpkin-world/src/lighting/engine.rs
+@@ -616,7 +616,7 @@ impl SkyLightPropagator {
+             for x in start_x..end_x {
+                 let chunk_x = x >> 4;
+                 let lx = (x - start_x) as usize;
+-                let top_y = cache.get_top_y(&HeightMap::WorldSurface, x, z);
++                let top_y = cache.get_top_y(&HeightMap::WorldSurface, x, z) - 1;
+                 surface_heights[lx * 18 + lz] = top_y;
+                 if top_y > max_top_y {
+                     max_top_y = top_y;

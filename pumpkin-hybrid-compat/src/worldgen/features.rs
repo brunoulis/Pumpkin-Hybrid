@@ -58,6 +58,10 @@ pub enum FeatureDefinition {
         alias = "simple_random_selector"
     )]
     SimpleRandomSelector { features: Vec<PlacedSource> },
+    #[serde(rename = "minecraft:template", alias = "template")]
+    Template {
+        templates: Vec<Weighted<TemplateEntry>>,
+    },
     #[serde(rename = "minecraft:simple_block", alias = "simple_block")]
     SimpleBlock {
         to_place: StateProvider,
@@ -90,6 +94,25 @@ pub enum FeatureDefinition {
 // Minecraft's no-op codec ignores the contents of its configuration.
 #[derive(Deserialize)]
 pub struct EmptyFeature {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateEntry {
+    pub id: String,
+    pub rotations: Option<Vec<TemplateRotation>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateRotation {
+    None,
+    #[serde(rename = "clockwise_90")]
+    Clockwise90,
+    #[serde(rename = "180")]
+    HalfTurn,
+    #[serde(rename = "counterclockwise_90")]
+    CounterClockwise90,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -522,6 +545,15 @@ impl FeatureDefinition {
                     entry.validate()?;
                 }
             }
+            Self::Template { templates } => {
+                validate_weights(templates.iter().map(|entry| entry.weight))?;
+                for entry in templates {
+                    entry.data.id = resource_id(&entry.data.id)?;
+                    if entry.data.rotations.as_ref().is_some_and(Vec::is_empty) {
+                        return Err("template: rotations requiere al menos una rotación".into());
+                    }
+                }
+            }
             Self::SimpleBlock { to_place, .. } => to_place.validate()?,
             Self::BlockColumn {
                 layers,
@@ -592,6 +624,11 @@ impl FeatureDefinition {
                     entry.visit_references(visit);
                 }
             }
+            Self::Template { templates } => {
+                for entry in templates {
+                    visit("structure_template", &entry.data.id);
+                }
+            }
             _ => {}
         }
     }
@@ -601,6 +638,48 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_weighted_template_references_and_rejects_invalid_selection() {
+        let input = json!({
+            "type": "minecraft:template",
+            "templates": [
+                {"weight": 2, "data": {"id": "example:spikes/main"}},
+                {"weight": 1, "data": {"id": "other", "rotations": ["none", "clockwise_90", "180", "counterclockwise_90"]}}
+            ]
+        });
+        let mut feature: FeatureDefinition = serde_json::from_value(input.clone()).unwrap();
+        feature.validate().unwrap();
+        let mut refs = Vec::new();
+        feature.visit_references(&mut |registry, id| refs.push((registry, id.to_owned())));
+        assert_eq!(
+            refs,
+            [
+                ("structure_template", "example:spikes/main".to_owned()),
+                ("structure_template", "minecraft:other".to_owned()),
+            ]
+        );
+        let mut invalid = input.clone();
+        invalid["templates"][0]["data"]["rotations"] = json!([]);
+        let mut feature: FeatureDefinition = serde_json::from_value(invalid).unwrap();
+        assert!(
+            feature
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("rotations")
+        );
+        let mut invalid = input;
+        invalid["templates"][0]["weight"] = json!(i32::MAX);
+        let mut feature: FeatureDefinition = serde_json::from_value(invalid).unwrap();
+        assert!(
+            feature
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("weight")
+        );
+    }
 
     #[test]
     fn reads_replaceable_and_world_bounds_with_clamped_offsets() {
