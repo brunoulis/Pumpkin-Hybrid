@@ -14,6 +14,7 @@ mod fabric;
 mod functions;
 mod material;
 mod overlays;
+mod spawns;
 mod tags;
 pub use biomes::{FabricBiome, TemperatureModifier};
 pub use density::{
@@ -26,6 +27,7 @@ pub use fabric::{
 };
 pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};
+pub use spawns::{MobSpawns, SpawnCategory};
 pub use tags::{TagDefinition, TagEntry};
 
 const NAMESPACE: &str = "everyminingdimension";

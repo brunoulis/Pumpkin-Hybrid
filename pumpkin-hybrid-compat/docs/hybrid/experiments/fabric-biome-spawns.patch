@@ -1,0 +1,339 @@
+diff --git a/crates/pumpkin-core/src/world/natural_spawner.rs b/crates/pumpkin-core/src/world/natural_spawner.rs
+--- a/crates/pumpkin-core/src/world/natural_spawner.rs
++++ b/crates/pumpkin-core/src/world/natural_spawner.rs
+@@ -7,6 +7,7 @@
+ use crossbeam::atomic::AtomicCell;
+ use dashmap::DashMap;
+ use pumpkin_data::biome::Spawner;
++use pumpkin_data::biome_registry::{spawn_cost, spawn_roster};
+ use pumpkin_data::chunk::Biome;
+ use pumpkin_data::dimension::Dimension;
+ use pumpkin_data::entity::{EntityType, MobCategory, SpawnLocation};
+@@ -318,7 +319,7 @@
+         }
+         let entity_pos = base_entity.block_pos.load();
+         let biome = base_entity.current_biome.load();
+-        if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
++        if let Some(cost) = spawn_cost(&biome, entity_type.resource_name) {
+             self.spawn_potential.add_charge(&entity_pos, cost.charge);
+         }
+         if entity.get_mob().is_some() || entity_type.mob {
+@@ -345,7 +346,7 @@
+         }
+         let entity_pos = base_entity.block_pos.load();
+         let biome = base_entity.current_biome.load();
+-        if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
++        if let Some(cost) = spawn_cost(&biome, entity_type.resource_name) {
+             self.spawn_potential.remove_charge(&entity_pos, cost.charge);
+         }
+         if entity.get_mob().is_some() || entity_type.mob {
+@@ -389,7 +390,7 @@
+             }
+             let entity_pos = base_entity.block_pos.load();
+             let biome = base_entity.current_biome.load();
+-            if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
++            if let Some(cost) = spawn_cost(&biome, entity_type.resource_name) {
+                 potential.add_charge(&entity_pos, cost.charge);
+             }
+             if entity.get_mob().is_some() || entity_type.mob {
+@@ -429,22 +430,19 @@
+         world: &Arc<World>,
+     ) -> bool {
+         let biome = world.level.get_rough_biome(pos);
+-        biome
+-            .spawn_costs
+-            .get(entity_type.resource_name)
+-            .map_or_else(
+-                || {
+-                    self.last_checked.store(Some((*pos, entity_type, 0.0)));
+-                    true
+-                },
+-                |cost| {
+-                    self.last_checked
+-                        .store(Some((*pos, entity_type, cost.charge)));
+-                    self.spawn_potential
+-                        .get_potential_energy_change(pos, cost.charge)
+-                        <= cost.energy_budget
+-                },
+-            )
++        spawn_cost(biome, entity_type.resource_name).map_or_else(
++            || {
++                self.last_checked.store(Some((*pos, entity_type, 0.0)));
++                true
++            },
++            |cost| {
++                self.last_checked
++                    .store(Some((*pos, entity_type, cost.charge)));
++                self.spawn_potential
++                    .get_potential_energy_change(pos, cost.charge)
++                    <= cost.energy_budget
++            },
++        )
+     }
+
+     pub fn after_spawn(
+@@ -464,10 +462,7 @@
+
+         let charge = charge.unwrap_or_else(|| {
+             let biome = world.level.get_rough_biome(pos);
+-            biome
+-                .spawn_costs
+-                .get(entity_type.resource_name)
+-                .map_or(0.0, |cost| cost.charge)
++            spawn_cost(biome, entity_type.resource_name).map_or(0.0, |cost| cost.charge)
+         });
+
+         self.spawn_potential.add_charge(pos, charge);
+@@ -563,10 +558,11 @@
+     chunk_x: i32,
+     chunk_z: i32,
+ ) {
+-    let mob_settings = &biome.spawners;
+-    let creatures = &mob_settings.creature;
+-
+-    if creatures.is_empty() || !world.level_info.load().game_rules.spawn_mobs {
++    let empty = spawn_roster(biome.id, MobCategory::CREATURE.id).map_or_else(
++        || biome.spawners.creature.is_empty(),
++        |roster| roster.total_weight() == 0,
++    );
++    if empty || !world.level_info.load().game_rules.spawn_mobs {
+         return;
+     }
+
+@@ -574,8 +570,8 @@
+     let zo = chunk_z << 4;
+
+     while rand::random::<f32>() < biome.creature_spawn_probability {
+-        let Some(spawner_data) = creatures.choose(&mut rand::rng()) else {
+-            continue;
++        let Some(spawner_data) = choose_biome_spawner(biome, &MobCategory::CREATURE) else {
++            break;
+         };
+
+         let count = spawner_data.min_count
+@@ -791,6 +787,9 @@
+                     current_spawner = Some(spawner);
+                     max = spawner.min_count
+                         + rng().random_range(0..=(spawner.max_count - spawner.min_count).max(0));
++                    if max == 0 {
++                        break;
++                    }
+                 }
+
+                 let Some(spawner) = current_spawner else {
+@@ -903,6 +902,23 @@
+ }
+
+ #[must_use]
++fn builtin_spawners(biome: &Biome, category: &MobCategory) -> &'static [Spawner] {
++    match category.id {
++        id if id == MobCategory::MONSTER.id => biome.spawners.monster,
++        id if id == MobCategory::CREATURE.id => biome.spawners.creature,
++        id if id == MobCategory::AMBIENT.id => biome.spawners.ambient,
++        id if id == MobCategory::AXOLOTLS.id => biome.spawners.axolotls,
++        id if id == MobCategory::UNDERGROUND_WATER_CREATURE.id => {
++            biome.spawners.underground_water_creature
++        }
++        id if id == MobCategory::WATER_CREATURE.id => biome.spawners.water_creature,
++        id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
++        id if id == MobCategory::MISC.id => biome.spawners.misc,
++        _ => biome.spawners.misc,
++    }
++}
++
++#[must_use]
+ pub fn can_spawn_mob_at(
+     world: &World,
+     category: &'static MobCategory,
+@@ -910,26 +926,27 @@
+     pos: &BlockPos,
+ ) -> bool {
+     let biome = world.level.get_rough_biome(pos);
+-    let spawners = match category.id {
+-        id if id == MobCategory::MONSTER.id => biome.spawners.monster,
+-        id if id == MobCategory::CREATURE.id => biome.spawners.creature,
+-        id if id == MobCategory::AMBIENT.id => biome.spawners.ambient,
+-        id if id == MobCategory::AXOLOTLS.id => biome.spawners.axolotls,
+-        id if id == MobCategory::UNDERGROUND_WATER_CREATURE.id => {
+-            biome.spawners.underground_water_creature
+-        }
+-        id if id == MobCategory::WATER_CREATURE.id => biome.spawners.water_creature,
+-        id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
+-        id if id == MobCategory::MISC.id => biome.spawners.misc,
+-        _ => biome.spawners.misc,
+-    };
+     let target = spawner_type
+         .strip_prefix("minecraft:")
+         .unwrap_or(spawner_type);
+-    spawners.iter().any(|s| {
++    if let Some(roster) = spawn_roster(biome.id, category.id) {
++        return roster.contains(target);
++    }
++    builtin_spawners(biome, category).iter().any(|s| {
+         let name = s.r#type.strip_prefix("minecraft:").unwrap_or(s.r#type);
+         name == target
+     })
++}
++
++fn choose_biome_spawner(biome: &Biome, category: &MobCategory) -> Option<&'static Spawner> {
++    let Some(roster) = spawn_roster(biome.id, category.id) else {
++        return builtin_spawners(biome, category).choose(&mut rng());
++    };
++    let total = roster.total_weight();
++    if total == 0 {
++        return None;
++    }
++    roster.pick(rng().random_range(0..total))
+ }
+
+ #[must_use]
+@@ -945,20 +962,7 @@
+     {
+         None
+     } else {
+-        match category.id {
+-            id if id == MobCategory::MONSTER.id => biome.spawners.monster,
+-            id if id == MobCategory::CREATURE.id => biome.spawners.creature,
+-            id if id == MobCategory::AMBIENT.id => biome.spawners.ambient,
+-            id if id == MobCategory::AXOLOTLS.id => biome.spawners.axolotls,
+-            id if id == MobCategory::UNDERGROUND_WATER_CREATURE.id => {
+-                biome.spawners.underground_water_creature
+-            }
+-            id if id == MobCategory::WATER_CREATURE.id => biome.spawners.water_creature,
+-            id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
+-            id if id == MobCategory::MISC.id => biome.spawners.misc,
+-            _ => biome.spawners.misc,
+-        }
+-        .choose(&mut rng())
++        choose_biome_spawner(biome, category)
+     }
+ }
+
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -2,7 +2,10 @@
+
+ use std::{borrow::Cow, collections::BTreeMap, sync::OnceLock};
+
+-use crate::{biome::Biome, placed_feature::PlacedFeature};
++use crate::{
++    biome::{Biome, SpawnCosts, Spawner},
++    placed_feature::PlacedFeature,
++};
+ use pumpkin_util::biome::Weather;
+
+ pub struct Registration {
+@@ -10,6 +13,56 @@
+     pub weather: Weather,
+     pub features: Vec<Vec<PlacedFeature>>,
+     pub network_data: Box<[u8]>,
++    pub spawn_rules: Option<SpawnRules>,
++}
++
++#[derive(Default)]
++pub struct SpawnRules {
++    pub categories: [Option<SpawnRoster>; 8],
++    pub costs: BTreeMap<&'static str, SpawnCosts>,
++}
++
++pub struct SpawnRoster {
++    choices: Vec<(u32, Spawner)>,
++    total_weight: u32,
++}
++
++impl SpawnRoster {
++    pub fn new(entries: impl IntoIterator<Item = (u32, Spawner)>) -> Result<Self, &'static str> {
++        let mut total_weight = 0u32;
++        let choices = entries
++            .into_iter()
++            .map(|(weight, mob)| {
++                total_weight = total_weight
++                    .checked_add(weight)
++                    .filter(|&total| total <= i32::MAX as u32)
++                    .ok_or("spawn weight overflow")?;
++                Ok((total_weight, mob))
++            })
++            .collect::<Result<_, _>>()?;
++        Ok(Self {
++            choices,
++            total_weight,
++        })
++    }
++
++    #[must_use]
++    pub const fn total_weight(&self) -> u32 {
++        self.total_weight
++    }
++
++    #[must_use]
++    pub fn pick(&self, roll: u32) -> Option<&Spawner> {
++        let index = self.choices.partition_point(|(end, _)| *end <= roll);
++        self.choices.get(index).map(|(_, mob)| mob)
++    }
++
++    #[must_use]
++    pub fn contains(&self, name: &str) -> bool {
++        self.choices
++            .iter()
++            .any(|(_, mob)| mob.r#type.trim_start_matches("minecraft:") == name)
++    }
+ }
+
+ struct BiomeRegistry {
+@@ -17,6 +70,7 @@
+     custom: Vec<Biome>,
+     ids: BTreeMap<&'static str, u8>,
+     network: Vec<(String, Box<[u8]>)>,
++    spawn_rules: BTreeMap<u8, SpawnRules>,
+ }
+
+ // Vanilla biome ids are contiguous. Java's direct biome palette takes seven bits.
+@@ -53,6 +107,7 @@
+     let mut replacements = BTreeMap::new();
+     let mut ids = BTreeMap::new();
+     let mut network = Vec::with_capacity(registrations.len());
++    let mut spawn_rules = BTreeMap::new();
+     for entry in registrations {
+         let base = entry
+             .name
+@@ -86,6 +141,9 @@
+             custom.push(biome);
+             ids.insert(name, id);
+         }
++        if let Some(rules) = entry.spawn_rules {
++            spawn_rules.insert(id, rules);
++        }
+         network.push((entry.name, entry.network_data));
+     }
+     CUSTOM
+@@ -94,8 +152,29 @@
+             custom,
+             ids,
+             network,
++            spawn_rules,
+         })
+         .map_err(|_| "custom biome registry already installed")
++}
++
++#[must_use]
++pub fn spawn_roster(biome_id: u8, category: usize) -> Option<&'static SpawnRoster> {
++    CUSTOM
++        .get()?
++        .spawn_rules
++        .get(&biome_id)?
++        .categories
++        .get(category)?
++        .as_ref()
++}
++
++#[must_use]
++pub fn spawn_cost<'a>(biome: &'a Biome, name: &str) -> Option<&'a SpawnCosts> {
++    CUSTOM
++        .get()
++        .and_then(|registry| registry.spawn_rules.get(&biome.id))
++        .and_then(|rules| rules.costs.get(name))
++        .or_else(|| biome.spawn_costs.get(name))
+ }
+
+ #[must_use]

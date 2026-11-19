@@ -890,4 +890,14 @@ El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `mine
 
 Un JAR de prueba conservó los atributos de audio y partículas del bioma `nullscape:shadowlands` publicado. En un chunk del End con ese bioma, el cliente Fabric 26.3 confirmó el bucle `minecraft:ambient.warped_forest.loop`, el sonido ambiental ocasional `minecraft:ambient.soul_sand_valley.mood`, su sonido adicional con probabilidad `0.0111` y la partícula `minecraft:ash` con probabilidad `0.08`. El host funcionó junto a FreshGreeting con `PATH` vacío y sin JVM.
 
-La prueba aisló los efectos ambientales de la aparición de criaturas y la decoración. Un sonido desconocido y una partícula que requiere parámetros rechazaron el arranque antes de modificar el guardado. El JAR completo de Nullscape alcanza ahora `minecraft:gameplay/natural_mob_spawns` en `minecraft:end_barrens`.
+La prueba aisló los efectos ambientales de la aparición de criaturas y la decoración. Un sonido desconocido y una partícula que requiere parámetros rechazaron el arranque antes de modificar el guardado.
+
+## Aparición de criaturas en biomas Fabric
+
+El lector admite `minecraft:gameplay/natural_mob_spawns` con listas por categoría, pesos, tamaños de grupo constantes o uniformes y costes por entidad. El [registro del host aislado](experiments/fabric-biome-spawns.patch) prepara los pesos acumulados al arrancar. El generador consulta la misma lista para elegir una criatura y para comprobar que puede aparecer en el bioma. Los costes entran en el cálculo de densidad existente de Pumpkin.
+
+La prueba del registro cubre los pesos `5:10` de la lista de fantasma y enderman de Shadowlands, sus tamaños de grupo y el coste del fantasma con presupuesto `0.12` y carga `1`. También verifica una entrada de peso cero y la conservación de los IDs de los biomas. Una entidad desconocida rechazó el arranque antes de modificar el mundo.
+
+Con un cliente Fabric 26.3 conectado, una instancia fijó el bioma de prueba `nullscape:infestation` en el End. El JAR conservó las reglas originales de Infestation y Shadowlands y dejó fuera sus elementos de decoración personalizados. Pumpkin produjo endermitas de forma natural en Infestation. La instancia de control, con la misma semilla y `minecraft:end_barrens`, produjo endermans. Tras apagar los servidores, se contaron 11 endermitas en el guardado de Infestation y 13 endermans en el de control. Los dos perfiles ejecutaron FreshGreeting con `PATH` vacío y sin JVM.
+
+El inventario del JAR publicado de Nullscape 2.0.1 supera el atributo de aparición y llega a `data/minecraft/worldgen/density_function/end/map_simple_terrain.json`. Sigue pendiente aplicar los reemplazos de funciones de densidad vanilla.

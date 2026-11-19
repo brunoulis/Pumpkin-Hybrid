@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::ambient::AmbientReferences;
+use super::spawns::MobSpawns;
 
 pub struct FabricBiome {
     pub name: String,
@@ -10,6 +11,7 @@ pub struct FabricBiome {
     pub weather: BiomeWeather,
     pub features: Vec<Vec<String>>,
     pub ambient: AmbientReferences,
+    pub mob_spawns: Option<MobSpawns>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +73,7 @@ impl FabricBiome {
             }
         }
         let mut ambient = AmbientReferences::default();
+        let mut mob_spawns = None;
         for (key, value) in decoded.attributes {
             match key.as_str() {
                 "minecraft:visual/sky_color"
@@ -82,6 +85,9 @@ impl FabricBiome {
                 }
                 "minecraft:audio/ambient_sounds" => ambient.register_sounds(value),
                 "minecraft:visual/ambient_particles" => ambient.register_particles(value),
+                "minecraft:gameplay/natural_mob_spawns" => {
+                    MobSpawns::parse(value).map(|rules| mob_spawns = Some(rules))
+                }
                 _ => Err("fuera del contrato de atributos de bioma".into()),
             }
             .map_err(|error| format!("attributes.{key}: {error}"))?;
@@ -92,6 +98,7 @@ impl FabricBiome {
             weather: decoded.weather,
             features: decoded.features,
             ambient,
+            mob_spawns,
         })
     }
 }
@@ -100,6 +107,34 @@ impl FabricBiome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_weighted_natural_spawns_and_rejects_invalid_groups() {
+        let mut definition = json!({
+            "temperature": 0.5, "downfall": 0.5, "has_precipitation": false,
+            "effects": {"water_color": 9995221}, "features": [], "carvers": [],
+            "attributes": {
+                "minecraft:gameplay/natural_mob_spawns": {
+                    "modifier": "overlay",
+                    "argument": {
+                        "spawns_by_category": {"monster": [
+                            {"type":"minecraft:phantom","weight":5,"count":1},
+                            {"type":"minecraft:enderman","weight":10,"count":{"type":"minecraft:uniform","min_inclusive":2,"max_inclusive":4}}
+                        ]},
+                        "spawn_costs":{"phantom":{"energy_budget":0.12,"charge":1}}
+                    }
+                }
+            },
+        });
+        let biome = FabricBiome::parse("example:cliffs".into(), definition.clone()).unwrap();
+        assert_eq!(biome.definition, definition);
+        definition["attributes"]["minecraft:gameplay/natural_mob_spawns"]["argument"]["spawns_by_category"]
+            ["monster"][1]["count"]["min_inclusive"] = json!(5);
+        let error = FabricBiome::parse("example:cliffs".into(), definition)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("min_inclusive"));
+    }
 
     #[test]
     fn preserves_client_ambient_attributes_and_checks_their_shape() {
