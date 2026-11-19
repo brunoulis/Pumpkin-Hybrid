@@ -1010,16 +1010,18 @@ mod tests {
                 ),
                 (
                     "data/minecraft/worldgen/noise_settings/end.json",
-                    r#"{"sea_level":0,"default_block":{"id":"minecraft:end_stone"},"default_fluid":{"id":"minecraft:air"},"noise":{"min_y":0,"height":128},"material_rule":"shared:surface","noise_router":{"final_density":"shared:ridge","chunk_surface_level":0,"temperature":0,"vegetation":0,"continents":0,"erosion":0,"depth":0,"ridges":0},"spawn_target":[{"shared:ridge":[-1,1]}]}"#,
+                    r#"{"sea_level":0,"default_block":{"id":"minecraft:end_stone"},"default_fluid":{"id":"minecraft:air"},"noise":{"min_y":0,"height":128},"material_rule":"shared:surface","noise_router":{"final_density":"minecraft:terrain_library/ridge","chunk_surface_level":0,"temperature":0,"vegetation":0,"continents":0,"erosion":0,"depth":0,"ridges":0},"spawn_target":[{"minecraft:terrain_library/ridge":[-1,1]}]}"#,
                 ),
             ],
         );
         write(
             "library.jar",
             "noise_library",
-            &[(
-                "data/shared/worldgen/density_function/ridge.json",
-                r#"{
+            &[
+                ("data/minecraft/worldgen/density_function/y.json", "12"),
+                (
+                    "data/minecraft/worldgen/density_function/terrain_library/ridge.json",
+                    r#"{
                     "type":"minecraft:cache",
                     "input":{"type":"minecraft:add",
                       "left":{"type":"minecraft:noise","noise":"sampling:ridge","xz_scale":1,"y_scale":0,
@@ -1036,7 +1038,8 @@ mod tests {
                       }}
                     }
                 }"#,
-            )],
+                ),
+            ],
         );
         write(
             "sampling.jar",
@@ -1062,6 +1065,26 @@ mod tests {
         );
         let profile = ContentProfile::load().unwrap();
         let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        let mut registry = NoiseRegistry::default();
+        for jar in &plan.terrain {
+            registry
+                .extend(
+                    fabric_worldgen(&scratch.path().join(jar))
+                        .unwrap()
+                        .unwrap()
+                        .noise,
+                )
+                .unwrap();
+        }
+        let settings = &registry.settings["minecraft:end"];
+        let compiled = settings.compile(&registry).unwrap();
+        assert!(compiled.terrain.iter().any(|node| matches!(
+            node,
+            pumpkin_hybrid_compat::worldgen::DensityNode::Constant(value) if *value == 12.0
+        )));
+        let previous = compiled.fingerprint;
+        registry.functions.remove("minecraft:y");
+        assert_ne!(settings.compile(&registry).unwrap().fingerprint, previous);
         assert_eq!(
             plan.terrain,
             [
@@ -1161,7 +1184,10 @@ mod tests {
             write(
                 "library.jar",
                 "noise_library",
-                &[("data/shared/worldgen/density_function/ridge.json", source)],
+                &[(
+                    "data/minecraft/worldgen/density_function/terrain_library/ridge.json",
+                    source,
+                )],
             );
         };
         write_ridge(
@@ -1177,7 +1203,9 @@ mod tests {
                 .contains("ubicaciones estrictamente crecientes"),
             "{error}"
         );
-        write_ridge(r#"{"type":"minecraft:add","left":1,"right":"shared:ridge"}"#);
+        write_ridge(
+            r#"{"type":"minecraft:add","left":1,"right":"minecraft:terrain_library/ridge"}"#,
+        );
         let error = profile.resolve(scratch.path(), None, false).err().unwrap();
         assert!(error.to_string().contains("ciclo"), "{error}");
         fs::remove_file(mods.join("library.jar")).unwrap();
@@ -1185,7 +1213,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("función de densidad desconocida shared:ridge"),
+                .contains("función de densidad desconocida minecraft:terrain_library/ridge"),
             "{error}"
         );
     }

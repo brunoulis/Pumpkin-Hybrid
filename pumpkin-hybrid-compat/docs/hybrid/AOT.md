@@ -900,4 +900,14 @@ La prueba del registro cubre los pesos `5:10` de la lista de fantasma y enderman
 
 Con un cliente Fabric 26.3 conectado, una instancia fijó el bioma de prueba `nullscape:infestation` en el End. El JAR conservó las reglas originales de Infestation y Shadowlands y dejó fuera sus elementos de decoración personalizados. Pumpkin produjo endermitas de forma natural en Infestation. La instancia de control, con la misma semilla y `minecraft:end_barrens`, produjo endermans. Tras apagar los servidores, se contaron 11 endermitas en el guardado de Infestation y 13 endermans en el de control. Los dos perfiles ejecutaron FreshGreeting con `PATH` vacío y sin JVM.
 
-El inventario del JAR publicado de Nullscape 2.0.1 supera el atributo de aparición y llega a `data/minecraft/worldgen/density_function/end/map_simple_terrain.json`. Sigue pendiente aplicar los reemplazos de funciones de densidad vanilla.
+El inventario del JAR publicado de Nullscape 2.0.1 supera el atributo de aparición.
+
+## Funciones de densidad del namespace minecraft
+
+El compilador puede resolver `worldgen/density_function` bajo cualquier namespace válido, incluido `minecraft`. Dentro de los generadores compilados a partir de JSON, las definiciones del JAR tienen prioridad sobre las funciones incorporadas con el mismo nombre. Las dependencias transitivas forman parte de la huella que el host guarda con el mundo. Los generadores vanilla precompilados siguen su propio grafo.
+
+El archivo `minecraft:end/map_simple_terrain` de Nullscape añade un identificador al registro de Minecraft 26.3. En el JAR publicado, el generador del End selecciona `nullscape:noise_settings/final_density`. Para probar la función adicional se empaquetó su JSON intacto y se cambió solo la referencia a la función de densidad final en los ajustes del End del ensayo. El resto del grafo y las definiciones del ensayo anterior se reutilizaron.
+
+Con la semilla `881`, el End de Pumpkin y el de Fabric 26.3 coincidieron en **196.606 estados de bloque** y **3.072 posiciones de bioma** de dos chunks completos. Se excluyeron los dos diamantes que colocó la prueba. El cliente recibió los chunks, con el primer bloque de aire en Y `231` y `40`, y recuperó los dos diamantes al reiniciar. FreshGreeting se reutilizó desde la caché con `PATH` vacío y sin JVM en el servidor.
+
+Cambiar la función referenciada rechazó la apertura de una copia del mundo y conservó los hashes de sus 44 archivos. El inventario del JAR completo llega ahora a `data/minecraft/worldgen/structure_set/end_cities.json`.

@@ -312,12 +312,6 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/density_function/")
         {
-            if namespace == "minecraft" {
-                return Err(format!(
-                    "{physical}: se requieren funciones de densidad con namespace propio"
-                )
-                .into());
-            }
             result.noise.functions.insert(
                 format!("{namespace}:{key}"),
                 read_json(&mut archive, &physical)?,

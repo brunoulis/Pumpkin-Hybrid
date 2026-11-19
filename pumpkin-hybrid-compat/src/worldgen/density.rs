@@ -303,12 +303,10 @@ impl NoiseSettings {
         .collect::<BTreeMap<_, _>>();
         if self.legacy_random_source
             && (!parameters.is_empty()
-                || [&terrain.resolved, &surface.resolved, &climate.resolved]
+                || [&terrain.nodes, &surface.nodes, &climate.nodes]
                     .into_iter()
-                    .any(|references| {
-                        references.contains_key("minecraft:shift_x")
-                            || references.contains_key("minecraft:shift_z")
-                    }))
+                    .flatten()
+                    .any(|node| matches!(node, DensityNode::ShiftX | DensityNode::ShiftZ)))
         {
             return Err(
                 "los muestreadores de este grafo requieren legacy_random_source: false".into(),
@@ -528,37 +526,33 @@ impl<'a> DensityCompiler<'a> {
         if let Some(&index) = self.resolved.get(&id) {
             return Ok(index);
         }
-        let vanilla = match id.as_str() {
-            "minecraft:y" => Some(DensityNode::Gradient(Gradient {
-                axis: Axis::Y,
-                tiling: Tiling::ClampToEdge,
-                from_coordinate: -4064,
-                to_coordinate: 4062,
-                from_value: -4064.0,
-                to_value: 4062.0,
-            })),
-            "minecraft:shift_x" => Some(DensityNode::ShiftX),
-            "minecraft:shift_z" => Some(DensityNode::ShiftZ),
-            _ => None,
-        };
-        if let Some(node) = vanilla {
+        let index = if let Some(expression) = self.registry.functions.get(&id) {
+            if !self.visiting.insert(id.clone()) {
+                return Err(format!("ciclo en la función de densidad {id}").into());
+            }
+            let index = self
+                .compile(expression, depth + 1)
+                .map_err(|error| format!("{id}: {error}"))?;
+            self.visiting.remove(&id);
+            index
+        } else {
+            let node = match id.as_str() {
+                "minecraft:y" => DensityNode::Gradient(Gradient {
+                    axis: Axis::Y,
+                    tiling: Tiling::ClampToEdge,
+                    from_coordinate: -4064,
+                    to_coordinate: 4062,
+                    from_value: -4064.0,
+                    to_value: 4062.0,
+                }),
+                "minecraft:shift_x" => DensityNode::ShiftX,
+                "minecraft:shift_z" => DensityNode::ShiftZ,
+                _ => return Err(format!("función de densidad desconocida {id}").into()),
+            };
             let index = self.nodes.len();
             self.nodes.push(node);
-            self.resolved.insert(id, index);
-            return Ok(index);
-        }
-        if !self.visiting.insert(id.clone()) {
-            return Err(format!("ciclo en la función de densidad {id}").into());
-        }
-        let expression = self
-            .registry
-            .functions
-            .get(&id)
-            .ok_or_else(|| format!("función de densidad desconocida {id}"))?;
-        let index = self
-            .compile(expression, depth + 1)
-            .map_err(|error| format!("{id}: {error}"))?;
-        self.visiting.remove(&id);
+            index
+        };
         self.resolved.insert(id, index);
         Ok(index)
     }
