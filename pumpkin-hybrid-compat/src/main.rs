@@ -82,6 +82,45 @@ fn execute() -> Result<()> {
             return Err(process.exec().into());
         }
         #[cfg(target_os = "linux")]
+        ["prepare-content-aot", instance] => {
+            for artifact in content_aot_profile()? {
+                artifact.install(Path::new(instance))?;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ["run-content-aot", instance, binary, port, options @ ..] => {
+            use std::os::unix::process::CommandExt;
+
+            if !matches!(options, [] | ["--reload"])
+                || !port.parse::<u16>().is_ok_and(|port| port != 0)
+            {
+                return Err(
+                    "Uso: run-content-aot <instancia> <binario-host> <puerto> [--reload]".into(),
+                );
+            }
+            let instance = Path::new(instance).canonicalize()?;
+            let artifacts = content_aot_profile()?;
+            for artifact in &artifacts {
+                verify(&instance.join(artifact.path), artifact.hash)?;
+            }
+            let [pot, tech_reborn, plugin, clumps] = artifacts;
+            let mut process = Command::new(Path::new(binary).canonicalize()?);
+            process
+                .current_dir(&instance)
+                .args([
+                    pot.path,
+                    "--generator",
+                    tech_reborn.path,
+                    "--bukkit",
+                    plugin.path,
+                    "--clumps",
+                    clumps.path,
+                ])
+                .args(options)
+                .args(["--serve", port]);
+            return Err(process.exec().into());
+        }
+        #[cfg(target_os = "linux")]
         ["aot-pilot", jar, cache, "--null"] => {
             aot::print_execution(Path::new(jar), Path::new(cache), None)?;
         }
@@ -216,7 +255,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }
@@ -263,6 +302,22 @@ fn aot_profile() -> Result<[Artifact<'static>; 4]> {
         return Err("Roles incorrectos en aot-artifacts.lock".into());
     }
     Ok([mod_jar, plugin, blocker, clumps])
+}
+
+#[cfg(target_os = "linux")]
+fn content_aot_profile() -> Result<[Artifact<'static>; 4]> {
+    let entries = include_str!("../content-artifacts.lock")
+        .lines()
+        .map(Artifact::parse)
+        .collect::<Result<Vec<_>>>()?;
+    let [pot, tech_reborn] = entries
+        .try_into()
+        .map_err(|_| "Se esperaban dos JAR en content-artifacts.lock")?;
+    if [pot.role, tech_reborn.role] != ["farmers-delight", "tech-reborn"] {
+        return Err("Roles incorrectos en content-artifacts.lock".into());
+    }
+    let [_, plugin, _, clumps] = aot_profile()?;
+    Ok([pot, tech_reborn, plugin, clumps])
 }
 
 struct Artifact<'a> {

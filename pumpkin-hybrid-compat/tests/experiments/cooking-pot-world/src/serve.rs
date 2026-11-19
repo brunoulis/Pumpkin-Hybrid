@@ -30,6 +30,7 @@ pub async fn run(
     bukkit_jar: Option<PathBuf>,
     clumps_jar: Option<PathBuf>,
     port: u16,
+    reload: bool,
 ) -> Result<()> {
     let bukkit = if let Some(jar) = bukkit_jar {
         if !config.advanced.plugins.enabled
@@ -97,20 +98,22 @@ pub async fn run(
         loader.activate(&app).await?;
     }
     let world = load_test_chunk(&app.server).await;
-    for x in 0..=5 {
-        for z in 2..=5 {
-            world.set_block_state(
-                &BlockPos::new(x, 149, z),
-                Block::STONE.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
+    if !reload {
+        for x in 0..=5 {
+            for z in 2..=5 {
+                world.set_block_state(
+                    &BlockPos::new(x, 149, z),
+                    Block::STONE.default_state.id,
+                    BlockFlags::NOTIFY_ALL,
+                );
+            }
         }
-    }
-    add_pot(&world, block, 1, true, 99);
-    add_pot(&world, block, 3, false, 9);
-    if let Some(generator) = generator {
-        super::generator::seed(&world, generator);
-        super::energy::seed(&world, generator);
+        add_pot(&world, block, 1, true, 99);
+        add_pot(&world, block, 3, false, 9);
+        if let Some(generator) = generator {
+            super::generator::seed(&world, generator);
+            super::energy::seed(&world, generator);
+        }
     }
     println!("FABRIC_EXPERIMENT_READY");
     app.start().await;

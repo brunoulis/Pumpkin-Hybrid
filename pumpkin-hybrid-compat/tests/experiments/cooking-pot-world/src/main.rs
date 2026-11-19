@@ -214,7 +214,7 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--reload | [--bukkit <JAR HNoJoinMessage>] [--clumps <JAR Clumps>] --serve <puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR HNoJoinMessage>] [--clumps <JAR Clumps>] [--reload] [--serve <puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
         args.next();
@@ -234,9 +234,9 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let (reload, port) = match args.next() {
-        None => (false, None),
-        Some(flag) if flag == "--reload" && args.next().is_none() => (true, None),
+    let reload = args.next_if(|arg| arg == "--reload").is_some();
+    let port = match args.next() {
+        None => None,
         Some(flag) if flag == "--serve" => {
             let port = args
                 .next()
@@ -247,7 +247,7 @@ async fn main() -> Result<()> {
             if args.next().is_some() {
                 return Err(usage.into());
             }
-            (false, Some(port))
+            Some(port)
         }
         _ => return Err(usage.into()),
     };
@@ -317,7 +317,10 @@ async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);
     if let Some(port) = port {
-        return serve::run(config, block, generator, bukkit_jar, clumps_jar, port).await;
+        return serve::run(
+            config, block, generator, bukkit_jar, clumps_jar, port, reload,
+        )
+        .await;
     }
     let server = Server::new(
         config.basic,

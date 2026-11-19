@@ -348,4 +348,4 @@ summon minecraft:experience_orb 3.5 150.2 4.5 {Value:7s,Tags:["compat_orb"],NoGr
 data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] clumpedMap
 ```
 
-La instalación conjunta mediante un lanzador, el reinicio del mismo mundo con los cuatro JAR y la comparación de recursos del conjunto quedan pendientes.
+El [lanzador del ensayo](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin) descarga y verifica los cuatro JAR por SHA-256. Repetir la preparación verifica los archivos existentes y el arranque rechaza un JAR alterado. Con `run-content-aot … --reload`, Pumpkin abrió el mismo mundo y reutilizó los cinco ELF sin enlazador ni JVM. Conservó el orbe fusionado de prueba, la experiencia del jugador, el inventario de la olla tras retirar el arroz y la energía acumulada en la unidad de baja tensión. La comparación de recursos del conjunto queda pendiente.

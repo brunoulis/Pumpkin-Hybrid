@@ -2,6 +2,19 @@
 
 Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR originales de mods y plugins a módulos nativos que ejecute Pumpkin sin JVM. El [prototipo AOT](docs/hybrid/AOT.md) compila un método de Teleport Commands y documenta la prueba diferencial y el comando para repetirla.
 
+## Ensayo nativo con tres mods y un plugin
+
+En Linux, con Rust 1.100.0, `curl`, `sha256sum` y un enlazador C, ejecuta desde este workspace:
+
+```bash
+cargo +1.100.0 build --locked -p pumpkin-hybrid-compat
+content_host=$(bash tools/build-content-host.sh .local/content-host)
+./target/debug/pumpkin-hybrid-compat prepare-content-aot .local/content-instance
+./target/debug/pumpkin-hybrid-compat run-content-aot .local/content-instance "$content_host" 25593
+```
+
+El lanzador descarga y comprueba los JAR de Clumps, Farmer’s Delight Refabricated, Tech Reborn y HNoJoinMessage. El host crea un mundo de prueba y escucha en `127.0.0.1:25593`. Conecta un cliente Minecraft 26.3 con Fabric Loader 0.20.1, Fabric API 0.166.2+26.3 y los tres JAR de `mods/`. Guarda con `stop` en la consola. Para volver al mismo mundo, repite `run-content-aot` con `--reload` al final. El host reutiliza el código máquina de `.aot-cache/`. [Acciones verificadas y alcance](docs/hybrid/AOT.md#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin)
+
 ## Piloto AOT en Pumpkin 26.3
 
 En Linux, desde este workspace y con Rust 1.100, `curl`, `sha256sum` y un enlazador C:
