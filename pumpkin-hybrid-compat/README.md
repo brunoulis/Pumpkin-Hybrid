@@ -75,6 +75,8 @@ El mismo contrato admite JAR Fabric que cambian la distribución de elementos va
 
 El mismo arranque descubre JAR Fabric de datos con un tipo propio por dimensión y generación plana o basada en ajustes de ruido vanilla. Usa `execute in <namespace:dimensión> run tp <jugador> <x> <y> <z>` desde la consola para acceder a ellas. El cliente estándar recibe el registro de dimensiones del servidor. Para reabrir el mundo, conserva las definiciones de sus dimensiones. [Dimensiones planas](docs/hybrid/AOT.md#dimensiones-planas-desde-jars-fabric) · [Dimensiones por ruido](docs/hybrid/AOT.md#dimensiones-por-ruido-desde-jars-fabric)
 
+Un JAR Fabric de datos también puede sustituir el generador del Overworld, Nether o End y conservar su tipo de dimensión vanilla. El generador se aplica a los chunks que se creen después. Conserva el JAR para reabrir el guardado con la misma configuración. [Generadores de dimensiones vanilla](docs/hybrid/AOT.md#generadores-de-dimensiones-vanilla-desde-jars-fabric)
+
 ## Dimensiones mineras en Pumpkin 26.3
 
 Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.

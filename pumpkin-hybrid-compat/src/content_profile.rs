@@ -407,9 +407,14 @@ impl ContentProfile {
                         .map(|feature| ("placed_feature", format!("minecraft:{}", feature.name)))
                         .chain(worldgen.dimensions.into_iter().flat_map(|dimension| {
                             [
-                                ("dimension", dimension.name),
-                                ("dimension_type", dimension.type_name),
+                                Some(("dimension", dimension.name)),
+                                dimension
+                                    .properties
+                                    .is_some()
+                                    .then_some(("dimension_type", dimension.type_name)),
                             ]
+                            .into_iter()
+                            .flatten()
                         }));
                     for (kind, key) in keys {
                         if let Some(previous) = sources.insert((kind, key.clone()), path.clone()) {
@@ -650,6 +655,54 @@ mod tests {
             .to_string();
         assert!(error.contains("comando /atlasnote se repite"), "{error}");
         assert!(!instance.path().join(".aot-cache").exists());
+    }
+
+    #[test]
+    fn discovers_a_vanilla_dimension_generator_override() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar_path = mods.join("renamed.jar");
+        let write_jar = |dimension_type: &str| {
+            let mut jar = zip::ZipWriter::new(File::create(&jar_path).unwrap());
+            for (path, data) in [
+                ("fabric.mod.json", r#"{"schemaVersion":1,"id":"end_terrain","version":"1.0","depends":{"minecraft":"26.3"}}"#.to_owned()),
+                ("data/minecraft/dimension/the_end.json", format!(r#"{{"type":"{dimension_type}","generator":{{"type":"minecraft:noise","settings":"minecraft:end","biome_source":{{"type":"minecraft:fixed","biome":"minecraft:the_void"}}}}}}"#)),
+            ] {
+                jar.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
+                jar.write_all(data.as_bytes()).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        let profile = ContentProfile::load().unwrap();
+        write_jar("minecraft:the_end");
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
+        assert_eq!(plan.fabric_mods[0].id, "end_terrain");
+
+        let duplicate = mods.join("duplicate.jar");
+        fs::copy(&jar_path, &duplicate).unwrap();
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("dimension minecraft:the_end se repite"),
+            "{error}"
+        );
+        fs::remove_file(duplicate).unwrap();
+
+        write_jar("minecraft:overworld");
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("se requiere el tipo original minecraft:the_end"),
+            "{error}"
+        );
     }
 
     #[test]

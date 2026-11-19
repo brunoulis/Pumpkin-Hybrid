@@ -29,7 +29,8 @@ pub struct DimensionDefinition {
     pub name: String,
     pub type_name: String,
     pub generator: Value,
-    pub properties: DimensionProperties,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<DimensionProperties>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -87,7 +88,7 @@ pub fn mining_dimensions(jar: &Path) -> Result<Vec<DimensionDefinition>> {
                 name: name.to_owned(),
                 type_name: definition.type_name,
                 generator: definition.generator,
-                properties,
+                properties: Some(properties),
             })
         })
         .collect()
@@ -122,10 +123,11 @@ mod tests {
         let summary: Vec<_> = definitions
             .iter()
             .map(|definition| {
+                let properties = definition.properties.as_ref().unwrap();
                 (
                     definition.name.as_str(),
-                    definition.properties.min_y,
-                    definition.properties.height,
+                    properties.min_y,
+                    properties.height,
                     definition.generator["settings"]["layers"]
                         .as_array()
                         .unwrap()

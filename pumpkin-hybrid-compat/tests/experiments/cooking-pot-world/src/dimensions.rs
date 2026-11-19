@@ -12,7 +12,7 @@ use pumpkin_data::{
 use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
-    worldgen::{DimensionDefinition, DimensionProperties, mining_dimensions},
+    worldgen::{DimensionDefinition, mining_dimensions},
 };
 use pumpkin_nbt::{Nbt, NbtCompound};
 use pumpkin_util::math::int_provider::IntProvider;
@@ -30,7 +30,7 @@ pub(super) struct LoadedDimensions {
     pub has_mining: bool,
 }
 
-fn validate_generator(generator: &Generator, properties: &DimensionProperties) -> Result<()> {
+fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<()> {
     match (&generator.settings, generator.generator_type.as_str()) {
         (Some(GeneratorSettings::Compound(settings)), "minecraft:flat") => {
             let settings: FlatPresetSettings = serde_json::from_value(settings.clone())?;
@@ -44,7 +44,7 @@ fn validate_generator(generator: &Generator, properties: &DimensionProperties) -
                     .iter()
                     .map(|layer| i64::from(layer.height))
                     .sum::<i64>()
-                    > i64::from(properties.height)
+                    > i64::from(height)
                 || Biome::from_name(settings.biome.trim_start_matches("minecraft:")).is_none()
             {
                 return Err("capas o bioma plano fuera del perfil".into());
@@ -57,8 +57,7 @@ fn validate_generator(generator: &Generator, properties: &DimensionProperties) -
                         && MaterialRule::from_name(name).is_some()
                 })
                 .ok_or_else(|| format!("ajustes de ruido {name} no implementados por el motor"))?;
-            if i32::from(settings.shape.min_y) != properties.min_y
-                || i32::from(settings.shape.height) > properties.height
+            if i32::from(settings.shape.min_y) != min_y || i32::from(settings.shape.height) > height
             {
                 return Err(format!(
                     "la dimensión no contiene el rango vertical de {name} con el mismo min_y"
@@ -118,12 +117,27 @@ pub(super) fn load(
         .ok_or("Falta el registro Java de tipos de dimensión")?
         .registry_entries
         .len();
+    let mut next_type = base;
     let entries = definitions
         .into_iter()
-        .enumerate()
-        .map(|(index, definition)| {
+        .map(|definition| {
             let generator: Generator = serde_json::from_value(definition.generator)?;
-            let properties = definition.properties;
+            let generator = GeneratorDefinition {
+                generator,
+                dimension_type: definition.type_name,
+            };
+            let Some(properties) = definition.properties else {
+                let dimension = Dimension::from_name(&definition.name)
+                    .ok_or_else(|| format!("{}: dimensión vanilla desconocida", definition.name))?
+                    .clone();
+                validate_generator(&generator.generator, dimension.min_y, dimension.height)
+                    .map_err(|error| format!("{}: {error}", definition.name))?;
+                return Ok(AdditionalDimension {
+                    dimension,
+                    generator,
+                    registry_entry: None,
+                });
+            };
             let infiniburn = match properties.infiniburn.as_str() {
                 "#minecraft:infiniburn_overworld" => "#minecraft:infiniburn_overworld",
                 "#minecraft:infiniburn_nether" => "#minecraft:infiniburn_nether",
@@ -150,7 +164,7 @@ pub(super) fn load(
                     format!("{}: ajustes de dimensión fuera del perfil", definition.name).into(),
                 );
             }
-            validate_generator(&generator, &properties)
+            validate_generator(&generator.generator, properties.min_y, properties.height)
                 .map_err(|error| format!("{}: {error}", definition.name))?;
 
             let mut tag = NbtCompound::new();
@@ -172,9 +186,20 @@ pub(super) fn load(
                 i32::from(properties.monster_spawn_block_light_limit),
             );
 
+            let id = u8::try_from(next_type)?;
+            next_type += 1;
+            let registry_entry = RegistryEntryData {
+                entry_id: generator.dimension_type.clone(),
+                data: Some(
+                    Nbt::new(String::new(), tag)
+                        .write_unnamed()
+                        .to_vec()
+                        .into_boxed_slice(),
+                ),
+            };
             Ok(AdditionalDimension {
                 dimension: Dimension {
-                    id: u8::try_from(base + index)?,
+                    id,
                     minecraft_name: definition.name.leak(),
                     min_y: properties.min_y,
                     height: properties.height,
@@ -191,19 +216,8 @@ pub(super) fn load(
                     timelines: None,
                     ..Dimension::OVERWORLD
                 },
-                generator: GeneratorDefinition {
-                    generator,
-                    dimension_type: definition.type_name.clone(),
-                },
-                registry_entry: RegistryEntryData {
-                    entry_id: definition.type_name,
-                    data: Some(
-                        Nbt::new(String::new(), tag)
-                            .write_unnamed()
-                            .to_vec()
-                            .into_boxed_slice(),
-                    ),
-                },
+                generator,
+                registry_entry: Some(registry_entry),
             })
         })
         .collect::<Result<_>>()?;

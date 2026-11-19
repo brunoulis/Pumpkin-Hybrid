@@ -572,6 +572,20 @@ async fn run() -> Result<()> {
         config.basic.allow_end = false;
         config.basic.allow_nether = false;
     }
+    for entry in &dimensions.entries {
+        use pumpkin_data::dimension::Dimension;
+        if entry.dimension.minecraft_name == Dimension::THE_END.minecraft_name
+            && !config.basic.allow_end
+            || entry.dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
+                && !config.basic.allow_nether
+        {
+            return Err(format!(
+                "{}: la dimensión está desactivada en pumpkin.toml",
+                entry.dimension.minecraft_name
+            )
+            .into());
+        }
+    }
     let _world_lock = serve::prepare_world(
         &config.basic,
         (!play).then_some(reload),

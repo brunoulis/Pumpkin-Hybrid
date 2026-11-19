@@ -122,7 +122,11 @@ fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
     let (kind, path) = rest.split_once('/')?;
     let key = path.strip_suffix(".json")?;
     (matches!(kind, "dimension" | "dimension_type")
-        && namespace != "minecraft"
+        && (namespace != "minecraft"
+            || matches!(
+                (kind, key),
+                ("dimension", "overworld" | "the_nether" | "the_end")
+            ))
         && identifier_segment(namespace)
         && identifier_segment(key))
     .then_some((namespace, kind, key))
@@ -219,17 +223,26 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             _ => Err("se requiere un generador minecraft:flat o minecraft:noise".into()),
         }
         .map_err(|error| format!("{entry}: {error}"))?;
-        let type_path = types.remove(&definition.type_name).ok_or_else(|| {
-            format!(
-                "{entry}: se requiere un tipo de dimensión propio y exclusivo en el mismo JAR ({})",
-                definition.type_name
+        let properties = if name.starts_with("minecraft:") {
+            if definition.type_name != name {
+                return Err(format!("{entry}: se requiere el tipo original {name}").into());
+            }
+            None
+        } else {
+            let type_path = types.remove(&definition.type_name).ok_or_else(|| {
+                format!(
+                    "{entry}: se requiere un tipo de dimensión propio y exclusivo en el mismo JAR ({})",
+                    definition.type_name
+                )
+            })?;
+            let properties: Value = read_json(&mut archive, &type_path)?;
+            validate_dimension_properties(&properties)
+                .map_err(|error| format!("{type_path}: {error}"))?;
+            Some(
+                serde_json::from_value(properties)
+                    .map_err(|error| format!("{type_path}: {error}"))?,
             )
-        })?;
-        let properties: Value = read_json(&mut archive, &type_path)?;
-        validate_dimension_properties(&properties)
-            .map_err(|error| format!("{type_path}: {error}"))?;
-        let properties =
-            serde_json::from_value(properties).map_err(|error| format!("{type_path}: {error}"))?;
+        };
         result.dimensions.push(DimensionDefinition {
             name,
             type_name: definition.type_name,

@@ -1,0 +1,45 @@
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -71,7 +71,8 @@
+ pub struct AdditionalDimension {
+     pub dimension: Dimension,
+     pub generator: pumpkin_world::world_info::Dimension,
+-    pub registry_entry: RegistryEntryData,
++    /// Omitted when only replacing the generator of an existing dimension.
++    pub registry_entry: Option<RegistryEntryData>,
+ }
+
+ /// Represents a Minecraft server instance.
+@@ -253,7 +254,9 @@
+             }
+         };
+
++        let mut generator_overrides = Vec::with_capacity(additional_dimensions.len());
+         for additional in &additional_dimensions {
++            generator_overrides.push(additional.dimension.minecraft_name);
+             level_info.world_gen_settings.dimensions.insert(
+                 additional.dimension.minecraft_name.to_owned(),
+                 additional.generator.clone(),
+@@ -296,8 +299,10 @@
+         };
+         let mut additional_dimension_types = Vec::with_capacity(additional_dimensions.len());
+         for additional in additional_dimensions {
+-            dimensions.push(additional.dimension);
+-            additional_dimension_types.push(additional.registry_entry);
++            if let Some(registry_entry) = additional.registry_entry {
++                dimensions.push(additional.dimension);
++                additional_dimension_types.push(registry_entry);
++            }
+         }
+         info!(
+             "Enabled dimensions: {:?}",
+@@ -434,7 +439,7 @@
+                     .to_pretty_console()
+             );
+             let config = Arc::new(server.advanced_config.world.clone());
+-            let level = if Dimension::from_name(dim.minecraft_name).is_some() {
++            let level = if !generator_overrides.contains(&dim.minecraft_name) {
+                 into_level(dim.clone(), &config, world_path.clone(), seed)
+             } else {
+                 pumpkin_world::level::Level::from_root_folder_with_settings(

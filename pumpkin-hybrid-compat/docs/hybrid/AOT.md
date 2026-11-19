@@ -645,6 +645,16 @@ Con la semilla 881, los bloques de superficie, biomas y alturas observados en lo
 
 Un cliente estándar 26.3 visitó ambas dimensiones. Tras reiniciar Pumpkin, volvió a Islands y comprobó los bloques de oro guardados en los dos mundos. FreshGreeting saludó al jugador en ambos arranques, se reutilizó su módulo ELF y se comprobó la ausencia de JVM en el servidor. Cambiar el bioma fijo de Ridge a Plains en una copia del guardado provocó un rechazo y dejó intactos los SHA-256 de sus 40 archivos.
 
+### Generadores de dimensiones vanilla desde JARs Fabric
+
+El lanzador admite `data/minecraft/dimension/{overworld,the_nether,the_end}.json` cuando la definición conserva el tipo vanilla de esa dimensión. El generador puede usar el contrato plano o los ajustes de ruido y fuentes de biomas descritos arriba. Pumpkin conserva el ID, los atributos del tipo y la ruta de guardado. Aplica el generador del JAR desde el primer arranque y conserva los chunks ya guardados. Un reemplazo del Nether o del End requiere habilitar esa dimensión en `pumpkin.toml`. Dos JAR que sustituyan la misma clave provocan un rechazo. La definición se registra en la huella del mundo. [Parche del host aislado](experiments/vanilla-dimension-generators.patch)
+
+Con la semilla 881, dos JAR de prueba aplicaron un generador plano al Overworld y cambiaron la fuente de biomas del End en Fabric Loader 0.20.1 sobre Java 25 y en Pumpkin 26.3. Los guardados Anvil coincidieron en la columna `(8,8)` de ambas dimensiones. El Overworld tenía granito debajo de la superficie de oro, con primera altura libre Y=−58 y bioma Plains. El End conservó la superficie de piedra del End con primera altura libre Y=61 y usó The Void como bioma fijo. El JAR independiente de `obsidian:islands` generó su propio terreno con el bioma The End en la misma instancia de Pumpkin.
+
+Un cliente estándar recorrió las tres dimensiones y, tras reiniciar, recuperó los bloques de diamante colocados en cada una. FreshGreeting ejecutó sus callbacks de conexión en ambos arranques y reutilizó su módulo ELF. El servidor no cargó JVM. Retirar el JAR del End o cambiar su bioma provocó un rechazo sin alterar los archivos del mundo. Una copia del guardado del ensayo anterior con dimensiones nuevas también abrió con sus huellas originales.
+
+El JAR publicado de Nullscape 2.0.1 aún se rechaza por los `overlays` de `pack.mcmeta`. También requiere sus sustituciones de tipos, biomas, ruido, funciones de densidad, reglas de materiales y otros registros. [Referencia de Nullscape en Fabric](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
+
 ### Dimensiones mineras de Every Mining Dimension
 
 El perfil de Minecraft 26.3 verifica el SHA-256 del JAR Fabric 3.0.0 y lee `data/everyminingdimension/dimension` y `dimension_type` al arranque. El adaptador entrega al host los tipos de dimensión y los ajustes planos. El host asigna los ID de Java después de los tipos vanilla y conserva las claves del mundo y del tipo por separado. Pumpkin genera los chunks y guarda las regiones Anvil en `world/dimensions/everyminingdimension/`. El parche se aplica sobre el checkout aislado. [Parche](experiments/dynamic-dimensions.patch) · [Arranque](../../README.md#dimensiones-mineras-en-pumpkin-263)
