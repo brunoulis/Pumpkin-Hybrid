@@ -910,4 +910,14 @@ El archivo `minecraft:end/map_simple_terrain` de Nullscape añade un identificad
 
 Con la semilla `881`, el End de Pumpkin y el de Fabric 26.3 coincidieron en **196.606 estados de bloque** y **3.072 posiciones de bioma** de dos chunks completos. Se excluyeron los dos diamantes que colocó la prueba. El cliente recibió los chunks, con el primer bloque de aire en Y `231` y `40`, y recuperó los dos diamantes al reiniciar. FreshGreeting se reutilizó desde la caché con `PATH` vacío y sin JVM en el servidor.
 
-Cambiar la función referenciada rechazó la apertura de una copia del mundo y conservó los hashes de sus 44 archivos. El inventario del JAR completo llega ahora a `data/minecraft/worldgen/structure_set/end_cities.json`.
+Cambiar la función referenciada rechazó la apertura de una copia del mundo y conservó los hashes de sus 44 archivos. En ese ensayo, el inventario del JAR completo llegó a `data/minecraft/worldgen/structure_set/end_cities.json`.
+
+## Conjuntos de estructuras en JARs Fabric
+
+El cargador descubre `worldgen/structure_set` en los JAR de datos Fabric 26.3. El host admite conjuntos de dispersión aleatoria con estructuras que ya conoce Pumpkin. El registro permite sustituir una entrada vanilla y conserva su índice. El motor consulta ese registro al generar inicios y referencias, aplicar exclusiones y resolver `/locate`. Para resolver una colocación, `/locate` usa el proveedor de biomas de la dimensión, el muestreador de alturas de generación y el orden ponderado de los miembros del conjunto.
+
+La prueba empaquetó el JSON original de ciudades del End de Nullscape 2.0.1 en un JAR mínimo con descriptor Fabric. El JSON cambia la separación y el espaciado de `11/20` a `18/26`. Fabric 26.3 de referencia recibió el mismo JSON como datapack. Con semilla `881`, `/locate` cambió sus resultados en los tres orígenes probados en ambos servidores. Con el reemplazo activo, dos pares de coordenadas coincidieron entre Fabric y Pumpkin. Desde `(2048, 1536)`, Fabric devolvió `(1312, 464)` y Pumpkin devolvió `(2560, 1328)`. También hubo discrepancias en los tres controles vanilla.
+
+Un cliente Fabric entró en Pumpkin, recibió el saludo de FreshGreeting y viajó al chunk `(-126, 83)` del End. En el chunk completo guardado, los 887 bloques de púrpura y ladrillos de piedra del End de Fabric aparecieron en las mismas coordenadas en Pumpkin, que guardó 174 bloques adicionales de esos tipos. FreshGreeting se cargó desde la caché con `PATH` vacío y el servidor se ejecutó sin `libjvm` ni `libjli`.
+
+El mundo volvió a abrir con el mismo JAR renombrado. Cambiar el espaciado o retirar el conjunto rechazó la apertura de una copia y preservó los hashes de sus 36 archivos. El inventario del JAR publicado de Nullscape supera ahora los JSON de conjuntos y se detiene en `data/nullscape/advancement/root.json`. Las estructuras propias de Nullscape y la paridad completa de generación siguen pendientes.

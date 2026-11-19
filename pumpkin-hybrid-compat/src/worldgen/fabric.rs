@@ -1,3 +1,4 @@
+use super::FabricStructureSet;
 use super::biomes::FabricBiome;
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
 use super::functions::{FunctionPack, parse_function};
@@ -26,6 +27,7 @@ pub struct FabricWorldgen {
     pub biomes: Vec<FabricBiome>,
     pub block_loot_tables: BTreeMap<String, Value>,
     pub functions: FunctionPack,
+    pub structure_sets: Vec<FabricStructureSet>,
     pub noise: NoiseRegistry,
 }
 
@@ -158,6 +160,7 @@ fn worldgen_entry(name: &str) -> bool {
         || block_tag_name(name).is_some()
         || resource_name(name, "function/", ".mcfunction").is_some()
         || worldgen_resource_name(name, "tags/function/").is_some()
+        || worldgen_resource_name(name, "worldgen/structure_set/").is_some()
         || worldgen_resource_name(name, BLOCK_LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -316,6 +319,14 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
                 format!("{namespace}:{key}"),
                 read_json(&mut archive, &physical)?,
             );
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/structure_set/") {
+            let mut set: FabricStructureSet = read_json(&mut archive, &physical)?;
+            set.name = format!("{namespace}:{key}");
+            set.validate()
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result.structure_sets.push(set);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/biome/") {

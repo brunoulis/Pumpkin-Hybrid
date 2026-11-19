@@ -1,0 +1,383 @@
+diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
+--- a/crates/pumpkin-core/src/command/commands/locate.rs
++++ b/crates/pumpkin-core/src/command/commands/locate.rs
+@@ -1,6 +1,7 @@
+ use std::borrow::Cow;
+
+-use pumpkin_data::structures::{StructureKeys, StructurePlacementType, StructureSet};
++use pumpkin_data::structure_sets;
++use pumpkin_data::structures::{StructureKeys, StructurePlacementType};
+ use pumpkin_data::tag::{self, RegistryKey};
+ use pumpkin_data::translation;
+ use pumpkin_util::PermissionLvl;
+@@ -139,17 +140,6 @@
+             })
+         }
+     }
+-}
+-
+-/// Index into [`StructureSet::ALL`] of the set a structure belongs to, whose
+-/// placement decides where it may generate. Vanilla keeps this as a prepared
+-/// reverse map (`ChunkGeneratorStructureState.placementsForStructure`); there
+-/// are ~21 sets, so a scan is cheap enough for a command. An index rather than
+-/// a reference because the sets are consts, whose addresses are not stable.
+-fn structure_set_containing(key: StructureKeys) -> Option<usize> {
+-    StructureSet::ALL
+-        .iter()
+-        .position(|set| set.structures.iter().any(|entry| entry.structure == key))
+ }
+
+ /// Unfloored horizontal distance, for picking the nearest of several hits
+@@ -212,18 +202,6 @@
+         // must not report a bastion just because both share
+         // `minecraft:nether_complexes`. Mirrors the `placementScans` map in
+         // vanilla's `ChunkGenerator.findNearestMapStructure`.
+-        let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
+-        for key in wanted {
+-            let Some(set_index) = structure_set_containing(key) else {
+-                continue;
+-            };
+-            if let Some((_, keys)) = scans.iter_mut().find(|(index, _)| *index == set_index) {
+-                keys.push(key);
+-            } else {
+-                scans.push((set_index, vec![key]));
+-            }
+-        }
+-
+         let origin = BlockPos::floored_v(context.source.position);
+
+         let world = context.source.world();
+@@ -231,8 +209,13 @@
+         let world_gen = world.level.world_gen.load_full();
+
+         let mut found: Option<(BlockPos, StructureKeys)> = None;
+-        for (set_index, keys) in scans {
+-            let set = &StructureSet::ALL[set_index];
++        for set in structure_sets::all() {
++            let keys: Vec<_> = wanted.iter().copied()
++                .filter(|key| set.structures.iter().any(|entry| entry.structure == *key))
++                .collect();
++            if keys.is_empty() {
++                continue;
++            }
+             let nearest = match &set.placement.placement_type {
+                 // Strongholds come out of the pre-computed ring cache, which
+                 // already holds positions they really occupy. A concentric-ring
+@@ -474,10 +457,9 @@
+             Some(vec![StructureKeys::BastionRemnant])
+         );
+
+-        let fortress_set = structure_set_containing(StructureKeys::Fortress).unwrap();
+-        let bastion_set = structure_set_containing(StructureKeys::BastionRemnant).unwrap();
+-        assert_eq!(fortress_set, bastion_set);
+-        assert_eq!(StructureSet::NAMES[fortress_set], "nether_complexes");
++        let entries = structure_sets::get("nether_complexes").unwrap().structures;
++        assert!(entries.iter().any(|entry| entry.structure == StructureKeys::Fortress));
++        assert!(entries.iter().any(|entry| entry.structure == StructureKeys::BastionRemnant));
+     }
+
+     /// Set names are not structure ids and must no longer be accepted.
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+--- a/crates/pumpkin-core/src/entity/passive/villager/mod.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+@@ -602,7 +602,7 @@
+     fn create_explorer_map(&self, destination: &str, given: &ItemStack) -> Option<ItemStack> {
+         use pumpkin_data::data_component::DataComponent;
+         use pumpkin_data::data_component_impl::{DataComponentImpl, ItemNameImpl, MapIdImpl};
+-        use pumpkin_data::structures::StructureSet;
++        use pumpkin_data::structure_sets;
+         use pumpkin_world::generation::generator::structure_finder::find_nearest_structure_start;
+
+         let (structure_set, structure, name, icon_type) = explorer_map_target(destination)?;
+@@ -611,7 +611,7 @@
+         let generator = world.level.world_gen();
+         let (target, _) = find_nearest_structure_start(
+             self.get_entity().block_pos.load(),
+-            StructureSet::get(structure_set)?,
++            structure_sets::get(structure_set)?,
+             &[structure],
+             100,
+             &generator,
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -330,6 +330,9 @@
+ #[rustfmt::skip]
+ #[path = "generated/structures.rs"]
+ pub mod structures;
++
++#[cfg(feature = "structures")]
++pub mod structure_sets;
+
+ #[cfg(feature = "structures")]
+ #[rustfmt::skip]
+diff --git a/crates/pumpkin-data/src/structure_sets.rs b/crates/pumpkin-data/src/structure_sets.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/src/structure_sets.rs
+@@ -0,0 +1,87 @@
++use std::{collections::BTreeSet, sync::OnceLock};
++
++use crate::structures::{StructurePlacementType, StructureSet};
++
++struct Registry {
++    names: Vec<&'static str>,
++    entries: Vec<&'static StructureSet>,
++}
++
++static REGISTRY: OnceLock<Registry> = OnceLock::new();
++
++fn unqualified(name: &str) -> &str {
++    name.strip_prefix("minecraft:").unwrap_or(name)
++}
++
++pub fn install(entries: Vec<(String, StructureSet)>) -> Result<(), String> {
++    let mut names = StructureSet::NAMES.to_vec();
++    let mut sets: Vec<_> = StructureSet::ALL.iter().collect();
++    let mut installed = BTreeSet::new();
++    for (name, set) in entries {
++        if !installed.insert(name.clone()) {
++            return Err(format!("duplicate structure set {name}"));
++        }
++        if let Some(index) = names.iter().position(|&key| key == unqualified(&name)) {
++            if matches!(
++                sets[index].placement.placement_type,
++                StructurePlacementType::ConcentricRings(_)
++            ) {
++                return Err(format!("cannot replace concentric rings for {name}"));
++            }
++            sets[index] = Box::leak(Box::new(set));
++        } else {
++            let name: &'static str = name.leak();
++            names.push(unqualified(name));
++            sets.push(Box::leak(Box::new(set)));
++        }
++    }
++    for (start, first) in names.iter().zip(&sets) {
++        let mut chain = BTreeSet::from([*start]);
++        let mut set = *first;
++        while let Some(zone) = &set.placement.exclusion_zone {
++            let target = unqualified(zone.other_set);
++            if !chain.insert(target) {
++                return Err(format!("structure set exclusion cycle in {start}"));
++            }
++            set = names
++                .iter()
++                .position(|&name| name == target)
++                .map(|index| sets[index])
++                .ok_or_else(|| format!("structure set {start} excludes unknown set {target}"))?;
++        }
++    }
++    REGISTRY
++        .set(Registry {
++            names,
++            entries: sets,
++        })
++        .map_err(|_| "structure sets already installed".into())
++}
++
++#[must_use]
++pub fn names() -> &'static [&'static str] {
++    REGISTRY
++        .get()
++        .map_or(StructureSet::NAMES, |registry| registry.names.as_slice())
++}
++
++pub fn all() -> impl ExactSizeIterator<Item = &'static StructureSet> {
++    let registry = REGISTRY.get();
++    let count = registry.map_or(StructureSet::ALL.len(), |registry| registry.entries.len());
++    (0..count).map(move |index| {
++        registry.map_or_else(
++            || &StructureSet::ALL[index],
++            |registry| registry.entries[index],
++        )
++    })
++}
++
++#[must_use]
++pub fn get(name: &str) -> Option<&'static StructureSet> {
++    let name = unqualified(name);
++    let Some(registry) = REGISTRY.get() else {
++        return StructureSet::get(name);
++    };
++    let index = registry.names.iter().position(|&key| key == name)?;
++    registry.entries.get(index).copied()
++}
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -38,6 +38,7 @@
+ }
+
+ use pumpkin_data::structures::{StructurePlacementCalculator, StructureSet};
++use pumpkin_data::structure_sets;
+ use rustc_hash::FxHashMap;
+
+ use std::sync::Arc;
+@@ -231,7 +232,7 @@
+         let biome_mixer_seed = crate::biome::hash_seed(seed.0);
+
+         let mut structure_allowed_biomes = FxHashMap::default();
+-        for (i, set) in StructureSet::ALL.iter().enumerate() {
++        for (i, set) in structure_sets::all().enumerate() {
+             structure_allowed_biomes.insert(
+                 i,
+                 crate::generation::proto_chunk::ProtoChunk::get_allowed_biomes(set),
+@@ -244,7 +245,7 @@
+                     .iter()
+                     .filter_map(|s| {
+                         let clean = s.strip_prefix("minecraft:").unwrap_or(s);
+-                        StructureSet::NAMES.iter().position(|&name| name == clean)
++                        structure_sets::names().iter().position(|&name| name == clean)
+                     })
+                     .collect()
+             });
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -1454,7 +1454,7 @@
+     }
+
+     /// Returns the deterministic weighted fallback order for structures in a set.
+-    fn weighted_structure_order(
++    pub(crate) fn weighted_structure_order(
+         entries: &[WeightedEntry],
+         seed: u64,
+         chunk_x: i32,
+@@ -1499,7 +1499,7 @@
+         let mut height_sampler =
+             crate::generation::structure::height_sampler::NoiseHeightSampler::new(generator);
+
+-        for (i, set) in StructureSet::ALL.iter().enumerate() {
++        for (i, set) in pumpkin_data::structure_sets::all().enumerate() {
+             if let Some(ref enabled) = generator.enabled_structure_sets
+                 && !enabled.contains(&i)
+             {
+@@ -1637,7 +1637,7 @@
+         let chunk_min_y = (self.generation_bottom_y() as i32).max(self.bottom_y() as i32);
+         let chunk_height = self.generation_height().min(self.height());
+
+-        for (set_index, set) in StructureSet::ALL.iter().enumerate() {
++        for (set_index, set) in pumpkin_data::structure_sets::all().enumerate() {
+             if let Some(ref enabled) = generator.enabled_structure_sets
+                 && !enabled.contains(&set_index)
+             {
+diff --git a/crates/pumpkin-world/src/generation/structure/placement.rs b/crates/pumpkin-world/src/generation/structure/placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/placement.rs
+@@ -1,7 +1,6 @@
+ use pumpkin_data::structures::{
+     ConcentricRingsStructurePlacement, FrequencyReductionMethod, RandomSpreadStructurePlacement,
+     SpreadType, StructurePlacement, StructurePlacementCalculator, StructurePlacementType,
+-    StructureSet,
+ };
+ use pumpkin_util::{
+     math::floor_div,
+@@ -423,7 +422,7 @@
+             .other_set
+             .strip_prefix("minecraft:")
+             .unwrap_or(zone.other_set);
+-        StructureSet::get(set_name).is_some_and(|set| {
++        pumpkin_data::structure_sets::get(set_name).is_some_and(|set| {
+             (chunk_x - zone.chunk_count..=chunk_x + zone.chunk_count).any(|x| {
+                 (chunk_z - zone.chunk_count..=chunk_z + zone.chunk_count).any(|z| {
+                     should_generate_structure(&set.placement, calculator, x, z, global_cache)
+diff --git a/crates/pumpkin-world/src/generation/generator/structure_finder.rs b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+--- a/crates/pumpkin-world/src/generation/generator/structure_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+@@ -126,20 +126,14 @@
+     max_search_radius: i32,
+     generator: &WorldGenerator,
+ ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+-    use crate::{
+-        biome::{BiomeSupplier, MultiNoiseBiomeSupplier},
+-        generation::{
+-            noise::router::{
+-                multi_noise_sampler::MultiNoiseSampler,
+-                surface_height_sampler::{
+-                    SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
+-                },
+-            },
+-            structure::{
+-                lazily_generate_structure,
+-                placement::should_generate_structure,
+-                structures::{StructureGeneratorContext, create_chunk_random},
+-            },
++    use crate::generation::{
++        noise::router::multi_noise_sampler::MultiNoiseSampler,
++        proto_chunk::ProtoChunk,
++        structure::{
++            height_sampler::NoiseHeightSampler,
++            lazily_generate_structure,
++            placement::should_generate_structure,
++            structures::{StructureGeneratorContext, create_chunk_random},
+         },
+     };
+     use pumpkin_data::structures::Structure;
+@@ -183,25 +177,27 @@
+                     continue;
+                 }
+
+-                for &key in target_structures {
++                let ordered;
++                let entries = if structure_set.structures.len() == 1 {
++                    structure_set.structures
++                } else {
++                    ordered = ProtoChunk::weighted_structure_order(
++                        structure_set.structures,
++                        world_seed as u64,
++                        chunk_x,
++                        chunk_z,
++                    );
++                    &ordered
++                };
++                for entry in entries {
++                    let key = entry.structure;
+                     let start =
+                         global_cache.get_or_compute_structure_start(key, chunk_x, chunk_z, || {
+                             let settings = noise_generator.settings;
+-                            let mut height_sampler = SurfaceHeightEstimateSampler::generate(
+-                                &noise_generator.base_router.surface_estimator,
+-                                &SurfaceHeightSamplerBuilderOptions::new(
+-                                    settings.shape.min_y as i32,
+-                                    settings.shape.height as i32,
+-                                    (settings.shape.height
+-                                        / settings.shape.vertical_cell_block_count() as u16)
+-                                        as usize,
+-                                ),
+-                            );
++                            let mut height_sampler = NoiseHeightSampler::new(noise_generator);
+                             let mut biome_sampler = MultiNoiseSampler::generate(
+                                 &noise_generator.base_router.multi_noise,
+                             );
+-                            let biome_supplier: &dyn BiomeSupplier =
+-                                &MultiNoiseBiomeSupplier::OVERWORLD;
+                             let context = StructureGeneratorContext {
+                                 seed: world_seed,
+                                 chunk_x,
+@@ -221,13 +217,16 @@
+                                 &key,
+                                 Structure::get(&key),
+                                 context,
+-                                biome_supplier,
++                                &noise_generator.biome_supplier,
+                                 &mut biome_sampler,
+                             )
+                         });
+                     let Some(_start) = start else {
+                         continue;
+                     };
++                    if !target_structures.contains(&key) {
++                        break;
++                    }
+                     // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
+                     let locate_x = chunk_x << 4;
+                     let locate_z = chunk_z << 4;
+@@ -244,6 +243,7 @@
+                     {
+                         nearest = Some((found, key));
+                     }
++                    break;
+                 }
+             }
+         }

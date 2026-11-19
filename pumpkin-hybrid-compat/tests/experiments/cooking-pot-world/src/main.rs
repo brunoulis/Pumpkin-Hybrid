@@ -22,6 +22,7 @@ mod random_item;
 mod reborn_payload;
 mod registry_tags;
 mod serve;
+mod structure_sets;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
 
@@ -564,6 +565,7 @@ async fn run() -> Result<()> {
     }
     let mut custom_dimensions = Vec::new();
     let mut feature_overrides = Vec::new();
+    let mut structure_set_jars = Vec::new();
     let mut biome_tag_jars = Vec::new();
     let mut block_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
@@ -601,6 +603,7 @@ async fn run() -> Result<()> {
         biome_tag_jars.push((jar.clone(), worldgen.biome_tags));
         block_tag_jars.push((jar.clone(), worldgen.block_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
+        structure_set_jars.push((jar.clone(), worldgen.structure_sets));
         feature_overrides.push((jar, worldgen.placed_features));
     }
     if !block_loot_tables.is_empty() {
@@ -623,6 +626,7 @@ async fn run() -> Result<()> {
             .map(|settings| (dimension.name.as_str(), settings))
     }))?;
     placed_features::install(feature_overrides)?;
+    let saved_structure_sets = structure_sets::install(structure_set_jars)?;
     let saved_biomes = biomes::install(biome_jars)?;
     registry_tags::install_biomes(biome_tag_jars)?;
     let saved_noise = density::install(noise)?;
@@ -708,6 +712,7 @@ async fn run() -> Result<()> {
                 fabric_commands,
                 dimensions,
                 saved_biomes,
+                saved_structure_sets,
                 datapacks: DatapackManager::with_builtin(BuiltinDatapack {
                     functions: functions
                         .bodies

@@ -431,6 +431,12 @@ impl ContentProfile {
                                 .into_keys()
                                 .map(|key| ("loot_table", key)),
                         )
+                        .chain(
+                            worldgen
+                                .structure_sets
+                                .into_iter()
+                                .map(|set| ("structure_set", set.name)),
+                        )
                         .chain(worldgen.dimensions.into_iter().flat_map(|dimension| {
                             [
                                 Some(("dimension", dimension.name)),
@@ -1214,6 +1220,47 @@ mod tests {
             error
                 .to_string()
                 .contains("función de densidad desconocida minecraft:terrain_library/ridge"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn discovers_fabric_structure_set_placement() {
+        let root = tempfile::tempdir().unwrap();
+        let mods = root.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar = mods.join("structures.jar");
+        let write = |spacing, separation| {
+            let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+            for (name, value) in [
+                (
+                    "fabric.mod.json",
+                    serde_json::json!({"schemaVersion":1,"id":"structure_grid","version":"1"}),
+                ),
+                (
+                    "data/minecraft/worldgen/structure_set/end_cities.json",
+                    serde_json::json!({
+                        "structures":[{"structure":"minecraft:end_city","weight":1}],
+                        "placement":{"type":"minecraft:random_spread","spacing":spacing,"separation":separation,
+                                     "spread_type":"triangular","salt":10387313,"frequency_reduction_method":"default"}
+                    }),
+                ),
+            ] {
+                archive
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                serde_json::to_writer(&mut archive, &value).unwrap();
+            }
+            archive.finish().unwrap();
+        };
+        let profile = ContentProfile::load().unwrap();
+        write(26, 18);
+        let plan = profile.resolve(root.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/structures.jar")]);
+        write(18, 18);
+        let error = profile.resolve(root.path(), None, false).err().unwrap();
+        assert!(
+            error.to_string().contains("separation < spacing"),
             "{error}"
         );
     }

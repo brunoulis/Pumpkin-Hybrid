@@ -42,6 +42,7 @@ pub struct Extensions {
     pub fabric_commands: Vec<PathBuf>,
     pub dimensions: LoadedDimensions,
     pub saved_biomes: BTreeMap<String, String>,
+    pub saved_structure_sets: BTreeMap<String, String>,
     pub datapacks: DatapackManager,
     pub generator: Option<PathBuf>,
 }
@@ -59,6 +60,7 @@ fn save_world_mods(
     selected: [bool; 4],
     dimensions: &BTreeMap<String, String>,
     biomes: &BTreeMap<String, String>,
+    structure_sets: &BTreeMap<String, String>,
 ) -> Result<()> {
     let marker = world.join(WORLD_PROFILE);
     let previous = fs::read_to_string(&marker)?;
@@ -73,7 +75,8 @@ fn save_world_mods(
             return Err(format!("{}: versión de perfil desconocida", marker.display()).into());
         }
         for role in lines {
-            if let Some((kind @ ("dimension" | "biome"), entry)) = role.split_once(' ')
+            if let Some((kind @ ("dimension" | "biome" | "structure_set"), entry)) =
+                role.split_once(' ')
                 && let Some((key, fingerprint)) = entry.split_once(' ')
             {
                 if required_entries.insert((kind, key), fingerprint).is_some() {
@@ -108,10 +111,10 @@ fn save_world_mods(
         }
     }
     for ((kind, key), fingerprint) in &required_entries {
-        let (entries, resource, definition) = if *kind == "dimension" {
-            (dimensions, "la dimensión", "de la dimensión")
-        } else {
-            (biomes, "el bioma", "del bioma")
+        let (entries, resource, definition) = match *kind {
+            "dimension" => (dimensions, "la dimensión", "de la dimensión"),
+            "structure_set" => (structure_sets, "el conjunto", "del conjunto"),
+            _ => (biomes, "el bioma", "del bioma"),
         };
         match entries.get(*key).map(String::as_str) {
             Some(actual) if actual == *fingerprint => {}
@@ -133,7 +136,7 @@ fn save_world_mods(
     }
     if previous.is_empty()
         || required != selected
-        || required_entries.len() != dimensions.len() + biomes.len()
+        || required_entries.len() != dimensions.len() + biomes.len() + structure_sets.len()
     {
         let mut next = tempfile::NamedTempFile::new_in(world)?;
         writeln!(next, "v1")?;
@@ -147,6 +150,9 @@ fn save_world_mods(
         }
         for (key, fingerprint) in biomes {
             writeln!(next, "biome {key} {fingerprint}")?;
+        }
+        for (key, fingerprint) in structure_sets {
+            writeln!(next, "structure_set {key} {fingerprint}")?;
         }
         next.as_file().sync_all()?;
         next.persist(marker)?;
@@ -436,6 +442,7 @@ pub async fn run(
             ],
             &extensions.dimensions.saved,
             &extensions.saved_biomes,
+            &extensions.saved_structure_sets,
         )?;
     }
 
@@ -672,7 +679,14 @@ mod tests {
         let world = tempfile::tempdir().unwrap();
         let marker = world.path().join(WORLD_PROFILE);
         File::create_new(&marker).unwrap();
-        save_world_mods(world.path(), [false; 4], &BTreeMap::new(), &BTreeMap::new()).unwrap();
+        save_world_mods(
+            world.path(),
+            [false; 4],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(&marker).unwrap(), "v1\n");
         fs::write(world.path().join("level.dat"), b"metadata").unwrap();
         save_world_mods(
@@ -680,11 +694,13 @@ mod tests {
             [false, true, false, false],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
         )
         .unwrap();
         let error = save_world_mods(
             world.path(),
             [false, false, true, false],
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
         )
@@ -695,6 +711,7 @@ mod tests {
         save_world_mods(
             world.path(),
             [true, true, true, false],
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
         )
@@ -708,6 +725,7 @@ mod tests {
             [true, true, false, false],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
         )
         .unwrap_err()
         .to_string();
@@ -718,14 +736,23 @@ mod tests {
             [true, true, true, false],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(fs::read_to_string(&marker).unwrap(), full);
-        save_world_mods(world.path(), [true; 4], &BTreeMap::new(), &BTreeMap::new()).unwrap();
+        save_world_mods(
+            world.path(),
+            [true; 4],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         let with_mining = fs::read_to_string(&marker).unwrap();
         let error = save_world_mods(
             world.path(),
             [true, true, true, false],
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
         )
@@ -761,10 +788,24 @@ mod tests {
         fs::write(&marker, "v1\n").unwrap();
         let selected = [false; 4];
         let mut dimensions = BTreeMap::from([("demo:flat".into(), "original".into())]);
-        save_world_mods(world.path(), selected, &dimensions, &BTreeMap::new()).unwrap();
+        save_world_mods(
+            world.path(),
+            selected,
+            &dimensions,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         let contents = fs::read_to_string(&marker).unwrap();
         assert_eq!(contents, "v1\ndimension demo:flat original\n");
-        save_world_mods(world.path(), selected, &dimensions, &BTreeMap::new()).unwrap();
+        save_world_mods(
+            world.path(),
+            selected,
+            &dimensions,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         dimensions.insert("demo:other".into(), "other".into());
 
         for (supplied, diagnostic) in [
@@ -776,12 +817,25 @@ mod tests {
             if let Some(fingerprint) = supplied {
                 edited.insert("demo:flat".into(), fingerprint.into());
             }
-            let error =
-                save_world_mods(world.path(), selected, &edited, &BTreeMap::new()).unwrap_err();
+            let error = save_world_mods(
+                world.path(),
+                selected,
+                &edited,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            )
+            .unwrap_err();
             assert!(error.to_string().contains(diagnostic), "{error}");
             assert_eq!(fs::read_to_string(&marker).unwrap(), contents);
         }
-        save_world_mods(world.path(), selected, &dimensions, &BTreeMap::new()).unwrap();
+        save_world_mods(
+            world.path(),
+            selected,
+            &dimensions,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(
             fs::read_to_string(&marker).unwrap(),
             format!("{contents}dimension demo:other other\n")
