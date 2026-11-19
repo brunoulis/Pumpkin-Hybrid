@@ -1,10 +1,18 @@
 diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
-index 8bb3c1dda..df3b6e09d 100644
+index 8bb3c1dda..a2c04b92e 100644
 --- a/crates/pumpkin-world/src/chunk/format/mod.rs
 +++ b/crates/pumpkin-world/src/chunk/format/mod.rs
-@@ -157,16 +157,30 @@ fn extract_block_palette(
+@@ -156,17 +156,38 @@ fn extract_block_palette(
+                     pumpkin_nbt::tag::NbtTag::Short(x) => BlockStateId::from_raw_or_air(*x as u16),
                      pumpkin_nbt::tag::NbtTag::Byte(x) => BlockStateId::from_raw_or_air(*x as u16),
                      pumpkin_nbt::tag::NbtTag::Long(x) => BlockStateId::from_raw_or_air(*x as u16),
++                    pumpkin_nbt::tag::NbtTag::String(name) => {
++                        if let Some(block) = Block::from_name(name) {
++                            return block.default_state.id;
++                        }
++                        *unresolved = true;
++                        BlockStateId::AIR
++                    }
                      pumpkin_nbt::tag::NbtTag::Compound(compound) => {
 -                        if let Ok(entry) =
 -                            crate::generation::structure::template::PaletteEntry::from_nbt_compound(
@@ -43,7 +51,7 @@ index 8bb3c1dda..df3b6e09d 100644
                          }
                          *unresolved = true;
                          BlockStateId::AIR
-@@ -604,16 +618,21 @@ impl ChunkData {
+@@ -604,16 +625,21 @@ impl ChunkData {
                      let block = Block::from_state_id(id);
                      let mut comp = NbtCompound::new();
                      comp.put_string("Name", block.resource_location().into_owned());
@@ -73,7 +81,7 @@ index 8bb3c1dda..df3b6e09d 100644
                      NbtTag::Compound(comp)
                  })
                  .collect();
-@@ -1654,6 +1673,90 @@ mod tests {
+@@ -1654,6 +1680,109 @@ mod tests {
          assert!(format!("{error:?}").contains("Missing yPos"));
      }
 
@@ -135,11 +143,30 @@ index 8bb3c1dda..df3b6e09d 100644
 +        props.put_string("support", "handle".into());
 +        props.put_string("waterlogged", "true".into());
 +        entry.put_compound("properties", props);
-+        let palette = NbtTag::List(vec![NbtTag::Compound(entry)]);
++        let palette = NbtTag::List(vec![
++            NbtTag::String("minecraft:stone".into()),
++            NbtTag::String(key.into()),
++            NbtTag::Compound(entry),
++        ]);
++        let mut root = NbtCompound::new();
++        root.put("palette", palette);
++        let nbt = pumpkin_nbt::Nbt::from(root);
++        let encoded = nbt.write_unnamed();
++        let mut cursor = std::io::Cursor::new(&encoded[..]);
++        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
++        let decoded = pumpkin_nbt::Nbt::read_unnamed(&mut reader).unwrap();
 +        let mut unresolved = false;
-+        let read = extract_block_palette(&palette, &mut unresolved).unwrap();
-+        assert_eq!(*read, [supported]);
++        let palette = decoded.root_tag.get("palette").unwrap();
++        let read = extract_block_palette(palette, &mut unresolved).unwrap();
++        assert_eq!(
++            *read,
++            [Block::STONE.default_state.id, block.default_state.id, supported]
++        );
 +        assert!(!unresolved);
++        let missing = NbtTag::List(vec![NbtTag::String("example:unknown_block".into())]);
++        let read = extract_block_palette(&missing, &mut unresolved).unwrap();
++        assert_eq!(*read, [BlockStateId::AIR]);
++        assert!(unresolved);
 +
 +        let chunk = ChunkData::empty(0, 0);
 +        chunk.set_block_absolute_y(2, 0, 1, supported);

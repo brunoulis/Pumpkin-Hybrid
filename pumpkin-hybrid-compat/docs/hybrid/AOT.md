@@ -336,6 +336,8 @@ Se probaron ambos órdenes de registro, la ruta de dos tramos, dos depósitos co
 
 Con el cliente Fabric conectado al [perfil completo](#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin), en `14 150 2` se verificaron la entidad original y las conexiones `east=true` y `west=true`. El depósito de `15 150 2` recibió energía. El mismo mundo recuperó los bloques y conservó la energía con los seis ELF reutilizados de caché y sin JVM en el servidor.
 
+Pumpkin también cargó dos redes de ocho tramos desde un mundo guardado por Fabric. Minecraft 26.3 escribe los estados por defecto como cadenas dentro de las paletas de Anvil. El lector experimental las resuelve junto con las entradas que llevan propiedades, tanto para bloques vanilla como para bloques registrados desde mods. En la misma copia de mundo, cada depósito importado recibió 1.040 unidades en 104 ticks con ambos motores.
+
 ### Farmer’s Delight, Tech Reborn y HNoJoinMessage en una instancia
 
 El ensayo de registros dinámicos comparte el cargador AOT del host y admite el JAR original de HNoJoinMessage 1.0.0 como plugin Bukkit. El gestor de Pumpkin activa sus callbacks antes de aceptar conexiones. El cliente Fabric 26.3 vio el generador y el depósito, abrió la olla y recogió el arroz de la ranura 8. En la misma sesión, Pumpkin leyó energía positiva del depósito y el ELF del plugin suprimió los anuncios de entrada y salida. El servidor cargó cuatro módulos nativos sin `libjvm` ni `libjli`. Las mismas comprobaciones pasaron en otro mundo de prueba con los cuatro módulos reutilizados desde caché y `PATH` vacío en el servidor.
