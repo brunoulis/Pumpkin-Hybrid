@@ -17,11 +17,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{
-    add_pot,
-    aot_plugins::{BUKKIT_PLUGIN, PilotLoader},
-    load_test_chunk,
-};
+use super::{add_pot, aot_plugins::PilotLoader, load_test_chunk};
 
 pub async fn run(
     mut config: PumpkinConfig,
@@ -33,22 +29,19 @@ pub async fn run(
     reload: bool,
 ) -> Result<()> {
     let bukkit = if let Some(jar) = bukkit_jar {
+        let loader = PilotLoader::bukkit(jar.canonicalize()?, Path::new(".aot-cache"))?;
+        let name = loader.name();
         if !config.advanced.plugins.enabled
             || config
                 .advanced
                 .plugins
                 .overrides
-                .get(BUKKIT_PLUGIN)
+                .get(name)
                 .is_some_and(|plugin| !plugin.enabled)
         {
-            return Err(
-                format!("El piloto {BUKKIT_PLUGIN} está desactivado en pumpkin.toml").into(),
-            );
+            return Err(format!("El piloto {name} está desactivado en pumpkin.toml").into());
         }
-        Some(Arc::new(PilotLoader::bukkit(
-            jar.canonicalize()?,
-            Path::new(".aot-cache"),
-        )?))
+        Some(Arc::new(loader))
     } else {
         None
     };

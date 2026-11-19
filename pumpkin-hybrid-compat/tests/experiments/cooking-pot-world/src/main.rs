@@ -215,7 +215,7 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR HNoJoinMessage>] [--clumps <JAR Clumps>] [--reload] [--serve <puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--reload] [--serve <puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
         args.next();

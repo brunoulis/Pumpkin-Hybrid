@@ -2577,6 +2577,7 @@ dependencies = [
  "libloading",
  "pumpkin-nbt",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2",
  "tempfile",

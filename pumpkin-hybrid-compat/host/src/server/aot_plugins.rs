@@ -12,7 +12,7 @@ use pumpkin_core::{
 };
 use pumpkin_hybrid_compat::{
     Result as CompatResult,
-    aot::{BukkitEvent, PreparedBukkit, prepare_bukkit},
+    aot::{BukkitEvent, BukkitPriority, PreparedBukkit, prepare_bukkit},
 };
 use std::{
     path::{Path, PathBuf},
@@ -21,8 +21,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-
-pub(super) const BUKKIT_PLUGIN: &str = "HNoJoinMessage";
 
 pub(super) fn metadata(name: &str, version: &str, description: &str) -> PluginMetadata {
     PluginMetadata {
@@ -62,16 +60,23 @@ impl PilotLoader {
     pub(super) fn bukkit(jar: PathBuf, cache: &Path) -> CompatResult<Self> {
         let module = prepare_bukkit(&jar, cache)
             .map_err(|error| format!("AOT Bukkit en {}: {error}", jar.display()))?;
+        let descriptor = &module.descriptor;
+        let mut identity = metadata(
+            &descriptor.name,
+            &descriptor.version,
+            &descriptor.description,
+        );
+        identity.authors.clone_from(&descriptor.authors);
         Ok(Self::new(
             jar,
             vec![(module.module.clone(), module.cache_hit)],
             Arc::new(BukkitMessages(Arc::new(module))),
-            metadata(
-                BUKKIT_PLUGIN,
-                "1.0.0",
-                "Disables vanilla join/quit messages.",
-            ),
+            identity,
         ))
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.metadata.name
     }
 
     pub(super) async fn activate(&self, app: &PumpkinServer) -> CompatResult<()> {
@@ -151,16 +156,39 @@ impl Plugin for BukkitMessages {
             let callbacks = Arc::new(BukkitMessages(self.0.clone()));
             context.register_event::<PlayerJoinEvent, _>(
                 callbacks.clone(),
-                EventPriority::Highest,
+                self.priority(BukkitEvent::Join),
                 true,
             );
-            context.register_event::<PlayerLeaveEvent, _>(callbacks, EventPriority::Highest, true);
+            context.register_event::<PlayerLeaveEvent, _>(
+                callbacks,
+                self.priority(BukkitEvent::Quit),
+                true,
+            );
+            if let Some(message) = self.0.enable_log() {
+                tracing::info!("[{}] {message}", self.0.descriptor.name);
+            }
+            Ok(())
+        })
+    }
+
+    fn on_unload(&self, _context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            if let Some(message) = self.0.disable_log() {
+                tracing::info!("[{}] {message}", self.0.descriptor.name);
+            }
             Ok(())
         })
     }
 }
 
 impl BukkitMessages {
+    fn priority(&self, event: BukkitEvent) -> EventPriority {
+        match self.0.priority(event) {
+            BukkitPriority::Normal => EventPriority::Normal,
+            BukkitPriority::Highest => EventPriority::Highest,
+        }
+    }
+
     fn update_announcement(&self, event: BukkitEvent, cancelled: &mut bool) {
         match self.0.suppresses(event) {
             Ok(suppress) => *cancelled |= suppress,

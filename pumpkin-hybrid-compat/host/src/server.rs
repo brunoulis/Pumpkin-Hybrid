@@ -30,7 +30,7 @@ use std::{
 };
 use tokio::signal::unix::{SignalKind, signal};
 
-use aot_plugins::{BUKKIT_PLUGIN, PilotLoader, metadata};
+use aot_plugins::{PilotLoader, metadata};
 
 const PLUGIN: &str = "hybrid-aot";
 const PERMISSION: &str = "hybrid-aot:command.aotblockpos";
@@ -40,7 +40,7 @@ const SEARCH_DESCRIPTION: &str = "Busca una posición segura con Teleport Comman
 
 pub async fn run() -> CompatResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    const USAGE: &str = "Uso: pumpkin-hybrid-host <jar-teleport-commands> [--bukkit <jar-hnojoinmessage>] [--command-blocker <jar-commandblocker>] [--clumps <jar-clumps>]";
+    const USAGE: &str = "Uso: pumpkin-hybrid-host <jar-teleport-commands> [--bukkit <jar-bukkit>] [--command-blocker <jar-commandblocker>] [--clumps <jar-clumps>]";
     let (jar, options) = args.split_first().ok_or(USAGE)?;
     let jar = jar_path(Path::new(jar))?;
     let mut bukkit = None;
@@ -70,9 +70,13 @@ pub async fn run() -> CompatResult<()> {
     if !config.advanced.plugins.enabled {
         return Err("Activa los plugins de Pumpkin para arrancar el piloto AOT".into());
     }
+    let cache_dir = directory.join(".aot-cache");
+    let bukkit = bukkit
+        .map(|jar| PilotLoader::bukkit(jar, &cache_dir))
+        .transpose()?;
     let names = [
         Some(PLUGIN),
-        bukkit.as_ref().map(|_| BUKKIT_PLUGIN),
+        bukkit.as_ref().map(PilotLoader::name),
         blocker.as_ref().map(|_| command_blocker::NAME),
         clumps.as_ref().map(|_| "Clumps"),
     ];
@@ -88,7 +92,6 @@ pub async fn run() -> CompatResult<()> {
         }
     }
 
-    let cache_dir = directory.join(".aot-cache");
     let module = aot::prepare(&jar, &cache_dir)
         .map_err(|error| format!("AOT en {}: {error}", jar.display()))?;
     let search = aot::prepare_safe_position(&jar, &cache_dir)
@@ -116,8 +119,8 @@ pub async fn run() -> CompatResult<()> {
         }),
         metadata(PLUGIN, env!("CARGO_PKG_VERSION"), DESCRIPTION),
     ))];
-    if let Some(jar) = bukkit {
-        loaders.push(Arc::new(PilotLoader::bukkit(jar, &cache_dir)?));
+    if let Some(bukkit) = bukkit {
+        loaders.push(Arc::new(bukkit));
     }
 
     if let Some(jar) = blocker {

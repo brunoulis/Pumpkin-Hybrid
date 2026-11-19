@@ -91,33 +91,45 @@ fn execute() -> Result<()> {
         ["run-content-aot", instance, binary, port, options @ ..] => {
             use std::os::unix::process::CommandExt;
 
-            if !matches!(options, [] | ["--reload"])
-                || !port.parse::<u16>().is_ok_and(|port| port != 0)
-            {
-                return Err(
-                    "Uso: run-content-aot <instancia> <binario-host> <puerto> [--reload]".into(),
-                );
+            const USAGE: &str = "Uso: run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload]";
+            let (custom_plugin, reload) = match options {
+                [] => (None, false),
+                ["--reload"] => (None, true),
+                ["--bukkit", jar] if !jar.is_empty() && !jar.starts_with("--") => {
+                    (Some(*jar), false)
+                }
+                ["--bukkit", jar, "--reload"] | ["--reload", "--bukkit", jar]
+                    if !jar.is_empty() && !jar.starts_with("--") =>
+                {
+                    (Some(*jar), true)
+                }
+                _ => return Err(USAGE.into()),
+            };
+            if !port.parse::<u16>().is_ok_and(|port| port != 0) {
+                return Err(USAGE.into());
             }
             let instance = Path::new(instance).canonicalize()?;
-            let artifacts = content_aot_profile()?;
-            for artifact in &artifacts {
+            let [pot, tech_reborn, plugin, clumps] = content_aot_profile()?;
+            for artifact in [&pot, &tech_reborn, &clumps] {
                 verify(&instance.join(artifact.path), artifact.hash)?;
             }
-            let [pot, tech_reborn, plugin, clumps] = artifacts;
+            if custom_plugin.is_none() {
+                verify(&instance.join(plugin.path), plugin.hash)?;
+            }
             let mut process = Command::new(Path::new(binary).canonicalize()?);
-            process
-                .current_dir(&instance)
-                .args([
-                    pot.path,
-                    "--generator",
-                    tech_reborn.path,
-                    "--bukkit",
-                    plugin.path,
-                    "--clumps",
-                    clumps.path,
-                ])
-                .args(options)
-                .args(["--serve", port]);
+            process.current_dir(&instance).args([
+                pot.path,
+                "--generator",
+                tech_reborn.path,
+                "--bukkit",
+                custom_plugin.unwrap_or(plugin.path),
+                "--clumps",
+                clumps.path,
+            ]);
+            if reload {
+                process.arg("--reload");
+            }
+            process.args(["--serve", port]);
             return Err(process.exec().into());
         }
         #[cfg(target_os = "linux")]
@@ -255,7 +267,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }

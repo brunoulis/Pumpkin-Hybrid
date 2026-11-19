@@ -109,11 +109,32 @@ La prueba de referencia ejecutó Paper 26.3 build 205 en Temurin 25.0.5. Se cone
 
 ### Traducción del plugin y ejecución en Pumpkin
 
-El compilador valida el descriptor `plugin.yml` de la versión fijada, los métodos de ciclo de vida, las firmas y las anotaciones. Los dos cuerpos de evento se traducen a funciones ELF que retornan el efecto de suprimir o conservar el anuncio. La inicialización y el registro de callbacks comprobados se resuelven contra el ciclo de vida de Pumpkin. El gestor de plugins de Pumpkin retira los callbacks al descargar el plugin. La integración cubre un callback que modifica cada evento. El orden entre varios listeners Bukkit queda pendiente.
+La primera prueba fijó el descriptor `plugin.yml` y verificó los métodos de ciclo de vida, las firmas y las anotaciones de HNoJoinMessage. Los dos cuerpos de evento se traducen a funciones ELF que retornan el efecto de suprimir o conservar el anuncio. La inicialización y el registro de callbacks comprobados se resuelven contra el ciclo de vida de Pumpkin. El gestor de plugins de Pumpkin retira los callbacks al descargar el plugin. La integración cubre un callback que modifica cada evento. El orden entre varios listeners Bukkit queda pendiente.
 
 La prueba del compilador modifica el bytecode de `onJoin` para eliminar el setter. El nuevo ELF conserva el anuncio de entrada y sigue suprimiendo el de salida. También verifica el rechazo de un opcode incompatible en `onJoin@0` y de un descriptor alternativo `paper-plugin.yml`. La caché incluye tanto el hash del JAR como el de los bytes exactos entregados al traductor. Al arrancar con ambos JAR, un error de traducción se devuelve antes de iniciar el servidor.
 
 En Pumpkin 26.3, ambos JAR originales generaron dos ELF en el primer arranque. El segundo arranque reutilizó ambos con `PATH` vacío de ejecutables. En ambos, los mapas del proceso mostraron los dos módulos y ausencia de `libjvm`. Un cliente Minecraft 26.3 entró en ese mundo, recibió `AOT BlockPos -1 121 44` desde el método de Teleport Commands y se desconectó. La consola confirmó uno y después cero jugadores con `list`, y el cliente y el servidor omitieron el anuncio de entrada. Tras `plugin unload HNoJoinMessage`, el mismo cliente volvió a entrar y salir. La consola volvió a emitir ambos anuncios y el cliente volvió a mostrar la entrada.
+
+### Descubrimiento de plugins Bukkit por descriptor
+
+El compilador obtiene la clase principal de `plugin.yml`, verifica que coincide con la clase del JAR y busca los callbacks por descriptor del evento y anotación `@EventHandler`. El nombre del plugin y su versión se usan en el gestor de Pumpkin. El perfil admite una clase sin estado que herede de `JavaPlugin`, registre su propio listener y use los setters de entrada y salida. Traduce el efecto de los callbacks a ELF. El host replica las llamadas de ciclo de vida y el efecto observado de `Logger.info` con un literal. Están cubiertas las prioridades Bukkit NORMAL y HIGHEST.
+
+| JAR original | API declarada | Prioridad | Referencia verificada |
+| --- | --- | --- | --- |
+| HNoJoinMessage 1.0.0 | 1.13 | HIGHEST | Paper 26.3 build 205 |
+| NoJoinLeaveMessages, versión publicada 1.0, descriptor 1.0-SNAPSHOT | 1.20 | NORMAL | Paper 26.3 build 205 |
+
+Para NoJoinLeaveMessages, el SHA-256 del JAR es `aae31ba7794f0b48e74f2ab759161dea11018d26e9856c657e533c9ae0002c37`. En Paper, el cliente se conectó y fue expulsado con el plugin activo. Los anuncios de entrada y salida reaparecieron al reiniciar el mismo mundo sin el plugin. El servidor Java imprimió los dos mensajes originales del ciclo de vida. [JAR original](https://modrinth.com/plugin/nojoinleavemessage/version/SHOpSWyu)
+
+```bash
+PUMPKIN_AOT_BUKKIT_JAR=/ruta/HNoJoinMessage-1.0.0.jar \
+PUMPKIN_AOT_DISCOVERED_BUKKIT_JAR=/ruta/NoJoinLeaveMessages.jar \
+  cargo +1.100.0 test --locked --lib bukkit_ -- --include-ignored
+```
+
+Las pruebas verifican caché fría y caliente para ambos JAR, cambian el efecto del callback de HNoJoinMessage modificando su bytecode y comprueban que una clase que contradice `main`, una API desconocida o una dependencia sin soporte se rechazan con el diagnóstico correspondiente. Quedan pendientes la resolución de dependencias Bukkit, múltiples clases y los puntos de entrada propios de Paper.
+
+En Pumpkin, `run-content-aot … --bukkit plugins/NoJoinLeaveMessages.jar` activó el JAR junto a Clumps, Farmer’s Delight y Tech Reborn. El cliente Fabric recogió arroz de la olla y retiró la batería roja con 70 unidades. Después de reiniciar el mismo mundo, conservó la carga y Pumpkin reutilizó seis módulos ELF. Ninguno de los dos procesos cargó `libjvm` ni `libjli`. Los anuncios se omitieron en ambos arranques. En el segundo, `plugin unload NoJoinLeaveMessages` imprimió el mensaje original de desactivación y los anuncios volvieron al conectar y desconectar al mismo jugador.
 
 ### Búsqueda nativa con lecturas del mundo
 

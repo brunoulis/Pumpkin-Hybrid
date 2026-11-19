@@ -1005,3 +1005,60 @@ fn cable_budget_and_split_match_tech_reborn() {
     assert_eq!(warm.module, cable.module);
     assert_eq!(warm.buffer_share(33, counts(2)), 16);
 }
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_DISCOVERED_BUKKIT_JAR to the original NoJoinLeaveMessages JAR"]
+fn bukkit_discovers_original_plugin_from_descriptor() {
+    use super::{BukkitEvent, BukkitPriority, prepare_bukkit};
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_DISCOVERED_BUKKIT_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let cold = prepare_bukkit(&jar, scratch.path()).unwrap();
+    assert!(!cold.cache_hit);
+    assert!(cold.suppresses(BukkitEvent::Join).unwrap());
+    assert!(cold.suppresses(BukkitEvent::Quit).unwrap());
+    assert_eq!(cold.descriptor.name, "NoJoinLeaveMessages");
+    assert_eq!(cold.descriptor.version, "1.0-SNAPSHOT");
+    assert_eq!(cold.priority(BukkitEvent::Join), BukkitPriority::Normal);
+    assert_eq!(cold.priority(BukkitEvent::Quit), BukkitPriority::Normal);
+    assert_eq!(
+        cold.enable_log(),
+        Some("NoJoinLeaveMessages Plugin aktiviert!")
+    );
+    assert_eq!(
+        cold.disable_log(),
+        Some("NoJoinLeaveMessages Plugin deaktiviert!")
+    );
+    let warm = prepare_bukkit(&jar, scratch.path()).unwrap();
+    assert!(warm.cache_hit);
+    assert_eq!(cold.module, warm.module);
+    assert_eq!(warm.enable_log(), cold.enable_log());
+    assert_eq!(warm.priority(BukkitEvent::Join), BukkitPriority::Normal);
+
+    let mut archive = zip::ZipArchive::new(fs::File::open(&jar).unwrap()).unwrap();
+    let class_path = "de/Sn1pex/noJoinLeaveMessages/NoJoinLeaveMessages.class";
+    let class = read_zip_file(&mut archive, class_path);
+    let base = String::from_utf8(read_zip_file(&mut archive, "plugin.yml")).unwrap();
+    let invalid = scratch.path().join("invalid.jar");
+    for (main_entry, descriptor, diagnostic) in [
+        (
+            class_path,
+            format!("{base}\ndepend: [AnotherPlugin]\n"),
+            "depend",
+        ),
+        (
+            "a/B.class",
+            base.replace("de.Sn1pex.noJoinLeaveMessages.NoJoinLeaveMessages", "a.B"),
+            "contiene otra clase",
+        ),
+        (class_path, base.replace("'1.20'", "'99.1'"), "api-version"),
+    ] {
+        write_plugin(
+            &invalid,
+            &[("plugin.yml", descriptor.as_bytes()), (main_entry, &class)],
+        );
+        let error = prepare_bukkit(&invalid, scratch.path()).err().unwrap();
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+    assert!(prepare_bukkit(&jar, scratch.path()).unwrap().cache_hit);
+}
