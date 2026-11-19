@@ -30,7 +30,7 @@ use pumpkin_world::{
     block::BlockStateCodec,
     generation::{
         block_predicate::{
-            AllOfBlockPredicate, BlockPredicate, MatchingBlockTagPredicate,
+            AllOfBlockPredicate, AnyOfBlockPredicate, BlockPredicate, MatchingBlockTagPredicate,
             MatchingBlocksBlockPredicate, MatchingBlocksWrapper, NotBlockPredicate,
             OffsetBlocksBlockPredicate, SolidBlockPredicate,
         },
@@ -49,6 +49,7 @@ use pumpkin_world::{
                 netherrack_replace_blobs::ReplaceBlobsFeature,
                 random_selector::{RandomFeature, RandomFeatureEntry},
                 simple_block::SimpleBlockFeature,
+                simple_random_selector::SimpleRandomFeature,
                 spring_feature::BlockWrapper,
                 vegetation_patch::VegetationPatchFeature,
             },
@@ -56,9 +57,10 @@ use pumpkin_world::{
                 BiomePlacementModifier, BlockFilterPlacementModifier,
                 CountOnEveryLayerPlacementModifier, CountPlacementModifier,
                 EnvironmentScanPlacementModifier, Feature, HeightRangePlacementModifier,
-                NoiseBasedCountPlacementModifier, OffsetPlacementModifier, PlacedFeature,
-                PlacedFeatureWrapper, PlacementModifier, RarityFilterPlacementModifier,
-                SquarePlacementModifier, install_placed_feature_overrides,
+                HeightmapPlacementModifier, NoiseBasedCountPlacementModifier,
+                OffsetPlacementModifier, PlacedFeature, PlacedFeatureWrapper, PlacementModifier,
+                RarityFilterPlacementModifier, SquarePlacementModifier,
+                install_placed_feature_overrides,
             },
         },
         height_provider::{HeightProvider, TrapezoidHeightProvider, UniformHeightProvider},
@@ -97,6 +99,9 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
         }),
         Placement::InSquare {} => PlacementModifier::InSquare(SquarePlacementModifier),
         Placement::Biome {} => PlacementModifier::Biome(BiomePlacementModifier),
+        Placement::Heightmap { heightmap } => {
+            PlacementModifier::Heightmap(HeightmapPlacementModifier { heightmap })
+        }
         Placement::RarityFilter { chance } => {
             PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance })
         }
@@ -234,6 +239,12 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
             predicate: Box::new(block_predicate(predicate, sources)?),
         })),
         FeaturePredicate::AllOf { predicates } => Ok(BlockPredicate::AllOf(AllOfBlockPredicate {
+            predicates: predicates
+                .iter()
+                .map(|predicate| block_predicate(predicate, sources))
+                .collect::<Result<_>>()?,
+        })),
+        FeaturePredicate::AnyOf { predicates } => Ok(BlockPredicate::AnyOf(AnyOfBlockPredicate {
             predicates: predicates
                 .iter()
                 .map(|predicate| block_predicate(predicate, sources))
@@ -674,6 +685,14 @@ impl Compiler<'_> {
                         })
                         .collect::<Result<_>>()?,
                     default: Box::new(self.placed_source(default, sources, depth + 1)?),
+                })
+            }
+            FeatureDefinition::SimpleRandomSelector { features } => {
+                ConfiguredFeature::SimpleRandomSelector(SimpleRandomFeature {
+                    features: features
+                        .iter()
+                        .map(|entry| self.placed_source(entry, sources, depth + 1))
+                        .collect::<Result<_>>()?,
                 })
             }
             FeatureDefinition::SimpleBlock {

@@ -17,7 +17,7 @@ use super::{FabricAdvancement, FabricStructureSet};
 use crate::checksum::digest;
 use crate::{Result, jar_reader::JarReader};
 use pumpkin_nbt::nbt_compress::read_gzip_compound_tag;
-use pumpkin_util::math::int_provider::IntProvider;
+use pumpkin_util::{HeightMap, math::int_provider::IntProvider};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, io::Cursor, path::Path};
@@ -27,6 +27,57 @@ const PLACED_FEATURE_PREFIX: &str = "worldgen/placed_feature/";
 const FEATURE_PREFIX: &str = "worldgen/feature/";
 const BLOCK_LOOT_PREFIX: &str = "loot_table/blocks/";
 const STRUCTURE_TEMPLATE_LIMIT: u64 = 16 * 1024 * 1024;
+const FEATURE_LIMIT: u64 = 64 * 1024;
+
+fn read_feature_json(
+    archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
+    entry: &str,
+) -> Result<Value> {
+    serde_json::from_slice(&read_resource_with_limit(archive, entry, FEATURE_LIMIT)?)
+        .map_err(|error| format!("{entry}: {error}").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs::File, io::Write};
+
+    #[test]
+    fn admits_large_feature_documents_and_resolves_their_nested_references() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("placements.jar");
+        let entry = "data/example/worldgen/placed_feature/crystal.json";
+        let write = |size| {
+            let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            jar.start_file("fabric.mod.json", options).unwrap();
+            jar.write_all(br#"{"schemaVersion":1,"id":"example","version":"1"}"#)
+                .unwrap();
+            jar.start_file(entry, options).unwrap();
+            jar.write_all(&vec![b' '; size]).unwrap();
+            jar.write_all(br#"{
+                "feature":{"type":"minecraft:simple_random_selector","features":["example:base"]},
+                "placement":[{"type":"minecraft:heightmap","heightmap":"WORLD_SURFACE_WG"},
+                    {"type":"minecraft:block_predicate_filter","predicate":{"type":"minecraft:any_of",
+                        "predicates":[{"type":"minecraft:matching_blocks","blocks":"minecraft:air"}]}}]
+            }"#).unwrap();
+            jar.finish().unwrap();
+        };
+        write(53_612);
+        let data = fabric_worldgen(&path).unwrap().unwrap();
+        let [placed] = data.placed_features.as_slice() else {
+            panic!("expected one placement");
+        };
+        let mut references = Vec::new();
+        placed
+            .definition
+            .visit_references(&mut |registry, id| references.push((registry, id.to_owned())));
+        assert_eq!(references, [("placed_feature", "example:base".to_owned())]);
+        write(65_536);
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(error.contains(entry) && error.contains("65536"), "{error}");
+    }
+}
 
 #[derive(Default)]
 pub struct FabricWorldgen {
@@ -73,6 +124,8 @@ pub enum Placement {
     RarityFilter { chance: u32 },
     #[serde(rename = "minecraft:height_range")]
     HeightRange { height: HeightRange },
+    #[serde(rename = "minecraft:heightmap")]
+    Heightmap { heightmap: HeightMap },
     #[serde(rename = "minecraft:block_predicate_filter")]
     BlockPredicateFilter { predicate: FeaturePredicate },
     #[serde(rename = "minecraft:environment_scan")]
@@ -501,7 +554,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
                     format!("{physical}: se requiere un feature con namespace propio").into(),
                 );
             }
-            let raw: Value = read_json(&mut archive, &physical)?;
+            let raw = read_feature_json(&mut archive, &physical)?;
             let fingerprint = digest(serde_json::to_vec(&raw)?.as_slice())?;
             let mut definition: FeatureDefinition =
                 serde_json::from_value(raw).map_err(|error| format!("{physical}: {error}"))?;
@@ -518,7 +571,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, PLACED_FEATURE_PREFIX) {
-            let definition: Value = read_json(&mut archive, &physical)?;
+            let definition = read_feature_json(&mut archive, &physical)?;
             let fingerprint = digest(serde_json::to_vec(&definition)?.as_slice())?;
             let mut definition: PlacedDefinition = serde_json::from_value(definition)
                 .map_err(|error| format!("{physical}: {error}"))?;

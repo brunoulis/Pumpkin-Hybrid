@@ -48,6 +48,11 @@ pub enum FeatureDefinition {
         features: Vec<RandomFeatureEntry>,
         default: Box<PlacedSource>,
     },
+    #[serde(
+        rename = "minecraft:simple_random_selector",
+        alias = "simple_random_selector"
+    )]
+    SimpleRandomSelector { features: Vec<PlacedSource> },
     #[serde(rename = "minecraft:simple_block", alias = "simple_block")]
     SimpleBlock {
         to_place: StateProvider,
@@ -253,6 +258,8 @@ pub enum FeaturePredicate {
     Not { predicate: Box<FeaturePredicate> },
     #[serde(rename = "minecraft:all_of", alias = "all_of")]
     AllOf { predicates: Vec<FeaturePredicate> },
+    #[serde(rename = "minecraft:any_of", alias = "any_of")]
+    AnyOf { predicates: Vec<FeaturePredicate> },
 }
 
 impl BlockSet {
@@ -276,7 +283,7 @@ impl FeaturePredicate {
             Self::True {} => return Ok(()),
             Self::Solid { offset } => offset,
             Self::Not { predicate } => return predicate.validate(),
-            Self::AllOf { predicates } => {
+            Self::AllOf { predicates } | Self::AnyOf { predicates } => {
                 for predicate in predicates {
                     predicate.validate()?;
                 }
@@ -473,6 +480,14 @@ impl FeatureDefinition {
                 }
                 default.validate()?;
             }
+            Self::SimpleRandomSelector { features } => {
+                if features.is_empty() {
+                    return Err("simple_random_selector requiere al menos una decoración".into());
+                }
+                for entry in features {
+                    entry.validate()?;
+                }
+            }
             Self::SimpleBlock { to_place, .. } => to_place.validate()?,
             Self::BlockColumn {
                 layers,
@@ -537,6 +552,11 @@ impl FeatureDefinition {
                     entry.feature.visit_references(visit);
                 }
                 default.visit_references(visit);
+            }
+            Self::SimpleRandomSelector { features } => {
+                for entry in features {
+                    entry.visit_references(visit);
+                }
             }
             _ => {}
         }

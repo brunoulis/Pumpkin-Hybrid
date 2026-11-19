@@ -1041,4 +1041,14 @@ Se distribuyeron entre dos JAR los cuatro JSON originales del parche `shadow/bon
 
 La reapertura de Pumpkin con el cliente Fabric, FreshGreeting desde caché y sin JVM reprodujo los resultados comparados. Cambiar la decoración referenciada, retirar su ID o crear un ciclo impidió reabrir tres copias del mundo y conservó los hashes de sus 48 archivos. El host reabrió también el mundo de enredaderas del contrato anterior.
 
-El inventario del JAR completo supera los parches por referencia y se detiene en `data/nullscape/worldgen/placed_feature/crystal/crystal.json`. El recurso ocupa 53.612 bytes y el lector de JSON admite actualmente 16.384 bytes por entrada.
+El inventario del JAR completo supera los parches por referencia. [Colocación de cristales](#colocación-de-cristales-en-jars-fabric)
+
+## Colocación de cristales en JARs Fabric
+
+Los JSON de decoraciones configuradas y colocadas admiten hasta 64 KiB por entrada. El host admite `simple_random_selector` con una lista no vacía de decoraciones inline o por ID, `any_of` para predicados de bloque y `heightmap` para seleccionar la altura de colocación. El selector usa el registro de Pumpkin y aplica la misma resolución de referencias y huellas de mundo que los demás selectores. [Parche del host aislado](experiments/fabric-simple-random.patch)
+
+El ensayo usó los JSON intactos de Nullscape 2.0.1 `crystal/crystal.json` y `crystal/crystal2.json`, de 53.612 y 53.564 bytes. Ambos se ejecutaron sobre terreno de amatista con semilla `881` y ticks aleatorios desactivados. En los 36 chunks comparados de `crystal2`, Pumpkin y Fabric 26.3 colocaron 51 bloques de aire de cueva en las mismas posiciones y coincidieron en todos los estados. El control también coincidió en 36 chunks. En los 20 chunks comunes de `crystal`, Pumpkin colocó 258 bloques de luz y Fabric 72. Se observaron 4.719 diferencias de estado en esa parte del ensayo.
+
+Al invertir el orden de carga en una partida nueva de Fabric, la comparación para `crystal` tuvo 36 chunks comunes y 455 diferencias. En Pumpkin, reabrir el mundo conservó todos los estados de los 20 chunks que ya estaban completos y generó chunks adicionales. La sesión usó un cliente Fabric y FreshGreeting desde caché, sin JVM en el servidor.
+
+Cambiar el conteo inicial de 16 a 15 rechazó la reapertura de una copia y conservó los hashes de los 48 archivos del mundo. El host reabrió el mundo de coral del contrato anterior. El inventario del JAR completo supera los cristales y llega a la altura `minecraft:biased_to_bottom` de `data/nullscape/worldgen/placed_feature/float/asteroid.json`.

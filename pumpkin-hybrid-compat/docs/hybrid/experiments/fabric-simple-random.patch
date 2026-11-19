@@ -1,0 +1,234 @@
+diff --git a/crates/pumpkin-world/src/generation/feature/features/simple_random_selector.rs b/crates/pumpkin-world/src/generation/feature/features/simple_random_selector.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/simple_random_selector.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/simple_random_selector.rs
+@@ -6,6 +6,6 @@
+ use crate::generation::proto_chunk::GenerationCache;
+-use crate::{generation::feature::placed_features::PlacedFeature, world::WorldPortalExt};
++use crate::{generation::feature::placed_features::PlacedFeatureWrapper, world::WorldPortalExt};
+
+ pub struct SimpleRandomFeature {
+-    pub features: Vec<PlacedFeature>,
++    pub features: Vec<PlacedFeatureWrapper>,
+ }
+diff --git a/tools/pumpkin-codegen/src/configured_feature.rs b/tools/pumpkin-codegen/src/configured_feature.rs
+--- a/tools/pumpkin-codegen/src/configured_feature.rs
++++ b/tools/pumpkin-codegen/src/configured_feature.rs
+@@ -487,3 +487,3 @@
+                 .as_array()
+-                .map(|arr| arr.iter().map(value_to_inline_placed_feature).collect())
++                .map(|arr| arr.iter().map(value_to_placed_feature_wrapper).collect())
+                 .unwrap_or_default();
+diff --git a/crates/pumpkin-data/src/generated/configured_features_generated.rs b/crates/pumpkin-data/src/generated/configured_features_generated.rs
+--- a/crates/pumpkin-data/src/generated/configured_features_generated.rs
++++ b/crates/pumpkin-data/src/generated/configured_features_generated.rs
+@@ -1180,3 +1180,3 @@
+             features: vec![
+-                PlacedFeature {
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::SimpleBlock(
+@@ -1246,4 +1246,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::BlockColumn(
+@@ -1328,4 +1328,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::BlockColumn(
+@@ -1410,4 +1410,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::BlockColumn(
+@@ -1492,4 +1492,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::BlockColumn(
+@@ -1574,3 +1574,3 @@
+                     placement: vec![],
+-                },
++                }),
+             ],
+@@ -2224,3 +2224,3 @@
+             features: vec![
+-                PlacedFeature {
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::SimpleBlock(
+@@ -2277,4 +2277,4 @@
+                     ],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::SimpleBlock(
+@@ -2331,4 +2331,4 @@
+                     ],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::SimpleBlock(
+@@ -2385,4 +2385,4 @@
+                     ],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::SimpleBlock(
+@@ -2431,3 +2431,3 @@
+                     ],
+-                },
++                }),
+             ],
+@@ -3552,3 +3552,3 @@
+             features: vec![
+-                PlacedFeature {
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::PointedDripstone(
+@@ -3595,4 +3595,4 @@
+                     ],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::PointedDripstone(
+@@ -3639,3 +3639,3 @@
+                     ],
+-                },
++                }),
+             ],
+@@ -4242,3 +4242,3 @@
+             features: vec![
+-                PlacedFeature {
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::PointedDripstone(
+@@ -4285,4 +4285,4 @@
+                     ],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::PointedDripstone(
+@@ -4329,3 +4329,3 @@
+                     ],
+-                },
++                }),
+             ],
+@@ -4924,3 +4924,3 @@
+             features: vec![
+-                PlacedFeature {
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralTree(
+@@ -4929,4 +4929,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralClaw(
+@@ -4935,4 +4935,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Named(
+@@ -4990,4 +4990,4 @@
+                     ],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralTree(
+@@ -4996,4 +4996,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralClaw(
+@@ -5002,4 +5002,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Named(
+@@ -5057,4 +5057,4 @@
+                     ],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralTree(
+@@ -5063,4 +5063,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralClaw(
+@@ -5069,4 +5069,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Named(
+@@ -5124,4 +5124,4 @@
+                     ],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralTree(
+@@ -5130,4 +5130,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralClaw(
+@@ -5136,4 +5136,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Named(
+@@ -5191,4 +5191,4 @@
+                     ],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralTree(
+@@ -5197,4 +5197,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Inlined(Box::new(ConfiguredFeature::CoralClaw(
+@@ -5203,4 +5203,4 @@
+                     placement: vec![],
+-                },
+-                PlacedFeature {
++                }),
++                PlacedFeatureWrapper::Direct(PlacedFeature {
+                     feature: Feature::Named(
+@@ -5258,3 +5258,3 @@
+                     ],
+-                },
++                }),
+             ],
