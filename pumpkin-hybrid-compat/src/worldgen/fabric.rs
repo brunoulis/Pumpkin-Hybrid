@@ -20,7 +20,7 @@ use pumpkin_nbt::nbt_compress::read_gzip_compound_tag;
 use pumpkin_util::{HeightMap, math::int_provider::IntProvider};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, io::Cursor, path::Path};
+use std::{collections::BTreeMap, io::Cursor, num::NonZeroU32, path::Path};
 use zip::ZipArchive;
 
 const PLACED_FEATURE_PREFIX: &str = "worldgen/placed_feature/";
@@ -41,6 +41,30 @@ fn read_feature_json(
 mod tests {
     use super::*;
     use std::{fs::File, io::Write};
+
+    #[test]
+    fn reads_biased_height_anchors_and_rejects_invalid_inner() {
+        let read = |inner: Option<i64>| -> Result<()> {
+            let mut height = serde_json::json!({
+                "type":"minecraft:biased_to_bottom",
+                "min_inclusive":{"above_bottom":16},
+                "max_inclusive":{"below_top":64}
+            });
+            if let Some(inner) = inner {
+                height["inner"] = inner.into();
+            }
+            let mut placed: PlacedDefinition = serde_json::from_value(serde_json::json!({
+                "feature":"minecraft:no_op","placement":[{"type":"minecraft:height_range","height":height}]
+            }))?;
+            placed.validate()?;
+            Ok(())
+        };
+        read(None).unwrap();
+        read(Some(5)).unwrap();
+        for inner in [0, -1, i64::from(i32::MAX) + 1] {
+            assert!(read(Some(inner)).is_err(), "inner={inner}");
+        }
+    }
 
     #[test]
     fn admits_large_feature_documents_and_resolves_their_nested_references() {
@@ -164,6 +188,12 @@ pub enum HeightRange {
         max_inclusive: VerticalAnchor,
         plateau: Option<u16>,
     },
+    #[serde(rename = "minecraft:biased_to_bottom")]
+    BiasedToBottom {
+        min_inclusive: VerticalAnchor,
+        max_inclusive: VerticalAnchor,
+        inner: Option<NonZeroU32>,
+    },
 }
 
 #[derive(Clone, Deserialize)]
@@ -215,12 +245,24 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
                 return Err("chance debe ser un entero positivo de Java".into());
             }
             Placement::HeightRange { height } => {
+                if let HeightRange::BiasedToBottom {
+                    inner: Some(inner), ..
+                } = height
+                    && inner.get() > i32::MAX as u32
+                {
+                    return Err("height_range: inner supera el entero positivo de Java".into());
+                }
                 let (min, max) = match height {
                     HeightRange::Uniform {
                         min_inclusive,
                         max_inclusive,
                     }
                     | HeightRange::Trapezoid {
+                        min_inclusive,
+                        max_inclusive,
+                        ..
+                    }
+                    | HeightRange::BiasedToBottom {
                         min_inclusive,
                         max_inclusive,
                         ..

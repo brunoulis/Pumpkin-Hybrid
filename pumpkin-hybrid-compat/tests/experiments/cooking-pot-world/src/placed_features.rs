@@ -63,7 +63,10 @@ use pumpkin_world::{
                 install_placed_feature_overrides,
             },
         },
-        height_provider::{HeightProvider, TrapezoidHeightProvider, UniformHeightProvider},
+        height_provider::{
+            BiasedToBottomHeightProvider, HeightProvider, TrapezoidHeightProvider,
+            UniformHeightProvider,
+        },
     },
 };
 
@@ -122,6 +125,15 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
                     min_inclusive: vertical_anchor(min_inclusive),
                     max_inclusive: vertical_anchor(max_inclusive),
                     plateau: plateau.map(i32::from),
+                }),
+                HeightRange::BiasedToBottom {
+                    min_inclusive,
+                    max_inclusive,
+                    inner,
+                } => HeightProvider::BiasedToBottom(BiasedToBottomHeightProvider {
+                    min_inclusive: vertical_anchor(min_inclusive),
+                    max_inclusive: vertical_anchor(max_inclusive),
+                    inner: inner.unwrap_or(std::num::NonZeroU32::MIN),
                 }),
             };
             PlacementModifier::HeightRange(HeightRangePlacementModifier { height })
@@ -880,4 +892,34 @@ pub(super) fn install(
         println!("Generación Fabric: {count} placed_feature");
     }
     Ok(placed_features)
+}
+
+#[cfg(test)]
+mod height_tests {
+    use super::*;
+    use pumpkin_util::random::{RandomGenerator, RandomImpl};
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn biased_height_sampling_preserves_java_random_draws() {
+        for (inner, expected) in [
+            (1, [39, 24, 30, 35, 28, 17, 20, 18, 54, 54, 39, 44]),
+            (5, [21, 31, 48, 20, 25, 29, 52, 24, 19, 20, 22, 48]),
+        ] {
+            let provider = BiasedToBottomHeightProvider {
+                min_inclusive: YOffset::AboveBottom(AboveBottom { above_bottom: 16 }),
+                max_inclusive: YOffset::BelowTop(BelowTop { below_top: 64 }),
+                inner: NonZeroU32::new(inner).unwrap(),
+            };
+            let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(881));
+            let samples = std::array::from_fn(|_| provider.get(&mut random, 0, 128));
+            assert_eq!(samples, expected);
+            assert_eq!(random.next_i32(), -691_208_758);
+
+            let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(881));
+            let mut initial = RandomGenerator::Legacy(LegacyRand::from_seed(881));
+            assert_eq!(provider.get(&mut random, 0, 64), 16);
+            assert_eq!(random.next_i32(), initial.next_i32());
+        }
+    }
 }

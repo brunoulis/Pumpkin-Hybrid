@@ -1051,4 +1051,12 @@ El ensayo usó los JSON intactos de Nullscape 2.0.1 `crystal/crystal.json` y `cr
 
 Al invertir el orden de carga en una partida nueva de Fabric, la comparación para `crystal` tuvo 36 chunks comunes y 455 diferencias. En Pumpkin, reabrir el mundo conservó todos los estados de los 20 chunks que ya estaban completos y generó chunks adicionales. La sesión usó un cliente Fabric y FreshGreeting desde caché, sin JVM en el servidor.
 
-Cambiar el conteo inicial de 16 a 15 rechazó la reapertura de una copia y conservó los hashes de los 48 archivos del mundo. El host reabrió el mundo de coral del contrato anterior. El inventario del JAR completo supera los cristales y llega a la altura `minecraft:biased_to_bottom` de `data/nullscape/worldgen/placed_feature/float/asteroid.json`.
+Cambiar el conteo inicial de 16 a 15 rechazó la reapertura de una copia y conservó los hashes de los 48 archivos del mundo. El host reabrió el mundo de coral del contrato anterior. [Alturas de colocación sesgadas](#alturas-de-colocación-sesgadas-en-jars-fabric)
+
+## Alturas de colocación sesgadas en JARs Fabric
+
+El cargador admite `minecraft:biased_to_bottom` con anclas absolutas o relativas y `inner` positivo, con valor predeterminado 1. El host comparte el muestreo con los carvers. La prueba de secuencia comprobó 12 alturas y el siguiente número aleatorio de Java para `inner=1` y `inner=5`. Si el intervalo está vacío devuelve el mínimo y conserva la secuencia aleatoria. [Parche del host aislado](experiments/fabric-biased-heights.patch)
+
+Se usaron los archivos originales de los dos asteroides de Nullscape 2.0.1, su etiqueta de bloques y el JSON de colocación original `float/asteroid.json`. En una dimensión aislada de semilla `881`, entre los chunks X=−42 a −37 y Z=102 a 107, el asteroide cambió 17.043 estados frente al control en Pumpkin y 17.045 en Fabric 26.3. Hubo 24 diferencias entre servidores, todas entre aire y piedra del End. El ensayo no generó la variante especial en la región comparada. En una segunda dimensión, un ensayo del proveedor con `inner=5` colocó 288 bloques de oro en las mismas coordenadas y entre Y=16 e Y=59. Los 36 chunks de esa dimensión y los 36 de control coincidieron con Fabric.
+
+Los 108 chunks de Pumpkin conservaron todos sus estados al reabrir el mundo con un cliente Fabric, FreshGreeting desde caché y sin JVM en el servidor. Cambiar `inner` de 1 a 5 en la colocación del asteroide impidió reabrir una copia y conservó los hashes de los 39 archivos del guardado. El host reabrió el mundo de cristales del contrato anterior. El inventario del JAR completo supera la colocación del asteroide y se detiene en el predicado `minecraft:replaceable` de `data/nullscape/worldgen/placed_feature/glowstone/roots.json`.

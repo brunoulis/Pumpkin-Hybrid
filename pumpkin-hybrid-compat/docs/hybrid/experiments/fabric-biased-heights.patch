@@ -1,0 +1,62 @@
+diff --git a/crates/pumpkin-world/src/generation/height_provider.rs b/crates/pumpkin-world/src/generation/height_provider.rs
+--- a/crates/pumpkin-world/src/generation/height_provider.rs
++++ b/crates/pumpkin-world/src/generation/height_provider.rs
+@@ -9,2 +9,3 @@
+ pub enum HeightProvider {
++    BiasedToBottom(BiasedToBottomHeightProvider),
+     Uniform(UniformHeightProvider),
+@@ -17,2 +18,3 @@
+         match self {
++            Self::BiasedToBottom(provider) => provider.get(random, min_y, height),
+             Self::Uniform(provider) => provider.get(random, min_y, height),
+@@ -21,2 +23,23 @@
+         }
++    }
++}
++
++pub struct BiasedToBottomHeightProvider {
++    pub min_inclusive: YOffset,
++    pub max_inclusive: YOffset,
++    pub inner: NonZero<u32>,
++}
++
++impl BiasedToBottomHeightProvider {
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
++        let min = self.min_inclusive.get_y(i16::from(min_y), height);
++        let max = self.max_inclusive.get_y(i16::from(min_y), height);
++        let inner = i32::try_from(self.inner.get()).unwrap_or(i32::MAX);
++        let range = max - min + 1;
++        if range <= inner {
++            return min;
++        }
++
++        let limit = random.next_bounded_i32(range - inner);
++        min + random.next_bounded_i32(limit + inner)
+     }
+diff --git a/crates/pumpkin-world/src/generation/carver/cave.rs b/crates/pumpkin-world/src/generation/carver/cave.rs
+--- a/crates/pumpkin-world/src/generation/carver/cave.rs
++++ b/crates/pumpkin-world/src/generation/carver/cave.rs
+@@ -1 +1,2 @@
++use crate::generation::height_provider::BiasedToBottomHeightProvider;
+ use super::CarverOutput;
+@@ -274,14 +275,8 @@
+             inner,
+-        } => {
+-            let min = min_inclusive.get_y(min_y as i16, height);
+-            let max = max_inclusive.get_y(min_y as i16, height);
+-            let inner = i32::try_from(inner.get()).unwrap_or(i32::MAX);
+-            let range = max - min + 1;
+-            if range <= inner {
+-                min
+-            } else {
+-                let limit = random.next_bounded_i32(range - inner);
+-                min + random.next_bounded_i32(limit + inner)
+-            }
+-        }
++        } => BiasedToBottomHeightProvider {
++            min_inclusive: *min_inclusive,
++            max_inclusive: *max_inclusive,
++            inner: *inner,
++        }
++        .get(random, min_y, height),
+         HeightProvider::Uniform(p) => {
