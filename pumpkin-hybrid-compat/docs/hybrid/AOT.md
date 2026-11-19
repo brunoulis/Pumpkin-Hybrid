@@ -245,7 +245,7 @@ El enlazador del crate lee el descriptor Fabric y las configuraciones Mixin acti
 
 En una copia de ensayo, renombrar el JSON y actualizar su ruta en `fabric.mod.json` mantuvo la huella de los 256 casos deterministas en Fabric. El compilador nativo siguió la misma ruta declarada y devolvió 10 para dos orbes de 3 y 7 XP. Una copia que declaró la configuración solo para cliente dejó de aplicar Clumps a `ExperienceOrb` en Fabric. Pumpkin rechazó esa copia antes de publicar un ELF. Con los JAR originales del perfil, el host fusionó dos orbes de 3 y 7 XP en ambos arranques. Reutilizó los siete módulos en el segundo y ambos procesos carecían de JVM. El soporte de esta fase cubre el enlace por nombre de las dos clases de Clumps. Quedan el remapeo, las transformaciones dinámicas y la resolución de recursos entre JAR. [Enlazador](../../src/aot/fabric_mixins.rs) · [Regresión](../../src/aot/tests.rs)
 
-En el ensayo de recarga de este hito, el Anvil contenía el mapa, la etiqueta y los 10 XP del orbe guardado. Tras abrir una copia con un cliente Fabric, el selector por etiqueta devolvió «No entity was found» tanto con el nuevo host como con el binario anterior al enlace por metadatos. La comprobación con caché caliente usó un par de orbes nuevos.
+El ensayo de recarga usó una copia Anvil del mundo con el orbe guardado. En la primera prueba, el jugador apareció junto al orbe y lo recogió antes de la consulta. Su archivo de jugador registró 10 XP. Al repetir con el punto de aparición alejado del orbe, la consola confirmó `clumpedMap: {3: 1, 7: 1}` y `Value: 10s`. El cliente Fabric pasó de nivel 0 a nivel 1 con tres puntos al tocar el orbe. El selector confirmó entonces que la entidad había desaparecido.
 
 ### Migración experimental de un orbe de Clumps
 
