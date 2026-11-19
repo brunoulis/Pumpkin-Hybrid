@@ -1,0 +1,45 @@
+diff --git a/crates/pumpkin-core/src/block/entities/mod.rs b/crates/pumpkin-core/src/block/entities/mod.rs
+--- a/crates/pumpkin-core/src/block/entities/mod.rs
++++ b/crates/pumpkin-core/src/block/entities/mod.rs
+@@ -78,6 +78,11 @@
+     where
+         Self: Sized;
+     fn tick(&self, _world: &Arc<World>) {}
++
++    /// Opt into the serial block-entity phase with a registration order.
++    fn ordered_tick(&self) -> Option<u64> {
++        None
++    }
+     fn resource_location(&self) -> &'static str;
+     fn get_position(&self) -> BlockPos;
+
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -1744,10 +1744,25 @@
+
+         let t_be = std::time::Instant::now();
+         let be_handle = handle;
++        let mut ordered = Vec::new();
++        for be in &block_entities {
++            if let Some(order) = be.ordered_tick() {
++                ordered.push((order, be));
++            }
++        }
++        if !ordered.is_empty() {
++            ordered.sort_unstable_by_key(|(order, _)| *order);
++            let _guard = be_handle.enter();
++            for (_, be) in ordered {
++                be.tick(self);
++            }
++        }
+         block_entities.par_chunks(16).for_each(|batch| {
+             let _guard = be_handle.enter();
+             for be in batch {
+-                be.tick(self);
++                if be.ordered_tick().is_none() {
++                    be.tick(self);
++                }
+             }
+         });
+         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.

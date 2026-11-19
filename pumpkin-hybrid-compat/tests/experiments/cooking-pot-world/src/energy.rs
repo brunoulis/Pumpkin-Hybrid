@@ -18,15 +18,24 @@ use pumpkin_nbt::{NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use std::{
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-const STORAGE: &str = "techreborn:low_voltage_su";
+pub(super) const STORAGE: &str = "techreborn:low_voltage_su";
 const CAPACITY: i64 = 40_000;
 const BATBOX_INPUT: i64 = 32;
 const GENERATOR_OUTPUT: i64 = 32;
-const FACING: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
-static TRANSFER: OnceLock<PreparedEnergyTransfer> = OnceLock::new();
+pub(super) const FACING: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+pub(super) static TRANSFER: OnceLock<PreparedEnergyTransfer> = OnceLock::new();
+
+static NEXT_TICK_ORDER: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn register_tick() -> u64 {
+    NEXT_TICK_ORDER.fetch_add(1, Ordering::Relaxed)
+}
 
 pub fn register(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
     let module = prepare_energy_transfer(jar, Path::new(".aot-cache"))?;
@@ -124,47 +133,113 @@ pub(super) fn discharge(
     };
     for direction in BlockDirection::all() {
         let target_pos = pos.offset(direction.to_offset());
-        if !world.level.is_chunk_loaded(&target_pos.chunk_position()) {
-            continue;
-        }
-        let (block, state) = world.get_block_and_state(&target_pos);
-        if block.name != STORAGE {
-            continue;
-        }
-        let info = block.dynamic_info().unwrap();
-        let index = info.state_index(state.id).unwrap();
-        let input_side = FACING[usize::from(direction.opposite().to_index())];
-        if info.value(index, "facing") == Some(input_side) {
+        if !world.level.is_chunk_loaded(&target_pos.chunk_position())
+            || !matches!(
+                world.get_block(&target_pos).name,
+                STORAGE | super::cable::TIN
+            )
+        {
             continue;
         }
         let Some(entity) = world.get_block_entity(&target_pos) else {
             continue;
         };
-        let Some(storage) = entity.as_any().downcast_ref::<Storage>() else {
-            continue;
+        let side = direction.opposite();
+        let limit = available.min(GENERATOR_OUTPUT);
+        let moved = if let Some(cable) = entity.as_any().downcast_ref::<super::cable::Cable>() {
+            cable.accept(world, side, limit)
+        } else if let Some(port) = machine_port(world, entity.as_ref(), side) {
+            port.transfer(Flow::Insert, limit, true)
+        } else {
+            0
         };
-        // The caller holds the generator lock. This profile only moves energy
-        // to passive storage, which never locks a generator.
-        let mut target = storage.nbt.lock().unwrap();
-        let Some(present) = stored(&target).filter(|amount| (0..=CAPACITY).contains(amount)) else {
-            continue;
-        };
-        let moved = TRANSFER.get().unwrap().amount(
-            available,
-            GENERATOR_OUTPUT,
-            CAPACITY - present,
-            BATBOX_INPUT,
-            i64::MAX,
-        );
         if moved != 0 {
             available -= moved;
             set_stored(source, available);
-            set_stored(&mut target, present + moved);
         }
         if available == 0 {
             break;
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Flow {
+    Extract,
+    Insert,
+}
+
+pub(super) struct MachinePort<'a> {
+    nbt: &'a Mutex<NbtCompound>,
+    capacity: i64,
+    input: i64,
+    output: i64,
+}
+
+impl MachinePort<'_> {
+    pub(super) fn transfer(&self, flow: Flow, limit: i64, commit: bool) -> i64 {
+        let rate = match flow {
+            Flow::Extract => self.output,
+            Flow::Insert => self.input,
+        };
+        if rate == 0 {
+            return 0;
+        }
+        let mut nbt = self.nbt.lock().unwrap();
+        let Some(current) = stored(&nbt).filter(|amount| (0..=self.capacity).contains(amount))
+        else {
+            return 0;
+        };
+        let room = match flow {
+            Flow::Extract => current,
+            Flow::Insert => self.capacity - current,
+        };
+        let moved = TRANSFER
+            .get()
+            .unwrap()
+            .amount(limit, rate, room, rate, limit);
+        if commit && moved != 0 {
+            let updated = match flow {
+                Flow::Extract => current - moved,
+                Flow::Insert => current + moved,
+            };
+            set_stored(&mut nbt, updated);
+        }
+        moved
+    }
+}
+
+pub(super) fn machine_port<'a>(
+    world: &World,
+    entity: &'a dyn BlockEntity,
+    side: BlockDirection,
+) -> Option<MachinePort<'a>> {
+    let (block, state) = world.get_block_and_state(&entity.get_position());
+    if let Some(generator) = entity
+        .as_any()
+        .downcast_ref::<super::generator::Generator>()
+        && block.name == super::generator::ID
+    {
+        return Some(MachinePort {
+            nbt: &generator.nbt,
+            capacity: super::generator::CAPACITY,
+            input: 0,
+            output: GENERATOR_OUTPUT,
+        });
+    }
+    let storage = entity.as_any().downcast_ref::<Storage>()?;
+    if block.name != STORAGE {
+        return None;
+    }
+    let info = block.dynamic_info()?;
+    let index = info.state_index(state.id)?;
+    let output_side = info.value(index, "facing")? == FACING[usize::from(side.to_index())];
+    Some(MachinePort {
+        nbt: &storage.nbt,
+        capacity: CAPACITY,
+        input: if output_side { 0 } else { BATBOX_INPUT },
+        output: if output_side { BATBOX_INPUT } else { 0 },
+    })
 }
 
 fn stored(nbt: &NbtCompound) -> Option<i64> {
@@ -195,23 +270,31 @@ const CASES: [(i32, BlockDirection, i64, i64, Option<&str>); 4] = [
 ];
 
 pub fn seed(world: &Arc<World>, generator: &Block) {
-    let storage = Block::from_registry_key(STORAGE).unwrap();
-    let info = storage.dynamic_info().unwrap();
     for (x, facing, source, target, fuel) in CASES {
         let pos = BlockPos::new(x, 150, 6 + x);
         super::generator::place_seed(world, generator, pos, 0, 0, source, fuel);
-        let pos = pos.offset(BlockDirection::East.to_offset());
-        let facing = FACING[usize::from(facing.to_index())];
-        let state = info.strict_index_from_props(&[("facing", facing)]).unwrap();
-        world.set_block_state(
-            &pos,
-            storage.states[usize::from(state)].id,
-            BlockFlags::NOTIFY_ALL,
+        place_storage(
+            world,
+            pos.offset(BlockDirection::East.to_offset()),
+            facing,
+            target,
         );
-        let entity = world.get_block_entity(&pos).expect("storage was created");
-        let storage = entity.as_any().downcast_ref::<Storage>().unwrap();
-        set_stored(&mut storage.nbt.lock().unwrap(), target);
     }
+}
+
+pub(super) fn place_storage(world: &Arc<World>, pos: BlockPos, facing: BlockDirection, level: i64) {
+    let storage = Block::from_registry_key(STORAGE).unwrap();
+    let info = storage.dynamic_info().unwrap();
+    let facing = FACING[usize::from(facing.to_index())];
+    let state = info.strict_index_from_props(&[("facing", facing)]).unwrap();
+    world.set_block_state(
+        &pos,
+        storage.states[usize::from(state)].id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let entity = world.get_block_entity(&pos).expect("storage was created");
+    let storage = entity.as_any().downcast_ref::<Storage>().unwrap();
+    set_stored(&mut storage.nbt.lock().unwrap(), level);
 }
 
 pub fn assert_tick(world: &World, tick: i32) {

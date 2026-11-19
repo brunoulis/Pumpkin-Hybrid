@@ -26,8 +26,8 @@ use std::{
     },
 };
 
-const ID: &str = "techreborn:solid_fuel_generator";
-const CAPACITY: i64 = 10_000;
+pub(super) const ID: &str = "techreborn:solid_fuel_generator";
+pub(super) const CAPACITY: i64 = 10_000;
 const GENERATION: i32 = 10;
 const COAL: BlockPos = BlockPos::new(7, 150, 1);
 const FULL: BlockPos = BlockPos::new(9, 150, 1);
@@ -87,9 +87,10 @@ pub fn register(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
     })
 }
 
-struct Generator {
+pub(super) struct Generator {
     pos: BlockPos,
-    nbt: Mutex<NbtCompound>,
+    pub(super) nbt: Mutex<NbtCompound>,
+    order: u64,
     reported_error: AtomicBool,
 }
 
@@ -109,6 +110,7 @@ impl BlockEntity for Generator {
         Self {
             pos,
             nbt: Mutex::new(nbt),
+            order: super::energy::register_tick(),
             reported_error: AtomicBool::new(false),
         }
     }
@@ -120,6 +122,10 @@ impl BlockEntity for Generator {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         Some(NbtCompound::new())
+    }
+
+    fn ordered_tick(&self) -> Option<u64> {
+        Some(self.order)
     }
 
     fn tick(&self, world: &Arc<World>) {

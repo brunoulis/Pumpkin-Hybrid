@@ -19,7 +19,7 @@ if ! git -C "$repo" cat-file -e "$draft^{commit}" 2>/dev/null; then
 fi
 git -C "$repo" worktree add --detach "$checkout" "$draft" >&2
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$checkout"
-git -C "$checkout" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft}.patch
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks}.patch
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 printf '%s\n' "$target/debug/cooking-pot-world-test"

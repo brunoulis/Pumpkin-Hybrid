@@ -17,10 +17,14 @@ public final class MenuProbe implements ClientModInitializer {
     private static final Identifier GENERATOR = Identifier.parse("techreborn:solid_fuel_generator");
     private static final BlockPos STORAGE_POS = new BlockPos(2, 150, 7);
     private static final Identifier STORAGE = Identifier.parse("techreborn:low_voltage_su");
+    private static final BlockPos CABLE_POS = new BlockPos(14, 150, 2);
+    private static final Identifier TIN_CABLE = Identifier.parse("techreborn:tin_cable");
+    private static final Identifier CABLE_ENTITY = Identifier.parse("techreborn:cable");
     private int stage;
     private int ticks;
     private boolean sawGenerator;
     private boolean sawStorage;
+    private boolean sawCable;
     private boolean loadedLocalChunk;
 
     public void onInitializeClient() {
@@ -49,6 +53,17 @@ public final class MenuProbe implements ClientModInitializer {
                     && STORAGE.equals(BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()))) {
                     System.out.println("TECH_REBORN_STORAGE_CLIENT_READY " + state);
                     sawStorage = true;
+                }
+            }
+            if (!sawCable && client.level != null) {
+                var state = client.level.getBlockState(CABLE_POS);
+                var entity = client.level.getBlockEntity(CABLE_POS);
+                if (TIN_CABLE.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()))
+                    && state.toString().contains("east=true") && state.toString().contains("west=true")
+                    && entity != null
+                    && CABLE_ENTITY.equals(BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType()))) {
+                    System.out.println("TECH_REBORN_CABLE_CLIENT_READY " + state);
+                    sawCable = true;
                 }
             }
             if (stage == 3 || player == null || client.level == null || client.gameMode == null

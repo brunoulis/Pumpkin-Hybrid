@@ -1,5 +1,6 @@
 #[path = "../../../../host/src/server/aot_plugins.rs"]
 mod aot_plugins;
+mod cable;
 #[path = "../../../../host/src/server/clumps.rs"]
 mod clumps;
 mod energy;
@@ -297,6 +298,7 @@ async fn main() -> Result<()> {
         let block = registration.block;
         entities.push(registration);
         entities.push(energy::register(&jar)?);
+        entities.push(cable::register(&jar)?);
         Some(block)
     } else {
         None
@@ -359,6 +361,7 @@ async fn main() -> Result<()> {
         if let Some(generator) = generator {
             generator::assert_tick(&world, generator, 1);
             energy::assert_tick(&world, 1);
+            cable::assert_tick(&world, 1, false);
         }
         server.tick_worlds();
         assert_eq!(read_pot(&world, hot).get_int("CookTime"), Some(1));
@@ -366,8 +369,13 @@ async fn main() -> Result<()> {
         if let Some(generator) = generator {
             generator::assert_tick(&world, generator, 2);
             energy::assert_tick(&world, 2);
+            cable::assert_tick(&world, 2, false);
             server.tick_worlds();
             energy::assert_tick(&world, 3);
+            cable::assert_tick(&world, 3, false);
+            let broken = cable::break_line(&world);
+            server.tick_worlds();
+            cable::assert_disconnected(&world, broken);
         }
         world.set_block_state(&cold, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
         assert!(world.get_block_entity(&cold).is_none());
@@ -380,11 +388,14 @@ async fn main() -> Result<()> {
     if let Some(generator) = generator {
         generator::seed(&world, generator);
         energy::seed(&world, generator);
+        cable::seed_lines(&world, generator);
+        cable::seed_buffers(&world);
     }
     server.tick_worlds();
     if let Some(generator) = generator {
         generator::assert_tick(&world, generator, 1);
         energy::assert_tick(&world, 1);
+        cable::assert_tick(&world, 1, true);
     }
     let served = read_pot(&world, hot);
     let cooled = read_pot(&world, cold);

@@ -292,7 +292,7 @@ git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-
 git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
 compat="$trial/engine/pumpkin-hybrid-compat"
-git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft}.patch
+git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks}.patch
 fixture="$compat/tests/experiments/cooking-pot-world"
 cp "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$trial/target"
@@ -320,13 +320,21 @@ El ensayo con `--generator` añade `techreborn:low_voltage_su`. `prepare_energy_
 
 Pumpkin reprodujo cuatro casos durante el tick y después de recargar el mundo. Un generador con carbón produjo 10 unidades en el tick 2 y las entregó en el tick 3. Un depósito casi lleno aceptó 3 unidades, su cara de salida rechazó la entrada y una reserva de 80 entregó como máximo 32 por tick. La ejecución en frío generó tres ELF y el reinicio cargó los tres desde caché con `PATH` vacío. Ambos procesos se verificaron sin `libjvm` ni `libjli`. [Resultados de referencia](REFERENCE.md#transferencia-a-la-unidad-de-baja-tensión)
 
-Con `--generator … --serve 25593`, el cliente Fabric 26.3 reconoció la unidad, su entidad y `facing=east` en `2 150 7`. La propiedad se registra con el orden de estados de Java para que la traducción de IDs de Fabric conserve su orientación. `data get block 2 150 7 PowerAcceptor.energy` mostró energía positiva mientras la olla conservaba su arroz cocinado. Las comprobaciones del ELF se pueden repetir con `cargo test --locked --lib aot::energy -- --include-ignored` y `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando a Tech Reborn 6.2.1. El alcance actual es la transferencia entre el generador y la unidad adyacente con límites predeterminados. La topología y el orden de actualización de los cables quedan pendientes.
+Con `--generator … --serve 25593`, el cliente Fabric 26.3 reconoció la unidad, su entidad y `facing=east` en `2 150 7`. La propiedad se registra con el orden de estados de Java para que la traducción de IDs de Fabric conserve su orientación. `data get block 2 150 7 PowerAcceptor.energy` mostró energía positiva mientras la olla conservaba su arroz cocinado. Las comprobaciones del ELF se pueden repetir con `cargo test --locked --lib aot::energy -- --include-ignored` y `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando a Tech Reborn 6.2.1.
 
 ### Aritmética de transporte por cable
 
 `prepare_cable_tick` valida `CableTickManager.class` de Tech Reborn 6.2.1. Cranelift emite dos cálculos a partir de las secuencias verificadas. `dispatchTransfer@131` divide la energía pendiente entre los destinos restantes y aplica el límite del cable. `handleCableTick@222` divide el sobrante entre los cables restantes, de modo que el último conserva el resto entero. El ABI recibe divisores positivos. La prueba con el JAR original cubre ambos cálculos y la reutilización del ELF en caché. [Referencia de cableado en Fabric](REFERENCE.md#transporte-por-cable-de-estaño)
 
-Ejecuta `cargo test --locked --lib cable_budget_and_split -- --include-ignored` con `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando al JAR original. La integración en el mundo necesita ordenar los tickers de forma compatible al crearlos y cargarlos, recorrer la red de cables cargados una vez por tick y aplicar las transacciones de los depósitos.
+Ejecuta `cargo test --locked --lib cable_budget_and_split -- --include-ignored` con `PUMPKIN_AOT_TECH_REBORN_JAR` apuntando al JAR original.
+
+### Red de estaño en Pumpkin
+
+El ensayo registra `techreborn:tin_cable` y la entidad `techreborn:cable`. Generadores y cables se inscriben en una fase en serie, en el orden de registro de cada carga del mundo. En esa fase, el primer cable de una red recoge los cables cargados y sus caras conectadas. Ejecuta una fase de extracción y otra de inserción por red, llama al ELF para limitar el despacho y distribuir el resto, y guarda el búfer de cada tramo en `energy`. Las caras se vuelven a consultar en el siguiente tick. [Fase de tick aislada](experiments/ordered-block-ticks.patch)
+
+Se probaron ambos órdenes de registro, la ruta de dos tramos, dos depósitos con capacidad disponible diferente, el rechazo por la cara de salida y el corte al romper el cable. Los búferes de dos tramos quedaron en 16 y 17 tras repartir 33 unidades. Tras reiniciar, se verificaron el estado persistido y las transferencias según el orden de registro de Pumpkin en esa carga. La secuencia exacta de alta de entidades al cargar Anvil todavía se compara por separado con Fabric. El ensayo se limita a cables secos y sin cubierta, de estaño, generadores de combustible sólido y depósitos de baja tensión.
+
+Con el cliente Fabric conectado al [perfil completo](#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin), en `14 150 2` se verificaron la entidad original y las conexiones `east=true` y `west=true`. El depósito de `15 150 2` recibió energía. El mismo mundo recuperó los bloques y conservó la energía con los seis ELF reutilizados de caché y sin JVM en el servidor.
 
 ### Farmer’s Delight, Tech Reborn y HNoJoinMessage en una instancia
 
@@ -336,7 +344,7 @@ El ensayo de registros dinámicos comparte el cargador AOT del host y admite el 
 
 El mismo servidor admite `--clumps` para instalar el adaptador de Clumps 26.3.2. El parche aporta los puntos de extensión de orbes al borrador de registros dinámicos y conserva la ruta de movimiento de esa revisión. El adaptador, los bloques de prueba y el cargador AOT siguen en el workspace independiente. [Parche aislado](experiments/clumps-registry-draft.patch)
 
-Un cliente Fabric 26.3 con los tres JAR originales entró al mundo de Pumpkin y recogió arroz de la olla. Un generador entregó energía al depósito. Dos orbes invocados con valores 3 y 7 se fusionaron en uno con `Value: 10s` y `clumpedMap: {3: 1, 7: 1}`. Al recogerlo, el jugador pasó de 0 XP a nivel 1 con 3 puntos y el orbe desapareció. HNoJoinMessage suprimió los anuncios de entrada y salida en esa sesión. El servidor cargó cinco ELF sin `libjvm` ni `libjli`. La suite repitió las cuatro acciones en un mundo nuevo con los cinco módulos de caché y `PATH` vacío.
+Un cliente Fabric 26.3 con los tres JAR originales entró al mundo de Pumpkin y recogió arroz de la olla. Un generador entregó energía al depósito. Dos orbes invocados con valores 3 y 7 se fusionaron en uno con `Value: 10s` y `clumpedMap: {3: 1, 7: 1}`. Al recogerlo, el jugador pasó de 0 XP a nivel 1 con 3 puntos y el orbe desapareció. HNoJoinMessage suprimió los anuncios de entrada y salida en esa sesión. El ensayo inicial cargó cinco ELF sin `libjvm` ni `libjli` y repitió las cuatro acciones con la caché caliente y `PATH` vacío. Con la red de estaño, el perfil carga un sexto ELF.
 
 Repite la prueba con el binario del [ensayo de la olla](#tick-y-reinicio-en-un-mundo-de-pumpkin) desde un directorio de trabajo nuevo. El cliente lleva los tres mods y Fabric API de la [referencia 26.3](REFERENCE.md#tres-mods-en-una-instancia-fabric-263). Conéctalo a `127.0.0.1:25593` y sigue los pasos anteriores para abrir la olla y consultar la energía.
 
@@ -354,4 +362,4 @@ summon minecraft:experience_orb 3.5 150.2 4.5 {Value:7s,Tags:["compat_orb"],NoGr
 data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] clumpedMap
 ```
 
-El [lanzador del ensayo](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin) descarga y verifica los cuatro JAR por SHA-256. Repetir la preparación verifica los archivos existentes y el arranque rechaza un JAR alterado. Con `run-content-aot … --reload`, Pumpkin abrió el mismo mundo y reutilizó los cinco ELF sin enlazador ni JVM. Conservó el orbe fusionado de prueba, la experiencia del jugador, el inventario de la olla tras retirar el arroz y la energía acumulada en la unidad de baja tensión. La comparación de recursos del conjunto queda pendiente.
+El [lanzador del ensayo](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin) descarga y verifica los cuatro JAR por SHA-256. Repetir la preparación verifica los archivos existentes y el arranque rechaza un JAR alterado. Con `run-content-aot … --reload`, Pumpkin abrió el mismo mundo y reutilizó los seis ELF sin enlazador ni JVM. Conservó el orbe fusionado de prueba, la experiencia del jugador, el inventario de la olla tras retirar el arroz y la energía acumulada en las unidades de baja tensión. La comparación de recursos del conjunto queda pendiente.

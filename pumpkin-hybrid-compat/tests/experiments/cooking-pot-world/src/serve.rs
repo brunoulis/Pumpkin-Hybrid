@@ -113,6 +113,7 @@ pub async fn run(
         if let Some(generator) = generator {
             super::generator::seed(&world, generator);
             super::energy::seed(&world, generator);
+            super::cable::seed_lines(&world, generator);
         }
     }
     println!("FABRIC_EXPERIMENT_READY");

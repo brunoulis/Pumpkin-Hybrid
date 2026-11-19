@@ -24,6 +24,7 @@ pumpkin-inventory = { path = "../../../../crates/pumpkin-inventory" }
 pumpkin-nbt = { path = "../../../../crates/pumpkin-nbt" }
 pumpkin-protocol = { path = "../../../../crates/pumpkin-protocol" }
 pumpkin-util = { path = "../../../../crates/pumpkin-util" }
+rand = "0.10.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }

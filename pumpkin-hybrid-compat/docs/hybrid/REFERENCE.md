@@ -208,13 +208,15 @@ Se congeló el mundo de Fabric 26.3 y se colocaron dos líneas de generador, cab
 
 Tras guardar y reiniciar, se restauró el combustible y se pusieron a cero los búferes con `data merge block`, conservando los bloques. En dos reinicios se invirtió qué línea entregó energía en el mismo tick. La línea de Z=1 retuvo las primeras 10 unidades en el generador y la de Z=3 las entregó al depósito. Para comprobar la recarga hay que medir el orden efectivo de los tickers de esa carga.
 
-Se comprobaron otras tres topologías en el mismo experimento. Cada cable de estaño tiene capacidad de 128 y un límite de transferencia de 32 por destino. Los cables guardan su búfer en `energy` y usan el tipo de entidad `techreborn:cable`.
+Se comprobaron otras topologías con el mismo perfil. Cada cable de estaño tiene capacidad de 128 y un límite de transferencia de 32 por destino. Los cables guardan su búfer en `energy` y usan el tipo de entidad `techreborn:cable`.
 
 | Caso | Estado inicial | Después del primer despacho | Un tick después |
 | --- | --- | --- | --- |
 | Dos cables contiguos aislados | 33, 0 | 16, 17 | 16, 17 |
 | Dos cables con exceso de energía en el NBT | 257, 0 | 128, 128 | 128, 128 |
 | Cable con dos depósitos de entrada | 65, 39.997, 0 | 30, 40.000, 32 | 0, 40.000, 62 |
+| Dos cables hacia un depósito de entrada | 41, 0, 0 | 4, 5, 32 | 0, 0, 41 |
+| Cable contra la cara de salida del depósito | 41, 0 | 41, 0 | 41, 0 |
 
 Para repetirlo, usa el perfil Fabric fijado y carga el chunk de las posiciones con `forceload add 1 1`. Ejecuta `tick freeze`, coloca la línea con el generador en `1 150 1`, el cable en `2 150 1` y el depósito en `3 150 1`. La segunda línea usa las mismas posiciones en Z=3 y coloca primero el cable. Carga el generador con `{Items:{Items:[{Slot:0b,id:"minecraft:coal",count:1}]}}` y el depósito con `[facing=east]`. Ejecuta `tick step 1` y consulta `data get block <posición> PowerAcceptor.energy` en generadores y depósitos, y `data get block <posición> energy` en los cables.
 
