@@ -70,16 +70,17 @@ Usa el mismo host de contenido recién compilado. El lanzador descarga Every Min
 ```bash
 ./target/debug/pumpkin-hybrid-compat prepare-content-aot .local/mining-instance --mining-dimensions --command-blocker
 ./target/debug/pumpkin-hybrid-compat check-content-aot .local/mining-instance
+./target/debug/pumpkin-hybrid-compat prepare-content-client .local/mining-client --instance .local/mining-instance
 ./target/debug/pumpkin-hybrid-compat run-content-aot .local/mining-instance "$content_host" 25596
 ```
 
-Con Minecraft Java 26.3 conectado a `127.0.0.1:25596`, usa la consola para mover al jugador. Las tres claves terminan en `overworld_mining_dimension`, `nether_mining_dimension` y `end_mining_dimension`.
+En el launcher de Minecraft, usa `.local/mining-client` como directorio de juego de un perfil Minecraft 26.3 con Fabric Loader 0.20.1. El comando de preparación ya copia el mod original y Fabric API. Conecta a `127.0.0.1:25596`. Desde la consola, coloca un bloque de prueba cerca del jugador en el Overworld.
 
 ```text
-execute in everyminingdimension:overworld_mining_dimension run tp <jugador> 8.5 64 8.5
+setblock 8 64 8 everyminingdimension:teleport_overworld_mining_dimension
 ```
 
-El JAR se usa para registrar y generar las dimensiones planas. Los bloques de teletransporte y las decoraciones del generador quedan pendientes. Conserva el JAR en la instancia cuando vuelvas a abrir el mundo. [Alcance de la prueba](docs/hybrid/AOT.md#dimensiones-mineras-de-every-mining-dimension)
+Haz clic derecho sobre el bloque. El jugador viajará a la dimensión minera correspondiente. Allí se crea otro bloque a Y=64 para volver al origen. Los otros dos bloques se llaman `teleport_nether_mining_dimension` y `teleport_end_mining_dimension`. Conserva el JAR al volver a abrir el mundo. [Alcance de la prueba](docs/hybrid/AOT.md#bloques-de-teletransporte-minero)
 
 ## Piloto AOT en Pumpkin 26.3
 

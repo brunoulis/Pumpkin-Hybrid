@@ -351,7 +351,7 @@ pub async fn run(
         super::clumps::install(&jar, cache)?;
     }
     install_fabric_component_ids(has_generator, has_cooking_pot)?;
-    if has_generator || has_cooking_pot {
+    if has_generator || has_cooking_pot || !extensions.mining_dimensions.is_empty() {
         let payload = registry_payload()?;
         println!(
             "Fabric registry payload from Pumpkin ({} bytes)",

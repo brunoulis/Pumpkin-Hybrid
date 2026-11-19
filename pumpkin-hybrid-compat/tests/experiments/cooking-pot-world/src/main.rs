@@ -10,6 +10,7 @@ mod energy;
 mod generator;
 mod menu;
 mod mining_dimensions;
+mod mining_portals;
 mod pot_food;
 mod pot_loot;
 mod random_item;
@@ -575,6 +576,9 @@ async fn run() -> Result<()> {
     };
     if let Some(jar) = &pot_jar {
         pot_food::register(jar)?;
+    }
+    if let Some(jar) = &mining_jar {
+        mining_portals::register(jar)?;
     }
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;

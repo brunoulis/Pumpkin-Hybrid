@@ -7,6 +7,7 @@ mod energy;
 mod flow;
 mod homes;
 mod integer;
+pub mod mining_portal;
 mod mixins;
 mod native;
 pub mod random_item;

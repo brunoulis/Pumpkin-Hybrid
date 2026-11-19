@@ -237,6 +237,7 @@ impl ContentProfile {
             .content
             .iter()
             .chain([&self.fabric_api])
+            .chain(selected.as_ref().and(Some(&self.mining)))
             .filter(|artifact| {
                 loader == Loader::Fabric
                     && (artifact.role == self.fabric_api.role

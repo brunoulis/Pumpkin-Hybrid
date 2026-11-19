@@ -1,0 +1,117 @@
+diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
+--- a/crates/pumpkin-core/src/block/registry.rs
++++ b/crates/pumpkin-core/src/block/registry.rs
+@@ -199,7 +199,7 @@
+ use pumpkin_util::math::vector3::Vector3;
+ use pumpkin_world::world::{BlockAccessor, BlockFlags};
+ use rustc_hash::FxHashMap;
+-use std::sync::Arc;
++use std::sync::{Arc, OnceLock};
+
+ use super::BlockIsReplacing;
+ use super::blocks::plant::crop::gourds::attached_stem::AttachedStemBlock;
+@@ -241,6 +241,23 @@
+     WeatheringCopperDoorBlock, WeatheringCopperGrateBlock, WeatheringCopperSlabBlock,
+     WeatheringCopperStairBlock, WeatheringCopperTrapDoorBlock,
+ };
++
++type DynamicUseBehaviours = FxHashMap<BlockId, Arc<dyn BlockBehaviour>>;
++static DYNAMIC_USES: OnceLock<DynamicUseBehaviours> = OnceLock::new();
++
++pub fn install_dynamic_uses(
++    behaviours: Vec<(BlockId, Arc<dyn BlockBehaviour>)>,
++) -> Result<(), &'static str> {
++    let count = behaviours.len();
++    if behaviours.iter().any(|(id, _)| id.as_u16() < BlockId::COUNT) {
++        return Err("Expected dynamic block IDs");
++    }
++    let behaviours: DynamicUseBehaviours = behaviours.into_iter().collect();
++    if behaviours.len() != count {
++        return Err("Duplicate dynamic block use handler");
++    }
++    DYNAMIC_USES.set(behaviours).map_err(|_| "Dynamic block uses are already installed")
++}
+
+ #[must_use]
+ #[expect(clippy::too_many_lines)]
+@@ -1048,7 +1065,10 @@
+         {
+             return BlockActionResult::Consume;
+         }
+-        let pumpkin_block = self.get_pumpkin_block(block.id);
++        let pumpkin_block = DYNAMIC_USES
++            .get()
++            .and_then(|uses| uses.get(&block.id))
++            .or_else(|| self.get_pumpkin_block(block.id));
+         if let Some(pumpkin_block) = pumpkin_block {
+             return pumpkin_block.normal_use(NormalUseArgs {
+                 server,
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -517,6 +517,7 @@
+     pub chunk_send_epoch: AtomicU32,
+     pub has_played_before: AtomicBool,
+     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
++    fabric_attachments: Mutex<NbtCompound>,
+     pub chat_session: Arc<Mutex<ChatSession>>,
+     pub signature_cache: Mutex<MessageCache>,
+     pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
+@@ -822,6 +823,7 @@
+             subscribed_debug_sample: AtomicBool::new(false),
+             has_played_before: AtomicBool::new(false),
+             root_vehicle_uuid: AtomicCell::new(None),
++            fabric_attachments: Mutex::new(NbtCompound::new()),
+             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
+             signature_cache: Mutex::new(MessageCache::default()),
+             player_screen_handler: player_screen_handler.clone(),
+@@ -3274,6 +3276,20 @@
+         self.camera_target_id
+             .load()
+             .unwrap_or_else(|| self.entity_id())
++    }
++
++    pub fn fabric_attachment_long(&self, key: &str) -> Option<i64> {
++        self.fabric_attachments
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .get_long(key)
++    }
++
++    pub fn set_fabric_attachment_long(&self, key: &str, value: i64) {
++        self.fabric_attachments
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .put_long(key, value);
+     }
+
+     pub fn world(&self) -> Arc<World> {
+@@ -7028,6 +7044,14 @@
+
+     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+         nbt.put_int("DataVersion", DATA_VERSION);
++        let attachments = self
++            .fabric_attachments
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if !attachments.child_tags.is_empty() {
++            nbt.put_compound("fabric:attachments", attachments.clone());
++        }
++        drop(attachments);
+         self.inventory.write_nbt(nbt);
+         self.ender_chest_inventory.write_nbt(nbt);
+
+@@ -7140,6 +7164,13 @@
+
+     #[expect(clippy::too_many_lines)]
+     fn read_custom_nbt(&self, nbt: &NbtCompound) {
++        *self
++            .fabric_attachments
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
++            .get_compound("fabric:attachments")
++            .cloned()
++            .unwrap_or_default();
+         self.inventory.read_nbt_non_mut(nbt);
+         self.ender_chest_inventory.read_nbt_non_mut(nbt);
+         self.living_entity
