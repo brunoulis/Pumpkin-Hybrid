@@ -63,6 +63,10 @@ En una instancia nueva, usa el mismo host de contenido construido arriba. La pre
 
 Conecta un cliente Minecraft Java 26.3 a `127.0.0.1:25595`. El mod añade un comando del servidor y el cliente puede conectarse sin instalarlo. Desde la consola del servidor, concede el permiso de operador con `op <jugador>`. En el juego, ejecuta `/getRandomItem 3 1` con esa grafía para recibir tres objetos aleatorios. Para que CommandBlocker filtre el comando, añade `/getRandomItem` a `Commands` con `Mode: BLACKLIST` en `plugins/CommandBlocker/config.yml`. [Perfil Forge y pruebas](docs/hybrid/AOT.md#random-items-command-forge-con-plugins-bukkit)
 
+## Comandos de mods Fabric
+
+Copia a `mods/` un JAR Fabric compatible que registre su comando con `CommandRegistrationCallback`. `check-content-aot` comprueba el descriptor y el bytecode. `run-content-aot` prepara la caché y activa el comando junto con los plugins de la instancia. Puedes usar el cliente estándar de Minecraft Java 26.3. [Patrón de bytecode y pruebas](docs/hybrid/AOT.md#comandos-fabric-reconocidos-por-bytecode)
+
 ## Cambios en la generación del mundo
 
 Copia el JAR Fabric publicado de No Surface Lava 1.2 a `mods/` y arranca la instancia con `run-content-aot`. El servidor lee los reemplazos de generación del JAR y omite los lagos superficiales y los manantiales de lava afectados en los chunks nuevos del Overworld. Puedes conectarte con el cliente estándar de Minecraft Java 26.3. [JAR publicado](https://modrinth.com/datapack/nosurfacelava/version/rqqF4EvV) · [Prueba y alcance](docs/hybrid/AOT.md#reemplazo-de-generación-vanilla-desde-jars-fabric)

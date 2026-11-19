@@ -197,3 +197,16 @@ taskset -c 0,1,2,3 python3 benchmarks/content_start.py /ruta/instancia /ruta/res
 ### Comprobación del binario del host
 
 Con el mismo banco, equipo, afinidad y perfil de 11 ELF, comparamos `ab8c822e6` con la validación del contrato del host. En nueve pares con caché caliente y `PATH` vacío, la mediana subió de 345,3 ms a 367,4 ms. La mediana de las diferencias por par fue de 21,3 ms. La medición incluye la consulta al ejecutable en un directorio temporal. Las comprobaciones se realizan al arrancar el proceso.
+
+## Dos comandos Fabric en reposo
+
+Se midieron tres arranques por servidor en Linux 7.3.4-1-cachyos con un Intel Core i7-9750H. Ambos cargaron los mismos dos JAR de prueba, sin jugadores ni plugins, con semilla 881 y las tres dimensiones vanilla habilitadas. Se reabrió el guardado de cada motor en cada ronda. Pumpkin se compiló en depuración con Rust 1.100.0 y reutilizó ambos ELF con `RAYON_NUM_THREADS=4`. Fabric Loader 0.20.1 usó Temurin 25.0.5, Fabric API 0.166.2+26.3, `-Xms384m -Xmx1200m` y `-XX:ActiveProcessorCount=4`. [Prueba de comandos](AOT.md#comandos-fabric-reconocidos-por-bytecode)
+
+Tras la señal de disponibilidad se esperaron dos segundos y se tomaron ocho muestras de RSS, una por segundo. El CPU es el tiempo del proceso dividido por la duración de esa ventana. El arranque se comprobó en intervalos de 100 ms. Los resultados de la tabla son medianas de las tres rondas.
+
+| Servidor | RSS (MiB) | CPU (% de un núcleo) | Arranque (s) |
+| --- | ---: | ---: | ---: |
+| Pumpkin AOT, caché caliente | 114,5 | 2,37 | 0,10 |
+| Fabric en Java | 679,6 | 1,62 | 8,21 |
+
+Las cifras corresponden a reposo con dos comandos pequeños. Queda por medir su coste con jugadores y otros mods activos.

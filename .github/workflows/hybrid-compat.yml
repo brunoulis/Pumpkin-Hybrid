@@ -26,6 +26,10 @@ jobs:
           submodules: recursive
       - name: Install Rust
         run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
       - name: Format and lint the compatibility workspace
         run: |
           cargo +1.100.0 fmt --all --check
@@ -75,6 +79,19 @@ jobs:
           }
           export PUMPKIN_AOT_CONTENT_TEST_DIR="$content"
           export PUMPKIN_AOT_FABRIC_API_JAR="$RUNNER_TEMP/$(basename "$(artifact_path fabric-api content-artifacts.lock)")"
+          bundle="$RUNNER_TEMP/minecraft-26.3-server.jar"
+          loader="$RUNNER_TEMP/fabric-loader-0.20.1.jar"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+            --proto '=https' --proto-redir '=https' --output "$bundle" \
+            'https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar'
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+            --proto '=https' --proto-redir '=https' --output "$loader" \
+            'https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar'
+          printf '%s  %s\n' d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64 "$bundle" \
+            d0c5a082e07410aaff9de7ab196aa6b4236002870f9ba3ad5c1260fcce5110ad "$loader" | sha256sum --check --strict
+          export PUMPKIN_FABRIC_COMMAND_FIXTURES="$RUNNER_TEMP/pumpkin-fabric-command-fixtures"
+          python3 tests/fixtures/fabric_commands.py "$bundle" "$loader" "$PUMPKIN_AOT_FABRIC_API_JAR" \
+            "$PUMPKIN_FABRIC_COMMAND_FIXTURES"
           export PUMPKIN_AOT_TEST_JAR="$(artifact_path mod aot-artifacts.lock)"
           export PUMPKIN_AOT_BUKKIT_JAR="$(artifact_path plugin aot-artifacts.lock)"
           export PUMPKIN_AOT_DISCOVERED_BUKKIT_JAR="$RUNNER_TEMP/$(basename "$(artifact_path announcements content-artifacts.lock)")"

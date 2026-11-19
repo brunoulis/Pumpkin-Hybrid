@@ -1,0 +1,70 @@
+"""Build Fabric 26.3 command fixtures against the real Java API."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from zipfile import ZipFile
+
+
+def main(bundle, loader, api, output):
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        libraries = [loader]
+        for archive, prefixes in [
+            (bundle, ("server-26.3.jar", "brigadier-1.3.11.jar")),
+            (api, ("fabric-api-base-", "fabric-command-api-v2-")),
+        ]:
+            with ZipFile(archive) as jar:
+                for prefix in prefixes:
+                    entry, = (name for name in jar.namelist()
+                              if Path(name).name.startswith(prefix) and name.endswith(".jar"))
+                    path = root / Path(entry).name
+                    path.write_bytes(jar.read(entry))
+                    libraries.append(path)
+        classpath = os.pathsep.join(map(str, libraries))
+        for module, cls, entry, method, kind, command, text, result, extra in [
+            ("seedling", "Atlas", "main", "onInitialize", "ModInitializer",
+             "atlasnote", "Coordinates-ready", 7, ""),
+            ("caldera", "Summit", "server", "onInitializeServer", "DedicatedServerModInitializer",
+             "summitnote", "Summit-online", 2, ""),
+            ("rejected", "Atlas", "main", "onInitialize", "ModInitializer",
+             "atlasnote", "Coordinates-ready", 7, 'System.out.println("extra effect");'),
+        ]:
+            source = root / f"{cls}.java"
+            source.write_text(f"""
+package {module};
+import net.fabricmc.api.{kind};
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+
+public final class {cls} implements {kind} {{
+    public void {method}() {{
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
+            dispatcher.register(Commands.literal("{command}").executes(ctx -> {{
+                ctx.getSource().sendSystemMessage(Component.literal("{text}"));
+                {extra}
+                return {result};
+            }})));
+    }}
+}}
+""", encoding="utf-8")
+            subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
+                            "-classpath", classpath, "-d", root, source], check=True)
+            klass = f"{module}/{cls}.class"
+            with ZipFile(output / f"{module}.jar", "w") as jar:
+                jar.write(root / klass, klass)
+                jar.writestr("fabric.mod.json", json.dumps({
+                    "schemaVersion": 1, "id": module, "version": "1.0", "environment": "server",
+                    "entrypoints": {entry: [f"{module}.{cls}"]},
+                    "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
+                                "fabric-command-api-v2": "*"},
+                }))
+
+
+if __name__ == "__main__":
+    main(*map(Path, sys.argv[1:]))

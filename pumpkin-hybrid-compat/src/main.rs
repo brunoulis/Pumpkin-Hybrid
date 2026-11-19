@@ -181,6 +181,9 @@ fn execute() -> Result<()> {
             for path in plan.terrain {
                 println!("Generación Fabric  {}", path.display());
             }
+            for path in plan.commands {
+                println!("Comando Fabric  {}", path.display());
+            }
             for module in plan.fabric_mods {
                 println!("Fabric {} {}  {}", module.id, module.version, module.source);
             }
@@ -234,6 +237,9 @@ fn execute() -> Result<()> {
             }
             for jar in plan.terrain {
                 process.arg("--worldgen").arg(jar);
+            }
+            for jar in plan.commands {
+                process.arg("--fabric-command").arg(jar);
             }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);

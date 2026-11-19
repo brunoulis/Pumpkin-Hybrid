@@ -38,6 +38,7 @@ pub struct Extensions {
     pub blocker: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
     pub random_item: Option<PathBuf>,
+    pub fabric_commands: Vec<PathBuf>,
     pub dimensions: LoadedDimensions,
     pub generator: Option<PathBuf>,
 }
@@ -386,6 +387,11 @@ pub async fn run(
     }
     if let Some(jar) = extensions.random_item {
         let loader = super::random_item::loader(jar.canonicalize()?, cache)?;
+        check_enabled(loader.name())?;
+        loaders.push(Arc::new(loader));
+    }
+    for jar in extensions.fabric_commands {
+        let loader = super::fabric_command::loader(jar.canonicalize()?, cache)?;
         check_enabled(loader.name())?;
         loaders.push(Arc::new(loader));
     }

@@ -8,6 +8,7 @@ mod clumps_award;
 mod command_blocker;
 mod dimensions;
 mod energy;
+mod fabric_command;
 mod generator;
 mod menu;
 mod mining_portals;
@@ -475,7 +476,7 @@ fn main() -> Result<()> {
 #[tokio::main]
 async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--worldgen <JAR Fabric>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--worldgen <JAR Fabric>]... [--fabric-command <JAR Fabric>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
     let pot_jar = args.next().ok_or(usage)?;
     let pot_jar = (pot_jar != "--no-cooking-pot").then(|| PathBuf::from(pot_jar));
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
@@ -520,6 +521,10 @@ async fn run() -> Result<()> {
     while args.next_if(|arg| arg == "--worldgen").is_some() {
         terrain_jars.push(PathBuf::from(args.next().ok_or(usage)?));
     }
+    let mut fabric_commands = Vec::new();
+    while args.next_if(|arg| arg == "--fabric-command").is_some() {
+        fabric_commands.push(PathBuf::from(args.next().ok_or(usage)?));
+    }
     let reload = args.next_if(|arg| arg == "--reload").is_some();
     let play = !reload && args.next_if(|arg| arg == "--play").is_some();
     let listen = match args.next() {
@@ -542,7 +547,11 @@ async fn run() -> Result<()> {
             || mining_jar.is_some()
             || !terrain_jars.is_empty()))
         || listen.is_none()
-            && (play || bukkit_jar.is_some() || blocker_jar.is_some() || teleport_jar.is_some())
+            && (play
+                || bukkit_jar.is_some()
+                || blocker_jar.is_some()
+                || teleport_jar.is_some()
+                || !fabric_commands.is_empty())
     {
         return Err(usage.into());
     }
@@ -620,6 +629,7 @@ async fn run() -> Result<()> {
                 blocker: blocker_jar,
                 teleport: teleport_jar,
                 random_item: random_item_jar,
+                fabric_commands,
                 dimensions,
                 generator: generator_jar,
             },

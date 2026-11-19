@@ -1652,6 +1652,34 @@ fn bukkit_compiles_the_real_string_concat_plugin() {
 }
 
 #[test]
+#[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
+    use super::fabric_command::{inspect_fabric_command, prepare_fabric_command};
+
+    let root = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    for (mod_id, name, text, result) in [
+        ("seedling", "atlasnote", "Coordinates-ready", 7),
+        ("caldera", "summitnote", "Summit-online", 2),
+    ] {
+        let jar = root.join(format!("{mod_id}.jar"));
+        let discovery = inspect_fabric_command(&jar).unwrap().unwrap();
+        assert_eq!(discovery.id, mod_id);
+        assert_eq!(discovery.command, name);
+        let cold = prepare_fabric_command(&jar, cache.path()).unwrap();
+        let warm = prepare_fabric_command(&jar, cache.path()).unwrap();
+        assert!(!cold.cache_hit && warm.cache_hit);
+        assert_eq!(cold.module, warm.module);
+        assert_eq!(cold.run().unwrap(), (text, result));
+        assert_eq!(warm.run().unwrap(), (text, result));
+    }
+    let rejected = root.join("rejected.jar");
+    let error = inspect_fabric_command(&rejected).err().unwrap().to_string();
+    assert!(error.contains("se esperaba un mensaje literal"), "{error}");
+    assert!(prepare_fabric_command(&rejected, cache.path()).is_err());
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR to the original Random Items Command Forge 1.1 JAR"]
 fn forge_random_item_draws_match_java_random() {
     use super::random_item::{JavaRandom, prepare_random_item};

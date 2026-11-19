@@ -9,7 +9,10 @@ use std::{
 };
 
 use pumpkin_hybrid_compat::{
-    Result, aot::inspect_bukkit, jar_reader::JarReader, worldgen::fabric_worldgen,
+    Result,
+    aot::{fabric_command::inspect_fabric_command, inspect_bukkit},
+    jar_reader::JarReader,
+    worldgen::fabric_worldgen,
 };
 use serde::Deserialize;
 use zip::ZipArchive;
@@ -79,11 +82,13 @@ pub(super) struct ContentPlan {
     pub command_blocker: Option<PathBuf>,
     pub fabric_mods: Vec<dependencies::Mod>,
     pub terrain: Vec<PathBuf>,
+    pub commands: Vec<PathBuf>,
 }
 
 struct InstalledMods {
     known: BTreeMap<&'static str, PathBuf>,
     terrain: Vec<PathBuf>,
+    commands: Vec<PathBuf>,
 }
 
 impl ContentProfile {
@@ -198,8 +203,12 @@ impl ContentProfile {
         let InstalledMods {
             known: found,
             terrain,
+            commands,
         } = self.installed_mods(instance)?;
-        if !terrain.is_empty() || (!found.is_empty() && !found.contains_key(artifact.role)) {
+        if !terrain.is_empty()
+            || !commands.is_empty()
+            || (!found.is_empty() && !found.contains_key(artifact.role))
+        {
             return Err(format!(
                 "{}: la instancia ya contiene mods del perfil {}",
                 loader.profile(),
@@ -267,10 +276,11 @@ impl ContentProfile {
         let InstalledMods {
             known: found,
             terrain,
+            commands,
         } = self.installed_mods(directory)?;
-        if let Some(path) = terrain.first() {
+        if let Some(path) = terrain.first().or_else(|| commands.first()) {
             return Err(format!(
-                "{}: {} pertenece al generador del servidor",
+                "{}: {} pertenece al perfil del servidor",
                 directory.display(),
                 path.display()
             )
@@ -310,6 +320,7 @@ impl ContentProfile {
         let InstalledMods {
             known: mut found,
             terrain,
+            commands,
         } = self.installed_mods(instance)?;
         let loader = Loader::from_mods(&found);
         if demo && loader != Loader::Fabric {
@@ -349,7 +360,7 @@ impl ContentProfile {
             [&pot, &tech_reborn, &fabric_clumps, &teleport, &mining]
                 .into_iter()
                 .filter_map(|path| path.as_deref())
-                .chain(terrain.iter().map(PathBuf::as_path)),
+                .chain(terrain.iter().chain(&commands).map(PathBuf::as_path)),
         )?;
         Ok(ContentPlan {
             loader,
@@ -364,12 +375,14 @@ impl ContentProfile {
             mining,
             fabric_mods,
             terrain,
+            commands,
         })
     }
 
     fn installed_mods(&self, instance: &Path) -> Result<InstalledMods> {
         let mut found = BTreeMap::new();
         let mut terrain = Vec::new();
+        let mut commands = Vec::new();
         let mut sources = BTreeMap::new();
         for path in jars(instance, "mods")? {
             let hash = checksum(&instance.join(&path))?;
@@ -411,6 +424,23 @@ impl ContentProfile {
                     terrain.push(path);
                     continue;
                 }
+                let command = inspect_fabric_command(&instance.join(&path))
+                    .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
+                if let Some(command) = command {
+                    if let Some(previous) =
+                        sources.insert(("comando", command.command.clone()), path.clone())
+                    {
+                        return Err(format!(
+                            "{PROFILE}: el comando /{} se repite en {} y {}",
+                            command.command,
+                            previous.display(),
+                            path.display()
+                        )
+                        .into());
+                    }
+                    commands.push(path);
+                    continue;
+                }
                 let actual =
                     describe_mod(&instance.join(&path)).unwrap_or_else(|error| error.to_string());
                 return Err(format!(
@@ -429,15 +459,17 @@ impl ContentProfile {
                 .into());
             }
         }
-        if found.contains_key(FORGE_RANDOM_ITEM) && (found.len() > 1 || !terrain.is_empty()) {
+        let mixed = found.len() > 1 || !terrain.is_empty() || !commands.is_empty();
+        if found.contains_key(FORGE_RANDOM_ITEM) && mixed {
             return Err("Una instancia de Minecraft 26.3 requiere un solo cargador. Se encontraron JAR de Forge y otro cargador en mods/".into());
         }
-        if found.contains_key(NEOFORGE_CLUMPS) && (found.len() > 1 || !terrain.is_empty()) {
+        if found.contains_key(NEOFORGE_CLUMPS) && mixed {
             return Err("Una instancia de Minecraft 26.3 requiere un solo cargador. Se encontraron JAR de Fabric y NeoForge en mods/".into());
         }
         Ok(InstalledMods {
             known: found,
             terrain,
+            commands,
         })
     }
 
@@ -587,6 +619,38 @@ fn read_metadata(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Vec<u8>> 
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    #[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+    fn loads_unlisted_fabric_commands_with_dependency_resolution() {
+        let source = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+        let instance = tempfile::tempdir().unwrap();
+        let directory = instance.path().join("mods");
+        fs::create_dir(&directory).unwrap();
+        fs::copy(source.join("seedling.jar"), directory.join("a.jar")).unwrap();
+        fs::copy(source.join("caldera.jar"), directory.join("b.jar")).unwrap();
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(instance.path(), None, false).unwrap();
+        assert_eq!(
+            plan.commands,
+            [Path::new("mods/a.jar"), Path::new("mods/b.jar")]
+        );
+        assert_eq!(
+            plan.fabric_mods
+                .iter()
+                .map(|module| module.id.as_str())
+                .collect::<Vec<_>>(),
+            ["caldera", "seedling"]
+        );
+        fs::copy(source.join("seedling.jar"), directory.join("c.jar")).unwrap();
+        let error = profile
+            .resolve(instance.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("comando /atlasnote se repite"), "{error}");
+        assert!(!instance.path().join(".aot-cache").exists());
+    }
 
     #[test]
     fn discovers_two_flat_dimensions_from_unlisted_fabric_jars() {

@@ -565,6 +565,14 @@ NeoForge 26.3.0.113 sobre Java 25 sirvió de referencia. Con dos orbes de 3 y 7 
 En Pumpkin, un cliente estándar Minecraft 26.3 entró en un mundo nuevo con Clumps NeoForge, HNoJoinMessage y CommandBlocker. El host cargó tres ELF y reprodujo el mapa y el valor de la referencia. Tras reiniciar con `PATH` vacío, los tres módulos conservaron su identidad en caché y el jugador recogió los 10 XP del orbe recuperado. Los procesos de Pumpkin funcionaron sin JVM. Una sesión adicional con un cliente instrumentado confirmó que seguían guardados los 10 XP y que CommandBlocker denegaba `/msg` en la misma instancia.
 
 
+### Comandos Fabric reconocidos por bytecode
+
+El lanzador descubre el punto de entrada de un JAR Fabric de servidor a partir de `fabric.mod.json` y valida sus dependencias. El compilador sigue la llamada a `CommandRegistrationCallback.EVENT.register`, resuelve las referencias de `LambdaMetafactory` y lee el comando Brigadier y su callback. Admite una clase con un comando literal sin argumentos que envíe un texto literal al emisor mediante `CommandSourceStack.sendSystemMessage` y devuelva un entero. El host registra ese comando en Pumpkin con acceso por defecto para jugadores y consola. Los nombres duplicados o reservados se rechazan.
+
+Cranelift emite el callback y sus datos en un ELF. El host consulta el texto y el resultado desde ese módulo al ejecutar el comando. La CI compila dos JAR de prueba contra Minecraft Java 26.3, Fabric Loader 0.20.1 y Fabric API 0.166.2+26.3. Comprueba el descubrimiento con nombres de archivo distintos, el retorno y la caché. Un tercer JAR con una llamada adicional a `System.out.println` se rechaza antes de generar el ELF. [Generador de pruebas](../../tests/fixtures/fabric_commands.py) · [Compilador](../../src/aot/fabric_command.rs)
+
+Fabric sobre Java 25 devolvió `Coordinates-ready` y 7 para `/atlasnote`, y `Summit-online` y 2 para `/summitnote`. Los ELF devolvieron los mismos pares en la prueba del compilador. En una partida Pumpkin 26.3, un cliente instrumentado para enviar ambos comandos recibió los mismos mensajes sin permisos de operador. FreshGreeting envió el saludo y la despedida durante la misma sesión. El segundo arranque reutilizó los tres módulos. La consola probó ambos comandos con la caché caliente y `PATH` vacío. El proceso servidor no cargó `libjvm` ni `libjli`.
+
 ### Random Items Command Forge con plugins Bukkit
 
 `prepare-content-aot <instancia> --forge --command-blocker` instala el [JAR original fijado](../../forge-artifacts.lock) de Random Items Command 1.1 para Minecraft 26.3, HNoJoinMessage y CommandBlocker. El lanzador conserva los archivos ya verificados aunque se hayan renombrado y rechaza la mezcla de Forge con Fabric o NeoForge.
