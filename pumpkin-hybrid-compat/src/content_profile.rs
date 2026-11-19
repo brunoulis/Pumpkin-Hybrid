@@ -761,7 +761,7 @@ mod tests {
         let mods = scratch.path().join("mods");
         fs::create_dir(&mods).unwrap();
         let flat = r#"{"type":"minecraft:flat","settings":{"layers":[{"block":"minecraft:stone","height":1}],"biome":"minecraft:plains","structure_overrides":[]}}"#;
-        let noise = r#"{"type":"minecraft:noise","settings":"minecraft:amplified","biome_source":{"type":"minecraft:fixed","biome":"minecraft:badlands"}}"#;
+        let noise = r#"{"type":"minecraft:noise","settings":"minecraft:amplified","biome_source":{"type":"minecraft:multi_noise","biomes":[{"biome":"minecraft:badlands","parameters":{"temperature":[-2,2],"humidity":0,"continentalness":[-2,2],"erosion":[-2,2],"depth":[-2,2],"weirdness":[-2,2],"offset":0}},{"biome":"minecraft:forest","parameters":{"temperature":[-2,2],"humidity":[0.1,2],"continentalness":[-2,2],"erosion":[-2,2],"depth":[-2,2],"weirdness":[-2,2],"offset":0}}]}}"#;
         for (id, generator) in [("garnet", flat), ("sapphire", noise)] {
             let mut jar =
                 zip::ZipWriter::new(File::create(mods.join(format!("{id}.jar"))).unwrap());

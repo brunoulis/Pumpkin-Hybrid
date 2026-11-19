@@ -69,6 +69,9 @@ fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<
             {
                 return Err(format!("bioma fijo {biome} desconocido").into());
             }
+            if let Some(BiomeSource::WithParameters { biomes, .. }) = &generator.biome_source {
+                pumpkin_world::biome::explicit_biome_parameters(biomes)?;
+            }
         }
         _ => return Err("ajustes del generador fuera del perfil".into()),
     }
@@ -226,4 +229,51 @@ pub(super) fn load(
         saved,
         has_mining: mining.is_some(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_world::world_info::{WorldGenSettings, data_files};
+    use serde_json::json;
+
+    #[test]
+    fn round_trips_climate_points_and_rejects_invalid_ranges() {
+        let mut definition = json!({
+            "type": "minecraft:the_end",
+            "generator": {
+                "type": "minecraft:noise",
+                "settings": "minecraft:end",
+                "biome_source": {
+                    "type": "minecraft:multi_noise",
+                    "biomes": [{
+                        "biome": "minecraft:end_midlands",
+                        "parameters": {
+                            "temperature": 0, "humidity": [-1, 0.2], "continentalness": 0,
+                            "erosion": { "min": -0.1, "max": 0 }, "depth": 0, "weirdness": 0,
+                            "offset": 0.5
+                        }
+                    }]
+                }
+            }
+        });
+        let valid: GeneratorDefinition = serde_json::from_value(definition.clone()).unwrap();
+        validate_generator(&valid.generator, 0, 256).unwrap();
+        let saved = tempfile::tempdir().unwrap();
+        let settings = WorldGenSettings {
+            seed: 881,
+            dimensions: [("minecraft:the_end".to_owned(), valid)].into(),
+        };
+        data_files::write_world_gen_settings(saved.path(), &settings, 5023).unwrap();
+        assert_eq!(
+            data_files::read_world_gen_settings(saved.path()).unwrap(),
+            settings,
+        );
+
+        let source = &mut definition["generator"]["biome_source"]["biomes"][0];
+        source["parameters"]["erosion"] = json!([1.0, -1.0]);
+        let invalid: GeneratorDefinition = serde_json::from_value(definition).unwrap();
+        let error = validate_generator(&invalid.generator, 0, 256).unwrap_err();
+        assert!(error.to_string().contains("parameters.erosion"));
+    }
 }

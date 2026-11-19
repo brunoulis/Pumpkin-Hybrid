@@ -663,6 +663,16 @@ Un cliente estándar visitó ambos mundos en Pumpkin con FreshGreeting activo y 
 
 El JAR publicado de Nullscape 2.0.1 ya supera la lectura de sus `overlays`. El primer recurso que se rechaza es `data/c/tags/worldgen/biome/end_islands.json`. Nullscape también requiere sus sustituciones de tipos, biomas, ruido, funciones de densidad, reglas de materiales y otros registros. [Referencia de Nullscape en Fabric](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
 
+### Listas de biomas por clima en JARs Fabric
+
+El lector acepta `biome_source.type = minecraft:multi_noise` con una lista `biomes` además de los presets vanilla. Cada entrada resuelve un bioma del registro vanilla y define temperatura, humedad, continentalidad, erosión, profundidad, rareza y `offset`. Se admiten puntos y rangos inclusivos de −2 a 2 para los seis ejes y un `offset` de 0 a 1. El host valida nombres y rangos antes de abrir el mundo.
+
+Pumpkin construye un índice R-tree por lista durante el arranque y lo usa para generar los biomas de los chunks y consultar `locate biome`. El guardado conserva la lista y el perfil verifica su huella al reabrir el mundo. Quedan los registros de biomas propios y la paridad de selección cuando dos entradas tienen la misma distancia climática. [Parche del host aislado](experiments/explicit-climate-biomes.patch)
+
+Con semilla 881, Fabric Loader 0.20.1 sobre Java 25 y Pumpkin 26.3 leyeron los mismos dos JAR con nombres de archivo distintos de sus identificadores. El JAR del End alternó `end_midlands` y `the_end` según la erosión. El de `climate:valley` eligió bosque a Y=−32 y llanura a Y=168 en las dos columnas comprobadas. Coincidieron los biomas de los ocho puntos. En Pumpkin, `locate biome` localizó bosque en `(8, -32, 8)` y `end_midlands` en `(8, 63, 8)`. Un rango de erosión invertido se rechazó antes de crear un mundo.
+
+Un cliente estándar visitó ambas dimensiones y, tras reiniciar, recuperó su posición en el valle y los bloques de oro guardados en los dos mundos. FreshGreeting saludó al jugador en ambos arranques. Se reutilizó su ELF y los mapas de memoria del servidor confirmaron la ausencia de JVM. Una prueba del host verificó el guardado y la lectura NBT de puntos, pares y rangos con nombre.
+
 ### Dimensiones mineras de Every Mining Dimension
 
 El perfil de Minecraft 26.3 verifica el SHA-256 del JAR Fabric 3.0.0 y lee `data/everyminingdimension/dimension` y `dimension_type` al arranque. El adaptador entrega al host los tipos de dimensión y los ajustes planos. El host asigna los ID de Java después de los tipos vanilla y conserva las claves del mundo y del tipo por separado. Pumpkin genera los chunks y guarda las regiones Anvil en `world/dimensions/everyminingdimension/`. El parche se aplica sobre el checkout aislado. [Parche](experiments/dynamic-dimensions.patch) · [Arranque](../../README.md#dimensiones-mineras-en-pumpkin-263)

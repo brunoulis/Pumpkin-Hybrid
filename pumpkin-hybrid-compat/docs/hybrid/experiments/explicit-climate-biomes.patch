@@ -1,0 +1,208 @@
+diff --git a/crates/pumpkin-world/src/biome/mod.rs b/crates/pumpkin-world/src/biome/mod.rs
+--- a/crates/pumpkin-world/src/biome/mod.rs
++++ b/crates/pumpkin-world/src/biome/mod.rs
+@@ -1,5 +1,5 @@
+ use sha2::{Digest, Sha256};
+-use std::cell::RefCell;
++use std::{cell::RefCell, sync::Arc};
+
+ use pumpkin_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOME_SOURCE};
+
+@@ -93,9 +93,10 @@
+     }
+ }
+
+-#[derive(Clone, Copy)]
++#[derive(Clone)]
+ pub enum ActiveBiomeSupplier {
+     MultiNoise(MultiNoiseBiomeSupplier),
++    Explicit(Arc<ParameterList<&'static Biome>>),
+     End(end::TheEndBiomeSupplier),
+     Fixed(FixedBiomeSupplier),
+ }
+@@ -104,10 +105,75 @@
+     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome {
+         match self {
+             Self::MultiNoise(supplier) => supplier.biome(x, y, z, noise),
++            Self::Explicit(parameters) => parameters.find_value(&noise.sample(x, y, z)),
+             Self::End(supplier) => supplier.biome(x, y, z, noise),
+             Self::Fixed(supplier) => supplier.biome(x, y, z, noise),
+         }
+     }
++}
++
++/// Resolves explicit multi-noise source entries using vanilla's climate codec.
++pub fn explicit_biome_parameters(
++    biomes: &serde_json::Value,
++) -> Result<Vec<(ParameterPoint, &'static Biome)>, String> {
++    let entries = biomes
++        .as_array()
++        .filter(|entries| !entries.is_empty())
++        .ok_or("biome_source.biomes: expected a nonempty list")?;
++    entries
++        .iter()
++        .enumerate()
++        .map(|(index, entry)| {
++            let name = entry["biome"]
++                .as_str()
++                .ok_or_else(|| format!("biome_source.biomes[{index}]: missing biome"))?;
++            let biome = Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
++                .ok_or_else(|| format!("biome_source.biomes[{index}]: unknown biome {name}"))?;
++            let parameters = &entry["parameters"];
++            let parameter = |key: &str| {
++                decode_climate_range(&parameters[key]).ok_or_else(|| {
++                    format!("biome_source.biomes[{index}].parameters.{key}: invalid climate range")
++                })
++            };
++            let offset = climate_number(&parameters["offset"])
++                .filter(|offset| (0.0..=1.0).contains(offset))
++                .ok_or_else(|| {
++                    format!("biome_source.biomes[{index}].parameters.offset: expected 0 through 1")
++                })?;
++            Ok((
++                ParameterPoint::new(
++                    parameter("temperature")?,
++                    parameter("humidity")?,
++                    parameter("continentalness")?,
++                    parameter("erosion")?,
++                    parameter("depth")?,
++                    parameter("weirdness")?,
++                    quantize_coord(offset),
++                ),
++                biome,
++            ))
++        })
++        .collect()
++}
++
++fn climate_number(value: &serde_json::Value) -> Option<f32> {
++    let number = value.as_f64()? as f32;
++    (-2.0..=2.0).contains(&number).then_some(number)
++}
++
++fn decode_climate_range(value: &serde_json::Value) -> Option<Parameter> {
++    if let Some(number) = climate_number(value) {
++        return Some(Parameter::point(number));
++    }
++    let (min, max) = match value.as_array().map(Vec::as_slice) {
++        Some([min, max]) => (climate_number(min)?, climate_number(max)?),
++        None => (
++            climate_number(&value["min"])?,
++            climate_number(&value["max"])?,
++        ),
++        _ => return None,
++    };
++    (min <= max).then(|| Parameter::span(min, max))
+ }
+
+ impl ActiveBiomeSupplier {
+@@ -117,6 +183,15 @@
+         dimension: &pumpkin_data::dimension::Dimension,
+     ) -> Self {
+         match source {
++            Some(crate::world_info::BiomeSource::WithParameters { biomes, .. }) => {
++                match explicit_biome_parameters(biomes) {
++                    Ok(parameters) => Self::Explicit(Arc::new(ParameterList::new(parameters))),
++                    Err(error) => {
++                        tracing::warn!("Invalid saved biome source: {error}");
++                        Self::from_dimension(dimension)
++                    }
++                }
++            }
+             Some(crate::world_info::BiomeSource::Fixed { biome, .. }) => {
+                 let clean = biome.strip_prefix("minecraft:").unwrap_or(biome);
+                 let resolved = pumpkin_data::biome::Biome::from_name(clean)
+diff --git a/crates/pumpkin-world/src/generation/generator/biome_finder.rs b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+--- a/crates/pumpkin-world/src/generation/generator/biome_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+@@ -3,7 +3,9 @@
+ use pumpkin_util::math::position::BlockPos;
+ use rustc_hash::FxHashSet;
+
+-use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier, end::TheEndBiomeSupplier};
++use crate::biome::{
++    ActiveBiomeSupplier, BiomeSupplier, MultiNoiseBiomeSupplier, end::TheEndBiomeSupplier,
++};
+ use crate::generation::biome_coords;
+ use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
+
+@@ -63,17 +65,25 @@
+     // Vanilla intersects the request with `BiomeSource#possibleBiomes` first,
+     // so asking for a biome that cannot generate in this dimension returns
+     // immediately instead of scanning the whole search radius.
+-    if targets.is_disjoint(&possible_biomes(&generator.dimension)) {
+-        return None;
+-    }
+-
+-    let supplier: &dyn BiomeSupplier = if generator.dimension == Dimension::THE_END {
+-        &TheEndBiomeSupplier
+-    } else if generator.dimension == Dimension::THE_NETHER {
+-        &MultiNoiseBiomeSupplier::NETHER
+-    } else {
+-        &MultiNoiseBiomeSupplier::OVERWORLD
+-    };
++    let supplier: &dyn BiomeSupplier =
++        if let ActiveBiomeSupplier::Explicit(parameters) = &generator.biome_supplier {
++            if !parameters
++                .values()
++                .iter()
++                .any(|(_, biome)| targets.contains(&biome.id))
++            {
++                return None;
++            }
++            &generator.biome_supplier
++        } else if targets.is_disjoint(&possible_biomes(&generator.dimension)) {
++            return None;
++        } else if generator.dimension == Dimension::THE_END {
++            &TheEndBiomeSupplier
++        } else if generator.dimension == Dimension::THE_NETHER {
++            &MultiNoiseBiomeSupplier::NETHER
++        } else {
++            &MultiNoiseBiomeSupplier::OVERWORLD
++        };
+
+     let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
+
+diff --git a/crates/pumpkin-world/src/world_info/data_files.rs b/crates/pumpkin-world/src/world_info/data_files.rs
+--- a/crates/pumpkin-world/src/world_info/data_files.rs
++++ b/crates/pumpkin-world/src/world_info/data_files.rs
+@@ -294,7 +294,12 @@
+                                         .get_string("type")
+                                         .unwrap_or("minecraft:multi_noise")
+                                         .to_string();
+-                                    if let Some(preset) = bs_c.get_string("preset") {
++                                    if let Some(biomes) = bs_c.get("biomes") {
++                                        crate::world_info::BiomeSource::WithParameters {
++                                            biomes: nbt_tag_to_json(biomes),
++                                            biome_type,
++                                        }
++                                    } else if let Some(preset) = bs_c.get_string("preset") {
+                                         crate::world_info::BiomeSource::WithPreset {
+                                             preset: preset.to_string(),
+                                             biome_type,
+@@ -383,6 +388,10 @@
+         if let Some(bs) = &dim.generator.biome_source {
+             let mut bs_comp = NbtCompound::new();
+             match bs {
++                crate::world_info::BiomeSource::WithParameters { biomes, biome_type } => {
++                    bs_comp.put("biomes", json_to_nbt_tag(biomes));
++                    bs_comp.put_string("type", biome_type.clone());
++                }
+                 crate::world_info::BiomeSource::WithPreset { preset, biome_type } => {
+                     bs_comp.put_string("preset", preset.clone());
+                     bs_comp.put_string("type", biome_type.clone());
+diff --git a/crates/pumpkin-world/src/world_info/mod.rs b/crates/pumpkin-world/src/world_info/mod.rs
+--- a/crates/pumpkin-world/src/world_info/mod.rs
++++ b/crates/pumpkin-world/src/world_info/mod.rs
+@@ -217,6 +217,11 @@
+ #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+ #[serde(untagged)]
+ pub enum BiomeSource {
++    WithParameters {
++        biomes: serde_json::Value,
++        #[serde(rename = "type")]
++        biome_type: String,
++    },
+     WithPreset {
+         preset: String,
+         #[serde(rename = "type")]

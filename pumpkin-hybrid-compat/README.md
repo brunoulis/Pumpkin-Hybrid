@@ -79,6 +79,8 @@ Un JAR Fabric de datos también puede sustituir el generador del Overworld, Neth
 
 Para JAR con `overlays`, Pumpkin Hybrid selecciona los recursos de generación del formato de datos de Minecraft 26.3. Si varias capas activas declaran el mismo recurso, prevalece la última en `pack.mcmeta`. [Selección de recursos](docs/hybrid/AOT.md#overlays-de-datos-en-jars-fabric)
 
+Las dimensiones por ruido pueden declarar una lista `multi_noise` con parámetros climáticos propios y biomas vanilla. [Formato y pruebas](docs/hybrid/AOT.md#listas-de-biomas-por-clima-en-jars-fabric)
+
 ## Dimensiones mineras en Pumpkin 26.3
 
 Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.

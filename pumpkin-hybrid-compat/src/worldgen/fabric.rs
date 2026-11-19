@@ -348,15 +348,41 @@ fn validate_noise_generator(generator: &Value) -> Result<()> {
             .get("biome")
             .and_then(Value::as_str)
             .is_some_and(|id| identifier_segment(id.strip_prefix("minecraft:").unwrap_or(id))),
-        (Some("minecraft:multi_noise"), 2) => matches!(
-            source.get("preset").and_then(Value::as_str),
-            Some("minecraft:overworld" | "minecraft:nether" | "overworld" | "nether")
-        ),
+        (Some("minecraft:multi_noise"), 2) => {
+            if let Some(biomes) = source.get("biomes") {
+                validate_climate_biomes(biomes)?;
+                true
+            } else {
+                matches!(
+                    source.get("preset").and_then(Value::as_str),
+                    Some("minecraft:overworld" | "minecraft:nether" | "overworld" | "nether")
+                )
+            }
+        }
         (Some("minecraft:the_end"), 1) => true,
         _ => false,
     };
     if !valid {
         return Err("biome_source fuera del contrato de ruido".into());
+    }
+    Ok(())
+}
+
+fn validate_climate_biomes(biomes: &Value) -> Result<()> {
+    let entries = biomes
+        .as_array()
+        .filter(|entries| !entries.is_empty())
+        .ok_or("biome_source.biomes requiere una lista no vacía")?;
+    for (index, entry) in entries.iter().enumerate() {
+        let vanilla_biome = entry["biome"]
+            .as_str()
+            .is_some_and(|id| identifier_segment(id.strip_prefix("minecraft:").unwrap_or(id)));
+        if !vanilla_biome || !entry["parameters"].is_object() {
+            return Err(format!(
+                "biome_source.biomes[{index}]: se requiere un bioma vanilla y parameters"
+            )
+            .into());
+        }
     }
     Ok(())
 }
