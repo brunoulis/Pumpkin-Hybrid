@@ -233,7 +233,7 @@ fn execute() -> Result<()> {
                 process.arg("--mining-dimensions").arg(mining);
             }
             for jar in plan.terrain {
-                process.arg("--placed-features").arg(jar);
+                process.arg("--worldgen").arg(jar);
             }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);

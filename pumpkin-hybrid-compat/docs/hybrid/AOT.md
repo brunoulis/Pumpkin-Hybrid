@@ -591,6 +591,16 @@ No Surface Lava 1.2 declara `minecraft:lake_lava_surface` y `minecraft:spring_la
 
 Se crearon mundos con semilla 881 en Fabric Loader 0.20.1 sobre Java 25 y Pumpkin 26.3, con y sin el JAR. Al leer Anvil en los chunks X=64–71 y Z=0–7, coincidieron las 2.128 posiciones de lava de los dos controles y las 2.127 de los dos mundos con el mod. En ambos servidores desapareció el bloque de lava de `(1099, -53, 5)`. En la partida de Pumpkin, un cliente Java estándar recibió el saludo de FreshGreeting y la consola registró la despedida. Al reabrir el mundo se conservaron las 2.127 posiciones y se reutilizó el mismo ELF del plugin. Se comprobó la ausencia de `libjvm` y `libjli` en ambos arranques de Pumpkin.
 
+### Dimensiones planas desde JARs Fabric
+
+El lanzador descubre `data/<namespace>/dimension/<nombre>.json` y `data/<namespace>/dimension_type/<tipo>.json` en los JAR Fabric de datos de `mods/`. Cada dimensión requiere su propio tipo en el mismo archivo. El perfil admite `minecraft:flat` con capas de bloques vanilla y un bioma vanilla, lista vacía de estructuras y generación de lagos y decoraciones desactivada. El tipo usa alturas alineadas a secciones de 16 bloques, iluminación de aparición constante y un máximo de 384 bloques de altura. Los conflictos de claves y los recursos fuera de este perfil producen un diagnóstico. [Preparación](../../README.md#cambios-en-la-generación-del-mundo)
+
+El host reutiliza el registro y el generador plano de Pumpkin y envía los tipos al cliente durante la configuración Java. Guarda la huella de cada definición por clave de dimensión. Si falta una definición o cambian sus datos, rechaza la reapertura antes de cargar el mundo. Renombrar el JAR conserva la huella. [Host](../../tests/experiments/cooking-pot-world/src/dimensions.rs)
+
+Dos JAR de prueba independientes añadieron `garnet:field` y `sapphire:field` con sus propios tipos. Fabric Loader 0.20.1 sobre Java 25 y Pumpkin 26.3 generaron las mismas capas comprobadas. Garnet tenía roca madre desde Y=-64, terracota roja y arenisca. Sapphire tenía roca madre desde Y=0, bloques de lapislázuli y diorita pulida. Un cliente estándar de Minecraft 26.3 recorrió ambos mundos en Pumpkin con el plugin Bukkit FreshGreeting activo. Al reiniciar recuperó su ubicación en Sapphire y verificó los bloques de oro guardados en ambos mundos. Pumpkin reutilizó el mismo módulo nativo del plugin y el proceso servidor carecía de JVM en ambos arranques.
+
+En dos copias del guardado, quitar el JAR de Garnet o cambiar una capa provocó el rechazo al arrancar. Los SHA-256 de los 40 archivos del mundo permanecieron iguales en ambos casos.
+
 ### Dimensiones mineras de Every Mining Dimension
 
 El perfil de Minecraft 26.3 verifica el SHA-256 del JAR Fabric 3.0.0 y lee `data/everyminingdimension/dimension` y `dimension_type` al arranque. El adaptador entrega al host los tipos de dimensión y los ajustes planos. El host asigna los ID de Java después de los tipos vanilla y conserva las claves del mundo y del tipo por separado. Pumpkin genera los chunks y guarda las regiones Anvil en `world/dimensions/everyminingdimension/`. El parche se aplica sobre el checkout aislado. [Parche](experiments/dynamic-dimensions.patch) · [Arranque](../../README.md#dimensiones-mineras-en-pumpkin-263)

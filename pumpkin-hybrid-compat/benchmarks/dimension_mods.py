@@ -43,7 +43,9 @@ def original_jars(template, work):
     checksum(api_jar, api[2])
     mods = []
     for line in (WORKSPACE / "worldgen-artifacts.lock").read_text().splitlines():
-        _, filename, digest, url = line.split()
+        role, filename, digest, url = line.split()
+        if role not in {"mining", "nullscape"}:
+            continue
         jar = work / Path(filename).name
         request = Request(url, headers={"User-Agent": "Pumpkin-Hybrid/worldgen-reference"})
         with urlopen(request, timeout=60) as source, jar.open("xb") as target:

@@ -1,5 +1,5 @@
 use crate::{Result, checksum::digest, jar_reader::JarReader};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     io::{Read, Seek},
@@ -7,8 +7,8 @@ use std::{
 };
 use zip::ZipArchive;
 
-mod placed;
-pub use placed::{PlacedFeatureOverride, placed_feature_overrides};
+mod fabric;
+pub use fabric::{FabricWorldgen, PlacedFeatureOverride, fabric_worldgen};
 
 const NAMESPACE: &str = "everyminingdimension";
 const DIMENSIONS: [&str; 3] = [
@@ -22,14 +22,15 @@ pub fn mining_artifact() -> [&'static str; 4] {
     std::array::from_fn(|_| fields.next().expect("pinned mining dimension artifact"))
 }
 
-pub struct MiningDimension {
-    pub name: &'static str,
+#[derive(Serialize)]
+pub struct FlatDimension {
+    pub name: String,
     pub type_name: String,
     pub generator: Value,
     pub properties: DimensionProperties,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct DimensionProperties {
     pub min_y: i32,
     pub height: i32,
@@ -37,6 +38,7 @@ pub struct DimensionProperties {
     pub coordinate_scale: f64,
     pub has_skylight: bool,
     pub has_ceiling: bool,
+    #[serde(default)]
     pub has_ender_dragon_fight: bool,
     pub ambient_light: f32,
     pub infiniburn: String,
@@ -45,13 +47,14 @@ pub struct DimensionProperties {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Definition {
     #[serde(rename = "type")]
     type_name: String,
     generator: Value,
 }
 
-pub fn mining_dimensions(jar: &Path) -> Result<Vec<MiningDimension>> {
+pub fn mining_dimensions(jar: &Path) -> Result<Vec<FlatDimension>> {
     let mut file = JarReader::open(jar)?;
     if digest(&mut file)? != mining_artifact()[2] {
         return Err(format!(
@@ -78,8 +81,8 @@ pub fn mining_dimensions(jar: &Path) -> Result<Vec<MiningDimension>> {
             }
             let entry = format!("data/{NAMESPACE}/dimension_type/{type_path}.json");
             let properties = read_json(&mut archive, &entry)?;
-            Ok(MiningDimension {
-                name,
+            Ok(FlatDimension {
+                name: name.to_owned(),
                 type_name: definition.type_name,
                 generator: definition.generator,
                 properties,
@@ -118,7 +121,7 @@ mod tests {
             .iter()
             .map(|definition| {
                 (
-                    definition.name,
+                    definition.name.as_str(),
                     definition.properties.min_y,
                     definition.properties.height,
                     definition.generator["settings"]["layers"]

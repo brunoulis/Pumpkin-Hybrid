@@ -9,7 +9,7 @@ use std::{
 };
 
 use pumpkin_hybrid_compat::{
-    Result, aot::inspect_bukkit, jar_reader::JarReader, worldgen::placed_feature_overrides,
+    Result, aot::inspect_bukkit, jar_reader::JarReader, worldgen::fabric_worldgen,
 };
 use serde::Deserialize;
 use zip::ZipArchive;
@@ -370,7 +370,7 @@ impl ContentProfile {
     fn installed_mods(&self, instance: &Path) -> Result<InstalledMods> {
         let mut found = BTreeMap::new();
         let mut terrain = Vec::new();
-        let mut feature_sources = BTreeMap::new();
+        let mut sources = BTreeMap::new();
         for path in jars(instance, "mods")? {
             let hash = checksum(&instance.join(&path))?;
             let artifact = self
@@ -385,16 +385,23 @@ impl ContentProfile {
                 ])
                 .find(|artifact| artifact.hash == hash);
             let Some(artifact) = artifact else {
-                let overrides = placed_feature_overrides(&instance.join(&path))
+                let worldgen = fabric_worldgen(&instance.join(&path))
                     .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
-                if let Some(overrides) = overrides {
-                    for feature in overrides {
-                        if let Some(previous) =
-                            feature_sources.insert(feature.name.clone(), path.clone())
-                        {
+                if let Some(worldgen) = worldgen {
+                    let keys = worldgen
+                        .placed_features
+                        .into_iter()
+                        .map(|feature| ("placed_feature", format!("minecraft:{}", feature.name)))
+                        .chain(worldgen.dimensions.into_iter().flat_map(|dimension| {
+                            [
+                                ("dimension", dimension.name),
+                                ("dimension_type", dimension.type_name),
+                            ]
+                        }));
+                    for (kind, key) in keys {
+                        if let Some(previous) = sources.insert((kind, key.clone()), path.clone()) {
                             return Err(format!(
-                                "{PROFILE}: placed_feature minecraft:{} se repite en {} y {}",
-                                feature.name,
+                                "{PROFILE}: {kind} {key} se repite en {} y {}",
                                 previous.display(),
                                 path.display()
                             )
@@ -580,6 +587,39 @@ fn read_metadata(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Vec<u8>> 
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn discovers_two_flat_dimensions_from_unlisted_fabric_jars() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        for id in ["garnet", "sapphire"] {
+            let mut jar =
+                zip::ZipWriter::new(File::create(mods.join(format!("{id}.jar"))).unwrap());
+            for (path, data) in [
+                ("fabric.mod.json".into(), format!(r#"{{"schemaVersion":1,"id":"{id}","version":"1.0","depends":{{"minecraft":"26.3"}}}}"#)),
+                (format!("data/{id}/dimension/field.json"), format!(r#"{{"type":"{id}:field_type","generator":{{"type":"minecraft:flat","settings":{{"layers":[{{"block":"minecraft:stone","height":1}}],"biome":"minecraft:plains","structure_overrides":[]}}}}}}"#)),
+                (format!("data/{id}/dimension_type/field_type.json"), r##"{"min_y":-64,"height":384,"logical_height":384,"coordinate_scale":1,"has_skylight":true,"has_ceiling":false,"ambient_light":0,"infiniburn":"#minecraft:infiniburn_overworld","monster_spawn_light_level":0,"monster_spawn_block_light_limit":0}"##.into()),
+            ] {
+                jar.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
+                jar.write_all(data.as_bytes()).unwrap();
+            }
+            jar.finish().unwrap();
+        }
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(
+            plan.terrain,
+            [Path::new("mods/garnet.jar"), Path::new("mods/sapphire.jar")]
+        );
+        assert_eq!(
+            plan.fabric_mods
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["garnet", "sapphire"]
+        );
+    }
 
     #[test]
     fn discovers_unlisted_fabric_worldgen_and_rejects_executable_content() {

@@ -6,10 +6,10 @@ mod clumps;
 mod clumps_award;
 #[path = "../../../../host/src/server/command_blocker.rs"]
 mod command_blocker;
+mod dimensions;
 mod energy;
 mod generator;
 mod menu;
-mod mining_dimensions;
 mod mining_portals;
 mod placed_features;
 mod pot_food;
@@ -475,7 +475,7 @@ fn main() -> Result<()> {
 #[tokio::main]
 async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--placed-features <JAR Fabric>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--worldgen <JAR Fabric>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
     let pot_jar = args.next().ok_or(usage)?;
     let pot_jar = (pot_jar != "--no-cooking-pot").then(|| PathBuf::from(pot_jar));
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
@@ -517,7 +517,7 @@ async fn run() -> Result<()> {
         None
     };
     let mut terrain_jars = Vec::new();
-    while args.next_if(|arg| arg == "--placed-features").is_some() {
+    while args.next_if(|arg| arg == "--worldgen").is_some() {
         terrain_jars.push(PathBuf::from(args.next().ok_or(usage)?));
     }
     let reload = args.next_if(|arg| arg == "--reload").is_some();
@@ -546,20 +546,28 @@ async fn run() -> Result<()> {
     {
         return Err(usage.into());
     }
-    placed_features::install(&terrain_jars)?;
+    let mut custom_dimensions = Vec::new();
+    let mut feature_overrides = Vec::new();
+    for jar in terrain_jars {
+        let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(&jar)
+            .map_err(|error| format!("{}: {error}", jar.display()))?
+            .ok_or_else(|| format!("{}: el JAR no declara generación admitida", jar.display()))?;
+        custom_dimensions.extend(worldgen.dimensions);
+        feature_overrides.push((jar, worldgen.placed_features));
+    }
+    let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions)?;
+    placed_features::install(feature_overrides)?;
     let mut config = PumpkinConfig::load(&std::env::current_dir()?);
     if !play {
         config.basic.default_level_name = "cooking-pot-test-world".into();
         config.basic.allow_end = false;
         config.basic.allow_nether = false;
     }
-    let mining_dimensions = mining_jar
-        .as_deref()
-        .map(mining_dimensions::load)
-        .transpose()?
-        .unwrap_or_default();
-    let _world_lock =
-        serve::prepare_world(&config.basic, (!play).then_some(reload), &mining_dimensions)?;
+    let _world_lock = serve::prepare_world(
+        &config.basic,
+        (!play).then_some(reload),
+        &dimensions.entries,
+    )?;
     use pumpkin_config::chunk::ChunkConfig;
     if !play || !matches!(config.advanced.world.chunk, ChunkConfig::Anvil(_)) {
         config.advanced.world.chunk = ChunkConfig::Anvil(Default::default());
@@ -612,7 +620,7 @@ async fn run() -> Result<()> {
                 blocker: blocker_jar,
                 teleport: teleport_jar,
                 random_item: random_item_jar,
-                mining_dimensions,
+                dimensions,
                 generator: generator_jar,
             },
             listen,

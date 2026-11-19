@@ -17,6 +17,7 @@ use pumpkin_protocol::codec::data_component::{component_wire_id, install_fabric_
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::chunk::io::converter::{RegionFormat, parse_region_file_name};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions, TryLockError},
     io::{ErrorKind, Write},
     net::SocketAddr,
@@ -26,7 +27,8 @@ use std::{
 };
 
 use super::{
-    add_pot, aot_plugins::PilotLoader, fixture_stack, load_test_chunk, place_pot, write_fixture_pot,
+    add_pot, aot_plugins::PilotLoader, dimensions::LoadedDimensions, fixture_stack,
+    load_test_chunk, place_pot, write_fixture_pot,
 };
 
 pub struct Extensions {
@@ -36,7 +38,7 @@ pub struct Extensions {
     pub blocker: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
     pub random_item: Option<PathBuf>,
-    pub mining_dimensions: Vec<AdditionalDimension>,
+    pub dimensions: LoadedDimensions,
     pub generator: Option<PathBuf>,
 }
 
@@ -48,10 +50,15 @@ const WORLD_MODS: [&str; 4] = [
     "everyminingdimension",
 ];
 
-fn save_world_mods(world: &Path, selected: [bool; 4]) -> Result<()> {
+fn save_world_mods(
+    world: &Path,
+    selected: [bool; 4],
+    dimensions: &BTreeMap<String, String>,
+) -> Result<()> {
     let marker = world.join(WORLD_PROFILE);
     let previous = fs::read_to_string(&marker)?;
     let mut required = [false; 4];
+    let mut required_dimensions = BTreeMap::new();
     if previous.is_empty() {
         // Empty markers on saved worlds predate selectable mods and imply the full profile.
         required[..3].fill(world.join("level.dat").try_exists()?);
@@ -61,6 +68,19 @@ fn save_world_mods(world: &Path, selected: [bool; 4]) -> Result<()> {
             return Err(format!("{}: versión de perfil desconocida", marker.display()).into());
         }
         for role in lines {
+            if let Some((key, fingerprint)) = role
+                .strip_prefix("dimension ")
+                .and_then(|entry| entry.split_once(' '))
+            {
+                if required_dimensions.insert(key, fingerprint).is_some() {
+                    return Err(format!(
+                        "{}: dimensión persistente duplicada {key}",
+                        marker.display()
+                    )
+                    .into());
+                }
+                continue;
+            }
             let index = WORLD_MODS
                 .iter()
                 .position(|candidate| *candidate == role)
@@ -83,13 +103,36 @@ fn save_world_mods(world: &Path, selected: [bool; 4]) -> Result<()> {
             .into());
         }
     }
-    if previous.is_empty() || required != selected {
+    for (key, fingerprint) in &required_dimensions {
+        match dimensions.get(*key).map(String::as_str) {
+            Some(actual) if actual == *fingerprint => {}
+            Some(_) => {
+                return Err(format!(
+                    "{}: cambió la definición de la dimensión {key}",
+                    world.display()
+                )
+                .into());
+            }
+            None => {
+                return Err(format!(
+                    "{}: falta la dimensión {key} requerida por el mundo",
+                    world.display()
+                )
+                .into());
+            }
+        }
+    }
+    if previous.is_empty() || required != selected || required_dimensions.len() != dimensions.len()
+    {
         let mut next = tempfile::NamedTempFile::new_in(world)?;
         writeln!(next, "v1")?;
         for (role, present) in WORLD_MODS.into_iter().zip(selected) {
             if present {
                 writeln!(next, "{role}")?;
             }
+        }
+        for (key, fingerprint) in dimensions {
+            writeln!(next, "dimension {key} {fingerprint}")?;
         }
         next.as_file().sync_all()?;
         next.persist(marker)?;
@@ -351,7 +394,7 @@ pub async fn run(
         super::clumps::install(&jar, cache)?;
     }
     install_fabric_component_ids(has_generator, has_cooking_pot)?;
-    if has_generator || has_cooking_pot || !extensions.mining_dimensions.is_empty() {
+    if has_generator || has_cooking_pot || extensions.dimensions.has_mining {
         let payload = registry_payload()?;
         println!(
             "Fabric registry payload from Pumpkin ({} bytes)",
@@ -367,8 +410,9 @@ pub async fn run(
                 has_cooking_pot,
                 has_generator,
                 has_clumps,
-                !extensions.mining_dimensions.is_empty(),
+                extensions.dimensions.has_mining,
             ],
+            &extensions.dimensions.saved,
         )?;
     }
 
@@ -387,7 +431,7 @@ pub async fn run(
             .cloned()
             .map(|loader| loader as Arc<dyn PluginLoader>)
             .collect(),
-        extensions.mining_dimensions,
+        extensions.dimensions.entries,
     )
     .await?;
     for loader in loaders {
@@ -602,30 +646,30 @@ mod tests {
         let world = tempfile::tempdir().unwrap();
         let marker = world.path().join(WORLD_PROFILE);
         File::create_new(&marker).unwrap();
-        save_world_mods(world.path(), [false; 4]).unwrap();
+        save_world_mods(world.path(), [false; 4], &BTreeMap::new()).unwrap();
         assert_eq!(fs::read_to_string(&marker).unwrap(), "v1\n");
         fs::write(world.path().join("level.dat"), b"metadata").unwrap();
-        save_world_mods(world.path(), [false, true, false, false]).unwrap();
-        let error = save_world_mods(world.path(), [false, false, true, false])
+        save_world_mods(world.path(), [false, true, false, false], &BTreeMap::new()).unwrap();
+        let error = save_world_mods(world.path(), [false, false, true, false], &BTreeMap::new())
             .unwrap_err()
             .to_string();
         assert!(error.contains("falta el JAR de tech-reborn"), "{error}");
         assert_eq!(fs::read_to_string(&marker).unwrap(), "v1\ntech-reborn\n");
-        save_world_mods(world.path(), [true, true, true, false]).unwrap();
+        save_world_mods(world.path(), [true, true, true, false], &BTreeMap::new()).unwrap();
         let full = fs::read_to_string(&marker).unwrap();
         assert_eq!(full, "v1\nfarmers-delight\ntech-reborn\nclumps\n");
 
         fs::write(&marker, "").unwrap();
-        let legacy = save_world_mods(world.path(), [true, true, false, false])
+        let legacy = save_world_mods(world.path(), [true, true, false, false], &BTreeMap::new())
             .unwrap_err()
             .to_string();
         assert!(legacy.contains("falta el JAR de clumps"), "{legacy}");
         assert_eq!(fs::read_to_string(&marker).unwrap(), "");
-        save_world_mods(world.path(), [true, true, true, false]).unwrap();
+        save_world_mods(world.path(), [true, true, true, false], &BTreeMap::new()).unwrap();
         assert_eq!(fs::read_to_string(&marker).unwrap(), full);
-        save_world_mods(world.path(), [true; 4]).unwrap();
+        save_world_mods(world.path(), [true; 4], &BTreeMap::new()).unwrap();
         let with_mining = fs::read_to_string(&marker).unwrap();
-        let error = save_world_mods(world.path(), [true, true, true, false])
+        let error = save_world_mods(world.path(), [true, true, true, false], &BTreeMap::new())
             .unwrap_err()
             .to_string();
         assert!(
@@ -649,6 +693,39 @@ mod tests {
         assert!(error.contains("falta level.dat"), "{error}");
         assert_eq!(fs::read(&chunk).unwrap(), b"existing terrain");
         assert!(!world.path().join("level.dat").exists());
+    }
+
+    #[test]
+    fn saved_world_requires_the_same_dimension_definitions() {
+        let world = tempfile::tempdir().unwrap();
+        let marker = world.path().join(WORLD_PROFILE);
+        fs::write(&marker, "v1\n").unwrap();
+        let selected = [false; 4];
+        let mut dimensions = BTreeMap::from([("demo:flat".into(), "original".into())]);
+        save_world_mods(world.path(), selected, &dimensions).unwrap();
+        let contents = fs::read_to_string(&marker).unwrap();
+        assert_eq!(contents, "v1\ndimension demo:flat original\n");
+        save_world_mods(world.path(), selected, &dimensions).unwrap();
+        dimensions.insert("demo:other".into(), "other".into());
+
+        for (supplied, diagnostic) in [
+            (None, "falta la dimensión"),
+            (Some("different"), "cambió la definición"),
+        ] {
+            let mut edited = dimensions.clone();
+            edited.remove("demo:flat");
+            if let Some(fingerprint) = supplied {
+                edited.insert("demo:flat".into(), fingerprint.into());
+            }
+            let error = save_world_mods(world.path(), selected, &edited).unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{error}");
+            assert_eq!(fs::read_to_string(&marker).unwrap(), contents);
+        }
+        save_world_mods(world.path(), selected, &dimensions).unwrap();
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            format!("{contents}dimension demo:other other\n")
+        );
     }
 
     #[test]

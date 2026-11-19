@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::PathBuf};
 use pumpkin_data::{
     configured_feature::ConfiguredFeature as ConfiguredKey, placed_feature::PlacedFeature as Key,
 };
-use pumpkin_hybrid_compat::{Result, worldgen::placed_feature_overrides};
+use pumpkin_hybrid_compat::{Result, worldgen::PlacedFeatureOverride};
 use pumpkin_util::math::int_provider::IntProvider;
 use pumpkin_world::generation::feature::{
     configured_features::CONFIGURED_FEATURES,
@@ -13,15 +13,9 @@ use pumpkin_world::generation::feature::{
     },
 };
 
-pub(super) fn install(jars: &[PathBuf]) -> Result<()> {
-    if jars.is_empty() {
-        return Ok(());
-    }
+pub(super) fn install(jars: Vec<(PathBuf, Vec<PlacedFeatureOverride>)>) -> Result<()> {
     let mut overrides = HashMap::new();
-    for jar in jars {
-        let entries = placed_feature_overrides(jar)
-            .map_err(|error| format!("{}: {error}", jar.display()))?
-            .ok_or_else(|| format!("{}: el JAR no declara placed_feature", jar.display()))?;
+    for (jar, entries) in jars {
         for entry in entries {
             let placed = Key::from_name(&entry.name).ok_or_else(|| {
                 format!(
@@ -54,6 +48,9 @@ pub(super) fn install(jars: &[PathBuf]) -> Result<()> {
                 .into());
             }
         }
+    }
+    if overrides.is_empty() {
+        return Ok(());
     }
     let count = overrides.len();
     install_placed_feature_overrides(overrides)?;

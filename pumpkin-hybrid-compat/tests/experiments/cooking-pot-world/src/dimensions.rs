@@ -6,20 +6,68 @@ use pumpkin_data::{
     packet::CURRENT_MC_VERSION,
     registry::{Registry, RegistryEntryData},
 };
-use pumpkin_hybrid_compat::{Result, worldgen::mining_dimensions};
+use pumpkin_hybrid_compat::{
+    Result,
+    checksum::digest,
+    worldgen::{FlatDimension, mining_dimensions},
+};
 use pumpkin_nbt::{Nbt, NbtCompound};
 use pumpkin_util::math::int_provider::IntProvider;
 use pumpkin_world::world_info::{Dimension as GeneratorDefinition, Generator, GeneratorSettings};
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
-pub(super) fn load(jar: &Path) -> Result<Vec<AdditionalDimension>> {
+pub(super) struct LoadedDimensions {
+    pub entries: Vec<AdditionalDimension>,
+    pub saved: BTreeMap<String, String>,
+    pub has_mining: bool,
+}
+
+pub(super) fn load(
+    mining: Option<&Path>,
+    mut custom: Vec<FlatDimension>,
+) -> Result<LoadedDimensions> {
+    let mut definitions = mining
+        .map(mining_dimensions)
+        .transpose()?
+        .unwrap_or_default();
+    let mut names: BTreeSet<String> = definitions.iter().map(|dim| dim.name.clone()).collect();
+    let mut types: BTreeSet<String> = definitions
+        .iter()
+        .map(|dim| dim.type_name.clone())
+        .collect();
+    let mut saved = BTreeMap::new();
+    custom.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    for definition in &custom {
+        if !names.insert(definition.name.clone()) || !types.insert(definition.type_name.clone()) {
+            return Err(format!(
+                "{}: dimensión o tipo de dimensión duplicado",
+                definition.name
+            )
+            .into());
+        }
+        saved.insert(
+            definition.name.clone(),
+            digest(serde_json::to_vec(definition)?.as_slice())?,
+        );
+    }
+    definitions.append(&mut custom);
+    if definitions.is_empty() {
+        return Ok(LoadedDimensions {
+            entries: Vec::new(),
+            saved,
+            has_mining: false,
+        });
+    }
     let base = Registry::get_synced(CURRENT_MC_VERSION)
         .into_iter()
         .find(|registry| registry.registry_id == "minecraft:dimension_type")
         .ok_or("Falta el registro Java de tipos de dimensión")?
         .registry_entries
         .len();
-    mining_dimensions(jar)?
+    let entries = definitions
         .into_iter()
         .enumerate()
         .map(|(index, definition)| {
@@ -42,6 +90,16 @@ pub(super) fn load(jar: &Path) -> Result<Vec<AdditionalDimension>> {
                     .sum::<i64>()
                     > i64::from(properties.height)
                 || Biome::from_name(settings.biome.trim_start_matches("minecraft:")).is_none()
+                || properties.min_y < -128
+                || properties.min_y > 112
+                || properties.min_y % 16 != 0
+                || !(16..=384).contains(&properties.height)
+                || properties.height % 16 != 0
+                || !(0..=properties.height).contains(&properties.logical_height)
+                || !(0.00001..=30_000_000.0).contains(&properties.coordinate_scale)
+                || !(0.0..=1.0).contains(&properties.ambient_light)
+                || !(0..=15).contains(&properties.monster_spawn_light_level)
+                || properties.monster_spawn_block_light_limit > 15
                 || properties.has_ender_dragon_fight
                 || properties.infiniburn != "#minecraft:infiniburn_overworld"
             {
@@ -72,7 +130,7 @@ pub(super) fn load(jar: &Path) -> Result<Vec<AdditionalDimension>> {
             Ok(AdditionalDimension {
                 dimension: Dimension {
                     id: u8::try_from(base + index)?,
-                    minecraft_name: definition.name,
+                    minecraft_name: definition.name.leak(),
                     min_y: properties.min_y,
                     height: properties.height,
                     logical_height: properties.logical_height,
@@ -102,5 +160,10 @@ pub(super) fn load(jar: &Path) -> Result<Vec<AdditionalDimension>> {
                 },
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(LoadedDimensions {
+        entries,
+        saved,
+        has_mining: mining.is_some(),
+    })
 }
