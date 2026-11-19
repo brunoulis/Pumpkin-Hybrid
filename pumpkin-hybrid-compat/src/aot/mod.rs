@@ -16,8 +16,8 @@ pub use bukkit::{BukkitDescriptor, BukkitEvent, BukkitPriority, PreparedBukkit, 
 pub use clumps::{PreparedClumps, prepare_clumps};
 pub use command_blocker::{CommandFilterMode, PreparedCommandBlocker, prepare_command_blocker};
 pub use cooking_pot::{
-    CookingProgress, CookingRecipe, CookingRecipes, CookingStack, CookingUpdate, MealOutput,
-    PotItem, PreparedCookingPot, prepare_cooking_pot,
+    AppleCider, CookingProgress, CookingRecipe, CookingRecipes, CookingStack, CookingUpdate,
+    MealOutput, PotItem, PreparedCookingPot, prepare_cooking_pot,
 };
 pub use energy::cable::{PreparedCableTick, prepare_cable_tick};
 pub use energy::{PreparedEnergyTransfer, prepare_energy_transfer};

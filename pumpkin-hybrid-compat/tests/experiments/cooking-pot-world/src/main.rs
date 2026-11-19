@@ -9,6 +9,7 @@ mod command_blocker;
 mod energy;
 mod generator;
 mod menu;
+mod pot_food;
 mod pot_loot;
 mod reborn_payload;
 mod serve;
@@ -46,6 +47,18 @@ struct CookingRuntime {
     recipes: aot::CookingRecipes,
     rice_tag: Vec<String>,
     serving_containers: Vec<String>,
+}
+
+impl CookingRuntime {
+    fn in_tag(&self, tag: &str, id: &str) -> bool {
+        match tag {
+            "c:crops/rice" => self.rice_tag.iter().any(|rice| rice == id),
+            "minecraft:mushrooms" => {
+                matches!(id, "minecraft:red_mushroom" | "minecraft:brown_mushroom")
+            }
+            _ => false,
+        }
+    }
 }
 
 static COOKING: OnceLock<CookingRuntime> = OnceLock::new();
@@ -135,17 +148,11 @@ impl BlockEntity for FixturePot {
             &mut self.nbt.lock().unwrap(),
             heated,
             &runtime.recipes,
-            |tag, id| match tag {
-                "c:crops/rice" => runtime.rice_tag.iter().any(|rice| rice == id),
-                "minecraft:mushrooms" => {
-                    matches!(id, "minecraft:red_mushroom" | "minecraft:brown_mushroom")
-                }
-                _ => false,
-            },
+            |tag, id| runtime.in_tag(tag, id),
             |id| {
                 Item::from_registry_key(id).map(|item| aot::PotItem {
                     stack_limit: ItemStack::new(1, item).get_max_stack_size(),
-                    remainder: pot_loot::rice_remainder(id),
+                    remainder: pot_food::container_for(id),
                 })
             },
         );
@@ -514,6 +521,7 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    pot_food::register(&jar)?;
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     Block::freeze_dynamic_registry();

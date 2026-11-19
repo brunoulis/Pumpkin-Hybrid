@@ -2,7 +2,7 @@ use pumpkin_core::{
     block::entities::BlockEntity,
     entity::{experience_orb::ExperienceOrbEntity, player::Player},
 };
-use pumpkin_data::{item_stack::ItemStack, packet::CURRENT_MC_VERSION};
+use pumpkin_data::{item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION};
 use pumpkin_inventory::{
     inventory::{Clearable, Inventory},
     player::player_inventory::PlayerInventory,
@@ -536,10 +536,14 @@ impl Inventory for FixturePot {
     fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
         stack.patch.is_empty()
             && match slot {
-                0..=5 => matches!(
-                    stack.item.resource_location().as_ref(),
-                    "farmersdelight:rice" | "minecraft:red_mushroom" | "minecraft:brown_mushroom"
-                ),
+                0..=5 => {
+                    let runtime = COOKING.get().unwrap();
+                    runtime.recipes.has_ingredient(
+                        stack.item.resource_location().as_ref(),
+                        |tag, id| runtime.in_tag(tag, id),
+                        |recipe| Item::from_registry_key(&recipe.result.id).is_some(),
+                    )
+                }
                 CONTAINER_SLOT => self.is_serving_container(stack),
                 _ => false,
             }

@@ -137,6 +137,10 @@ summon minecraft:experience_orb 13.5 120.2 3.5 {Value:7s,Tags:["fabric263_test"]
 
 Espera a que se complete la cocción. Consulta `data get block 7 121 1 Inventory` y `data get block 11 120 1 PowerAcceptor.energy`. Guarda, reinicia y comprueba que el arroz y la energía siguen presentes. Los resultados fijan las próximas pruebas del compilador y los registros de Pumpkin.
 
+### Sidra de manzana en Fabric
+
+En Fabric 26.3 con Farmer’s Delight Refabricated 3.6.30, un cliente en supervivencia insertó dos manzanas y una unidad de azúcar en tres ranuras de una olla caliente y colocó una botella de cristal en la ranura de recipientes. Recogió una sidra con límite de pila 16. Al beberla con la mano principal, el cliente recibió la botella vacía y observó Absorción I con 1199 ticks restantes en la primera lectura. El inicializador original fija 1200 ticks.
+
 ### Transiciones de cocción en un tick
 
 En el mismo perfil Fabric, se congeló la simulación con `tick freeze` y se avanzó un tick por consulta. La olla estaba en `7 121 1`. Se prepararon los campos `CookTime`, `CookTimeTotal:100` e `Inventory` mediante `data merge block`. En los casos sin calor se colocó piedra debajo de la olla. En el caso de cocción se colocó una hoguera encendida.

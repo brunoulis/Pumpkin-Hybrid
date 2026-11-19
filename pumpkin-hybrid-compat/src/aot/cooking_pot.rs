@@ -19,9 +19,11 @@ use std::{
     sync::Arc,
 };
 
+mod cider;
 mod inventory;
 mod recipes;
 mod signal;
+pub use cider::AppleCider;
 pub use inventory::PotItem;
 pub use recipes::{CookingRecipe, CookingRecipes, CookingStack};
 

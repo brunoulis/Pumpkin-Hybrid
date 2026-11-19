@@ -352,7 +352,15 @@ PUMPKIN_AOT_FARMERS_JAR=/ruta/FarmersDelight-26.3-3.6.30+refabricated.jar \
   cargo test --locked --lib -- --include-ignored cooking_pot_nbt
 ```
 
-El adaptador admite pilas sin componentes personalizados y recetas cuyos ingredientes se consumen sin dejar recipientes. Las pruebas de inventario se hicieron con arroz y estofado de champiñones. El lector de recetas y el adaptador pueden verificarse sin arrancar el servidor ni instalar una JVM.
+El adaptador admite pilas sin componentes personalizados y recetas cuyos ingredientes se consumen sin dejar recipientes. El menú utiliza los ingredientes del JAR para las recetas con resultado registrado. El lector de recetas y el adaptador pueden verificarse sin arrancar el servidor ni instalar una JVM.
+
+### Sidra de manzana de Farmer’s Delight
+
+El host registra `farmersdelight:apple_cider`. Extrae el límite de pila de `ModItems.drinkItem` y la duración de Absorción I del inicializador de `FoodValues$ConsumableValues`, verificando las clases originales. Dos manzanas y una unidad de azúcar producen una sidra con el ELF de la olla. Una botella de cristal pasa de la ranura de recipientes al resultado embotellado. El motor ejecuta el consumo, aplica el efecto y devuelve la botella vacía en supervivencia. [Referencia Fabric](REFERENCE.md#sidra-de-manzana-en-fabric)
+
+En la prueba de inventario, un cuenco se conserva en la ranura de recipientes y la sidra espera en la ranura interna de comida hasta que se coloque una botella.
+
+Con cuatro mods y dos plugins, un cliente Fabric insertó los ingredientes por el menú original, recogió una sidra de la ranura de salida y bebió en supervivencia. Observó Absorción I con 1198 ticks restantes y recuperó la botella vacía en la mano. Al reiniciar, la olla y la botella volvieron a aparecer y se reutilizaron los once ELF sin JVM. HNoJoinMessage suprimió el anuncio de entrada en ambos arranques. Queda pendiente la prioridad del efecto si el jugador ya tiene un nivel de absorción superior.
 
 ### Tick y reinicio en un mundo de Pumpkin
 

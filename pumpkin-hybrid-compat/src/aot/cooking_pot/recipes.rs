@@ -111,6 +111,21 @@ impl CookingRecipes {
         self.0.is_empty()
     }
 
+    pub fn has_ingredient(
+        &self,
+        item: &str,
+        in_tag: impl Fn(&str, &str) -> bool,
+        available: impl Fn(&CookingRecipe) -> bool,
+    ) -> bool {
+        self.0.values().any(|recipe| {
+            available(recipe)
+                && recipe
+                    .ingredients
+                    .iter()
+                    .any(|ingredient| ingredient.matches(item, &in_tag))
+        })
+    }
+
     /// Read the membership contributed by this JAR for a single item tag.
     pub fn jar_tag(jar: &Path, id: &str) -> Result<Vec<String>> {
         if !valid_id(id) {

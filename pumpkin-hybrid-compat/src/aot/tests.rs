@@ -163,6 +163,11 @@ fn farmers_recipes_preserve_original_inputs_and_defaults() {
         ],
         in_tag
     ));
+    for mushroom in ["minecraft:red_mushroom", "minecraft:brown_mushroom"] {
+        assert!(recipes.has_ingredient(mushroom, in_tag, |recipe| {
+            recipe.result.id == "minecraft:mushroom_stew"
+        }));
+    }
     let dumplings = recipes.get("farmersdelight:cooking/dumplings").unwrap();
     assert_eq!(dumplings.result.count, 2);
     assert!(dumplings.matches(
@@ -181,6 +186,86 @@ fn farmers_recipes_preserve_original_inputs_and_defaults() {
             )
         }
     ));
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_FARMERS_JAR to Farmer's Delight Refabricated 26.3-3.6.30"]
+fn cider_definition_and_bottling_match_the_original_jar() {
+    use super::AppleCider;
+    use pumpkin_nbt::{NbtCompound, tag::NbtTag};
+
+    fn stack(slot: i8, id: &str) -> NbtTag {
+        let mut stack = NbtCompound::new();
+        stack.put_byte("Slot", slot);
+        stack.put_string("id", id.to_owned());
+        stack.put_int("count", 1);
+        NbtTag::Compound(stack)
+    }
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_FARMERS_JAR").unwrap());
+    let cider = AppleCider::load(&jar).unwrap();
+    assert_eq!((cider.stack_size, cider.absorption_ticks), (16, 1200));
+    let cache = tempfile::tempdir().unwrap();
+    let pot = super::prepare_cooking_pot(&jar, cache.path()).unwrap();
+    let recipes = super::CookingRecipes::load(&jar).unwrap();
+    let cider_recipe = |recipe: &super::CookingRecipe| recipe.result.id == AppleCider::KEY;
+    assert!(recipes.has_ingredient("minecraft:apple", |_, _| false, cider_recipe));
+    assert!(recipes.has_ingredient("minecraft:sugar", |_, _| false, cider_recipe));
+    assert!(!recipes.has_ingredient("minecraft:coal", |_, _| false, cider_recipe));
+    let duration = recipes
+        .get("farmersdelight:cooking/apple_cider")
+        .unwrap()
+        .duration;
+    let item = |id: &str| {
+        Some(super::PotItem {
+            stack_limit: if id == AppleCider::KEY {
+                cider.stack_size
+            } else {
+                64
+            },
+            remainder: (id == AppleCider::KEY).then_some(AppleCider::CONTAINER),
+        })
+    };
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "farmersdelight:cooking_pot".to_owned());
+    nbt.put_int("CookTime", duration - 1);
+    nbt.put_int("CookTimeTotal", duration);
+    let mut inventory = NbtCompound::new();
+    inventory.put_list(
+        "Items",
+        vec![
+            stack(0, "minecraft:apple"),
+            stack(1, "minecraft:apple"),
+            stack(2, "minecraft:sugar"),
+            stack(7, "minecraft:bowl"),
+        ],
+    );
+    nbt.put_compound("Inventory", inventory);
+    pot.tick_nbt(&mut nbt, true, &recipes, |_, _| false, item)
+        .unwrap();
+    let inventory = nbt.get_compound("Inventory").unwrap();
+    assert_eq!(
+        inventory.get_list("Items").unwrap(),
+        &[stack(6, AppleCider::KEY), stack(7, "minecraft:bowl"),]
+    );
+    assert_eq!(
+        nbt.get_compound("Container").unwrap().get_string("id"),
+        Some(AppleCider::CONTAINER)
+    );
+
+    let mut inventory = inventory.clone();
+    inventory.put_list(
+        "Items",
+        vec![stack(6, AppleCider::KEY), stack(7, AppleCider::CONTAINER)],
+    );
+    nbt.put_compound("Inventory", inventory);
+    pot.tick_nbt(&mut nbt, false, &recipes, |_, _| false, item)
+        .unwrap();
+    let inventory = nbt.get_compound("Inventory").unwrap();
+    assert_eq!(
+        inventory.get_list("Items").unwrap(),
+        &[stack(8, AppleCider::KEY)]
+    );
 }
 
 #[test]

@@ -10,13 +10,9 @@ use pumpkin_nbt::NbtCompound;
 use pumpkin_util::{math::position::BlockPos, text::TextComponent};
 use std::sync::Arc;
 
-use super::{COOKING, FixturePot, POT_ID, menu};
+use super::{COOKING, FixturePot, POT_ID, menu, pot_food};
 
 const MEAL_SLOT: usize = 6;
-
-pub(super) fn rice_remainder(id: &str) -> Option<&'static str> {
-    (id == "farmersdelight:cooked_rice").then_some("minecraft:bowl")
-}
 
 pub(super) fn collect(pot: &FixturePot, item: &mut ItemStack) {
     let nbt = pot.nbt.lock().unwrap();
@@ -30,7 +26,7 @@ pub(super) fn collect(pot: &FixturePot, item: &mut ItemStack) {
             .and_then(menu::read_stack)
             .filter(|stack| !stack.is_empty())
             .or_else(|| {
-                rice_remainder(meal.item.resource_location().as_ref())
+                pot_food::container_for(meal.item.resource_location().as_ref())
                     .and_then(pumpkin_data::item::Item::from_registry_key)
                     .map(|item| ItemStack::new(1, item))
             })
