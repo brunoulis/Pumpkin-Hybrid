@@ -10,7 +10,7 @@ use pumpkin_core::{
     plugin::api::{Context, Plugin, PluginFuture},
     world::BlockFlags,
 };
-use pumpkin_data::{Block, BlockStateId};
+use pumpkin_data::Block;
 use pumpkin_hybrid_compat::{
     Result,
     aot::fabric_command::{FabricEffect, PreparedFabricCommand, prepare_fabric_command},
@@ -35,14 +35,12 @@ pub(super) fn loader(jar: PathBuf, cache: &Path) -> Result<PilotLoader> {
         .block
         .as_ref()
         .map(|name| {
-            Block::from_name(name)
-                .map(|block| block.default_state.id)
-                .ok_or_else(|| {
-                    format!(
-                        "{}: bloque vanilla desconocido minecraft:{name}",
-                        jar.display()
-                    )
-                })
+            Block::from_name(name).ok_or_else(|| {
+                format!(
+                    "{}: bloque vanilla desconocido minecraft:{name}",
+                    jar.display()
+                )
+            })
         })
         .transpose()?;
     Ok(PilotLoader::new(
@@ -59,7 +57,7 @@ pub(super) fn loader(jar: PathBuf, cache: &Path) -> Result<PilotLoader> {
 #[derive(Clone)]
 struct FabricCommand {
     module: Arc<PreparedFabricCommand>,
-    target: Option<BlockStateId>,
+    target: Option<&'static Block>,
 }
 
 impl Plugin for FabricCommand {
@@ -113,10 +111,28 @@ impl CommandExecutor for FabricCommand {
             .as_ref()
             .map(|spec| IntegerArgumentType::get(context, &spec.name))
             .transpose()?;
-        let effect = self.module.run(argument).map_err(|error| {
+        let failed = |error| {
             tracing::error!("{}: {error}", self.module.identity.command);
             FAILED.create_without_context()
-        })?;
+        };
+        let mut effect = self.module.run(argument).map_err(failed)?;
+        if let FabricEffect::CheckBlock([x, y, z]) = effect {
+            let position = BlockPos::new(x, y, z);
+            let Some(state) = context
+                .source
+                .world
+                .as_ref()
+                .and_then(|world| world.get_block_state_id_if_loaded(&position))
+            else {
+                return Ok(0);
+            };
+            let target = self.target.ok_or_else(|| FAILED.create_without_context())?;
+            let matches = Block::from_state_id(state).id == target.id;
+            effect = self
+                .module
+                .finish_block_check(argument, matches)
+                .map_err(failed)?;
+        }
         match effect {
             FabricEffect::Message { message, result } => {
                 context
@@ -128,7 +144,11 @@ impl CommandExecutor for FabricCommand {
                 let Some(world) = &context.source.world else {
                     return Ok(0);
                 };
-                let target = self.target.ok_or_else(|| FAILED.create_without_context())?;
+                let target = self
+                    .target
+                    .ok_or_else(|| FAILED.create_without_context())?
+                    .default_state
+                    .id;
                 let position = BlockPos::new(x, y, z);
                 let changed = world
                     .set_block_state_if(&position, target, BlockFlags::NOTIFY_ALL, |old| {
@@ -140,6 +160,7 @@ impl CommandExecutor for FabricCommand {
                 }
                 Ok(i32::from(changed))
             }
+            FabricEffect::CheckBlock(_) => Err(FAILED.create_without_context()),
         }
     }
 }

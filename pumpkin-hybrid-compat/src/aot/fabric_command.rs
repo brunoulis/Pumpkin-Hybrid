@@ -15,11 +15,15 @@ use cafebabe::{
     },
 };
 use cranelift_codegen::{
-    ir::{AbiParam, InstBuilder, MemFlagsData, UserFuncName, types},
+    ir::{
+        AbiParam, InstBuilder, MemFlagsData, UserFuncName, Value as IrValue, condcodes::IntCC,
+        types,
+    },
     isa::TargetIsa,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, Linkage, Module};
+use cranelift_object::ObjectModule;
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -28,6 +32,9 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+mod world;
+use world::PositionExpression;
 
 const FABRIC_EVENT: &str = "net/fabricmc/fabric/api/event/Event";
 const REGISTER: &str = "net/fabricmc/fabric/api/command/v2/CommandRegistrationCallback";
@@ -42,16 +49,16 @@ const ARGUMENT_BUILDER: &str = "com/mojang/brigadier/builder/RequiredArgumentBui
 const INTEGER: &str = "com/mojang/brigadier/arguments/IntegerArgumentType";
 const SOURCE: &str = "net/minecraft/commands/CommandSourceStack";
 const COMMANDS: &str = "net/minecraft/commands/Commands";
-const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
-const BLOCK: &str = "net/minecraft/world/level/block/Block";
-const POS: &str = "net/minecraft/core/BlockPos";
 const LAMBDA_SIGNATURE: &str = concat!(
     "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;",
     "Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)",
     "Ljava/lang/invoke/CallSite;"
 );
 const SYMBOL: &str = "pumpkin_fabric_run_command";
-type Callback = unsafe extern "C" fn(i32, *mut *const u8, *mut [i32; 3]) -> i32;
+const START: i32 = 0;
+const MATCHED: i32 = 1;
+const UNMATCHED: i32 = 2;
+type Callback = unsafe extern "C" fn(i32, i32, *mut *const u8, *mut [i32; 3]) -> i32;
 
 pub struct IntegerArgument {
     pub name: String,
@@ -75,9 +82,11 @@ struct Translation {
 
 enum Body {
     Message(CommandBody),
-    SetBlock {
-        coordinates: [usize; 3],
-        program: IntProgram,
+    SetBlock(PositionExpression),
+    CheckBlock {
+        position: PositionExpression,
+        matched: CommandBody,
+        unmatched: CommandBody,
     },
 }
 
@@ -93,8 +102,7 @@ pub struct PreparedFabricCommand {
     pub module: PathBuf,
     pub cache_hit: bool,
     callback: Callback,
-    message_len: usize,
-    prefix_len: Option<usize>,
+    output: Output,
     _library: libloading::Library,
 }
 
@@ -102,38 +110,101 @@ pub struct PreparedFabricCommand {
 pub enum FabricEffect<'a> {
     Message { message: Cow<'a, str>, result: i32 },
     SetBlock([i32; 3]),
+    CheckBlock([i32; 3]),
+}
+
+struct MessageLayout {
+    len: usize,
+    prefix_len: Option<usize>,
+}
+
+impl From<&CommandBody> for MessageLayout {
+    fn from(body: &CommandBody) -> Self {
+        Self {
+            len: body.message.len(),
+            prefix_len: body.number.map(|(_, prefix)| prefix),
+        }
+    }
+}
+
+enum Output {
+    Message(MessageLayout),
+    SetBlock,
+    CheckBlock {
+        matched: MessageLayout,
+        unmatched: MessageLayout,
+    },
+}
+
+struct CallbackResult {
+    text: *const u8,
+    values: [i32; 3],
+    result: i32,
 }
 
 impl PreparedFabricCommand {
     pub fn run(&self, argument: Option<i32>) -> Result<FabricEffect<'_>> {
+        let output = self.invoke(argument, START)?;
+        match &self.output {
+            Output::Message(layout) => self.message(layout, output),
+            Output::SetBlock => Ok(FabricEffect::SetBlock(output.values)),
+            Output::CheckBlock { .. } => Ok(FabricEffect::CheckBlock(output.values)),
+        }
+    }
+
+    pub fn finish_block_check(
+        &self,
+        argument: Option<i32>,
+        matches: bool,
+    ) -> Result<FabricEffect<'_>> {
+        let Output::CheckBlock { matched, unmatched } = &self.output else {
+            return Err("El comando Fabric no consulta bloques".into());
+        };
+        let (phase, layout) = if matches {
+            (MATCHED, matched)
+        } else {
+            (UNMATCHED, unmatched)
+        };
+        self.message(layout, self.invoke(argument, phase)?)
+    }
+
+    fn invoke(&self, argument: Option<i32>, phase: i32) -> Result<CallbackResult> {
         let argument = match (self.identity.argument.as_ref(), argument) {
             (None, None) => 0,
             (Some(spec), Some(value)) if (spec.min..=spec.max).contains(&value) => value,
             _ => return Err("Argumento del comando Fabric fuera del contrato".into()),
         };
-        let mut message = std::ptr::null();
+        let mut text = std::ptr::null();
         let mut values = [0; 3];
         // SAFETY: the generated function writes at most three ints and an optional literal address.
-        let result = unsafe { (self.callback)(argument, &mut message, &mut values) };
-        if self.identity.block.is_some() {
-            return Ok(FabricEffect::SetBlock(values));
-        }
-        if message.is_null() {
+        let result = unsafe { (self.callback)(argument, phase, &mut text, &mut values) };
+        Ok(CallbackResult {
+            text,
+            values,
+            result,
+        })
+    }
+
+    fn message(&self, layout: &MessageLayout, output: CallbackResult) -> Result<FabricEffect<'_>> {
+        if output.text.is_null() {
             return Err("El callback Fabric no devolvió el texto".into());
         }
         // SAFETY: the live library owns the literal with the verified length.
-        let bytes = unsafe { std::slice::from_raw_parts(message, self.message_len) };
+        let bytes = unsafe { std::slice::from_raw_parts(output.text, layout.len) };
         let text = std::str::from_utf8(bytes)?;
-        let message = match self.prefix_len {
+        let message = match layout.prefix_len {
             None => Cow::Borrowed(text),
             Some(split) => {
                 let (prefix, suffix) = text
                     .split_at_checked(split)
                     .ok_or("Plantilla Fabric inválida")?;
-                Cow::Owned(format!("{prefix}{}{suffix}", values[0]))
+                Cow::Owned(format!("{prefix}{}{suffix}", output.values[0]))
             }
         };
-        Ok(FabricEffect::Message { message, result })
+        Ok(FabricEffect::Message {
+            message,
+            result: output.result,
+        })
     }
 }
 
@@ -148,6 +219,7 @@ pub fn prepare_fabric_command(jar: &Path, cache: &Path) -> Result<PreparedFabric
         cache,
         concat!(
             include_str!("fabric_command.rs"),
+            include_str!("fabric_command/world.rs"),
             include_str!("integer.rs")
         )
         .as_bytes(),
@@ -167,17 +239,22 @@ pub fn prepare_fabric_command(jar: &Path, cache: &Path) -> Result<PreparedFabric
         },
     )?;
     let translation = verified.into_inner().expect("verified command");
-    let (message_len, prefix_len) = match translation.body {
-        Body::Message(body) => (body.message.len(), body.number.map(|(_, prefix)| prefix)),
-        Body::SetBlock { .. } => (0, None),
+    let output = match &translation.body {
+        Body::Message(body) => Output::Message(body.into()),
+        Body::SetBlock(_) => Output::SetBlock,
+        Body::CheckBlock {
+            matched, unmatched, ..
+        } => Output::CheckBlock {
+            matched: matched.into(),
+            unmatched: unmatched.into(),
+        },
     };
     Ok(PreparedFabricCommand {
         identity: translation.identity,
         module,
         cache_hit,
         callback,
-        message_len,
-        prefix_len,
+        output,
         _library: library,
     })
 }
@@ -308,10 +385,18 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
         argument,
         execute,
     } = command_declaration(&class, register)?;
-    let (body, block) = match block_placement(&class, execute, argument.as_ref())? {
+    let callback = method(&class, execute, RUN_SIGNATURE, true, 2, 1)?;
+    let code = opcodes(callback);
+    let (body, block) = match world::translate(&class, execute, argument.as_ref(), callback)? {
         Some((field, body)) => (body, Some(field)),
         None => (
-            Body::Message(command_body(&class, execute, argument.as_ref())?),
+            Body::Message(command_body(
+                &class,
+                execute,
+                argument.as_ref(),
+                callback,
+                code,
+            )?),
             None,
         ),
     };
@@ -548,117 +633,13 @@ fn read_argument(instructions: &[Instruction<'_>], argument: Option<&IntegerArgu
         && call(get, INTEGER, "getInteger", "(Lcom/mojang/brigadier/context/CommandContext;Ljava/lang/String;)I"))
 }
 
-fn block_placement(
-    class: &ClassFile<'_>,
-    name: &str,
-    argument: Option<&IntegerArgument>,
-) -> Result<Option<(String, Body)>> {
-    let body = method(class, name, RUN_SIGNATURE, true, 2, 1)?;
-    let [
-        (_, Opcode::Aload(0)),
-        (_, Opcode::Invokevirtual(source)),
-        (_, Opcode::Checkcast(ObjectArrayType::BinaryName(cast))),
-        (_, Opcode::Invokevirtual(level)),
-        rest @ ..,
-    ] = opcodes(body)
-    else {
-        return Ok(None);
-    };
-    if !call(
-        source,
-        BRIGADIER_CONTEXT,
-        "getSource",
-        "()Ljava/lang/Object;",
-    ) || cast != SOURCE
-        || !call(
-            level,
-            SOURCE,
-            "getLevel",
-            "()Lnet/minecraft/server/level/ServerLevel;",
-        )
-    {
-        return Ok(None);
-    }
-    let invalid = || {
-        format!(
-            "{}.{name}: se esperaba Level.setBlockAndUpdate con BlockPos y estado por defecto",
-            class.this_class
-        )
-    };
-    let [
-        (_, Opcode::New(position)),
-        (_, Opcode::Dup),
-        expression @ ..,
-        (_, Opcode::Invokespecial(init)),
-        (_, Opcode::Getstatic(block)),
-        (_, Opcode::Invokevirtual(default_state)),
-        (_, Opcode::Invokevirtual(write)),
-        (test, Opcode::Ifeq(unchanged)),
-        (_, Opcode::Iconst1),
-        (skip, Opcode::Goto(done)),
-        (zero, Opcode::Iconst0),
-        (ret, Opcode::Ireturn),
-    ] = rest
-    else {
-        return Err(invalid().into());
-    };
-    if position != POS
-        || !call(init, POS, "<init>", "(III)V")
-        || !bytecode::matches_member(
-            block,
-            "net/minecraft/world/level/block/Blocks",
-            "Lnet/minecraft/world/level/block/Block;",
-        )
-        || !call(
-            default_state,
-            BLOCK,
-            "defaultBlockState",
-            "()Lnet/minecraft/world/level/block/state/BlockState;",
-        )
-        || !call(
-            write,
-            LEVEL,
-            "setBlockAndUpdate",
-            "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Z",
-        )
-        || test.checked_add_signed(*unchanged as isize) != Some(*zero)
-        || skip.checked_add_signed(*done as isize) != Some(*ret)
-        || body.max_stack < 6
-    {
-        return Err(invalid().into());
-    }
-    let field = block.name_and_type.name.as_ref();
-    if field.is_empty()
-        || !field
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-    {
-        return Err(invalid().into());
-    }
-    let mut program = IntProgram::new(body.max_locals);
-    let coordinates = program
-        .translate(expression, body.max_stack - 3, |code| {
-            read_argument(code, argument)
-        })
-        .map_err(|error| format!("{}.{name}: {error}", class.this_class))?
-        .try_into()
-        .map_err(|_| invalid())?;
-    Ok(Some((
-        field.to_ascii_lowercase(),
-        Body::SetBlock {
-            coordinates,
-            program,
-        },
-    )))
-}
-
 fn command_body(
     class: &ClassFile<'_>,
     name: &str,
     argument: Option<&IntegerArgument>,
+    parsed: &CodeData<'_>,
+    code: &[Instruction<'_>],
 ) -> Result<CommandBody> {
-    let parsed = method(class, name, RUN_SIGNATURE, true, 2, 1)?;
-    let code = opcodes(parsed);
     let invalid = || {
         format!(
             "{}.{name}: se esperaba un mensaje literal al emisor y un retorno entero",
@@ -858,17 +839,6 @@ fn string<'a>(opcode: &'a Opcode<'_>) -> Option<&'a str> {
 
 fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     let mut object = native::new_module(isa)?;
-    let data = if let Body::Message(body) = &command.body {
-        let data = object.declare_data("command_text", Linkage::Local, false, false)?;
-        let mut description = DataDescription::new();
-        let mut message = body.message.as_bytes().to_vec();
-        message.push(0);
-        description.define(message.into_boxed_slice());
-        object.define_data(data, &description)?;
-        Some(data)
-    } else {
-        None
-    };
     let config = object.target_config();
     let pointer = config.pointer_type();
     let mut context = object.make_context();
@@ -876,7 +846,7 @@ fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
         .func
         .signature
         .params
-        .extend([types::I32, pointer, pointer].map(AbiParam::new));
+        .extend([types::I32, types::I32, pointer, pointer].map(AbiParam::new));
     context
         .func
         .signature
@@ -889,36 +859,76 @@ fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     let entry = builder.create_block();
     builder.append_block_params_for_function_params(entry);
     builder.switch_to_block(entry);
-    builder.seal_block(entry);
-    let [argument, output, payload]: [_; 3] = builder.block_params(entry).try_into()?;
-    let result = match &command.body {
-        Body::Message(body) => {
-            let address = object.declare_data_in_func(data.expect("message literal"), builder.func);
-            let text = builder.ins().symbol_value(pointer, address);
-            builder.ins().store(MemFlagsData::new(), text, output, 0);
-            let values = body.program.emit(&mut builder, argument);
-            if let Some((id, _)) = body.number {
-                builder
-                    .ins()
-                    .store(MemFlagsData::new(), values[id], payload, 0);
-            }
-            values[body.result]
+    let [argument, phase, output, payload]: [_; 4] = builder.block_params(entry).try_into()?;
+    let args = [argument, output, payload];
+    match &command.body {
+        Body::Message(body) => emit_message(&mut object, &mut builder, "command_text", body, args)?,
+        Body::SetBlock(position) => {
+            position.emit(&mut builder, argument, payload);
+            let result = builder.ins().iconst(types::I32, 0);
+            builder.ins().return_(&[result]);
         }
-        Body::SetBlock {
-            coordinates,
-            program,
+        Body::CheckBlock {
+            position,
+            matched,
+            unmatched,
         } => {
-            let values = program.emit(&mut builder, argument);
-            for (id, offset) in coordinates.iter().zip([0, 4, 8]) {
-                builder
-                    .ins()
-                    .store(MemFlagsData::new(), values[*id], payload, offset);
-            }
-            builder.ins().iconst(types::I32, 0)
+            let query = builder.create_block();
+            let reply = builder.create_block();
+            let yes = builder.create_block();
+            let no = builder.create_block();
+            let initial = builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, phase, i64::from(START));
+            builder.ins().brif(initial, query, &[], reply, &[]);
+
+            builder.switch_to_block(query);
+            position.emit(&mut builder, argument, payload);
+            let result = builder.ins().iconst(types::I32, 0);
+            builder.ins().return_(&[result]);
+
+            builder.switch_to_block(reply);
+            let equal = builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, phase, i64::from(MATCHED));
+            builder.ins().brif(equal, yes, &[], no, &[]);
+
+            builder.switch_to_block(yes);
+            emit_message(&mut object, &mut builder, "matched_text", matched, args)?;
+            builder.switch_to_block(no);
+            emit_message(&mut object, &mut builder, "unmatched_text", unmatched, args)?;
         }
-    };
-    builder.ins().return_(&[result]);
+    }
+    builder.seal_all_blocks();
     builder.finalize(config);
     object.define_function(function, &mut context)?;
     Ok(object.finish().emit()?)
+}
+
+fn emit_message(
+    object: &mut ObjectModule,
+    builder: &mut FunctionBuilder<'_>,
+    name: &str,
+    body: &CommandBody,
+    [argument, output, payload]: [IrValue; 3],
+) -> Result<()> {
+    let data = object.declare_data(name, Linkage::Local, false, false)?;
+    let mut description = DataDescription::new();
+    let mut message = body.message.as_bytes().to_vec();
+    message.push(0);
+    description.define(message.into_boxed_slice());
+    object.define_data(data, &description)?;
+    let address = object.declare_data_in_func(data, builder.func);
+    let text = builder
+        .ins()
+        .symbol_value(object.target_config().pointer_type(), address);
+    builder.ins().store(MemFlagsData::new(), text, output, 0);
+    let values = body.program.emit(builder, argument);
+    if let Some((id, _)) = body.number {
+        builder
+            .ins()
+            .store(MemFlagsData::new(), values[id], payload, 0);
+    }
+    builder.ins().return_(&[values[body.result]]);
+    Ok(())
 }

@@ -41,6 +41,10 @@ def main(bundle, loader, api, output):
              "paintblock", "", 0, ""),
             ("wrong_update", "Placement", "main", "onInitialize", "ModInitializer",
              "paintblock", "", 0, ""),
+            ("world_read", "Observation", "main", "onInitialize", "ModInitializer",
+             "checkgold", "", 0, ""),
+            ("wrong_predicate", "Observation", "main", "onInitialize", "ModInitializer",
+             "checkgold", "", 0, ""),
         ]:
             builder = f'Commands.literal("{command}").executes(ctx -> {{'
             body = f'ctx.getSource().sendSystemMessage(Component.literal("{text}")); {extra} return {result};'
@@ -64,6 +68,19 @@ def main(bundle, loader, api, output):
                     new BlockPos(8, IntegerArgumentType.getInteger(ctx, "height"), 8),
                     Blocks.GOLD_BLOCK.defaultBlockState(){flag}
                 ) ? 1 : 0; }}))'''
+            elif module in {"world_read", "wrong_predicate"}:
+                builder = f'''Commands.literal("{command}")
+                    .then(Commands.argument("height", IntegerArgumentType.integer(140, 155))
+                    .executes(ctx -> {{'''
+                predicate = ".is(Blocks.GOLD_BLOCK)" if module == "world_read" else ".isAir()"
+                body = f'''if (ctx.getSource().getLevel().getBlockState(
+                    new BlockPos(8, IntegerArgumentType.getInteger(ctx, "height"), 8)
+                ){predicate}) {{
+                    ctx.getSource().sendSystemMessage(Component.literal("Gold-present"));
+                    return 4;
+                }}
+                ctx.getSource().sendSystemMessage(Component.literal("Gold-absent"));
+                return -2; }}))'''
             else:
                 body += "})"
             source = root / f"{cls}.java"

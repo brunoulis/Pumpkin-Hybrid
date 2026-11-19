@@ -1732,6 +1732,34 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         .unwrap()
         .to_string();
     assert!(error.contains("Level.setBlockAndUpdate"), "{error}");
+
+    let jar = root.join("world_read.jar");
+    let cold = prepare_fabric_command(&jar, cache.path()).unwrap();
+    let warm = prepare_fabric_command(&jar, cache.path()).unwrap();
+    assert!(!cold.cache_hit && warm.cache_hit);
+    for module in [&cold, &warm] {
+        assert_eq!(module.identity.block.as_deref(), Some("gold_block"));
+        assert_eq!(module.identity.permission_level, 0);
+        assert_eq!(
+            module.run(Some(144)).unwrap(),
+            FabricEffect::CheckBlock([8, 144, 8])
+        );
+        assert!(module.run(Some(156)).is_err());
+        for (matches, text, result) in [(true, "Gold-present", 4), (false, "Gold-absent", -2)] {
+            assert_eq!(
+                module.finish_block_check(Some(144), matches).unwrap(),
+                FabricEffect::Message {
+                    message: text.into(),
+                    result
+                }
+            );
+        }
+    }
+    let error = inspect_fabric_command(&root.join("wrong_predicate.jar"))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("getBlockState"), "{error}");
 }
 
 #[test]
