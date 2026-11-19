@@ -15,7 +15,7 @@ def main(bundle, loader, api, output):
         root = Path(temp)
         libraries = [loader]
         for archive, prefixes in [
-            (bundle, ("server-26.3.jar", "brigadier-1.3.11.jar")),
+            (bundle, ("server-26.3.jar", "brigadier-1.3.11.jar", "jspecify-", "datafixerupper-", "fastutil-")),
             (api, ("fabric-api-base-", "fabric-command-api-v2-")),
         ]:
             with ZipFile(archive) as jar:
@@ -37,6 +37,10 @@ def main(bundle, loader, api, output):
              "scalevalue", "Total=", 0, ""),
             ("bad_argument", "Counter", "main", "onInitialize", "ModInitializer",
              "scalevalue", "Total=", 0, ""),
+            ("world_write", "Placement", "main", "onInitialize", "ModInitializer",
+             "paintblock", "", 0, ""),
+            ("wrong_update", "Placement", "main", "onInitialize", "ModInitializer",
+             "paintblock", "", 0, ""),
         ]:
             builder = f'Commands.literal("{command}").executes(ctx -> {{'
             body = f'ctx.getSource().sendSystemMessage(Component.literal("{text}")); {extra} return {result};'
@@ -49,6 +53,17 @@ def main(bundle, loader, api, output):
                     ctx.getSource().sendSystemMessage(Component.literal("{text}" + total + " points"));
                     return total;
                 }}))'''
+            elif module in {"world_write", "wrong_update"}:
+                builder = f'''Commands.literal("{command}")
+                    .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                    .then(Commands.argument("height", IntegerArgumentType.integer(140, 155))
+                    .executes(ctx -> {{'''
+                placement = "setBlockAndUpdate" if module == "world_write" else "setBlock"
+                flag = "" if module == "world_write" else ", 0"
+                body = f'''return ctx.getSource().getLevel().{placement}(
+                    new BlockPos(8, IntegerArgumentType.getInteger(ctx, "height"), 8),
+                    Blocks.GOLD_BLOCK.defaultBlockState(){flag}
+                ) ? 1 : 0; }}))'''
             else:
                 body += "})"
             source = root / f"{cls}.java"
@@ -58,7 +73,9 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.api.{kind};
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.Blocks;
 
 public final class {cls} implements {kind} {{
     public void {method}() {{

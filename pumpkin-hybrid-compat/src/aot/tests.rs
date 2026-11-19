@@ -1654,7 +1654,7 @@ fn bukkit_compiles_the_real_string_concat_plugin() {
 #[test]
 #[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
 fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
-    use super::fabric_command::{inspect_fabric_command, prepare_fabric_command};
+    use super::fabric_command::{FabricEffect, inspect_fabric_command, prepare_fabric_command};
 
     let root = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
     let cache = tempfile::tempdir().unwrap();
@@ -1671,8 +1671,13 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         assert!(!cold.cache_hit && warm.cache_hit);
         assert_eq!(cold.module, warm.module);
         for module in [&cold, &warm] {
-            let (message, value) = module.run(None).unwrap();
-            assert_eq!((message.as_ref(), value), (text, result));
+            assert_eq!(
+                module.run(None).unwrap(),
+                FabricEffect::Message {
+                    message: text.into(),
+                    result
+                }
+            );
         }
     }
     let rejected = root.join("rejected.jar");
@@ -1688,9 +1693,13 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         ("amount", i32::MIN, 40)
     );
     for (input, result) in [(i32::MIN, -2147483646), (-8, -22), (0, 2), (40, 122)] {
-        let (message, value) = module.run(Some(input)).unwrap();
-        assert_eq!(message, format!("Total={result} points"));
-        assert_eq!(value, result);
+        assert_eq!(
+            module.run(Some(input)).unwrap(),
+            FabricEffect::Message {
+                message: format!("Total={result} points").into(),
+                result,
+            }
+        );
     }
     assert!(module.run(None).is_err());
     assert!(module.run(Some(41)).is_err());
@@ -1699,6 +1708,30 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         .unwrap()
         .to_string();
     assert!(error.contains("bytecode @0"), "{error}");
+
+    let jar = root.join("world_write.jar");
+    let module = prepare_fabric_command(&jar, cache.path()).unwrap();
+    assert_eq!(module.identity.command, "paintblock");
+    assert_eq!(module.identity.permission_level, 2);
+    assert_eq!(module.identity.block.as_deref(), Some("gold_block"));
+    for height in [140, 150, 155] {
+        assert_eq!(
+            module.run(Some(height)).unwrap(),
+            FabricEffect::SetBlock([8, height, 8])
+        );
+    }
+    assert!(module.run(Some(156)).is_err());
+    let warm = prepare_fabric_command(&jar, cache.path()).unwrap();
+    assert!(warm.cache_hit);
+    assert_eq!(
+        warm.run(Some(141)).unwrap(),
+        FabricEffect::SetBlock([8, 141, 8])
+    );
+    let error = inspect_fabric_command(&root.join("wrong_update.jar"))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("Level.setBlockAndUpdate"), "{error}");
 }
 
 #[test]

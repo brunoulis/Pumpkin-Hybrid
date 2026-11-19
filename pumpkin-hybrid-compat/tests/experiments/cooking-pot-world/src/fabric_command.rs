@@ -8,12 +8,16 @@ use pumpkin_core::{
         node::CommandExecutor,
     },
     plugin::api::{Context, Plugin, PluginFuture},
+    world::BlockFlags,
 };
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_hybrid_compat::{
     Result,
-    aot::fabric_command::{PreparedFabricCommand, prepare_fabric_command},
+    aot::fabric_command::{FabricEffect, PreparedFabricCommand, prepare_fabric_command},
 };
 use pumpkin_util::{
+    PermissionLvl,
+    math::position::BlockPos,
     permission::{Permission, PermissionDefault},
     text::TextComponent,
 };
@@ -27,20 +31,41 @@ pub(super) fn loader(jar: PathBuf, cache: &Path) -> Result<PilotLoader> {
         .map_err(|error| format!("AOT Fabric en {}: {error}", jar.display()))?;
     let info = &module.identity;
     let identity = metadata(&info.id, &info.version, "");
+    let target = info
+        .block
+        .as_ref()
+        .map(|name| {
+            Block::from_name(name)
+                .map(|block| block.default_state.id)
+                .ok_or_else(|| {
+                    format!(
+                        "{}: bloque vanilla desconocido minecraft:{name}",
+                        jar.display()
+                    )
+                })
+        })
+        .transpose()?;
     Ok(PilotLoader::new(
         jar,
         vec![(module.module.clone(), module.cache_hit)],
-        Arc::new(FabricCommand(Arc::new(module))),
+        Arc::new(FabricCommand {
+            module: Arc::new(module),
+            target,
+        }),
         identity,
     ))
 }
 
-struct FabricCommand(Arc<PreparedFabricCommand>);
+#[derive(Clone)]
+struct FabricCommand {
+    module: Arc<PreparedFabricCommand>,
+    target: Option<BlockStateId>,
+}
 
 impl Plugin for FabricCommand {
     fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, std::result::Result<(), String>> {
         Box::pin(async move {
-            let info = &self.0.identity;
+            let info = &self.module.identity;
             if context
                 .server
                 .command_dispatcher
@@ -50,13 +75,17 @@ impl Plugin for FabricCommand {
                 return Err(format!("El comando /{} ya está registrado", info.command));
             }
             let permission = format!("{}:command.{}", info.id, info.command);
-            context.register_permission(Permission::new(
-                &permission,
-                "",
-                PermissionDefault::Allow,
-            ))?;
+            let default = match info.permission_level {
+                0 => PermissionDefault::Allow,
+                1 => PermissionDefault::Op(PermissionLvl::One),
+                2 => PermissionDefault::Op(PermissionLvl::Two),
+                3 => PermissionDefault::Op(PermissionLvl::Three),
+                4 => PermissionDefault::Op(PermissionLvl::Four),
+                _ => return Err("Nivel de permiso Fabric inválido".into()),
+            };
+            context.register_permission(Permission::new(&permission, "", default))?;
             let node = command(info.command.clone(), "");
-            let executor = FabricCommand(self.0.clone());
+            let executor = self.clone();
             let node = match &info.argument {
                 Some(spec) => node.then(
                     argument(
@@ -78,19 +107,39 @@ impl CommandExecutor for FabricCommand {
         static FAILED: LiteralCommandErrorType =
             LiteralCommandErrorType::new("Falló el callback AOT del comando Fabric");
         let argument = self
-            .0
+            .module
             .identity
             .argument
             .as_ref()
             .map(|spec| IntegerArgumentType::get(context, &spec.name))
             .transpose()?;
-        let (message, result) = self.0.run(argument).map_err(|error| {
-            tracing::error!("{}: {error}", self.0.identity.command);
+        let effect = self.module.run(argument).map_err(|error| {
+            tracing::error!("{}: {error}", self.module.identity.command);
             FAILED.create_without_context()
         })?;
-        context
-            .source
-            .send_message(TextComponent::text(message.into_owned()));
-        Ok(result)
+        match effect {
+            FabricEffect::Message { message, result } => {
+                context
+                    .source
+                    .send_message(TextComponent::text(message.into_owned()));
+                Ok(result)
+            }
+            FabricEffect::SetBlock([x, y, z]) => {
+                let Some(world) = &context.source.world else {
+                    return Ok(0);
+                };
+                let target = self.target.ok_or_else(|| FAILED.create_without_context())?;
+                let position = BlockPos::new(x, y, z);
+                let changed = world
+                    .set_block_state_if(&position, target, BlockFlags::NOTIFY_ALL, |old| {
+                        old != target
+                    })
+                    .is_some();
+                if changed {
+                    world.flush_block_updates();
+                }
+                Ok(i32::from(changed))
+            }
+        }
     }
 }
