@@ -38,7 +38,7 @@ def parse_ticks(text):
             "p99_ms": p99, "ticks": int(percentiles[4])}
 
 
-def wait_for(process, log, search, seconds, start_at=0):
+def wait_for(process, log, search, seconds, start_at=0, *, poll_interval=0.1):
     deadline = time.monotonic() + seconds
     with log.open("rb") as stream:
         while time.monotonic() < deadline:
@@ -48,7 +48,7 @@ def wait_for(process, log, search, seconds, start_at=0):
             result = search(stream.read().decode("utf-8", errors="replace"))
             if result:
                 return result
-            time.sleep(0.1)
+            time.sleep(poll_interval)
     raise RuntimeError(f"Timed out waiting for Pumpkin. Log: {log}")
 
 

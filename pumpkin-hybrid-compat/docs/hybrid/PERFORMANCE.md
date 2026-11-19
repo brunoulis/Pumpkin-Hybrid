@@ -171,3 +171,24 @@ La tabla muestra las medianas de las siete pasadas por binario. La medición inc
 Los once ELF regenerados coincidieron byte por byte con los del host anterior. Con un cliente Fabric se verificaron la colocación de la olla, los permisos de CommandBlocker y los teletransportes. Al reabrir ese mundo, el host recuperó la olla y el hogar y reutilizó los once módulos, con un `PATH` que solo contenía `sha256sum`.
 
 Después se trasladó el cálculo SHA-256 al lanzador Rust. En nueve rondas alternadas de `check-content-aot` con los mismos cuatro mods y dos plugins, el binario de depuración tardó 132,2 ms de mediana con `sha256sum` externo y 130,7 ms con SHA-256 interno y la dependencia `sha2` optimizada. La variante interna sin esa optimización tardó 403,6 ms. La prueba mide la prevalidación hasta la salida del lanzador.
+
+### Lectura de los JAR durante el arranque
+
+El lector de ZIP consulta la posición y vuelve a esa misma posición al terminar cada entrada del directorio central. El lector de JAR conserva el búfer en esas operaciones. Una prueba inicial con `BufReader` directamente recuperó unos 355 MB en el arranque con caché caliente porque los reposicionamientos descartaban el búfer. El lector definitivo usó unos 45 MB, con las mismas verificaciones de integridad.
+
+Se comparó `1eb6a414b` con el nuevo lector en un Intel Core i7-9750H, afinidad en las CPU lógicas 0 a 3, Rust 1.100.0 y compilaciones de depuración. Los dos binarios partieron de sendas copias del mismo guardado con cuatro mods Fabric, dos plugins Bukkit y 11 módulos. Tras un arranque de preparación por versión, se hicieron nueve pares alternando el orden, sin clientes y con `PATH` vacío. La duración va desde el inicio del lanzador hasta la señal de disponibilidad. Linux contabilizó las lecturas y el CPU del proceso que pasa del lanzador al host.
+
+| Lector | Arranque (ms) | CPU (ms) | RSS (MiB) | Llamadas de lectura | Bytes leídos (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Anterior | 447,9 | 520 | 115,8 | 79.556 | 44,68 |
+| Búfer que conserva la posición | 339,1 | 400 | 119,5 | 2.364 | 45,46 |
+
+Las medianas muestran un 24 % menos de tiempo de arranque y 3,7 MiB más de RSS al anunciar disponibilidad. La pasada inicial con caché fría tardó 872,8 ms antes y 740,7 ms después. Se recompilaron los once ELF en la caché nueva, sus hashes coincidieron con los originales y no volvieron a escribirse en las pasadas calientes. Un cliente Fabric confirmó la olla y el hogar persistentes, la denegación de CommandBlocker y el teletransporte tras descargar el filtro.
+
+Para repetir la comparación, ejecuta el banco con los dos pares de binarios y una instancia completa con un guardado. Conserva el JSON de muestras y los registros en el directorio de resultados.
+
+```bash
+taskset -c 0,1,2,3 python3 benchmarks/content_start.py /ruta/instancia /ruta/resultados \
+  --before-launcher /ruta/lanzador-anterior --before-host /ruta/host-anterior \
+  --after-launcher /ruta/lanzador-actual --after-host /ruta/host-actual
+```

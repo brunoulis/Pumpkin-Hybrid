@@ -1,7 +1,7 @@
 use super::{at, bytecode, digest, instructions};
-use crate::Result;
+use crate::{Result, jar_reader::JarReader};
 use cafebabe::bytecode::Opcode;
-use std::{fs::File, path::Path};
+use std::path::Path;
 use zip::ZipArchive;
 
 const MOD_ITEMS: &str = "vectorwing/farmersdelight/common/registry/ModItems.class";
@@ -17,7 +17,7 @@ impl AppleCider {
     pub const CONTAINER: &str = "minecraft:glass_bottle";
 
     pub fn load(jar: &Path) -> Result<Self> {
-        let mut archive = ZipArchive::new(File::open(jar)?)?;
+        let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
         // Keep the item factory and its finishUsingItem contract pinned while registering
         // the Java item's known components through Pumpkin's item API.
         for (entry, expected) in [
@@ -63,7 +63,11 @@ impl AppleCider {
     }
 }
 
-fn read_pinned(archive: &mut ZipArchive<File>, entry: &str, expected: &str) -> Result<Vec<u8>> {
+fn read_pinned(
+    archive: &mut ZipArchive<JarReader>,
+    entry: &str,
+    expected: &str,
+) -> Result<Vec<u8>> {
     let bytes = bytecode::read_entry(archive, entry, 128 * 1024)?;
     if digest(bytes.as_slice())? != expected {
         return Err(

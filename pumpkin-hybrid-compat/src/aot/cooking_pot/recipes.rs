@@ -1,7 +1,7 @@
 use super::{bytecode, digest};
-use crate::Result;
+use crate::{Result, jar_reader::JarReader};
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs::File, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 const SERIALIZER: &str =
     "vectorwing/farmersdelight/common/crafting/CookingPotRecipe$Serializer.class";
@@ -59,7 +59,7 @@ const fn default_duration() -> i32 {
 
 impl CookingRecipes {
     pub fn load(jar: &Path) -> Result<Self> {
-        let mut archive = zip::ZipArchive::new(File::open(jar)?)?;
+        let mut archive = zip::ZipArchive::new(JarReader::open(jar)?)?;
         let serializer = bytecode::read_entry(&mut archive, SERIALIZER, 64 * 1024)?;
         if digest(serializer.as_slice())? != SERIALIZER_HASH {
             return Err(format!("{SERIALIZER}: serializador de recetas fuera del perfil").into());
@@ -133,7 +133,7 @@ impl CookingRecipes {
         }
         let (namespace, path) = id.split_once(':').ok_or("Etiqueta sin namespace")?;
         let entry = format!("data/{namespace}/tags/item/{path}.json");
-        let mut archive = zip::ZipArchive::new(File::open(jar)?)?;
+        let mut archive = zip::ZipArchive::new(JarReader::open(jar)?)?;
         let json = bytecode::read_entry(&mut archive, &entry, 64 * 1024)?;
         #[derive(Deserialize)]
         struct ItemTag {

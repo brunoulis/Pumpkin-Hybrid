@@ -1,11 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
     io::{Cursor, Read, Seek},
     path::Path,
 };
 
-use pumpkin_hybrid_compat::Result;
+use pumpkin_hybrid_compat::{Result, jar_reader::JarReader};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
@@ -88,7 +87,7 @@ pub(super) fn resolve<'a>(
     let mut budget = 64 * 1024 * 1024;
     for path in paths {
         let source = path.display().to_string();
-        let file = File::open(instance.join(path))
+        let file = JarReader::open(&instance.join(path))
             .map_err(|error| format!("{PROFILE}: {source}: {error}"))?;
         let archive =
             ZipArchive::new(file).map_err(|error| format!("{PROFILE}: {source}: {error}"))?;

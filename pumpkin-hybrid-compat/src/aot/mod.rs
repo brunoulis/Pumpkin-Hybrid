@@ -35,6 +35,7 @@ pub use world_spawn::{PreparedWorldSpawn, WorldSpawnAction, prepare_world_spawn}
 use crate::{
     Result,
     checksum::{digest, digest_hex},
+    jar_reader::JarReader,
 };
 use cranelift_codegen::isa::TargetIsa;
 use sha2::{Digest, Sha256};
@@ -94,8 +95,8 @@ pub fn prepare(jar: &Path, cache: &Path) -> Result<PreparedModule> {
 }
 
 fn compile_only(
-    read: impl FnOnce(&mut File) -> Result<Vec<u8>>,
-) -> impl FnOnce(&mut File, bool) -> Result<Vec<u8>> {
+    read: impl FnOnce(&mut JarReader) -> Result<Vec<u8>>,
+) -> impl FnOnce(&mut JarReader, bool) -> Result<Vec<u8>> {
     |archive, cache_hit| {
         if cache_hit {
             Ok(Vec::new())
@@ -109,11 +110,11 @@ fn prepare_cached<T>(
     jar: &Path,
     cache: &Path,
     profile: &[u8],
-    read_class: impl FnOnce(&mut File, bool) -> Result<Vec<u8>>,
+    read_class: impl FnOnce(&mut JarReader, bool) -> Result<Vec<u8>>,
     emit: impl FnOnce(&[u8], Arc<dyn TargetIsa>) -> Result<Vec<u8>>,
     load: impl FnOnce(&Path, &[u8]) -> Result<T>,
 ) -> Result<(T, PathBuf, bool)> {
-    let mut archive = File::open(jar)?;
+    let mut archive = JarReader::open(jar)?;
     let original_metadata = archive.metadata()?;
     let jar_hash = digest(&mut archive)?;
     archive.rewind()?;
@@ -127,6 +128,7 @@ fn prepare_cached<T>(
             hash.update(include_bytes!("../../Cargo.lock"));
             hash.update(include_bytes!("bytecode.rs"));
             hash.update(include_bytes!("native.rs"));
+            hash.update(include_bytes!("../jar_reader.rs"));
             hash.update(include_bytes!("mod.rs"));
             hash
         })

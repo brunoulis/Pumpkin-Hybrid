@@ -3,12 +3,12 @@ mod dependencies;
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs,
     io::{Read, Seek},
     path::{Path, PathBuf},
 };
 
-use pumpkin_hybrid_compat::Result;
+use pumpkin_hybrid_compat::{Result, jar_reader::JarReader};
 use serde::Deserialize;
 use zip::ZipArchive;
 
@@ -365,7 +365,7 @@ struct FabricIdentity {
 }
 
 fn describe_mod(path: &Path) -> Result<String> {
-    let mut archive = ZipArchive::new(File::open(path)?)?;
+    let mut archive = ZipArchive::new(JarReader::open(path)?)?;
     if archive
         .file_names()
         .any(|name| name == "META-INF/neoforge.mods.toml")
@@ -525,7 +525,7 @@ mod tests {
         fs::remove_file(duplicate).unwrap();
 
         let other = world.join("mods/otro.jar");
-        let mut archive = zip::ZipWriter::new(File::create(&other).unwrap());
+        let mut archive = zip::ZipWriter::new(fs::File::create(&other).unwrap());
         archive
             .start_file(
                 "META-INF/neoforge.mods.toml",
