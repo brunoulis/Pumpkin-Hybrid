@@ -11,9 +11,12 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 public final class MenuProbe implements ClientModInitializer {
-    private static final BlockPos POS = new BlockPos(1, 150, 1);
+    private static final boolean QUICK_MOVE = Boolean.getBoolean("pumpkin.probe.quickmove");
+    private static final BlockPos POS = new BlockPos(QUICK_MOVE ? 5 : 1, 150, 1);
     private static final Identifier POT = Identifier.parse("farmersdelight:cooking_pot");
     private static final Identifier RICE = Identifier.parse("farmersdelight:cooked_rice");
+    private static final Identifier RAW_RICE = Identifier.parse("farmersdelight:rice");
+    private static final Identifier BOWL = Identifier.parse("minecraft:bowl");
     private static final BlockPos GENERATOR_POS = new BlockPos(9, 150, 1);
     private static final Identifier GENERATOR = Identifier.parse("techreborn:solid_fuel_generator");
     private static final BlockPos STORAGE_POS = new BlockPos(2, 150, 7);
@@ -28,6 +31,7 @@ public final class MenuProbe implements ClientModInitializer {
     private static final String BATTERY_MODE = System.getProperty("pumpkin.probe.battery", "");
     private int stage;
     private int ticks;
+    private int quickMovePause;
     private boolean sawGenerator;
     private boolean sawStorage;
     private boolean sawCable;
@@ -99,17 +103,21 @@ public final class MenuProbe implements ClientModInitializer {
                 && player.distanceToSqr(Vec3.atCenterOf(FUEL_TEST_POS)) < 5) {
                 checkFuelMenu(client);
             }
-            if (stage == 3 || player == null || client.level == null || client.gameMode == null
+            if (stage == (QUICK_MOVE ? 8 : 3) || player == null || client.level == null || client.gameMode == null
                 || player.distanceToSqr(Vec3.atCenterOf(POS)) > 16) return;
             if (stage <= 1 && player.containerMenu == player.inventoryMenu && ++ticks % 20 == 0 && POT.equals(BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(POS).getBlock()))) {
                 var result = client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND,
-                    new BlockHitResult(new Vec3(1.5, 150.6, 1.99), Direction.SOUTH, POS, false));
+                    new BlockHitResult(Vec3.atCenterOf(POS).add(0, 0.1, 0.49), Direction.SOUTH, POS, false));
                 System.out.println("COOKING_MENU_USE " + player.blockPosition() + " " + result);
                 stage = 1;
                 return;
             }
             if (player.containerMenu == player.inventoryMenu || !POT.equals(BuiltInRegistries.MENU.getKey(player.containerMenu.getType()))) return;
             var menu = player.containerMenu;
+            if (QUICK_MOVE) {
+                checkQuickMove(client);
+                return;
+            }
             if (stage == 1) {
                 var output = menu.getSlot(8).getItem();
                 if (RICE.equals(BuiltInRegistries.ITEM.getKey(output.getItem()))) {
@@ -122,6 +130,72 @@ public final class MenuProbe implements ClientModInitializer {
                 stage = 3;
             }
         });
+    }
+
+    private void checkQuickMove(net.minecraft.client.Minecraft client) {
+        if (quickMovePause > 0) {
+            quickMovePause--;
+            return;
+        }
+        var player = client.player;
+        var menu = player.containerMenu;
+        int riceSlot = findPlayerSlot(menu, RAW_RICE);
+        int bowlSlot = findPlayerSlot(menu, BOWL);
+        int target = -1;
+        if (stage == 1 && riceSlot >= 0 && bowlSlot >= 0
+            && RICE.equals(itemId(menu.getSlot(8).getItem()))
+            && menu.getSlot(8).getItem().getCount() == 2) {
+            target = 8;
+        } else if (stage == 2 && riceSlot >= 0 && menu.getSlot(8).getItem().isEmpty()
+            && RICE.equals(itemId(menu.getSlot(44).getItem())) && menu.getCarried().isEmpty()
+            && menu.getSlot(44).getItem().getCount() == 2) {
+            System.out.println("POT_QUICK_MOVE_OUTPUT 2");
+            target = riceSlot;
+        } else if (stage == 3 && bowlSlot >= 0 && riceSlot < 0
+            && menu.getSlot(0).getItem().getCount() == 64
+            && RAW_RICE.equals(itemId(menu.getSlot(1).getItem()))
+            && menu.getSlot(1).getItem().getCount() == 1) {
+            System.out.println("POT_QUICK_MOVE_INPUT 64 1");
+            target = bowlSlot;
+        } else if ((stage == 4 || stage == 5) && bowlSlot >= 0
+            && BOWL.equals(itemId(menu.getSlot(7).getItem()))
+            && menu.getSlot(7).getItem().getCount() == 64
+            && menu.getSlot(bowlSlot).getItem().getCount() == 2) {
+            if (stage == 4) {
+                System.out.println("POT_QUICK_MOVE_CONTAINER 64 2");
+                target = bowlSlot;
+            } else {
+                System.out.println("POT_QUICK_MOVE_CONTAINER_FULL 64 2");
+                target = 1;
+            }
+        } else if (stage == 6 && menu.getSlot(1).getItem().isEmpty()
+            && RAW_RICE.equals(itemId(menu.getSlot(9).getItem()))
+            && menu.getSlot(9).getItem().getCount() == 1) {
+            System.out.println("POT_QUICK_MOVE_BACK 1");
+            target = 6;
+        } else if (stage == 7 && RICE.equals(itemId(menu.getSlot(6).getItem()))
+            && menu.getSlot(6).getItem().getCount() == 1 && menu.getSlot(44).getItem().getCount() == 2) {
+            System.out.println("POT_QUICK_MOVE_PROTECTED 1");
+            stage = 8;
+            player.closeContainer();
+        }
+        if (target >= 0) {
+            System.out.println("POT_QUICK_MOVE_CLICK " + target);
+            client.gameMode.handleContainerInput(menu.containerId, target, 0, ContainerInput.QUICK_MOVE, player);
+            stage++;
+            quickMovePause = 10;
+        }
+    }
+
+    private static int findPlayerSlot(net.minecraft.world.inventory.AbstractContainerMenu menu, Identifier id) {
+        for (int slot = 9; slot < 45; slot++) {
+            if (id.equals(itemId(menu.getSlot(slot).getItem()))) return slot;
+        }
+        return -1;
+    }
+
+    private static Identifier itemId(ItemStack stack) {
+        return BuiltInRegistries.ITEM.getKey(stack.getItem());
     }
 
     private void checkBenchmarkView(net.minecraft.client.Minecraft client) {

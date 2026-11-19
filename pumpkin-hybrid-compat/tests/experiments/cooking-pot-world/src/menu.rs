@@ -1,5 +1,5 @@
 use pumpkin_core::{block::entities::BlockEntity, entity::player::Player};
-use pumpkin_data::{item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION};
+use pumpkin_data::{item_stack::ItemStack, packet::CURRENT_MC_VERSION};
 use pumpkin_inventory::{
     inventory::{Clearable, Inventory},
     player::player_inventory::PlayerInventory,
@@ -11,7 +11,10 @@ use pumpkin_inventory::{
     window_property::PropertyDelegate,
 };
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
-use pumpkin_protocol::{java::client::play::CCustomPayload, ser::NetworkWriteExt};
+use pumpkin_protocol::{
+    java::{client::play::CCustomPayload, server::play::SlotActionType},
+    ser::NetworkWriteExt,
+};
 use pumpkin_util::{math::position::BlockPos, text::TextComponent};
 
 use std::{
@@ -19,7 +22,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use super::{FixturePot, POT_ID, generator::Generator};
+use super::{COOKING, FixturePot, POT_ID, generator::Generator};
 
 const SLOTS: usize = 9;
 const CONTAINER_SLOT: usize = 7;
@@ -218,9 +221,53 @@ impl ScreenHandler for ModScreen {
                 .is_some_and(|current| Arc::ptr_eq(&current, &self.entity))
     }
 
-    fn quick_move(&mut self, _player: &dyn InventoryPlayer, _slot_index: i32) -> ItemStack {
-        // shortcut: shift-click requires each mod's menu routing and slot side effects.
-        ItemStack::EMPTY.clone()
+    fn on_slot_click(
+        &mut self,
+        slot: i32,
+        button: i32,
+        action: SlotActionType,
+        player: &dyn InventoryPlayer,
+    ) {
+        let entity = self.entity.clone();
+        let _action = entity
+            .as_any()
+            .downcast_ref::<FixturePot>()
+            .map(|pot| pot.inventory_action.lock().unwrap());
+        self.internal_on_slot_click(slot, button, action, player);
+    }
+
+    fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
+        let Some(pot) = self.entity.as_any().downcast_ref::<FixturePot>() else {
+            return ItemStack::EMPTY.clone();
+        };
+        let Some(slot) = usize::try_from(slot_index)
+            .ok()
+            .and_then(|i| self.behaviour.slots.get(i))
+            .cloned()
+        else {
+            return ItemStack::EMPTY.clone();
+        };
+        let original = slot.get_stack();
+        if original.is_empty() || !slot.can_take_items(player) {
+            return ItemStack::EMPTY.clone();
+        }
+        let (start, end, reverse) = COOKING
+            .get()
+            .unwrap()
+            .pot
+            .quick_move_route(slot_index, pot.is_serving_container(&original));
+        let mut remaining = original.clone();
+        if !self.insert_item(&mut remaining, start, end, reverse) {
+            return ItemStack::EMPTY.clone();
+        }
+        let result = if remaining.is_empty() {
+            ItemStack::EMPTY.clone()
+        } else {
+            remaining
+        };
+        slot.set_stack(result.clone());
+        slot.on_take_item(player, &result);
+        original
     }
 }
 
@@ -284,6 +331,25 @@ impl PropertyDelegate for FixturePot {
     }
 }
 
+impl FixturePot {
+    fn is_serving_container(&self, stack: &ItemStack) -> bool {
+        let key = stack.item.resource_location();
+        COOKING
+            .get()
+            .unwrap()
+            .serving_containers
+            .iter()
+            .any(|id| id == key.as_ref())
+            || self
+                .nbt
+                .lock()
+                .unwrap()
+                .get_compound("Container")
+                .and_then(|nbt| nbt.get_string("id"))
+                == Some(key.as_ref())
+    }
+}
+
 impl Inventory for FixturePot {
     fn size(&self) -> usize {
         SLOTS
@@ -324,7 +390,7 @@ impl Inventory for FixturePot {
                     stack.item.resource_location().as_ref(),
                     "farmersdelight:rice" | "minecraft:red_mushroom" | "minecraft:brown_mushroom"
                 ),
-                CONTAINER_SLOT => stack.item == &Item::BOWL,
+                CONTAINER_SLOT => self.is_serving_container(stack),
                 _ => false,
             }
     }

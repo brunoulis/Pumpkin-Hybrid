@@ -38,6 +38,7 @@ struct CookingRuntime {
     pot: aot::PreparedCookingPot,
     recipes: aot::CookingRecipes,
     rice_tag: Vec<String>,
+    serving_containers: Vec<String>,
 }
 
 static COOKING: OnceLock<CookingRuntime> = OnceLock::new();
@@ -45,6 +46,7 @@ static COOKING: OnceLock<CookingRuntime> = OnceLock::new();
 struct FixturePot {
     position: BlockPos,
     nbt: Mutex<NbtCompound>,
+    inventory_action: Mutex<()>,
 }
 
 impl BlockEntity for FixturePot {
@@ -56,6 +58,7 @@ impl BlockEntity for FixturePot {
         Self {
             position,
             nbt: Mutex::new(nbt.clone()),
+            inventory_action: Mutex::default(),
         }
     }
 
@@ -84,6 +87,7 @@ impl BlockEntity for FixturePot {
         let runtime = COOKING
             .get()
             .expect("cooking runtime prepared before the world");
+        let _action = self.inventory_action.lock().unwrap();
         runtime
             .pot
             .tick_nbt(
@@ -154,7 +158,7 @@ fn handled_state(block: &Block) -> pumpkin_data::BlockStateId {
     block.states[usize::from(index)].id
 }
 
-fn add_pot(world: &Arc<World>, block: &Block, x: i32, heated: bool, elapsed: i32) -> BlockPos {
+fn place_pot(world: &Arc<World>, block: &Block, x: i32, heated: bool) -> BlockPos {
     let pos = BlockPos::new(x, 150, 1);
     let heat_source = if heated {
         Block::CAMPFIRE.default_state.id
@@ -178,32 +182,45 @@ fn add_pot(world: &Arc<World>, block: &Block, x: i32, heated: bool, elapsed: i32
     };
     world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
     assert_eq!(world.get_block_state(&pos).id, state);
-    let stack = |slot, id: &str| {
-        let mut stack = NbtCompound::new();
-        stack.put_byte("Slot", slot);
-        stack.put_string("id", id.to_owned());
-        stack.put_int("count", 2);
-        NbtTag::Compound(stack)
-    };
+    pos
+}
+
+fn fixture_stack(slot: i8, id: &str, count: i32) -> NbtTag {
+    let mut stack = NbtCompound::new();
+    stack.put_byte("Slot", slot);
+    stack.put_string("id", id.to_owned());
+    stack.put_int("count", count);
+    NbtTag::Compound(stack)
+}
+
+fn add_pot(world: &Arc<World>, block: &Block, x: i32, heated: bool, elapsed: i32) -> BlockPos {
+    let pos = place_pot(world, block, x, heated);
     let mut inventory = NbtCompound::new();
     inventory.put_list(
         "Items",
-        vec![stack(0, "farmersdelight:rice"), stack(7, "minecraft:bowl")],
+        vec![
+            fixture_stack(0, "farmersdelight:rice", 2),
+            fixture_stack(7, "minecraft:bowl", 2),
+        ],
     );
     let mut nbt = NbtCompound::new();
-    nbt.put_string("id", POT_ID.to_owned());
     nbt.put_int("CookTime", elapsed);
     nbt.put_int("CookTimeTotal", 100);
     nbt.put_compound("Inventory", inventory);
     let mut used = NbtCompound::new();
     used.put_int("farmersdelight:cooking/cooked_rice", 4);
     nbt.put_compound("RecipesUsed", used);
+    write_fixture_pot(world, pos, nbt);
+    pos
+}
+
+fn write_fixture_pot(world: &World, pos: BlockPos, mut nbt: NbtCompound) {
+    nbt.put_string("id", POT_ID.to_owned());
     let entity = world
         .get_block_entity(&pos)
         .expect("placement creates the registered entity");
     let pot = entity.as_any().downcast_ref::<FixturePot>().unwrap();
     *pot.nbt.lock().unwrap() = nbt;
-    pos
 }
 
 fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
@@ -271,11 +288,14 @@ async fn main() -> Result<()> {
     );
     let recipes = aot::CookingRecipes::load(&jar)?;
     let rice_tag = aot::CookingRecipes::jar_tag(&jar, "c:crops/rice")?;
+    let serving_containers =
+        aot::CookingRecipes::jar_tag(&jar, "farmersdelight:serving_containers")?;
     COOKING
         .set(CookingRuntime {
             pot,
             recipes,
             rice_tag,
+            serving_containers,
         })
         .map_err(|_| "cooking runtime installed twice")?;
 

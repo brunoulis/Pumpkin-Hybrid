@@ -298,6 +298,13 @@ fn cooking_pot_transitions_match_the_original_tick() {
     let warm = prepare_cooking_pot(&jar, cache.path()).unwrap();
     assert!(warm.cache_hit);
     assert_eq!(warm.module, pot.module);
+    for module in [pot, warm] {
+        assert_eq!(module.quick_move_route(8, false), (9, 45, true));
+        assert_eq!(module.quick_move_route(9, false), (0, 6, false));
+        assert_eq!(module.quick_move_route(44, true), (7, 8, false));
+        assert_eq!(module.quick_move_route(1, false), (9, 45, false));
+        assert_eq!(module.quick_move_route(7, true), (9, 45, false));
+    }
 }
 
 #[test]

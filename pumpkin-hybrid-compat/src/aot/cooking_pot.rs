@@ -9,6 +9,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{Linkage, Module};
 use cranelift_object::ObjectModule;
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
@@ -24,9 +25,14 @@ const ENTRY: &str = "vectorwing/farmersdelight/common/block/entity/CookingPotBlo
 const CLASS_HASH: &str = "95616c7f73bdf9d72a224665ca5cf4368cc8e9b0961040085cee6e544c0d41da";
 const PROGRESS: &str = "pumpkin_aot_cooking_progress";
 const OUTPUT: &str = "pumpkin_aot_cooking_output";
+const QUICK_MOVE: &str = "pumpkin_aot_cooking_quick_move";
+const MENU_ENTRY: &str =
+    "vectorwing/farmersdelight/common/block/entity/container/CookingPotMenu.class";
+const MENU_HASH: &str = "3df092760b2dd209b3ce8aba3d9d8a7d2a90abdb818f9b2225c7d50acc124658";
 
 type Progress = unsafe extern "C" fn(i32, i32, i32, i32, i32, i32, *mut i32) -> i32;
 type Output = unsafe extern "C" fn(i32, i32, i32) -> i32;
+type QuickMove = unsafe extern "C" fn(i32, i32) -> i32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CookingProgress {
@@ -50,6 +56,7 @@ pub enum MealOutput {
 pub struct PreparedCookingPot {
     progress: Progress,
     output: Output,
+    quick_move: QuickMove,
     slots: [usize; 3],
     remainder_overrides: BTreeMap<String, String>,
     _library: libloading::Library,
@@ -58,6 +65,13 @@ pub struct PreparedCookingPot {
 }
 
 impl PreparedCookingPot {
+    /// Destination start, exclusive end, and scan direction of the original quick-move menu.
+    pub fn quick_move_route(&self, slot: i32, serving_container: bool) -> (i32, i32, bool) {
+        // SAFETY: The emitter exports a pure integer function with this signature.
+        let route = unsafe { (self.quick_move)(slot, i32::from(serving_container)) };
+        (route & 255, (route >> 8) & 255, route >> 16 != 0)
+    }
+
     /// The duration is present after the engine has matched a recipe and checked `canCook`.
     pub fn progress(
         &self,
@@ -109,7 +123,8 @@ impl PreparedCookingPot {
 }
 
 pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPot> {
-    let ((library, progress, output, layout), module, cache_hit) = prepare_cached(
+    let menu = Cell::new(None);
+    let ((library, progress, output, quick_move, layout), module, cache_hit) = prepare_cached(
         jar,
         cache,
         include_bytes!("cooking_pot.rs"),
@@ -123,24 +138,31 @@ pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPo
                 )
                 .into());
             }
+            let menu_class = bytecode::read_entry(&mut archive, MENU_ENTRY, 128 * 1024)?;
+            if digest(menu_class.as_slice())? != MENU_HASH {
+                return Err(format!("{MENU_ENTRY}: menú fuera del perfil Farmer’s Delight").into());
+            }
+            menu.set(Some(lower_menu(&menu_class)?));
             Ok(bytes)
         },
-        emit,
+        |bytes, target| emit(bytes, target, &menu.take().ok_or("Falta el menú validado")?),
         |path, class| {
             let library = native::load_library(path)?;
-            // SAFETY: Both export signatures are defined by this module's emitters.
-            let (progress, output) = unsafe {
+            // SAFETY: The export signatures are defined by this module's emitters.
+            let (progress, output, quick_move) = unsafe {
                 (
                     *library.get::<Progress>(PROGRESS.as_bytes())?,
                     *library.get::<Output>(OUTPUT.as_bytes())?,
+                    *library.get::<QuickMove>(QUICK_MOVE.as_bytes())?,
                 )
             };
-            Ok((library, progress, output, lower(class)?))
+            Ok((library, progress, output, quick_move, lower(class)?))
         },
     )?;
     Ok(PreparedCookingPot {
         progress,
         output,
+        quick_move,
         slots: layout.slots.map(usize::from),
         remainder_overrides: layout.remainder_overrides,
         _library: library,
@@ -158,12 +180,12 @@ fn instructions<'a, 'bytes>(
         .methods
         .iter()
         .find(|method| method.name == name && method.descriptor.to_string() == descriptor)
-        .ok_or_else(|| format!("{CLASS}: falta {name}{descriptor}"))?;
+        .ok_or_else(|| format!("{}: falta {name}{descriptor}", class.this_class))?;
     let body = bytecode::code_body(method)?;
     Ok(&body
         .bytecode
         .as_ref()
-        .ok_or_else(|| format!("{CLASS}.{name}: falta el bytecode"))?
+        .ok_or_else(|| format!("{}.{name}: falta el bytecode", class.this_class))?
         .opcodes)
 }
 
@@ -329,11 +351,113 @@ fn remainder_overrides(class: &ClassFile<'_>) -> Result<BTreeMap<String, String>
     Ok(overrides)
 }
 
-fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
+struct MenuLayout {
+    output: i64,
+    player_start: i64,
+    player_end: i64,
+    container_start: i64,
+    container_end: i64,
+    ingredient_start: i64,
+    ingredient_end: i64,
+}
+
+fn lower_menu(bytes: &[u8]) -> Result<MenuLayout> {
+    use Opcode::*;
+    let class = cafebabe::parse_class(bytes)?;
+    let code = instructions(
+        &class,
+        "quickMoveStack",
+        "(Lnet/minecraft/world/entity/player/Player;I)Lnet/minecraft/world/item/ItemStack;",
+    )?;
+    let number = |offset| match at(code, offset) {
+        Some(Iconst0) => Ok(0),
+        Some(Bipush(n @ 1..=45)) => Ok(i64::from(*n)),
+        _ => Err(format!(
+            "{MENU_ENTRY}.quickMoveStack@{offset}: índice de ranura incompatible"
+        )),
+    };
+    for (offset, reverse) in [(61, true), (114, false), (131, false), (148, false)] {
+        if !matches!(
+            (at(code, offset), reverse),
+            (Some(Iconst1), true) | (Some(Iconst0), false)
+        ) || !matches!(at(code, offset + 1), Some(Invokevirtual(member))
+                if bytecode::matches_member(member, class.this_class.as_ref(), "(Lnet/minecraft/world/item/ItemStack;IIZ)Z")
+                && member.name_and_type.name == "moveItemStackTo")
+        {
+            return Err(format!(
+                "{MENU_ENTRY}.quickMoveStack@{offset}: movimiento fuera del perfil"
+            )
+            .into());
+        }
+    }
+    let player_start = number(0)?;
+    let output = number(50)?;
+    if output != number(73)? || output + 1 != player_start {
+        return Err(
+            format!("{MENU_ENTRY}.quickMoveStack: límite de inventario incompatible").into(),
+        );
+    }
+    Ok(MenuLayout {
+        output,
+        player_start,
+        player_end: player_start + number(4)?,
+        container_start: number(110)?,
+        container_end: number(112)?,
+        ingredient_start: number(128)?,
+        ingredient_end: number(129)?,
+    })
+}
+
+fn emit_quick_move(object: &mut ObjectModule, layout: &MenuLayout) -> Result<()> {
+    let config = object.target_config();
+    let mut ctx = object.make_context();
+    ctx.func
+        .signature
+        .params
+        .extend([AbiParam::new(types::I32); 2]);
+    ctx.func.signature.returns.push(AbiParam::new(types::I32));
+    let symbol = object.declare_function(QUICK_MOVE, Linkage::Export, &ctx.func.signature)?;
+    ctx.func.name = UserFuncName::user(0, symbol.as_u32());
+    let mut frontend = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut frontend);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let &[slot, container] = b.block_params(entry) else {
+        unreachable!()
+    };
+    let pack = |start: i64, end: i64| start | (end << 8);
+    let input = b.ins().iconst(
+        types::I32,
+        pack(layout.ingredient_start, layout.ingredient_end),
+    );
+    let serving = b.ins().iconst(
+        types::I32,
+        pack(layout.container_start, layout.container_end),
+    );
+    let from_player = b.ins().select(container, serving, input);
+    let forward = pack(layout.player_start, layout.player_end);
+    let normal = b.ins().iconst(types::I32, forward);
+    let reverse = b.ins().iconst(types::I32, forward | (1_i64 << 16));
+    let is_player = b
+        .ins()
+        .icmp_imm_s(IntCC::SignedGreaterThan, slot, layout.output);
+    let not_output = b.ins().select(is_player, from_player, normal);
+    let is_output = b.ins().icmp_imm_s(IntCC::Equal, slot, layout.output);
+    let route = b.ins().select(is_output, reverse, not_output);
+    b.ins().return_(&[route]);
+    b.seal_all_blocks();
+    b.finalize(config);
+    object.define_function(symbol, &mut ctx)?;
+    Ok(())
+}
+
+fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>, menu: &MenuLayout) -> Result<Vec<u8>> {
     let constants = lower(bytes)?;
     let mut object = native::new_module(target)?;
     emit_progress(&mut object, constants)?;
     emit_output(&mut object)?;
+    emit_quick_move(&mut object, menu)?;
     Ok(object.finish().emit()?)
 }
 

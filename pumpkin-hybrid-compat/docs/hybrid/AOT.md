@@ -338,7 +338,7 @@ En una copia aislada del [borrador de registros dinámicos](https://github.com/P
 - Sin calor, `CookTime` bajó de 9 a 7. El inventario y el contador conservaron sus valores.
 - Tras reiniciar se recuperaron la salida, el contador, el progreso y `support=handle` de la olla fría. Otro tick hizo avanzar la olla caliente a 1 y enfrió la otra a 5. Al reemplazar la olla fría por aire desapareció su entidad.
 
-El primer proceso compiló el ELF con herramientas de enlace en `PATH`. El reinicio utilizó la caché con `PATH` vacío. El cargador registró el mismo módulo nativo en ambos procesos, sin cargar `libjvm`. El crate de prueba cubre dos casos de arroz en un mundo sin jugadores. En modo servidor, un cliente Fabric recibió los estados de la olla, abrió su menú original y recogió el arroz de la ranura 8 con un clic normal. La consola confirmó que quedó un arroz crudo en la ranura 0 y un cuenco en la 7. El clic usa la sesión de inventario del motor y comparte el mismo NBT que actualiza el tick. Quedan los clics rápidos, la experiencia al recoger, el recetario y la automatización del inventario. [Crate de prueba](../../tests/experiments/cooking-pot-world/src/main.rs) · [Conexión Fabric](REFERENCE.md#conexión-experimental-de-un-cliente-fabric)
+El primer proceso compiló el ELF con herramientas de enlace en `PATH`. El reinicio utilizó la caché con `PATH` vacío. El cargador registró el mismo módulo nativo en ambos procesos, sin cargar `libjvm`. El crate de prueba cubre dos casos de arroz en un mundo sin jugadores. En modo servidor, un cliente Fabric recibió los estados de la olla, abrió su menú original y recogió el arroz de la ranura 8 con un clic normal. La consola confirmó que quedó un arroz crudo en la ranura 0 y un cuenco en la 7. El clic usa la sesión de inventario del motor y comparte el mismo NBT que actualiza el tick. [Crate de prueba](../../tests/experiments/cooking-pot-world/src/main.rs) · [Conexión Fabric](REFERENCE.md#conexión-experimental-de-un-cliente-fabric)
 
 Desde el checkout de `feature/compat-runtime`, sustituye la ruta del JAR por la del [artefacto fijado](REFERENCE.md#tres-mods-en-una-instancia-fabric-263) y ejecuta el ensayo en un directorio nuevo.
 
@@ -361,6 +361,16 @@ cd "$trial/run"
 ```
 
 Para reproducir la conexión, usa otro directorio vacío, ejecuta el mismo binario con `"$jar" --serve 25593` y conecta un cliente Minecraft 26.3 con Fabric Loader 0.20.1, Fabric API y el mismo Farmer’s Delight a `127.0.0.1:25593`. El servidor registra el acuse de Fabric. Teletransporta al jugador con `tp <jugador> 1.5 150 3.5 180 34`, pulsa la olla de `1 150 1` con la mano vacía y recoge el primer arroz servido. Usa `data get block 1 150 1 Inventory` para comprobar las ranuras. La segunda olla está en `3 150 1`. El modo de prueba escucha en loopback.
+
+### Mayús + clic en la olla de Farmer’s Delight
+
+La especialización lee `CookingPotMenu.class` del mismo JAR fijado y extrae los rangos y el sentido de recorrido de `quickMoveStack`. Cranelift genera el símbolo de enrutamiento en el ELF de la olla. El host aplica cada movimiento con las ranuras y operaciones de inventario de Pumpkin. La clasificación de recipientes consulta la etiqueta del JAR y el campo `Container` de la entidad. Los clics de la misma olla y su tick se serializan durante la mutación. [Enrutamiento AOT](../../src/aot/cooking_pot.rs)
+
+El ensayo abre la olla de `5 150 1` con un cliente Fabric. Prepara el inventario del jugador con `clear <jugador>`, `give <jugador> farmersdelight:rice 3` y `give <jugador> minecraft:bowl 4`. Desde `5.5 150 2.5`, abre la olla con la mano vacía. Usa Mayús + clic en la salida, el arroz del jugador, los cuencos del jugador dos veces, el arroz de la ranura 1 de la olla y la comida de la ranura 6. La sonda de cliente automatiza la secuencia con `-Dpumpkin.probe.quickmove=true`. Comprueba ambos inventarios con `data get block 5 150 1 Inventory` y `data get entity <jugador> Inventory`. [Inventarios esperados en Fabric](REFERENCE.md#mayús--clic-en-la-olla) · [Sonda del cliente](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
+
+Con el manejador anterior y la misma escena, el primer clic dejó ambos inventarios intactos. El perfil actualizado con Clumps, Farmer’s Delight, Tech Reborn, NoJoinLeaveMessages y CommandBlocker produjo los mismos inventarios que Fabric. Tras guardar, reiniciar y volver a conectar el cliente, el servidor conservó ambos inventarios y reutilizó los siete ELF de caché. El proceso servidor carecía de `libjvm` y `libjli` en ambos arranques.
+
+El alcance cubre el arroz, los cuencos y las pilas simples del ensayo. Quedan los efectos de `CookingPotResultSlot.onTake`, que llama a `onCraftedBy` y concede experiencia y recetas registradas, además del recetario y la automatización del inventario.
 
 ### Generador de combustible sólido
 

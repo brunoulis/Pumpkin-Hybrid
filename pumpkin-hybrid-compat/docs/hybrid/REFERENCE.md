@@ -201,6 +201,20 @@ Un cliente Fabric 26.3 abrió la olla original con la mano vacía. El menú ten�
 
 La misma sonda abrió el menú y recogió un arroz en el Pumpkin experimental. El servidor anunció también el registro de tipos de entidad de bloque, envió la entidad en el chunk y utilizó el protocolo de apertura de Fabric. La prueba comenzó con dos arroces crudos y dos cuencos. Después de cocinar y recoger la primera porción, la consulta del servidor y el NBT del chunk Anvil guardado al apagar solo contenían el arroz crudo y el cuenco restantes. [Ensayo del motor](AOT.md#tick-y-reinicio-en-un-mundo-de-pumpkin)
 
+### Mayús + clic en la olla
+
+En Fabric 26.3, con Farmer’s Delight Refabricated 26.3-3.6.30, la olla fría comenzó con 62 arroces crudos en la ranura 0, un arroz cocinado protegido en la 6, 62 cuencos en la 7 y dos arroces cocinados en la 8. Su NBT tenía `Container` con una botella de cristal para mantener la comida protegida sin servir durante el ensayo. El jugador empezó con tres arroces crudos y cuatro cuencos.
+
+| Acción en el menú | Resultado observado |
+| --- | --- |
+| Mayús + clic en la salida 8 | Los dos arroces cocinados pasan a la ranura 44 del menú, que es la última de la barra rápida. |
+| Mayús + clic en los tres arroces crudos del jugador | Dos completan la pila de 64 en la ranura 0. El otro pasa a la ranura 1. |
+| Mayús + clic en los cuatro cuencos del jugador | Dos llenan la ranura 7 hasta 64 y los otros dos quedan en el jugador. Un segundo clic conserva ambos recuentos. |
+| Mayús + clic en el arroz de la ranura 1 | El arroz vuelve a la ranura 9 del menú, la primera del inventario principal. |
+| Mayús + clic en la comida protegida de la ranura 6 | La porción queda en la ranura 6. |
+
+La consola confirmó el inventario de la olla `{0: arroz crudo ×64, 6: arroz cocinado ×1, 7: cuencos ×64}` y el del jugador `{1: cuencos ×2, 8: arroz cocinado ×2, 9: arroz crudo ×1}`. Los índices del jugador en NBT son los de su inventario y difieren de los del menú. [Ensayo en Pumpkin](AOT.md#mayús--clic-en-la-olla-de-farmers-delight)
+
 ## Transiciones del generador de Tech Reborn
 
 Se probaron tres generadores de combustible sólido sin máquinas conectadas en Fabric 26.3 con los tres JAR fijados. La configuración generada por Tech Reborn establece 10 unidades de energía por tick, un búfer de 10.000 y un máximo de transferencia de 32 por tick. Se congeló el mundo con `tick freeze`, se escribió el NBT inicial y se leyó el resultado después de cada `tick step 1`. [JAR y referencia del perfil](#tres-mods-en-una-instancia-fabric-263)

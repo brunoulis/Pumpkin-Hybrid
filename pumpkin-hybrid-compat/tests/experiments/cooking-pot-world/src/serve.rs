@@ -11,13 +11,16 @@ use pumpkin_hybrid_compat::{
     Result,
     fabric_sync::{Registry, encode},
 };
+use pumpkin_nbt::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use super::{add_pot, aot_plugins::PilotLoader, load_test_chunk};
+use super::{
+    add_pot, aot_plugins::PilotLoader, fixture_stack, load_test_chunk, place_pot, write_fixture_pot,
+};
 
 pub struct Extensions {
     pub bukkit: Option<PathBuf>,
@@ -110,6 +113,24 @@ pub async fn run(
         }
         add_pot(&world, block, 1, true, 99);
         add_pot(&world, block, 3, false, 9);
+        let pos = place_pot(&world, block, 5, false);
+        let mut inventory = NbtCompound::new();
+        inventory.put_list(
+            "Items",
+            vec![
+                fixture_stack(0, "farmersdelight:rice", 62),
+                fixture_stack(6, "farmersdelight:cooked_rice", 1),
+                fixture_stack(7, "minecraft:bowl", 62),
+                fixture_stack(8, "farmersdelight:cooked_rice", 2),
+            ],
+        );
+        let mut container = NbtCompound::new();
+        container.put_string("id", "minecraft:glass_bottle".into());
+        container.put_int("count", 1);
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("Inventory", inventory);
+        nbt.put_compound("Container", container);
+        write_fixture_pot(&world, pos, nbt);
         if let Some(generator) = generator {
             super::generator::seed(&world, generator);
             super::energy::seed(&world, generator);
