@@ -15,6 +15,7 @@ mod density;
 mod fabric;
 mod features;
 mod functions;
+pub mod jigsaw_resources;
 mod material;
 mod overlays;
 mod spawns;

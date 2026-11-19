@@ -13,6 +13,7 @@ mod dimensions;
 mod energy;
 mod fabric_command;
 mod generator;
+mod jigsaw;
 mod material;
 mod menu;
 mod mining_portals;
@@ -574,6 +575,8 @@ async fn run() -> Result<()> {
     let mut carver_jars = Vec::new();
     let mut block_loot_tables = HashMap::new();
     let mut structure_templates = HashMap::new();
+    let mut processor_jars = Vec::new();
+    let mut pool_jars = Vec::new();
     let mut functions = pumpkin_hybrid_compat::worldgen::FunctionPack::default();
     let mut noise = pumpkin_hybrid_compat::worldgen::NoiseRegistry::default();
     for jar in terrain_jars {
@@ -618,6 +621,8 @@ async fn run() -> Result<()> {
         block_tag_jars.push((jar.clone(), worldgen.block_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
         carver_jars.push((jar.clone(), worldgen.carvers));
+        processor_jars.push((jar.clone(), worldgen.processor_lists));
+        pool_jars.push((jar.clone(), worldgen.template_pools));
         structure_set_jars.push((jar.clone(), worldgen.structure_sets));
         advancement_jars.push((jar.clone(), worldgen.advancements));
         feature_overrides.push((jar, worldgen.placed_features, worldgen.configured_features));
@@ -680,6 +685,8 @@ async fn run() -> Result<()> {
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
+    let processor_lists = jigsaw::processors(processor_jars)?;
+    let template_pools = jigsaw::pools(pool_jars, &structure_templates, &processor_lists)?;
     let placed_features = placed_features::install(feature_overrides, &structure_templates)?;
     let saved_structure_sets = structure_sets::install(structure_set_jars)?;
     let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
@@ -739,6 +746,8 @@ async fn run() -> Result<()> {
                     function_tags,
                     loot_tables: block_loot_tables,
                     structure_templates,
+                    processor_lists,
+                    template_pools,
                 }),
                 generator: generator_jar,
             },

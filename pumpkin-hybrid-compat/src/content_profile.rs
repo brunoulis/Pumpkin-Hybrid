@@ -444,6 +444,11 @@ impl ContentProfile {
                             record_reference(id, kind, target);
                         });
                     }
+                    for (id, pool) in &worldgen.template_pools {
+                        pool.visit_references(&mut |kind, target| {
+                            record_reference(id, kind, target)
+                        });
+                    }
                     for biome in &worldgen.biomes {
                         for feature in biome.features.iter().flatten() {
                             if feature.contains(':') && !feature.starts_with("minecraft:") {
@@ -490,6 +495,18 @@ impl ContentProfile {
                                 .structure_templates
                                 .into_keys()
                                 .map(|id| ("structure_template", id)),
+                        )
+                        .chain(
+                            worldgen
+                                .processor_lists
+                                .into_keys()
+                                .map(|id| ("processor_list", id)),
+                        )
+                        .chain(
+                            worldgen
+                                .template_pools
+                                .into_keys()
+                                .map(|id| ("template_pool", id)),
                         )
                         .chain(
                             worldgen
@@ -1639,6 +1656,73 @@ mod tests {
         write(&jar, "buildings", b"invalid gzip");
         let error = profile.resolve(root.path(), None, false).err().unwrap();
         assert!(error.to_string().contains(template_path), "{error}");
+    }
+
+    #[test]
+    fn discovers_fabric_pools_and_checks_named_processor_references() {
+        let root = tempfile::tempdir().unwrap();
+        let mods = root.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let write = |id: &str, name: &str, data: serde_json::Value| {
+            let mut jar =
+                zip::ZipWriter::new(File::create(mods.join(format!("{id}.jar"))).unwrap());
+            for (name, value) in [
+                (
+                    "fabric.mod.json",
+                    serde_json::json!({"schemaVersion":1,"id":id,"version":"1"}),
+                ),
+                (name, data),
+            ] {
+                jar.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                serde_json::to_writer(&mut jar, &value).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        write(
+            "pools",
+            "data/fixtures/worldgen/template_pool/start.json",
+            serde_json::json!({
+                "fallback":"minecraft:empty", "elements":[{"weight":1,"element":{
+                    "element_type":"minecraft:single_pool_element", "projection":"rigid",
+                    "location":"minecraft:end_city/base_floor", "processors":"fixtures:weather"
+                }}]
+            }),
+        );
+        let profile = ContentProfile::load().unwrap();
+        let error = profile.resolve(root.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("fixtures:start requiere processor_list fixtures:weather"),
+            "{error}"
+        );
+        let processors = "data/fixtures/worldgen/processor_list/weather.json";
+        let mut definition = serde_json::json!({"processors":[{"processor_type":"minecraft:rule","rules":[{
+            "input_predicate":{"predicate_type":"minecraft:random_block_match","block":"minecraft:bone_block","probability":0.1},
+            "location_predicate":{"predicate_type":"minecraft:always_true"}, "output_state":{"id":"minecraft:air"}
+        }]}]});
+        write("weather", processors, definition.clone());
+        assert_eq!(
+            profile
+                .resolve(root.path(), None, false)
+                .unwrap()
+                .terrain
+                .len(),
+            2
+        );
+        definition["processors"][0]["rules"][0]["input_predicate"]["probability"] =
+            serde_json::json!(1.1);
+        write("weather", processors, definition);
+        let error = profile
+            .resolve(root.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains(processors) && error.contains("probability"),
+            "{error}"
+        );
     }
 
     #[test]

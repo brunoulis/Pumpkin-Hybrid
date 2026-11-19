@@ -1106,3 +1106,11 @@ Al invertir las cuatro solicitudes de carga de chunks por dimensión en una part
 En una ejecución, el proceso nativo alcanzó un máximo de 259.280 KiB de RSS al recorrer las tres dimensiones en frío y 206.704 KiB al reabrir el guardado. El recorrido de la dimensión de suelo consumió 16,49 segundos de CPU en frío y 5,05 segundos en caliente. Son mediciones del proceso completo durante ese ensayo.
 
 El inventario del JAR publicado supera las dos cadenas de colocación y llega a `data/nullscape/worldgen/processor_list/disintegrate_20.json`.
+
+## Procesadores y pools de estructuras en JARs Fabric
+
+El lanzador descubre `worldgen/processor_list` y `worldgen/template_pool` en los JAR y comprueba las referencias a plantillas, procesadores y pools de respaldo. El host compila las reglas de bloque y registra sus listas y pools con los registros dinámicos de Pumpkin. Admite predicados de bloque, coincidencia aleatoria y coincidencia incondicional, además de entradas de pool vacías, simples y simples de legado. El ID de cada recurso se obtiene de su ruta. [Parche del host aislado](experiments/fabric-jigsaw-resources.patch)
+
+Se arrancó con las cinco listas de procesadores, los seis pools y las 27 plantillas NBT originales de Nullscape 2.0.1, repartidas en JAR de datos. Un pool de prueba referenció el archivo intacto `disintegrate_20.json` de otro JAR. En Fabric 26.3 y Pumpkin, `/place jigsaw` colocó 80 bloques de hueso y un marcador de oro en el control. Con el procesador, se conservaron 73 bloques en la primera pieza y 69 en las otras dos. Coincidieron las posiciones y los estados, incluido el eje Y por defecto del hueso.
+
+Se colocó una pieza tras `/reload` y otra tras reiniciar con FreshGreeting desde caché, `PATH` vacío y sin JVM en el servidor. El reinicio conservó las tres piezas anteriores. El inventario del JAR publicado supera los procesadores y llega a la definición de estructura `data/nullscape/worldgen/structure/crashed_ship.json`. La generación automática de las estructuras jigsaw sigue pendiente.

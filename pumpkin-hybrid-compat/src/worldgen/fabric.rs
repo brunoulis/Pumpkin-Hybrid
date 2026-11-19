@@ -5,6 +5,7 @@ use super::features::{
     FabricConfiguredFeature, FeatureDefinition, FeaturePredicate, PlacedDefinition, bounds,
 };
 use super::functions::{FunctionPack, parse_function};
+use super::jigsaw_resources::{FabricProcessorList, FabricTemplatePool};
 use super::tags::{
     TagDefinition, biome_tag_name, block_tag_name, resource_name, valid_resource_id,
     worldgen_resource_name,
@@ -165,6 +166,8 @@ pub struct FabricWorldgen {
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
     pub structure_templates: BTreeMap<String, Vec<u8>>,
+    pub processor_lists: BTreeMap<String, FabricProcessorList>,
+    pub template_pools: BTreeMap<String, FabricTemplatePool>,
     pub advancements: BTreeMap<String, FabricAdvancement>,
     pub noise: NoiseRegistry,
 }
@@ -399,6 +402,8 @@ fn worldgen_entry(name: &str) -> bool {
         || resource_name(name, "function/", ".mcfunction").is_some()
         || worldgen_resource_name(name, "tags/function/").is_some()
         || worldgen_resource_name(name, "worldgen/structure_set/").is_some()
+        || worldgen_resource_name(name, "worldgen/processor_list/").is_some()
+        || worldgen_resource_name(name, "worldgen/template_pool/").is_some()
         || resource_name(name, "structure/", ".nbt").is_some()
         || worldgen_resource_name(name, "advancement/").is_some()
         || worldgen_resource_name(name, BLOCK_LOOT_PREFIX).is_some()
@@ -579,6 +584,28 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             set.validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
             result.structure_sets.push(set);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/processor_list/") {
+            let mut list: FabricProcessorList =
+                serde_json::from_value(read_feature_json(&mut archive, &physical)?)
+                    .map_err(|error| format!("{physical}: {error}"))?;
+            list.validate()
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result
+                .processor_lists
+                .insert(format!("{namespace}:{key}"), list);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/template_pool/") {
+            let mut pool: FabricTemplatePool =
+                serde_json::from_value(read_feature_json(&mut archive, &physical)?)
+                    .map_err(|error| format!("{physical}: {error}"))?;
+            pool.validate()
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result
+                .template_pools
+                .insert(format!("{namespace}:{key}"), pool);
             continue;
         }
         if let Some((namespace, key)) = resource_name(&name, "structure/", ".nbt") {

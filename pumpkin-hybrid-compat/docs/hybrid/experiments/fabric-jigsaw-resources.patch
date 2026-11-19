@@ -1,0 +1,92 @@
+diff --git a/crates/pumpkin-core/src/command/commands/place.rs b/crates/pumpkin-core/src/command/commands/place.rs
+index f1ed759..b7e9815 100644
+--- a/crates/pumpkin-core/src/command/commands/place.rs
++++ b/crates/pumpkin-core/src/command/commands/place.rs
+@@ -718,9 +718,14 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
+                                 identifier: Identifier::vanilla_static("worldgen/template_pool"),
+                             },
+                             || {
+-                                pumpkin_world::generation::structure::template::all_pool_names()
++                                use pumpkin_world::generation::structure::{
++                                    structures::jigsaw::dynamic_template_pool_names,
++                                    template::all_pool_names,
++                                };
++                                all_pool_names()
+                                     .iter()
+                                     .map(|name| format!("minecraft:{name}"))
++                                    .chain(dynamic_template_pool_names())
+                                     .collect()
+                             },
+                             &["minecraft:village/plains/houses"],
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+index 94624ab..9139c3f 100644
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -86,6 +86,12 @@ pub struct BuiltinDatapack {
+     pub function_tags: HashMap<String, Vec<String>>,
+     pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
+     pub structure_templates: HashMap<String, Arc<[u8]>>,
++    pub processor_lists:
++        HashMap<String, Arc<[pumpkin_world::generation::structure::template::StructureProcessor]>>,
++    pub template_pools: HashMap<
++        String,
++        Arc<pumpkin_world::generation::structure::structures::jigsaw::TemplatePool>,
++    >,
+ }
+
+ thread_local! {
+@@ -181,6 +187,16 @@ impl DatapackManager {
+         for (id, bytes) in &self.builtin.structure_templates {
+             templates.register_template(id, Arc::clone(bytes));
+         }
++        use pumpkin_world::generation::structure::{
++            structures::jigsaw::register_dynamic_template_pool,
++            template::processor::register_compiled_processor_list,
++        };
++        for (id, processors) in &self.builtin.processor_lists {
++            register_compiled_processor_list(id, Arc::clone(processors));
++        }
++        for (id, pool) in &self.builtin.template_pools {
++            register_dynamic_template_pool(id, Arc::clone(pool));
++        }
+         let mut loaded_packs_vec = Vec::new();
+         let mut all_recipes: Vec<DynamicRecipe> = Vec::new();
+         let mut all_functions: HashMap<String, Vec<String>> = HashMap::new();
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+index ecff7f8..4097a77 100644
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -66,6 +66,10 @@ pub fn register_dynamic_template_pool_json(
+     Ok(pool)
+ }
+
++pub fn dynamic_template_pool_names() -> impl Iterator<Item = String> {
++    DYNAMIC_POOLS.iter().map(|entry| entry.key().clone())
++}
++
+ /// Clears all dynamically registered template pools (e.g. during datapack reload).
+ pub fn clear_dynamic_template_pools() {
+     DYNAMIC_POOLS.clear();
+diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs b/crates/pumpkin-world/src/generation/structure/template/processor.rs
+index 90c1f72..ef544ba 100644
+--- a/crates/pumpkin-world/src/generation/structure/template/processor.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/processor.rs
+@@ -1205,12 +1205,15 @@ pub fn register_dynamic_processor_list(
+         .into_iter()
+         .filter_map(convert_raw_processor)
+         .collect::<Arc<[_]>>();
+-    let name_key = name.strip_prefix("minecraft:").unwrap_or(name);
+-    DYNAMIC_PROCESSORS.insert(name_key.to_string(), Arc::clone(&processors));
+-    DYNAMIC_PROCESSORS.insert(format!("minecraft:{name_key}"), Arc::clone(&processors));
++    register_compiled_processor_list(name, Arc::clone(&processors));
+     Ok(processors)
+ }
+
++pub fn register_compiled_processor_list(name: &str, processors: Arc<[StructureProcessor]>) {
++    let name_key = name.strip_prefix("minecraft:").unwrap_or(name);
++    DYNAMIC_PROCESSORS.insert(name_key.to_string(), processors);
++}
++
+ /// Clears all dynamically registered processor lists.
+ pub fn clear_dynamic_processors() {
+     DYNAMIC_PROCESSORS.clear();
