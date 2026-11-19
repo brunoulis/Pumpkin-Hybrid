@@ -921,3 +921,13 @@ La prueba empaquetó el JSON original de ciudades del End de Nullscape 2.0.1 en 
 Un cliente Fabric entró en Pumpkin, recibió el saludo de FreshGreeting y viajó al chunk `(-126, 83)` del End. En el chunk completo guardado, los 887 bloques de púrpura y ladrillos de piedra del End de Fabric aparecieron en las mismas coordenadas en Pumpkin, que guardó 174 bloques adicionales de esos tipos. FreshGreeting se cargó desde la caché con `PATH` vacío y el servidor se ejecutó sin `libjvm` ni `libjli`.
 
 El mundo volvió a abrir con el mismo JAR renombrado. Cambiar el espaciado o retirar el conjunto rechazó la apertura de una copia y preservó los hashes de sus 36 archivos. El inventario del JAR publicado de Nullscape supera ahora los JSON de conjuntos y se detiene en `data/nullscape/advancement/root.json`. Las estructuras propias de Nullscape y la paridad completa de generación siguen pendientes.
+
+## Ensayo de actualización de Pumpkin
+
+En un checkout aislado se combinaron Pumpkin `f38758a8654f891d66e15b30423951f1398da06e`, los registros dinámicos de la revisión `32831d67a` y los 33 parches de Hybrid. Después de regenerar los registros de bloques e ítems, pasaron las 21 pruebas de registro, incluido el guardado y la lectura NBT de un ítem dinámico. El host compiló y pasó sus 24 pruebas con los ajustes para el códec NBT, las vetas de mineral y el arranque de la versión nueva.
+
+En un mundo nuevo se compilaron automáticamente los módulos de Clumps y FreshGreeting. Se reutilizaron con `PATH` vacío en el siguiente arranque. `/locate` encontró la ciudad del End en `(-2016, 1328)` en ambos arranques con el JSON de prueba de Nullscape. Un cliente Fabric 26.3 recibió el saludo del plugin y Clumps fusionó orbes de 3 y 7 XP. El cliente descartó el chunk central al entrar al End en un ensayo y lo cargó en otro.
+
+Se abrió además una copia de un mundo creado por el host anterior con Clumps, Farmer’s Delight, Tech Reborn, Teleport Commands, HNoJoinMessage y CommandBlocker. Tras generar la caché con el compilador actual, se reutilizaron los once ELF en la segunda apertura. El cliente comprobó la olla guardada, el bloqueo de comandos sin privilegios y el acceso a casa y al punto de aparición. El servidor volvió a guardar el mundo sin cargar una JVM.
+
+El script de construcción conserva la revisión fijada anterior mientras se verifica la entrega de chunks en los cambios de dimensión. La revisión nueva lee los JSON de avances de datapacks. Para Nullscape todavía falta conectarlos con el registro visible para el jugador y otorgar el criterio por bioma.
