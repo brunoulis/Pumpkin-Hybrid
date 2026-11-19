@@ -1111,6 +1111,13 @@ mod tests {
             {"type":"minecraft:height_range","height":{"type":"minecraft:trapezoid","min_inclusive":{"absolute":-80},"max_inclusive":{"above_bottom":96}}},
             {"type":"minecraft:biome"}
         ]"#;
+        let map_metadata = [
+            (
+                "data/c/worldgen/biome_colors.json",
+                r#"{"minecraft:plains":{"r":1,"g":2,"b":3}}"#,
+            ),
+            ("data/c/worldgen/structure_icons.json", "{}"),
+        ];
         let write_jar = |placement: &str, extra: Option<(&str, &str)>| {
             let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
             let feature =
@@ -1125,7 +1132,7 @@ mod tests {
                     feature.as_str(),
                 ),
             ];
-            for (name, data) in entries.into_iter().chain(extra) {
+            for (name, data) in entries.into_iter().chain(map_metadata).chain(extra) {
                 archive
                     .start_file(name, zip::write::SimpleFileOptions::default())
                     .unwrap();
@@ -1152,6 +1159,7 @@ mod tests {
 
         for (name, detail) in [
             ("Injected.class", ".class"),
+            ("data/c/worldgen/unrecognized.json", "unrecognized.json"),
             (
                 "data/minecraft/worldgen/biome/plains.json",
                 "biome/plains.json",

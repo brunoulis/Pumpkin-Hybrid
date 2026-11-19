@@ -838,4 +838,10 @@ Antes de la corrección, el cliente quedó esperando el primer chunk del End dur
 
 Con el host corregido y el cliente Fabric 26.3, los chunks se recibieron en 7,12 y 1,61 segundos en el arranque frío, y en 4,01 y menos de 0,01 segundos tras reiniciar. El cliente confirmó las alturas de superficie de la prueba, la altura de dimensión de 384 bloques y la luz ambiente de 0,1. Recuperó los dos diamantes de prueba tras el reinicio. El servidor reutilizó el ELF de FreshGreeting con `PATH` vacío y funcionó sin JVM.
 
-Los dos chunks completos en Anvil coincidieron con Fabric en 196.606 estados de bloque, incluidas las propiedades de las plantas y flores de chorus, y 3.072 muestras de bioma. Se excluyeron los dos diamantes colocados durante la prueba. El JAR publicado de Nullscape se sigue rechazando al encontrar `data/c/worldgen/biome_colors.json`. Sus biomas originales y otros registros de generación quedan pendientes.
+Los dos chunks completos en Anvil coincidieron con Fabric en 196.606 estados de bloque, incluidas las propiedades de las plantas y flores de chorus, y 3.072 muestras de bioma. Se excluyeron los dos diamantes colocados durante la prueba.
+
+## Metadatos de visores de mapas en JARs Fabric
+
+El lector acepta `data/c/worldgen/biome_colors.json` y `data/c/worldgen/structure_icons.json` junto a recursos de generación admitidos. Son metadatos de visores de mapas. El host deja ambos recursos en el JAR original y los omite al construir los registros del servidor. La prueba de descubrimiento comprueba ambas rutas y conserva el rechazo de recursos desconocidos y bytecode Java. [Convención de Minecraft Datapack Map](https://github.com/jacobsjo/mc-datapack-map/wiki/Biome-and-Structure-Metadata)
+
+`check-content-aot` con el JAR publicado de Nullscape 2.0.1 y el SHA-256 de `worldgen-artifacts.lock` pasa de esos metadatos y rechaza ahora `data/minecraft/loot_table/blocks/amethyst_block.json`. Esa tabla cambia el botín por dimensión. El ensayo sigue limitado al inventario del JAR completo.

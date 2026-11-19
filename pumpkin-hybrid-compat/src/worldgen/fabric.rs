@@ -232,6 +232,13 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
     'entries: for (name, (_, physical)) in entries {
+        // The shared map-viewer metadata has no Minecraft server registry.
+        if matches!(
+            name.as_str(),
+            "data/c/worldgen/biome_colors.json" | "data/c/worldgen/structure_icons.json"
+        ) {
+            continue;
+        }
         for (prefix, registry) in [
             ("worldgen/material_rule/", &mut result.noise.materials.rules),
             (
