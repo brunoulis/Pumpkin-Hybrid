@@ -1,7 +1,9 @@
-use pumpkin_core::server::AdditionalDimension;
+use pumpkin_core::{
+    data::datapack::dynamic_registry_loader::json_to_nbt_tag, server::AdditionalDimension,
+};
 use pumpkin_data::{
     Block, biome_registry,
-    dimension::Dimension,
+    dimension::{BedRule, BedRuleOption, Dimension},
     material_rule::MaterialRule,
     noise_router::BaseNoiseRouters,
     noise_settings::NoiseSettings,
@@ -11,7 +13,7 @@ use pumpkin_data::{
 use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
-    worldgen::{DimensionDefinition, mining_dimensions},
+    worldgen::{BedRuleChoice, DimensionDefinition, DimensionProperties, mining_dimensions},
 };
 use pumpkin_nbt::{Nbt, NbtCompound};
 use pumpkin_util::math::int_provider::IntProvider;
@@ -123,13 +125,12 @@ pub(super) fn load(
             has_mining: false,
         });
     }
-    let base = Registry::get_synced(CURRENT_MC_VERSION)
+    let registry = Registry::get_synced(CURRENT_MC_VERSION)
         .into_iter()
         .find(|registry| registry.registry_id == "minecraft:dimension_type")
         .ok_or("Falta el registro Java de tipos de dimensión")?
-        .registry_entries
-        .len();
-    let mut next_type = base;
+        .registry_entries;
+    let mut next_type = registry.len();
     let entries = definitions
         .into_iter()
         .map(|definition| {
@@ -150,6 +151,8 @@ pub(super) fn load(
                     registry_entry: None,
                 });
             };
+            let vanilla = Dimension::from_name(&definition.name).cloned();
+            let vanilla_dragon_fight = vanilla.as_ref() == Some(&Dimension::THE_END);
             let infiniburn = match properties.infiniburn.as_str() {
                 "#minecraft:infiniburn_overworld" => "#minecraft:infiniburn_overworld",
                 "#minecraft:infiniburn_nether" => "#minecraft:infiniburn_nether",
@@ -170,7 +173,7 @@ pub(super) fn load(
                 || !(0.0..=1.0).contains(&properties.ambient_light)
                 || !(0..=15).contains(&properties.monster_spawn_light_level)
                 || properties.monster_spawn_block_light_limit > 15
-                || properties.has_ender_dragon_fight
+                || properties.has_ender_dragon_fight != vanilla_dragon_fight
             {
                 return Err(
                     format!("{}: ajustes de dimensión fuera del perfil", definition.name).into(),
@@ -188,7 +191,7 @@ pub(super) fn load(
             tag.put_int("height", properties.height);
             tag.put_int("logical_height", properties.logical_height);
             tag.put_float("ambient_light", properties.ambient_light);
-            tag.put_string("infiniburn", properties.infiniburn);
+            tag.put_string("infiniburn", properties.infiniburn.clone());
             tag.put_int(
                 "monster_spawn_light_level",
                 properties.monster_spawn_light_level,
@@ -198,8 +201,49 @@ pub(super) fn load(
                 i32::from(properties.monster_spawn_block_light_limit),
             );
 
-            let id = u8::try_from(next_type)?;
-            next_type += 1;
+            let id = if let Some(vanilla) = &vanilla {
+                let slot = registry
+                    .iter()
+                    .position(|entry| entry.entry_id == generator.dimension_type)
+                    .ok_or_else(|| {
+                        format!(
+                            "tipo vanilla {} ausente del registro Java",
+                            generator.dimension_type
+                        )
+                    })?;
+                if usize::from(vanilla.id) != slot {
+                    return Err(format!(
+                        "ID de dimensión fuera del registro Java {}",
+                        generator.dimension_type
+                    )
+                    .into());
+                }
+                vanilla.id
+            } else {
+                let id = u8::try_from(next_type)?;
+                next_type += 1;
+                id
+            };
+            let mut dimension = Dimension {
+                id,
+                minecraft_name: definition.name.leak(),
+                min_y: properties.min_y,
+                height: properties.height,
+                logical_height: properties.logical_height,
+                coordinate_scale: properties.coordinate_scale,
+                has_skylight: properties.has_skylight,
+                has_ceiling: properties.has_ceiling,
+                infiniburn,
+                ambient_light: properties.ambient_light,
+                monster_spawn_light_level: IntProvider::Constant(
+                    properties.monster_spawn_light_level,
+                ),
+                monster_spawn_block_light_limit: properties.monster_spawn_block_light_limit,
+                timelines: None,
+                ..vanilla.unwrap_or(Dimension::OVERWORLD)
+            };
+            write_dimension_metadata(&properties, &mut dimension, &mut tag)
+                .map_err(|error| format!("{}: {error}", dimension.minecraft_name))?;
             let registry_entry = RegistryEntryData {
                 entry_id: generator.dimension_type.clone(),
                 data: Some(
@@ -210,24 +254,7 @@ pub(super) fn load(
                 ),
             };
             Ok(AdditionalDimension {
-                dimension: Dimension {
-                    id,
-                    minecraft_name: definition.name.leak(),
-                    min_y: properties.min_y,
-                    height: properties.height,
-                    logical_height: properties.logical_height,
-                    coordinate_scale: properties.coordinate_scale,
-                    has_skylight: properties.has_skylight,
-                    has_ceiling: properties.has_ceiling,
-                    infiniburn,
-                    ambient_light: properties.ambient_light,
-                    monster_spawn_light_level: IntProvider::Constant(
-                        properties.monster_spawn_light_level,
-                    ),
-                    monster_spawn_block_light_limit: properties.monster_spawn_block_light_limit,
-                    timelines: None,
-                    ..Dimension::OVERWORLD
-                },
+                dimension,
                 generator,
                 registry_entry: Some(registry_entry),
             })
@@ -240,11 +267,135 @@ pub(super) fn load(
     })
 }
 
+fn write_dimension_metadata(
+    properties: &DimensionProperties,
+    dimension: &mut Dimension,
+    tag: &mut NbtCompound,
+) -> Result<()> {
+    dimension.has_fixed_time = properties.has_fixed_time.unwrap_or(false);
+    if let Some(fixed) = properties.has_fixed_time {
+        tag.put_bool("has_fixed_time", fixed);
+    }
+    for (key, value, valid) in [
+        (
+            "skybox",
+            &properties.skybox,
+            &["end", "none", "overworld"][..],
+        ),
+        (
+            "default_clock",
+            &properties.default_clock,
+            &["minecraft:overworld", "minecraft:the_end"],
+        ),
+        (
+            "timelines",
+            &properties.timelines,
+            &[
+                "#minecraft:in_overworld",
+                "#minecraft:in_end",
+                "#minecraft:in_nether",
+            ],
+        ),
+    ] {
+        if let Some(value) = value {
+            if !valid.contains(&value.as_str()) {
+                return Err(format!("{key} fuera del contrato de dimensión {value}").into());
+            }
+            tag.put_string(key, value.clone());
+        }
+    }
+    dimension.timelines = properties.timelines.clone().map(|value| &*value.leak());
+    if let Some(attributes) = &properties.attributes {
+        for (color, field) in [
+            (&attributes.sky_color, &mut dimension.sky_color),
+            (&attributes.fog_color, &mut dimension.fog_color),
+            (
+                &attributes.ambient_light_color,
+                &mut dimension.ambient_light_color,
+            ),
+            (&attributes.sky_light_color, &mut dimension.sky_light_color),
+        ] {
+            if let Some(raw) = color {
+                *field = Some(i32::from_str_radix(
+                    raw.strip_prefix('#')
+                        .filter(|color| color.len() == 6)
+                        .ok_or("se requiere un color RGB hexadecimal")?,
+                    16,
+                )?);
+            }
+        }
+        if let Some(factor) = attributes.sky_light_factor {
+            if !(0.0..=1.0).contains(&factor) {
+                return Err("sky_light_factor fuera del rango de dimensión".into());
+            }
+            dimension.sky_light_factor = Some(factor);
+        }
+        if let Some(anchor) = attributes.respawn_anchor_works {
+            dimension.respawn_anchor_works = anchor;
+        }
+        if let Some(rule) = &attributes.bed_rule {
+            let option = |choice| match choice {
+                BedRuleChoice::Always => BedRuleOption::Always,
+                BedRuleChoice::WhenDark => BedRuleOption::WhenDark,
+                BedRuleChoice::Never => BedRuleOption::Never,
+            };
+            dimension.bed_rule = BedRule {
+                can_sleep: option(rule.can_sleep),
+                can_set_spawn: option(rule.can_set_spawn),
+                explodes: rule.explodes,
+            };
+        }
+        tag.put(
+            "attributes",
+            json_to_nbt_tag(&serde_json::to_value(attributes)?),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pumpkin_world::world_info::{WorldGenSettings, data_files};
     use serde_json::json;
+
+    #[test]
+    fn replaces_the_end_type_without_allocating_a_new_id() {
+        let definition = DimensionDefinition {
+            name: "minecraft:the_end".into(),
+            type_name: "minecraft:the_end".into(),
+            generator: json!({
+                "type": "minecraft:noise",
+                "settings": "minecraft:end",
+                "biome_source": {"type": "minecraft:fixed", "biome": "minecraft:the_void"}
+            }),
+            properties: Some(serde_json::from_value(json!({
+                "min_y": 0, "height": 384, "logical_height": 384, "coordinate_scale": 1.0,
+                "has_skylight": true, "has_ceiling": false, "ambient_light": 0.1,
+                "has_ender_dragon_fight": true, "has_fixed_time": true,
+                "infiniburn": "#minecraft:infiniburn_end", "monster_spawn_light_level": 15,
+                "monster_spawn_block_light_limit": 0, "skybox": "end",
+                "default_clock": "minecraft:the_end", "timelines": "#minecraft:in_end",
+                "attributes": {
+                    "minecraft:visual/fog_color": "#121316",
+                    "minecraft:gameplay/bed_rule": {"can_sleep": "never", "can_set_spawn": "never", "explodes": true}
+                }
+            })).unwrap()),
+        };
+        let loaded = load(None, vec![definition], &BTreeMap::new()).unwrap();
+        let [end] = loaded.entries.as_slice() else {
+            panic!("expected one replacement")
+        };
+        assert_eq!(end.dimension.id, Dimension::THE_END.id);
+        assert_eq!(end.dimension.height, 384);
+        assert_eq!(end.dimension.fog_color, Some(0x121316));
+        assert!(end.dimension.has_fixed_time && end.dimension.bed_rule.explodes);
+        assert_eq!(end.dimension.timelines, Some("#minecraft:in_end"));
+        assert_eq!(
+            end.registry_entry.as_ref().unwrap().entry_id,
+            "minecraft:the_end"
+        );
+    }
 
     #[test]
     fn round_trips_climate_points_and_rejects_invalid_ranges() {

@@ -47,6 +47,7 @@ pub struct DimensionDefinition {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DimensionProperties {
     pub min_y: i32,
     pub height: i32,
@@ -60,6 +61,113 @@ pub struct DimensionProperties {
     pub infiniburn: String,
     pub monster_spawn_light_level: i32,
     pub monster_spawn_block_light_limit: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_fixed_time: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skybox: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_clock: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timelines: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<DimensionAttributes>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DimensionAttributes {
+    #[serde(
+        rename = "minecraft:visual/sky_color",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sky_color: Option<String>,
+    #[serde(
+        rename = "minecraft:visual/fog_color",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fog_color: Option<String>,
+    #[serde(
+        rename = "minecraft:visual/ambient_light_color",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ambient_light_color: Option<String>,
+    #[serde(
+        rename = "minecraft:visual/sky_light_color",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sky_light_color: Option<String>,
+    #[serde(
+        rename = "minecraft:visual/sky_light_factor",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sky_light_factor: Option<f32>,
+    #[serde(
+        rename = "minecraft:gameplay/bed_rule",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bed_rule: Option<DimensionBedRule>,
+    #[serde(
+        rename = "minecraft:gameplay/respawn_anchor_works",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub respawn_anchor_works: Option<bool>,
+    #[serde(
+        rename = "minecraft:audio/ambient_sounds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ambient_sounds: Option<AmbientSounds>,
+    #[serde(
+        rename = "minecraft:audio/background_music",
+        skip_serializing_if = "Option::is_none"
+    )]
+    background_music: Option<BackgroundMusic>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DimensionBedRule {
+    pub can_sleep: BedRuleChoice,
+    pub can_set_spawn: BedRuleChoice,
+    pub explodes: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BedRuleChoice {
+    Always,
+    WhenDark,
+    Never,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AmbientSounds {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mood: Option<AmbientMood>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AmbientMood {
+    block_search_extent: u8,
+    offset: f64,
+    sound: String,
+    tick_delay: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BackgroundMusic {
+    default: Music,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Music {
+    max_delay: u32,
+    min_delay: u32,
+    replace_current_music: bool,
+    sound: String,
 }
 
 #[derive(Deserialize)]
@@ -96,7 +204,28 @@ pub fn mining_dimensions(jar: &Path) -> Result<Vec<DimensionDefinition>> {
                 );
             }
             let entry = format!("data/{NAMESPACE}/dimension_type/{type_path}.json");
-            let properties = read_json(&mut archive, &entry)?;
+            let mut original: Value = read_json(&mut archive, &entry)?;
+            original
+                .as_object_mut()
+                .ok_or("tipo de dimensión minera inválido")?
+                .retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "min_y"
+                            | "height"
+                            | "logical_height"
+                            | "coordinate_scale"
+                            | "has_skylight"
+                            | "has_ceiling"
+                            | "has_ender_dragon_fight"
+                            | "ambient_light"
+                            | "infiniburn"
+                            | "monster_spawn_light_level"
+                            | "monster_spawn_block_light_limit"
+                    )
+                });
+            let properties =
+                serde_json::from_value(original).map_err(|error| format!("{entry}: {error}"))?;
             Ok(DimensionDefinition {
                 name: name.to_owned(),
                 type_name: definition.type_name,

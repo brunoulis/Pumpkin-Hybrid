@@ -1,0 +1,46 @@
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -300,7 +300,13 @@
+         let mut additional_dimension_types = Vec::with_capacity(additional_dimensions.len());
+         for additional in additional_dimensions {
+             if let Some(registry_entry) = additional.registry_entry {
+-                dimensions.push(additional.dimension);
++                if let Some(existing) = dimensions.iter_mut().find(|entry| {
++                    entry.minecraft_name == additional.dimension.minecraft_name
++                }) {
++                    *existing = additional.dimension;
++                } else {
++                    dimensions.push(additional.dimension);
++                }
+                 additional_dimension_types.push(registry_entry);
+             }
+         }
+diff --git a/crates/pumpkin-core/src/net/java/login/known_packs.rs b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+--- a/crates/pumpkin-core/src/net/java/login/known_packs.rs
++++ b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+@@ -16,14 +16,18 @@
+             .iter_mut()
+             .find(|reg| reg.registry_id == "minecraft:dimension_type")
+         {
+-            dimensions
+-                .registry_entries
+-                .extend(server.additional_dimension_types.iter().map(|entry| {
+-                    pumpkin_data::registry::RegistryEntryData {
++            for entry in &server.additional_dimension_types {
++                if let Some(existing) = dimensions.registry_entries.iter_mut().find(|candidate| {
++                    candidate.entry_id == entry.entry_id
++                }) {
++                    existing.data = entry.data.clone();
++                } else {
++                    dimensions.registry_entries.push(pumpkin_data::registry::RegistryEntryData {
+                         entry_id: entry.entry_id.clone(),
+                         data: entry.data.clone(),
+-                    }
+-                }));
++                    });
++                }
++            }
+         }
+         if let Some(biomes) = registry
+             .iter_mut()

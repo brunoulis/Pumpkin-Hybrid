@@ -131,7 +131,10 @@ fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
         && (namespace != "minecraft"
             || matches!(
                 (kind, key),
-                ("dimension", "overworld" | "the_nether" | "the_end")
+                (
+                    "dimension" | "dimension_type",
+                    "overworld" | "the_nether" | "the_end"
+                )
             ))
         && identifier_segment(namespace)
         && identifier_segment(key))
@@ -345,25 +348,20 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             _ => Err("se requiere un generador minecraft:flat o minecraft:noise".into()),
         }
         .map_err(|error| format!("{entry}: {error}"))?;
-        let properties = if name.starts_with("minecraft:") {
-            if definition.type_name != name {
-                return Err(format!("{entry}: se requiere el tipo original {name}").into());
+        let vanilla = name.starts_with("minecraft:");
+        if vanilla && definition.type_name != name {
+            return Err(format!("{entry}: se requiere el tipo original {name}").into());
+        }
+        let properties = match types.remove(&definition.type_name) {
+            Some(type_path) if vanilla || !definition.type_name.starts_with("minecraft:") => {
+                Some(read_json(&mut archive, &type_path)?)
             }
-            None
-        } else {
-            let type_path = types.remove(&definition.type_name).ok_or_else(|| {
-                format!(
-                    "{entry}: se requiere un tipo de dimensión propio y exclusivo en el mismo JAR ({})",
-                    definition.type_name
-                )
-            })?;
-            let properties: Value = read_json(&mut archive, &type_path)?;
-            validate_dimension_properties(&properties)
-                .map_err(|error| format!("{type_path}: {error}"))?;
-            Some(
-                serde_json::from_value(properties)
-                    .map_err(|error| format!("{type_path}: {error}"))?,
+            None if vanilla => None,
+            _ => return Err(format!(
+                "{entry}: se requiere un tipo de dimensión propio y exclusivo en el mismo JAR ({})",
+                definition.type_name
             )
+            .into()),
         };
         result.dimensions.push(DimensionDefinition {
             name,
@@ -467,29 +465,6 @@ fn validate_climate_biomes(biomes: &Value) -> Result<()> {
             return Err(
                 format!("biome_source.biomes[{index}]: se requiere un bioma y parameters").into(),
             );
-        }
-    }
-    Ok(())
-}
-
-fn validate_dimension_properties(properties: &Value) -> Result<()> {
-    let fields = properties.as_object().ok_or("tipo de dimensión inválido")?;
-    for key in fields.keys() {
-        if !matches!(
-            key.as_str(),
-            "min_y"
-                | "height"
-                | "logical_height"
-                | "coordinate_scale"
-                | "has_skylight"
-                | "has_ceiling"
-                | "has_ender_dragon_fight"
-                | "ambient_light"
-                | "infiniburn"
-                | "monster_spawn_light_level"
-                | "monster_spawn_block_light_limit"
-        ) {
-            return Err(format!("propiedad de dimensión {key} fuera del contrato").into());
         }
     }
     Ok(())

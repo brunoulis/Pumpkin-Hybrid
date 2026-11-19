@@ -1004,6 +1004,7 @@ mod tests {
             for (path, data) in [
                 ("fabric.mod.json", r#"{"schemaVersion":1,"id":"end_terrain","version":"1.0","depends":{"minecraft":"26.3"}}"#.to_owned()),
                 ("data/minecraft/dimension/the_end.json", format!(r#"{{"type":"{dimension_type}","generator":{{"type":"minecraft:noise","settings":"minecraft:end","biome_source":{{"type":"minecraft:fixed","biome":"minecraft:the_void"}}}}}}"#)),
+                ("data/minecraft/dimension_type/the_end.json", r##"{"ambient_light":0.1,"attributes":{"minecraft:visual/fog_color":"#181318"},"coordinate_scale":1.0,"default_clock":"minecraft:the_end","has_ceiling":false,"has_ender_dragon_fight":true,"has_fixed_time":true,"has_skylight":true,"height":384,"infiniburn":"#minecraft:infiniburn_end","logical_height":384,"min_y":0,"monster_spawn_block_light_limit":0,"monster_spawn_light_level":15,"skybox":"end","timelines":"#minecraft:in_end"}"##.to_owned()),
             ] {
                 jar.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
                 jar.write_all(data.as_bytes()).unwrap();
@@ -1015,6 +1016,11 @@ mod tests {
         let plan = profile.resolve(scratch.path(), None, false).unwrap();
         assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
         assert_eq!(plan.fabric_mods[0].id, "end_terrain");
+        let worldgen = fabric_worldgen(&jar_path).unwrap().unwrap();
+        assert_eq!(
+            worldgen.dimensions[0].properties.as_ref().unwrap().height,
+            384
+        );
 
         let duplicate = mods.join("duplicate.jar");
         fs::copy(&jar_path, &duplicate).unwrap();

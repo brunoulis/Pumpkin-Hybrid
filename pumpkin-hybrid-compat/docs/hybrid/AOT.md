@@ -811,3 +811,15 @@ Fabric Loader 0.20.1 sobre Java 25 y Pumpkin coincidieron en 286.716 estados de 
 | `end_spline.jar` | `26301c275092f5073abff67eace14bf7839af38720649a105c584091e9ad8fba` |
 
 El JAR publicado todavía se rechaza en `data/c/worldgen/biome_colors.json`. Sus definiciones del End, biomas y elementos de generación siguen pendientes de integrar en el perfil.
+
+## Tipos de dimensión vanilla en JARs Fabric
+
+Un JAR que sustituye una dimensión vanilla puede aportar su tipo con el mismo identificador. El host conserva la ruta del mundo y reemplaza los datos del registro Java en su posición original. La definición forma parte de la huella que el host comprueba al reabrir el guardado. El contrato incluye tamaño, luz, atributos de color, reglas de camas y anclas, audio ambiental y referencias a relojes y líneas de tiempo vanilla admitidas.
+
+La prueba usó el tipo de dimensión del End de Nullscape 2.0.1 con generadores y biomas de prueba. El cliente instrumentado de Minecraft Java 26.3 confirmó el ID numérico 2, altura y altura lógica 384, `min_y=0`, luz ambiente de 0,1, tiempo fijo y cielo del End. También recibió bloques por encima de Y=255. Las superficies del End estuvieron en Y=305 y el primer bloque de aire en Y=306 en las dos posiciones comparadas. La dimensión adicional conservó sus alturas de 231 y 40 como primer Y de aire según la posición.
+
+Fabric Loader 0.20.1 con Java 25 y Pumpkin coincidieron en 352.252 estados de bloque repartidos en cuatro chunks Anvil con semilla 881. La comparación excluyó los cuatro bloques de diamante colocados durante la partida. Pumpkin recuperó los cuatro al reiniciar, reutilizó el ELF de FreshGreeting con `PATH` vacío y funcionó sin JVM. Cambiar la luz ambiente del tipo en una copia del mundo rechazó la apertura y conservó intactos los SHA-256 de sus 52 archivos. El host también reabrió un guardado del perfil anterior con sus huellas originales.
+
+El tipo declarativo original tiene SHA-256 `8bd10252c39f8b839b65e4d1e0833dfede8f56b6c60ceab875214e90a209f16b`. El JAR de prueba que lo empaquetó con el generador tiene SHA-256 `679b564fea2fa67b275c6a48de32554273b306a1de92f8b0a0c7bdc7caaffd5c`. Para los demás JAR del ensayo se reutilizaron los artefactos de la prueba de reglas de material.
+
+La integración del tipo está en un parche versionado dentro del workspace de compatibilidad. El script de construcción lo aplica en el checkout aislado del motor. El JAR completo de Nullscape aún requiere los ajustes de ruido vanilla sustituidos, sus biomas y más registros de generación.
