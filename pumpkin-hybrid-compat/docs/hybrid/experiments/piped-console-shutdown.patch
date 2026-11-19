@@ -1,0 +1,30 @@
+From 919cac17f50dd654223154abf4374a8903975a13 Mon Sep 17 00:00:00 2001
+From: White Suites <98481741+wsuites@users.noreply.github.com>
+Date: Sat, 31 Oct 2026 01:27:30 -0500
+Subject: [PATCH] fix(console): stop the piped console reader when the server
+ stops (#4325)
+
+
+diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
+index 4e19f739c..597cf1e2c 100644
+--- a/crates/pumpkin-core/src/lib.rs
++++ b/crates/pumpkin-core/src/lib.rs
+@@ -808,9 +808,15 @@ fn setup_stdin_console(server: &Arc<Server>) {
+     });
+     let server_clone = server.clone();
+     server.spawn_task(async move {
+-        while !SHOULD_STOP.load(Ordering::Relaxed)
+-            && let Some(command) = rx.recv().await
+-        {
++        while !SHOULD_STOP.load(Ordering::Relaxed) {
++            // stdin may never reach EOF (a pipe), so stopping must wake this up too
++            let command = select! {
++                command = rx.recv() => command,
++                () = STOP_INTERRUPT.cancelled() => None,
++            };
++            let Some(command) = command else {
++                break;
++            };
+             let mut event = ServerCommandEvent::new(command.clone());
+             server_clone
+                 .plugin_manager

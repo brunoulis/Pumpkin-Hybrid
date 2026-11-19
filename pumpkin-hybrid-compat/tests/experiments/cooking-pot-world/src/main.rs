@@ -55,6 +55,7 @@ struct FixturePot {
     nbt: Mutex<NbtCompound>,
     inventory_action: Mutex<()>,
     comparator_dirty: AtomicBool,
+    tick_error_reported: AtomicBool,
 }
 
 impl BlockEntity for FixturePot {
@@ -68,6 +69,7 @@ impl BlockEntity for FixturePot {
             nbt: Mutex::new(nbt.clone()),
             inventory_action: Mutex::default(),
             comparator_dirty: AtomicBool::new(true),
+            tick_error_reported: AtomicBool::new(false),
         }
     }
 
@@ -129,27 +131,38 @@ impl BlockEntity for FixturePot {
             .get()
             .expect("cooking runtime prepared before the world");
         let _action = self.inventory_action.lock().unwrap();
-        let update = runtime
-            .pot
-            .tick_nbt(
-                &mut self.nbt.lock().unwrap(),
-                heated,
-                &runtime.recipes,
-                |tag, id| match tag {
-                    "c:crops/rice" => runtime.rice_tag.iter().any(|rice| rice == id),
-                    "minecraft:mushrooms" => {
-                        matches!(id, "minecraft:red_mushroom" | "minecraft:brown_mushroom")
-                    }
-                    _ => false,
-                },
-                |id| {
-                    Item::from_registry_key(id).map(|item| aot::PotItem {
-                        stack_limit: ItemStack::new(1, item).get_max_stack_size(),
-                        remainder: pot_loot::rice_remainder(id),
-                    })
-                },
-            )
-            .expect("verified cooking fixture");
+        let update = runtime.pot.tick_nbt(
+            &mut self.nbt.lock().unwrap(),
+            heated,
+            &runtime.recipes,
+            |tag, id| match tag {
+                "c:crops/rice" => runtime.rice_tag.iter().any(|rice| rice == id),
+                "minecraft:mushrooms" => {
+                    matches!(id, "minecraft:red_mushroom" | "minecraft:brown_mushroom")
+                }
+                _ => false,
+            },
+            |id| {
+                Item::from_registry_key(id).map(|item| aot::PotItem {
+                    stack_limit: ItemStack::new(1, item).get_max_stack_size(),
+                    remainder: pot_loot::rice_remainder(id),
+                })
+            },
+        );
+        let update = match update {
+            Ok(update) => {
+                if self.tick_error_reported.load(Ordering::Relaxed) {
+                    self.tick_error_reported.store(false, Ordering::Relaxed);
+                }
+                update
+            }
+            Err(error) => {
+                if !self.tick_error_reported.swap(true, Ordering::Relaxed) {
+                    tracing::warn!("Olla en {}: {error}", self.position);
+                }
+                return;
+            }
+        };
         if update.inventory_changed {
             self.comparator_dirty.store(true, Ordering::Relaxed);
         }
@@ -388,7 +401,7 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--reload] [--serve <puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--reload | --play] [--serve <puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
         args.next();
@@ -419,6 +432,7 @@ async fn main() -> Result<()> {
         None
     };
     let reload = args.next_if(|arg| arg == "--reload").is_some();
+    let play = !reload && args.next_if(|arg| arg == "--play").is_some();
     let port = match args.next() {
         None => None,
         Some(flag) if flag == "--serve" => {
@@ -435,8 +449,21 @@ async fn main() -> Result<()> {
         }
         _ => return Err(usage.into()),
     };
-    if port.is_none() && (bukkit_jar.is_some() || blocker_jar.is_some() || teleport_jar.is_some()) {
+    if port.is_none()
+        && (play || bukkit_jar.is_some() || blocker_jar.is_some() || teleport_jar.is_some())
+    {
         return Err(usage.into());
+    }
+    let mut config = PumpkinConfig::load(&std::env::current_dir()?);
+    if !play {
+        config.basic.default_level_name = "cooking-pot-test-world".into();
+        config.basic.allow_end = false;
+        config.basic.allow_nether = false;
+    }
+    let _world_lock = serve::prepare_world(&config.basic, (!play).then_some(reload))?;
+    use pumpkin_config::chunk::ChunkConfig;
+    if !play || !matches!(config.advanced.world.chunk, ChunkConfig::Anvil(_)) {
+        config.advanced.world.chunk = ChunkConfig::Anvil(Default::default());
     }
     let pot = aot::prepare_cooking_pot(&jar, Path::new(".aot-cache"))?;
     println!(
@@ -493,22 +520,17 @@ async fn main() -> Result<()> {
     register_dynamic_block_entities(entities)?;
     Block::freeze_dynamic_registry();
 
-    let mut config = PumpkinConfig::load(&std::env::current_dir()?);
-    config.basic.default_level_name = "cooking-pot-test-world".into();
-    let world_path = config.basic.get_world_path();
-    if reload != world_path.exists() {
-        return Err(format!("Estado inesperado del directorio {}", world_path.display()).into());
-    }
-    config.basic.allow_end = false;
-    config.basic.allow_nether = false;
-    config.advanced.world.chunk = pumpkin_config::chunk::ChunkConfig::Anvil(Default::default());
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);
     if let Some(port) = port {
+        serve::stop_on_signal()?;
         return serve::run(
             config,
-            block,
-            generator,
+            (!play).then_some(serve::Demo {
+                block,
+                generator,
+                reload,
+            }),
             serve::Extensions {
                 bukkit: bukkit_jar,
                 clumps: clumps_jar,
@@ -517,7 +539,6 @@ async fn main() -> Result<()> {
                 generator: generator_jar,
             },
             port,
-            reload,
         )
         .await;
     }

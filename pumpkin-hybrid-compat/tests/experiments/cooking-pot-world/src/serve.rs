@@ -1,8 +1,8 @@
-use pumpkin_config::PumpkinConfig;
+use pumpkin_config::{BasicConfiguration, PumpkinConfig};
 use pumpkin_core::block::entities::dynamic_block_entity_ids;
 use pumpkin_core::data::VanillaData;
 use pumpkin_core::plugin::loader::PluginLoader;
-use pumpkin_core::world::BlockFlags;
+use pumpkin_core::world::{BlockFlags, World};
 use pumpkin_core::{PumpkinServer, net::java::install_fabric_registry_payload};
 use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
 use pumpkin_data::{Block, BlockId};
@@ -13,7 +13,10 @@ use pumpkin_hybrid_compat::{
 };
 use pumpkin_nbt::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_world::chunk::io::converter::{RegionFormat, parse_region_file_name};
 use std::{
+    fs::{self, File, OpenOptions, TryLockError},
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -30,13 +33,140 @@ pub struct Extensions {
     pub generator: Option<PathBuf>,
 }
 
+pub struct Demo {
+    pub block: &'static Block,
+    pub generator: Option<&'static Block>,
+    pub reload: bool,
+}
+
+pub fn prepare_world(config: &BasicConfiguration, demo_reload: Option<bool>) -> Result<File> {
+    let world = config.get_world_path();
+    fs::create_dir_all(&world)?;
+    let path = world.join(".pumpkin-hybrid.lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Err(format!(
+                "{}: el mundo ya está abierto en Pumpkin Hybrid",
+                world.display()
+            )
+            .into());
+        }
+        Err(TryLockError::Error(error)) => {
+            return Err(format!("{}: {error}", path.display()).into());
+        }
+    }
+    check_anvil_world(&world, config)?;
+    let has_level = world.join("level.dat").try_exists()?;
+    let profile = world.join(".pumpkin-hybrid-fabric-26.3");
+    let owned = profile.try_exists()?;
+    match demo_reload {
+        None if has_level && !owned => {
+            return Err(format!(
+                "{}: mundo externo al perfil. Selecciona un directorio nuevo en default_level_name.",
+                world.display()
+            ).into());
+        }
+        None if !owned => {
+            File::create_new(profile)?;
+        }
+        Some(reload) if owned || reload != has_level => {
+            return Err(format!("Estado inesperado del mundo {}", world.display()).into());
+        }
+        _ => {}
+    }
+    Ok(lock)
+}
+
+pub fn stop_on_signal() -> Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        pumpkin_core::stop_server();
+    });
+    Ok(())
+}
+
+fn check_anvil_world(world: &Path, config: &BasicConfiguration) -> Result<()> {
+    let has_level = world.join("level.dat").try_exists()?;
+    if !has_level
+        && (world.join("level.dat_old").try_exists()?
+            || world
+                .join("data/minecraft/world_gen_settings.dat")
+                .try_exists()?)
+    {
+        return Err(missing_level(world));
+    }
+    // Match Pumpkin's canonical layout and its fallbacks before it can convert and remove regions.
+    for (enabled, name, legacy) in [
+        (true, "overworld", ""),
+        (config.allow_nether, "the_nether", "DIM-1"),
+        (config.allow_end, "the_end", "DIM1"),
+    ] {
+        if !enabled {
+            continue;
+        }
+        let canonical = world.join("dimensions").join("minecraft").join(name);
+        let legacy = world.join(legacy);
+        let dimension = if !canonical.try_exists()? && legacy.join("region").try_exists()? {
+            legacy
+        } else {
+            canonical
+        };
+        for storage in ["region", "entities"] {
+            let folder = dimension.join(storage);
+            let entries = match fs::read_dir(&folder) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("{}: {error}", folder.display()).into()),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let Some((_, format)) = entry.file_name().to_str().and_then(parse_region_file_name)
+                else {
+                    continue;
+                };
+                if format != RegionFormat::Anvil {
+                    return Err(format!(
+                        "{}: formato {}. El perfil Fabric 26.3 abre mundos Anvil.",
+                        entry.path().display(),
+                        format.name()
+                    )
+                    .into());
+                }
+                if !has_level {
+                    return Err(missing_level(world));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn missing_level(world: &Path) -> Box<dyn std::error::Error> {
+    format!(
+        "{}: falta level.dat en un mundo existente. Restaura los metadatos del mundo antes de arrancar.",
+        world.display()
+    ).into()
+}
+
 pub async fn run(
     mut config: PumpkinConfig,
-    block: &'static Block,
-    generator: Option<&'static Block>,
+    demo: Option<Demo>,
     extensions: Extensions,
     port: u16,
-    reload: bool,
 ) -> Result<()> {
     let check_enabled = |name: &str| {
         if !config.advanced.plugins.enabled
@@ -54,6 +184,7 @@ pub async fn run(
     };
     let cache = Path::new(".aot-cache");
     let mut loaders = Vec::new();
+    let has_generator = extensions.generator.is_some();
     if let Some(jar) = extensions.generator {
         let loader = super::reborn_payload::loader(jar.canonicalize()?);
         check_enabled(loader.name())?;
@@ -85,7 +216,7 @@ pub async fn run(
         check_enabled("Clumps")?;
         super::clumps::install(&jar, cache)?;
     }
-    let payload = registry_payload(generator.is_some())?;
+    let payload = registry_payload(has_generator)?;
     println!(
         "Fabric registry payload from Pumpkin ({} bytes)",
         payload.len()
@@ -117,46 +248,57 @@ pub async fn run(
     for loader in loaders {
         loader.activate(&app).await?;
     }
-    let world = load_test_chunk(&app.server).await;
-    if !reload {
-        for x in 0..=5 {
-            for z in 2..=5 {
-                world.set_block_state(
-                    &BlockPos::new(x, 149, z),
-                    Block::STONE.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
-            }
-        }
-        add_pot(&world, block, 1, true, 99);
-        add_pot(&world, block, 3, false, 9);
-        let pos = place_pot(&world, block, 5, false);
-        let mut inventory = NbtCompound::new();
-        inventory.put_list(
-            "Items",
-            vec![
-                fixture_stack(0, "farmersdelight:rice", 62),
-                fixture_stack(6, "farmersdelight:cooked_rice", 1),
-                fixture_stack(7, "minecraft:bowl", 62),
-                fixture_stack(8, "farmersdelight:cooked_rice", 2),
-            ],
-        );
-        let mut container = NbtCompound::new();
-        container.put_string("id", "minecraft:glass_bottle".into());
-        container.put_int("count", 1);
-        let mut nbt = NbtCompound::new();
-        nbt.put_compound("Inventory", inventory);
-        nbt.put_compound("Container", container);
-        write_fixture_pot(&world, pos, nbt);
-        if let Some(generator) = generator {
-            super::generator::seed(&world, generator);
-            super::energy::seed(&world, generator);
-            super::cable::seed_lines(&world, generator);
+    if let Some(demo) = demo {
+        let world = load_test_chunk(&app.server).await;
+        if !demo.reload {
+            seed_demo(&world, demo);
         }
     }
     println!("FABRIC_EXPERIMENT_READY");
     app.start().await;
     Ok(())
+}
+
+fn seed_demo(
+    world: &Arc<World>,
+    Demo {
+        block, generator, ..
+    }: Demo,
+) {
+    for x in 0..=5 {
+        for z in 2..=5 {
+            world.set_block_state(
+                &BlockPos::new(x, 149, z),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+    }
+    add_pot(world, block, 1, true, 99);
+    add_pot(world, block, 3, false, 9);
+    let pos = place_pot(world, block, 5, false);
+    let mut inventory = NbtCompound::new();
+    inventory.put_list(
+        "Items",
+        vec![
+            fixture_stack(0, "farmersdelight:rice", 62),
+            fixture_stack(6, "farmersdelight:cooked_rice", 1),
+            fixture_stack(7, "minecraft:bowl", 62),
+            fixture_stack(8, "farmersdelight:cooked_rice", 2),
+        ],
+    );
+    let mut container = NbtCompound::new();
+    container.put_string("id", "minecraft:glass_bottle".into());
+    container.put_int("count", 1);
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("Inventory", inventory);
+    nbt.put_compound("Container", container);
+    write_fixture_pot(world, pos, nbt);
+    if let Some(generator) = generator {
+        super::generator::seed(world, generator);
+        super::energy::seed(world, generator);
+        super::cable::seed_lines(world, generator);
+    }
 }
 
 fn registry_payload(has_generator: bool) -> Result<Vec<u8>> {
@@ -213,4 +355,93 @@ fn registry_payload(has_generator: bool) -> Result<Vec<u8>> {
         entries: &component_ids,
     });
     encode(&registries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_accepts_anvil_and_rejects_regions_pumpkin_would_convert() {
+        let world = tempfile::tempdir().unwrap();
+        let mut config = BasicConfiguration {
+            default_level_name: world.path().display().to_string(),
+            allow_nether: false,
+            ..Default::default()
+        };
+        let overworld = world.path().join("region");
+        let nether = world.path().join("dimensions/minecraft/the_nether/region");
+        fs::create_dir_all(&overworld).unwrap();
+        fs::create_dir_all(&nether).unwrap();
+        fs::write(world.path().join("level.dat"), b"metadata").unwrap();
+        fs::write(overworld.join("r.0.0.mca"), b"anvil").unwrap();
+        let foreign = nether.join("r.0.0.pump");
+        fs::write(&foreign, b"pump").unwrap();
+        check_anvil_world(world.path(), &config).unwrap();
+
+        config.allow_nether = true;
+        let error = check_anvil_world(world.path(), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("r.0.0.pump: formato pump"), "{error}");
+        assert_eq!(fs::read(&foreign).unwrap(), b"pump");
+
+        config.allow_nether = false;
+        let legacy = overworld.join("r.-1.1.linear");
+        fs::write(&legacy, b"linear").unwrap();
+        let error = check_anvil_world(world.path(), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("r.-1.1.linear: formato linear"), "{error}");
+        assert_eq!(fs::read(&legacy).unwrap(), b"linear");
+    }
+
+    #[test]
+    fn play_releases_the_exclusive_world_lock_when_stopped() {
+        let world = tempfile::tempdir().unwrap();
+        let config = BasicConfiguration {
+            default_level_name: world.path().display().to_string(),
+            ..Default::default()
+        };
+        let first = prepare_world(&config, None).unwrap();
+        fs::write(world.path().join("level.dat"), b"metadata").unwrap();
+        let error = prepare_world(&config, Some(true)).unwrap_err().to_string();
+        assert!(error.contains("el mundo ya está abierto"), "{error}");
+        drop(first);
+        assert!(prepare_world(&config, None).is_ok());
+        assert!(prepare_world(&config, Some(true)).is_err());
+    }
+
+    #[test]
+    fn play_rejects_a_saved_world_without_level_metadata() {
+        let world = tempfile::tempdir().unwrap();
+        let config = BasicConfiguration::default();
+        let region = world.path().join("region");
+        fs::create_dir(&region).unwrap();
+        let chunk = region.join("r.0.0.mca");
+        fs::write(&chunk, b"existing terrain").unwrap();
+        let error = check_anvil_world(world.path(), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("falta level.dat"), "{error}");
+        assert_eq!(fs::read(&chunk).unwrap(), b"existing terrain");
+        assert!(!world.path().join("level.dat").exists());
+    }
+
+    #[test]
+    fn play_leaves_an_external_saved_world_untouched() {
+        let world = tempfile::tempdir().unwrap();
+        let config = BasicConfiguration {
+            default_level_name: world.path().display().to_string(),
+            ..Default::default()
+        };
+        fs::write(world.path().join("level.dat"), b"foreign metadata").unwrap();
+        let error = prepare_world(&config, None).unwrap_err().to_string();
+        assert!(error.contains("mundo externo al perfil"), "{error}");
+        assert_eq!(
+            fs::read(world.path().join("level.dat")).unwrap(),
+            b"foreign metadata"
+        );
+        assert!(!world.path().join(".pumpkin-hybrid-fabric-26.3").exists());
+    }
 }

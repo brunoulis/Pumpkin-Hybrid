@@ -134,17 +134,22 @@ fn execute() -> Result<()> {
         ["run-content-aot", instance, binary, port, options @ ..] => {
             use std::os::unix::process::CommandExt;
 
-            const USAGE: &str = "Uso: run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload]";
-            let (custom_plugin, reload) = match options {
-                [] => (None, false),
-                ["--reload"] => (None, true),
+            const USAGE: &str = "Uso: run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--demo | --reload]";
+            let (custom_plugin, mode) = match options {
+                [] => (None, Some("--play")),
+                ["--demo"] => (None, None),
+                ["--reload"] => (None, Some("--reload")),
                 ["--bukkit", jar] if !jar.is_empty() && !jar.starts_with("--") => {
-                    (Some(*jar), false)
+                    (Some(*jar), Some("--play"))
                 }
-                ["--bukkit", jar, "--reload"] | ["--reload", "--bukkit", jar]
+                ["--bukkit", jar, mode] | [mode, "--bukkit", jar]
                     if !jar.is_empty() && !jar.starts_with("--") =>
                 {
-                    (Some(*jar), true)
+                    match *mode {
+                        "--demo" => (Some(*jar), None),
+                        "--reload" => (Some(*jar), Some("--reload")),
+                        _ => return Err(USAGE.into()),
+                    }
                 }
                 _ => return Err(USAGE.into()),
             };
@@ -170,9 +175,7 @@ fn execute() -> Result<()> {
             if let Some(teleport) = plan.teleport {
                 process.arg("--teleport-commands").arg(teleport);
             }
-            if reload {
-                process.arg("--reload");
-            }
+            process.args(mode);
             process.args(["--serve", port]);
             return Err(process.exec().into());
         }
@@ -311,7 +314,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | prepare-content-client <directorio-cliente> | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | prepare-content-client <directorio-cliente> | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }
