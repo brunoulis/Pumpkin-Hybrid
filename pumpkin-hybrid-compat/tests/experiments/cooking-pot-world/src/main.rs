@@ -47,6 +47,7 @@ use pumpkin_hybrid_compat::{Result, aot, content_host};
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
 use pumpkin_util::loot_table::parser::parse_loot_table_checked;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_world::generation::structure::template::StructureTemplate;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -571,6 +572,7 @@ async fn run() -> Result<()> {
     let mut block_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
     let mut block_loot_tables = HashMap::new();
+    let mut structure_templates = HashMap::new();
     let mut functions = pumpkin_hybrid_compat::worldgen::FunctionPack::default();
     let mut noise = pumpkin_hybrid_compat::worldgen::NoiseRegistry::default();
     for jar in terrain_jars {
@@ -583,6 +585,16 @@ async fn run() -> Result<()> {
         functions
             .extend(worldgen.functions)
             .map_err(|error| format!("{}: {error}", jar.display()))?;
+        for (id, bytes) in worldgen.structure_templates {
+            StructureTemplate::from_nbt_bytes(&bytes)
+                .map_err(|error| format!("{}: structure_template {id}: {error}", jar.display()))?;
+            if structure_templates
+                .insert(id.clone(), Arc::<[u8]>::from(bytes))
+                .is_some()
+            {
+                return Err(format!("{}: structure_template {id} duplicada", jar.display()).into());
+            }
+        }
         for (id, definition) in worldgen.block_loot_tables {
             let table = parse_loot_table_checked(&definition, &|name| {
                 pumpkin_data::loot_table::get_loot_predicate(name).cloned()
@@ -724,6 +736,7 @@ async fn run() -> Result<()> {
                         .collect(),
                     function_tags,
                     loot_tables: block_loot_tables,
+                    structure_templates,
                 }),
                 generator: generator_jar,
             },

@@ -258,14 +258,21 @@ fn read_json<T: serde::de::DeserializeOwned>(
 }
 
 fn read_resource(archive: &mut ZipArchive<impl Read + Seek>, entry: &str) -> Result<Vec<u8>> {
-    const LIMIT: u64 = 16 * 1024;
+    read_resource_with_limit(archive, entry, 16 * 1024)
+}
+
+fn read_resource_with_limit(
+    archive: &mut ZipArchive<impl Read + Seek>,
+    entry: &str,
+    limit: u64,
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     archive
         .by_name(entry)?
-        .take(LIMIT + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err(format!("{entry}: supera el límite de {LIMIT} bytes").into());
+    if bytes.len() as u64 > limit {
+        return Err(format!("{entry}: supera el límite de {limit} bytes").into());
     }
     Ok(bytes)
 }

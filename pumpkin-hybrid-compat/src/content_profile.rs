@@ -439,6 +439,12 @@ impl ContentProfile {
                         )
                         .chain(
                             worldgen
+                                .structure_templates
+                                .into_keys()
+                                .map(|id| ("structure_template", id)),
+                        )
+                        .chain(
+                            worldgen
                                 .advancements
                                 .into_keys()
                                 .map(|id| ("advancement", id)),
@@ -1285,6 +1291,55 @@ mod tests {
                 .contains("data/travel/advancement/end/visit.json"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn discovers_fabric_structure_templates() {
+        use pumpkin_nbt::{
+            NbtCompound, nbt_compress::write_gzip_compound_tag_to_bytes, tag::NbtTag,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let mods = root.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar = mods.join("buildings.jar");
+        let template_path = "data/fixtures/structure/ships/hold.nbt";
+        let write = |path: &Path, id: &str, bytes: &[u8]| {
+            let mut archive = zip::ZipWriter::new(File::create(path).unwrap());
+            let descriptor = format!(r#"{{"schemaVersion":1,"id":"{id}","version":"1"}}"#);
+            for (name, content) in [
+                ("fabric.mod.json", descriptor.as_bytes()),
+                (template_path, bytes),
+            ] {
+                archive
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                archive.write_all(content).unwrap();
+            }
+            archive.finish().unwrap();
+        };
+        let mut template = NbtCompound::new();
+        template.put("size", NbtTag::List(vec![NbtTag::Int(1); 3]));
+        template.put("palette", NbtTag::List(Vec::new()));
+        template.put("blocks", NbtTag::List(Vec::new()));
+        let bytes = write_gzip_compound_tag_to_bytes(template).unwrap();
+        let profile = ContentProfile::load().unwrap();
+        write(&jar, "buildings", &bytes);
+        let plan = profile.resolve(root.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/buildings.jar")]);
+        let conflicting_jar = mods.join("conflict.jar");
+        write(&conflicting_jar, "conflict", &bytes);
+        let error = profile.resolve(root.path(), None, false).err().unwrap();
+        assert!(
+            error.to_string().contains(
+                "structure_template fixtures:ships/hold se repite en mods/buildings.jar y mods/conflict.jar"
+            ),
+            "{error}"
+        );
+        fs::remove_file(conflicting_jar).unwrap();
+        write(&jar, "buildings", b"invalid gzip");
+        let error = profile.resolve(root.path(), None, false).err().unwrap();
+        assert!(error.to_string().contains(template_path), "{error}");
     }
 
     #[test]

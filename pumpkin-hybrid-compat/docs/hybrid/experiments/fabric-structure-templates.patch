@@ -1,0 +1,70 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -86,4 +86,5 @@
+     pub function_tags: HashMap<String, Vec<String>>,
+     pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
++    pub structure_templates: HashMap<String, Arc<[u8]>>,
+ }
+
+@@ -177,4 +178,8 @@
+         let datapacks_dir = world_path.join("datapacks");
+         structure_loader::clear_dynamic_worldgen_data();
++        let templates = pumpkin_world::generation::structure::template::global_cache();
++        for (id, bytes) in &self.builtin.structure_templates {
++            templates.register_template(id, Arc::clone(bytes));
++        }
+         let mut loaded_packs_vec = Vec::new();
+         let mut all_recipes: Vec<DynamicRecipe> = Vec::new();
+diff --git a/crates/pumpkin-core/src/command/argument_types/template.rs b/crates/pumpkin-core/src/command/argument_types/template.rs
+--- a/crates/pumpkin-core/src/command/argument_types/template.rs
++++ b/crates/pumpkin-core/src/command/argument_types/template.rs
+@@ -16,5 +16,5 @@
+     fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
+         let identifier = Identifier::from_reader(reader)?;
+-        Ok(identifier.path().to_string())
++        Ok(identifier.to_string())
+     }
+
+@@ -24,7 +24,9 @@
+         builder: SuggestionsBuilder,
+     ) -> Suggestions {
+-        let names = pumpkin_world::generation::structure::template::all_template_names();
++        use pumpkin_world::generation::structure::template::{all_template_names, global_cache};
++
+         builder
+-            .filter_and_suggest_iter(names.iter().map(|n| format!("minecraft:{n}")))
++            .filter_and_suggest_iter(all_template_names().iter().copied())
++            .filter_and_suggest_iter(global_cache().dynamic_names())
+             .build()
+     }
+diff --git a/crates/pumpkin-world/src/generation/structure/template/cache.rs b/crates/pumpkin-world/src/generation/structure/template/cache.rs
+--- a/crates/pumpkin-world/src/generation/structure/template/cache.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/cache.rs
+@@ -70,4 +70,11 @@
+         let key = canonicalize(name);
+         self.dynamic_templates.contains_key(&key)
++    }
++
++    /// Returns the resource IDs of templates registered by datapacks.
++    pub fn dynamic_names(&self) -> impl Iterator<Item = String> + '_ {
++        self.dynamic_templates
++            .iter()
++            .map(|entry| entry.key().clone())
+     }
+
+diff --git a/crates/pumpkin-core/src/command/commands/place.rs b/crates/pumpkin-core/src/command/commands/place.rs
+--- a/crates/pumpkin-core/src/command/commands/place.rs
++++ b/crates/pumpkin-core/src/command/commands/place.rs
+@@ -152,5 +152,5 @@
+
+         let mut placer = WorldBlockPlacer::new(context.world());
+-        pumpkin_world::generation::structure::template::place_template(
++        pumpkin_world::generation::structure::template::place_template_with_options(
+             &mut placer,
+             &template,
+@@ -162,3 +162,4 @@
+             &[],
+             None,
++            true,
+         );

@@ -7,16 +7,19 @@ use super::tags::{
 };
 use super::{
     Definition, DimensionDefinition, overlays::active_directories, read_json, read_resource,
+    read_resource_with_limit,
 };
 use super::{FabricAdvancement, FabricStructureSet};
 use crate::{Result, jar_reader::JarReader};
+use pumpkin_nbt::nbt_compress::read_gzip_compound_tag;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, io::Cursor, path::Path};
 use zip::ZipArchive;
 
 const PREFIX: &str = "data/minecraft/worldgen/placed_feature/";
 const BLOCK_LOOT_PREFIX: &str = "loot_table/blocks/";
+const STRUCTURE_TEMPLATE_LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct FabricWorldgen {
@@ -28,6 +31,7 @@ pub struct FabricWorldgen {
     pub block_loot_tables: BTreeMap<String, Value>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
+    pub structure_templates: BTreeMap<String, Vec<u8>>,
     pub advancements: BTreeMap<String, FabricAdvancement>,
     pub noise: NoiseRegistry,
 }
@@ -162,6 +166,7 @@ fn worldgen_entry(name: &str) -> bool {
         || resource_name(name, "function/", ".mcfunction").is_some()
         || worldgen_resource_name(name, "tags/function/").is_some()
         || worldgen_resource_name(name, "worldgen/structure_set/").is_some()
+        || resource_name(name, "structure/", ".nbt").is_some()
         || worldgen_resource_name(name, "advancement/").is_some()
         || worldgen_resource_name(name, BLOCK_LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
@@ -339,6 +344,16 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             set.validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
             result.structure_sets.push(set);
+            continue;
+        }
+        if let Some((namespace, key)) = resource_name(&name, "structure/", ".nbt") {
+            let bytes =
+                read_resource_with_limit(&mut archive, &physical, STRUCTURE_TEMPLATE_LIMIT)?;
+            read_gzip_compound_tag(Cursor::new(&bytes))
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result
+                .structure_templates
+                .insert(format!("{namespace}:{key}"), bytes);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/biome/") {
