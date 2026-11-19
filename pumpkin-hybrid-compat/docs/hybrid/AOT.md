@@ -442,6 +442,14 @@ Con la misma copia Anvil y un cliente Fabric 26.3, una pila de cuatro carbones c
 
 Al reabrir el mundo de Pumpkin, la batería conservó sus 288 unidades y el cliente volvió a trasladar el carbón en ambos sentidos. El proceso servidor reutilizó los siete ELF sin JVM. La prueba de módulo cubre capacidad limitada, orden de las dos pasadas, destinos rechazados y un rango vacío. [Secuencia de referencia](REFERENCE.md#mayús--clic-en-el-generador-de-tech-reborn)
 
+### Control de redstone de energía de Tech Reborn
+
+El arranque lee `RedstoneConfiguration.isActive` del RebornCore incluido en el JAR original de Tech Reborn 6.2.1 y genera el predicado dentro del ELF del generador. Verifica las tres reglas de RebornCore para `power_io`. El adaptador recibe `reborncore:set_redstone_state` cuando el jugador tiene abierto ese generador, guarda el modo en `redstoneConfig.elements.power_io` y lo sincroniza con la pantalla original. El motor consulta su propia señal vecina antes de transferir energía.
+
+Desde un cliente Fabric 26.3 se envió el paquete original de RebornCore y se comprobó el estado que recibió el menú. Fabric y Pumpkin siguieron generando energía con `ENABLED_ON` y sin señal, mientras el depósito adyacente conservó su carga. Un bloque de redstone reanudó la transferencia. Tras seleccionar `ENABLED_OFF`, retirar el bloque volvió a permitir el paso de energía. El ensayo cubre el control de energía del generador y la transferencia directa al depósito. Los demás controles de configuración siguen pendientes. [Prueba de referencia](REFERENCE.md#control-de-redstone-de-energía-de-tech-reborn)
+
+Al reabrir Anvil, el cliente recibió `ENABLED_OFF` y el generador volvió a bloquear la transferencia ante una señal. Seleccionar `IGNORED` reanudó el envío con la señal presente. El servidor reutilizó los siete ELF sin JVM.
+
 ### Carga de la batería roja en Pumpkin
 
 El generador ejecuta la transferencia a vecinos y luego calcula la carga de la batería con el ELF de Team Reborn Energy, antes del tick de combustión. El compilador valida los límites de `SimpleItemEnergyStorageImpl.insert` en el JAR fijado. Pumpkin descuenta la energía del generador y actualiza el NBT de la batería bajo el mismo bloqueo. Los seis casos de Fabric coinciden durante los tres primeros ticks e incluyen una batería llena y el orden entre la unidad vecina, la batería y la combustión. [Casos de Fabric](REFERENCE.md#carga-de-la-batería-roja-de-tech-reborn)

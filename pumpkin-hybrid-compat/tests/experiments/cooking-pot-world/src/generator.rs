@@ -14,7 +14,7 @@ use pumpkin_data::{
 };
 use pumpkin_hybrid_compat::{
     Result,
-    aot::{GeneratorFuel, PreparedSolidFuel, prepare_solid_fuel},
+    aot::{GeneratorFuel, PreparedSolidFuel, RebornPowerMode, prepare_solid_fuel},
 };
 use pumpkin_inventory::inventory::{Clearable, Inventory};
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
@@ -44,6 +44,24 @@ const COAL: BlockPos = BlockPos::new(7, 150, 1);
 const FULL: BlockPos = BlockPos::new(9, 150, 1);
 const LAVA: BlockPos = BlockPos::new(11, 150, 1);
 pub(super) static MODULE: OnceLock<PreparedSolidFuel> = OnceLock::new();
+pub(super) const POWER_IO: &str = "power_io";
+
+pub(super) fn power_mode(nbt: &NbtCompound) -> Option<RebornPowerMode> {
+    let name = nbt
+        .get_compound("redstoneConfig")?
+        .get_compound("elements")?
+        .get_string(POWER_IO)?;
+    RebornPowerMode::from_name(name)
+}
+
+pub(super) fn power_active(nbt: &NbtCompound, world: &World, pos: &BlockPos) -> bool {
+    let Some(mode) = power_mode(nbt) else {
+        return true;
+    };
+    let powered = mode != RebornPowerMode::Ignored
+        && pumpkin_core::block::blocks::redstone::block_receives_redstone_power(world, pos);
+    MODULE.get().unwrap().power_active(mode, powered)
+}
 
 pub fn register(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
     let generator = prepare_solid_fuel(jar, Path::new(".aot-cache"))?;
@@ -112,6 +130,27 @@ pub(super) struct Generator {
 }
 
 impl Generator {
+    pub(super) fn set_power_mode(&self, mode: RebornPowerMode) {
+        let mut nbt = self.nbt.lock().unwrap();
+        // RebornCore opens an empty configuration when a saved section cannot be decoded.
+        fn compound<'a>(parent: &'a mut NbtCompound, key: &str) -> &'a mut NbtCompound {
+            let tag = parent
+                .child_tags
+                .entry(key.into())
+                .or_insert_with(|| NbtTag::Compound(NbtCompound::new()));
+            if !matches!(tag, NbtTag::Compound(_)) {
+                *tag = NbtTag::Compound(NbtCompound::new());
+            }
+            let NbtTag::Compound(value) = tag else {
+                unreachable!()
+            };
+            value
+        }
+        let config = compound(&mut nbt, "redstoneConfig");
+        let elements = compound(config, "elements");
+        elements.put_string(POWER_IO, mode.name().into());
+    }
+
     pub(super) fn has_writable_inventory(&self) -> bool {
         match self.nbt.lock().unwrap().get(INVENTORY) {
             None => true,
@@ -175,8 +214,10 @@ impl BlockEntity for Generator {
         let result = {
             let _action = self.inventory_action.lock().unwrap();
             let mut nbt = self.nbt.lock().unwrap();
-            energy::discharge(world, self.pos, &mut nbt, CAPACITY);
-            charge_battery(&mut nbt);
+            if power_active(&nbt, world, &self.pos) {
+                energy::discharge(world, self.pos, &mut nbt, CAPACITY);
+                charge_battery(&mut nbt);
+            }
             MODULE
                 .get()
                 .unwrap()
@@ -543,6 +584,36 @@ mod tests {
     use pumpkin_protocol::ser::NetworkWriteExt;
     use pumpkin_util::version::JavaMinecraftVersion;
     use std::io::Cursor;
+
+    #[test]
+    fn setting_power_mode_repairs_invalid_sections_and_preserves_other_elements() {
+        let pos = BlockPos::new(0, 150, 0);
+        let mut original = NbtCompound::new();
+        original.put_int("redstoneConfig", 7);
+        original.put_int("BurnTime", 20);
+        let machine = Generator::from_nbt(&original, pos);
+        machine.set_power_mode(RebornPowerMode::EnabledOn);
+        let nbt = machine.nbt.lock().unwrap();
+        assert_eq!(power_mode(&nbt), Some(RebornPowerMode::EnabledOn));
+        assert_eq!(nbt.get_int("BurnTime"), Some(20));
+        let mut elements = NbtCompound::new();
+        elements.put_string("item_io", "ENABLED_OFF".into());
+        let mut config = NbtCompound::new();
+        config.put_compound("elements", elements);
+        original.put_compound("redstoneConfig", config);
+        let machine = Generator::from_nbt(&original, pos);
+        machine.set_power_mode(RebornPowerMode::EnabledOff);
+        let nbt = machine.nbt.lock().unwrap();
+        assert_eq!(power_mode(&nbt), Some(RebornPowerMode::EnabledOff));
+        assert_eq!(
+            nbt.get_compound("redstoneConfig")
+                .unwrap()
+                .get_compound("elements")
+                .unwrap()
+                .get_string("item_io"),
+            Some("ENABLED_OFF")
+        );
+    }
 
     #[test]
     fn menu_inventory_rejects_unwritable_nbt() {

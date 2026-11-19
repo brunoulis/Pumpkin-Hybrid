@@ -27,6 +27,7 @@ pub struct Extensions {
     pub clumps: Option<PathBuf>,
     pub blocker: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
+    pub generator: Option<PathBuf>,
 }
 
 pub async fn run(
@@ -53,6 +54,11 @@ pub async fn run(
     };
     let cache = Path::new(".aot-cache");
     let mut loaders = Vec::new();
+    if let Some(jar) = extensions.generator {
+        let loader = super::reborn_payload::loader(jar.canonicalize()?);
+        check_enabled(loader.name())?;
+        loaders.push(Arc::new(loader));
+    }
     if let Some(jar) = extensions.bukkit {
         let loader = PilotLoader::bukkit(jar.canonicalize()?, cache)?;
         check_enabled(loader.name())?;

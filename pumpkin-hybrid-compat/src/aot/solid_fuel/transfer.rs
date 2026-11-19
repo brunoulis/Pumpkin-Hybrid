@@ -1,4 +1,4 @@
-use super::{bytecode, digest};
+use super::bytecode;
 use crate::Result;
 use cafebabe::{ClassFile, bytecode::Opcode};
 use cranelift_codegen::ir::{
@@ -7,14 +7,12 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{Linkage, Module};
 use cranelift_object::ObjectModule;
-use std::io::{Cursor, Read, Seek};
 
 pub(super) const SYMBOL: &str = "pumpkin_aot_reborn_shift_stack";
 pub(super) type Transfer = unsafe extern "C" fn(i32, i32, *mut TransferSlot, usize) -> i32;
 
-const NESTED: &str = "META-INF/jars/RebornCore-6.2.1.jar";
-const HASH: &str = "f2fc8ff95fb931a9dc2f52b5c43456e59e030d4f152133b940722b34776f0198";
 const HANDLER: &str = "reborncore/common/screen/BuiltScreenHandler";
+pub(super) const ENTRY: &str = "reborncore/common/screen/BuiltScreenHandler.class";
 const ITEM: &str = "net/minecraft/world/item/ItemStack";
 
 /// A candidate destination in menu order. An empty slot has count zero.
@@ -40,18 +38,6 @@ impl TransferSlot {
     pub fn moved(&self) -> u8 {
         self.moved as u8
     }
-}
-
-pub(super) fn read(jar: &mut zip::ZipArchive<impl Read + Seek>) -> Result<Vec<u8>> {
-    let reborn = bytecode::read_entry(jar, NESTED, 4 * 1024 * 1024)?;
-    if digest(reborn.as_slice())? != HASH {
-        return Err(format!("{NESTED}: menú fuera del perfil RebornCore 6.2.1").into());
-    }
-    bytecode::read_entry(
-        &mut zip::ZipArchive::new(Cursor::new(reborn))?,
-        &format!("{HANDLER}.class"),
-        128 * 1024,
-    )
 }
 
 fn method<'a, 'bytes>(

@@ -10,6 +10,7 @@ mod energy;
 mod generator;
 mod menu;
 mod pot_loot;
+mod reborn_payload;
 mod serve;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
@@ -478,12 +479,12 @@ async fn main() -> Result<()> {
             Arc::new(FixturePot::from_nbt(&data, position))
         },
     }];
-    let generator = if let Some(jar) = generator_jar {
-        let registration = generator::register(&jar)?;
+    let generator = if let Some(jar) = &generator_jar {
+        let registration = generator::register(jar)?;
         let block = registration.block;
         entities.push(registration);
-        entities.push(energy::register(&jar)?);
-        entities.push(cable::register(&jar)?);
+        entities.push(energy::register(jar)?);
+        entities.push(cable::register(jar)?);
         Some(block)
     } else {
         None
@@ -513,6 +514,7 @@ async fn main() -> Result<()> {
                 clumps: clumps_jar,
                 blocker: blocker_jar,
                 teleport: teleport_jar,
+                generator: generator_jar,
             },
             port,
             reload,

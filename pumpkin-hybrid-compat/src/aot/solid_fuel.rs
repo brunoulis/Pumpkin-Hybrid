@@ -13,8 +13,10 @@ use std::{
 };
 
 mod nbt;
+mod redstone;
 mod transfer;
 pub use nbt::GeneratorFuel;
+pub use redstone::RebornPowerMode;
 pub use transfer::TransferSlot;
 
 const CLASS: &str = "techreborn/blockentity/generator/basic/SolidFuelGeneratorBlockEntity";
@@ -37,6 +39,7 @@ pub struct GeneratorTick {
 pub struct PreparedSolidFuel {
     tick: Tick,
     shift: transfer::Transfer,
+    power_active: redstone::Active,
     _library: libloading::Library,
     fuel_divisor: i32,
     pub module: PathBuf,
@@ -44,6 +47,11 @@ pub struct PreparedSolidFuel {
 }
 
 impl PreparedSolidFuel {
+    pub fn power_active(&self, mode: RebornPowerMode, powered: bool) -> bool {
+        // SAFETY: emit defines a pure predicate with this C ABI.
+        unsafe { (self.power_active)(mode as i32, i32::from(powered)) != 0 }
+    }
+
     /// Fills each destination's moved count and returns the untouched part of the source.
     pub fn shift_stack(&self, count: u8, capacity: u8, slots: &mut [TransferSlot]) -> u8 {
         for slot in slots.iter_mut() {
@@ -94,44 +102,68 @@ impl PreparedSolidFuel {
 }
 
 pub fn prepare_solid_fuel(jar: &Path, cache: &Path) -> Result<PreparedSolidFuel> {
-    let shift = std::cell::Cell::new(None);
-    let ((library, tick, native_shift, fuel_divisor), module, cache_hit) = prepare_cached(
-        jar,
-        cache,
-        concat!(
-            include_str!("solid_fuel.rs"),
-            include_str!("solid_fuel/transfer.rs")
-        )
-        .as_bytes(),
-        |file| {
-            let mut archive = zip::ZipArchive::new(file)?;
-            let class = bytecode::read_entry(&mut archive, ENTRY, 128 * 1024)?;
-            // shortcut: target the original class while Java object and energy APIs are host contracts.
-            if digest(class.as_slice())? != HASH {
-                return Err(format!("{ENTRY}: fuera del perfil Tech Reborn 6.2.1").into());
-            }
-            shift.set(Some(transfer::read(&mut archive)?));
-            Ok(class)
-        },
-        |class, target| {
-            emit(
-                class,
-                target,
-                &shift.take().ok_or("Falta el menú de RebornCore")?,
+    let reborn_classes = std::cell::Cell::new(None);
+    let ((library, tick, native_shift, power_active, fuel_divisor), module, cache_hit) =
+        prepare_cached(
+            jar,
+            cache,
+            concat!(
+                include_str!("solid_fuel.rs"),
+                include_str!("solid_fuel/transfer.rs"),
+                include_str!("solid_fuel/redstone.rs")
             )
-        },
-        |path, class| {
-            let library = native::load_library(path)?;
-            // SAFETY: emit defines this exported symbol and its C ABI.
-            let tick = unsafe { *library.get::<Tick>(SYMBOL.as_bytes())? };
-            let native_shift =
-                unsafe { *library.get::<transfer::Transfer>(transfer::SYMBOL.as_bytes())? };
-            Ok((library, tick, native_shift, fuel_divisor(class)?))
-        },
-    )?;
+            .as_bytes(),
+            |file| {
+                let mut archive = zip::ZipArchive::new(file)?;
+                let class = bytecode::read_entry(&mut archive, ENTRY, 128 * 1024)?;
+                // shortcut: target the original class while Java object and energy APIs are host contracts.
+                if digest(class.as_slice())? != HASH {
+                    return Err(format!("{ENTRY}: fuera del perfil Tech Reborn 6.2.1").into());
+                }
+                let nested = "META-INF/jars/RebornCore-6.2.1.jar";
+                let reborn = bytecode::read_entry(&mut archive, nested, 4 * 1024 * 1024)?;
+                if digest(reborn.as_slice())?
+                    != "f2fc8ff95fb931a9dc2f52b5c43456e59e030d4f152133b940722b34776f0198"
+                {
+                    return Err(format!("{nested}: fuera del perfil RebornCore 6.2.1").into());
+                }
+                let mut reborn = zip::ZipArchive::new(std::io::Cursor::new(reborn))?;
+                reborn_classes.set(Some([
+                    bytecode::read_entry(&mut reborn, transfer::ENTRY, 128 * 1024)?,
+                    bytecode::read_entry(&mut reborn, redstone::ENTRY, 64 * 1024)?,
+                ]));
+                Ok(class)
+            },
+            |class, target| {
+                emit(
+                    class,
+                    target,
+                    &reborn_classes
+                        .take()
+                        .ok_or("Faltan las clases de RebornCore")?,
+                )
+            },
+            |path, class| {
+                let library = native::load_library(path)?;
+                // SAFETY: emit defines this exported symbol and its C ABI.
+                let tick = unsafe { *library.get::<Tick>(SYMBOL.as_bytes())? };
+                let native_shift =
+                    unsafe { *library.get::<transfer::Transfer>(transfer::SYMBOL.as_bytes())? };
+                let power_active =
+                    unsafe { *library.get::<redstone::Active>(redstone::SYMBOL.as_bytes())? };
+                Ok((
+                    library,
+                    tick,
+                    native_shift,
+                    power_active,
+                    fuel_divisor(class)?,
+                ))
+            },
+        )?;
     Ok(PreparedSolidFuel {
         tick,
         shift: native_shift,
+        power_active,
         _library: library,
         fuel_divisor,
         module,
@@ -212,7 +244,11 @@ fn lower(class_bytes: &[u8]) -> Result<i64> {
     }
 }
 
-fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>, shift: &[u8]) -> Result<Vec<u8>> {
+fn emit(
+    bytes: &[u8],
+    target: Arc<dyn TargetIsa>,
+    [shift, power]: &[Vec<u8>; 2],
+) -> Result<Vec<u8>> {
     let decrement = lower(bytes)?;
     let mut object = native::new_module(target)?;
     let config = object.target_config();
@@ -281,6 +317,7 @@ fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>, shift: &[u8]) -> Result<Vec<u8
     builder.finalize(config);
     object.define_function(function, &mut ctx)?;
     transfer::emit(&mut object, shift)?;
+    redstone::emit(&mut object, power)?;
     Ok(object.finish().emit()?)
 }
 
@@ -324,6 +361,24 @@ mod tests {
         }
     }
 }
+#[test]
+#[ignore = "set PUMPKIN_AOT_TECH_REBORN_JAR to Tech Reborn 6.2.1"]
+fn reborn_power_mode_matches_the_original_redstone_truth_table() {
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_TECH_REBORN_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let module = prepare_solid_fuel(&jar, cache.path()).unwrap();
+    for (mode, outputs) in [
+        (RebornPowerMode::Ignored, [true, true]),
+        (RebornPowerMode::EnabledOn, [false, true]),
+        (RebornPowerMode::EnabledOff, [true, false]),
+    ] {
+        assert_eq!(
+            [false, true].map(|powered| module.power_active(mode, powered)),
+            outputs
+        );
+    }
+}
+
 #[test]
 #[ignore = "set PUMPKIN_AOT_TECH_REBORN_JAR to Tech Reborn 6.2.1"]
 fn shift_stack_merges_before_filling_and_respects_slot_limits() {

@@ -324,7 +324,7 @@ impl Endpoint {
             return 0;
         };
         machine_port(self.machine.as_ref(), state, self.direction.opposite())
-            .map_or(0, |port| port.transfer(flow, limit, commit))
+            .map_or(0, |port| port.transfer(world, &pos, flow, limit, commit))
     }
 }
 

@@ -30,7 +30,7 @@ use super::{
     COOKING, FixturePot, POT_ID,
     generator::{self, Generator},
 };
-use pumpkin_hybrid_compat::aot::TransferSlot;
+use pumpkin_hybrid_compat::aot::{RebornPowerMode, TransferSlot};
 
 const SLOTS: usize = 9;
 const CONTAINER_SLOT: usize = 7;
@@ -137,7 +137,7 @@ impl ScreenHandlerFactory for GeneratorMenu {
 struct GeneratorSync {
     player: Weak<Player>,
     generator: Arc<Generator>,
-    previous: Option<(i64, i32, i32)>,
+    previous: Option<(i64, i32, i32, Option<RebornPowerMode>)>,
 }
 
 impl GeneratorSync {
@@ -159,7 +159,7 @@ impl GeneratorSync {
         {
             return;
         }
-        let (energy, burn, total) = {
+        let current = {
             let nbt = self.generator.nbt.lock().unwrap();
             (
                 nbt.get_compound("PowerAcceptor")
@@ -167,16 +167,26 @@ impl GeneratorSync {
                     .unwrap_or(0),
                 nbt.get_int("BurnTime").unwrap_or(0),
                 nbt.get_int("TotalBurnTime").unwrap_or(0),
+                generator::power_mode(&nbt),
             )
         };
-        let current = (energy, burn, total);
         if self.previous == Some(current) {
             return;
         }
         self.previous = Some(current);
+        let (energy, burn, total, mode) = current;
         let mut data = Vec::new();
         // RebornCore adds redstone configuration before the three energy fields.
-        data.write_var_int(&3.into()).unwrap();
+        data.write_var_int(&4.into()).unwrap();
+        data.write_string("reborncore:redstone_configuration")
+            .unwrap();
+        data.write_var_int(&1.into()).unwrap();
+        data.write_var_int(&i32::from(mode.is_some()).into())
+            .unwrap();
+        if let Some(mode) = mode {
+            data.write_string(generator::POWER_IO).unwrap();
+            data.write_i32(mode as i32).unwrap();
+        }
         data.write_string("reborncore:var_long").unwrap();
         data.write_var_int(&2.into()).unwrap();
         data.write_var_long(&energy.into()).unwrap();
@@ -189,6 +199,24 @@ impl GeneratorSync {
             "reborncore:screen_handler_update",
             &data,
         ));
+    }
+}
+
+pub(super) fn set_generator_power_mode(player: &Player, position: BlockPos, mode: RebornPowerMode) {
+    let screen = player.current_screen_handler.lock().unwrap().clone();
+    let screen = screen.lock().unwrap();
+    let Some(menu) = screen.as_any().downcast_ref::<ModScreen>() else {
+        return;
+    };
+    let Some(sync) = &menu.generator_sync else {
+        return;
+    };
+    if sync.generator.get_position() != position {
+        return;
+    }
+    let _action = sync.generator.inventory_action.lock().unwrap();
+    if !player.is_spectator() && menu.can_use(player) {
+        sync.generator.set_power_mode(mode);
     }
 }
 

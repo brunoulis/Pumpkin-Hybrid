@@ -150,7 +150,7 @@ pub(super) fn discharge(
         let moved = if let Some(cable) = entity.as_any().downcast_ref::<super::cable::Cable>() {
             cable.accept(state, side, limit)
         } else if let Some(port) = machine_port(entity.as_ref(), state, side) {
-            port.transfer(Flow::Insert, limit, true)
+            port.transfer(world, &target_pos, Flow::Insert, limit, true)
         } else {
             0
         };
@@ -178,7 +178,14 @@ pub(super) struct MachinePort<'a> {
 }
 
 impl MachinePort<'_> {
-    pub(super) fn transfer(&self, flow: Flow, limit: i64, commit: bool) -> i64 {
+    pub(super) fn transfer(
+        &self,
+        world: &World,
+        pos: &BlockPos,
+        flow: Flow,
+        limit: i64,
+        commit: bool,
+    ) -> i64 {
         let rate = match flow {
             Flow::Extract => self.output,
             Flow::Insert => self.input,
@@ -187,6 +194,9 @@ impl MachinePort<'_> {
             return 0;
         }
         let mut nbt = self.nbt.lock().unwrap();
+        if !super::generator::power_active(&nbt, world, pos) {
+            return 0;
+        }
         let Some(current) = stored(&nbt).filter(|amount| (0..=self.capacity).contains(amount))
         else {
             return 0;

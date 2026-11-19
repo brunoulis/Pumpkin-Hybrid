@@ -247,6 +247,10 @@ give <jugador> minecraft:carrot 1
 give <jugador> techreborn:red_cell_battery 1
 ```
 
+### Control de redstone de energía de Tech Reborn
+
+En Fabric 26.3, se preparó un generador encendido en `8 150 1` y un depósito de baja tensión orientado al este en `9 150 1`. Con el menú del generador abierto, el cliente usó el paquete `SetRedstoneStatePayload` para el elemento `power_io`. En `ENABLED_ON`, el depósito dejó de recibir energía hasta colocar un bloque de redstone en `8 150 0`. En `ENABLED_OFF`, el bloque de redstone detuvo la transferencia hasta retirarlo. Se leyeron el modo de la pantalla y el NBT del depósito para cada transición. [Ensayo nativo](AOT.md#control-de-redstone-de-energía-de-tech-reborn)
+
 ## Transiciones del generador de Tech Reborn
 
 Se probaron tres generadores de combustible sólido sin máquinas conectadas en Fabric 26.3 con los tres JAR fijados. La configuración generada por Tech Reborn establece 10 unidades de energía por tick, un búfer de 10.000 y un máximo de transferencia de 32 por tick. Se congeló el mundo con `tick freeze`, se escribió el NBT inicial y se leyó el resultado después de cada `tick step 1`. [JAR y referencia del perfil](#tres-mods-en-una-instancia-fabric-263)
