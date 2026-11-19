@@ -292,7 +292,7 @@ git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-
 git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
 compat="$trial/engine/pumpkin-hybrid-compat"
-git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu}.patch
+git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft}.patch
 fixture="$compat/tests/experiments/cooking-pot-world"
 cp "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$trial/target"
@@ -326,9 +326,26 @@ Con `--generator … --serve 25593`, el cliente Fabric 26.3 reconoció la unidad
 
 El ensayo de registros dinámicos comparte el cargador AOT del host y admite el JAR original de HNoJoinMessage 1.0.0 como plugin Bukkit. El gestor de Pumpkin activa sus callbacks antes de aceptar conexiones. El cliente Fabric 26.3 vio el generador y el depósito, abrió la olla y recogió el arroz de la ranura 8. En la misma sesión, Pumpkin leyó energía positiva del depósito y el ELF del plugin suprimió los anuncios de entrada y salida. El servidor cargó cuatro módulos nativos sin `libjvm` ni `libjli`. Las mismas comprobaciones pasaron en otro mundo de prueba con los cuatro módulos reutilizados desde caché y `PATH` vacío en el servidor.
 
-Repite la prueba con el binario del [ensayo de la olla](#tick-y-reinicio-en-un-mundo-de-pumpkin) desde un directorio de trabajo nuevo. El cliente lleva los JAR Fabric y sus dependencias de la [referencia 26.3](REFERENCE.md#tres-mods-en-una-instancia-fabric-263). Conéctalo a `127.0.0.1:25593` y sigue los pasos anteriores para abrir la olla y consultar la energía. El alcance de cada módulo sigue limitado a los contratos documentados.
+### Tres mods Fabric y un plugin Bukkit en Pumpkin
+
+El mismo servidor admite `--clumps` para instalar el adaptador de Clumps 26.3.2. El parche aporta los puntos de extensión de orbes al borrador de registros dinámicos y conserva la ruta de movimiento de esa revisión. El adaptador, los bloques de prueba y el cargador AOT siguen en el workspace independiente. [Parche aislado](experiments/clumps-registry-draft.patch)
+
+Un cliente Fabric 26.3 con los tres JAR originales entró al mundo de Pumpkin y recogió arroz de la olla. Un generador entregó energía al depósito. Dos orbes invocados con valores 3 y 7 se fusionaron en uno con `Value: 10s` y `clumpedMap: {3: 1, 7: 1}`. Al recogerlo, el jugador pasó de 0 XP a nivel 1 con 3 puntos y el orbe desapareció. HNoJoinMessage suprimió los anuncios de entrada y salida en esa sesión. El servidor cargó cinco ELF sin `libjvm` ni `libjli`. La suite repitió las cuatro acciones en un mundo nuevo con los cinco módulos de caché y `PATH` vacío.
+
+Repite la prueba con el binario del [ensayo de la olla](#tick-y-reinicio-en-un-mundo-de-pumpkin) desde un directorio de trabajo nuevo. El cliente lleva los tres mods y Fabric API de la [referencia 26.3](REFERENCE.md#tres-mods-en-una-instancia-fabric-263). Conéctalo a `127.0.0.1:25593` y sigue los pasos anteriores para abrir la olla y consultar la energía.
 
 ```bash
 "$trial/target/debug/cooking-pot-world-test" "$jar" \
-  --generator "$tech_reborn_jar" --bukkit "$hnojoinmessage_jar" --serve 25593
+  --generator "$tech_reborn_jar" --bukkit "$hnojoinmessage_jar" \
+  --clumps "$clumps_jar" --serve 25593
 ```
+
+Después de recoger el arroz en `1 150 1`, ejecuta en la consola los siguientes comandos. Espera a ver las dos entradas del mapa antes de mover al jugador a `3.5 150.2 4.5` para recoger el orbe.
+
+```text
+summon minecraft:experience_orb 3.5 150.2 4.5 {Value:3s,Tags:["compat_orb"],NoGravity:1b}
+summon minecraft:experience_orb 3.5 150.2 4.5 {Value:7s,Tags:["compat_orb"],NoGravity:1b}
+data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] clumpedMap
+```
+
+La instalación conjunta mediante un lanzador, el reinicio del mismo mundo con los cuatro JAR y la comparación de recursos del conjunto quedan pendientes.

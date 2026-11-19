@@ -1,0 +1,296 @@
+diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-core/src/entity/experience_orb.rs
+--- a/crates/pumpkin-core/src/entity/experience_orb.rs
++++ b/crates/pumpkin-core/src/entity/experience_orb.rs
+@@ -1,7 +1,7 @@
+ use core::f32;
+ use std::sync::{
+     Arc,
+-    atomic::{AtomicU32, Ordering},
++    atomic::{AtomicI32, Ordering},
+ };
+
+ use pumpkin_data::entity::EntityType;
+@@ -21,8 +21,11 @@
+ pub struct ExperienceOrbEntity {
+     entity: Entity,
+     amount: u32,
+-    orb_age: AtomicU32,
++    orb_age: AtomicI32,
+ }
++
++type OrbDecorator = Box<dyn Fn(ExperienceOrbEntity) -> Arc<dyn EntityBase> + Send + Sync>;
++static ORB_DECORATOR: std::sync::OnceLock<OrbDecorator> = std::sync::OnceLock::new();
+
+ impl ExperienceOrbEntity {
+     pub fn new(entity: Entity, amount: u32) -> Self {
+@@ -30,7 +33,73 @@
+         Self {
+             entity,
+             amount,
+-            orb_age: AtomicU32::new(0),
++            orb_age: AtomicI32::new(0),
++        }
++    }
++
++    /// Install before server startup. The decorator retains the original entity.
++    pub fn install_decorator(
++        decorator: impl Fn(Self) -> Arc<dyn EntityBase> + Send + Sync + 'static,
++    ) -> bool {
++        ORB_DECORATOR.set(Box::new(decorator)).is_ok()
++    }
++
++    pub const fn value(&self) -> u32 {
++        self.amount
++    }
++
++    pub fn lifetime_ticks(&self) -> i32 {
++        self.orb_age.load(Ordering::Relaxed)
++    }
++
++    pub fn set_lifetime_ticks(&self, age: i32) {
++        self.orb_age.store(age, Ordering::Relaxed);
++    }
++
++    pub(crate) fn into_entity(self) -> Arc<dyn EntityBase> {
++        if let Some(decorate) = ORB_DECORATOR.get() {
++            decorate(self)
++        } else {
++            Arc::new(self)
++        }
++    }
++
++    /// Allow the decorator to act on the orb's position before motion.
++    pub fn tick_with_before_motion(
++        &self,
++        caller: &dyn EntityBase,
++        server: &Server,
++        before_motion: impl FnOnce(),
++    ) {
++        let entity = &self.entity;
++        entity.tick(caller, server);
++        let bounding_box = entity.bounding_box.load();
++
++        let original_velo = entity.velocity.load();
++
++        let mut velo = original_velo;
++
++        let no_physics = !self
++            .entity
++            .world
++            .load()
++            .is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
++        self.entity.no_physics.store(no_physics, Ordering::Relaxed);
++        // TODO: isSubmergedIn
++        if !no_physics {
++            velo.y -= self.get_gravity();
++        }
++
++        entity.velocity.store(velo);
++
++        before_motion();
++        entity.move_entity(caller, velo);
++
++        entity.tick_block_collisions(caller);
++
++        let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
++        if age >= 6000 {
++            entity.remove();
+         }
+     }
+
+@@ -40,7 +109,7 @@
+             let i = Self::round_to_orb_size(amount);
+             amount -= i;
+             let entity = Entity::new(world.clone(), position, &EntityType::EXPERIENCE_ORB);
+-            let orb = Arc::new(Self::new(entity, i));
++            let orb = Self::new(entity, i).into_entity();
+             world.spawn_entity(orb);
+         }
+     }
+@@ -97,35 +166,7 @@
+     }
+
+     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+-        let entity = &self.entity;
+-        entity.tick(caller, server);
+-        let bounding_box = entity.bounding_box.load();
+-
+-        let original_velo = entity.velocity.load();
+-
+-        let mut velo = original_velo;
+-
+-        let no_physics = !self
+-            .entity
+-            .world
+-            .load()
+-            .is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
+-        self.entity.no_physics.store(no_physics, Ordering::Relaxed);
+-        // TODO: isSubmergedIn
+-        if !no_physics {
+-            velo.y -= self.get_gravity();
+-        }
+-
+-        entity.velocity.store(velo);
+-
+-        entity.move_entity(caller, velo);
+-
+-        entity.tick_block_collisions(caller);
+-
+-        let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
+-        if age >= 6000 {
+-            entity.remove();
+-        }
++        self.tick_with_before_motion(caller, server, || {});
+     }
+
+     fn get_entity(&self) -> &Entity {
+diff --git a/crates/pumpkin-core/src/entity/type.rs b/crates/pumpkin-core/src/entity/type.rs
+--- a/crates/pumpkin-core/src/entity/type.rs
++++ b/crates/pumpkin-core/src/entity/type.rs
+@@ -266,7 +266,7 @@
+         id if id == EntityType::FALLING_BLOCK.id => {
+             Arc::new(FallingEntity::new(entity, Block::SAND.default_state.id))
+         }
+-        id if id == EntityType::EXPERIENCE_ORB.id => Arc::new(ExperienceOrbEntity::new(entity, 1)),
++        id if id == EntityType::EXPERIENCE_ORB.id => ExperienceOrbEntity::new(entity, 1).into_entity(),
+         id if id == EntityType::TNT.id => Arc::new(TNTEntity::new(
+             entity,
+             TNTEntity::DEFAULT_POWER,
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -233,6 +233,7 @@
+     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
+     pub(crate) entity_index: Arc<EntityIndex>,
+     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
++    entity_snapshot: std::sync::Mutex<()>,
+     /// The world's scoreboard, used for tracking scores, objectives, and display information.
+     pub scoreboard: std::sync::Mutex<Scoreboard>,
+     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
+@@ -391,6 +392,7 @@
+             entities: ArcSwap::new(Arc::new(Vec::new())),
+             entity_index: Arc::default(),
+             island_schedule: std::sync::Mutex::default(),
++            entity_snapshot: std::sync::Mutex::new(()),
+             scoreboard: std::sync::Mutex::new(Scoreboard::default()),
+             worldborder: std::sync::Mutex::new(Worldborder::new(
+                 0.0,
+@@ -616,18 +618,20 @@
+         snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
+     ) {
+         let mut groups: FxHashMap<Vector2<i32>, Vec<NbtCompound>> = FxHashMap::default();
+-        for entity in entities {
+-            let base_entity = entity.get_entity();
+-            if base_entity.is_removed() {
+-                continue;
+-            }
+-            let mut nbt = NbtCompound::new();
+-            entity.write_nbt(&mut nbt);
+-            groups
+-                .entry(base_entity.chunk_pos.load())
+-                .or_default()
+-                .push(nbt);
+-        }
++        self.with_entity_snapshot(|| {
++            for entity in entities {
++                let base_entity = entity.get_entity();
++                if base_entity.is_removed() {
++                    continue;
++                }
++                let mut nbt = NbtCompound::new();
++                entity.write_nbt(&mut nbt);
++                groups
++                    .entry(base_entity.chunk_pos.load())
++                    .or_default()
++                    .push(nbt);
++            }
++        });
+         for pos in snapshot_chunks {
+             groups.entry(pos).or_default();
+         }
+@@ -4479,6 +4483,19 @@
+             .collect()
+     }
+
++    /// Non-player entities at a box whose type passes `matches`, in list order.
++    pub fn get_entities_of_type_at_box(
++        &self,
++        aabb: &BoundingBox,
++        matches: impl Fn(&'static EntityType) -> bool,
++    ) -> Vec<Arc<dyn EntityBase>> {
++        self.entity_index
++            .query(self.entities.load_full(), *aabb)
++            .filter(|entity| matches(entity.get_entity().entity_type))
++            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
++            .collect()
++    }
++
+     // Gets all Player entities at a Box
+     pub fn get_players_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<Player>> {
+         let players_guard = self.players.load();
+@@ -5111,6 +5128,29 @@
+         }
+     }
+
++    fn with_entity_snapshot<T>(&self, action: impl FnOnce() -> T) -> T {
++        let _snapshot = self
++            .entity_snapshot
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        action()
++    }
++
++    /// Mutate live entities atomically with respect to snapshotting and chunk detach.
++    /// The callback must not fire plugin events or re-enter this method.
++    pub fn with_live_entities(&self, ids: &[i32], action: impl FnOnce()) -> bool {
++        self.with_entity_snapshot(|| {
++            if !ids.iter().all(|id| {
++                self.get_entity_by_id(*id)
++                    .is_some_and(|entity| !entity.get_entity().is_removed())
++            }) {
++                return false;
++            }
++            action();
++            true
++        })
++    }
++
+     pub async fn remove_entities_in_chunks(
+         &self,
+         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
+@@ -5121,20 +5161,22 @@
+         }
+         let mut entities_to_remove = Vec::new();
+
+-        self.entities.rcu(|current_entities| {
+-            entities_to_remove.clear();
+-            let mut new_entities = (**current_entities).clone();
+-            new_entities.retain(|entity| {
+-                let base_entity = entity.get_entity();
+-                let pos = base_entity.chunk_pos.load();
+-                if chunks_set.contains(&pos) {
+-                    entities_to_remove.push(entity.clone());
+-                    false
+-                } else {
+-                    true
+-                }
++        self.with_entity_snapshot(|| {
++            self.entities.rcu(|current_entities| {
++                entities_to_remove.clear();
++                let mut new_entities = (**current_entities).clone();
++                new_entities.retain(|entity| {
++                    let base_entity = entity.get_entity();
++                    let pos = base_entity.chunk_pos.load();
++                    if chunks_set.contains(&pos) {
++                        entities_to_remove.push(entity.clone());
++                        false
++                    } else {
++                        true
++                    }
++                });
++                new_entities
+             });
+-            new_entities
+         });
+
+         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied())

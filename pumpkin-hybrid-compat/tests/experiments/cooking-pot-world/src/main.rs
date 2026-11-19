@@ -1,5 +1,7 @@
 #[path = "../../../../host/src/server/aot_plugins.rs"]
 mod aot_plugins;
+#[path = "../../../../host/src/server/clumps.rs"]
+mod clumps;
 mod energy;
 mod generator;
 mod menu;
@@ -212,7 +214,7 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--reload | [--bukkit <JAR HNoJoinMessage>] --serve <puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--reload | [--bukkit <JAR HNoJoinMessage>] [--clumps <JAR Clumps>] --serve <puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
         args.next();
@@ -221,6 +223,12 @@ async fn main() -> Result<()> {
         None
     };
     let bukkit_jar = if args.peek().is_some_and(|arg| arg == "--bukkit") {
+        args.next();
+        Some(PathBuf::from(args.next().ok_or(usage)?))
+    } else {
+        None
+    };
+    let clumps_jar = if args.peek().is_some_and(|arg| arg == "--clumps") {
         args.next();
         Some(PathBuf::from(args.next().ok_or(usage)?))
     } else {
@@ -243,7 +251,7 @@ async fn main() -> Result<()> {
         }
         _ => return Err(usage.into()),
     };
-    if bukkit_jar.is_some() && port.is_none() {
+    if port.is_none() && (bukkit_jar.is_some() || clumps_jar.is_some()) {
         return Err(usage.into());
     }
     let pot = aot::prepare_cooking_pot(&jar, Path::new(".aot-cache"))?;
@@ -309,7 +317,7 @@ async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);
     if let Some(port) = port {
-        return serve::run(config, block, generator, bukkit_jar, port).await;
+        return serve::run(config, block, generator, bukkit_jar, clumps_jar, port).await;
     }
     let server = Server::new(
         config.basic,

@@ -28,6 +28,7 @@ pub async fn run(
     block: &'static Block,
     generator: Option<&'static Block>,
     bukkit_jar: Option<PathBuf>,
+    clumps_jar: Option<PathBuf>,
     port: u16,
 ) -> Result<()> {
     let bukkit = if let Some(jar) = bukkit_jar {
@@ -50,6 +51,19 @@ pub async fn run(
     } else {
         None
     };
+    if let Some(jar) = clumps_jar {
+        if !config.advanced.plugins.enabled
+            || config
+                .advanced
+                .plugins
+                .overrides
+                .get("Clumps")
+                .is_some_and(|plugin| !plugin.enabled)
+        {
+            return Err("El piloto Clumps está desactivado en pumpkin.toml".into());
+        }
+        super::clumps::install(&jar, Path::new(".aot-cache"))?;
+    }
     let payload = registry_payload()?;
     println!(
         "Fabric registry payload from Pumpkin ({} bytes)",

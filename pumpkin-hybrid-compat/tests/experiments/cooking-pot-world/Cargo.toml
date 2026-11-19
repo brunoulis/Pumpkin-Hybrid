@@ -8,7 +8,7 @@ publish = false
 
 [features]
 
-# The pinned dynamic registry draft predates the current PluginLoader API.
+# The pinned dynamic registry draft predates some host plugin and entity hooks.
 default = ["registry-draft"]
 registry-draft = []
 

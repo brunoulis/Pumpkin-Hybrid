@@ -169,6 +169,7 @@ impl EntityBase for ClumpsOrb {
         Some(reach)
     }
 
+    #[cfg(not(feature = "registry-draft"))]
     fn do_water_splash_effect(&self, caller: &dyn EntityBase) {
         self.orb.do_water_splash_effect(caller);
     }
@@ -197,6 +198,7 @@ impl EntityBase for ClumpsOrb {
         self.orb.get_gravity()
     }
 
+    #[cfg(not(feature = "registry-draft"))]
     fn receives_player_touch(&self) -> bool {
         self.orb.receives_player_touch()
     }

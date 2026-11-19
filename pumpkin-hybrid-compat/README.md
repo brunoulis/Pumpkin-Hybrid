@@ -69,4 +69,4 @@ En un checkout ya preparado también puedes ejecutar `./target/debug/pumpkin-hyb
 
 ## Estado
 
-[Referencia con tres mods](docs/hybrid/REFERENCE.md) · [Prueba de LuckPerms sobre Pumpkin](docs/hybrid/NATIVE.md) · [Piloto de Teleport Commands](docs/hybrid/TELEPORT.md) · [Arquitectura](docs/hybrid/ARCHITECTURE.md) · [Hoja de ruta](docs/hybrid/ROADMAP.md)
+[Ensayo nativo con tres mods y un plugin](docs/hybrid/AOT.md#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin) · [Referencia con tres mods](docs/hybrid/REFERENCE.md) · [Prueba de LuckPerms sobre Pumpkin](docs/hybrid/NATIVE.md) · [Piloto de Teleport Commands](docs/hybrid/TELEPORT.md) · [Arquitectura](docs/hybrid/ARCHITECTURE.md) · [Hoja de ruta](docs/hybrid/ROADMAP.md)
