@@ -1,9 +1,13 @@
 use super::biomes::FabricBiome;
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
+use super::functions::{FunctionPack, parse_function};
 use super::tags::{
-    TagDefinition, biome_tag_name, block_tag_name, valid_resource_id, worldgen_resource_name,
+    TagDefinition, biome_tag_name, block_tag_name, resource_name, valid_resource_id,
+    worldgen_resource_name,
 };
-use super::{Definition, DimensionDefinition, overlays::active_directories, read_json};
+use super::{
+    Definition, DimensionDefinition, overlays::active_directories, read_json, read_resource,
+};
 use crate::{Result, jar_reader::JarReader};
 use serde::Deserialize;
 use serde_json::Value;
@@ -21,6 +25,7 @@ pub struct FabricWorldgen {
     pub block_tags: Vec<TagDefinition>,
     pub biomes: Vec<FabricBiome>,
     pub block_loot_tables: BTreeMap<String, Value>,
+    pub functions: FunctionPack,
     pub noise: NoiseRegistry,
 }
 
@@ -151,6 +156,8 @@ fn worldgen_entry(name: &str) -> bool {
         || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
         || biome_tag_name(name).is_some()
         || block_tag_name(name).is_some()
+        || resource_name(name, "function/", ".mcfunction").is_some()
+        || worldgen_resource_name(name, "tags/function/").is_some()
         || worldgen_resource_name(name, BLOCK_LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -331,9 +338,22 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             result.biomes.push(biome);
             continue;
         }
+        if let Some((namespace, key)) = resource_name(&name, "function/", ".mcfunction") {
+            let commands = parse_function(&physical, &read_resource(&mut archive, &physical)?)?;
+            result
+                .functions
+                .bodies
+                .insert(format!("{namespace}:{key}"), commands);
+            continue;
+        }
         for (tag_name, registry, tags) in [
             (biome_tag_name(&name), "biomas", &mut result.biome_tags),
             (block_tag_name(&name), "bloques", &mut result.block_tags),
+            (
+                worldgen_resource_name(&name, "tags/function/"),
+                "funciones",
+                &mut result.functions.tags,
+            ),
         ] {
             if let Some((namespace, name)) = tag_name {
                 let mut tag: TagDefinition = read_json(&mut archive, &physical)?;

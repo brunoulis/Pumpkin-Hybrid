@@ -12,7 +12,7 @@ use pumpkin_hybrid_compat::{
     Result,
     aot::{fabric_command::inspect_fabric_command, inspect_bukkit},
     jar_reader::JarReader,
-    worldgen::{NoiseRegistry, fabric_worldgen},
+    worldgen::{FunctionPack, NoiseRegistry, fabric_worldgen},
 };
 use serde::Deserialize;
 use zip::ZipArchive;
@@ -385,6 +385,7 @@ impl ContentProfile {
         let mut commands = Vec::new();
         let mut sources = BTreeMap::new();
         let mut noise = NoiseRegistry::default();
+        let mut functions = FunctionPack::default();
         let mut noise_dimensions = Vec::new();
         for path in jars(instance, "mods")? {
             let hash = checksum(&instance.join(&path))?;
@@ -403,6 +404,9 @@ impl ContentProfile {
                 let worldgen = fabric_worldgen(&instance.join(&path))
                     .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
                 if let Some(worldgen) = worldgen {
+                    functions
+                        .extend(worldgen.functions)
+                        .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
                     noise
                         .extend(worldgen.noise)
                         .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
@@ -486,6 +490,9 @@ impl ContentProfile {
                 .into());
             }
         }
+        functions
+            .resolve_tags()
+            .map_err(|error| format!("{PROFILE}: {error}"))?;
         noise
             .validate_dimensions(
                 noise_dimensions
@@ -764,6 +771,69 @@ mod tests {
             error
                 .to_string()
                 .contains("loot_table minecraft:blocks/amethyst_block se repite"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn discovers_fabric_datapack_functions_and_tags() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let entry = "data/example/function/setup.mcfunction";
+        let write = |file: &str, id: &str, line: &str| {
+            let mut archive = zip::ZipWriter::new(File::create(mods.join(file)).unwrap());
+            let descriptor = format!(
+                r#"{{"schemaVersion":1,"id":"{id}","version":"1","depends":{{"minecraft":"26.3"}}}}"#
+            );
+            for (name, body) in [
+                ("fabric.mod.json", descriptor.as_str()),
+                (entry, line),
+                (
+                    "data/minecraft/tags/function/load.json",
+                    r##"{"values":["#example:bootstrap","example:setup",{"id":"missing:optional","required":false}]}"##,
+                ),
+                (
+                    "data/example/tags/function/bootstrap.json",
+                    r#"{"values":["example:setup"]}"#,
+                ),
+            ] {
+                archive
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                archive.write_all(body.as_bytes()).unwrap();
+            }
+            archive.finish().unwrap();
+        };
+        write("startup.jar", "datapack_startup", "say \\\n  ready\n");
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/startup.jar")]);
+        let resource = fabric_worldgen(&mods.join("startup.jar")).unwrap().unwrap();
+        assert_eq!(resource.functions.bodies["example:setup"], ["say ready"]);
+        assert_eq!(
+            resource.functions.resolve_tags().unwrap()["minecraft:load"],
+            ["example:setup"]
+        );
+
+        write("duplicate.jar", "datapack_duplicate", "say duplicate\n");
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("function example:setup se repite"),
+            "{error}"
+        );
+        fs::remove_file(mods.join("duplicate.jar")).unwrap();
+
+        write(
+            "startup.jar",
+            "datapack_startup",
+            "# comment\n$say $(value)\n",
+        );
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error.to_string().contains(&format!("{entry}:2: macro")),
             "{error}"
         );
     }

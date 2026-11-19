@@ -57,8 +57,16 @@ pub(super) fn worldgen_resource_name<'a>(
     path: &'a str,
     prefix: &str,
 ) -> Option<(&'a str, &'a str)> {
+    resource_name(path, prefix, ".json")
+}
+
+pub(super) fn resource_name<'a>(
+    path: &'a str,
+    prefix: &str,
+    extension: &str,
+) -> Option<(&'a str, &'a str)> {
     let (namespace, path) = path.strip_prefix("data/")?.split_once('/')?;
-    let name = path.strip_prefix(prefix)?.strip_suffix(".json")?;
+    let name = path.strip_prefix(prefix)?.strip_suffix(extension)?;
     (!namespace.is_empty() && namespace.bytes().all(namespace_char) && valid_path(name))
         .then_some((namespace, name))
 }

@@ -10,6 +10,7 @@ use zip::ZipArchive;
 mod biomes;
 mod density;
 mod fabric;
+mod functions;
 mod material;
 mod overlays;
 mod tags;
@@ -22,6 +23,7 @@ pub use density::{
 pub use fabric::{
     FabricWorldgen, HeightRange, PlacedFeatureOverride, Placement, VerticalAnchor, fabric_worldgen,
 };
+pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};
 pub use tags::{TagDefinition, TagEntry};
 
@@ -250,6 +252,11 @@ fn read_json<T: serde::de::DeserializeOwned>(
     archive: &mut ZipArchive<impl Read + Seek>,
     entry: &str,
 ) -> Result<T> {
+    serde_json::from_slice(&read_resource(archive, entry)?)
+        .map_err(|error| format!("{entry}: {error}").into())
+}
+
+fn read_resource(archive: &mut ZipArchive<impl Read + Seek>, entry: &str) -> Result<Vec<u8>> {
     const LIMIT: u64 = 16 * 1024;
     let mut bytes = Vec::new();
     archive
@@ -259,7 +266,7 @@ fn read_json<T: serde::de::DeserializeOwned>(
     if bytes.len() as u64 > LIMIT {
         return Err(format!("{entry}: supera el límite de {LIMIT} bytes").into());
     }
-    serde_json::from_slice(&bytes).map_err(|error| format!("{entry}: {error}").into())
+    Ok(bytes)
 }
 
 #[cfg(test)]
