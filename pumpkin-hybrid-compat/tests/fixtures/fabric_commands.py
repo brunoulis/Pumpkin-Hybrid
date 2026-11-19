@@ -49,6 +49,14 @@ def main(bundle, loader, api, output):
              "gildstone", "", 0, ""),
             ("wrong_replace", "Replacement", "main", "onInitialize", "ModInitializer",
              "gildstone", "", 0, ""),
+            ("world_columns", "Columns", "main", "onInitialize", "ModInitializer",
+             "gildcolumn", "", 0, ""),
+            ("duplicate_arguments", "Columns", "main", "onInitialize", "ModInitializer",
+             "gildcolumn", "", 0, ""),
+            ("maximum_arity", "Arguments", "main", "onInitialize", "ModInitializer",
+             "maxarity", "", 0, ""),
+            ("excess_arity", "Arguments", "main", "onInitialize", "ModInitializer",
+             "excessarity", "", 0, ""),
         ]:
             builder = f'Commands.literal("{command}").executes(ctx -> {{'
             body = f'ctx.getSource().sendSystemMessage(Component.literal("{text}")); {extra} return {result};'
@@ -98,6 +106,31 @@ def main(bundle, loader, api, output):
                     }}
                     return 0;
                 }}))'''
+            elif module in {"world_columns", "duplicate_arguments"}:
+                column = "column" if module == "world_columns" else "height"
+                builder = f'''Commands.literal("{command}")
+                    .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                    .then(Commands.argument("height", IntegerArgumentType.integer(140, 155))
+                    .then(Commands.argument("{column}", IntegerArgumentType.integer(7, 10))
+                    .executes(ctx -> {{'''
+                body = f'''var level = ctx.getSource().getLevel();
+                    var pos = new BlockPos(IntegerArgumentType.getInteger(ctx, "{column}"),
+                        IntegerArgumentType.getInteger(ctx, "height"), 8);
+                    if (level.getBlockState(pos).is(Blocks.STONE)) {{
+                        return level.setBlockAndUpdate(pos, Blocks.GOLD_BLOCK.defaultBlockState()) ? 1 : 0;
+                    }}
+                    return 0;
+                }})))'''
+            elif module in {"maximum_arity", "excess_arity"}:
+                arity = 16 if module == "maximum_arity" else 17
+                builder = f'Commands.literal("{command}")' + "".join(
+                    f'.then(Commands.argument("value{i}", IntegerArgumentType.integer())'
+                    for i in range(arity)
+                ) + ".executes(ctx -> {"
+                body = '''ctx.getSource().sendSystemMessage(Component.literal("Arguments accepted"));
+                    return IntegerArgumentType.getInteger(ctx, "value15")
+                        - IntegerArgumentType.getInteger(ctx, "value0");
+                }''' + ")" * (arity + 1)
             else:
                 body += "})"
             source = root / f"{cls}.java"

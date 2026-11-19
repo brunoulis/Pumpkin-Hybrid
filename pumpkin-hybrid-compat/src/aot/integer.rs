@@ -4,7 +4,7 @@ use cafebabe::{
     bytecode::Opcode,
     constant_pool::{LiteralConstant, Loadable},
 };
-use cranelift_codegen::ir::{InstBuilder, Value, types};
+use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::FunctionBuilder;
 
 pub(super) fn int_literal(opcode: &Opcode<'_>) -> Option<i32> {
@@ -35,7 +35,7 @@ enum BinaryInt {
 }
 
 enum IntNode {
-    Argument,
+    Argument(i32),
     Constant(i32),
     Negate(usize),
     Binary(BinaryInt, usize, usize),
@@ -65,7 +65,7 @@ impl IntProgram {
         &mut self,
         mut code: &[Instruction<'_>],
         stack_limit: u16,
-        argument_read: impl Fn(&[Instruction<'_>]) -> bool,
+        argument_read: impl Fn(&[Instruction<'_>]) -> Option<usize>,
     ) -> Result<Vec<usize>> {
         let mut stack = Vec::new();
         while let Some(((offset, opcode), rest)) = code.split_first() {
@@ -79,11 +79,12 @@ impl IntProgram {
                     .ok_or_else(invalid)
             };
             let mut value = None;
-            if argument_read(code) {
+            if let Some(index) = argument_read(code) {
                 if stack.len() + 2 > usize::from(stack_limit) {
                     return Err(invalid().into());
                 }
-                value = Some(self.append(IntNode::Argument));
+                let offset = i32::try_from(index * size_of::<i32>())?;
+                value = Some(self.append(IntNode::Argument(offset)));
                 code = &code[3..];
             } else {
                 code = rest;
@@ -134,11 +135,15 @@ impl IntProgram {
         Ok(stack)
     }
 
-    pub(super) fn emit(&self, builder: &mut FunctionBuilder<'_>, argument: Value) -> Vec<Value> {
+    pub(super) fn emit(&self, builder: &mut FunctionBuilder<'_>, arguments: Value) -> Vec<Value> {
         let mut values = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             let value = match *node {
-                IntNode::Argument => argument,
+                IntNode::Argument(offset) => {
+                    builder
+                        .ins()
+                        .load(types::I32, MemFlagsData::new(), arguments, offset)
+                }
                 IntNode::Constant(value) => builder.ins().iconst(types::I32, i64::from(value)),
                 IntNode::Negate(input) => builder.ins().ineg(values[input]),
                 IntNode::Binary(op, left, right) => {

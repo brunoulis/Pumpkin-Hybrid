@@ -45,7 +45,7 @@ pub(super) struct WorldCommand {
 pub(super) fn translate(
     class: &ClassFile<'_>,
     name: &str,
-    argument: Option<&IntegerArgument>,
+    arguments: &[IntegerArgument],
     body: &CodeData<'_>,
 ) -> Result<Option<WorldCommand>> {
     let [
@@ -74,9 +74,9 @@ pub(super) fn translate(
         return Ok(None);
     }
     if let Some(((_, Opcode::Astore(level_slot)), rest)) = rest.split_first() {
-        return conditional_write(class, name, argument, body, *level_slot, rest).map(Some);
+        return conditional_write(class, name, arguments, body, *level_slot, rest).map(Some);
     }
-    let (position, rest) = block_pos(class, name, argument, body, rest, None)?;
+    let (position, rest) = block_pos(class, name, arguments, body, rest, None)?;
     let (block, body) = if let [
         (_, Opcode::Invokevirtual(get)),
         (_, Opcode::Getstatic(block)),
@@ -99,8 +99,8 @@ pub(super) fn translate(
             .binary_search_by_key(&target, |row| row.0)
             .map_err(|_| invalid())?;
         let (matched, unmatched) = arms.split_at(split);
-        let matched = command_body(class, name, argument, body, matched)?;
-        let unmatched = command_body(class, name, argument, body, unmatched)?;
+        let matched = command_body(class, name, arguments, body, matched)?;
+        let unmatched = command_body(class, name, arguments, body, unmatched)?;
         (
             block,
             Body::CheckBlock {
@@ -128,7 +128,7 @@ pub(super) fn translate(
 fn block_pos<'a, 'bytes>(
     class: &ClassFile<'_>,
     name: &str,
-    argument: Option<&IntegerArgument>,
+    arguments: &[IntegerArgument],
     body: &CodeData<'_>,
     code: &'a [Instruction<'bytes>],
     level_slot: Option<u16>,
@@ -159,7 +159,7 @@ fn block_pos<'a, 'bytes>(
     let mut program = IntProgram::new(body.max_locals);
     let coordinates = program
         .translate(expression, body.max_stack - reserved_stack, |code| {
-            read_argument(code, argument)
+            read_argument(code, arguments)
         })
         .map_err(|error| format!("{}.{name}: {error}", class.this_class))?
         .try_into()
@@ -176,7 +176,7 @@ fn block_pos<'a, 'bytes>(
 fn conditional_write(
     class: &ClassFile<'_>,
     name: &str,
-    argument: Option<&IntegerArgument>,
+    arguments: &[IntegerArgument],
     body: &CodeData<'_>,
     level_slot: u16,
     code: &[Instruction<'_>],
@@ -190,7 +190,7 @@ fn conditional_write(
     if level_slot == 0 || level_slot >= body.max_locals {
         return Err(invalid().into());
     }
-    let (position, rest) = block_pos(class, name, argument, body, code, Some(level_slot))?;
+    let (position, rest) = block_pos(class, name, arguments, body, code, Some(level_slot))?;
     let [
         (_, Opcode::Astore(pos_slot)),
         (_, Opcode::Aload(read_level)),

@@ -58,7 +58,8 @@ const SYMBOL: &str = "pumpkin_fabric_run_command";
 const START: i32 = 0;
 const MATCHED: i32 = 1;
 const UNMATCHED: i32 = 2;
-type Callback = unsafe extern "C" fn(i32, i32, *mut *const u8, *mut [i32; 3]) -> i32;
+type Callback = unsafe extern "C" fn(*const i32, i32, *mut *const u8, *mut [i32; 3]) -> i32;
+pub const MAX_INTEGER_ARGUMENTS: usize = 16;
 
 pub struct IntegerArgument {
     pub name: String,
@@ -70,7 +71,7 @@ pub struct FabricCommand {
     pub id: String,
     pub version: String,
     pub command: String,
-    pub argument: Option<IntegerArgument>,
+    pub arguments: Vec<IntegerArgument>,
     pub permission_level: u8,
     pub block: Option<String>,
     pub expected_block: Option<String>,
@@ -144,8 +145,8 @@ struct CallbackResult {
 }
 
 impl PreparedFabricCommand {
-    pub fn run(&self, argument: Option<i32>) -> Result<FabricEffect<'_>> {
-        let output = self.invoke(argument, START)?;
+    pub fn run(&self, arguments: &[i32]) -> Result<FabricEffect<'_>> {
+        let output = self.invoke(arguments, START)?;
         match &self.output {
             Output::Message(layout) => self.message(layout, output),
             Output::SetBlock => Ok(FabricEffect::SetBlock(output.values)),
@@ -153,11 +154,7 @@ impl PreparedFabricCommand {
         }
     }
 
-    pub fn finish_block_check(
-        &self,
-        argument: Option<i32>,
-        matches: bool,
-    ) -> Result<FabricEffect<'_>> {
+    pub fn finish_block_check(&self, arguments: &[i32], matches: bool) -> Result<FabricEffect<'_>> {
         let Output::CheckBlock { matched, unmatched } = &self.output else {
             return Err("El comando Fabric no consulta bloques".into());
         };
@@ -166,19 +163,26 @@ impl PreparedFabricCommand {
         } else {
             (UNMATCHED, unmatched)
         };
-        self.message(layout, self.invoke(argument, phase)?)
+        self.message(layout, self.invoke(arguments, phase)?)
     }
 
-    fn invoke(&self, argument: Option<i32>, phase: i32) -> Result<CallbackResult> {
-        let argument = match (self.identity.argument.as_ref(), argument) {
-            (None, None) => 0,
-            (Some(spec), Some(value)) if (spec.min..=spec.max).contains(&value) => value,
-            _ => return Err("Argumento del comando Fabric fuera del contrato".into()),
-        };
+    fn invoke(&self, arguments: &[i32], phase: i32) -> Result<CallbackResult> {
+        let specs = &self.identity.arguments;
+        if arguments.len() != specs.len()
+            || arguments.len() > MAX_INTEGER_ARGUMENTS
+            || !specs
+                .iter()
+                .zip(arguments)
+                .all(|(spec, value)| (spec.min..=spec.max).contains(value))
+        {
+            return Err("Argumentos del comando Fabric fuera del contrato".into());
+        }
+        let mut input = [0; MAX_INTEGER_ARGUMENTS];
+        input[..arguments.len()].copy_from_slice(arguments);
         let mut text = std::ptr::null();
         let mut values = [0; 3];
-        // SAFETY: the generated function writes at most three ints and an optional literal address.
-        let result = unsafe { (self.callback)(argument, phase, &mut text, &mut values) };
+        // SAFETY: the compiler indexes within the fixed input array and writes up to three ints and a pointer.
+        let result = unsafe { (self.callback)(input.as_ptr(), phase, &mut text, &mut values) };
         Ok(CallbackResult {
             text,
             values,
@@ -383,26 +387,20 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
     let Declaration {
         command,
         permission_level,
-        argument,
+        arguments,
         execute,
     } = command_declaration(&class, register)?;
     let callback = method(&class, execute, RUN_SIGNATURE, true, 2, 1)?;
     let code = opcodes(callback);
     let (body, block, expected_block) =
-        match world::translate(&class, execute, argument.as_ref(), callback)? {
+        match world::translate(&class, execute, &arguments, callback)? {
             Some(WorldCommand {
                 body,
                 block,
                 expected_block,
             }) => (body, Some(block), expected_block),
             None => (
-                Body::Message(command_body(
-                    &class,
-                    execute,
-                    argument.as_ref(),
-                    callback,
-                    code,
-                )?),
+                Body::Message(command_body(&class, execute, &arguments, callback, code)?),
                 None,
                 None,
             ),
@@ -412,7 +410,7 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
             id,
             version,
             command: command.to_owned(),
-            argument,
+            arguments,
             permission_level,
             block,
             expected_block,
@@ -455,7 +453,7 @@ fn registration<'a>(class: &'a ClassFile<'_>, initializer: &str) -> Result<&'a s
 
 struct Declaration<'a> {
     command: &'a str,
-    argument: Option<IntegerArgument>,
+    arguments: Vec<IntegerArgument>,
     permission_level: u8,
     execute: &'a str,
 }
@@ -535,77 +533,54 @@ fn command_declaration<'a>(class: &'a ClassFile<'_>, name: &str) -> Result<Decla
         }
         _ => (0, branch),
     };
-    let (argument, listener, executes, owner) = match branch {
-        [
-            (_, Opcode::Invokedynamic(listener)),
-            (_, Opcode::Invokevirtual(executes)),
-        ] => (None, listener, executes, BUILDER),
-        [
-            (_, literal),
-            bounds @ ..,
-            (_, Opcode::Invokestatic(integer)),
-            (_, Opcode::Invokestatic(argument)),
-            (_, Opcode::Invokedynamic(listener)),
-            (_, Opcode::Invokevirtual(executes)),
-            (_, Opcode::Invokevirtual(then)),
-        ] if call(
-            argument,
-            COMMANDS,
-            "argument",
-            "(Ljava/lang/String;Lcom/mojang/brigadier/arguments/ArgumentType;)Lcom/mojang/brigadier/builder/RequiredArgumentBuilder;",
-        ) && call(
-            then,
-            BUILDER,
-            "then",
-            "(Lcom/mojang/brigadier/builder/ArgumentBuilder;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
-        ) =>
-        {
-            let name = string(literal)
-                .filter(|name| valid_identifier(name, true))
-                .ok_or_else(invalid)?;
-            let (min, max, descriptor) = match bounds {
-                [] => (
-                    i32::MIN,
-                    i32::MAX,
-                    "()Lcom/mojang/brigadier/arguments/IntegerArgumentType;",
-                ),
-                [(_, min)] => (
-                    int_literal(min).ok_or_else(invalid)?,
-                    i32::MAX,
-                    "(I)Lcom/mojang/brigadier/arguments/IntegerArgumentType;",
-                ),
-                [(_, min), (_, max)] => (
-                    int_literal(min).ok_or_else(invalid)?,
-                    int_literal(max).ok_or_else(invalid)?,
-                    "(II)Lcom/mojang/brigadier/arguments/IntegerArgumentType;",
-                ),
-                _ => return Err(invalid().into()),
-            };
-            if min > max
-                || usize::from(body.max_stack) < (bounds.len() + 3).max(4)
-                || !call(integer, INTEGER, "integer", descriptor)
-            {
-                return Err(invalid().into());
-            }
-            (
-                Some(IntegerArgument {
-                    name: name.to_owned(),
-                    min,
-                    max,
-                }),
-                listener,
-                executes,
-                ARGUMENT_BUILDER,
+    let mut arguments = Vec::new();
+    let mut remaining = branch;
+    while let Some(((_, literal), tail)) = remaining.split_first()
+        && let Some(label) = string(literal).filter(|name| valid_identifier(name, true))
+    {
+        if arguments.len() == MAX_INTEGER_ARGUMENTS {
+            return Err(format!(
+                "{}.{name}: demasiados argumentos de Brigadier",
+                class.this_class
             )
+            .into());
         }
-        _ => return Err(invalid().into()),
+        if arguments
+            .iter()
+            .any(|spec: &IntegerArgument| spec.name == label)
+        {
+            return Err(
+                format!("{}.{name}: argumento {label:?} duplicado", class.this_class).into(),
+            );
+        }
+        let (spec, rest) =
+            integer_argument(label, tail, usize::from(body.max_stack), arguments.len())
+                .ok_or_else(invalid)?;
+        arguments.push(spec);
+        remaining = rest;
+    }
+    let [
+        (_, Opcode::Invokedynamic(listener)),
+        (_, Opcode::Invokevirtual(executes)),
+        connections @ ..,
+    ] = remaining
+    else {
+        return Err(invalid().into());
     };
-    if !call(
-        executes,
-        owner,
-        "executes",
-        "(Lcom/mojang/brigadier/Command;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
-    ) {
+    let owner = if arguments.is_empty() {
+        BUILDER
+    } else {
+        ARGUMENT_BUILDER
+    };
+    if usize::from(body.max_stack) < arguments.len() + 3
+        || !call(executes, owner, "executes", "(Lcom/mojang/brigadier/Command;)Lcom/mojang/brigadier/builder/ArgumentBuilder;")
+        || connections.len() != arguments.len()
+        || !connections.iter().enumerate().all(|(index, (_, op))| {
+            let owner = if index + 1 == connections.len() { BUILDER } else { ARGUMENT_BUILDER };
+            matches!(op, Opcode::Invokevirtual(then)
+                if call(then, owner, "then", "(Lcom/mojang/brigadier/builder/ArgumentBuilder;)Lcom/mojang/brigadier/builder/ArgumentBuilder;"))
+        })
+    {
         return Err(invalid().into());
     }
     let target = lambda(
@@ -619,9 +594,53 @@ fn command_declaration<'a>(class: &'a ClassFile<'_>, name: &str) -> Result<Decla
     Ok(Declaration {
         command,
         permission_level,
-        argument,
+        arguments,
         execute: target,
     })
+}
+
+fn integer_argument<'a, 'bytes>(
+    name: &str,
+    code: &'a [Instruction<'bytes>],
+    stack: usize,
+    previous: usize,
+) -> Option<(IntegerArgument, &'a [Instruction<'bytes>])> {
+    let bound_count = code
+        .iter()
+        .take(3)
+        .position(|(_, op)| matches!(op, Opcode::Invokestatic(_)))?;
+    let [
+        (_, Opcode::Invokestatic(integer)),
+        (_, Opcode::Invokestatic(argument)),
+        rest @ ..,
+    ] = &code[bound_count..]
+    else {
+        return None;
+    };
+    let (min, max, descriptor) = match &code[..bound_count] {
+        [] => (
+            i32::MIN,
+            i32::MAX,
+            "()Lcom/mojang/brigadier/arguments/IntegerArgumentType;",
+        ),
+        [(_, min)] => (
+            int_literal(min)?,
+            i32::MAX,
+            "(I)Lcom/mojang/brigadier/arguments/IntegerArgumentType;",
+        ),
+        [(_, min), (_, max)] => (
+            int_literal(min)?,
+            int_literal(max)?,
+            "(II)Lcom/mojang/brigadier/arguments/IntegerArgumentType;",
+        ),
+        _ => return None,
+    };
+    (min <= max
+        && stack >= previous + bound_count + 3
+        && call(integer, INTEGER, "integer", descriptor)
+        && call(argument, COMMANDS, "argument",
+            "(Ljava/lang/String;Lcom/mojang/brigadier/arguments/ArgumentType;)Lcom/mojang/brigadier/builder/RequiredArgumentBuilder;"))
+        .then(|| (IntegerArgument { name: name.to_owned(), min, max }, rest))
 }
 
 fn valid_identifier(name: &str, upper: bool) -> bool {
@@ -634,17 +653,32 @@ fn valid_identifier(name: &str, upper: bool) -> bool {
         })
 }
 
-fn read_argument(instructions: &[Instruction<'_>], argument: Option<&IntegerArgument>) -> bool {
-    matches!(instructions, [
-        (_, Opcode::Aload(0)), (_, literal), (_, Opcode::Invokestatic(get)), ..
-    ] if argument.is_some_and(|argument| string(literal) == Some(argument.name.as_str()))
-        && call(get, INTEGER, "getInteger", "(Lcom/mojang/brigadier/context/CommandContext;Ljava/lang/String;)I"))
+fn read_argument(instructions: &[Instruction<'_>], arguments: &[IntegerArgument]) -> Option<usize> {
+    let [
+        (_, Opcode::Aload(0)),
+        (_, literal),
+        (_, Opcode::Invokestatic(get)),
+        ..,
+    ] = instructions
+    else {
+        return None;
+    };
+    if !call(
+        get,
+        INTEGER,
+        "getInteger",
+        "(Lcom/mojang/brigadier/context/CommandContext;Ljava/lang/String;)I",
+    ) {
+        return None;
+    }
+    let name = string(literal)?;
+    arguments.iter().position(|argument| argument.name == name)
 }
 
 fn command_body(
     class: &ClassFile<'_>,
     name: &str,
-    argument: Option<&IntegerArgument>,
+    arguments: &[IntegerArgument],
     parsed: &CodeData<'_>,
     code: &[Instruction<'_>],
 ) -> Result<CommandBody> {
@@ -666,7 +700,7 @@ fn command_body(
                 "(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;")
                 && call(send, SOURCE, "sendSystemMessage", "(Lnet/minecraft/network/chat/Component;)V"))
     }).ok_or_else(invalid)?;
-    let read = |instructions: &[Instruction<'_>]| read_argument(instructions, argument);
+    let read = |instructions: &[Instruction<'_>]| read_argument(instructions, arguments);
     let mut program = IntProgram::new(parsed.max_locals);
     let translate_error = |error| format!("{}.{name}: {error}", class.this_class);
     if !program
@@ -854,7 +888,7 @@ fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
         .func
         .signature
         .params
-        .extend([types::I32, types::I32, pointer, pointer].map(AbiParam::new));
+        .extend([pointer, types::I32, pointer, pointer].map(AbiParam::new));
     context
         .func
         .signature

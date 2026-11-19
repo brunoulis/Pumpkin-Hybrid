@@ -13,7 +13,9 @@ use pumpkin_core::{
 use pumpkin_data::Block;
 use pumpkin_hybrid_compat::{
     Result,
-    aot::fabric_command::{FabricEffect, PreparedFabricCommand, prepare_fabric_command},
+    aot::fabric_command::{
+        FabricEffect, MAX_INTEGER_ARGUMENTS, PreparedFabricCommand, prepare_fabric_command,
+    },
 };
 use pumpkin_util::{
     PermissionLvl,
@@ -87,14 +89,22 @@ impl Plugin for FabricCommand {
             context.register_permission(Permission::new(&permission, "", default))?;
             let node = command(info.command.clone(), "");
             let executor = self.clone();
-            let node = match &info.argument {
-                Some(spec) => node.then(
-                    argument(
-                        spec.name.clone(),
-                        IntegerArgumentType::new(spec.min, spec.max),
+            let node = match info.arguments.split_last() {
+                Some((last, parents)) => {
+                    let child = argument(
+                        last.name.clone(),
+                        IntegerArgumentType::new(last.min, last.max),
                     )
-                    .executes(executor),
-                ),
+                    .executes(executor);
+                    let chain = parents.iter().rev().fold(child, |child, spec| {
+                        argument(
+                            spec.name.clone(),
+                            IntegerArgumentType::new(spec.min, spec.max),
+                        )
+                        .then(child)
+                    });
+                    node.then(chain)
+                }
                 None => node.executes(executor),
             };
             context.register_command(node, permission);
@@ -107,18 +117,17 @@ impl CommandExecutor for FabricCommand {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         static FAILED: LiteralCommandErrorType =
             LiteralCommandErrorType::new("Falló el callback AOT del comando Fabric");
-        let argument = self
-            .module
-            .identity
-            .argument
-            .as_ref()
-            .map(|spec| IntegerArgumentType::get(context, &spec.name))
-            .transpose()?;
+        let specs = &self.module.identity.arguments;
+        let mut input = [0; MAX_INTEGER_ARGUMENTS];
+        let arguments = &mut input[..specs.len()];
+        for (slot, spec) in arguments.iter_mut().zip(specs) {
+            *slot = IntegerArgumentType::get(context, &spec.name)?;
+        }
         let failed = |error| {
             tracing::error!("{}: {error}", self.module.identity.command);
             FAILED.create_without_context()
         };
-        let mut effect = self.module.run(argument).map_err(failed)?;
+        let mut effect = self.module.run(arguments).map_err(failed)?;
         if let FabricEffect::CheckBlock([x, y, z]) = effect {
             let position = BlockPos::new(x, y, z);
             let Some(state) = context
@@ -133,7 +142,7 @@ impl CommandExecutor for FabricCommand {
             let matches = Block::from_state_id(state).id == target.id;
             effect = self
                 .module
-                .finish_block_check(argument, matches)
+                .finish_block_check(arguments, matches)
                 .map_err(failed)?;
         }
         match effect {

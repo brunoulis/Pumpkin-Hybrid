@@ -1672,7 +1672,7 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         assert_eq!(cold.module, warm.module);
         for module in [&cold, &warm] {
             assert_eq!(
-                module.run(None).unwrap(),
+                module.run(&[]).unwrap(),
                 FabricEffect::Message {
                     message: text.into(),
                     result
@@ -1687,22 +1687,22 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
 
     let jar = root.join("arithmetic.jar");
     let module = prepare_fabric_command(&jar, cache.path()).unwrap();
-    let argument = module.identity.argument.as_ref().unwrap();
+    let argument = &module.identity.arguments[0];
     assert_eq!(
         (argument.name.as_str(), argument.min, argument.max),
         ("amount", i32::MIN, 40)
     );
     for (input, result) in [(i32::MIN, -2147483646), (-8, -22), (0, 2), (40, 122)] {
         assert_eq!(
-            module.run(Some(input)).unwrap(),
+            module.run(&[input]).unwrap(),
             FabricEffect::Message {
                 message: format!("Total={result} points").into(),
                 result,
             }
         );
     }
-    assert!(module.run(None).is_err());
-    assert!(module.run(Some(41)).is_err());
+    assert!(module.run(&[]).is_err());
+    assert!(module.run(&[41]).is_err());
     let error = inspect_fabric_command(&root.join("bad_argument.jar"))
         .err()
         .unwrap()
@@ -1716,15 +1716,15 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
     assert_eq!(module.identity.block.as_deref(), Some("gold_block"));
     for height in [140, 150, 155] {
         assert_eq!(
-            module.run(Some(height)).unwrap(),
+            module.run(&[height]).unwrap(),
             FabricEffect::SetBlock([8, height, 8])
         );
     }
-    assert!(module.run(Some(156)).is_err());
+    assert!(module.run(&[156]).is_err());
     let warm = prepare_fabric_command(&jar, cache.path()).unwrap();
     assert!(warm.cache_hit);
     assert_eq!(
-        warm.run(Some(141)).unwrap(),
+        warm.run(&[141]).unwrap(),
         FabricEffect::SetBlock([8, 141, 8])
     );
     let error = inspect_fabric_command(&root.join("wrong_update.jar"))
@@ -1741,13 +1741,13 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         assert_eq!(module.identity.block.as_deref(), Some("gold_block"));
         assert_eq!(module.identity.permission_level, 0);
         assert_eq!(
-            module.run(Some(144)).unwrap(),
+            module.run(&[144]).unwrap(),
             FabricEffect::CheckBlock([8, 144, 8])
         );
-        assert!(module.run(Some(156)).is_err());
+        assert!(module.run(&[156]).is_err());
         for (matches, text, result) in [(true, "Gold-present", 4), (false, "Gold-absent", -2)] {
             assert_eq!(
-                module.finish_block_check(Some(144), matches).unwrap(),
+                module.finish_block_check(&[144], matches).unwrap(),
                 FabricEffect::Message {
                     message: text.into(),
                     result
@@ -1771,14 +1771,14 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         assert_eq!(module.identity.block.as_deref(), Some("gold_block"));
         assert_eq!(module.identity.expected_block.as_deref(), Some("stone"));
         assert_eq!(
-            module.run(Some(140)).unwrap(),
+            module.run(&[140]).unwrap(),
             FabricEffect::SetBlock([8, 140, 8])
         );
         assert_eq!(
-            module.run(Some(155)).unwrap(),
+            module.run(&[155]).unwrap(),
             FabricEffect::SetBlock([8, 155, 8])
         );
-        assert!(module.run(Some(156)).is_err());
+        assert!(module.run(&[156]).is_err());
     }
     let error = inspect_fabric_command(&root.join("wrong_replace.jar"))
         .err()
@@ -1788,6 +1788,52 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         error.contains("deben usar el mismo nivel y BlockPos"),
         "{error}"
     );
+
+    let jar = root.join("world_columns.jar");
+    let cold = prepare_fabric_command(&jar, cache.path()).unwrap();
+    let warm = prepare_fabric_command(&jar, cache.path()).unwrap();
+    assert!(!cold.cache_hit && warm.cache_hit);
+    for module in [&cold, &warm] {
+        let specs: Vec<_> = module
+            .identity
+            .arguments
+            .iter()
+            .map(|spec| (spec.name.as_str(), spec.min, spec.max))
+            .collect();
+        assert_eq!(specs, [("height", 140, 155), ("column", 7, 10)]);
+        assert_eq!(
+            module.run(&[140, 10]).unwrap(),
+            FabricEffect::SetBlock([10, 140, 8])
+        );
+        assert_eq!(
+            module.run(&[155, 7]).unwrap(),
+            FabricEffect::SetBlock([7, 155, 8])
+        );
+        for invalid in [&[][..], &[150], &[150, 11], &[8, 150], &[150, 8, 0]] {
+            assert!(module.run(invalid).is_err(), "{invalid:?}");
+        }
+    }
+    let error = inspect_fabric_command(&root.join("duplicate_arguments.jar"))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("argumento \"height\" duplicado"), "{error}");
+
+    let declared = prepare_fabric_command(&root.join("maximum_arity.jar"), cache.path()).unwrap();
+    assert_eq!(declared.identity.arguments.len(), 16);
+    let inputs: Vec<_> = (10..26).collect();
+    assert_eq!(
+        declared.run(&inputs).unwrap(),
+        FabricEffect::Message {
+            message: "Arguments accepted".into(),
+            result: 15
+        },
+    );
+    let error = inspect_fabric_command(&root.join("excess_arity.jar"))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("demasiados argumentos"), "{error}");
 }
 
 #[test]
