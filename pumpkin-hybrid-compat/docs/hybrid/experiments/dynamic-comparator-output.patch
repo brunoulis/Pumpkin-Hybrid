@@ -1,0 +1,105 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/redstone/comparator.rs b/crates/pumpkin-core/src/block/blocks/redstone/comparator.rs
+--- a/crates/pumpkin-core/src/block/blocks/redstone/comparator.rs
++++ b/crates/pumpkin-core/src/block/blocks/redstone/comparator.rs
+@@ -219,20 +219,10 @@
+         let mut target_pos = pos.offset(facing.to_offset());
+         let (target_block, target_state) = world.get_block_and_state(&target_pos);
+
+-        if target_state.has_analog_output_signal() {
+-            result_signal = world
+-                .block_registry
+-                .get_pumpkin_block(target_block.id)
+-                .and_then(|pumpkin_block| {
+-                    pumpkin_block.get_comparator_output(GetComparatorOutputArgs {
+-                        world,
+-                        block: target_block,
+-                        state: target_state,
+-                        position: &target_pos,
+-                        direction: read_from,
+-                    })
+-                })
+-                .unwrap_or(0);
++        if let Some(signal) =
++            Self::read_block_signal(world, target_block, target_state, &target_pos, read_from)
++        {
++            result_signal = signal;
+         } else if result_signal < 15 && target_state.is_solid_block() {
+             target_pos = target_pos.offset(facing.to_offset());
+             let (target_block, target_state) = world.get_block_and_state(&target_pos);
+@@ -240,22 +230,9 @@
+             let item_frame_signal =
+                 Self::get_attached_itemframe_level(world, facing, target_pos).map(i32::from);
+
+-            let block_signal = target_state.has_analog_output_signal().then(|| {
+-                let signal = world
+-                    .block_registry
+-                    .get_pumpkin_block(target_block.id)
+-                    .and_then(|pumpkin_block| {
+-                        pumpkin_block.get_comparator_output(GetComparatorOutputArgs {
+-                            world,
+-                            block: target_block,
+-                            state: target_state,
+-                            position: &target_pos,
+-                            direction: read_from,
+-                        })
+-                    })
+-                    .unwrap_or(0);
+-                i32::from(signal)
+-            });
++            let block_signal =
++                Self::read_block_signal(world, target_block, target_state, &target_pos, read_from)
++                    .map(i32::from);
+
+             let item_frame_or_block_signal = match (item_frame_signal, block_signal) {
+                 (Some(frame), Some(block)) => Some(frame.max(block)),
+@@ -278,6 +255,35 @@
+ }
+
+ impl ComparatorBlock {
++    fn read_block_signal(
++        world: &World,
++        block: &Block,
++        state: &BlockState,
++        position: &BlockPos,
++        direction: BlockDirection,
++    ) -> Option<u8> {
++        if block.is_dynamic() {
++            return world
++                .get_block_entity(position)?
++                .dynamic_comparator_output();
++        }
++        state.has_analog_output_signal().then(|| {
++            world
++                .block_registry
++                .get_pumpkin_block(block.id)
++                .and_then(|behaviour| {
++                    behaviour.get_comparator_output(GetComparatorOutputArgs {
++                        world,
++                        block,
++                        state,
++                        position,
++                        direction,
++                    })
++                })
++                .unwrap_or(0)
++        })
++    }
++
+     fn calculate_output_signal(
+         &self,
+         world: &World,
+diff --git a/crates/pumpkin-core/src/block/entities/mod.rs b/crates/pumpkin-core/src/block/entities/mod.rs
+--- a/crates/pumpkin-core/src/block/entities/mod.rs
++++ b/crates/pumpkin-core/src/block/entities/mod.rs
+@@ -157,6 +157,11 @@
+     }
+
++    /// Analog output for a block supplied by the dynamic registry.
++    fn dynamic_comparator_output(&self) -> Option<u8> {
++        None
++    }
++
+     /// Same idea as [`Self::is_dirty`]/[`Self::clear_dirty`], tracked separately.
+     fn is_comparator_dirty(&self) -> bool {
+         false
+     }

@@ -877,6 +877,105 @@ fn bukkit_handler_effect_is_determined_by_bytecode() {
     assert!(original.suppresses(BukkitEvent::Join).unwrap());
 }
 
+#[test]
+#[ignore = "set PUMPKIN_AOT_FARMERS_JAR to Farmer's Delight Refabricated 26.3-3.6.30"]
+fn cooking_comparator_compiles_branches_and_float_arithmetic_from_the_jar() {
+    use super::prepare_cooking_pot;
+
+    const MATH: &str = "vectorwing/farmersdelight/common/utility/MathUtils.class";
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_FARMERS_JAR").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let cache = scratch.path().join("cache");
+    let native = prepare_cooking_pot(&jar, &cache).unwrap();
+    let full = [[64, 64]; 9];
+    assert_eq!(native.comparator_signal(&[]).unwrap(), 0);
+    assert_eq!(native.comparator_signal(&[[0, 0]; 9]).unwrap(), 0);
+    assert_eq!(native.comparator_signal(&full).unwrap(), 15);
+    let mut mixed = [[0, 0]; 9];
+    mixed[0] = [64, 64];
+    mixed[1] = [16, 16];
+    mixed[7] = [64, 64];
+    assert_eq!(native.comparator_signal(&mixed).unwrap(), 5);
+    assert_eq!(native.comparator_signal(&[[99, 120]; 9]).unwrap(), 15);
+    assert!(prepare_cooking_pot(&jar, &cache).unwrap().cache_hit);
+
+    let mut archive = zip::ZipArchive::new(fs::File::open(&jar).unwrap()).unwrap();
+    let original = read_zip_file(&mut archive, MATH);
+    let names = [
+        "vectorwing/farmersdelight/common/block/entity/CookingPotBlockEntity.class",
+        "vectorwing/farmersdelight/common/block/entity/container/CookingPotMenu.class",
+        "vectorwing/farmersdelight/common/block/entity/CookingPotBlockEntity$1.class",
+        "vectorwing/farmersdelight/refabricated/inventory/ItemStackHandler.class",
+    ];
+    let originals = names.map(|name| read_zip_file(&mut archive, name));
+    let variant = |name: &str, math: &[u8]| {
+        let path = scratch.path().join(name);
+        let mut files: Vec<_> = names
+            .into_iter()
+            .zip(originals.iter().map(Vec::as_slice))
+            .collect();
+        files.push((MATH, math));
+        write_plugin(&path, &files);
+        path
+    };
+    let mut changed = original.clone();
+    let [offset] = changed
+        .windows(5)
+        .enumerate()
+        .filter_map(|(index, bytes)| (bytes == [4, 0x41, 0x60, 0, 0]).then_some(index))
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("Falta la constante float 14.0 en el JAR de referencia");
+    };
+    changed[offset + 1..offset + 5].copy_from_slice(&7.0_f32.to_be_bytes());
+    let changed = prepare_cooking_pot(&variant("scale.jar", &changed), &cache).unwrap();
+    assert_eq!(changed.comparator_signal(&full).unwrap(), 8);
+    assert_ne!(changed.module, native.module);
+
+    let mut infinite = original.clone();
+    infinite[offset + 1..offset + 5].copy_from_slice(&f32::NEG_INFINITY.to_be_bytes());
+    let infinite = prepare_cooking_pot(&variant("infinite.jar", &infinite), &cache).unwrap();
+    let error = infinite.comparator_signal(&full).unwrap_err().to_string();
+    assert!(error.contains("-2147483647"), "{error}");
+
+    let mut bad_frame = original.clone();
+    let frame = [0, 6, 6, 254, 0, 5, 1, 2, 1, 49, 250, 0, 5, 86, 1, 255];
+    let offset = bad_frame
+        .windows(frame.len())
+        .position(|bytes| bytes == frame)
+        .unwrap();
+    bad_frame[offset + 7] = 1; // The frame at PC 12 declares an int where local 2 is a float.
+    let error = prepare_cooking_pot(&variant("bad-frame.jar", &bad_frame), &cache)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("@12: locales incompatibles con StackMapTable"),
+        "{error}"
+    );
+
+    let class = cafebabe::parse_class(&original).unwrap();
+    let method = class
+        .methods
+        .iter()
+        .find(|method| method.name == "calcRedstoneFromItemHandler")
+        .unwrap();
+    let body = super::bytecode::code_body(method).unwrap();
+    let start = body.code.as_ptr() as usize - original.as_ptr() as usize;
+    let mut malformed = original;
+    assert_eq!(&malformed[start + 1..start + 4], &[0xc7, 0, 5]);
+    malformed[start + 3] = 1;
+    let error = prepare_cooking_pot(&variant("bad-branch.jar", &malformed), &cache)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("MathUtils.calcRedstoneFromItemHandler"),
+        "{error}"
+    );
+    assert!(error.contains("opcode at offset 1"), "{error}");
+}
+
 fn read_zip_file(archive: &mut zip::ZipArchive<fs::File>, path: &str) -> Vec<u8> {
     use std::io::Read;
 

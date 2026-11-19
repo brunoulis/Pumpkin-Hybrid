@@ -4,6 +4,7 @@ mod clumps;
 mod command_blocker;
 mod cooking_pot;
 mod energy;
+mod flow;
 mod homes;
 mod native;
 mod safe_position;

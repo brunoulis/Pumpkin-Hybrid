@@ -117,7 +117,8 @@ pub fn prepare_safe_position(jar: &Path, cache: &Path) -> Result<PreparedSafePos
         cache,
         concat!(
             include_str!("safe_position.rs"),
-            include_str!("safe_position/compiler.rs")
+            include_str!("safe_position/compiler.rs"),
+            include_str!("flow.rs")
         )
         .as_bytes(),
         bytecode::read_class,

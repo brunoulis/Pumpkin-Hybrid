@@ -1,4 +1,5 @@
 use super::*;
+use crate::aot::flow::{self, BasicBlock, Transfer};
 use cafebabe::{
     attributes::{AttributeData, CodeData, StackMapEntry, VerificationType},
     constant_pool::MemberRef,
@@ -13,7 +14,7 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{Linkage, Module};
 use cranelift_object::ObjectModule;
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 pub(super) fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     let class = cafebabe::parse_class(bytes)?;
@@ -80,13 +81,6 @@ enum StackValue {
     Optional(Option<[Value; 3]>),
 }
 
-type Instruction<'a> = (usize, Opcode<'a>);
-
-struct BasicBlock<'a, 'bytes> {
-    code: &'a [Instruction<'bytes>],
-    next: [Option<usize>; 2],
-}
-
 #[derive(Clone, Copy)]
 enum Branch {
     Goto,
@@ -109,66 +103,6 @@ fn branch(opcode: &Opcode<'_>) -> Option<(i32, Branch)> {
 
 fn is_return(opcode: &Opcode<'_>) -> bool {
     matches!(opcode, Opcode::Areturn | Opcode::Ireturn)
-}
-
-fn flow<'a, 'bytes>(code: &'a [Instruction<'bytes>]) -> Result<Vec<BasicBlock<'a, 'bytes>>> {
-    if code.is_empty() || code.len() > 512 {
-        return Err("Número de instrucciones fuera del perfil de búsqueda".into());
-    }
-    let jump = |offset: usize, delta: i32| {
-        offset
-            .checked_add_signed(delta as isize)
-            .and_then(|dest| code.binary_search_by_key(&dest, |step| step.0).ok())
-            .ok_or_else(|| format!("bytecode @{offset}: destino de salto inválido"))
-    };
-    let mut starts = BTreeSet::from([0]);
-    for (index, (offset, opcode)) in code.iter().enumerate() {
-        if let Some((delta, _)) = branch(opcode) {
-            starts.insert(jump(*offset, delta)?);
-        }
-        if (branch(opcode).is_some() || is_return(opcode)) && index + 1 < code.len() {
-            starts.insert(index + 1);
-        }
-    }
-    let starts: Vec<_> = starts.into_iter().collect();
-    starts
-        .iter()
-        .enumerate()
-        .map(|(index, start)| {
-            let following = (index + 1 < starts.len()).then_some(index + 1);
-            let end = following.map_or(code.len(), |next| starts[next]);
-            let instructions = &code[*start..end];
-            let (offset, opcode) = &code[end - 1];
-            let next = if let Some((delta, kind)) = branch(opcode) {
-                let destination = jump(*offset, delta)?;
-                let target = starts
-                    .binary_search(&destination)
-                    .map_err(|_| "Falta el bloque de salto")?;
-                let fallthrough = match kind {
-                    Branch::Goto => None,
-                    _ => Some(
-                        following
-                            .ok_or_else(|| format!("bytecode @{offset}: rama sin continuación"))?,
-                    ),
-                };
-                [Some(target), fallthrough]
-            } else if is_return(opcode) {
-                [None, None]
-            } else {
-                [
-                    Some(
-                        following
-                            .ok_or_else(|| format!("bytecode @{offset}: método sin retorno"))?,
-                    ),
-                    None,
-                ]
-            };
-            Ok(BasicBlock {
-                code: instructions,
-                next,
-            })
-        })
-        .collect()
 }
 
 fn declared_locals(values: &[VerificationType<'_>]) -> Result<Vec<Option<LocalType>>> {
@@ -282,58 +216,6 @@ fn stack_maps(
     Ok(declarations)
 }
 
-fn verify_locals(
-    blocks: &[BasicBlock<'_, '_>],
-    local_count: usize,
-    declarations: &[Option<u16>],
-) -> Result<()> {
-    // A bit survives a merge only when every incoming path has initialized that local.
-    let mut initialized = vec![None; blocks.len()];
-    initialized[0] = Some(0b11_u16);
-    let mut queue = vec![0];
-    while let Some(index) = queue.pop() {
-        let Some(mut state) = initialized[index] else {
-            unreachable!()
-        };
-        if let Some(declared) = declarations[index] {
-            if declared & !state != 0 {
-                let offset = blocks[index].code[0].0;
-                return Err(format!(
-                    "bytecode @{offset}: StackMapTable declara un local sin inicializar"
-                )
-                .into());
-            }
-            state = declared;
-        }
-        for (offset, opcode) in blocks[index].code {
-            let (slot, read) = match *opcode {
-                Opcode::Aload(slot) | Opcode::Iload(slot) | Opcode::Iinc(slot, _) => (slot, true),
-                Opcode::Astore(slot) | Opcode::Istore(slot) => (slot, false),
-                _ => continue,
-            };
-            if usize::from(slot) >= local_count {
-                return Err(format!("bytecode @{offset}: local {slot} fuera del perfil").into());
-            }
-            let bit = 1 << slot;
-            if read && state & bit == 0 {
-                return Err(format!("bytecode @{offset}: local {slot} sin inicializar").into());
-            }
-            state |= bit;
-        }
-        for next in blocks[index].next.into_iter().flatten() {
-            let next_state = initialized[next].map_or(state, |existing| existing & state);
-            if initialized[next] != Some(next_state) {
-                initialized[next] = Some(next_state);
-                queue.push(next);
-            }
-        }
-    }
-    if initialized.iter().any(Option::is_none) {
-        return Err("La búsqueda AOT contiene bloques inalcanzables".into());
-    }
-    Ok(())
-}
-
 fn compile(
     object: &mut ObjectModule,
     symbol: &str,
@@ -358,7 +240,12 @@ fn compile_method(
         .bytecode
         .as_ref()
         .ok_or("Falta bytecode decodificado")?;
-    let flow = flow(&code.opcodes)?;
+    let flow = flow::blocks(&code.opcodes, |opcode| match branch(opcode) {
+        Some((delta, Branch::Goto)) => Transfer::Jump(delta),
+        Some((delta, _)) => Transfer::Conditional(delta),
+        None if is_return(opcode) => Transfer::Exit,
+        None => Transfer::Fallthrough,
+    })?;
     let layout = if search {
         SEARCH_LOCALS.as_slice()
     } else {
@@ -368,7 +255,7 @@ fn compile_method(
         return Err("Variables locales fuera del perfil".into());
     }
     let declarations = stack_maps(body, &flow, layout)?;
-    verify_locals(&flow, layout.len(), &declarations)?;
+    flow::verify_locals(&flow, layout.len(), 0b11, |index| declarations[index])?;
 
     let config = object.target_config();
     let pointer = config.pointer_type();

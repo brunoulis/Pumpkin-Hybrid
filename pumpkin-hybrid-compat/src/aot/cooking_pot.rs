@@ -21,6 +21,7 @@ use std::{
 
 mod inventory;
 mod recipes;
+mod signal;
 pub use inventory::PotItem;
 pub use recipes::{CookingRecipe, CookingRecipes, CookingStack};
 
@@ -50,6 +51,7 @@ pub struct CookingProgress {
 pub struct CookingUpdate {
     pub progress: CookingProgress,
     pub finish_recipe: bool,
+    pub inventory_changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,7 @@ pub struct PreparedCookingPot {
     output: Output,
     quick_move: QuickMove,
     experience: Experience,
+    signal: signal::Signal,
     slots: [usize; 3],
     remainder_overrides: BTreeMap<String, String>,
     _library: libloading::Library,
@@ -72,6 +75,19 @@ pub struct PreparedCookingPot {
 }
 
 impl PreparedCookingPot {
+    /// Each slot supplies the current count and maximum stack size. Empty slots have count zero.
+    pub fn comparator_signal(&self, slots: &[[i32; 2]]) -> Result<u8> {
+        if slots.len() > 64 {
+            return Err("El inventario supera el perfil de señal de comparador".into());
+        }
+        // SAFETY: The signal module reads the slot slice synchronously and checks its bounds.
+        let signal = unsafe { (self.signal)(slots.as_ptr(), slots.len() as i32) };
+        u8::try_from(signal)
+            .ok()
+            .filter(|signal| *signal <= 15)
+            .ok_or_else(|| format!("Señal de comparador AOT fuera de rango: {signal}").into())
+    }
+
     /// Destination start, exclusive end, and scan direction of the original quick-move menu.
     pub fn quick_move_route(&self, slot: i32, serving_container: bool) -> (i32, i32, bool) {
         // SAFETY: The emitter exports a pure integer function with this signature.
@@ -104,6 +120,7 @@ impl PreparedCookingPot {
         CookingUpdate {
             progress: CookingProgress { elapsed, duration },
             finish_recipe: finish != 0,
+            inventory_changed: false,
         }
     }
 
@@ -131,10 +148,16 @@ impl PreparedCookingPot {
 
 pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPot> {
     let menu = Cell::new(None);
+    let signal_source = Cell::new(None);
     let ((library, symbols, layout), module, cache_hit) = prepare_cached(
         jar,
         cache,
-        include_bytes!("cooking_pot.rs"),
+        concat!(
+            include_str!("cooking_pot.rs"),
+            include_str!("cooking_pot/signal.rs"),
+            include_str!("flow.rs")
+        )
+        .as_bytes(),
         |file| {
             let mut archive = zip::ZipArchive::new(file)?;
             let bytes = bytecode::read_entry(&mut archive, ENTRY, 128 * 1024)?;
@@ -150,9 +173,19 @@ pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPo
                 return Err(format!("{MENU_ENTRY}: menú fuera del perfil Farmer’s Delight").into());
             }
             menu.set(Some(lower_menu(&menu_class)?));
+            signal_source.set(Some(signal::Source::read(&mut archive)?));
             Ok(bytes)
         },
-        |bytes, target| emit(bytes, target, &menu.take().ok_or("Falta el menú validado")?),
+        |bytes, target| {
+            emit(
+                bytes,
+                target,
+                &menu.take().ok_or("Falta el menú validado")?,
+                &signal_source
+                    .take()
+                    .ok_or("Falta el bytecode del comparador")?,
+            )
+        },
         |path, class| {
             let library = native::load_library(path)?;
             // SAFETY: The export signatures are defined by this module's emitters.
@@ -162,17 +195,19 @@ pub fn prepare_cooking_pot(jar: &Path, cache: &Path) -> Result<PreparedCookingPo
                     *library.get::<Output>(OUTPUT.as_bytes())?,
                     *library.get::<QuickMove>(QUICK_MOVE.as_bytes())?,
                     *library.get::<Experience>(EXPERIENCE.as_bytes())?,
+                    *library.get::<signal::Signal>(signal::SYMBOL.as_bytes())?,
                 )
             };
             Ok((library, symbols, lower(class)?))
         },
     )?;
-    let (progress, output, quick_move, experience) = symbols;
+    let (progress, output, quick_move, experience, signal) = symbols;
     Ok(PreparedCookingPot {
         progress,
         output,
         quick_move,
         experience,
+        signal,
         slots: layout.slots.map(usize::from),
         remainder_overrides: layout.remainder_overrides,
         _library: library,
@@ -464,13 +499,19 @@ fn emit_quick_move(object: &mut ObjectModule, layout: &MenuLayout) -> Result<()>
     Ok(())
 }
 
-fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>, menu: &MenuLayout) -> Result<Vec<u8>> {
+fn emit(
+    bytes: &[u8],
+    target: Arc<dyn TargetIsa>,
+    menu: &MenuLayout,
+    signal: &signal::Source,
+) -> Result<Vec<u8>> {
     let constants = lower(bytes)?;
     let mut object = native::new_module(target)?;
     emit_progress(&mut object, &constants)?;
     emit_output(&mut object)?;
     emit_quick_move(&mut object, menu)?;
     emit_experience(&mut object, constants.experience_increment)?;
+    signal.emit(&mut object)?;
     Ok(object.finish().emit()?)
 }
 

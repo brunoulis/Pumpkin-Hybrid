@@ -229,6 +229,10 @@ Al romperla con un pico de diamante en supervivencia, el jugador recogió los in
 
 Con dos porciones de arroz cocido en la ranura 6 y el campo `Container` ausente, `getContainer` obtuvo el cuenco del resultado. Fabric volvió a incluir ambos componentes en el ítem y restauró el cuenco y las dos porciones al recolocarlo.
 
+### Señal de comparador de la olla
+
+En Fabric 26.3, un comparador con `facing=north` al sur de la olla dio 1 con dos arroces cocidos en la ranura 6 y cuatro botellas en la 7. Se sustituyó el inventario por tres pilas de 64 arroces crudos en las ranuras 0 a 2 y la salida subió a 5. Con piedra entre la olla y el comparador, `OutputSignal` confirmó 0 con el inventario vacío y 5 al volver a cargar las tres pilas. Al retirarlas de una en una con Mayús + clic en el menú original, la señal pasó de 5 a 4, 2 y 0. El inventario del jugador recibió las tres pilas completas. [Ensayo nativo](AOT.md#señal-de-comparador-de-la-olla)
+
 ## Transiciones del generador de Tech Reborn
 
 Se probaron tres generadores de combustible sólido sin máquinas conectadas en Fabric 26.3 con los tres JAR fijados. La configuración generada por Tech Reborn establece 10 unidades de energía por tick, un búfer de 10.000 y un máximo de transferencia de 32 por tick. Se congeló el mundo con `tick freeze`, se escribió el NBT inicial y se leyó el resultado después de cada `tick step 1`. [JAR y referencia del perfil](#tres-mods-en-una-instancia-fabric-263)

@@ -33,7 +33,10 @@ use pumpkin_hybrid_compat::{Result, aot};
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 const POT_ID: &str = "farmersdelight:cooking_pot";
 
@@ -50,6 +53,7 @@ struct FixturePot {
     position: BlockPos,
     nbt: Mutex<NbtCompound>,
     inventory_action: Mutex<()>,
+    comparator_dirty: AtomicBool,
 }
 
 impl BlockEntity for FixturePot {
@@ -62,6 +66,7 @@ impl BlockEntity for FixturePot {
             position,
             nbt: Mutex::new(nbt.clone()),
             inventory_action: Mutex::default(),
+            comparator_dirty: AtomicBool::new(true),
         }
     }
 
@@ -79,6 +84,26 @@ impl BlockEntity for FixturePot {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         Some(self.nbt.lock().unwrap().clone())
+    }
+
+    fn dynamic_comparator_output(&self) -> Option<u8> {
+        let slots = menu::comparator_slots(&self.nbt.lock().unwrap());
+        let result = COOKING.get()?.pot.comparator_signal(&slots);
+        match result {
+            Ok(signal) => Some(signal),
+            Err(error) => {
+                tracing::warn!("Señal de la olla en {}: {error}", self.position);
+                Some(0)
+            }
+        }
+    }
+
+    fn is_comparator_dirty(&self) -> bool {
+        self.comparator_dirty.load(Ordering::Relaxed)
+    }
+
+    fn clear_comparator_dirty(&self) {
+        self.comparator_dirty.store(false, Ordering::Relaxed);
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {
@@ -103,7 +128,7 @@ impl BlockEntity for FixturePot {
             .get()
             .expect("cooking runtime prepared before the world");
         let _action = self.inventory_action.lock().unwrap();
-        runtime
+        let update = runtime
             .pot
             .tick_nbt(
                 &mut self.nbt.lock().unwrap(),
@@ -124,6 +149,9 @@ impl BlockEntity for FixturePot {
                 },
             )
             .expect("verified cooking fixture");
+        if update.inventory_changed {
+            self.comparator_dirty.store(true, Ordering::Relaxed);
+        }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {

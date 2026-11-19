@@ -360,7 +360,7 @@ git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-
 git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
 compat="$trial/engine/pumpkin-hybrid-compat"
-for patch in "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component,clumps-mending-player,java-player-tracking-order,fabric-cooking-pot-components}.patch; do
+for patch in "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component,clumps-mending-player,java-player-tracking-order,fabric-cooking-pot-components,dynamic-comparator-output}.patch; do
     git -C "$trial/engine" apply "$patch"
 done
 fixture="$compat/tests/experiments/cooking-pot-world"
@@ -401,6 +401,14 @@ El jugador rompió con un pico de diamante la olla de una copia Anvil del mundo 
 En una segunda copia Anvil, con arroz cocido en la ranura 6 y sin `Container`, la olla recogida conservó el cuenco implícito. Al recolocar la olla, el servidor recuperó las dos porciones y el cuenco.
 
 La prueba cubre la rotura con herramienta en supervivencia por un jugador y el contenido interno de pilas simples. Quedan por verificar la rotura en creativo, las explosiones, las pilas internas con componentes propios y el formato de nombres con estilo. Dos roturas simultáneas de la misma posición requieren que el motor resuelva qué jugador reclama el bloque antes de emitir el botín.
+
+### Señal de comparador de la olla
+
+El compilador baja el bytecode de `MathUtils.calcRedstoneFromItemHandler` del JAR de Farmer’s Delight a Cranelift. Comparte la construcción de bloques y la verificación de locales con el método de búsqueda de Teleport Commands. Los saltos se contrastan con `StackMapTable`, la pila viajando entre bloques se representa con parámetros tipados y las operaciones Java de punto flotante conservan el orden del JAR. El ELF recibe cantidades y capacidades por ranura desde Pumpkin. Valida índices antes de leer el inventario y limita la ejecución de bucles. El host fija las clases de inventario que definen los métodos que sustituye.
+
+Una prueba cambia la constante de escala de 14 a 7 y observa que un inventario lleno pasa de señal 15 a 8 en un ELF nuevo. También reproduce la conversión Java de infinito negativo, rechaza un salto a mitad de una instrucción y rechaza un local de tipo distinto al declarado en el bytecode. [Compilador](../../src/aot/cooking_pot/signal.rs) · [Prueba con el JAR](../../src/aot/tests.rs)
+
+Con una copia Anvil de la referencia de Fabric, Pumpkin dio señal 1 con una olla parcialmente llena y señal 5 con tres pilas completas de arroz. La segunda lectura atravesó un bloque de piedra. El host anterior daba 0 al leer la olla. El host actualizado restableció las dos salidas tras reiniciar y bajó la segunda a 0 al romper la olla. Se reutilizaron los siete ELF del perfil sin JVM en el proceso servidor. En otra copia, un cliente Fabric trasladó las tres pilas al inventario con Mayús + clic y observó en consola la secuencia 5, 4, 2, 0. [Oráculo Fabric](REFERENCE.md#señal-de-comparador-de-la-olla) · [Parche aislado](experiments/dynamic-comparator-output.patch)
 
 ### Generador de combustible sólido
 

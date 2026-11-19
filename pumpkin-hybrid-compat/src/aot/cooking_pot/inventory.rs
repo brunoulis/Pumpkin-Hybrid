@@ -107,13 +107,14 @@ impl PreparedCookingPot {
             elapsed: integer(nbt, "CookTime")?,
             duration: integer(nbt, "CookTimeTotal")?,
         };
-        let update = self.progress(
+        let mut update = self.progress(
             state,
             heated,
             count > 0,
             eligible.map(|(_, recipe)| recipe.duration),
         );
         if update.finish_recipe {
+            update.inventory_changed = true;
             let (id, recipe) = eligible.ok_or("El ELF devolvió una finalización sin receta")?;
             for stack in &mut slots[..meal] {
                 if stack.is_some() {
@@ -164,6 +165,7 @@ impl PreparedCookingPot {
                 let occupied = slots[output].as_ref().map_or(0, amount);
                 let served = servings.min(i32::from(facts.stack_limit).saturating_sub(occupied));
                 if served > 0 {
+                    update.inventory_changed = true;
                     let serving = stack.clone();
                     merge(&mut slots[output], &serving, served);
                     consume(&mut slots[meal], served);

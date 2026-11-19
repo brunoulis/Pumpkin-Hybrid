@@ -20,6 +20,7 @@ use pumpkin_protocol::{
 };
 use pumpkin_util::{math::position::BlockPos, text::TextComponent};
 
+use std::sync::atomic::Ordering;
 use std::{
     any::Any,
     sync::{Arc, Mutex, Weak},
@@ -413,15 +414,20 @@ impl Inventory for FixturePot {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        update_slot(&self.nbt, "Inventory", SLOTS, slot, |stack| {
+        let removed = update_slot(&self.nbt, "Inventory", SLOTS, slot, |stack| {
             stack.split(amount)
-        })
+        });
+        if !removed.is_empty() {
+            self.comparator_dirty.store(true, Ordering::Relaxed);
+        }
+        removed
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
         update_slot(&self.nbt, "Inventory", SLOTS, slot, |previous| {
             std::mem::replace(previous, stack)
         });
+        self.comparator_dirty.store(true, Ordering::Relaxed);
     }
 
     fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
@@ -445,8 +451,29 @@ impl Clearable for FixturePot {
     fn clear(&self) {
         if let Some(items) = inventory_items(&mut self.nbt.lock().unwrap(), "Inventory") {
             items.clear();
+            self.comparator_dirty.store(true, Ordering::Relaxed);
         }
     }
+}
+
+pub(super) fn comparator_slots(nbt: &NbtCompound) -> [[i32; 2]; SLOTS] {
+    let mut slots = [[0, 0]; SLOTS];
+    if let Some(items) = nbt
+        .get_compound("Inventory")
+        .and_then(|tag| tag.get_list("Items"))
+    {
+        for tag in items.iter().filter_map(NbtTag::extract_compound) {
+            if let Some(slot) = slots.get_mut(slot_index(tag))
+                && let Some(stack) = read_stack(tag).filter(|stack| !stack.is_empty())
+            {
+                *slot = [
+                    i32::from(stack.item_count),
+                    i32::from(stack.get_max_stack_size()),
+                ];
+            }
+        }
+    }
+    slots
 }
 
 pub(super) fn get_slot(nbt: &NbtCompound, key: &str, slot: usize) -> ItemStack {
