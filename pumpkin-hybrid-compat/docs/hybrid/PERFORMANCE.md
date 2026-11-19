@@ -127,11 +127,11 @@ Los 64 depósitos recibieron 2.040 unidades en 204 ticks en las seis ejecuciones
 
 ### Dos clientes en movimiento y CommandBlocker
 
-Al comando de redes con cliente, añade `--players 2 --moving --command-blocker`. Prepara la plantilla nativa con CommandBlocker y arráncala una vez con la misma compilación del host para llenar la caché. El lanzador de clientes debe usar una instancia de cliente distinta por nombre. En el ejemplo anterior, cambia `--mc-dir` a una ruta como `"/ruta/a/clientes/$2"` y añade `-Dpumpkin.probe.benchmark.moving=true` a la lista de argumentos JVM cuando la variable `PUMPKIN_BENCHMARK_MOVING` sea `1`. Copia los mismos JAR, la sonda y los ajustes de vídeo a ambos directorios. [Instalación de CommandBlocker](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
+Al comando de redes con cliente, añade `--players 2 --moving --command-blocker`. Prepara la plantilla nativa con CommandBlocker y arráncala una vez con la misma compilación del host para llenar la caché. El lanzador de clientes debe usar una instancia de cliente distinta por nombre. En el ejemplo anterior, cambia `--mc-dir` a una ruta como `"/ruta/a/clientes/$2"` y pasa `-Dpumpkin.probe.benchmark.peer=$PUMPKIN_BENCHMARK_PEER` a la JVM. Añade también `-Dpumpkin.probe.benchmark.moving=true` cuando `PUMPKIN_BENCHMARK_MOVING` sea `1`. Copia los mismos JAR, la sonda y los ajustes de vídeo a ambos directorios. [Instalación de CommandBlocker](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
 
 El banco conecta a un cliente cada vez y espera a que reciba los 49 chunks iniciales. Tras estabilizarse ambos, el banco comprueba sus posiciones y los coloca a la entrada de dos carriles paralelos. Cada cliente camina hacia el sur mediante su tecla de avance. Al acabar la ventana el servidor comprueba que cada jugador cruzó al menos un borde de chunk, siguió en su carril y conservó la altura del suelo. El JSON registra la distancia de cada jugador y la energía ganada por depósito. Pumpkin verifica siete ELF reutilizados, ausencia de JVM en el servidor y carga de CommandBlocker. La referencia ejecuta los tres mods completos en Fabric Java. La actividad medida es el movimiento y las redes de estaño.
 
-Las tres rondas alternadas usaron el host optimizado con Rust 1.100.0 y Temurin 25.0.5+8 en Linux 7.3.4-1-cachyos. Cada servidor tuvo cuatro núcleos físicos del Intel Core i7-9750H. Ambos clientes se limitaron a 30 FPS con Xvfb en los otros dos núcleos físicos. Cada celda contiene la mediana de tres pasadas de diez segundos. Cada jugador caminó entre 42,76 y 43,40 bloques. En las seis pasadas con 64 redes, cada depósito ganó 2.140 unidades en 214 ticks entre lecturas, incluidos los comandos entre la ventana y las lecturas.
+Las tres rondas iniciales alternadas usaron el host optimizado con Rust 1.100.0 y Temurin 25.0.5+8 en Linux 7.3.4-1-cachyos. Cada servidor tuvo cuatro núcleos físicos del Intel Core i7-9750H. Ambos clientes se limitaron a 30 FPS con Xvfb en los otros dos núcleos físicos. Cada celda contiene la mediana de tres pasadas de diez segundos. Cada jugador caminó entre 42,76 y 43,40 bloques. En las seis pasadas con 64 redes, cada depósito ganó 2.140 unidades en 214 ticks entre lecturas, incluidos los comandos entre la ventana y las lecturas.
 
 | Servidor con dos jugadores | Arranque (s) | RSS (MiB) | Pico RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -140,4 +140,19 @@ Las tres rondas alternadas usaron el host optimizado con Rust 1.100.0 y Temurin 
 | Pumpkin AOT, 64 redes | 0,502 | 116,9 | 118,3 | 6,5 | 1,20 | 1,18 | 1,51 | 1,79 |
 | Fabric Java, 64 redes | 10,113 | 745,8 | 746,3 | 17,9 | 1,20 | 1,00 | 2,10 | 6,10 |
 
-En el ensayo de conexión simultánea, un cliente Pumpkin se desconectó al intentar confirmar un lote de chunks. Con las conexiones escalonadas, un cliente de cada pasada de Pumpkin registró que la entidad del otro jugador llegó antes de su información de perfil y la descartó. La base experimental `32831d67a` es anterior a la corrección upstream del orden de información y seguimiento de jugadores. Las cifras sirven para esta carga con dos sesiones activas. Quedan por validar las conexiones simultáneas y la visibilidad entre jugadores con una base que incluya esa corrección. [Pumpkin #3708](https://github.com/Pumpkin-MC/Pumpkin/pull/3708)
+En el ensayo inicial de conexión simultánea, un cliente Pumpkin se desconectó al intentar confirmar un lote de chunks. Con las conexiones escalonadas, un cliente de cada pasada de Pumpkin registró que la aparición del otro jugador llegó antes de su información de perfil y la descartó. La base experimental `32831d67a` es anterior a la corrección upstream del orden de información y seguimiento de jugadores. [Pumpkin #3708](https://github.com/Pumpkin-MC/Pumpkin/pull/3708)
+
+#### Verificación de la visibilidad entre jugadores
+
+El host de contenido incorpora el orden de entrada de Pumpkin #3708 como parche del checkout aislado. Pumpkin publica la información del jugador antes de activar su seguimiento y delega la aparición de la entidad al gestor de seguimiento existente. Con dos jugadores, el banco exige ahora que el cliente vea la entidad del compañero y, si caminan, que reciba su movimiento hasta cruzar el segundo borde de chunk. La muestra se invalida si algún cliente recibe una aparición antes de la información del jugador. [Parche de orden de entrada](experiments/java-player-tracking-order.patch) · [Sonda Fabric](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
+
+El validador detectó la aparición prematura en el host anterior. En el host actualizado, ambos clientes recibieron los 49 chunks iniciales y vieron la entidad del compañero en un arranque con entradas escalonadas y tres arranques con los clientes lanzados a la vez. Los cuatro procesos de Pumpkin cargaron los siete ELF del perfil sin JVM. La prueba cubre conexiones Java con el cliente Fabric 26.3.
+
+La segunda serie mantuvo el equipo, la afinidad, las ventanas de diez segundos y las tres rondas alternadas. Las 12 pasadas confirmaron visibilidad mutua y movimiento en ambos clientes. Cada jugador recorrió de 42,76 a 43,62 bloques. Los 64 depósitos ganaron 10 unidades por tick, con 2.140 o 2.150 unidades según la duración entre lecturas. La tabla muestra las medianas de las tres pasadas por configuración.
+
+| Servidor con visibilidad mutua | Arranque (s) | RSS (MiB) | Pico RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pumpkin AOT, 0 redes | 0,402 | 110,9 | 112,2 | 4,6 | 0,29 | 0,29 | 0,40 | 0,59 |
+| Fabric Java, 0 redes | 10,312 | 773,3 | 777,6 | 16,8 | 0,60 | 0,40 | 1,20 | 5,90 |
+| Pumpkin AOT, 64 redes | 0,503 | 116,7 | 118,5 | 6,5 | 1,19 | 1,19 | 1,38 | 1,65 |
+| Fabric Java, 64 redes | 10,112 | 734,1 | 759,8 | 22,2 | 1,10 | 1,00 | 2,00 | 5,40 |

@@ -3,10 +3,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from tin_networks import player_position, walked_distance
+from tin_networks import PLAYERS, check_peer_reports, player_position, walked_distance
 
 
-class PlayerPositionTests(unittest.TestCase):
+class PlayerProbeTests(unittest.TestCase):
     def test_reads_coordinates_and_counts_only_walked_blocks(self):
         server = Mock()
         server.poll.return_value = None
@@ -32,3 +32,17 @@ class PlayerPositionTests(unittest.TestCase):
         for end in ((8.5, 150, 10.5), (12.5, 150, 38.5), (8.5, 149, 38.5)):
             with self.subTest(end=end), self.assertRaises(ValueError):
                 walked_distance(start, end)
+
+    def test_rejects_an_early_spawn_even_if_the_peer_eventually_appears(self):
+        client = Mock()
+        client.poll.return_value = None
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = (Path(directory) / name for name in PLAYERS)
+            first.write_text(f"PUMPKIN_BENCHMARK_PEER_VISIBLE {PLAYERS[1]}\n")
+            second.write_text(f"PUMPKIN_BENCHMARK_PEER_VISIBLE {PLAYERS[0]}\n")
+            connected = dict(zip(PLAYERS, [(client, first), (client, second)]))
+            check_peer_reports(connected, "VISIBLE")
+            with first.open("a") as log:
+                log.write("Server attempted to add player prior to sending player info\n")
+            with self.assertRaisesRegex(RuntimeError, "before its profile"):
+                check_peer_reports(connected, "VISIBLE")

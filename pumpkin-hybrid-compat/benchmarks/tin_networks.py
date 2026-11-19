@@ -18,7 +18,7 @@ import tomllib
 
 from idle import ANSI, PERCENTILES, cpu_ticks, memory_kib, send, stop, wait_for
 
-PLAYER = "PumpkinBench"
+PLAYERS = ("PumpkinBench", "PumpkinBench2")
 PLAYER_DISTANCE = 5
 STAGING_Z = 8.5
 WALK_START_Z = 10.5
@@ -55,13 +55,14 @@ def launch(command, directory, log):
 
 
 @contextmanager
-def launch_client(command, port, name, directory, moving):
+def launch_client(command, port, name, directory, moving, peer=""):
     directory.mkdir()
     log = directory / "client.log"
     with log.open("x") as out, subprocess.Popen(
         [command, str(port), name], cwd=directory, stdin=subprocess.DEVNULL,
         stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
-        env={**os.environ, "PUMPKIN_BENCHMARK_MOVING": str(int(moving))},
+        env={**os.environ, "PUMPKIN_BENCHMARK_MOVING": str(int(moving)),
+             "PUMPKIN_BENCHMARK_PEER": peer},
     ) as process:
         try:
             yield process, log
@@ -89,6 +90,17 @@ def check_players(server, server_log, connected):
     online = {name.strip() for name in roster[2].split(",") if name.strip()}
     if int(roster[1]) != len(connected) or online != set(connected):
         raise RuntimeError(f"Expected {', '.join(connected)}. Received: {roster[0]}")
+
+
+def check_peer_reports(connected, event):
+    for name, peer in (PLAYERS, PLAYERS[::-1]):
+        client, client_log = connected[name]
+        marker = f"PUMPKIN_BENCHMARK_PEER_{event} {peer}"
+        def observed(text):
+            if "prior to sending player info" in text:
+                raise RuntimeError(f"A player spawn arrived before its profile. Log: {client_log}")
+            return any(line.endswith(marker) for line in text.splitlines())
+        wait_for(client, client_log, observed, 15)
 
 
 def player_position(server, log, name):
@@ -300,16 +312,18 @@ def measure(options, engine, snapshot, lines, run):
         connected = {}
         staging = {}
         if options.client_command:
-            for index in range(options.players):
-                name = PLAYER if index == 0 else f"{PLAYER}{index + 1}"
+            for index, name in enumerate(PLAYERS[:options.players]):
+                peer = PLAYERS[1 - index] if options.players == 2 else ""
                 client, client_log = clients.enter_context(
-                    launch_client(options.client_command, port, name, run / name, options.moving)
+                    launch_client(options.client_command, port, name, run / name, options.moving, peer)
                 )
                 connected[name] = client, client_log
                 wait_for(client, client_log, lambda text: "PUMPKIN_PROBE_CHUNK_READY" in text, 120)
                 x, y, z = staging[name] = (8.5 + 4 * index, 150, STAGING_Z)
                 response(process, log, f"tp {name} {x} {y} {z} 0 0", r"Teleported")
                 wait_for(client, client_log, lambda text: "PUMPKIN_BENCHMARK_VIEW_READY 49" in text, 90)
+            if options.players == 2:
+                check_peer_reports(connected, "VISIBLE")
         time.sleep(options.settle)
         if connected:
             check_players(process, log, connected)
@@ -348,6 +362,8 @@ def measure(options, engine, snapshot, lines, run):
         after, after_tick = energy_snapshot(process, log, lines)
         if connected:
             check_players(process, log, connected)
+        if options.players == 2 and options.moving:
+            check_peer_reports(connected, "MOVED")
         ticks = after_tick - before_tick
         increments = [after[point] - value for point, value in before.items()]
         if ticks < options.seconds * 10 or any(value != ticks * 10 for value in increments):

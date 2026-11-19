@@ -43,8 +43,11 @@ public final class MenuProbe implements ClientModInitializer {
     private boolean sawSavedBattery;
     private static final boolean BENCHMARK = Boolean.getBoolean("pumpkin.probe.benchmark");
     private static final boolean BENCHMARK_MOVING = Boolean.getBoolean("pumpkin.probe.benchmark.moving");
+    private static final String BENCHMARK_PEER = System.getProperty("pumpkin.probe.benchmark.peer", "");
     private boolean benchmarkViewReady;
     private boolean benchmarkWalking;
+    private boolean benchmarkPeerVisible;
+    private boolean benchmarkPeerMoved;
 
     public void onInitializeClient() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -58,6 +61,7 @@ public final class MenuProbe implements ClientModInitializer {
                 if (!benchmarkViewReady && loadedLocalChunk) {
                     checkBenchmarkView(client);
                 }
+                if (benchmarkViewReady) checkBenchmarkPeer(client);
                 if (BENCHMARK_MOVING && benchmarkViewReady && player != null) {
                     if (player.blockPosition().getZ() == 10) benchmarkWalking = true;
                     client.options.keyUp.setDown(benchmarkWalking && player.blockPosition().getZ() < 80);
@@ -215,6 +219,23 @@ public final class MenuProbe implements ClientModInitializer {
         }
         benchmarkViewReady = true;
         System.out.println("PUMPKIN_BENCHMARK_VIEW_READY 49");
+    }
+
+    private void checkBenchmarkPeer(net.minecraft.client.Minecraft client) {
+        if (client.level == null || BENCHMARK_PEER.isEmpty()
+            || (benchmarkPeerVisible && (!BENCHMARK_MOVING || benchmarkPeerMoved))) return;
+        for (var other : client.level.players()) {
+            if (other == client.player || !BENCHMARK_PEER.equals(other.getScoreboardName())) continue;
+            if (!benchmarkPeerVisible) {
+                benchmarkPeerVisible = true;
+                System.out.println("PUMPKIN_BENCHMARK_PEER_VISIBLE " + BENCHMARK_PEER);
+            }
+            if (BENCHMARK_MOVING && benchmarkWalking && other.blockPosition().getZ() >= 32) {
+                benchmarkPeerMoved = true;
+                System.out.println("PUMPKIN_BENCHMARK_PEER_MOVED " + BENCHMARK_PEER);
+            }
+            return;
+        }
     }
 
     private void checkFuelMenu(net.minecraft.client.Minecraft client) {
