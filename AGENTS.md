@@ -2,9 +2,13 @@
 
 Notes for coding agents working on Pumpkin. Humans are welcome to read it too. [CONTRIBUTING.md](CONTRIBUTING.md) still applies. If a maintainer or the person you're working for tells you something different from this file, do what they say, with one exception: agents never open pull requests, even when asked. See the last section.
 
+## Pumpkin Hybrid
+
+The hybrid compiler, launcher, and adapters live in the independent Cargo workspace under [pumpkin-hybrid-compat](pumpkin-hybrid-compat/). Follow its [AGENTS.md](pumpkin-hybrid-compat/AGENTS.md) for work there. The workspace builds the experimental host against a pinned, isolated Pumpkin checkout and keeps engine patches with the compatibility code. The [compatibility matrix](pumpkin-hybrid-compat/docs/hybrid/COMPATIBILITY.md) lists the verified JARs and behavior. The remainder of this file describes the upstream engine.
+
 ## What Pumpkin is
 
-Pumpkin is a Minecraft server written from scratch in Rust. It aims to behave like the official (vanilla) Java Edition server while running faster and on more threads. It isn't a fork of the Java code and it can't load Bukkit or Fabric plugins; it has its own native and Wasm plugin APIs.
+Pumpkin is a Minecraft server written from scratch in Rust. It aims to behave like the official (vanilla) Java Edition server while running faster and on more threads. The upstream distribution exposes its own native and Wasm plugin APIs. Pumpkin Hybrid adds support for the Java extensions covered by its compatibility workspace.
 
 Things worth knowing before you start:
 

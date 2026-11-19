@@ -1,0 +1,18 @@
+# Matriz de compatibilidad de Pumpkin Hybrid
+
+El perfil nativo verificado usa Minecraft Java 26.3, Fabric Loader 0.20.1 en el cliente y un host experimental Linux de Pumpkin. `run-content-aot` verifica los JAR originales admitidos y prepara los ELF automáticamente. Las pruebas con un cliente Fabric cubren las acciones de la tabla. Para cuatro mods y dos plugins en el mismo proceso se verificaron once módulos cargados, la recarga del mundo y la ausencia de JVM en el servidor. [Arranque reproducible](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin) · [Prueba vertical](AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido)
+
+| Extensión | Cobertura nativa verificada | Pendiente |
+| --- | --- | --- |
+| Clumps 26.3.2 | Fusión de orbes al generar XP y durante el tick, recogida y Mending. [Pruebas](AOT.md#mending-al-recoger-orbes-de-clumps) | Transformación general de Mixins de otros mods. |
+| Farmer’s Delight Refabricated 3.6.30 | Olla, menú, arroz, sidra de manzana, experiencia, comparador y guardado. [Pruebas](AOT.md#sidra-de-manzana-de-farmers-delight) | El resto del contenido, el recetario y automatización del inventario. |
+| Tech Reborn 6.2.1 | Generador de combustible, depósito de baja tensión, batería roja, cable de estaño y control de salida por redstone. [Pruebas](AOT.md#control-de-redstone-de-energía-de-tech-reborn) | Otras máquinas y cables, y el resto de los controles de RebornCore. |
+| Teleport Commands 1.3.5 | `/worldspawn`, `/sethome` y `/home` con permisos y persistencia. [Pruebas](AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido) | Cobertura del resto de comandos y APIs dinámicas. |
+| HNoJoinMessage 1.0.0 y NoJoinLeaveMessages 1.0 | Callbacks de entrada y salida en dos plugins Bukkit de anuncios. [Pruebas](AOT.md#descubrimiento-de-plugins-bukkit-por-descriptor) | API general de Bukkit, dependencias entre plugins y puntos de entrada de Paper. |
+| CommandBlocker 1.7.2 | Filtro de comandos con permiso de excepción, probado contra comandos del mod. [Pruebas](AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido) | APIs de plugins más allá de su perfil fijado. |
+
+La cobertura de Fabric y Bukkit es parcial. Forge y NeoForge quedan pendientes como cargadores nativos. Arclight 1.21.1 con NeoForge sirve de referencia Java para Clumps, Farmer’s Delight, Create y LuckPerms. Paper y PatchBukkit sirven de referencia Java para el comportamiento de plugins. [Resultados de referencia](REFERENCE.md) · [Referencia PatchBukkit](NATIVE.md)
+
+El motor Pumpkin aporta sus APIs nativa y Wasm. La matriz del host híbrido registra resultados para las combinaciones que tienen una prueba publicada en este repositorio. La importación de mundos externos y la cobertura general del runtime Java siguen en la [hoja de ruta](ROADMAP.md).
+
+La CI del workspace comprueba el formato, ejecuta Clippy, prepara los JAR fijados y verifica la compilación AOT y la caché. Las pruebas de juego con cliente Fabric y las mediciones se documentan con el escenario que se ejecutó. [Workflow](../../../.github/workflows/hybrid-compat.yml) · [Mediciones](PERFORMANCE.md)

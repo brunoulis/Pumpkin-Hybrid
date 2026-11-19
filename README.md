@@ -1,14 +1,22 @@
 <div align="center">
 
-# Pumpkin
+# Pumpkin Hybrid
 
-[![CI](https://github.com/Pumpkin-MC/Pumpkin/actions/workflows/rust.yml/badge.svg)](https://github.com/Pumpkin-MC/Pumpkin/actions/workflows/rust.yml)
+[![CI de Pumpkin upstream](https://github.com/Pumpkin-MC/Pumpkin/actions/workflows/rust.yml/badge.svg)](https://github.com/Pumpkin-MC/Pumpkin/actions/workflows/rust.yml)
 [![Discord](https://img.shields.io/discord/1268592337445978193.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/wT8XjrjKkf)
 [![License: GPL](https://img.shields.io/badge/License-GPLv3-yellow.svg)](https://opensource.org/licenses/gpl-3-0)
 
 [Website](https://pumpkinmc.org/) • [Download](https://pumpkinmc.org/download/) • [Docs](https://docs.pumpkinmc.org/) • [Discord](https://discord.gg/wT8XjrjKkf)
 
 </div>
+
+## Compatibilidad nativa de Pumpkin Hybrid
+
+Pumpkin Hybrid desarrolla la carga de mods y plugins Java sobre el motor Rust de Pumpkin. En el perfil experimental Minecraft Java 26.3, el lanzador detecta los JAR originales admitidos, compila a código máquina las funciones cubiertas y reutiliza los módulos validados al reiniciar. El mismo proceso Pumpkin ha ejecutado funciones de cuatro mods Fabric y dos plugins Bukkit sin JVM. [Arranque del perfil](pumpkin-hybrid-compat/README.md) · [Prueba de integración](pumpkin-hybrid-compat/docs/hybrid/AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido)
+
+El compilador, el lanzador y los adaptadores se desarrollan en el workspace independiente `pumpkin-hybrid-compat/`. Sus ensayos construyen un checkout aislado de Pumpkin con los puntos de extensión requeridos. La cobertura se documenta por versión y comportamiento observado. [Matriz de compatibilidad](pumpkin-hybrid-compat/docs/hybrid/COMPATIBILITY.md) · [Arquitectura](pumpkin-hybrid-compat/docs/hybrid/ARCHITECTURE.md) · [CI de compatibilidad](.github/workflows/hybrid-compat.yml)
+
+## Pumpkin upstream
 
 [Pumpkin](https://pumpkinmc.org/) is a Minecraft server built entirely in Rust, offering a fast, efficient,
 and customizable experience. It prioritizes performance and player enjoyment while adhering to the core mechanics of the game.
@@ -23,7 +31,7 @@ and customizable experience. It prioritizes performance and player enjoyment whi
 >
 > [See what needs to be done before the 1.0.0 Release](https://github.com/Pumpkin-MC/Pumpkin/issues/449)
 
-## Quick Start
+## Pumpkin upstream Quick Start
 
 Install on Linux / macOS:
 

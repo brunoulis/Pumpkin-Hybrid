@@ -1,0 +1,62 @@
+name: Pumpkin Hybrid compatibility
+
+on:
+  push:
+    branches: [feature/compat-runtime]
+    paths:
+      - 'pumpkin-hybrid-compat/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - '.github/workflows/hybrid-compat.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-workspace:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: pumpkin-hybrid-compat
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install Rust
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+      - name: Format and lint the compatibility workspace
+        run: |
+          cargo +1.100.0 fmt --all --check
+          cargo +1.100.0 clippy --locked --workspace --all-targets -- -D warnings
+      - name: Verify original JARs and run the AOT tests
+        run: |
+          content="$RUNNER_TEMP/pumpkin-hybrid-content"
+          cargo +1.100.0 build --locked -p pumpkin-hybrid-compat
+          target/debug/pumpkin-hybrid-compat prepare-content-aot "$content" --command-blocker --teleport-commands
+          target/debug/pumpkin-hybrid-compat check-content-aot "$content"
+
+          read -r role path checksum url < <(awk '$1 == "announcements"' content-artifacts.lock)
+          alternative="$RUNNER_TEMP/${path##*/}"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+            --proto '=https' --proto-redir '=https' --output "$alternative" "$url"
+          printf '%s  %s\n' "$checksum" "$alternative" | sha256sum --check --strict
+
+          artifact_path() {
+            local role="$1"
+            local lock="$2"
+            local path
+            path=$(awk -v role="$role" '$1 == role { print $2 }' "$lock")
+            test -n "$path"
+            printf '%s/%s\n' "$content" "$path"
+          }
+          export PUMPKIN_AOT_CONTENT_TEST_DIR="$content"
+          export PUMPKIN_AOT_TEST_JAR="$(artifact_path mod aot-artifacts.lock)"
+          export PUMPKIN_AOT_BUKKIT_JAR="$(artifact_path plugin aot-artifacts.lock)"
+          export PUMPKIN_AOT_DISCOVERED_BUKKIT_JAR="$alternative"
+          export PUMPKIN_AOT_BLOCKER_JAR="$(artifact_path command-blocker aot-artifacts.lock)"
+          export PUMPKIN_AOT_CLUMPS_JAR="$(artifact_path clumps aot-artifacts.lock)"
+          export PUMPKIN_AOT_FARMERS_JAR="$(artifact_path farmers-delight content-artifacts.lock)"
+          export PUMPKIN_AOT_TECH_REBORN_JAR="$(artifact_path tech-reborn content-artifacts.lock)"
+          cargo +1.100.0 test --locked --workspace -- --include-ignored

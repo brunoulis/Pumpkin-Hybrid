@@ -15,6 +15,8 @@ Base de código `87f8822ac36da62102350977be2f62f155a303dc`. Graphify local corre
 
 ## Diseño objetivo
 
+La decisión de mantener el host en un workspace separado y compartir los contratos de ejecución se registra en el [ADR del host de compatibilidad](decisions/0001-host-de-compatibilidad.md).
+
 ```mermaid
 flowchart LR
     Jars["mods/ y plugins/"] --> Resolve["Dependencias, versión y mappings"]

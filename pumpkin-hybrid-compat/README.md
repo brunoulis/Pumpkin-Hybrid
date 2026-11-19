@@ -1,6 +1,6 @@
 # Pumpkin Hybrid Compat
 
-Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR originales de mods y plugins a módulos nativos que ejecute Pumpkin sin JVM. El [prototipo AOT](docs/hybrid/AOT.md) compila un método de Teleport Commands y documenta la prueba diferencial y el comando para repetirla.
+Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR originales de mods y plugins a módulos nativos que ejecute Pumpkin sin JVM. El perfil de Minecraft Java 26.3 ya arranca cuatro mods Fabric y dos plugins Bukkit en el mismo servidor y reabre el mundo con los once módulos en caché. [Matriz de compatibilidad](docs/hybrid/COMPATIBILITY.md) · [Evidencia AOT](docs/hybrid/AOT.md)
 
 ## Ensayo nativo con tres mods y un plugin
 
