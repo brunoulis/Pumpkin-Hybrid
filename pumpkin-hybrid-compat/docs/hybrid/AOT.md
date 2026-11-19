@@ -823,3 +823,15 @@ Fabric Loader 0.20.1 con Java 25 y Pumpkin coincidieron en 352.252 estados de bl
 El tipo declarativo original tiene SHA-256 `8bd10252c39f8b839b65e4d1e0833dfede8f56b6c60ceab875214e90a209f16b`. El JAR de prueba que lo empaquetó con el generador tiene SHA-256 `679b564fea2fa67b275c6a48de32554273b306a1de92f8b0a0c7bdc7caaffd5c`. Para los demás JAR del ensayo se reutilizaron los artefactos de la prueba de reglas de material.
 
 La integración del tipo está en un parche versionado dentro del workspace de compatibilidad. El script de construcción lo aplica en el checkout aislado del motor. El JAR completo de Nullscape aún requiere los ajustes de ruido vanilla sustituidos, sus biomas y más registros de generación.
+
+## Reemplazo de ajustes de ruido vanilla
+
+Un JAR Fabric puede aportar un reemplazo de `worldgen/noise_settings` para un ajuste vanilla conocido. La dimensión vanilla correspondiente debe seleccionarlo explícitamente para que su guardado registre la dependencia. Los mapas `spawn_target` de ajustes para otras dimensiones se validan y se conservan en la huella. El lanzador rechaza su uso en ajustes personalizados del Overworld porque allí la búsqueda del punto de aparición puede requerir evaluar densidades arbitrarias.
+
+El ensayo empaquetó los tres archivos originales de Nullscape 2.0.1 que definen el End en `end_settings.jar`, SHA-256 `ca1e73d70897a0883776081d93c96614f84088258f91376198336629e8bc2e9f`. Los demás JAR aportaron sus funciones de densidad, ruido y reglas de material extraídas, además de los biomas de prueba del ensayo anterior. El ajuste conserva el nombre `minecraft:end`, una altura de ruido de 304 bloques y un tipo de dimensión con altura de 384 bloques.
+
+La comparación usó la semilla 881 en Fabric Loader 0.20.1 sobre Java 25 y un host nativo con optimización nivel 2 en los crates de generación y utilidades. Se ejecutó la etapa de ruido de Pumpkin en los chunks (80, 0) y (128, 96), y se comparó contra el Anvil de Fabric. Las 196.465 posiciones de aire y piedra del End coincidieron. Fabric también había añadido 129 bloques de planta de chorus y 14 flores en posiciones de aire en la salida de la etapa de ruido. En las coordenadas X/Z (1280, 0) y (2048, 1536), los primeros bloques de aire sobre la superficie estuvieron en Y=231 y Y=40.
+
+El proceso de juego cargó el End y el ELF de FreshGreeting, se reinició con `PATH` vacío y funcionó sin JVM. Cambiar el nivel del mar del ajuste vanilla en la instancia de prueba rechazó la reapertura y conservó los SHA-256 de los 14 archivos del guardado. Un mundo del perfil anterior mantuvo sus huellas de dimensión.
+
+En la prueba con un cliente, el primer chunk de destino del End quedó pendiente tras 150 segundos en depuración y 220 segundos con los dos crates optimizados. En el ensayo directo, los dos chunks llegaron a la etapa de ruido en 0,60 y 0,24 segundos. El cálculo y la búsqueda de estructuras ocuparon la mayor parte de ese recorrido directo. Queda determinar por qué el servidor aún no entrega esos chunks al cliente. El JAR publicado de Nullscape aún tiene recursos de biomas y otros registros fuera del contrato.

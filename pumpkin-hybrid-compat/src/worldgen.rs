@@ -46,6 +46,16 @@ pub struct DimensionDefinition {
     pub properties: Option<DimensionProperties>,
 }
 
+impl DimensionDefinition {
+    pub fn noise_settings(&self) -> Option<&str> {
+        if self.generator["type"] == "minecraft:noise" {
+            self.generator["settings"].as_str()
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DimensionProperties {

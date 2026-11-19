@@ -91,6 +91,8 @@ Las funciones de densidad admiten curvas cúbicas anidadas, distancia a un punto
 
 Los ajustes de ruido también pueden seleccionar reglas de material de los JAR instalados. Las condiciones admitidas usan biomas, umbrales de ruido y profundidad de suelo o techo. [Prueba de materiales](docs/hybrid/AOT.md#reglas-de-material-en-jars-fabric)
 
+Un JAR puede sustituir ajustes de ruido vanilla si declara qué generador de dimensión los selecciona. El host verifica esos ajustes al reabrir el guardado. [Ajustes de ruido vanilla](docs/hybrid/AOT.md#reemplazo-de-ajustes-de-ruido-vanilla)
+
 ## Dimensiones mineras en Pumpkin 26.3
 
 Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.

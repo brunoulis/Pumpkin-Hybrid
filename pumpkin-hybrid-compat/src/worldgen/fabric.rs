@@ -1,6 +1,6 @@
 use super::biome_tags::{BiomeTag, biome_tag_name, valid_resource_id, worldgen_resource_name};
 use super::biomes::FabricBiome;
-use super::density::{NoiseRegistry, resource_id};
+use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
 use super::{Definition, DimensionDefinition, overlays::active_directories, read_json};
 use crate::{Result, jar_reader::JarReader};
 use serde::Deserialize;
@@ -267,16 +267,14 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/noise_settings/") {
-            if namespace == "minecraft" {
-                return Err(format!(
-                    "{physical}: se requieren ajustes de ruido con namespace propio"
-                )
-                .into());
+            let id = format!("{namespace}:{key}");
+            if namespace == "minecraft" && !is_builtin_noise_settings(&id) {
+                return Err(format!("{physical}: ajustes vanilla desconocidos {id}").into());
             }
-            result.noise.settings.insert(
-                format!("{namespace}:{key}"),
-                read_json(&mut archive, &physical)?,
-            );
+            result
+                .noise
+                .settings
+                .insert(id, read_json(&mut archive, &physical)?);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/density_function/")

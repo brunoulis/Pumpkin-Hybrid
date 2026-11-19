@@ -406,21 +406,11 @@ impl ContentProfile {
                     noise
                         .extend(worldgen.noise)
                         .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
-                    noise_dimensions.extend(
-                        worldgen
-                            .dimensions
-                            .iter()
-                            .filter(|dimension| dimension.generator["type"] == "minecraft:noise")
-                            .map(|dimension| {
-                                (
-                                    dimension.name.clone(),
-                                    dimension.generator["settings"]
-                                        .as_str()
-                                        .expect("validated noise settings reference")
-                                        .to_owned(),
-                                )
-                            }),
-                    );
+                    noise_dimensions.extend(worldgen.dimensions.iter().filter_map(|dimension| {
+                        dimension
+                            .noise_settings()
+                            .map(|settings| (dimension.name.clone(), settings.to_owned()))
+                    }));
                     let keys = worldgen
                         .placed_features
                         .into_iter()
@@ -491,7 +481,12 @@ impl ContentProfile {
             }
         }
         noise
-            .validate(&noise_dimensions)
+            .validate_dimensions(
+                noise_dimensions
+                    .iter()
+                    .map(|(name, settings)| (name.as_str(), settings.as_str())),
+            )
+            .and_then(|()| noise.validate())
             .map_err(|error| format!("{PROFILE}: {error}"))?;
         let mixed = found.len() > 1 || !terrain.is_empty() || !commands.is_empty();
         if found.contains_key(FORGE_RANDOM_ITEM) && mixed {
@@ -830,11 +825,11 @@ mod tests {
             &[
                 (
                     "data/minecraft/dimension/the_end.json",
-                    r#"{"type":"minecraft:the_end","generator":{"type":"minecraft:noise","settings":"ridge:terrain","biome_source":{"type":"minecraft:fixed","biome":"minecraft:the_void"}}}"#,
+                    r#"{"type":"minecraft:the_end","generator":{"type":"minecraft:noise","settings":"minecraft:end","biome_source":{"type":"minecraft:fixed","biome":"minecraft:the_void"}}}"#,
                 ),
                 (
-                    "data/ridge/worldgen/noise_settings/terrain.json",
-                    r#"{"sea_level":0,"default_block":{"id":"minecraft:end_stone"},"default_fluid":{"id":"minecraft:air"},"noise":{"min_y":0,"height":128},"material_rule":"shared:surface","noise_router":{"final_density":"shared:ridge","chunk_surface_level":0,"temperature":0,"vegetation":0,"continents":0,"erosion":0,"depth":0,"ridges":0},"spawn_target":[]}"#,
+                    "data/minecraft/worldgen/noise_settings/end.json",
+                    r#"{"sea_level":0,"default_block":{"id":"minecraft:end_stone"},"default_fluid":{"id":"minecraft:air"},"noise":{"min_y":0,"height":128},"material_rule":"shared:surface","noise_router":{"final_density":"shared:ridge","chunk_surface_level":0,"temperature":0,"vegetation":0,"continents":0,"erosion":0,"depth":0,"ridges":0},"spawn_target":[{"shared:ridge":[-1,1]}]}"#,
                 ),
             ],
         );
@@ -894,6 +889,27 @@ mod tests {
                 Path::new("mods/surface.jar"),
                 Path::new("mods/terrain.jar"),
             ]
+        );
+        let worldgen = fabric_worldgen(&mods.join("terrain.jar")).unwrap().unwrap();
+        let error = worldgen.noise.validate_dimensions([]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("definición explícita de minecraft:the_end"),
+            "{error}"
+        );
+        let error = worldgen
+            .noise
+            .validate_dimensions([
+                ("minecraft:the_end", "end"),
+                ("minecraft:overworld", "minecraft:end"),
+            ])
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("minecraft:overworld: minecraft:end usa spawn_target"),
+            "{error}"
         );
 
         let material_condition = "data/shared/worldgen/material_condition/match.json";

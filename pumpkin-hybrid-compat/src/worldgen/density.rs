@@ -94,11 +94,18 @@ pub struct NoiseSettings {
     pub noise: NoiseShape,
     pub material_rule: Value,
     pub noise_router: NoiseRouter,
-    pub spawn_target: [(); 0],
+    pub spawn_target: Vec<BTreeMap<String, SpawnRange>>,
     #[serde(default)]
     pub legacy_random_source: bool,
     #[serde(default)]
     pub disable_mob_generation: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum SpawnRange {
+    Point(f64),
+    Interval([f64; 2]),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -144,13 +151,41 @@ pub fn is_builtin_noise_settings(name: &str) -> bool {
 }
 
 impl NoiseRegistry {
-    pub fn validate(&self, dimensions: &[(String, String)]) -> Result<()> {
+    pub fn validate_dimensions<'a>(
+        &self,
+        dimensions: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<()> {
+        let mut replacements = BTreeSet::new();
         for (dimension, settings) in dimensions {
             let id = resource_id(settings)?;
             if !self.settings.contains_key(&id) && !is_builtin_noise_settings(&id) {
                 return Err(format!("{dimension}: ajustes de ruido desconocidos {id}").into());
             }
+            if let Some(definition) = self.settings.get(&id) {
+                if dimension == "minecraft:overworld" && !definition.spawn_target.is_empty() {
+                    return Err(format!(
+                        "{dimension}: {id} usa spawn_target en la búsqueda del punto de aparición"
+                    )
+                    .into());
+                }
+                if vanilla_dimension_for_settings(&id) == Some(dimension) {
+                    replacements.insert(id);
+                }
+            }
         }
+        for id in self.settings.keys() {
+            if let Some(dimension) = vanilla_dimension_for_settings(id)
+                && !replacements.contains(id)
+            {
+                return Err(format!(
+                    "{id}: se requiere una definición explícita de {dimension} que seleccione estos ajustes"
+                ).into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
         for (id, settings) in &self.settings {
             settings
                 .compile(self)
@@ -188,6 +223,17 @@ impl NoiseRegistry {
     }
 }
 
+fn vanilla_dimension_for_settings(settings: &str) -> Option<&'static str> {
+    match settings {
+        "minecraft:overworld" | "minecraft:amplified" | "minecraft:large_biomes" => {
+            Some("minecraft:overworld")
+        }
+        "minecraft:nether" => Some("minecraft:the_nether"),
+        "minecraft:end" => Some("minecraft:the_end"),
+        _ => None,
+    }
+}
+
 impl NoiseSettings {
     pub fn compile(&self, registry: &NoiseRegistry) -> Result<CompiledNoiseRouter> {
         let shape = &self.noise;
@@ -203,6 +249,23 @@ impl NoiseSettings {
         }
         for id in [self.default_block.name(), self.default_fluid.name()] {
             resource_id(id)?;
+        }
+        for target in &self.spawn_target {
+            for (name, range) in target {
+                let id = resource_id(name)?;
+                if !id.starts_with("minecraft:") && !registry.functions.contains_key(&id) {
+                    return Err(
+                        format!("spawn_target: función de densidad desconocida {id}").into(),
+                    );
+                }
+                let [min, max] = match *range {
+                    SpawnRange::Point(value) => [value, value],
+                    SpawnRange::Interval(bounds) => bounds,
+                };
+                if !min.is_finite() || !max.is_finite() || min > max {
+                    return Err(format!("spawn_target: intervalo inválido para {id}").into());
+                }
+            }
         }
         let router = &self.noise_router;
         let mut terrain = DensityCompiler::new(registry);

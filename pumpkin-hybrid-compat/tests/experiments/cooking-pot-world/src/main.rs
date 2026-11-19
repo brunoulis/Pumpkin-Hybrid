@@ -576,6 +576,11 @@ async fn run() -> Result<()> {
         biome_jars.push((jar.clone(), worldgen.biomes));
         feature_overrides.push((jar, worldgen.placed_features));
     }
+    noise.validate_dimensions(custom_dimensions.iter().filter_map(|dimension| {
+        dimension
+            .noise_settings()
+            .map(|settings| (dimension.name.as_str(), settings))
+    }))?;
     placed_features::install(feature_overrides)?;
     let saved_biomes = biomes::install(biome_jars)?;
     biome_tags::install(biome_tag_jars)?;

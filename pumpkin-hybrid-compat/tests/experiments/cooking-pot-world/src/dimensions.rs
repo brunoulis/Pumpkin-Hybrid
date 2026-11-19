@@ -107,9 +107,15 @@ pub(super) fn load(
             )
             .into());
         }
-        let noise_fingerprint = definition.generator["settings"]
-            .as_str()
-            .and_then(|name| noise.get(name));
+        let noise_fingerprint = definition.noise_settings().and_then(|name| {
+            noise.get(name).or_else(|| {
+                if name.contains(':') {
+                    None
+                } else {
+                    noise.get(&format!("minecraft:{name}"))
+                }
+            })
+        });
         let bytes = if let Some(fingerprint) = noise_fingerprint {
             serde_json::to_vec(&(definition, fingerprint))?
         } else {
@@ -134,7 +140,15 @@ pub(super) fn load(
     let entries = definitions
         .into_iter()
         .map(|definition| {
-            let generator: Generator = serde_json::from_value(definition.generator)?;
+            let mut generator: Generator = serde_json::from_value(definition.generator)?;
+            if let Some(GeneratorSettings::Reference(name)) = &mut generator.settings
+                && !name.contains(':')
+            {
+                let canonical = format!("minecraft:{name}");
+                if noise.contains_key(&canonical) {
+                    *name = canonical;
+                }
+            }
             let generator = GeneratorDefinition {
                 generator,
                 dimension_type: definition.type_name,
