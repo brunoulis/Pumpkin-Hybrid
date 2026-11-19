@@ -25,7 +25,7 @@ pub fn mining_artifact() -> [&'static str; 4] {
 }
 
 #[derive(Serialize)]
-pub struct FlatDimension {
+pub struct DimensionDefinition {
     pub name: String,
     pub type_name: String,
     pub generator: Value,
@@ -56,7 +56,7 @@ struct Definition {
     generator: Value,
 }
 
-pub fn mining_dimensions(jar: &Path) -> Result<Vec<FlatDimension>> {
+pub fn mining_dimensions(jar: &Path) -> Result<Vec<DimensionDefinition>> {
     let mut file = JarReader::open(jar)?;
     if digest(&mut file)? != mining_artifact()[2] {
         return Err(format!(
@@ -83,7 +83,7 @@ pub fn mining_dimensions(jar: &Path) -> Result<Vec<FlatDimension>> {
             }
             let entry = format!("data/{NAMESPACE}/dimension_type/{type_path}.json");
             let properties = read_json(&mut archive, &entry)?;
-            Ok(FlatDimension {
+            Ok(DimensionDefinition {
                 name: name.to_owned(),
                 type_name: definition.type_name,
                 generator: definition.generator,

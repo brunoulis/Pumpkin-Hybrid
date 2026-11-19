@@ -633,6 +633,18 @@ Dos JAR de prueba independientes añadieron `garnet:field` y `sapphire:field` co
 
 En dos copias del guardado, quitar el JAR de Garnet o cambiar una capa provocó el rechazo al arrancar. Los SHA-256 de los 40 archivos del mundo permanecieron iguales en ambos casos.
 
+### Dimensiones por ruido desde JARs Fabric
+
+El lector de dimensiones admite `minecraft:noise` cuando `settings` referencia un ajuste de ruido incorporado en Pumpkin. Se admiten `minecraft:overworld`, `minecraft:amplified`, `minecraft:large_biomes`, `minecraft:nether` y `minecraft:end`. `biome_source` puede elegir un bioma vanilla fijo, la fuente de biomas del End o uno de los presets `multi_noise` de Overworld y Nether. Cada dimensión sigue requiriendo un tipo propio en el mismo JAR.
+
+El tipo de dimensión debe compartir la altura mínima del ajuste de ruido y contener todo su rango vertical. Se admiten las etiquetas `infiniburn` vanilla de Overworld, Nether y End. El host rechaza ajustes no implementados, biomas fijos desconocidos y alturas incompatibles antes de abrir el mundo. La huella del guardado incluye la configuración del generador y la fuente de biomas. [Lector de datos Fabric](../../src/worldgen/fabric.rs) · [Host](../../tests/experiments/cooking-pot-world/src/dimensions.rs)
+
+Se instalaron los mismos dos JAR de prueba en Fabric Loader 0.20.1 sobre Java 25 y en Pumpkin 26.3. El primero añadió `amethyst:ridge` con `minecraft:amplified` y bioma fijo Badlands. El segundo añadió `obsidian:islands` con `minecraft:end` y la fuente de biomas del End. Ambos se descubrieron usando nombres de archivo distintos de sus identificadores Fabric.
+
+Con la semilla 881, los bloques de superficie, biomas y alturas observados en los archivos Anvil coincidieron en las ocho columnas comprobadas. En el orden `(8,8)`, `(42,24)`, `(80,8)` y `(110,48)`, la primera altura libre en Ridge fue 63, 90, 63 y 160. En Islands fue 61, 59 y 57, con la última columna vacía.
+
+Un cliente estándar 26.3 visitó ambas dimensiones. Tras reiniciar Pumpkin, volvió a Islands y comprobó los bloques de oro guardados en los dos mundos. FreshGreeting saludó al jugador en ambos arranques, se reutilizó su módulo ELF y se comprobó la ausencia de JVM en el servidor. Cambiar el bioma fijo de Ridge a Plains en una copia del guardado provocó un rechazo y dejó intactos los SHA-256 de sus 40 archivos.
+
 ### Dimensiones mineras de Every Mining Dimension
 
 El perfil de Minecraft 26.3 verifica el SHA-256 del JAR Fabric 3.0.0 y lee `data/everyminingdimension/dimension` y `dimension_type` al arranque. El adaptador entrega al host los tipos de dimensión y los ajustes planos. El host asigna los ID de Java después de los tipos vanilla y conserva las claves del mundo y del tipo por separado. Pumpkin genera los chunks y guarda las regiones Anvil en `world/dimensions/everyminingdimension/`. El parche se aplica sobre el checkout aislado. [Parche](experiments/dynamic-dimensions.patch) · [Arranque](../../README.md#dimensiones-mineras-en-pumpkin-263)

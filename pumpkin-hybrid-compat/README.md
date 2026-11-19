@@ -73,7 +73,7 @@ Copia el JAR Fabric publicado de No Surface Lava 1.2 a `mods/` y arranca la inst
 
 El mismo contrato admite JAR Fabric que cambian la distribución de elementos vanilla en chunks nuevos mediante cadenas de cantidad, dispersión horizontal, rareza, altura y bioma. Comprueba el inventario con `check-content-aot`. [Formato admitido](docs/hybrid/AOT.md#reemplazo-de-generación-vanilla-desde-jars-fabric)
 
-El mismo arranque descubre JAR Fabric de datos con dimensiones planas y un tipo de dimensión propio por mundo. Usa `execute in <namespace:dimensión> run tp <jugador> <x> <y> <z>` desde la consola para acceder a ellas. El cliente estándar recibe el registro de dimensiones del servidor. Para reabrir el mundo, conserva las definiciones de sus dimensiones. [Formato admitido](docs/hybrid/AOT.md#dimensiones-planas-desde-jars-fabric)
+El mismo arranque descubre JAR Fabric de datos con un tipo propio por dimensión y generación plana o basada en ajustes de ruido vanilla. Usa `execute in <namespace:dimensión> run tp <jugador> <x> <y> <z>` desde la consola para acceder a ellas. El cliente estándar recibe el registro de dimensiones del servidor. Para reabrir el mundo, conserva las definiciones de sus dimensiones. [Dimensiones planas](docs/hybrid/AOT.md#dimensiones-planas-desde-jars-fabric) · [Dimensiones por ruido](docs/hybrid/AOT.md#dimensiones-por-ruido-desde-jars-fabric)
 
 ## Dimensiones mineras en Pumpkin 26.3
 

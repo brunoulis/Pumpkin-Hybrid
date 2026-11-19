@@ -1,4 +1,4 @@
-use super::{Definition, FlatDimension, read_json};
+use super::{Definition, DimensionDefinition, read_json};
 use crate::{Result, jar_reader::JarReader};
 use serde::Deserialize;
 use serde_json::Value;
@@ -10,7 +10,7 @@ const PREFIX: &str = "data/minecraft/worldgen/placed_feature/";
 #[derive(Default)]
 pub struct FabricWorldgen {
     pub placed_features: Vec<PlacedFeatureOverride>,
-    pub dimensions: Vec<FlatDimension>,
+    pub dimensions: Vec<DimensionDefinition>,
 }
 
 pub struct PlacedFeatureOverride {
@@ -213,8 +213,12 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     }
     for (name, entry) in definitions {
         let definition: Definition = read_json(&mut archive, &entry)?;
-        validate_flat_generator(&definition.generator)
-            .map_err(|error| format!("{entry}: {error}"))?;
+        match definition.generator["type"].as_str() {
+            Some("minecraft:flat") => validate_flat_generator(&definition.generator),
+            Some("minecraft:noise") => validate_noise_generator(&definition.generator),
+            _ => Err("se requiere un generador minecraft:flat o minecraft:noise".into()),
+        }
+        .map_err(|error| format!("{entry}: {error}"))?;
         let type_path = types.remove(&definition.type_name).ok_or_else(|| {
             format!(
                 "{entry}: se requiere un tipo de dimensión propio y exclusivo en el mismo JAR ({})",
@@ -226,7 +230,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             .map_err(|error| format!("{type_path}: {error}"))?;
         let properties =
             serde_json::from_value(properties).map_err(|error| format!("{type_path}: {error}"))?;
-        result.dimensions.push(FlatDimension {
+        result.dimensions.push(DimensionDefinition {
             name,
             type_name: definition.type_name,
             generator: definition.generator,
@@ -279,6 +283,40 @@ fn validate_flat_generator(generator: &Value) -> Result<()> {
         || !settings.contains_key("biome")
     {
         return Err("se requieren layers, biome y structure_overrides vacío".into());
+    }
+    Ok(())
+}
+
+fn validate_noise_generator(generator: &Value) -> Result<()> {
+    if generator.as_object().is_none_or(|object| object.len() != 3) {
+        return Err("el generador por ruido requiere type, settings y biome_source".into());
+    }
+    let settings = generator["settings"]
+        .as_str()
+        .ok_or("settings debe referenciar una configuración de ruido vanilla")?;
+    if !matches!(
+        settings.strip_prefix("minecraft:").unwrap_or(settings),
+        "overworld" | "amplified" | "large_biomes" | "nether" | "end"
+    ) {
+        return Err(format!("settings {settings} fuera del contrato de ruido").into());
+    }
+    let source = generator["biome_source"]
+        .as_object()
+        .ok_or("biome_source ausente o inválido")?;
+    let valid = match (source.get("type").and_then(Value::as_str), source.len()) {
+        (Some("minecraft:fixed"), 2) => source
+            .get("biome")
+            .and_then(Value::as_str)
+            .is_some_and(|id| identifier_segment(id.strip_prefix("minecraft:").unwrap_or(id))),
+        (Some("minecraft:multi_noise"), 2) => matches!(
+            source.get("preset").and_then(Value::as_str),
+            Some("minecraft:overworld" | "minecraft:nether" | "overworld" | "nether")
+        ),
+        (Some("minecraft:the_end"), 1) => true,
+        _ => false,
+    };
+    if !valid {
+        return Err("biome_source fuera del contrato de ruido".into());
     }
     Ok(())
 }

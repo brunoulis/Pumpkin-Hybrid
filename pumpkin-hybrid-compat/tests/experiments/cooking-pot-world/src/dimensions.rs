@@ -3,17 +3,22 @@ use pumpkin_data::{
     Block,
     chunk::Biome,
     dimension::Dimension,
+    material_rule::MaterialRule,
+    noise_router::BaseNoiseRouters,
+    noise_settings::NoiseSettings,
     packet::CURRENT_MC_VERSION,
     registry::{Registry, RegistryEntryData},
 };
 use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
-    worldgen::{FlatDimension, mining_dimensions},
+    worldgen::{DimensionDefinition, DimensionProperties, mining_dimensions},
 };
 use pumpkin_nbt::{Nbt, NbtCompound};
 use pumpkin_util::math::int_provider::IntProvider;
-use pumpkin_world::world_info::{Dimension as GeneratorDefinition, Generator, GeneratorSettings};
+use pumpkin_world::world_info::{
+    BiomeSource, Dimension as GeneratorDefinition, FlatPresetSettings, Generator, GeneratorSettings,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -25,9 +30,55 @@ pub(super) struct LoadedDimensions {
     pub has_mining: bool,
 }
 
+fn validate_generator(generator: &Generator, properties: &DimensionProperties) -> Result<()> {
+    match (&generator.settings, generator.generator_type.as_str()) {
+        (Some(GeneratorSettings::Compound(settings)), "minecraft:flat") => {
+            let settings: FlatPresetSettings = serde_json::from_value(settings.clone())?;
+            if settings.layers.is_empty()
+                || settings
+                    .layers
+                    .iter()
+                    .any(|layer| layer.height <= 0 || Block::from_name(&layer.block).is_none())
+                || settings
+                    .layers
+                    .iter()
+                    .map(|layer| i64::from(layer.height))
+                    .sum::<i64>()
+                    > i64::from(properties.height)
+                || Biome::from_name(settings.biome.trim_start_matches("minecraft:")).is_none()
+            {
+                return Err("capas o bioma plano fuera del perfil".into());
+            }
+        }
+        (Some(GeneratorSettings::Reference(name)), "minecraft:noise") => {
+            let settings = NoiseSettings::from_name(name)
+                .filter(|_| {
+                    BaseNoiseRouters::from_name(name).is_some()
+                        && MaterialRule::from_name(name).is_some()
+                })
+                .ok_or_else(|| format!("ajustes de ruido {name} no implementados por el motor"))?;
+            if i32::from(settings.shape.min_y) != properties.min_y
+                || i32::from(settings.shape.height) > properties.height
+            {
+                return Err(format!(
+                    "la dimensión no contiene el rango vertical de {name} con el mismo min_y"
+                )
+                .into());
+            }
+            if let Some(BiomeSource::Fixed { biome, .. }) = &generator.biome_source
+                && Biome::from_name(biome.strip_prefix("minecraft:").unwrap_or(biome)).is_none()
+            {
+                return Err(format!("bioma fijo {biome} desconocido").into());
+            }
+        }
+        _ => return Err("ajustes del generador fuera del perfil".into()),
+    }
+    Ok(())
+}
+
 pub(super) fn load(
     mining: Option<&Path>,
-    mut custom: Vec<FlatDimension>,
+    mut custom: Vec<DimensionDefinition>,
 ) -> Result<LoadedDimensions> {
     let mut definitions = mining
         .map(mining_dimensions)
@@ -73,24 +124,17 @@ pub(super) fn load(
         .map(|(index, definition)| {
             let generator: Generator = serde_json::from_value(definition.generator)?;
             let properties = definition.properties;
-            let Some(GeneratorSettings::Compound(settings)) = &generator.settings else {
-                return Err(format!("{}: faltan los ajustes planos", definition.name).into());
+            let infiniburn = match properties.infiniburn.as_str() {
+                "#minecraft:infiniburn_overworld" => "#minecraft:infiniburn_overworld",
+                "#minecraft:infiniburn_nether" => "#minecraft:infiniburn_nether",
+                "#minecraft:infiniburn_end" => "#minecraft:infiniburn_end",
+                _ => {
+                    return Err(
+                        format!("{}: etiqueta infiniburn desconocida", definition.name).into(),
+                    );
+                }
             };
-            let settings: pumpkin_world::world_info::FlatPresetSettings =
-                serde_json::from_value(settings.clone())?;
-            if settings.layers.is_empty()
-                || settings
-                    .layers
-                    .iter()
-                    .any(|layer| layer.height <= 0 || Block::from_name(&layer.block).is_none())
-                || settings
-                    .layers
-                    .iter()
-                    .map(|layer| i64::from(layer.height))
-                    .sum::<i64>()
-                    > i64::from(properties.height)
-                || Biome::from_name(settings.biome.trim_start_matches("minecraft:")).is_none()
-                || properties.min_y < -128
+            if properties.min_y < -128
                 || properties.min_y > 112
                 || properties.min_y % 16 != 0
                 || !(16..=384).contains(&properties.height)
@@ -101,12 +145,13 @@ pub(super) fn load(
                 || !(0..=15).contains(&properties.monster_spawn_light_level)
                 || properties.monster_spawn_block_light_limit > 15
                 || properties.has_ender_dragon_fight
-                || properties.infiniburn != "#minecraft:infiniburn_overworld"
             {
                 return Err(
                     format!("{}: ajustes de dimensión fuera del perfil", definition.name).into(),
                 );
             }
+            validate_generator(&generator, &properties)
+                .map_err(|error| format!("{}: {error}", definition.name))?;
 
             let mut tag = NbtCompound::new();
             tag.put_bool("has_skylight", properties.has_skylight);
@@ -137,6 +182,7 @@ pub(super) fn load(
                     coordinate_scale: properties.coordinate_scale,
                     has_skylight: properties.has_skylight,
                     has_ceiling: properties.has_ceiling,
+                    infiniburn,
                     ambient_light: properties.ambient_light,
                     monster_spawn_light_level: IntProvider::Constant(
                         properties.monster_spawn_light_level,

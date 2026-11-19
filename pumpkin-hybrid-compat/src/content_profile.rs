@@ -653,16 +653,18 @@ mod tests {
     }
 
     #[test]
-    fn discovers_two_flat_dimensions_from_unlisted_fabric_jars() {
+    fn discovers_flat_and_noise_dimensions_from_unlisted_fabric_jars() {
         let scratch = tempfile::tempdir().unwrap();
         let mods = scratch.path().join("mods");
         fs::create_dir(&mods).unwrap();
-        for id in ["garnet", "sapphire"] {
+        let flat = r#"{"type":"minecraft:flat","settings":{"layers":[{"block":"minecraft:stone","height":1}],"biome":"minecraft:plains","structure_overrides":[]}}"#;
+        let noise = r#"{"type":"minecraft:noise","settings":"minecraft:amplified","biome_source":{"type":"minecraft:fixed","biome":"minecraft:badlands"}}"#;
+        for (id, generator) in [("garnet", flat), ("sapphire", noise)] {
             let mut jar =
                 zip::ZipWriter::new(File::create(mods.join(format!("{id}.jar"))).unwrap());
             for (path, data) in [
                 ("fabric.mod.json".into(), format!(r#"{{"schemaVersion":1,"id":"{id}","version":"1.0","depends":{{"minecraft":"26.3"}}}}"#)),
-                (format!("data/{id}/dimension/field.json"), format!(r#"{{"type":"{id}:field_type","generator":{{"type":"minecraft:flat","settings":{{"layers":[{{"block":"minecraft:stone","height":1}}],"biome":"minecraft:plains","structure_overrides":[]}}}}}}"#)),
+                (format!("data/{id}/dimension/field.json"), format!(r#"{{"type":"{id}:field_type","generator":{generator}}}"#)),
                 (format!("data/{id}/dimension_type/field_type.json"), r##"{"min_y":-64,"height":384,"logical_height":384,"coordinate_scale":1,"has_skylight":true,"has_ceiling":false,"ambient_light":0,"infiniburn":"#minecraft:infiniburn_overworld","monster_spawn_light_level":0,"monster_spawn_block_light_limit":0}"##.into()),
             ] {
                 jar.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
