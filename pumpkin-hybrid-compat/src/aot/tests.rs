@@ -1062,3 +1062,27 @@ fn bukkit_discovers_original_plugin_from_descriptor() {
     }
     assert!(prepare_bukkit(&jar, scratch.path()).unwrap().cache_hit);
 }
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_CLUMPS_JAR to the original Fabric Clumps 26.3.2 JAR"]
+fn clumps_mending_uses_java_truncation_and_wrapping() {
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CLUMPS_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let cold = super::prepare_clumps(&jar, cache.path()).unwrap();
+    assert!(!cold.cache_hit);
+    let warm = super::prepare_clumps(&jar, cache.path()).unwrap();
+    assert!(warm.cache_hit);
+    for module in [&cold, &warm] {
+        for (xp, damage, expected) in [
+            (0, 4, (0, 0)),
+            (2, 0, (0, 0)),
+            (1, 1, (1, 0)),
+            (1, 3, (2, 1)),
+            (3, 9, (6, 3)),
+            (3, 5, (5, 2)),
+            (50_000, 80_000, (80_000, -2_949)),
+        ] {
+            assert_eq!(module.mend_step(xp, damage), expected);
+        }
+    }
+}

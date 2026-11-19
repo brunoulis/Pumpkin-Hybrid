@@ -30,6 +30,7 @@ done <<< "$patch_body"
 
 git -C "$repo" worktree add --detach "$checkout" "$revision" >&2
 git -C "$checkout" apply --index --unidiff-zero - <<< "$patch_body"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/clumps-mending-player.patch"
 cargo +1.100.0 rustc --locked --release --manifest-path "$compat/Cargo.toml" \
     --target-dir "$target" -p pumpkin-hybrid-host -- --cfg pumpkin_clumps_bridge >&2
 printf '%s\n' "$target/release/pumpkin-hybrid-host"

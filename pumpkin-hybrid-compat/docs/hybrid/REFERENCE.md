@@ -78,6 +78,27 @@ El oráculo llama a `ExperienceOrb.award` en un chunk que ya admite ticks de ent
 
 Compila la sonda con el classpath de Clumps y Fabric 26.3 de la prueba de reducción. Para ejecutar esta sonda, usa `compat.oracle.ClumpsAwardOracle` como entrypoint de servidor y un mundo nuevo. Las líneas `CLUMPS_AWARD` registran el mapa, el valor, la cantidad y la edad. [Preparación de la referencia](AOT.md#reducción-de-experiencia-de-clumps)
 
+### Mending al recoger orbes de Clumps en Fabric
+
+En Fabric 26.3 con Temurin 25.0.5, un cliente con inventario y XP reiniciados recogió orbes con las porciones indicadas. Cada pico de diamante tenía Mending 1. El valor de daño se comprobó en el NBT del inventario y en `equipment.offhand` para la segunda mano.
+
+| Daño inicial | Porciones del orbe | Daño final | XP del jugador |
+| --- | --- | --- | ---: |
+| 1 | 1 | 0 | 1 |
+| 3 | 1 y 1 | 0 | 1 |
+| 9 | 3 | 3 | 0 |
+| 1 en cada mano | 1 | 0 en las dos manos | 1 |
+
+Para reproducir el caso de dos manos en un mundo de prueba, coloca al jugador en supervivencia sobre suelo sólido, reinicia sus niveles y puntos con `experience set`, y ejecuta estas órdenes para `Jugador`. Usa `7.5 150.05 5.5` como posición de prueba sobre suelo sólido y acerca al jugador al orbe para recogerlo.
+
+```text
+item replace entity Jugador weapon.mainhand with minecraft:diamond_pickaxe[minecraft:damage=1,minecraft:enchantments={"minecraft:mending":1}]
+item replace entity Jugador weapon.offhand with minecraft:diamond_pickaxe[minecraft:damage=1,minecraft:enchantments={"minecraft:mending":1}]
+summon minecraft:experience_orb 7.5 150.05 5.5 {Value:1s,clumpedMap:{"1":1}}
+```
+
+Invoca el orbe en la posición del jugador. Para comparar el resto de casos, ajusta el daño, deja vacía la mano secundaria y cambia `Value` y `clumpedMap` para que coincidan con las porciones.
+
 ### Contrato pendiente en Pumpkin
 
 El bytecode del JAR aplica la fusión en `merge` y `tryMergeToExisting`, guarda y recupera `clumpedMap` mediante `ValueOutput` y `ValueInput`, y modifica la recogida y la reparación en `playerTouch`. `clumps$resolve` reduce cada par de valor y cantidad a un total con aritmética Java de 32 bits. Este método ofrece un primer caso diferencial AOT con entradas pequeñas y con desbordamiento.

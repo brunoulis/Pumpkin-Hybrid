@@ -24,13 +24,19 @@ const CLASS_HASH: &str = "2aee9c28327597f202c972b6956db94eefa7ea8c307f73081e6efe
 const RESOLVE: &str = "clumps$resolve";
 const SYMBOL: &str = "pumpkin_aot_clumps_resolve";
 const MERGE: &str = "pumpkin_aot_clumps_merge";
+const MEND: &str = "pumpkin_aot_clumps_mend";
+const PLATFORM_SERVICE: &str = "META-INF/services/com.blamejared.clumps.platform.IPlatformHelper";
+const FABRIC_PLATFORM: &[u8] = b"com.blamejared.clumps.platform.FabricPlatformHelper";
 
 type Resolve = unsafe extern "C" fn(*const [i32; 2], usize, *mut i32) -> i32;
 type Merge = unsafe extern "C" fn(*mut [i32; 2], usize, i32, i32, *mut i32) -> usize;
 
+type Mend = unsafe extern "C" fn(i32, i32, *mut i32) -> i32;
+
 pub struct PreparedClumps {
     function: Resolve,
     merge: Merge,
+    mend: Mend,
     _library: libloading::Library,
     pub module: PathBuf,
     pub cache_hit: bool,
@@ -56,6 +62,17 @@ impl PreparedClumps {
         retained_age
     }
 
+    /// Returns the durability repaired and the XP consumed for a single Mending target.
+    pub fn mend_step(&self, xp: i32, damage: i32) -> (i32, i32) {
+        if xp <= 0 || damage <= 0 {
+            return (0, 0);
+        }
+        let mut repaired = 0;
+        // SAFETY: emit_mend writes one i32 and the positive XP keeps its divisor nonzero.
+        let used = unsafe { (self.mend)(xp, damage, &mut repaired) };
+        (repaired, used)
+    }
+
     /// Resolves the supplied `[orb value, count]` pairs.
     /// To reproduce an initialized Java map, pass its distinct entries.
     pub fn resolve(&self, entries: &[[i32; 2]]) -> (i32, bool) {
@@ -67,7 +84,7 @@ impl PreparedClumps {
 }
 
 pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
-    let ((library, function, merge), module, cache_hit) = prepare_cached(
+    let ((library, function, merge, mend), module, cache_hit) = prepare_cached(
         jar,
         cache,
         include_bytes!("clumps.rs"),
@@ -78,24 +95,46 @@ pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
             if digest(bytes.as_slice())? != CLASS_HASH {
                 return Err(format!("Clumps Fabric 26.3.2: {ENTRY} fuera del perfil AOT").into());
             }
+            if bytecode::read_entry(&mut archive, PLATFORM_SERVICE, 256)?.trim_ascii()
+                != FABRIC_PLATFORM
+            {
+                return Err("Clumps: proveedor Fabric de Mending incompatible".into());
+            }
+            for (entry, hash) in [
+                (
+                    "com/blamejared/clumps/platform/IPlatformHelper.class",
+                    "3eced8b2343116b3421d8ead6f7af328622123f754438551a2f657cc7c9e1622",
+                ),
+                (
+                    "com/blamejared/clumps/platform/FabricPlatformHelper.class",
+                    "00b686ce8a02c047f60fbfb0dd98ccc24a4293f0e4cf9535e6e7a059971e4c34",
+                ),
+            ] {
+                let platform = bytecode::read_entry(&mut archive, entry, 16 * 1024)?;
+                if digest(platform.as_slice())? != hash {
+                    return Err(format!("Clumps: {entry} fuera del perfil Fabric").into());
+                }
+            }
             Ok(bytes)
         },
         emit,
         |path, _| {
             let library = native::load_library(path)?;
-            // SAFETY: emit and emit_merge define these exact signatures.
-            let (function, merge) = unsafe {
+            // SAFETY: the emitter exports these symbols with the declared signatures.
+            let (function, merge, mend) = unsafe {
                 (
                     *library.get::<Resolve>(SYMBOL.as_bytes())?,
                     *library.get::<Merge>(MERGE.as_bytes())?,
+                    *library.get::<Mend>(MEND.as_bytes())?,
                 )
             };
-            Ok((library, function, merge))
+            Ok((library, function, merge, mend))
         },
     )?;
     Ok(PreparedClumps {
         function,
         merge,
+        mend,
         _library: library,
         module,
         cache_hit,
@@ -210,6 +249,23 @@ fn lower(bytes: &[u8]) -> Result<i64> {
             format!("{ENTRY}.tryMergeToExisting@200: se esperaba reiniciar la edad").into(),
         );
     }
+    let mend = method(
+        &class,
+        "lambda$clumps$repairPlayerItems$0",
+        "(Lnet/minecraft/server/level/ServerPlayer;ILnet/minecraft/world/item/enchantment/EnchantedItemInUse;)Ljava/lang/Integer;",
+    )?;
+    let mend_at = |offset| mend.iter().find_map(|(n, op)| (*n == offset).then_some(op));
+    if !matches!(mend_at(38), Some(Opcode::Invokestatic(member))
+            if bytecode::matches_member(member, "java/lang/Math", "(II)I") && member.name_and_type.name == "min")
+        || !matches!(mend_at(65), Some(Opcode::Imul))
+        || !matches!(mend_at(68), Some(Opcode::Idiv))
+        || !matches!(mend_at(69), Some(Opcode::Isub))
+    {
+        return Err(format!(
+            "{ENTRY}.lambda$clumps$repairPlayerItems$0@65: cálculo de Mending incompatible"
+        )
+        .into());
+    }
     let math_min = merge.iter().any(|(offset, op)| {
         *offset == 65
             && matches!(op, Opcode::Invokestatic(member)
@@ -317,7 +373,43 @@ fn emit(bytes: &[u8], target: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     b.finalize(config);
     object.define_function(function, &mut ctx)?;
     emit_merge(&mut object)?;
+    emit_mend(&mut object)?;
     Ok(object.finish().emit()?)
+}
+
+fn emit_mend(object: &mut ObjectModule) -> Result<()> {
+    let config = object.target_config();
+    let pointer = config.pointer_type();
+    let mut ctx = object.make_context();
+    ctx.func
+        .signature
+        .params
+        .extend([types::I32, types::I32, pointer].map(AbiParam::new));
+    ctx.func.signature.returns.push(AbiParam::new(types::I32));
+    let function = object.declare_function(MEND, Linkage::Export, &ctx.func.signature)?;
+    ctx.func.name = UserFuncName::user(0, function.as_u32());
+    let mut frontend = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut frontend);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let &[xp, damage, out] = b.block_params(entry) else {
+        unreachable!()
+    };
+    // Fabric supplies a ratio of 1 and vanilla Mending multiplies the converted amount by 2.
+    let input = b.ins().fcvt_from_sint(types::F32, xp);
+    let two = b.ins().f32const(2.0);
+    let scaled = b.ins().fmul(input, two);
+    let possible = b.ins().fcvt_to_sint_sat(types::I32, scaled);
+    let repaired = b.ins().smin(possible, damage);
+    let product = b.ins().imul(repaired, xp);
+    let spent = b.ins().sdiv(product, possible);
+    b.ins().store(MemFlagsData::new(), repaired, out, 0);
+    b.ins().return_(&[spent]);
+    b.seal_all_blocks();
+    b.finalize(config);
+    object.define_function(function, &mut ctx)?;
+    Ok(())
 }
 
 fn emit_merge(object: &mut ObjectModule) -> Result<()> {

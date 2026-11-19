@@ -1,0 +1,94 @@
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -404,6 +404,13 @@ pub enum SpamType {
+ /// Center chunk and levels of the view and simulation tickets a player holds.
+ pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+
++/// Outcome of one equipped-item repair with an experience portion.
++pub enum MendingStep {
++    NoTarget,
++    Cancelled,
++    Repaired(i32),
++}
++
+ #[repr(C)]
+ pub struct Player {
+     /// The underlying living entity object that represents the player.
+@@ -5613,9 +5620,24 @@ impl Player {
+         self.set_experience(new_level, progress, new_points);
+     }
+
+-    pub fn apply_mending_from_xp(&self, mut xp: i32) -> i32 {
++    pub fn apply_mending_from_xp(&self, xp: i32) -> i32 {
++        match self.try_mending_from_xp(xp, |damage| {
++            let repaired = damage.min(xp.saturating_mul(2));
++            (repaired, repaired / 2 + repaired % 2)
++        }) {
++            MendingStep::Repaired(remaining) => remaining,
++            MendingStep::NoTarget | MendingStep::Cancelled => xp,
++        }
++    }
++
++    /// Select and synchronize one equipped item, delegating the repair and XP cost.
++    pub fn try_mending_from_xp(
++        &self,
++        xp: i32,
++        calculate: impl FnOnce(i32) -> (i32, i32),
++    ) -> MendingStep {
+         if xp <= 0 {
+-            return xp;
++            return MendingStep::NoTarget;
+         }
+
+         let mut candidates: Vec<(usize, EquipmentSlot, ItemStack)> = Vec::new();
+@@ -5639,19 +5661,18 @@ impl Player {
+         }
+
+         if candidates.is_empty() {
+-            return xp;
++            return MendingStep::NoTarget;
+         }
+
+         let idx = rand::random::<u32>() as usize % candidates.len();
+         let (slot_index, equipment_slot, mut stack) = candidates.swap_remove(idx);
+
+-        let repaired = stack.repair_item(xp.saturating_mul(2));
++        let (requested, xp_used) = calculate(stack.get_damage());
++        let repaired = stack.repair_item(requested);
+         if repaired <= 0 {
+-            return xp;
++            return MendingStep::NoTarget;
+         }
+
+-        let xp_used = (repaired + 1) / 2;
+-
+         if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+             && let Some(server) = self.world().server.upgrade()
+         {
+@@ -5665,15 +5686,13 @@ impl Player {
+                 };
+             server.plugin_manager.fire_blocking(&server, &mut event);
+             if event.cancelled {
+-                return xp;
++                return MendingStep::Cancelled;
+             }
+         }
+
+         let updated_stack = stack.clone();
+         self.inventory.set_slot(slot_index, updated_stack.clone());
+
+-        xp = xp.saturating_sub(xp_used);
+-
+         self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+             (slot_index as i32).into(),
+             &ItemStackSerializer::from(updated_stack.clone()),
+@@ -5683,7 +5702,7 @@ impl Player {
+         self.living_entity
+             .send_equipment_changes(&[(equipment_slot, updated_stack)]);
+
+-        xp
++        MendingStep::Repaired(xp.wrapping_sub(xp_used))
+     }
+
+     pub fn increment_screen_handler_sync_id(&self) {

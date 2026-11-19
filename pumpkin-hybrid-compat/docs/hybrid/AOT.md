@@ -256,7 +256,7 @@ data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] clumped
 data get entity @e[type=minecraft:experience_orb,tag=far_orb,limit=1] Value
 ```
 
-El lanzador instala el JAR fijado y activa Clumps con `--clumps` usando el host experimental. La reparación con Mending sigue pendiente.
+El lanzador instala el JAR fijado y activa Clumps con `--clumps` usando el host experimental.
 
 También se ejecutó la prueba con `prepare-aot` y `run-aot`, activando juntos `--clumps` y `--command-blocker`. Se descargaron los cuatro JAR, se rechazó un JAR de Clumps alterado y se repitió la recogida con el cliente tras reiniciar. El servidor reutilizó siete módulos AOT. El `PATH` del lanzador en ese arranque sólo contenía `sha256sum`. [Configuración del perfil](../../aot-artifacts.lock)
 
@@ -269,6 +269,19 @@ Cada porción de experiencia busca un orbe vivo dentro de un cubo unitario antes
 En el checkout aislado del perfil de contenido, ejecuta el host sin `--serve` en un directorio nuevo con el JAR de Farmer’s Delight y `--clumps /ruta/Clumps-fabric-26.3-26.3.2.jar`. La prueba llama a la ruta normal de generación de Pumpkin y busca la marca `CLUMPS_WORLD_AWARD_OK` antes de cerrar el mundo. La comparación cubre los cuatro casos de Fabric en el mismo tick, incluidos el orbe previo de edad 42, el candidato fuera de alcance y una entrega de cero XP.
 
 En una partida con los tres mods y HNoJoinMessage, una botella encantada añadió 8 XP a un orbe de 3. Pumpkin guardó `{1: 1, 3: 1, 7: 1}` y `Value: 11s`. Tras reiniciar, el mismo cliente recuperó la batería de Tech Reborn con 60 unidades y recogió los 11 XP, que equivalen a nivel 1 y 4 puntos. La entidad desapareció al recogerla. Ambos arranques cargaron seis módulos ELF sin JVM y el segundo reutilizó los seis artefactos. En la misma partida, el cliente retiró dos arroces cocinados de la olla.
+
+### Mending al recoger orbes de Clumps
+
+El módulo ELF exporta `pumpkin_aot_clumps_mend` a partir del cálculo de `lambda$clumps$repairPlayerItems$0`. Verifica la clase del Mixin y el proveedor Fabric del JAR. Para el encantamiento Mending de Minecraft 26.3, calcula la durabilidad disponible y el coste de la reparación con la división entera de Java. El adaptador procesa las porciones originales del orbe. Cuando una pieza queda reparada con XP sobrante, Pumpkin puede aplicarlo a otra pieza equipada. Cuando ya no hay equipo elegible, se suma la experiencia restante de las porciones y se entrega al jugador.
+
+Pumpkin selecciona los objetos, conserva su evento de reparación y sincroniza el inventario. El parche se aplica en el checkout aislado de ambos hosts y mantiene la ruta de reparación vanilla existente. La prueba cubre el encantamiento estándar, sin listeners Fabric de los eventos de XP o reparación de Clumps. Queda por comprobar el reparto con tamaños de porción mixtos cuando el orden del mapa cambia la reparación entre varias piezas. [Parche aislado](experiments/clumps-mending-player.patch) · [Comparación con Fabric](REFERENCE.md#mending-al-recoger-orbes-de-clumps-en-fabric)
+
+```bash
+PUMPKIN_AOT_CLUMPS_JAR=/ruta/Clumps-fabric-26.3-26.3.2.jar \
+  cargo +1.100.0 test --locked --lib clumps_ -- --include-ignored
+```
+
+El perfil de contenido con Clumps, Farmer’s Delight, Tech Reborn y HNoJoinMessage reprodujo los cuatro casos en una partida con un cliente Fabric. Se verificó la durabilidad por separado en la mano secundaria y el XP con la consulta del servidor. Tras reiniciar el mismo mundo, ambos picos seguían reparados y el jugador conservaba su punto de XP. Los dos procesos cargaron seis módulos nativos y carecían de `libjvm` y `libjli`. El segundo arranque reutilizó los seis archivos de caché.
 
 ### Decisiones de la olla de Farmer’s Delight
 
@@ -321,7 +334,7 @@ git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-
 git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
 compat="$trial/engine/pumpkin-hybrid-compat"
-git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component}.patch
+git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component,clumps-mending-player}.patch
 fixture="$compat/tests/experiments/cooking-pot-world"
 cp "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$trial/target"

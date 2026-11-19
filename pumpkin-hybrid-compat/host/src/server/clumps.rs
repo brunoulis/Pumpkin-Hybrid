@@ -1,7 +1,9 @@
 use pumpkin_core::{
     entity::{
-        Entity, EntityBase, experience_orb::ExperienceOrbEntity, living::LivingEntity,
-        player::Player,
+        Entity, EntityBase,
+        experience_orb::ExperienceOrbEntity,
+        living::LivingEntity,
+        player::{MendingStep, Player},
     },
     server::Server,
     world::{World, entity_islands::AuditedReach},
@@ -108,6 +110,40 @@ impl ClumpsOrb {
         data.total = self.module.resolve(&data.entries).0;
         self.get_entity()
             .set_synced_data(experience_orb::DATA_VALUE, data.total);
+    }
+
+    fn repair_and_collect(&self, player: &Player, entries: &[[i32; 2]]) -> i32 {
+        let mut total = 0_i32;
+        let mut exhausted = false;
+        for &[value, count] in entries {
+            if value <= 0 || count <= 0 {
+                continue;
+            }
+            if exhausted {
+                total = total.wrapping_add(value.wrapping_mul(count));
+                continue;
+            }
+            for portion in 0..count {
+                let mut xp = value;
+                while xp > 0 {
+                    match player.try_mending_from_xp(xp, |damage| self.module.mend_step(xp, damage))
+                    {
+                        MendingStep::NoTarget => {
+                            exhausted = true;
+                            break;
+                        }
+                        MendingStep::Cancelled => break,
+                        MendingStep::Repaired(remaining) => xp = remaining,
+                    }
+                }
+                total = total.wrapping_add(xp.max(0));
+                if exhausted {
+                    total = total.wrapping_add(value.wrapping_mul(count - portion - 1));
+                    break;
+                }
+            }
+        }
+        total
     }
 
     fn scan(&self) {
@@ -306,26 +342,19 @@ impl EntityBase for ClumpsOrb {
             return;
         }
         let world = entity.world.load();
-        let mut xp = 0;
+        let mut collected = None;
         if !world.with_live_entities(&[entity.entity_id], || {
-            xp = self
-                .data()
-                .as_ref()
-                .map_or(self.orb.value() as i32, |data| {
-                    // The Java pickup callback only processes positive counts and positive XP.
-                    data.entries
-                        .iter()
-                        .filter(|[value, count]| *value > 0 && *count > 0)
-                        .fold(0_i32, |xp, [value, count]| {
-                            xp.wrapping_add(value.wrapping_mul(*count))
-                        })
-                });
+            collected = self.data().take();
             entity.remove();
         }) {
             self.claimed.store(false, Ordering::Release);
             return;
         }
-        // shortcut: the migration trial covers players without Mending.
+        let single = [[self.orb.value() as i32, 1]];
+        let entries = collected
+            .as_ref()
+            .map_or(single.as_slice(), |data| data.entries.as_slice());
+        let xp = self.repair_and_collect(player, entries);
         if xp > 0 {
             player.add_experience_points(xp);
         }
