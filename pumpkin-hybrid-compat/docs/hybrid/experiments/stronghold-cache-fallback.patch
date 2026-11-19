@@ -1,0 +1,25 @@
+diff --git a/crates/pumpkin-world/src/generation/structure/placement.rs b/crates/pumpkin-world/src/generation/structure/placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/placement.rs
+@@ -373,16 +373,18 @@
+         if self.stronghold_job.is_some() {
+             return self.get_stronghold_chunks();
+         }
+-        // A panic here leaves the cell empty, so the next caller retries instead of waiting.
++        // A Rayon worker can pick up another chunk job while joining parallel work.
++        // That job would re-enter this OnceLock before its initializer has finished.
++        // A panic here leaves the cell empty, so the next caller can retry.
+         self.stronghold_chunks.get_or_init(|| {
+             Some(multi_noise.map_or_else(
+                 || {
+                     let random_config = crate::GlobalRandomConfig::new(seed as u64, false);
+                     let base = pumpkin_data::noise_router::BaseNoiseRouters::from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+                     let base_router = crate::generation::noise::router::proto_noise_router::ProtoNoiseRouters::generate(base, &random_config);
+-                    Self::calculate_strongholds(seed, placement, &base_router.multi_noise)
++                    Self::calculate_strongholds_sequential(seed, placement, &base_router.multi_noise)
+                 },
+-                |multi_noise| Self::calculate_strongholds(seed, placement, multi_noise),
++                |multi_noise| Self::calculate_strongholds_sequential(seed, placement, multi_noise),
+             ))
+         }).as_deref().unwrap_or_default()
+     }
