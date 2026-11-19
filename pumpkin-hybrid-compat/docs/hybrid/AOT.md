@@ -206,7 +206,7 @@ La prueba en juego cubre el guardado en condiciones normales y el reinicio orden
 
 ### Reducción de experiencia de Clumps
 
-El compilador lee `MixinExperienceOrb.class` del JAR Fabric 26.3.2 fijado en la referencia. Resuelve los sitios `invokedynamic` de `clumps$resolve` mediante `BootstrapMethods`, identifica la multiplicación del mapeador y el acumulador `Integer.sum`, y emite un bucle `i32` con Cranelift. El ELF devuelve el total con el desbordamiento de Java, el valor por defecto para un mapa vacío y el resultado de la comparación con cero. El ABI recibe pares de valor y cantidad con claves distintas. [Artefactos fijados](REFERENCE.md#clumps-en-la-referencia-fabric-263)
+El compilador enlaza los Mixins de Clumps desde `fabric.mod.json` antes de leer `MixinExperienceOrb.class`. Resuelve los sitios `invokedynamic` de `clumps$resolve` mediante `BootstrapMethods`, identifica la multiplicación del mapeador y el acumulador `Integer.sum`, y emite un bucle `i32` con Cranelift. El ELF devuelve el total con el desbordamiento de Java, el valor por defecto para un mapa vacío y el resultado de la comparación con cero. El ABI recibe pares de valor y cantidad con claves distintas. [Artefactos fijados](REFERENCE.md#clumps-en-la-referencia-fabric-263)
 
 El oráculo invoca el Mixin aplicado a un `ExperienceOrb` real de Fabric 26.3 en Temurin 25.0.5. El ELF coincidió en 264 casos, incluidos el mapa vacío, la suma de orbes de 3 y 7 XP y los desbordamientos del producto y del acumulador. La prueba Rust compara también el SHA-256 de la traza generada por el oráculo para los 256 mapas deterministas. [Oráculo Java](../../tests/fixtures/ClumpsOracle.java)
 
@@ -238,6 +238,14 @@ jar --create --file "$ref/mods/clumps-oracle.jar" -C "$oracle/classes" .
 ```
 
 El servidor imprime 264 líneas con el prefijo `CLUMPS_ORACLE` y dos casos con el prefijo `CLUMPS_MERGE`. Para la fusión, el compilador valida `Integer.sum` en el bootstrap de `merge` y `Math.min` para la edad. El host ordena los pares por valor y el nuevo símbolo `pumpkin_aot_clumps_merge` compacta las repeticiones en el mismo búfer. La prueba observó en Java y en el ELF `{3: 3, 7: 1}`, edad 17 y un total de 16 XP. Con `i32::MAX + 1` en la cantidad de orbes del mismo valor, ambos dieron `-2147483648`. [Contratos de integración](REFERENCE.md#contrato-pendiente-en-pumpkin)
+
+### Selección de Mixins de Clumps por entorno
+
+El enlazador del crate lee el descriptor Fabric y las configuraciones Mixin activas para servidor. Comprueba la dependencia de Minecraft 26.3 y verifica que `MixinExperienceOrb` y `ExperienceOrbAccess` declaren `net.minecraft.world.entity.ExperienceOrb` como destino. El adaptador de orbes de Pumpkin proporciona los puntos de integración para esos dos bytecodes, cuyos hashes están fijados. Los mappings Mojang del JAR original permiten usar el destino por nombre. El perfil rechaza un refmap incluido en el JAR, opciones Mixin adicionales y cambios en el conjunto de clases activas.
+
+En una copia de ensayo, renombrar el JSON y actualizar su ruta en `fabric.mod.json` mantuvo la huella de los 256 casos deterministas en Fabric. El compilador nativo siguió la misma ruta declarada y devolvió 10 para dos orbes de 3 y 7 XP. Una copia que declaró la configuración solo para cliente dejó de aplicar Clumps a `ExperienceOrb` en Fabric. Pumpkin rechazó esa copia antes de publicar un ELF. Con los JAR originales del perfil, el host fusionó dos orbes de 3 y 7 XP en ambos arranques. Reutilizó los siete módulos en el segundo y ambos procesos carecían de JVM. El soporte de esta fase cubre el enlace por nombre de las dos clases de Clumps. Quedan el remapeo, las transformaciones dinámicas y la resolución de recursos entre JAR. [Enlazador](../../src/aot/fabric_mixins.rs) · [Regresión](../../src/aot/tests.rs)
+
+En el ensayo de recarga de este hito, el Anvil contenía el mapa, la etiqueta y los 10 XP del orbe guardado. Tras abrir una copia con un cliente Fabric, el selector por etiqueta devolvió «No entity was found» tanto con el nuevo host como con el binario anterior al enlace por metadatos. La comprobación con caché caliente usó un par de orbes nuevos.
 
 ### Migración experimental de un orbe de Clumps
 

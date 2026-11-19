@@ -438,11 +438,138 @@ fn clumps_rejects_changed_class_before_publishing() {
     *class.last_mut().unwrap() ^= 1;
     let scratch = tempfile::tempdir().unwrap();
     let changed = scratch.path().join("changed.jar");
-    write_plugin(&changed, &[(ENTRY, &class)]);
+    let other = [
+        "fabric.mod.json",
+        "clumps.mixins.json",
+        "com/blamejared/clumps/mixin/ExperienceOrbAccess.class",
+    ];
+    let contents = other.map(|entry| read_zip_file(&mut archive, entry));
+    let files = [
+        (ENTRY, class.as_slice()),
+        (other[0], contents[0].as_slice()),
+        (other[1], contents[1].as_slice()),
+        (other[2], contents[2].as_slice()),
+    ];
+    write_plugin(&changed, &files);
     let cache = scratch.path().join("cache");
     let error = super::prepare_clumps(&changed, &cache).err().unwrap();
     assert!(error.to_string().contains("fuera del perfil AOT"));
     assert!(!cache.exists());
+}
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_CLUMPS_JAR to the original Clumps Fabric 26.3.2 JAR"]
+fn clumps_uses_the_mixins_declared_for_the_fabric_server() {
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CLUMPS_JAR").unwrap());
+    let mut source = zip::ZipArchive::new(fs::File::open(jar).unwrap()).unwrap();
+    let names: Vec<_> = source
+        .file_names()
+        .filter(|name| !name.ends_with('/'))
+        .map(str::to_owned)
+        .collect();
+    let scratch = tempfile::tempdir().unwrap();
+    let cache = scratch.path().join("cache");
+    let mut metadata: serde_json::Value =
+        serde_json::from_slice(&read_zip_file(&mut source, "fabric.mod.json")).unwrap();
+    let config = read_zip_file(&mut source, "clumps.mixins.json");
+    let other: Vec<_> = names
+        .iter()
+        .filter(|name| !matches!(name.as_str(), "fabric.mod.json" | "clumps.mixins.json"))
+        .map(|name| (name.as_str(), read_zip_file(&mut source, name)))
+        .collect();
+    let make = |file: &str, metadata: &serde_json::Value, config_path: &str, config: &[u8]| {
+        let path = scratch.path().join(file);
+        let bytes = serde_json::to_vec(metadata).unwrap();
+        let mut entries: Vec<_> = other
+            .iter()
+            .map(|(name, bytes)| (*name, bytes.as_slice()))
+            .collect();
+        entries.extend([("fabric.mod.json", bytes.as_slice()), (config_path, config)]);
+        write_plugin(&path, &entries);
+        path
+    };
+
+    metadata["mixins"][0]["environment"] = serde_json::json!("CLIENT");
+    let jar = make("client-only.jar", &metadata, "clumps.mixins.json", &config);
+    let error = super::prepare_clumps(&jar, &cache)
+        .err()
+        .expect("client-only Mixin")
+        .to_string();
+    assert!(
+        error.contains("servidor") && error.contains("Clumps"),
+        "{error}"
+    );
+    assert!(!cache.exists());
+
+    metadata["mixins"][0]["environment"] = serde_json::json!("unknown");
+    let jar = make("unknown-side.jar", &metadata, "clumps.mixins.json", &config);
+    let error = super::prepare_clumps(&jar, &cache)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("clumps.mixins.json: entorno Fabric desconocido \"unknown\""),
+        "{error}"
+    );
+    assert!(!cache.exists());
+
+    metadata["mixins"] = serde_json::json!(["mixins/renamed.json"]);
+    metadata["environment"] = serde_json::json!("SERVER");
+    let jar = make("renamed.jar", &metadata, "mixins/renamed.json", &config);
+    let clumps = super::prepare_clumps(&jar, &cache).unwrap();
+    assert_eq!(clumps.resolve(&[[3, 1], [7, 1]]), (10, true));
+    assert!(super::prepare_clumps(&jar, &cache).unwrap().cache_hit);
+
+    let mut modified: serde_json::Value = serde_json::from_slice(&config).unwrap();
+    modified["mixins"] = serde_json::json!(["ExperienceOrbAccess"]);
+    let jar = make(
+        "missing-mixin.jar",
+        &metadata,
+        "mixins/renamed.json",
+        &serde_json::to_vec(&modified).unwrap(),
+    );
+    let error = super::prepare_clumps(&jar, &cache)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("MixinExperienceOrb") && error.contains("mixins/renamed.json"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+
+    let refmap = scratch.path().join("refmap.jar");
+    let metadata_bytes = serde_json::to_vec(&metadata).unwrap();
+    let entries = [
+        ("fabric.mod.json", metadata_bytes.as_slice()),
+        ("mixins/renamed.json", config.as_slice()),
+        ("clumps.refmap.json", &br#"{"mappings":{}}"#[..]),
+    ];
+    write_plugin(&refmap, &entries);
+    let error = super::prepare_clumps(&refmap, &cache)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("clumps.refmap.json") && error.contains("refmap"),
+        "{error}"
+    );
+    metadata["depends"]["minecraft"] = serde_json::json!("1.21.1");
+    let incompatible = make(
+        "wrong-minecraft.jar",
+        &metadata,
+        "mixins/renamed.json",
+        &config,
+    );
+    let error = super::prepare_clumps(&incompatible, &cache)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("depends.minecraft") && error.contains("26.3"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
 }
 
 #[test]

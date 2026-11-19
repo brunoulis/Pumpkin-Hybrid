@@ -1,4 +1,4 @@
-use super::{bytecode, digest, native, prepare_cached};
+use super::{bytecode, digest, fabric_mixins, native, prepare_cached};
 use crate::Result;
 use cafebabe::{
     ClassFile,
@@ -20,7 +20,11 @@ use std::{
 
 const CLASS: &str = "com/blamejared/clumps/mixin/MixinExperienceOrb";
 const ENTRY: &str = "com/blamejared/clumps/mixin/MixinExperienceOrb.class";
+const ACCESSOR: &str = "com/blamejared/clumps/mixin/ExperienceOrbAccess";
+const ORB: &str = "net/minecraft/world/entity/ExperienceOrb";
+const REFMAP: &str = "clumps.refmap.json";
 const CLASS_HASH: &str = "2aee9c28327597f202c972b6956db94eefa7ea8c307f73081e6efe4d6d51473e";
+const ACCESSOR_HASH: &str = "025fc078c74a4e64435cbe2bb59ff8f07e3b487eb11ff95a8b5545a09b5761c1";
 const RESOLVE: &str = "clumps$resolve";
 const SYMBOL: &str = "pumpkin_aot_clumps_resolve";
 const MERGE: &str = "pumpkin_aot_clumps_merge";
@@ -87,14 +91,10 @@ pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
     let ((library, function, merge, mend), module, cache_hit) = prepare_cached(
         jar,
         cache,
-        include_bytes!("clumps.rs"),
+        concat!(include_str!("clumps.rs"), include_str!("fabric_mixins.rs")).as_bytes(),
         |file| {
             let mut archive = zip::ZipArchive::new(file)?;
-            let bytes = bytecode::read_entry(&mut archive, ENTRY, 128 * 1024)?;
-            // shortcut: pin the class while method and Mixin linking are specialized.
-            if digest(bytes.as_slice())? != CLASS_HASH {
-                return Err(format!("Clumps Fabric 26.3.2: {ENTRY} fuera del perfil AOT").into());
-            }
+            let bytes = orb_mixin(&mut archive)?;
             if bytecode::read_entry(&mut archive, PLATFORM_SERVICE, 256)?.trim_ascii()
                 != FABRIC_PLATFORM
             {
@@ -139,6 +139,61 @@ pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
         module,
         cache_hit,
     })
+}
+
+fn orb_mixin(archive: &mut zip::ZipArchive<impl std::io::Read + std::io::Seek>) -> Result<Vec<u8>> {
+    let configs = fabric_mixins::server_configs(archive, "clumps", "26.3.2", "26.3")
+        .map_err(|error| format!("Clumps Fabric 26.3.2: {error}"))?;
+    let [config] = configs.as_slice() else {
+        return Err(
+            "Clumps Fabric 26.3.2: se esperaba una configuración Mixin activa en servidor".into(),
+        );
+    };
+    let settings = &config.options;
+    if !settings.required
+        || settings.min_version != "0.8"
+        || settings.compatibility_level != "JAVA_18"
+        || settings.injectors.default_require != 1
+    {
+        return Err(format!(
+            "Clumps: {} tiene opciones Mixin fuera del perfil Mojang 26.3",
+            config.path
+        )
+        .into());
+    }
+    // The pinned original names this resource but ships without it. Its targets are in Mojang mappings.
+    if settings.refmap.as_deref() != Some(REFMAP) || archive.index_for_name(REFMAP).is_some() {
+        return Err(format!("Clumps: {} declara un refmap distinto del original o incluye {REFMAP}; el perfil 26.3 usa nombres Mojang", config.path).into());
+    }
+    let find = |required: &str| {
+        config
+            .classes
+            .iter()
+            .find(|name| *name == required)
+            .ok_or_else(|| format!("Clumps: {} no activa {required} en servidor", config.path))
+    };
+    let class = find(CLASS)?;
+    let accessor = find(ACCESSOR)?;
+    if config.classes.len() != 2 {
+        return Err(format!(
+            "Clumps: {} activa Mixins de servidor adicionales",
+            config.path
+        )
+        .into());
+    }
+    let mut read = |name: &str, expected_hash| -> Result<Vec<u8>> {
+        let entry = format!("{name}.class");
+        let bytes = bytecode::read_entry(archive, &entry, 128 * 1024)
+            .map_err(|error| format!("Clumps: {} → {entry}: {error}", config.path))?;
+        // shortcut: the host supplies the hooks for these two named classes.
+        if digest(bytes.as_slice())? != expected_hash {
+            return Err(format!("Clumps Fabric 26.3.2: {entry} fuera del perfil AOT").into());
+        }
+        fabric_mixins::check_named_target(&cafebabe::parse_class(&bytes)?, name, ORB)?;
+        Ok(bytes)
+    };
+    read(accessor, ACCESSOR_HASH)?;
+    read(class, CLASS_HASH)
 }
 
 fn method<'a, 'bytes>(
