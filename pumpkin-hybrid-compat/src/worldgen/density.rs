@@ -1,4 +1,7 @@
-use super::biome_tags::valid_resource_id;
+use super::{
+    biome_tags::valid_resource_id,
+    material::{CompiledMaterial, MaterialRegistry},
+};
 use crate::{Result, checksum::digest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +23,7 @@ pub struct NoiseRegistry {
     pub settings: BTreeMap<String, NoiseSettings>,
     pub functions: BTreeMap<String, Value>,
     pub parameters: BTreeMap<String, NoiseParameters>,
+    pub materials: MaterialRegistry,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -64,7 +68,7 @@ fn one_octave() -> u8 {
 }
 
 impl NoiseParameters {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         if !(-32..=32).contains(&self.base_octave)
             || !(1..=32).contains(&self.octave_count)
             || !(f64::from(1.0e-5_f32)..=1_000_000.0).contains(&self.base_amplitude)
@@ -88,7 +92,7 @@ pub struct NoiseSettings {
     pub default_block: BlockName,
     pub default_fluid: BlockName,
     pub noise: NoiseShape,
-    pub material_rule: String,
+    pub material_rule: Value,
     pub noise_router: NoiseRouter,
     pub spawn_target: [(); 0],
     #[serde(default)]
@@ -161,7 +165,7 @@ impl NoiseRegistry {
                 .validate()
                 .map_err(|error| format!("{id}: {error}"))?;
         }
-        Ok(())
+        self.materials.validate(&self.parameters)
     }
 
     pub fn extend(&mut self, other: Self) -> Result<()> {
@@ -180,7 +184,7 @@ impl NoiseRegistry {
                 return Err(format!("parámetros de ruido duplicados {id}").into());
             }
         }
-        Ok(())
+        self.materials.extend(other.materials)
     }
 }
 
@@ -197,11 +201,7 @@ impl NoiseSettings {
         if self.disable_mob_generation {
             return Err("disable_mob_generation: true fuera del contrato".into());
         }
-        for id in [
-            self.default_block.name(),
-            self.default_fluid.name(),
-            &self.material_rule,
-        ] {
+        for id in [self.default_block.name(), self.default_fluid.name()] {
             resource_id(id)?;
         }
         let router = &self.noise_router;
@@ -220,6 +220,9 @@ impl NoiseSettings {
             climate.compile(&router.depth, 0)?,
             climate.compile(&router.ridges, 0)?,
         ];
+        let (material, material_parameters) = registry
+            .materials
+            .compile(&self.material_rule, &registry.parameters)?;
         let dependencies = [&terrain.resolved, &surface.resolved, &climate.resolved]
             .into_iter()
             .flat_map(BTreeMap::keys)
@@ -232,6 +235,7 @@ impl NoiseSettings {
         ]
         .into_iter()
         .flatten()
+        .chain(&material_parameters)
         .map(|id| (id, &registry.parameters[id]))
         .collect::<BTreeMap<_, _>>();
         if self.legacy_random_source
@@ -247,14 +251,19 @@ impl NoiseSettings {
                 "los muestreadores de este grafo requieren legacy_random_source: false".into(),
             );
         }
-        let bytes = if parameters.is_empty() {
-            serde_json::to_vec(&(self, dependencies))?
-        } else {
-            serde_json::to_vec(&(self, dependencies, parameters))?
+        let bytes = match &material {
+            CompiledMaterial::Custom(rule) => {
+                serde_json::to_vec(&(self, dependencies, parameters, rule))?
+            }
+            CompiledMaterial::Builtin(_) if parameters.is_empty() => {
+                serde_json::to_vec(&(self, dependencies))?
+            }
+            CompiledMaterial::Builtin(_) => serde_json::to_vec(&(self, dependencies, parameters))?,
         };
         let fingerprint = digest(bytes.as_slice())?;
         Ok(CompiledNoiseRouter {
             fingerprint,
+            material,
             terrain: terrain.nodes,
             erosion,
             depth,
@@ -268,6 +277,7 @@ impl NoiseSettings {
 
 pub struct CompiledNoiseRouter {
     pub fingerprint: String,
+    pub material: CompiledMaterial,
     pub terrain: Vec<DensityNode>,
     pub erosion: usize,
     pub depth: usize,

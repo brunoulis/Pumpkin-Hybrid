@@ -11,6 +11,7 @@ mod biome_tags;
 mod biomes;
 mod density;
 mod fabric;
+mod material;
 mod overlays;
 pub use biome_tags::{BiomeTag, TagEntry};
 pub use biomes::{FabricBiome, TemperatureModifier};
@@ -22,6 +23,7 @@ pub use density::{
 pub use fabric::{
     FabricWorldgen, HeightRange, PlacedFeatureOverride, Placement, VerticalAnchor, fabric_worldgen,
 };
+pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};
 
 const NAMESPACE: &str = "everyminingdimension";
 const DIMENSIONS: [&str; 3] = [

@@ -78,10 +78,7 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
                         definition.default_fluid.name()
                     )
                 })?;
-            let surface_rule =
-                MaterialRule::from_name(&definition.material_rule).ok_or_else(|| {
-                    format!("regla de material desconocida {}", definition.material_rule)
-                })?;
+            let (router, surface_rule) = lower_router(router, &parameters)?;
             Ok((
                 CustomNoiseSettings {
                     settings: NoiseSettings {
@@ -100,7 +97,7 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
                         spawn_target: &[],
                     },
                     surface_rule,
-                    router: lower_router(router, &parameters),
+                    router,
                 },
                 fingerprint,
             ))
@@ -119,11 +116,12 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
 fn lower_router(
     mut router: CompiledNoiseRouter,
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
-) -> BaseNoiseRouters {
+) -> Result<(BaseNoiseRouters, &'static MaterialRule)> {
+    let material = super::material::lower(router.material, parameters)?;
     let zero = router.terrain.len();
     router.terrain.push(DensityNode::Constant(0.0));
     let [temperature, vegetation, continents, erosion, depth, ridges] = router.climate_outputs;
-    BaseNoiseRouters {
+    let router = BaseNoiseRouters {
         noise: BaseNoiseRouter {
             full_component_stack: lower_stack(router.terrain, parameters),
             barrier_noise: zero,
@@ -149,7 +147,8 @@ fn lower_router(
             depth,
             ridges,
         },
-    }
+    };
+    Ok((router, material))
 }
 
 fn lower_stack(

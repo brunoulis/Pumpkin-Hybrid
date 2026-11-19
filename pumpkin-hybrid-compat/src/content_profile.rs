@@ -834,7 +834,7 @@ mod tests {
                 ),
                 (
                     "data/ridge/worldgen/noise_settings/terrain.json",
-                    r#"{"sea_level":0,"default_block":{"id":"minecraft:end_stone"},"default_fluid":{"id":"minecraft:air"},"noise":{"min_y":0,"height":128},"material_rule":"minecraft:end","noise_router":{"final_density":"shared:ridge","chunk_surface_level":0,"temperature":0,"vegetation":0,"continents":0,"erosion":0,"depth":0,"ridges":0},"spawn_target":[]}"#,
+                    r#"{"sea_level":0,"default_block":{"id":"minecraft:end_stone"},"default_fluid":{"id":"minecraft:air"},"noise":{"min_y":0,"height":128},"material_rule":"shared:surface","noise_router":{"final_density":"shared:ridge","chunk_surface_level":0,"temperature":0,"vegetation":0,"continents":0,"erosion":0,"depth":0,"ridges":0},"spawn_target":[]}"#,
                 ),
             ],
         );
@@ -870,6 +870,20 @@ mod tests {
                 r#"{"base_octave":-5,"base_amplitude":2,"octave_count":3,"amplitude_modifiers":[1,0,0.5]}"#,
             )],
         );
+        write(
+            "surface.jar",
+            "noise_surface",
+            &[
+                (
+                    "data/shared/worldgen/material_rule/surface.json",
+                    r#"{"type":"minecraft:condition","if_true":"shared:match","then_run":{"type":"minecraft:block","result_state":{"id":"minecraft:basalt","properties":{"axis":"x"}}}}"#,
+                ),
+                (
+                    "data/shared/worldgen/material_condition/match.json",
+                    r#"{"type":"minecraft:noise_threshold","noise":"sampling:ridge","min_threshold":-0.5,"max_threshold":0.5}"#,
+                ),
+            ],
+        );
         let profile = ContentProfile::load().unwrap();
         let plan = profile.resolve(scratch.path(), None, false).unwrap();
         assert_eq!(
@@ -877,8 +891,49 @@ mod tests {
             [
                 Path::new("mods/library.jar"),
                 Path::new("mods/sampling.jar"),
+                Path::new("mods/surface.jar"),
                 Path::new("mods/terrain.jar"),
             ]
+        );
+
+        let material_condition = "data/shared/worldgen/material_condition/match.json";
+        write(
+            "surface.jar",
+            "noise_surface",
+            &[(material_condition, r#""shared:match""#)],
+        );
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("regla de material desconocida shared:surface"),
+            "{error}"
+        );
+        write(
+            "surface.jar",
+            "noise_surface",
+            &[
+                (
+                    "data/shared/worldgen/material_rule/surface.json",
+                    r#"{"type":"minecraft:condition","if_true":"shared:match","then_run":{"type":"minecraft:block","result_state":"minecraft:basalt"}}"#,
+                ),
+                (material_condition, r#""shared:match""#),
+            ],
+        );
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("ciclo en la condición de material"),
+            "{error}"
+        );
+        write(
+            "surface.jar",
+            "noise_surface",
+            &[(
+                "data/shared/worldgen/material_rule/surface.json",
+                r#"{"type":"minecraft:block","result_state":"minecraft:basalt"}"#,
+            )],
         );
 
         fs::remove_file(mods.join("sampling.jar")).unwrap();

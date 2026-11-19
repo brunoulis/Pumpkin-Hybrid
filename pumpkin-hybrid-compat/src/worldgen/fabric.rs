@@ -146,6 +146,8 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
         || worldgen_resource_name(name, "worldgen/density_function/").is_some()
         || worldgen_resource_name(name, "worldgen/noise/").is_some()
+        || worldgen_resource_name(name, "worldgen/material_rule/").is_some()
+        || worldgen_resource_name(name, "worldgen/material_condition/").is_some()
 }
 
 /// Reads the supported data-only Fabric world generation contracts.
@@ -226,7 +228,28 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     let mut result = FabricWorldgen::default();
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
-    for (name, (_, physical)) in entries {
+    'entries: for (name, (_, physical)) in entries {
+        for (prefix, registry) in [
+            ("worldgen/material_rule/", &mut result.noise.materials.rules),
+            (
+                "worldgen/material_condition/",
+                &mut result.noise.materials.conditions,
+            ),
+        ] {
+            if let Some((namespace, key)) = worldgen_resource_name(&name, prefix) {
+                if namespace == "minecraft" {
+                    return Err(format!(
+                        "{physical}: se requieren recursos de material con namespace propio"
+                    )
+                    .into());
+                }
+                registry.insert(
+                    format!("{namespace}:{key}"),
+                    read_json(&mut archive, &physical)?,
+                );
+                continue 'entries;
+            }
+        }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/noise/") {
             if namespace == "minecraft" {
                 return Err(format!(

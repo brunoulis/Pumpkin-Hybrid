@@ -13,6 +13,7 @@ mod dimensions;
 mod energy;
 mod fabric_command;
 mod generator;
+mod material;
 mod menu;
 mod mining_portals;
 mod placed_features;

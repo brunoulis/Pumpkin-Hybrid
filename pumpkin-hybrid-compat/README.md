@@ -89,6 +89,8 @@ Los generadores de ruido también pueden elegir ajustes, funciones y parámetros
 
 Las funciones de densidad admiten curvas cúbicas anidadas, distancia a un punto y caché. El host ejecutó el grafo de densidad de Nullscape en una dimensión de prueba con esos contratos. [Comparación con Fabric](docs/hybrid/AOT.md#curvas-de-densidad-en-jars-fabric)
 
+Los ajustes de ruido también pueden seleccionar reglas de material de los JAR instalados. Las condiciones admitidas usan biomas, umbrales de ruido y profundidad de suelo o techo. [Prueba de materiales](docs/hybrid/AOT.md#reglas-de-material-en-jars-fabric)
+
 ## Dimensiones mineras en Pumpkin 26.3
 
 Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.
