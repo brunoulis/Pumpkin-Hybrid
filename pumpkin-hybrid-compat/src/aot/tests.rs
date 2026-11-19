@@ -1760,6 +1760,34 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
         .unwrap()
         .to_string();
     assert!(error.contains("getBlockState"), "{error}");
+
+    let jar = root.join("world_replace.jar");
+    let cold = prepare_fabric_command(&jar, cache.path()).unwrap();
+    let warm = prepare_fabric_command(&jar, cache.path()).unwrap();
+    assert!(!cold.cache_hit && warm.cache_hit);
+    for module in [&cold, &warm] {
+        assert_eq!(module.identity.command, "gildstone");
+        assert_eq!(module.identity.permission_level, 2);
+        assert_eq!(module.identity.block.as_deref(), Some("gold_block"));
+        assert_eq!(module.identity.expected_block.as_deref(), Some("stone"));
+        assert_eq!(
+            module.run(Some(140)).unwrap(),
+            FabricEffect::SetBlock([8, 140, 8])
+        );
+        assert_eq!(
+            module.run(Some(155)).unwrap(),
+            FabricEffect::SetBlock([8, 155, 8])
+        );
+        assert!(module.run(Some(156)).is_err());
+    }
+    let error = inspect_fabric_command(&root.join("wrong_replace.jar"))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("deben usar el mismo nivel y BlockPos"),
+        "{error}"
+    );
 }
 
 #[test]

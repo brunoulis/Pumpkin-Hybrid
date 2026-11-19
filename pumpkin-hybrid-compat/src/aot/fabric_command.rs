@@ -34,7 +34,7 @@ use std::{
 };
 
 mod world;
-use world::PositionExpression;
+use world::{PositionExpression, WorldCommand};
 
 const FABRIC_EVENT: &str = "net/fabricmc/fabric/api/event/Event";
 const REGISTER: &str = "net/fabricmc/fabric/api/command/v2/CommandRegistrationCallback";
@@ -73,6 +73,7 @@ pub struct FabricCommand {
     pub argument: Option<IntegerArgument>,
     pub permission_level: u8,
     pub block: Option<String>,
+    pub expected_block: Option<String>,
 }
 
 struct Translation {
@@ -387,19 +388,25 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
     } = command_declaration(&class, register)?;
     let callback = method(&class, execute, RUN_SIGNATURE, true, 2, 1)?;
     let code = opcodes(callback);
-    let (body, block) = match world::translate(&class, execute, argument.as_ref(), callback)? {
-        Some((field, body)) => (body, Some(field)),
-        None => (
-            Body::Message(command_body(
-                &class,
-                execute,
-                argument.as_ref(),
-                callback,
-                code,
-            )?),
-            None,
-        ),
-    };
+    let (body, block, expected_block) =
+        match world::translate(&class, execute, argument.as_ref(), callback)? {
+            Some(WorldCommand {
+                body,
+                block,
+                expected_block,
+            }) => (body, Some(block), expected_block),
+            None => (
+                Body::Message(command_body(
+                    &class,
+                    execute,
+                    argument.as_ref(),
+                    callback,
+                    code,
+                )?),
+                None,
+                None,
+            ),
+        };
     Ok(Some(Translation {
         identity: FabricCommand {
             id,
@@ -408,6 +415,7 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
             argument,
             permission_level,
             block,
+            expected_block,
         },
         body,
     }))

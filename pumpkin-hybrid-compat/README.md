@@ -65,7 +65,7 @@ Conecta un cliente Minecraft Java 26.3 a `127.0.0.1:25595`. El mod añade un com
 
 ## Comandos de mods Fabric
 
-Copia a `mods/` un JAR Fabric compatible que registre su comando con `CommandRegistrationCallback`. `check-content-aot` comprueba el descriptor y el bytecode. `run-content-aot` prepara la caché y activa el comando junto con los plugins de la instancia. El perfil admite un argumento entero, permisos de nivel de Minecraft y comandos que consultan o colocan un bloque vanilla en un chunk cargado. Puedes usar el cliente estándar de Minecraft Java 26.3. [Patrón de bytecode y pruebas](docs/hybrid/AOT.md#comandos-fabric-reconocidos-por-bytecode)
+Copia a `mods/` un JAR Fabric compatible que registre su comando con `CommandRegistrationCallback`. `check-content-aot` comprueba el descriptor y el bytecode. `run-content-aot` prepara la caché y activa el comando junto con los plugins de la instancia. El perfil admite un argumento entero, permisos de nivel de Minecraft y comandos que consultan, colocan o sustituyen condicionalmente un bloque vanilla en un chunk cargado. Puedes usar el cliente estándar de Minecraft Java 26.3. [Patrón de bytecode y pruebas](docs/hybrid/AOT.md#comandos-fabric-reconocidos-por-bytecode)
 
 ## Cambios en la generación del mundo
 

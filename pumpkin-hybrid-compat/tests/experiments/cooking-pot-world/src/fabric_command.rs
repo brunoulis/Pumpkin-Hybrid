@@ -31,10 +31,8 @@ pub(super) fn loader(jar: PathBuf, cache: &Path) -> Result<PilotLoader> {
         .map_err(|error| format!("AOT Fabric en {}: {error}", jar.display()))?;
     let info = &module.identity;
     let identity = metadata(&info.id, &info.version, "");
-    let target = info
-        .block
-        .as_ref()
-        .map(|name| {
+    let resolve = |name: Option<&str>| {
+        name.map(|name| {
             Block::from_name(name).ok_or_else(|| {
                 format!(
                     "{}: bloque vanilla desconocido minecraft:{name}",
@@ -42,13 +40,17 @@ pub(super) fn loader(jar: PathBuf, cache: &Path) -> Result<PilotLoader> {
                 )
             })
         })
-        .transpose()?;
+        .transpose()
+    };
+    let target = resolve(info.block.as_deref())?;
+    let expected = resolve(info.expected_block.as_deref())?;
     Ok(PilotLoader::new(
         jar,
         vec![(module.module.clone(), module.cache_hit)],
         Arc::new(FabricCommand {
             module: Arc::new(module),
             target,
+            expected,
         }),
         identity,
     ))
@@ -58,6 +60,7 @@ pub(super) fn loader(jar: PathBuf, cache: &Path) -> Result<PilotLoader> {
 struct FabricCommand {
     module: Arc<PreparedFabricCommand>,
     target: Option<&'static Block>,
+    expected: Option<&'static Block>,
 }
 
 impl Plugin for FabricCommand {
@@ -153,6 +156,9 @@ impl CommandExecutor for FabricCommand {
                 let changed = world
                     .set_block_state_if(&position, target, BlockFlags::NOTIFY_ALL, |old| {
                         old != target
+                            && self
+                                .expected
+                                .is_none_or(|block| Block::from_state_id(old).id == block.id)
                     })
                     .is_some();
                 if changed {

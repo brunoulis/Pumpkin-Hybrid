@@ -45,6 +45,10 @@ def main(bundle, loader, api, output):
              "checkgold", "", 0, ""),
             ("wrong_predicate", "Observation", "main", "onInitialize", "ModInitializer",
              "checkgold", "", 0, ""),
+            ("world_replace", "Replacement", "main", "onInitialize", "ModInitializer",
+             "gildstone", "", 0, ""),
+            ("wrong_replace", "Replacement", "main", "onInitialize", "ModInitializer",
+             "gildstone", "", 0, ""),
         ]:
             builder = f'Commands.literal("{command}").executes(ctx -> {{'
             body = f'ctx.getSource().sendSystemMessage(Component.literal("{text}")); {extra} return {result};'
@@ -81,6 +85,19 @@ def main(bundle, loader, api, output):
                 }}
                 ctx.getSource().sendSystemMessage(Component.literal("Gold-absent"));
                 return -2; }}))'''
+            elif module in {"world_replace", "wrong_replace"}:
+                builder = f'''Commands.literal("{command}")
+                    .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                    .then(Commands.argument("height", IntegerArgumentType.integer(140, 155))
+                    .executes(ctx -> {{'''
+                destination = "pos" if module == "world_replace" else "pos.above()"
+                body = f'''var level = ctx.getSource().getLevel();
+                    var pos = new BlockPos(8, IntegerArgumentType.getInteger(ctx, "height"), 8);
+                    if (level.getBlockState(pos).is(Blocks.STONE)) {{
+                        return level.setBlockAndUpdate({destination}, Blocks.GOLD_BLOCK.defaultBlockState()) ? 1 : 0;
+                    }}
+                    return 0;
+                }}))'''
             else:
                 body += "})"
             source = root / f"{cls}.java"
