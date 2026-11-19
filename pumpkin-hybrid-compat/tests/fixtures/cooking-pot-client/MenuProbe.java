@@ -6,6 +6,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -22,6 +23,9 @@ public final class MenuProbe implements ClientModInitializer {
     private static final Identifier CABLE_ENTITY = Identifier.parse("techreborn:cable");
     private static final BlockPos FUEL_TEST_POS = new BlockPos(4, 150, 4);
     private static final Identifier COAL = Identifier.parse("minecraft:coal");
+    private static final Identifier BATTERY = Identifier.parse("techreborn:red_cell_battery");
+    private static final Identifier ENERGY = Identifier.parse("team_reborn_energy:energy");
+    private static final String BATTERY_MODE = System.getProperty("pumpkin.probe.battery", "");
     private int stage;
     private int ticks;
     private boolean sawGenerator;
@@ -30,6 +34,9 @@ public final class MenuProbe implements ClientModInitializer {
     private boolean loadedLocalChunk;
     private int fuelStage;
     private int fuelTicks;
+    private int batterySlot;
+    private long removedCharge;
+    private boolean sawSavedBattery;
 
     public void onInitializeClient() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -38,6 +45,16 @@ public final class MenuProbe implements ClientModInitializer {
                 && client.level.hasChunkAt(player.blockPosition())) {
                 System.out.println("PUMPKIN_PROBE_CHUNK_READY");
                 loadedLocalChunk = true;
+            }
+            if (BATTERY_MODE.equals("reload") && loadedLocalChunk && !sawSavedBattery && player != null) {
+                for (int i = 0; i < 36; i++) {
+                    var stack = player.getInventory().getItem(i);
+                    if (isBattery(stack) && charge(stack) > 0) {
+                        System.out.println("TECH_REBORN_BATTERY_RELOADED " + charge(stack));
+                        sawSavedBattery = true;
+                        break;
+                    }
+                }
             }
             if (!sawGenerator && client.level != null) {
                 var state = client.level.getBlockState(GENERATOR_POS);
@@ -142,6 +159,53 @@ public final class MenuProbe implements ClientModInitializer {
             } catch (ReflectiveOperationException error) {
                 throw new IllegalStateException("Generator fields unavailable", error);
             }
+        } else if (fuelStage >= 4 && BATTERY_MODE.equals("charge")) {
+            checkBattery(client);
         }
+    }
+
+    private void checkBattery(net.minecraft.client.Minecraft client) {
+        var player = client.player;
+        var menu = player.containerMenu;
+        var machineSlot = menu.getSlot(37);
+        if (fuelStage == 4) {
+            for (int slot = 0; slot < 36; slot++) {
+                var stack = menu.getSlot(slot).getItem();
+                if (isBattery(stack) && charge(stack) == 0 && stack.getCount() == 1) {
+                    batterySlot = slot;
+                    client.gameMode.handleContainerInput(menu.containerId, slot, 0, ContainerInput.PICKUP, player);
+                    fuelStage = 5;
+                    break;
+                }
+            }
+        } else if (fuelStage == 5 && isBattery(menu.getCarried())) {
+            client.gameMode.handleContainerInput(menu.containerId, 37, 0, ContainerInput.PICKUP, player);
+            fuelStage = 6;
+        } else if (fuelStage == 6 && menu.getCarried().isEmpty() && isBattery(machineSlot.getItem())
+            && charge(machineSlot.getItem()) > 0) {
+            System.out.println("TECH_REBORN_BATTERY_CHARGED " + charge(machineSlot.getItem()));
+            client.gameMode.handleContainerInput(menu.containerId, 37, 0, ContainerInput.PICKUP, player);
+            fuelStage = 7;
+        } else if (fuelStage == 7 && isBattery(menu.getCarried()) && charge(menu.getCarried()) > 0) {
+            removedCharge = charge(menu.getCarried());
+            client.gameMode.handleContainerInput(menu.containerId, batterySlot, 0, ContainerInput.PICKUP, player);
+            fuelStage = 8;
+        } else if (fuelStage == 8 && menu.getCarried().isEmpty() && machineSlot.getItem().isEmpty()) {
+            var stack = menu.getSlot(batterySlot).getItem();
+            if (isBattery(stack) && charge(stack) == removedCharge) {
+                System.out.println("TECH_REBORN_BATTERY_RETRIEVED " + removedCharge);
+                player.closeContainer();
+                fuelStage = 9;
+            }
+        }
+    }
+
+    private static boolean isBattery(ItemStack stack) {
+        return BATTERY.equals(BuiltInRegistries.ITEM.getKey(stack.getItem()));
+    }
+
+    private static long charge(ItemStack stack) {
+        var energy = BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(ENERGY);
+        return energy != null && stack.get(energy) instanceof Long charge ? charge : 0;
     }
 }

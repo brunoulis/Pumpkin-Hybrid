@@ -292,7 +292,7 @@ git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-
 git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
 compat="$trial/engine/pumpkin-hybrid-compat"
-git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates}.patch
+git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component}.patch
 fixture="$compat/tests/experiments/cooking-pot-world"
 cp "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$trial/target"
@@ -319,6 +319,16 @@ Para repetir ese caso, añade `--generator /ruta/al/TechReborn-6.2.1.jar` antes 
 Pumpkin abre `techreborn:generator` con la API de menús extendidos de Fabric y la posición del bloque. El cliente usa su pantalla original, con las 36 ranuras del jugador, la ranura de combustible en el índice 36 y la de batería en el 37. Los clics normales actualizan la ranura en el mismo NBT del mundo que consume el tick AOT. Una extensión del ciclo de actualización del inventario transmite la energía, el tiempo restante y la duración de combustión con el formato de RebornCore. [Gancho del ensayo](experiments/fabric-menu-content-updates.patch)
 
 En Fabric y en el perfil nativo, la sonda tomó dos carbones de la ranura 27 y los colocó en la 36. La pantalla recibió 10 unidades de energía con 399 ticks de combustión restantes y el NBT del servidor conservó un carbón. Tras guardar y abrir el mismo mundo en Pumpkin, el carbón restante, la combustión y la energía reaparecieron con los seis módulos en caché. La ranura de batería, los controles de configuración y el movimiento rápido quedan pendientes. [Sonda del cliente](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
+
+### Carga de la batería roja en Pumpkin
+
+El generador ejecuta la transferencia a vecinos y luego calcula la carga de la batería con el ELF de Team Reborn Energy, antes del tick de combustión. El compilador valida los límites de `SimpleItemEnergyStorageImpl.insert` en el JAR fijado. Pumpkin descuenta la energía del generador y actualiza el NBT de la batería bajo el mismo bloqueo. Los seis casos de Fabric coinciden durante los tres primeros ticks e incluyen una batería llena y el orden entre la unidad vecina, la batería y la combustión. [Casos de Fabric](REFERENCE.md#carga-de-la-batería-roja-de-tech-reborn)
+
+El checkout aislado incorpora un códec para `team_reborn_energy:energy`. El guardado usa un Long no negativo con el ID original y la sesión Fabric acuerda el ID numérico para enviar el VarLong. El parche añade ese tipo al registro que se aplica al cliente en el perfil Tech Reborn. [Parche del códec](experiments/fabric-energy-component.patch)
+
+La sonda `MenuProbe` se activa con `-Dpumpkin.probe.battery=charge`. Coloca un generador en `4 150 4`, sitúa al jugador en `4.5 150 5.5` mirando al norte y entrégale dos carbones y una batería roja. La sonda inserta el combustible y la batería, verifica el componente real de la ranura 37 y devuelve la batería cargada al inventario. Tras apagar y volver a arrancar la misma instancia con `--reload`, conecta el mismo jugador con `-Dpumpkin.probe.battery=reload` y comprueba `TECH_REBORN_BATTERY_RELOADED` frente a `TECH_REBORN_BATTERY_RETRIEVED`. [Sonda del cliente](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
+
+En el ensayo combinado, el cliente vio 32 unidades en la ranura de carga y retiró 60 tras los siguientes ticks. El inventario del servidor guardó `60L` y el cliente leyó las mismas 60 unidades al volver al mismo mundo. En esa partida también retiró el arroz de la olla y quedó un carbón en el generador. Los dos procesos cargaron seis módulos ELF y no mapearon `libjvm` ni `libjli`. En el reinicio coincidieron las rutas, los inodos y las fechas de modificación de los seis artefactos de caché.
 
 ### Transferencia directa de Tech Reborn
 

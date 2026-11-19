@@ -20,6 +20,7 @@ const EMBEDDED_HASH: &str = "889afc438d3e4add5cfdac76517da7987a2c495e4731690a56f
 const MOVE_ENTRY: &str = "team/reborn/energy/api/EnergyStorageUtil.class";
 const STORAGE_ENTRY: &str =
     "team/reborn/energy/api/base/SimpleSidedEnergyContainer$SideStorage.class";
+const ITEM_STORAGE_ENTRY: &str = "team/reborn/energy/impl/SimpleItemEnergyStorageImpl.class";
 const SYMBOL: &str = "pumpkin_aot_energy_transfer_amount";
 type TransferAmount = unsafe extern "C" fn(i64, i64, i64, i64, i64) -> i64;
 
@@ -100,6 +101,8 @@ fn validate_bytecode(bytes: &[u8]) -> Result<()> {
     let mut jar = zip::ZipArchive::new(Cursor::new(bytes))?;
     let movement = bytecode::read_entry(&mut jar, MOVE_ENTRY, 16 * 1024)?;
     let storage = bytecode::read_entry(&mut jar, STORAGE_ENTRY, 16 * 1024)?;
+    let item_storage = bytecode::read_entry(&mut jar, ITEM_STORAGE_ENTRY, 16 * 1024)?;
+    let item_storage = cafebabe::parse_class(&item_storage)?;
     let movement = cafebabe::parse_class(&movement)?;
     let storage = cafebabe::parse_class(&storage)?;
     let tick = opcodes(&movement, "move")?;
@@ -123,22 +126,32 @@ fn validate_bytecode(bytes: &[u8]) -> Result<()> {
         return Err(format!("{MOVE_ENTRY}.move@108: falta la comprobación de extracción").into());
     }
 
-    for (method, minima, gate) in [("extract", [23, 26], 35), ("insert", [28, 31], 40)] {
-        let instructions = opcodes(&storage, method)?;
+    for (class, entry, method, minima, (gate, jump)) in [
+        (&storage, STORAGE_ENTRY, "extract", [23, 26], (35, 28)),
+        (&storage, STORAGE_ENTRY, "insert", [28, 31], (40, 28)),
+        (
+            &item_storage,
+            ITEM_STORAGE_ENTRY,
+            "insert",
+            [39, 42],
+            (51, 24),
+        ),
+    ] {
+        let instructions = opcodes(class, method)?;
         for offset in minima {
             if !instructions.iter().any(|(pc, opcode)| *pc == offset
                 && matches!(opcode, Invokestatic(member) if bytecode::matches_member(member, "java/lang/Math", "(JJ)J")
                     && member.name_and_type.name == "min"))
             {
-                return Err(format!("{STORAGE_ENTRY}.{method}@{offset}: se esperaba Math.min(JJ)J").into());
+                return Err(format!("{entry}.{method}@{offset}: se esperaba Math.min(JJ)J").into());
             }
         }
         if !instructions
             .iter()
-            .any(|(pc, opcode)| *pc == gate && matches!(opcode, Ifle(28)))
+            .any(|(pc, opcode)| *pc == gate && matches!(opcode, Ifle(offset) if *offset == jump))
         {
             return Err(format!(
-                "{STORAGE_ENTRY}.{method}@{gate}: falta la comprobación del importe positivo"
+                "{entry}.{method}@{gate}: falta la comprobación del importe positivo"
             )
             .into());
         }

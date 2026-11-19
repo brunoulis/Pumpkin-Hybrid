@@ -361,6 +361,7 @@ async fn main() -> Result<()> {
         if let Some(generator) = generator {
             generator::assert_tick(&world, generator, 1);
             energy::assert_tick(&world, 1);
+            generator::assert_battery_tick(&world, 1);
             cable::assert_tick(&world, 1, false);
         }
         server.tick_worlds();
@@ -369,9 +370,11 @@ async fn main() -> Result<()> {
         if let Some(generator) = generator {
             generator::assert_tick(&world, generator, 2);
             energy::assert_tick(&world, 2);
+            generator::assert_battery_tick(&world, 2);
             cable::assert_tick(&world, 2, false);
             server.tick_worlds();
             energy::assert_tick(&world, 3);
+            generator::assert_battery_tick(&world, 3);
             cable::assert_tick(&world, 3, false);
             let broken = cable::break_line(&world);
             server.tick_worlds();
@@ -387,6 +390,7 @@ async fn main() -> Result<()> {
     let cold = add_pot(&world, block, 3, false, 9);
     if let Some(generator) = generator {
         generator::seed(&world, generator);
+        generator::seed_batteries(&world, generator);
         energy::seed(&world, generator);
         cable::seed_lines(&world, generator);
         cable::seed_buffers(&world);
@@ -395,6 +399,7 @@ async fn main() -> Result<()> {
     if let Some(generator) = generator {
         generator::assert_tick(&world, generator, 1);
         energy::assert_tick(&world, 1);
+        generator::assert_battery_tick(&world, 1);
         cable::assert_tick(&world, 1, true);
     }
     let served = read_pot(&world, hot);

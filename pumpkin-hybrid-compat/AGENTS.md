@@ -5,11 +5,11 @@ These instructions cover this standalone Cargo workspace. Follow the parent Pump
 ## Architecture
 
 - Preserve the product target **JAR in → native code out → Pumpkin Rust engine**. Install from original mod and plugin JARs. Generate native modules automatically and validate their ABI before loading.
-- Keep Pumpkin authoritative for worlds, players, ticks, entities, registries, and saves. Use the public plugin interfaces where they suffice. Keep the compiler, compatibility runtime, and loader adapters in this workspace.
+- Keep Pumpkin authoritative for worlds, players, ticks, entities, registries, and saves. Use the public plugin interfaces where they suffice. Keep the compiler, compatibility runtime, and loader adapters in this workspace. Version experimental engine hooks as patches for the pinned isolated checkout.
 - Require one of Fabric, Forge, or NeoForge per modded instance. Document Bukkit, Spigot, and Paper support per API and profile. Keep Java runtime experiments and JVM-based behavioral baselines explicit in documentation and results.
 - Treat class identity, Java initialization, object lifetimes, dispatch, exceptions, Java and Minecraft APIs, Mixins, reflection, and synchronization as compatibility contracts. Reject unsupported contracts with the profile, JAR or class, and relevant bytecode offset where available.
 - Preserve synchronous mutation ordering in the server tick. Keep compilation and network or disk I/O away from the tick. Measure allocation, memory, CPU, tail latency, cold compilation and warm cache before claiming improvements.
-- For modded content, verify persistent names and properties through a chunk round trip. Verify numeric registry IDs with the matching client before claiming gameplay compatibility.
+- For modded content, verify persistent names and properties through a chunk round trip. Verify numeric registry IDs with the matching client before claiming gameplay compatibility. For modded item components, compare persistent names and values with the original JAR and verify inventory synchronization and reload.
 - For the combined Fabric 26.3 profile, verify mod actions and Bukkit callbacks in one Pumpkin process. Repeat with the same saved world and a warm native cache, and report the behavior covered by each original JAR.
 
 ## Evidence and delivery

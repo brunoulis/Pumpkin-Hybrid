@@ -183,6 +183,21 @@ En un segundo ensayo, un generador con un tick de combustión y 9.990 unidades p
 
 Un cubo de lava produjo `BurnTime:5000` y dejó un cubo vacío al cargarse. En el siguiente tick bajó a 4.999 y añadió 10 unidades de energía. El generador con 9.995 unidades y dos ticks de combustible mantuvo ambos valores, pero cambió `active` de falso a verdadero porque quedaba espacio en el búfer.
 
+### Carga de la batería roja de Tech Reborn
+
+En Fabric 26.3 con Tech Reborn 6.2.1, la batería `techreborn:red_cell_battery` ocupa una sola unidad y admite 10.000 unidades de energía. La referencia guardó su carga como `team_reborn_energy:energy` de tipo NBT Long. Team Reborn Energy 5.0.0 envía ese componente como VarLong por red.
+
+| Caso | Antes del tick (generador / batería) | Después del tick |
+| --- | --- | --- |
+| Batería vacía, 10 disponibles | 10 / 0 | 0 / 10 |
+| Límite de transferencia | 80 / 0 | 48 / 32 |
+| Cerca de la capacidad | 80 / 9.997 | 77 / 10.000 |
+| Batería llena | 80 / 10.000 | 80 / 10.000 |
+| Generador en combustión | 0 / 0 | 10 / 0 |
+| Unidad vecina y batería | 44 / 0 | 0 / 12 |
+
+En combustión, el siguiente tick deja 10 en el generador y 10 en la batería. En el último caso, la unidad vecina recibe 32 antes de la carga. El orden coincide con `SolidFuelGeneratorBlockEntity.tick`, que llama al tick del padre y a `discharge(1)` antes de producir energía. `SimpleItemEnergyStorageImpl.insert` limita la carga por la cantidad ofrecida, el espacio y la tasa de entrada. La sonda del cliente Fabric pudo retirar la batería cargada desde la ranura 37 y devolverla al inventario conservando ese componente.
+
 ### Transferencia a la unidad de baja tensión
 
 Se compararon un generador pegado a `techreborn:low_voltage_su[facing=east]` y otro separado por un bloque de `techreborn:tin_cable`. Ambos empezaron con un carbón y sin energía. En el tick 2 la conexión directa dejó 10 unidades en el generador y cero en el depósito. Con cable, las 10 unidades ya estaban en el depósito. En el tick 6 la conexión directa tenía 10 en el generador y 40 en el depósito, mientras que con cable tenía cero y 50. El transporte directo y el transporte por cable necesitan pruebas de orden distintas al integrarse en Pumpkin.

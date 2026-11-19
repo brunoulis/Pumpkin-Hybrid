@@ -12,6 +12,6 @@ La JVM tiene un papel de referencia para ejecutar el JAR original, medir resulta
 
 El primer hito de investigación es compilar automáticamente un método de un JAR real, cargar su código máquina desde Rust y comparar los resultados con Java. El primer hito del servidor es ejecutar nativamente un mod de un cargador conocido y un plugin Java original en la misma partida sin JVM, con una acción de juego comprobable y persistencia al reiniciar. Los objetivos de consumo se validarán con benchmarks reproducibles.
 
-Fabric 26.3 es el primer perfil de trabajo. La prueba de contenido reúne la fusión de orbes de Clumps, la olla de Farmer’s Delight Refabricated, la transferencia directa de Tech Reborn y los avisos de conexión de HNoJoinMessage. El alcance verificado de cada extensión se publica en la hoja de ruta.
+Fabric 26.3 es el primer perfil de trabajo. La prueba de contenido reúne la fusión de orbes de Clumps, la olla de Farmer’s Delight Refabricated, la producción y transferencia de energía de Tech Reborn y los avisos de conexión de HNoJoinMessage. El alcance verificado de cada extensión se publica en la hoja de ruta.
 
 [Arquitectura](ARCHITECTURE.md) · [Investigación AOT](AOT.md) · [Hoja de ruta](ROADMAP.md)

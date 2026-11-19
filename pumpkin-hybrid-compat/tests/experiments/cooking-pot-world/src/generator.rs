@@ -17,7 +17,7 @@ use pumpkin_hybrid_compat::{
     aot::{GeneratorFuel, PreparedSolidFuel, prepare_solid_fuel},
 };
 use pumpkin_inventory::inventory::{Clearable, Inventory};
-use pumpkin_nbt::NbtCompound;
+use pumpkin_nbt::{NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use std::{
     path::Path,
@@ -27,11 +27,17 @@ use std::{
     },
 };
 
+use super::energy::{self, GENERATOR_OUTPUT, TRANSFER};
 use super::menu::{GeneratorMenu, get_slot, inventory_items, open_extended, update_slot};
 
 pub(super) const ID: &str = "techreborn:solid_fuel_generator";
 pub(super) const CAPACITY: i64 = 10_000;
 const GENERATION: i32 = 10;
+pub(super) const BATTERY_ID: &str = "techreborn:red_cell_battery";
+const BATTERY_COMPONENT: &str = "team_reborn_energy:energy";
+const BATTERY_CAPACITY: i64 = 10_000;
+const BATTERY_INPUT: i64 = 32;
+const BATTERY_SLOT: i8 = 1;
 const SLOTS: usize = 2;
 const INVENTORY: &str = "Items";
 const COAL: BlockPos = BlockPos::new(7, 150, 1);
@@ -85,6 +91,11 @@ pub fn register(jar: &Path) -> Result<DynamicBlockEntityRegistration> {
         components: Vec::new(),
         max_stack_size: Some(64),
     })?;
+    Item::register_dynamic(ItemRegistration {
+        key: BATTERY_ID.into(),
+        components: Vec::new(),
+        max_stack_size: Some(1),
+    })?;
     Ok(DynamicBlockEntityRegistration {
         block: Block::link_dynamic_item(ID, item.id)?,
         id: ID,
@@ -115,7 +126,7 @@ impl BlockEntity for Generator {
         Self {
             pos,
             nbt: Mutex::new(nbt),
-            order: super::energy::register_tick(),
+            order: energy::register_tick(),
             reported_error: AtomicBool::new(false),
         }
     }
@@ -145,7 +156,8 @@ impl BlockEntity for Generator {
         }
         let result = {
             let mut nbt = self.nbt.lock().unwrap();
-            super::energy::discharge(world, self.pos, &mut nbt, CAPACITY);
+            energy::discharge(world, self.pos, &mut nbt, CAPACITY);
+            charge_battery(&mut nbt);
             MODULE
                 .get()
                 .unwrap()
@@ -204,8 +216,12 @@ impl Inventory for Generator {
     }
 
     fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
-        // shortcut: only plain vanilla fuels are supported. Battery items require energy APIs.
-        slot == 0 && !stack.item.is_dynamic() && stack.patch.is_empty() && burn_ticks(stack) >= 4
+        match slot {
+            // shortcut: only plain vanilla fuels and the red cell battery are in this profile.
+            0 => !stack.item.is_dynamic() && stack.patch.is_empty() && burn_ticks(stack) >= 4,
+            slot if slot == BATTERY_SLOT as usize => stack.item.registry_key == BATTERY_ID,
+            _ => false,
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -219,6 +235,67 @@ impl Clearable for Generator {
             items.clear();
         }
     }
+}
+
+fn charge_battery(nbt: &mut NbtCompound) {
+    let Some(available) = energy::stored(nbt).filter(|amount| (1..=CAPACITY).contains(amount))
+    else {
+        return;
+    };
+    let Some(NbtTag::Compound(inventory)) = nbt.child_tags.get_mut(INVENTORY) else {
+        return;
+    };
+    let Some(NbtTag::List(items)) = inventory.child_tags.get_mut("Items") else {
+        return;
+    };
+    // Use the original stack compound so unrelated tags survive charging.
+    let Some(battery) = items
+        .iter_mut()
+        .filter_map(|tag| match tag {
+            NbtTag::Compound(stack) => Some(stack),
+            _ => None,
+        })
+        .find(|stack| stack.get_byte("Slot") == Some(BATTERY_SLOT))
+        .filter(|stack| {
+            stack.get_string("id") == Some(BATTERY_ID)
+                && matches!(
+                    stack.get("count"),
+                    None | Some(NbtTag::Int(1) | NbtTag::Byte(1))
+                )
+        })
+    else {
+        return;
+    };
+    let charge = match battery.get("components") {
+        None => Some(0),
+        Some(NbtTag::Compound(components)) => components
+            .get(BATTERY_COMPONENT)
+            .map_or(Some(0), NbtTag::extract_long),
+        _ => None,
+    };
+    let Some(charge) = charge.filter(|amount| (0..BATTERY_CAPACITY).contains(amount)) else {
+        return;
+    };
+    let moved = TRANSFER.get().unwrap().amount(
+        available,
+        GENERATOR_OUTPUT,
+        BATTERY_CAPACITY - charge,
+        BATTERY_INPUT,
+        GENERATOR_OUTPUT,
+    );
+    if moved == 0 {
+        return;
+    }
+    let NbtTag::Compound(components) = battery
+        .child_tags
+        .entry("components".into())
+        .or_insert_with(|| NbtTag::Compound(NbtCompound::new()))
+    else {
+        unreachable!("the battery component tag was validated while locked");
+    };
+    components.child_tags.remove("!team_reborn_energy:energy");
+    components.put_long(BATTERY_COMPONENT, charge + moved);
+    energy::set_stored(nbt, available - moved);
 }
 
 fn get_fuel(stack: &NbtCompound) -> Result<GeneratorFuel> {
@@ -334,4 +411,173 @@ pub fn assert_tick(world: &World, block: &Block, tick: i32) {
         );
     }
     println!("TECH_REBORN_WORLD_TICK_OK {tick}");
+}
+
+const BATTERY_NEIGHBOR: BlockPos = BlockPos::new(12, 152, 10);
+const BATTERY_CASES: [(i32, i64, i64); 6] = [
+    (1, 10, 0),
+    (3, 80, 0),
+    (5, 80, 9_997),
+    (7, 80, 10_000),
+    (9, 0, 0),
+    (11, 44, 0),
+];
+
+pub fn seed_batteries(world: &Arc<World>, block: &Block) {
+    for (x, source, charge) in BATTERY_CASES {
+        let pos = BlockPos::new(x, 152, 10);
+        let burn = if x == 9 { 20 } else { 0 };
+        place_seed(world, block, pos, burn, burn, source, None);
+        let entity = world.get_block_entity(&pos).unwrap();
+        let generator = entity.as_any().downcast_ref::<Generator>().unwrap();
+        let mut battery = NbtCompound::new();
+        battery.put_string("id", BATTERY_ID.into());
+        battery.put_int("count", 1);
+        battery.put_byte("Slot", 1);
+        if charge > 0 {
+            let mut components = NbtCompound::new();
+            components.put_long(BATTERY_COMPONENT, charge);
+            battery.put_compound("components", components);
+        }
+        inventory_items(&mut generator.nbt.lock().unwrap(), INVENTORY)
+            .unwrap()
+            .push(battery.into());
+    }
+    energy::place_storage(
+        world,
+        BATTERY_NEIGHBOR,
+        pumpkin_data::BlockDirection::East,
+        0,
+    );
+}
+
+pub fn assert_battery_tick(world: &World, tick: i32) {
+    let expected = match tick {
+        1 => [
+            (0, 10),
+            (48, 32),
+            (77, 10_000),
+            (80, 10_000),
+            (10, 0),
+            (0, 12),
+        ],
+        2 => [
+            (0, 10),
+            (16, 64),
+            (77, 10_000),
+            (80, 10_000),
+            (10, 10),
+            (0, 12),
+        ],
+        3 => [
+            (0, 10),
+            (0, 80),
+            (77, 10_000),
+            (80, 10_000),
+            (10, 20),
+            (0, 12),
+        ],
+        _ => unreachable!(),
+    };
+    let read = |pos| {
+        let mut nbt = NbtCompound::new();
+        world
+            .get_block_entity(&pos)
+            .unwrap()
+            .write_internal(&mut nbt);
+        nbt
+    };
+    for ((x, ..), (source, charge)) in BATTERY_CASES.into_iter().zip(expected) {
+        let pos = BlockPos::new(x, 152, 10);
+        let nbt = read(pos);
+        let battery = nbt
+            .get_compound(INVENTORY)
+            .unwrap()
+            .get_list("Items")
+            .unwrap()[0]
+            .extract_compound()
+            .unwrap();
+        assert_eq!(battery.get_string("id"), Some(BATTERY_ID));
+        assert_eq!(battery.get_int("count"), Some(1));
+        assert_eq!(battery.get_byte("Slot"), Some(1));
+        assert_eq!(
+            (
+                energy::stored(&nbt).unwrap(),
+                battery
+                    .get_compound("components")
+                    .and_then(|components| { components.get_long(BATTERY_COMPONENT) })
+                    .unwrap_or_default(),
+            ),
+            (source, charge),
+            "battery case {x}, tick {tick}",
+        );
+    }
+    assert_eq!(energy::stored(&read(BATTERY_NEIGHBOR)), Some(32));
+    println!("TECH_REBORN_BATTERY_TICK_OK {tick}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::data_component_impl::TeamRebornEnergyImpl;
+    use pumpkin_protocol::codec::{item_stack_seralizer::ItemStackSerializer, var_long::VarLong};
+    use pumpkin_protocol::ser::NetworkWriteExt;
+    use pumpkin_util::version::JavaMinecraftVersion;
+    use std::io::Cursor;
+
+    #[test]
+    fn battery_stack_preserves_charge_in_nbt_and_packets() {
+        let item = Item::register_dynamic(ItemRegistration {
+            key: BATTERY_ID.into(),
+            components: Vec::new(),
+            max_stack_size: Some(1),
+        })
+        .unwrap();
+        let mut raw = NbtCompound::new();
+        let mut components = NbtCompound::new();
+        raw.put_string("id", BATTERY_ID.into());
+        raw.put_int("count", 1);
+        components.put_long(BATTERY_COMPONENT, 257);
+        raw.put_compound("components", components.clone());
+
+        let assert_battery = |stack: &ItemStack| {
+            assert_eq!(stack.item, item);
+            assert_eq!(stack.item_count, 1);
+            assert_eq!(
+                stack
+                    .get_data_component::<TeamRebornEnergyImpl>()
+                    .unwrap()
+                    .energy(),
+                257
+            );
+            let mut round_trip = NbtCompound::new();
+            stack.write_item_stack(&mut round_trip);
+            assert_eq!(round_trip, raw);
+        };
+        let stack = ItemStack::read_item_stack(&raw).unwrap();
+        assert_battery(&stack);
+        let serializer = ItemStackSerializer::from(stack);
+        let mut bytes = Vec::new();
+        serializer.write(&mut bytes).unwrap();
+        let decoder = ItemStackSerializer::read(&mut Cursor::new(&bytes)).unwrap();
+        assert_battery(&decoder.to_stack());
+        assert!(bytes.ends_with(&[0x81, 0x02]));
+        bytes.truncate(bytes.len() - 2);
+        bytes.write_var_long(&VarLong(-1)).unwrap();
+        assert!(ItemStackSerializer::read(&mut Cursor::new(bytes)).is_err());
+
+        let mut bytes = Vec::new();
+        serializer
+            .write_untrusted_with_version(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .unwrap();
+        let decoder = ItemStackSerializer::read_untrusted_with_version(
+            &mut Cursor::new(bytes),
+            &JavaMinecraftVersion::V_26_3,
+        )
+        .unwrap();
+        assert_battery(&decoder.to_stack());
+        components.put_long(BATTERY_COMPONENT, -1);
+        raw.put_compound("components", components);
+        assert!(ItemStack::read_item_stack(&raw).is_none());
+    }
 }

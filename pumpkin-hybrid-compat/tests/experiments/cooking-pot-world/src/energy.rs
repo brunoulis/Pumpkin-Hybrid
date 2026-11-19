@@ -27,7 +27,7 @@ use std::{
 pub(super) const STORAGE: &str = "techreborn:low_voltage_su";
 const CAPACITY: i64 = 40_000;
 const BATBOX_INPUT: i64 = 32;
-const GENERATOR_OUTPUT: i64 = 32;
+pub(super) const GENERATOR_OUTPUT: i64 = 32;
 pub(super) const FACING: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
 pub(super) static TRANSFER: OnceLock<PreparedEnergyTransfer> = OnceLock::new();
 
@@ -243,7 +243,7 @@ pub(super) fn machine_port(
     })
 }
 
-fn stored(nbt: &NbtCompound) -> Option<i64> {
+pub(super) fn stored(nbt: &NbtCompound) -> Option<i64> {
     let Some(tag) = nbt.get("PowerAcceptor") else {
         return Some(0);
     };
@@ -252,7 +252,7 @@ fn stored(nbt: &NbtCompound) -> Option<i64> {
         .map_or(Some(0), NbtTag::extract_long)
 }
 
-fn set_stored(nbt: &mut NbtCompound, energy: i64) {
+pub(super) fn set_stored(nbt: &mut NbtCompound, energy: i64) {
     let power = nbt
         .child_tags
         .entry("PowerAcceptor".into())

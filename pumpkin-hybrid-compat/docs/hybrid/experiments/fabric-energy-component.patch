@@ -1,0 +1,158 @@
+diff --git a/crates/pumpkin-data/src/data_component_impl/mod.rs b/crates/pumpkin-data/src/data_component_impl/mod.rs
+index c37333e3d..53b7101c4 100644
+--- a/crates/pumpkin-data/src/data_component_impl/mod.rs
++++ b/crates/pumpkin-data/src/data_component_impl/mod.rs
+@@ -568,7 +568,41 @@ pub use food::*;
+ pub use utility::*;
+
++#[derive(Clone, PartialEq, Eq)]
++pub struct TeamRebornEnergyImpl(i64);
++
++impl TeamRebornEnergyImpl {
++    #[must_use]
++    pub const fn new(energy: i64) -> Option<Self> {
++        if energy < 0 { None } else { Some(Self(energy)) }
++    }
++
++    #[must_use]
++    pub const fn energy(&self) -> i64 {
++        self.0
++    }
++}
++
++impl DataComponentImpl for TeamRebornEnergyImpl {
++    default_impl!(TeamRebornEnergy);
++
++    fn write_data(&self) -> NbtTag {
++        NbtTag::Long(self.0)
++    }
++
++    fn get_hash(&self) -> i32 {
++        // Minecraft's HashOps.createLong prefixes the little-endian value with 9.
++        let mut digest = Digest::new();
++        digest.update(&[9]);
++        digest.update(&self.0.to_le_bytes());
++        digest.finalize() as i32
++    }
++}
++
+ #[must_use]
+ pub fn read_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataComponentImpl>> {
+     match id {
++        DataComponent::TeamRebornEnergy => {
++            Some(TeamRebornEnergyImpl::new(data.extract_long()?)?.to_dyn())
++        }
+         DataComponent::MaxStackSize => Some(MaxStackSizeImpl::read_data(data)?.to_dyn()),
+         DataComponent::CustomData => Some(CustomDataImpl::read_data(data)?.to_dyn()),
+diff --git a/crates/pumpkin-data/src/generated/data_component.rs b/crates/pumpkin-data/src/generated/data_component.rs
+index 314e29722..b9083f592 100644
+--- a/crates/pumpkin-data/src/generated/data_component.rs
++++ b/crates/pumpkin-data/src/generated/data_component.rs
+@@ -126,4 +126,5 @@ pub enum DataComponent {
+     Waxed = 120u8,
+     CushionColor = 121u8,
++    TeamRebornEnergy = 122u8,
+ }
+ impl DataComponent {
+@@ -258,4 +259,5 @@ impl DataComponent {
+             120u8 => Some(Self::Waxed),
+             121u8 => Some(Self::CushionColor),
++            122u8 => Some(Self::TeamRebornEnergy),
+             _ => None,
+         }
+@@ -431,4 +433,5 @@ impl DataComponent {
+             "minecraft:waxed" | "waxed" => Some(Self::Waxed),
+             "minecraft:cushion/color" | "cushion_color" => Some(Self::CushionColor),
++            "team_reborn_energy:energy" => Some(Self::TeamRebornEnergy),
+             _ => None,
+         }
+@@ -560,4 +563,5 @@ impl DataComponent {
+             Self::Waxed => "minecraft:waxed",
+             Self::CushionColor => "minecraft:cushion/color",
++            Self::TeamRebornEnergy => "team_reborn_energy:energy",
+         }
+     }
+@@ -688,4 +692,5 @@ impl DataComponent {
+             Self::Waxed => true,
+             Self::CushionColor => true,
++            Self::TeamRebornEnergy => true,
+         }
+     }
+@@ -821,4 +826,5 @@ impl DataComponent {
+             Self::Waxed => false,
+             Self::CushionColor => false,
++            Self::TeamRebornEnergy => false,
+         }
+     }
+diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
+index 455b4e699..2fafea20e 100644
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -4,4 +4,5 @@ use std::borrow::Cow;
+
+ use crate::codec::var_int::VarInt;
++use crate::codec::var_long::VarLong;
+ use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
+ use pumpkin_data::Enchantment;
+@@ -946,4 +947,7 @@ pub fn deserialize(
+ ) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
+     match id {
++        DataComponent::TeamRebornEnergy => TeamRebornEnergyImpl::new(seq.get_var_long()?.0)
++            .map(DataComponentImpl::to_dyn)
++            .ok_or_else(|| ReadingError::Message("Negative Team Reborn Energy component".into())),
+         DataComponent::CustomData => Ok(CustomDataImpl::deserialize(seq)?.to_dyn()),
+         DataComponent::MaxStackSize => Ok(MaxStackSizeImpl::deserialize(seq)?.to_dyn()),
+@@ -1110,4 +1114,7 @@ pub fn serialize(
+ ) -> Result<(), WritingError> {
+     match id {
++        DataComponent::TeamRebornEnergy => {
++            seq.write_var_long(&VarLong(get::<TeamRebornEnergyImpl>(value).energy()))
++        }
+         DataComponent::CustomData => get::<CustomDataImpl>(value).serialize(seq),
+         DataComponent::MaxStackSize => get::<MaxStackSizeImpl>(value).serialize(seq),
+diff --git a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
+index c66bf4d10..72e14351b 100644
+--- a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
++++ b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
+@@ -285,7 +285,5 @@ impl ItemStackSerializer<'_> {
+
+         for _ in 0..num_to_add {
+-            let id_val = read.get_var_int()?.0;
+-            let id = DataComponent::try_from_id(id_val as u8)
+-                .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))?;
++            let id = read_component_id(read)?;
+
+             let component_impl = if id == DataComponent::CustomData {
+@@ -298,7 +296,5 @@ impl ItemStackSerializer<'_> {
+
+         for _ in 0..num_to_remove {
+-            let id_val = read.get_var_int()?.0;
+-            let id = DataComponent::try_from_id(id_val as u8)
+-                .ok_or_else(|| ReadingError::Message("Unknown component ID".into()))?;
++            let id = read_component_id(read)?;
+             patch.push((id, None));
+         }
+diff --git a/tools/pumpkin-codegen/src/data_component.rs b/tools/pumpkin-codegen/src/data_component.rs
+index 072ae7c03..bb4a36324 100644
+--- a/tools/pumpkin-codegen/src/data_component.rs
++++ b/tools/pumpkin-codegen/src/data_component.rs
+@@ -105,4 +105,19 @@ pub fn build() -> TokenStream {
+     }
+
++    // The isolated Fabric profile appends one component to the vanilla registry.
++    let energy_id = data_component_vec
++        .last()
++        .unwrap()
++        .1
++        .id()
++        .checked_add(1)
++        .unwrap();
++    enum_variants.extend(quote! { TeamRebornEnergy = #energy_id, });
++    id_to_enum.extend(quote! { #energy_id => Some(Self::TeamRebornEnergy), });
++    name_to_enum.extend(quote! { "team_reborn_energy:energy" => Some(Self::TeamRebornEnergy), });
++    enum_to_name.extend(quote! { Self::TeamRebornEnergy => "team_reborn_energy:energy", });
++    enum_to_persistent.extend(quote! { Self::TeamRebornEnergy => true, });
++    enum_to_ignore_swap.extend(quote! { Self::TeamRebornEnergy => false, });
++
+     quote! {
+         use crate::data_component_impl::*;

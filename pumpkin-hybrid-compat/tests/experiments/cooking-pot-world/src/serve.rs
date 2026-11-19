@@ -5,8 +5,8 @@ use pumpkin_core::plugin::loader::PluginLoader;
 use pumpkin_core::world::BlockFlags;
 use pumpkin_core::{PumpkinServer, net::java::install_fabric_registry_payload};
 use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
-use pumpkin_data::item::Item;
 use pumpkin_data::{Block, BlockId};
+use pumpkin_data::{data_component::DataComponent, item::Item};
 use pumpkin_hybrid_compat::{
     Result,
     fabric_sync::{Registry, encode},
@@ -65,7 +65,7 @@ pub async fn run(
         }
         super::clumps::install(&jar, Path::new(".aot-cache"))?;
     }
-    let payload = registry_payload()?;
+    let payload = registry_payload(generator.is_some())?;
     println!(
         "Fabric registry payload from Pumpkin ({} bytes)",
         payload.len()
@@ -121,7 +121,7 @@ pub async fn run(
     Ok(())
 }
 
-fn registry_payload() -> Result<Vec<u8>> {
+fn registry_payload(has_generator: bool) -> Result<Vec<u8>> {
     let blocks: Vec<_> = (0..Block::vanilla_block_count())
         .filter_map(BlockId::new)
         .map(Block::from_id)
@@ -147,7 +147,7 @@ fn registry_payload() -> Result<Vec<u8>> {
     for (key, id) in dynamic_block_entity_ids() {
         block_entity_ids.push((key, id));
     }
-    encode(&[
+    let mut registries = vec![
         Registry {
             key: "minecraft:block",
             optional: false,
@@ -163,5 +163,17 @@ fn registry_payload() -> Result<Vec<u8>> {
             optional: false,
             entries: &block_entity_ids,
         },
-    ])
+    ];
+    let component_ids: Vec<_> = (0..=DataComponent::TeamRebornEnergy.to_id())
+        .filter_map(DataComponent::try_from_id)
+        .map(|component| (component.to_name(), u16::from(component.to_id())))
+        .collect();
+    if has_generator {
+        registries.push(Registry {
+            key: "minecraft:data_component_type",
+            optional: false,
+            entries: &component_ids,
+        });
+    }
+    encode(&registries)
 }
