@@ -30,7 +30,7 @@ El perfil Fabric verificado usa Minecraft Java 26.3, Fabric Loader 0.20.1 en el 
 
 La cobertura de Fabric y Bukkit es parcial. Los perfiles nativos de NeoForge y Forge cubren Clumps y Random Items Command, respectivamente. Arclight 1.21.1 con NeoForge sirve de referencia Java para Clumps, Farmer’s Delight, Create y LuckPerms. Paper y PatchBukkit sirven de referencia Java para el comportamiento de plugins. [Resultados de referencia](REFERENCE.md) · [Referencia PatchBukkit](NATIVE.md)
 
-Nullscape 2.0.1 tiene una prueba reproducible en Fabric 26.3 sobre Java. El inventario del JAR publicado en el perfil nativo llega ahora a la tabla de botín de amatista. Quedan pendientes esa tabla, los biomas originales del End y otros recursos de juego. [Inventario nativo](AOT.md#metadatos-de-visores-de-mapas-en-jars-fabric) · [Referencia de generación](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
+Nullscape 2.0.1 tiene una prueba reproducible en Fabric 26.3 sobre Java. El host aislado evaluó el botín de amatista en el End y el Overworld con la tabla original instalada como datapack de prueba. Para el JAR publicado aún faltan la carga automática de tablas de botín, los biomas originales del End y otros recursos de juego. [Prueba de botín](AOT.md#predicado-de-dimensión-en-tablas-de-botín) · [Referencia de generación](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
 
 El arranque de juego acepta subconjuntos de este perfil. La preparación de la demostración instala el conjunto completo. [Selección de extensiones](AOT.md#selección-de-extensiones-por-instancia)
 

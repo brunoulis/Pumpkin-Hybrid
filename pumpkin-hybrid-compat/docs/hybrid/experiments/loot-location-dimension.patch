@@ -1,0 +1,15 @@
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+index 59a5eddfc..8be013f4b 100644
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -271,6 +271,10 @@ pub(super) fn matches_location(
+         .loaded_chunks
+         .contains_key(&position.chunk_position());
+     predicate.iter().all(|(key, expected)| match key.as_str() {
++        "dimension" => expected.as_str().is_some_and(|expected| {
++            let dimension = world.dimension.minecraft_name;
++            expected == dimension || dimension.strip_prefix("minecraft:") == Some(expected)
++        }),
+         "block" => {
+             loaded
+                 && matches_block(
