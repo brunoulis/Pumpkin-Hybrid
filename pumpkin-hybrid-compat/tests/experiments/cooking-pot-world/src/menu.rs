@@ -618,19 +618,15 @@ pub(super) fn update_slot(
         .and_then(|index| items[index].extract_compound().and_then(read_stack))
         .unwrap_or_else(|| ItemStack::EMPTY.clone());
     let result = update(&mut stack);
-    if stack.is_empty() {
-        if let Some(index) = existing {
-            items.remove(index);
-        }
-    } else {
-        let mut item = NbtCompound::new();
-        stack.write_item_stack(&mut item);
+    if let Some(mut item) = stack.to_nbt() {
         item.put_byte("Slot", slot as i8);
         if let Some(index) = existing {
             items[index] = NbtTag::Compound(item);
         } else {
             items.push(NbtTag::Compound(item));
         }
+    } else if let Some(index) = existing {
+        items.remove(index);
     }
     result
 }

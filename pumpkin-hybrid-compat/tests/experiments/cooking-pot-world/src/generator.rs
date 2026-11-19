@@ -653,8 +653,7 @@ mod tests {
                     .energy(),
                 257
             );
-            let mut round_trip = NbtCompound::new();
-            stack.write_item_stack(&mut round_trip);
+            let round_trip = stack.to_nbt().unwrap();
             assert_eq!(round_trip, raw);
         };
         let stack = ItemStack::read_item_stack(&raw).unwrap();

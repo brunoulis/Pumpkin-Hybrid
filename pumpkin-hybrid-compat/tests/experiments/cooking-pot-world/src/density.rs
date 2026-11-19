@@ -4,8 +4,8 @@ use pumpkin_data::{
     material_rule::MaterialRule,
     noise_router::{
         Axis, BaseMultiNoiseRouter, BaseNoiseFunctionComponent as Component, BaseNoiseRouter,
-        BaseNoiseRouters, BaseSurfaceEstimator, BinaryData, BinaryOperation, ClampData,
-        DistanceMetric, DistanceToPointData, GradientData, NoiseData, RangeChoiceData,
+        BaseNoiseRouters, BaseSurfaceEstimator, BaseVeinRouter, BinaryData, BinaryOperation,
+        ClampData, DistanceMetric, DistanceToPointData, GradientData, NoiseData, RangeChoiceData,
         ShiftedNoiseData, SplinePoint, SplineRepr, Tiling, UnaryData, UnaryOperation, WrapperType,
     },
     noise_settings::{GenerationShapeConfig, NoiseSettings},
@@ -134,6 +134,12 @@ fn lower_router(
             vein_toggle: zero,
             vein_ridged: zero,
             vein_gap: zero,
+        },
+        vein: BaseVeinRouter {
+            full_component_stack: &[Component::Constant { value: 0.0 }],
+            vein_toggle: 0,
+            vein_ridged: 0,
+            vein_gap: 0,
         },
         surface_estimator: BaseSurfaceEstimator {
             full_component_stack: lower_stack(router.surface, parameters),

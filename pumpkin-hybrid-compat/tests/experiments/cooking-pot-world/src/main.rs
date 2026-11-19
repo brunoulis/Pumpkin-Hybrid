@@ -253,8 +253,7 @@ fn pot_item_preserves_only_the_unserved_meal_and_its_container() {
     let restored = FixturePot::from_nbt(&NbtCompound::new(), pos);
     let mut stack = ItemStack::new(1, &Item::POTATO);
     original.collect_item_components(&mut stack);
-    let mut saved = NbtCompound::new();
-    stack.write_item_stack(&mut saved);
+    let saved = stack.to_nbt().unwrap();
     let components = saved.get_compound("components").unwrap();
     assert_eq!(
         components

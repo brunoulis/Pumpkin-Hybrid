@@ -6,7 +6,6 @@ use pumpkin_data::{
     packet::CURRENT_MC_VERSION,
 };
 use pumpkin_inventory::inventory::Inventory;
-use pumpkin_nbt::NbtCompound;
 use pumpkin_util::{math::position::BlockPos, text::TextComponent};
 use std::sync::Arc;
 
@@ -48,9 +47,10 @@ pub(super) fn apply(pot: &FixturePot, item: &ItemStack) {
         pot.set_stack(MEAL_SLOT, meal.stack().clone());
     }
     let mut nbt = pot.nbt.lock().unwrap();
-    if let Some(container) = item.get_data_component::<CookingPotContainerImpl>() {
-        let mut tag = NbtCompound::new();
-        container.stack().write_item_stack(&mut tag);
+    if let Some(tag) = item
+        .get_data_component::<CookingPotContainerImpl>()
+        .and_then(|container| container.stack().to_nbt())
+    {
         nbt.put_compound("Container", tag);
     }
     if let Some(name) = item.get_data_component::<CustomNameImpl>() {

@@ -6,6 +6,7 @@ use pumpkin_data::{
     },
     item::Item,
     item_registry::ItemRegistration,
+    item_stack::ItemStack,
     sound::Sound,
 };
 use pumpkin_hybrid_compat::{Result, aot::AppleCider};
@@ -49,7 +50,7 @@ pub(super) fn register(jar: &Path) -> Result<()> {
             (
                 DataComponent::UseRemainder,
                 Box::new(UseRemainderImpl {
-                    remainder: Some(AppleCider::CONTAINER.into()),
+                    remainder: Some(ItemStack::new(1, &Item::GLASS_BOTTLE)),
                 }),
             ),
         ],

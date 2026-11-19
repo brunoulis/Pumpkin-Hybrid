@@ -465,6 +465,7 @@ pub async fn run(
             additional_dimensions: extensions.dimensions.entries,
             datapacks: extensions.datapacks,
         },
+        true,
     )
     .await?;
     for loader in loaders {

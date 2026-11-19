@@ -382,20 +382,11 @@ Desde el checkout de `feature/compat-runtime`, sustituye la ruta del JAR por la 
 repo=$(git rev-parse --show-toplevel)
 jar=$(realpath /ruta/al/FarmersDelight-26.3-3.6.30+refabricated.jar)
 trial=$(mktemp -d)
-git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-MC/Pumpkin.git refs/pull/3887/head
-git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
-git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
-compat="$trial/engine/pumpkin-hybrid-compat"
-for patch in "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates,fabric-energy-component,clumps-mending-player,java-player-tracking-order,fabric-cooking-pot-components,fabric-component-wire-ids,dynamic-comparator-output}.patch; do
-    git -C "$trial/engine" apply "$patch"
-done
-fixture="$compat/tests/experiments/cooking-pot-world"
-cp "$compat/Cargo.lock" "$fixture/Cargo.lock"
-cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$trial/target"
+host=$(CARGO_TARGET_DIR="$trial/target" bash "$repo/pumpkin-hybrid-compat/tools/build-content-host.sh" "$trial/engine")
 mkdir "$trial/run"
 cd "$trial/run"
-"$trial/target/debug/cooking-pot-world-test" "$jar"
-"$trial/target/debug/cooking-pot-world-test" "$jar" --reload
+"$host" "$jar"
+"$host" "$jar" --reload
 ```
 
 Para reproducir la conexión, usa otro directorio vacío, ejecuta el mismo binario con `"$jar" --serve 25593` y conecta un cliente Minecraft 26.3 con Fabric Loader 0.20.1, Fabric API y el mismo Farmer’s Delight a `127.0.0.1:25593`. El servidor registra el acuse de Fabric. Teletransporta al jugador con `tp <jugador> 1.5 150 3.5 180 34`, pulsa la olla de `1 150 1` con la mano vacía y recoge el primer arroz servido. Usa `data get block 1 150 1 Inventory` para comprobar las ranuras. La segunda olla está en `3 150 1`. El modo de prueba escucha en loopback.
@@ -930,4 +921,6 @@ En un mundo nuevo se compilaron automáticamente los módulos de Clumps y FreshG
 
 Se abrió además una copia de un mundo creado por el host anterior con Clumps, Farmer’s Delight, Tech Reborn, Teleport Commands, HNoJoinMessage y CommandBlocker. Tras generar la caché con el compilador actual, se reutilizaron los once ELF en la segunda apertura. El cliente comprobó la olla guardada, el bloqueo de comandos sin privilegios y el acceso a casa y al punto de aparición. El servidor volvió a guardar el mundo sin cargar una JVM.
 
-El script de construcción conserva la revisión fijada anterior mientras se verifica la entrega de chunks en los cambios de dimensión. La revisión nueva lee los JSON de avances de datapacks. Para Nullscape todavía falta conectarlos con el registro visible para el jugador y otorgar el criterio por bioma.
+La traza del cliente mostró que una actualización de vista de la dimensión anterior podía llegar después del nuevo centro. Se protegieron las actualizaciones de vista, los movimientos del cliente y las entregas por lotes durante el cambio. La sonda esperó al chunk central y a la posición final en cada salto. En **48 cambios consecutivos** entre el Overworld y el End, el cliente aceptó todos los chunks centrales con cero descartes por distancia. La prueba cubrió transiciones secuenciales. Si coinciden dos cambios del mismo jugador, la transferencia en curso tiene prioridad.
+
+El script de construcción fija ahora `f38758a86` y aplica el [parche del host](experiments/upstream-f38758a86.patch) en un checkout aislado. La revisión nueva lee los JSON de avances de datapacks. Para Nullscape todavía falta conectarlos con el registro visible para el jugador y otorgar el criterio por bioma.
