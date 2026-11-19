@@ -11,8 +11,9 @@ use std::{
 };
 use zip::ZipArchive;
 
-const METADATA: &str = "fabric.mod.json";
-const MAX_JSON: u64 = 128 * 1024;
+pub(super) const FABRIC_METADATA: &str = "fabric.mod.json";
+pub(super) const NEOFORGE_METADATA: &str = "META-INF/neoforge.mods.toml";
+const MAX_METADATA: u64 = 128 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,20 +86,22 @@ pub(super) struct ServerConfig {
     pub classes: Vec<String>,
 }
 
-pub(super) fn server_configs(
+pub(super) fn fabric_server_configs(
     archive: &mut ZipArchive<impl Read + Seek>,
     id: &str,
     version: &str,
     minecraft: &str,
 ) -> Result<Vec<ServerConfig>> {
-    let meta: Metadata = read_json(archive, METADATA)?;
+    let meta: Metadata = read_json(archive, FABRIC_METADATA)?;
     if meta.schema_version != 1 || meta.id != id || meta.version != version {
-        return Err(format!("{METADATA}: se esperaba {id} {version} con schemaVersion 1").into());
+        return Err(
+            format!("{FABRIC_METADATA}: se esperaba {id} {version} con schemaVersion 1").into(),
+        );
     }
-    let environment =
-        Environment::parse(&meta.environment).map_err(|error| format!("{METADATA}: {error}"))?;
+    let environment = Environment::parse(&meta.environment)
+        .map_err(|error| format!("{FABRIC_METADATA}: {error}"))?;
     if matches!(environment, Environment::Client) {
-        return Err(format!("{METADATA}: {id} se declara solo para cliente").into());
+        return Err(format!("{FABRIC_METADATA}: {id} se declara solo para cliente").into());
     }
     if meta
         .depends
@@ -107,14 +110,12 @@ pub(super) fn server_configs(
         != Some(minecraft)
     {
         return Err(format!(
-            "{METADATA}: {id} debe declarar depends.minecraft = {minecraft:?} para este perfil"
+            "{FABRIC_METADATA}: {id} debe declarar depends.minecraft = {minecraft:?} para este perfil"
         )
         .into());
     }
 
-    let mut paths = BTreeSet::new();
-    let mut classes = BTreeSet::new();
-    let mut configs = Vec::new();
+    let mut declared_paths = Vec::new();
     for declaration in meta.mixins {
         let path = match declaration {
             Declaration::Path(path) => path,
@@ -123,15 +124,106 @@ pub(super) fn server_configs(
                 environment,
             } => {
                 let environment = Environment::parse(&environment)
-                    .map_err(|error| format!("{METADATA}: {config}: {error}"))?;
+                    .map_err(|error| format!("{FABRIC_METADATA}: {config}: {error}"))?;
                 if matches!(environment, Environment::Client) {
                     continue;
                 }
                 config
             }
         };
+        declared_paths.push(path);
+    }
+    read_server_configs(archive, FABRIC_METADATA, declared_paths)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NeoForgeMetadata {
+    mod_loader: String,
+    loader_version: String,
+    mods: Vec<NeoForgeMod>,
+    mixins: Vec<NeoForgeMixin>,
+    dependencies: BTreeMap<String, Vec<NeoForgeDependency>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NeoForgeMod {
+    mod_id: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeoForgeMixin {
+    config: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NeoForgeDependency {
+    mod_id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    version_range: String,
+    ordering: String,
+    side: String,
+}
+
+pub(super) fn neoforge_clumps_configs(
+    archive: &mut ZipArchive<impl Read + Seek>,
+) -> Result<Vec<ServerConfig>> {
+    let metadata = bytecode::read_entry(archive, NEOFORGE_METADATA, MAX_METADATA)?;
+    let metadata: NeoForgeMetadata = toml::from_str(std::str::from_utf8(&metadata)?)?;
+    if metadata.mod_loader != "javafml"
+        || metadata.loader_version != "[4,)"
+        || !matches!(metadata.mods.as_slice(), [module]
+            if module.mod_id == "clumps" && module.version == "26.3.2")
+    {
+        return Err(
+            format!("{NEOFORGE_METADATA}: se esperaba Clumps 26.3.2 para JavaFML [4,)").into(),
+        );
+    }
+    let requirements = metadata
+        .dependencies
+        .get("clumps")
+        .ok_or_else(|| format!("{NEOFORGE_METADATA}: falta dependencies.clumps"))?;
+    if metadata.dependencies.len() != 1
+        || requirements.len() != 2
+        || ![("neoforge", "[4,)"), ("minecraft", "[26.3]")]
+            .into_iter()
+            .all(|(id, range)| {
+                requirements.iter().any(|requirement| {
+                    requirement.mod_id == id
+                        && requirement.version_range == range
+                        && requirement.kind == "required"
+                        && requirement.ordering == "NONE"
+                        && requirement.side == "BOTH"
+                })
+            })
+    {
+        return Err(
+            format!("{NEOFORGE_METADATA}: dependencias fuera del perfil NeoForge 26.3").into(),
+        );
+    }
+    read_server_configs(
+        archive,
+        NEOFORGE_METADATA,
+        metadata.mixins.into_iter().map(|entry| entry.config),
+    )
+}
+
+fn read_server_configs(
+    archive: &mut ZipArchive<impl Read + Seek>,
+    metadata: &str,
+    declared_paths: impl IntoIterator<Item = String>,
+) -> Result<Vec<ServerConfig>> {
+    let mut paths = BTreeSet::new();
+    let mut classes = BTreeSet::new();
+    let mut configs = Vec::new();
+    for path in declared_paths {
         if !resource_path(&path) || !paths.insert(path.clone()) {
-            return Err(format!("{METADATA}: recurso Mixin inválido o duplicado {path:?}").into());
+            return Err(format!("{metadata}: recurso Mixin inválido o duplicado {path:?}").into());
         }
         let options: Config = read_json(archive, &path)?;
         if !java_name(&options.package) {
@@ -184,7 +276,7 @@ fn read_json<T: serde::de::DeserializeOwned>(
     archive: &mut ZipArchive<impl Read + Seek>,
     path: &str,
 ) -> Result<T> {
-    let data = bytecode::read_entry(archive, path, MAX_JSON)
+    let data = bytecode::read_entry(archive, path, MAX_METADATA)
         .map_err(|error| format!("{path}: {error}"))?;
     serde_json::from_slice(&data).map_err(|error| format!("{path}: {error}").into())
 }

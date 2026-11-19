@@ -25,13 +25,25 @@ También puedes colocar los tres JAR originales en `mods/` y uno de los dos plug
 
 Para empezar una partida con una selección propia, crea un directorio de instancia y copia solo los JAR admitidos que quieras activar. El arranque normal carga esa selección. `prepare-content-aot` sigue instalando el conjunto de demostración. `prepare-content-client .local/cliente-propio --instance .local/instancia-propia` prepara Fabric API y los mods de contenido seleccionados en un directorio de juego nuevo. El servidor registra los mods que dejan bloques, ítems u orbes en el mundo. Puedes añadirlos al reiniciar. Para volver a abrir un mundo que ya los utilizó, conserva sus JAR.
 
-`run-content-aot` abre los JAR admitidos, comprueba su SHA-256 dentro del proceso, prepara automáticamente sus módulos nativos antes de cargar el mundo y reutiliza los ELF validados de `.aot-cache/`. La recarga con caché completa funciona con `PATH` vacío. El soporte actual depende de los contratos de cada extensión documentados para Fabric 26.3. [Alcance del perfil](docs/hybrid/ROADMAP.md#3-compatibilidad-incremental)
+`run-content-aot` abre los JAR admitidos, comprueba su SHA-256 dentro del proceso, prepara automáticamente sus módulos nativos antes de cargar el mundo y reutiliza los ELF validados de `.aot-cache/`. La recarga con caché completa funciona con `PATH` vacío. La cobertura depende de los contratos documentados para cada extensión de Minecraft 26.3. [Alcance del perfil](docs/hybrid/ROADMAP.md#3-compatibilidad-incremental)
 
 Si tienes varios plugins de anuncios en `plugins/`, elige el de la partida con `--bukkit plugins/NoJoinLeaveMessages.jar` al ejecutar `run-content-aot`. También puedes indicar así otro JAR de anuncios cuyo bytecode cumpla el perfil. [Plugins probados y alcance](docs/hybrid/AOT.md#descubrimiento-de-plugins-bukkit-por-descriptor)
 
 Para añadir CommandBlocker 1.7.2 al mismo perfil, ejecuta `prepare-content-aot .local/content-instance --command-blocker`. El lanzador detecta el JAR al arrancar, también si lo has renombrado. Edita `plugins/CommandBlocker/config.yml` para configurar las reglas. La configuración de demostración bloquea `/msg`, `/tell` y `/w` para jugadores sin permiso de excepción. [Prueba con ambos plugins](docs/hybrid/AOT.md#commandblocker-junto-a-los-tres-mods-fabric)
 
 Añade `--teleport-commands` a `prepare-content-aot` para instalar Teleport Commands 1.3.5. `run-content-aot` activa automáticamente su JAR original en `mods/`, incluso si tiene otro nombre. El perfil admite `/worldspawn`, `/sethome` y `/home`. Puedes añadir `/worldspawn` y `/sethome` a la lista de CommandBlocker para limitar esos comandos a operadores. [Prueba con los cuatro mods y ambos plugins](docs/hybrid/AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido)
+
+## Clumps NeoForge con plugins Bukkit
+
+Usa el mismo host de contenido para una instancia nueva en Linux. Esta preparación descarga Clumps NeoForge 26.3.2, HNoJoinMessage y CommandBlocker. El lanzador detecta la edición NeoForge por el JAR original y rechaza mezclarla con JAR de Fabric.
+
+```bash
+./target/debug/pumpkin-hybrid-compat prepare-content-aot .local/neoforge-instance --neoforge --command-blocker
+./target/debug/pumpkin-hybrid-compat check-content-aot .local/neoforge-instance
+./target/debug/pumpkin-hybrid-compat run-content-aot .local/neoforge-instance "$content_host" 25594
+```
+
+Conecta un cliente Minecraft Java 26.3 a `127.0.0.1:25594`. Clumps modifica el comportamiento de los orbes en el servidor y este perfil usa el cliente estándar. [Perfil NeoForge y alcance](docs/hybrid/AOT.md#clumps-neoforge-con-plugins-bukkit)
 
 ## Piloto AOT en Pumpkin 26.3
 

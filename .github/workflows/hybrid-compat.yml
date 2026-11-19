@@ -37,6 +37,10 @@ jobs:
           target/debug/pumpkin-hybrid-compat prepare-content-aot "$content" --command-blocker --teleport-commands
           PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$content"
 
+          neoforge="$RUNNER_TEMP/pumpkin-hybrid-neoforge"
+          target/debug/pumpkin-hybrid-compat prepare-content-aot "$neoforge" --neoforge --command-blocker
+          PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$neoforge"
+
           read -r role path checksum url < <(awk '$1 == "announcements"' content-artifacts.lock)
           alternative="$RUNNER_TEMP/${path##*/}"
           curl --fail --silent --show-error --location --retry 2 --max-time 180 \
@@ -57,6 +61,7 @@ jobs:
           export PUMPKIN_AOT_DISCOVERED_BUKKIT_JAR="$alternative"
           export PUMPKIN_AOT_BLOCKER_JAR="$(artifact_path command-blocker aot-artifacts.lock)"
           export PUMPKIN_AOT_CLUMPS_JAR="$(artifact_path clumps aot-artifacts.lock)"
+          export PUMPKIN_AOT_NEOFORGE_CLUMPS_JAR="$neoforge/$(awk '$1 == "clumps-neoforge" { print $2 }' neoforge-artifacts.lock)"
           export PUMPKIN_AOT_FARMERS_JAR="$(artifact_path farmers-delight content-artifacts.lock)"
           export PUMPKIN_AOT_TECH_REBORN_JAR="$(artifact_path tech-reborn content-artifacts.lock)"
           cargo +1.100.0 test --locked --workspace -- --include-ignored

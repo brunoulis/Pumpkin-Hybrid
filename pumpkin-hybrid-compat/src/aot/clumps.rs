@@ -1,4 +1,4 @@
-use super::{bytecode, digest, fabric_mixins, native, prepare_cached};
+use super::{bytecode, digest, mixins, native, prepare_cached};
 use crate::Result;
 use cafebabe::{
     ClassFile,
@@ -23,7 +23,9 @@ const ENTRY: &str = "com/blamejared/clumps/mixin/MixinExperienceOrb.class";
 const ACCESSOR: &str = "com/blamejared/clumps/mixin/ExperienceOrbAccess";
 const ORB: &str = "net/minecraft/world/entity/ExperienceOrb";
 const REFMAP: &str = "clumps.refmap.json";
-const CLASS_HASH: &str = "2aee9c28327597f202c972b6956db94eefa7ea8c307f73081e6efe4d6d51473e";
+const FABRIC_CLASS_HASH: &str = "2aee9c28327597f202c972b6956db94eefa7ea8c307f73081e6efe4d6d51473e";
+const NEOFORGE_CLASS_HASH: &str =
+    "19038a4d72b7e4e9cbed63bd6e7d951af254826b6f982997a8e5074bbde496d4";
 const ACCESSOR_HASH: &str = "025fc078c74a4e64435cbe2bb59ff8f07e3b487eb11ff95a8b5545a09b5761c1";
 const RESOLVE: &str = "clumps$resolve";
 const SYMBOL: &str = "pumpkin_aot_clumps_resolve";
@@ -31,6 +33,13 @@ const MERGE: &str = "pumpkin_aot_clumps_merge";
 const MEND: &str = "pumpkin_aot_clumps_mend";
 const PLATFORM_SERVICE: &str = "META-INF/services/com.blamejared.clumps.platform.IPlatformHelper";
 const FABRIC_PLATFORM: &[u8] = b"com.blamejared.clumps.platform.FabricPlatformHelper";
+const NEOFORGE_PLATFORM: &[u8] = b"com.blamejared.clumps.platform.NeoForgePlatformHelper";
+const NEOFORGE_EVENTS: &[u8] = b"com.blamejared.clumps.platform.NeoForgeEventHandler";
+const EVENT_SERVICE: &str = "META-INF/services/com.blamejared.clumps.platform.IEventHelper";
+const PLATFORM_INTERFACE: (&str, &str) = (
+    "com/blamejared/clumps/platform/IPlatformHelper.class",
+    "3eced8b2343116b3421d8ead6f7af328622123f754438551a2f657cc7c9e1622",
+);
 
 type Resolve = unsafe extern "C" fn(*const [i32; 2], usize, *mut i32) -> i32;
 type Merge = unsafe extern "C" fn(*mut [i32; 2], usize, i32, i32, *mut i32) -> usize;
@@ -91,28 +100,67 @@ pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
     let ((library, function, merge, mend), module, cache_hit) = prepare_cached(
         jar,
         cache,
-        concat!(include_str!("clumps.rs"), include_str!("fabric_mixins.rs")).as_bytes(),
+        concat!(include_str!("clumps.rs"), include_str!("mixins.rs")).as_bytes(),
         super::compile_only(|file| {
             let mut archive = zip::ZipArchive::new(file)?;
-            let bytes = orb_mixin(&mut archive)?;
-            if bytecode::read_entry(&mut archive, PLATFORM_SERVICE, 256)?.trim_ascii()
-                != FABRIC_PLATFORM
-            {
-                return Err("Clumps: proveedor Fabric de Mending incompatible".into());
+            let fabric = archive.index_for_name(mixins::FABRIC_METADATA).is_some();
+            let neoforge = archive.index_for_name(mixins::NEOFORGE_METADATA).is_some();
+            if fabric == neoforge || archive.index_for_name("META-INF/mods.toml").is_some() {
+                return Err(
+                    "Clumps: se esperaba un descriptor exclusivo de Fabric o NeoForge".into(),
+                );
             }
-            for (entry, hash) in [
+            let (configs, class_hash, platform, profile) = if fabric {
                 (
-                    "com/blamejared/clumps/platform/IPlatformHelper.class",
-                    "3eced8b2343116b3421d8ead6f7af328622123f754438551a2f657cc7c9e1622",
-                ),
+                    mixins::fabric_server_configs(&mut archive, "clumps", "26.3.2", "26.3"),
+                    FABRIC_CLASS_HASH,
+                    FABRIC_PLATFORM,
+                    "Clumps Fabric 26.3.2",
+                )
+            } else {
                 (
-                    "com/blamejared/clumps/platform/FabricPlatformHelper.class",
-                    "00b686ce8a02c047f60fbfb0dd98ccc24a4293f0e4cf9535e6e7a059971e4c34",
-                ),
-            ] {
-                let platform = bytecode::read_entry(&mut archive, entry, 16 * 1024)?;
-                if digest(platform.as_slice())? != hash {
-                    return Err(format!("Clumps: {entry} fuera del perfil Fabric").into());
+                    mixins::neoforge_clumps_configs(&mut archive),
+                    NEOFORGE_CLASS_HASH,
+                    NEOFORGE_PLATFORM,
+                    "Clumps NeoForge 26.3.2",
+                )
+            };
+            let configs = configs.map_err(|error| format!("{profile}: {error}"))?;
+            let bytes = orb_mixin(&mut archive, &configs, class_hash, profile)?;
+            if bytecode::read_entry(&mut archive, PLATFORM_SERVICE, 256)?.trim_ascii() != platform {
+                return Err(format!("{profile}: proveedor de Mending incompatible").into());
+            }
+            check_class(&mut archive, PLATFORM_INTERFACE, profile)?;
+            if fabric {
+                check_class(
+                    &mut archive,
+                    (
+                        "com/blamejared/clumps/platform/FabricPlatformHelper.class",
+                        "00b686ce8a02c047f60fbfb0dd98ccc24a4293f0e4cf9535e6e7a059971e4c34",
+                    ),
+                    profile,
+                )?;
+            } else {
+                if bytecode::read_entry(&mut archive, EVENT_SERVICE, 256)?.trim_ascii()
+                    != NEOFORGE_EVENTS
+                {
+                    return Err(format!("{profile}: proveedor de eventos incompatible").into());
+                }
+                for entry in [
+                    (
+                        "com/blamejared/clumps/platform/NeoForgePlatformHelper.class",
+                        "605a5bda9886b305e8905b5e2bb8286ab2af113461ff880b07610f6486b4b384",
+                    ),
+                    (
+                        "com/blamejared/clumps/platform/NeoForgeEventHandler.class",
+                        "a7e92216e2ac94e1abb88105b6049f0de0374a828171481dbae195d370fde580",
+                    ),
+                    (
+                        "com/blamejared/clumps/Clumps.class",
+                        "65d4eb4dd9f83b16841f87e0abcc3685828ff9d9abedd937d742f7a71afc2053",
+                    ),
+                ] {
+                    check_class(&mut archive, entry, profile)?;
                 }
             }
             Ok(bytes)
@@ -141,12 +189,27 @@ pub fn prepare_clumps(jar: &Path, cache: &Path) -> Result<PreparedClumps> {
     })
 }
 
-fn orb_mixin(archive: &mut zip::ZipArchive<impl std::io::Read + std::io::Seek>) -> Result<Vec<u8>> {
-    let configs = fabric_mixins::server_configs(archive, "clumps", "26.3.2", "26.3")
-        .map_err(|error| format!("Clumps Fabric 26.3.2: {error}"))?;
-    let [config] = configs.as_slice() else {
+fn check_class(
+    archive: &mut zip::ZipArchive<impl std::io::Read + std::io::Seek>,
+    (entry, hash): (&str, &str),
+    profile: &str,
+) -> Result<()> {
+    let class = bytecode::read_entry(archive, entry, 16 * 1024)?;
+    if digest(class.as_slice())? != hash {
+        return Err(format!("{profile}: {entry} fuera del perfil AOT").into());
+    }
+    Ok(())
+}
+
+fn orb_mixin(
+    archive: &mut zip::ZipArchive<impl std::io::Read + std::io::Seek>,
+    configs: &[mixins::ServerConfig],
+    class_hash: &str,
+    profile: &str,
+) -> Result<Vec<u8>> {
+    let [config] = configs else {
         return Err(
-            "Clumps Fabric 26.3.2: se esperaba una configuración Mixin activa en servidor".into(),
+            format!("{profile}: se esperaba una configuración Mixin activa en servidor").into(),
         );
     };
     let settings = &config.options;
@@ -187,13 +250,13 @@ fn orb_mixin(archive: &mut zip::ZipArchive<impl std::io::Read + std::io::Seek>) 
             .map_err(|error| format!("Clumps: {} → {entry}: {error}", config.path))?;
         // shortcut: the host supplies the hooks for these two named classes.
         if digest(bytes.as_slice())? != expected_hash {
-            return Err(format!("Clumps Fabric 26.3.2: {entry} fuera del perfil AOT").into());
+            return Err(format!("{profile}: {entry} fuera del perfil AOT").into());
         }
-        fabric_mixins::check_named_target(&cafebabe::parse_class(&bytes)?, name, ORB)?;
+        mixins::check_named_target(&cafebabe::parse_class(&bytes)?, name, ORB)?;
         Ok(bytes)
     };
     read(accessor, ACCESSOR_HASH)?;
-    read(class, CLASS_HASH)
+    read(class, class_hash)
 }
 
 fn method<'a, 'bytes>(

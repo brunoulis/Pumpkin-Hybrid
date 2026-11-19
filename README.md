@@ -14,6 +14,8 @@
 
 Pumpkin Hybrid desarrolla la carga de mods y plugins Java sobre el motor Rust de Pumpkin. En el perfil experimental Minecraft Java 26.3, el lanzador detecta los JAR originales admitidos, compila a código máquina las funciones cubiertas y reutiliza los módulos validados al reiniciar. El mismo proceso Pumpkin ha ejecutado funciones de cuatro mods Fabric y dos plugins Bukkit sin JVM. [Arranque del perfil](pumpkin-hybrid-compat/README.md) · [Prueba de integración](pumpkin-hybrid-compat/docs/hybrid/AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido)
 
+El perfil NeoForge 26.3 incorpora Clumps 26.3.2 y puede combinarlo con HNoJoinMessage y CommandBlocker. [Arranque con NeoForge](pumpkin-hybrid-compat/README.md#clumps-neoforge-con-plugins-bukkit)
+
 El compilador, el lanzador y los adaptadores se desarrollan en el workspace independiente `pumpkin-hybrid-compat/`. Sus ensayos construyen un checkout aislado de Pumpkin con los puntos de extensión requeridos. La cobertura se documenta por versión y comportamiento observado. [Matriz de compatibilidad](pumpkin-hybrid-compat/docs/hybrid/COMPATIBILITY.md) · [Arquitectura](pumpkin-hybrid-compat/docs/hybrid/ARCHITECTURE.md) · [CI de compatibilidad](.github/workflows/hybrid-compat.yml)
 
 ## Pumpkin upstream

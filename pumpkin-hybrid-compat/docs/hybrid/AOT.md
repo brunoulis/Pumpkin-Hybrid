@@ -547,3 +547,13 @@ El marcador `.pumpkin-hybrid-fabric-26.3` del mundo guarda los mods que pueden h
 Con solo Teleport Commands y CommandBlocker, un cliente Fabric verificó el bloqueo de comandos, el permiso de operador y la persistencia del hogar con cinco módulos. Con el perfil completo, el cliente verificó esas acciones y la recarga de la olla con once módulos. Se repitieron los arranques con caché caliente, `PATH` vacío y sin JVM en el proceso servidor. Una instancia vacía arrancó dos veces con `PATH` vacío y sin crear `.aot-cache/`.
 
 Una instancia con solo Farmer’s Delight partió de un guardado de prueba con una olla preparada. El cliente Fabric rompió la olla en supervivencia, recibió siete puntos de experiencia y recolocó la olla con el estofado y el cuenco. El host recuperó esos datos con un solo ELF en caché y `PATH` vacío. Con solo Tech Reborn, el cliente Fabric entró al mundo, Pumpkin colocó un generador y lo recuperó al reiniciar con tres ELF reutilizados. Los dos perfiles se ejecutaron sin JVM en el servidor.
+
+
+### Clumps NeoForge con plugins Bukkit
+
+El instalador verifica los JAR originales del [perfil NeoForge 26.3](../../neoforge-artifacts.lock). El traductor lee `META-INF/neoforge.mods.toml`, comprueba JavaFML y las dependencias del perfil y resuelve desde el TOML la configuración de Mixins. La configuración, los dos destinos de orbes y los proveedores de la variante NeoForge se validan antes de publicar el ELF. El compilador de fusión, reducción y Mending es compartido con Fabric. El host ejecuta el perfil limitado a Clumps con los dos plugins Bukkit admitidos.
+
+NeoForge 26.3.0.113 sobre Java 25 sirvió de referencia. Con dos orbes de 3 y 7 XP aparecieron un solo orbe de valor 10 y el mapa `{3: 1, 7: 1}`. La referencia recuperó ese orbe después de reiniciar y un cliente Minecraft 26.3 recogió los 10 XP. El perfil nativo cubre el comportamiento observado para estos binarios. Quedan la API de eventos entre mods NeoForge, los cambios del multiplicador de Mending por otros mods y el cargador general.
+
+
+En Pumpkin, un cliente estándar Minecraft 26.3 entró en un mundo nuevo con Clumps NeoForge, HNoJoinMessage y CommandBlocker. El host cargó tres ELF y reprodujo el mapa y el valor de la referencia. Tras reiniciar con `PATH` vacío, los tres módulos conservaron su identidad en caché y el jugador recogió los 10 XP del orbe recuperado. Los procesos de Pumpkin funcionaron sin JVM. Una sesión adicional con un cliente instrumentado confirmó que seguían guardados los 10 XP y que CommandBlocker denegaba `/msg` en la misma instancia.

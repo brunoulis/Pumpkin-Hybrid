@@ -1568,3 +1568,22 @@ fn clumps_mending_uses_java_truncation_and_wrapping() {
         }
     }
 }
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_NEOFORGE_CLUMPS_JAR to the original Clumps NeoForge 26.3.2 JAR"]
+fn clumps_neoforge_uses_the_same_native_orb_operations() {
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_NEOFORGE_CLUMPS_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let cold = super::prepare_clumps(&jar, cache.path()).unwrap();
+    assert!(!cold.cache_hit);
+    let warm = super::prepare_clumps(&jar, cache.path()).unwrap();
+    assert!(warm.cache_hit);
+    assert_eq!(cold.module, warm.module);
+    for clumps in [cold, warm] {
+        let mut entries = vec![[7, 1], [3, 1], [3, 1]];
+        assert_eq!(clumps.merge(&mut entries, 42, 17), 17);
+        assert_eq!(entries, [[3, 2], [7, 1]]);
+        assert_eq!(clumps.resolve(&entries), (13, true));
+        assert_eq!(clumps.mend_step(7, 8), (8, 4));
+    }
+}

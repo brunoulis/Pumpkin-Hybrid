@@ -87,19 +87,29 @@ fn execute() -> Result<()> {
         }
         #[cfg(target_os = "linux")]
         ["prepare-content-aot", instance, options @ ..] => {
-            let (blocker, teleport) = match options {
-                [] => (false, false),
-                ["--command-blocker"] => (true, false),
-                ["--teleport-commands"] => (false, true),
-                ["--command-blocker", "--teleport-commands"]
-                | ["--teleport-commands", "--command-blocker"] => (true, true),
-                _ => return Err("Uso: prepare-content-aot <instancia> [--command-blocker] [--teleport-commands]".into()),
-            };
-            content_profile::ContentProfile::load()?.install(
-                Path::new(instance),
-                blocker,
-                teleport,
-            )?;
+            const USAGE: &str = "Uso: prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge]";
+            let (mut blocker, mut teleport, mut neoforge) = (false, false, false);
+            for option in options {
+                let enabled = match *option {
+                    "--command-blocker" => &mut blocker,
+                    "--teleport-commands" => &mut teleport,
+                    "--neoforge" => &mut neoforge,
+                    _ => return Err(USAGE.into()),
+                };
+                if std::mem::replace(enabled, true) {
+                    return Err(USAGE.into());
+                }
+            }
+            if neoforge && teleport {
+                return Err(USAGE.into());
+            }
+            let profile = content_profile::ContentProfile::load()?;
+            let instance = Path::new(instance);
+            if neoforge {
+                profile.install_neoforge(instance, blocker)?;
+            } else {
+                profile.install(instance, blocker, teleport)?;
+            }
         }
         #[cfg(target_os = "linux")]
         ["prepare-content-client", directory, options @ ..] => {
@@ -112,9 +122,18 @@ fn execute() -> Result<()> {
                             .into(),
                     ),
                 };
-            content_profile::ContentProfile::load()?
+            let loader = content_profile::ContentProfile::load()?
                 .install_client(Path::new(directory), instance)?;
-            println!("Cliente Minecraft 26.3 · Fabric Loader 0.20.1 · mods en {directory}/mods");
+            match loader {
+                content_profile::Loader::NeoForge => {
+                    println!(
+                        "Cliente Minecraft Java 26.3 · Clumps NeoForge funciona sin mods de cliente"
+                    )
+                }
+                content_profile::Loader::Fabric => println!(
+                    "Cliente Minecraft 26.3 · Fabric Loader 0.20.1 · mods en {directory}/mods"
+                ),
+            }
         }
         #[cfg(target_os = "linux")]
         ["check-content-aot", instance] => {
@@ -123,7 +142,7 @@ fn execute() -> Result<()> {
                 None,
                 false,
             )?;
-            println!("Fabric 26.3 AOT");
+            println!("{}", plan.loader.profile());
             for (role, path) in [
                 ("Farmer’s Delight", &plan.pot),
                 ("Tech Reborn", &plan.tech_reborn),
@@ -325,7 +344,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }
