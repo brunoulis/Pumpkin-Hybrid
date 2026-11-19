@@ -1101,6 +1101,8 @@ Las configuraciones y colocaciones intactas de `shadow/pillar` y `shadow/pillar_
 
 Un segundo ensayo mantuvo ambas cadenas intactas y sustituyó sus decoraciones configuradas por bloques marcadores. Los 176 bloques de oro y los 163 de diamante coincidieron en posición, sin diferencias en los 108 chunks. La divergencia se observa al ejecutar la decoración de vegetación.
 
+Al invertir las cuatro solicitudes de carga de chunks por dimensión en una partida nueva de Fabric con la misma semilla y los mismos recursos, hubo 26.588 diferencias de estado en el suelo y 11.793 en el techo frente al primer ensayo de Fabric. El control volvió a coincidir. La comparación de los parches depende del orden de carga de la referencia.
+
 En una ejecución, el proceso nativo alcanzó un máximo de 259.280 KiB de RSS al recorrer las tres dimensiones en frío y 206.704 KiB al reabrir el guardado. El recorrido de la dimensión de suelo consumió 16,49 segundos de CPU en frío y 5,05 segundos en caliente. Son mediciones del proceso completo durante ese ensayo.
 
 El inventario del JAR publicado supera las dos cadenas de colocación y llega a `data/nullscape/worldgen/processor_list/disintegrate_20.json`.
