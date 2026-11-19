@@ -3,8 +3,8 @@ mod dependencies;
 
 use std::{
     collections::BTreeMap,
-    fs,
-    io::{Read, Seek},
+    fs::{self, File},
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
 };
 
@@ -12,7 +12,7 @@ use pumpkin_hybrid_compat::{Result, jar_reader::JarReader};
 use serde::Deserialize;
 use zip::ZipArchive;
 
-use super::{Artifact, aot_profile, checksum, write_default};
+use super::{Artifact, aot_profile, checksum, verify, write_default};
 
 const PROFILE: &str = "Fabric 26.3 AOT";
 const NEOFORGE_PROFILE: &str = "NeoForge 26.3 AOT";
@@ -153,32 +153,55 @@ impl ContentProfile {
 
     pub fn install_client(&self, directory: &Path, instance: Option<&Path>) -> Result<Loader> {
         let selected = instance.map(|path| self.installed_mods(path)).transpose()?;
-        if selected
+        let loader = if selected
             .as_ref()
             .is_some_and(|mods| mods.contains_key(NEOFORGE_CLUMPS))
         {
-            fs::create_dir_all(directory)?;
-            return Ok(Loader::NeoForge);
-        }
+            Loader::NeoForge
+        } else {
+            Loader::Fabric
+        };
+        let wanted: Vec<_> = self
+            .content
+            .iter()
+            .chain([&self.fabric_api])
+            .filter(|artifact| {
+                loader == Loader::Fabric
+                    && (artifact.role == self.fabric_api.role
+                        || selected
+                            .as_ref()
+                            .is_none_or(|mods| mods.contains_key(artifact.role)))
+            })
+            .collect();
+
+        fs::create_dir_all(directory)?;
+        // Keep the destination inventory and installation under the same lock.
+        let lock = File::open(directory)?;
+        lock.lock()?;
         let found = self.installed_mods(directory)?;
-        if found.contains_key(NEOFORGE_CLUMPS) {
-            return Err(
-                format!("{PROFILE}: el directorio del cliente contiene Clumps NeoForge").into(),
-            );
-        }
-        for artifact in self.content.iter().chain([&self.fabric_api]) {
-            if artifact.role != self.fabric_api.role
-                && selected
-                    .as_ref()
-                    .is_some_and(|mods| !mods.contains_key(artifact.role))
+        for (role, path) in &found {
+            if (instance.is_some() || *role == NEOFORGE_CLUMPS)
+                && !wanted.iter().any(|artifact| artifact.role == *role)
             {
+                return Err(format!(
+                    "{}: {} contiene {} fuera de la selección del cliente. Usa un directorio de juego compatible.",
+                    loader.profile(), directory.display(), path.display()
+                ).into());
+            }
+        }
+        for artifact in wanted {
+            if found.contains_key(artifact.role) {
                 continue;
             }
-            if !found.contains_key(artifact.role) {
-                artifact.install(directory)?;
+            let source = instance
+                .zip(selected.as_ref())
+                .and_then(|(instance, mods)| Some(instance.join(mods.get(artifact.role)?)));
+            match source {
+                Some(source) => copy_client_jar(artifact, &source, directory)?,
+                None => artifact.install(directory)?,
             }
         }
-        Ok(Loader::Fabric)
+        Ok(loader)
     }
 
     pub fn resolve(
@@ -331,6 +354,25 @@ impl ContentProfile {
     }
 }
 
+fn copy_client_jar(artifact: &Artifact<'_>, source: &Path, directory: &Path) -> Result<()> {
+    let destination = directory.join(artifact.path);
+    let parent = destination.parent().ok_or("Ruta de JAR sin directorio")?;
+    fs::create_dir_all(parent)?;
+    let mut staging = tempfile::NamedTempFile::new_in(parent)?;
+    io::copy(&mut File::open(source)?, staging.as_file_mut())?;
+    if checksum(staging.path())? != artifact.hash {
+        return Err(format!("SHA-256 incorrecto al copiar {}", source.display()).into());
+    }
+    match staging.persist_noclobber(&destination) {
+        Ok(_) => println!("Instalado {}", destination.display()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            return verify(&destination, artifact.hash);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
 fn jars(instance: &Path, folder: &str) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let directory = instance.join(folder);
@@ -413,6 +455,90 @@ mod tests {
         assert!(plan.plugin.is_none() && plan.command_blocker.is_none());
         assert!(plan.fabric_mods.is_empty());
         assert!(profile.resolve(instance.path(), None, true).is_err());
+    }
+
+    #[test]
+    fn copy_does_not_publish_changed_source_or_replace_a_target() {
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("source.jar");
+        fs::write(&source, b"original").unwrap();
+        let hash = checksum(&source).unwrap();
+        let artifact = Artifact {
+            role: "test",
+            path: "mods/target.jar",
+            hash: &hash,
+            url: "",
+        };
+        let destination = scratch.path().join(artifact.path);
+
+        fs::write(&source, b"changed").unwrap();
+        let error = copy_client_jar(&artifact, &source, scratch.path()).unwrap_err();
+        assert!(error.to_string().contains("SHA-256 incorrecto al copiar"));
+        assert!(!destination.exists());
+        assert!(
+            fs::read_dir(destination.parent().unwrap())
+                .unwrap()
+                .next()
+                .is_none()
+        );
+
+        fs::write(&source, b"original").unwrap();
+        fs::write(&destination, b"existing").unwrap();
+        assert!(copy_client_jar(&artifact, &source, scratch.path()).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"existing");
+        fs::write(&destination, b"original").unwrap();
+        copy_client_jar(&artifact, &source, scratch.path()).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"original");
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_AOT_CONTENT_TEST_DIR and PUMPKIN_AOT_FABRIC_API_JAR"]
+    fn client_copies_selected_jars_and_rejects_leftovers_before_installation() {
+        let source = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CONTENT_TEST_DIR").unwrap());
+        let api = PathBuf::from(std::env::var_os("PUMPKIN_AOT_FABRIC_API_JAR").unwrap());
+        let scratch = tempfile::tempdir().unwrap();
+        let instance = scratch.path().join("server");
+        let client = scratch.path().join("client");
+        fs::create_dir_all(instance.join("mods")).unwrap();
+        fs::create_dir_all(client.join("mods")).unwrap();
+        fs::write(client.join("options.txt"), b"keep").unwrap();
+
+        let mut profile = ContentProfile::load().unwrap();
+        let [pot, machinery, _] = &profile.content;
+        let original_pot = source.join(pot.path);
+        fs::copy(&original_pot, instance.join("mods/renamed-pot.jar")).unwrap();
+        fs::copy(&api, instance.join("mods/renamed-api.jar")).unwrap();
+        let stale = client.join("mods/old-machinery.jar");
+        fs::copy(source.join(machinery.path), &stale).unwrap();
+
+        let error = profile
+            .install_client(&client, Some(&instance))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("mods/old-machinery.jar"), "{error}");
+        assert!(stale.exists());
+        assert!(!client.join(pot.path).exists());
+        assert!(!client.join(profile.fabric_api.path).exists());
+
+        fs::remove_file(stale).unwrap();
+        profile.content[0].url = "https://invalid.invalid/should-not-download.jar";
+        profile.fabric_api.url = "https://invalid.invalid/should-not-download.jar";
+        assert_eq!(
+            profile.install_client(&client, Some(&instance)).unwrap(),
+            Loader::Fabric
+        );
+        let pot = client.join(profile.content[0].path);
+        assert_eq!(checksum(&pot).unwrap(), checksum(&original_pot).unwrap());
+        assert_eq!(
+            checksum(&client.join(profile.fabric_api.path)).unwrap(),
+            checksum(&api).unwrap()
+        );
+
+        let renamed = client.join("mods/keep-renamed.jar");
+        fs::rename(&pot, &renamed).unwrap();
+        profile.install_client(&client, Some(&instance)).unwrap();
+        assert!(renamed.is_file() && !pot.exists());
+        assert_eq!(fs::read(client.join("options.txt")).unwrap(), b"keep");
     }
 
     #[test]
@@ -525,7 +651,7 @@ mod tests {
         fs::remove_file(duplicate).unwrap();
 
         let other = world.join("mods/otro.jar");
-        let mut archive = zip::ZipWriter::new(fs::File::create(&other).unwrap());
+        let mut archive = zip::ZipWriter::new(File::create(&other).unwrap());
         archive
             .start_file(
                 "META-INF/neoforge.mods.toml",

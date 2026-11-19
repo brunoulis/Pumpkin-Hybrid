@@ -41,8 +41,8 @@ jobs:
           target/debug/pumpkin-hybrid-compat prepare-content-aot "$neoforge" --neoforge --command-blocker
           PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$neoforge"
 
-          for plugin_role in announcements simple-join-messages; do
-            read -r role path checksum url < <(awk -v role="$plugin_role" '$1 == role' content-artifacts.lock)
+          for artifact_role in announcements simple-join-messages fabric-api; do
+            read -r role path checksum url < <(awk -v role="$artifact_role" '$1 == role' content-artifacts.lock)
             destination="$RUNNER_TEMP/${path##*/}"
             curl --fail --silent --show-error --location --retry 2 --max-time 180 \
               --proto '=https' --proto-redir '=https' --output "$destination" "$url"
@@ -57,6 +57,7 @@ jobs:
             printf '%s/%s\n' "$content" "$path"
           }
           export PUMPKIN_AOT_CONTENT_TEST_DIR="$content"
+          export PUMPKIN_AOT_FABRIC_API_JAR="$RUNNER_TEMP/$(basename "$(artifact_path fabric-api content-artifacts.lock)")"
           export PUMPKIN_AOT_TEST_JAR="$(artifact_path mod aot-artifacts.lock)"
           export PUMPKIN_AOT_BUKKIT_JAR="$(artifact_path plugin aot-artifacts.lock)"
           export PUMPKIN_AOT_DISCOVERED_BUKKIT_JAR="$RUNNER_TEMP/$(basename "$(artifact_path announcements content-artifacts.lock)")"

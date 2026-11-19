@@ -11,11 +11,11 @@ cargo +1.100.0 build --locked -p pumpkin-hybrid-compat
 content_host=$(bash tools/build-content-host.sh .local/content-host)
 ./target/debug/pumpkin-hybrid-compat prepare-content-aot .local/content-instance
 ./target/debug/pumpkin-hybrid-compat check-content-aot .local/content-instance
-./target/debug/pumpkin-hybrid-compat prepare-content-client .local/content-client
+./target/debug/pumpkin-hybrid-compat prepare-content-client .local/content-client --instance .local/content-instance
 ./target/debug/pumpkin-hybrid-compat run-content-aot .local/content-instance "$content_host" 25593
 ```
 
-El lanzador descarga y comprueba los JAR de Clumps, Farmer’s Delight Refabricated, Tech Reborn y HNoJoinMessage. En el launcher de Minecraft, usa `.local/content-client` como directorio de juego de un perfil Minecraft 26.3 con Fabric Loader 0.20.1. `prepare-content-client` instala Fabric API 0.166.2+26.3 y los tres mods en el directorio indicado. Usa un directorio dedicado al perfil para evitar mezclar mods. El host escucha en `127.0.0.1:25593`.
+El lanzador descarga y comprueba los JAR de Clumps, Farmer’s Delight Refabricated, Tech Reborn y HNoJoinMessage. En el launcher de Minecraft, usa `.local/content-client` como directorio de juego de un perfil Minecraft 26.3 con Fabric Loader 0.20.1. `prepare-content-client --instance` copia los tres JAR desde el servidor e instala Fabric API 0.166.2+26.3. Si esa versión de Fabric API ya está en `mods/` de la instancia, también la copia. El lanzador vuelve a verificar cada copia antes de instalarla. Usa un directorio dedicado al perfil para evitar mezclar mods. El host escucha en `127.0.0.1:25593`.
 
 El servidor crea un mundo Anvil en el directorio que indica `default_level_name` en `pumpkin.toml` (`world` por defecto). Usa un directorio nuevo para el primer arranque. Los siguientes arranques reabren ese mundo con el mismo comando. El servidor guarda con `stop`, Ctrl+C o SIGTERM. El escenario con máquinas precargadas sigue disponible con `--demo`. Para reabrir un mundo de demostración existente, usa `--reload`. [Acciones verificadas y alcance](docs/hybrid/AOT.md#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin)
 
@@ -23,7 +23,7 @@ Para alojar una partida con cuentas de Minecraft Java, añade `--listen <IP>` al
 
 También puedes colocar los tres JAR originales en `mods/` y uno de los plugins de anuncios verificados en `plugins/`. El lanzador identifica esos JAR por SHA-256, con independencia del nombre del archivo. `check-content-aot` muestra los archivos elegidos y las dependencias Fabric encontradas dentro de ellos antes de iniciar el servidor.
 
-Para empezar una partida con una selección propia, crea un directorio de instancia y copia solo los JAR admitidos que quieras activar. El arranque normal carga esa selección. `prepare-content-aot` sigue instalando el conjunto de demostración. `prepare-content-client .local/cliente-propio --instance .local/instancia-propia` prepara Fabric API y los mods de contenido seleccionados en un directorio de juego nuevo. El servidor registra los mods que dejan bloques, ítems u orbes en el mundo. Puedes añadirlos al reiniciar. Para volver a abrir un mundo que ya los utilizó, conserva sus JAR.
+Para empezar una partida con una selección propia, crea un directorio de instancia y copia solo los JAR admitidos que quieras activar. El arranque normal carga esa selección. `prepare-content-aot` sigue instalando el conjunto de demostración. `prepare-content-client .local/cliente-propio --instance .local/instancia-propia` prepara Fabric API y los mods de contenido seleccionados. Puedes reutilizar el directorio si sus mods pertenecen a esa selección. Si hay un JAR sobrante, el comando indica su ruta antes de instalar archivos. El servidor registra los mods que dejan bloques, ítems u orbes en el mundo. Puedes añadirlos al reiniciar. Para volver a abrir un mundo que ya los utilizó, conserva sus JAR.
 
 `run-content-aot` abre los JAR admitidos, comprueba su SHA-256 dentro del proceso, prepara automáticamente sus módulos nativos antes de cargar el mundo y reutiliza los ELF validados de `.aot-cache/`. La recarga con caché completa funciona con `PATH` vacío. La cobertura depende de los contratos documentados para cada extensión de Minecraft 26.3. [Alcance del perfil](docs/hybrid/ROADMAP.md#3-compatibilidad-incremental)
 
