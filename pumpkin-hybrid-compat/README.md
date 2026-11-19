@@ -71,6 +71,8 @@ Copia a `mods/` un JAR Fabric compatible que registre su comando con `CommandReg
 
 Copia el JAR Fabric publicado de No Surface Lava 1.2 a `mods/` y arranca la instancia con `run-content-aot`. El servidor lee los reemplazos de generación del JAR y omite los lagos superficiales y los manantiales de lava afectados en los chunks nuevos del Overworld. Puedes conectarte con el cliente estándar de Minecraft Java 26.3. [JAR publicado](https://modrinth.com/datapack/nosurfacelava/version/rqqF4EvV) · [Prueba y alcance](docs/hybrid/AOT.md#reemplazo-de-generación-vanilla-desde-jars-fabric)
 
+El mismo contrato admite JAR Fabric que cambian la distribución de elementos vanilla en chunks nuevos mediante cadenas de cantidad, dispersión horizontal, rareza, altura y bioma. Comprueba el inventario con `check-content-aot`. [Formato admitido](docs/hybrid/AOT.md#reemplazo-de-generación-vanilla-desde-jars-fabric)
+
 El mismo arranque descubre JAR Fabric de datos con dimensiones planas y un tipo de dimensión propio por mundo. Usa `execute in <namespace:dimensión> run tp <jugador> <x> <y> <z>` desde la consola para acceder a ellas. El cliente estándar recibe el registro de dimensiones del servidor. Para reabrir el mundo, conserva las definiciones de sus dimensiones. [Formato admitido](docs/hybrid/AOT.md#dimensiones-planas-desde-jars-fabric)
 
 ## Dimensiones mineras en Pumpkin 26.3

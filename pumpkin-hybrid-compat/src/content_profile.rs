@@ -691,8 +691,17 @@ mod tests {
         let relative = Path::new("mods/custom-terrain.jar");
         let jar = scratch.path().join(relative);
         fs::create_dir(jar.parent().unwrap()).unwrap();
-        let write_jar = |extra: Option<(&str, &str)>| {
+        let placement = r#"[
+            {"type":"minecraft:count","count":4},
+            {"type":"minecraft:in_square"},
+            {"type":"minecraft:rarity_filter","chance":2},
+            {"type":"minecraft:height_range","height":{"type":"minecraft:trapezoid","min_inclusive":{"absolute":-80},"max_inclusive":{"above_bottom":96}}},
+            {"type":"minecraft:biome"}
+        ]"#;
+        let write_jar = |placement: &str, extra: Option<(&str, &str)>| {
             let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+            let feature =
+                format!(r#"{{"feature":"minecraft:ore_diamond_small","placement":{placement}}}"#);
             let entries = [
                 (
                     "fabric.mod.json",
@@ -700,7 +709,7 @@ mod tests {
                 ),
                 (
                     "data/minecraft/worldgen/placed_feature/ore_diamond.json",
-                    r#"{"feature":"minecraft:ore_diamond_small","placement":[{"type":"minecraft:count","count":0}]}"#,
+                    feature.as_str(),
                 ),
             ];
             for (name, data) in entries.into_iter().chain(extra) {
@@ -712,7 +721,7 @@ mod tests {
             archive.finish().unwrap();
         };
         let profile = ContentProfile::load().unwrap();
-        write_jar(None);
+        write_jar(placement, None);
         let plan = profile.resolve(scratch.path(), None, false).unwrap();
         assert_eq!(plan.fabric_mods[0].id, "test_worldgen");
         assert_eq!(plan.fabric_mods[0].source, relative.to_string_lossy());
@@ -735,12 +744,36 @@ mod tests {
                 "biome/plains.json",
             ),
         ] {
-            write_jar(Some((name, "{}")));
+            write_jar(placement, Some((name, "{}")));
             let error = profile
                 .resolve(scratch.path(), None, false)
                 .err()
                 .unwrap()
                 .to_string();
+            assert!(error.contains(detail), "{error}");
+        }
+
+        for (placement, detail) in [
+            (
+                r#"[{"type":"minecraft:count","count":16},{"type":"minecraft:count","count":17}]"#,
+                "256",
+            ),
+            (
+                r#"[{"type":"minecraft:rarity_filter","chance":0}]"#,
+                "chance",
+            ),
+            (
+                r#"[{"type":"minecraft:height_range","height":{"type":"minecraft:uniform","min_inclusive":{"absolute":0,"above_bottom":0},"max_inclusive":{"absolute":8}}}]"#,
+                "VerticalAnchor",
+            ),
+        ] {
+            write_jar(placement, None);
+            let error = profile
+                .resolve(scratch.path(), None, false)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.contains("ore_diamond.json"), "{error}");
             assert!(error.contains(detail), "{error}");
         }
     }

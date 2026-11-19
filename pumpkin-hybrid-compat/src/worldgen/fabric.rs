@@ -16,21 +16,98 @@ pub struct FabricWorldgen {
 pub struct PlacedFeatureOverride {
     pub name: String,
     pub configured_feature: String,
-    pub count: u16,
+    pub placement: Vec<Placement>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlacedDefinition {
     feature: String,
-    placement: [Placement; 1],
+    placement: Vec<Placement>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
-enum Placement {
+pub enum Placement {
     #[serde(rename = "minecraft:count")]
     Count { count: u16 },
+    #[serde(rename = "minecraft:in_square")]
+    InSquare {},
+    #[serde(rename = "minecraft:biome")]
+    Biome {},
+    #[serde(rename = "minecraft:rarity_filter")]
+    RarityFilter { chance: u32 },
+    #[serde(rename = "minecraft:height_range")]
+    HeightRange { height: HeightRange },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum HeightRange {
+    #[serde(rename = "minecraft:uniform")]
+    Uniform {
+        min_inclusive: VerticalAnchor,
+        max_inclusive: VerticalAnchor,
+    },
+    #[serde(rename = "minecraft:trapezoid")]
+    Trapezoid {
+        min_inclusive: VerticalAnchor,
+        max_inclusive: VerticalAnchor,
+        plateau: Option<u16>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum VerticalAnchor {
+    Absolute { absolute: i16 },
+    AboveBottom { above_bottom: i8 },
+    BelowTop { below_top: i8 },
+}
+
+fn validate_placement(placement: &[Placement]) -> Result<()> {
+    if placement.len() > 16 {
+        return Err("placement admite hasta 16 modificadores".into());
+    }
+    let mut candidates = 1;
+    for modifier in placement {
+        match modifier {
+            Placement::Count { count } => {
+                candidates *= u32::from(*count);
+                if *count > 256 || candidates > 256 {
+                    return Err("placement supera 256 candidatos por elemento".into());
+                }
+            }
+            Placement::RarityFilter { chance } if !(1..=i32::MAX as u32).contains(chance) => {
+                return Err("chance debe ser un entero positivo de Java".into());
+            }
+            Placement::HeightRange { height } => {
+                let (min, max) = match height {
+                    HeightRange::Uniform {
+                        min_inclusive,
+                        max_inclusive,
+                    }
+                    | HeightRange::Trapezoid {
+                        min_inclusive,
+                        max_inclusive,
+                        ..
+                    } => (min_inclusive, max_inclusive),
+                };
+                for (name, anchor) in [("min_inclusive", min), ("max_inclusive", max)] {
+                    if let VerticalAnchor::Absolute { absolute } = anchor
+                        && !(-2032..=2031).contains(absolute)
+                    {
+                        return Err(format!(
+                            "{name}: altura absoluta fuera del rango de Minecraft"
+                        )
+                        .into());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn identifier_segment(name: &str) -> bool {
@@ -122,18 +199,16 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             .and_then(|name| name.strip_suffix(".json"))
             .filter(|name| identifier_segment(name))
             .ok_or_else(|| format!("{name}: recurso fuera del contrato de generación"))?;
-        let PlacedDefinition {
-            feature,
-            placement: [Placement::Count { count }],
-        } = read_json(&mut archive, &name)?;
+        let PlacedDefinition { feature, placement } = read_json(&mut archive, &name)?;
         let configured_feature = feature.strip_prefix("minecraft:").unwrap_or(&feature);
-        if !identifier_segment(configured_feature) || count > 256 {
-            return Err(format!("{name}: referencia o cantidad fuera del contrato").into());
+        if !identifier_segment(configured_feature) {
+            return Err(format!("{name}: referencia fuera del contrato").into());
         }
+        validate_placement(&placement).map_err(|error| format!("{name}: {error}"))?;
         result.placed_features.push(PlacedFeatureOverride {
             name: key.to_owned(),
             configured_feature: configured_feature.to_owned(),
-            count,
+            placement,
         });
     }
     for (name, entry) in definitions {

@@ -8,7 +8,9 @@ use std::{
 use zip::ZipArchive;
 
 mod fabric;
-pub use fabric::{FabricWorldgen, PlacedFeatureOverride, fabric_worldgen};
+pub use fabric::{
+    FabricWorldgen, HeightRange, PlacedFeatureOverride, Placement, VerticalAnchor, fabric_worldgen,
+};
 
 const NAMESPACE: &str = "everyminingdimension";
 const DIMENSIONS: [&str; 3] = [
