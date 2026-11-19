@@ -1068,3 +1068,11 @@ El cargador admite `replaceable`, `inside_world_bounds` y el proveedor entero `c
 Los JSON originales de `glowstone/roots` de Nullscape 2.0.1 se ejecutaron sobre una superficie de piedra negra en una dimensión de prueba con semilla `881`. En 36 chunks, Pumpkin colocó 222 bloques de piedra luminosa y Fabric 26.3 colocó 217. Se observaron 79 diferencias de estado entre aire, piedra negra y piedra luminosa. En una segunda dimensión, ambos servidores colocaron 144 bloques de oro en las mismas posiciones entre Y=108 e Y=111. El predicado con desplazamiento de 16 bloques descartó todos los diamantes por superar el techo de la dimensión. Los 36 chunks de esa dimensión y los 36 del control coincidieron con Fabric.
 
 Se reabrieron los 108 chunks sin cambios de estado con un cliente Fabric y FreshGreeting desde caché. El arranque en caliente usó `PATH` vacío y se comprobó la ausencia de la JVM en el proceso del servidor. El inventario del JAR publicado supera `glowstone/roots.json` y se detiene al leer el selector anidado de `highland/glowstone_tree.json`.
+
+## Reemplazo de un bloque en JARs Fabric
+
+El cargador admite `minecraft:replace_single_block` dentro de selectores y como decoración directa. Comparte con `ore` el validador de reglas y la resolución de bloques, estados y etiquetas. El host ejecuta la decoración de Pumpkin con el orden de las reglas que declara el JAR.
+
+El ensayo incluyó el JSON intacto de `highland/glowstone_tree.json` de Nullscape 2.0.1. Una decoración de prueba usó el reemplazo y el desplazamiento vertical de su primera rama, con una colocación a altura fija sobre una superficie de piedra negra. Fabric 26.3 y Pumpkin colocaron 282 bloques de piedra luminosa en las mismas posiciones a Y=87. Coincidieron todos los estados comparados entre Y=0 e Y=127 en 108 chunks de las tres dimensiones de prueba.
+
+Pumpkin conservó esos estados al reabrir el mundo con FreshGreeting desde caché, `PATH` vacío y sin JVM en el proceso del servidor. El inventario del JAR publicado acepta el selector intacto y se detiene en `minecraft:template` dentro de `data/nullscape/worldgen/placed_feature/infestation/spike/22_5.json`.

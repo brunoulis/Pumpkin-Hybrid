@@ -39,6 +39,11 @@ pub enum FeatureDefinition {
         state: MaterialBlock,
         radius: IntProvider,
     },
+    #[serde(
+        rename = "minecraft:replace_single_block",
+        alias = "replace_single_block"
+    )]
+    ReplaceSingleBlock { targets: Vec<ore::OreTarget> },
     #[serde(rename = "minecraft:no_op", alias = "no_op")]
     NoOp(EmptyFeature),
     #[serde(rename = "minecraft:ore", alias = "ore")]
@@ -493,6 +498,11 @@ impl FeatureDefinition {
                 }
             }
             Self::ReplaceBlobs { radius, .. } => bounds(radius, "radius", 0, 12)?,
+            Self::ReplaceSingleBlock { targets } => {
+                for target in targets {
+                    target.validate()?;
+                }
+            }
             Self::Ore(definition) => definition.validate()?,
             Self::Tree(definition) => definition.validate()?,
             Self::RandomSelector { features, default } => {
@@ -752,6 +762,35 @@ mod tests {
         input["targets"][0]["target"]["probability"] = json!(1.01);
         let mut ore: FeatureDefinition = serde_json::from_value(input).unwrap();
         let error = ore.validate().unwrap_err();
+        assert!(error.to_string().contains("probability"), "{error}");
+    }
+
+    #[test]
+    fn reads_single_block_replacement_inside_a_selector() {
+        let mut input = json!({
+            "type": "minecraft:random_selector",
+            "features": [{
+                "chance": 0.05,
+                "feature": {
+                    "feature": {
+                        "type": "minecraft:replace_single_block",
+                        "targets": [{
+                            "target": {"predicate_type": "minecraft:random_block_match",
+                                "block": "blackstone", "probability": 1.0},
+                            "state": {"id": "minecraft:glowstone"}
+                        }]
+                    },
+                    "placement": [{"type": "minecraft:offset", "x": 0, "z": 0, "y": 1}]
+                }
+            }],
+            "default": {"feature": {"type": "minecraft:no_op"}, "placement": []}
+        });
+        let mut feature: FeatureDefinition = serde_json::from_value(input.clone()).unwrap();
+        feature.validate().unwrap();
+        input["features"][0]["feature"]["feature"]["targets"][0]["target"]["probability"] =
+            json!(1.01);
+        let mut feature: FeatureDefinition = serde_json::from_value(input).unwrap();
+        let error = feature.validate().unwrap_err();
         assert!(error.to_string().contains("probability"), "{error}");
     }
 

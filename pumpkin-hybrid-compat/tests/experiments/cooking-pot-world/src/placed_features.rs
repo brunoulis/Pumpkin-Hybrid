@@ -49,6 +49,7 @@ use pumpkin_world::{
                 multiface_growth::MultifaceGrowthFeature,
                 netherrack_replace_blobs::ReplaceBlobsFeature,
                 random_selector::{RandomFeature, RandomFeatureEntry},
+                replace_single_block::ReplaceSingleBlockFeature,
                 simple_block::SimpleBlockFeature,
                 simple_random_selector::SimpleRandomFeature,
                 spring_feature::BlockWrapper,
@@ -689,6 +690,11 @@ impl Compiler<'_> {
                 state: super::material::block_state(state.clone())?,
                 radius: radius.clone(),
             }),
+            FeatureDefinition::ReplaceSingleBlock { targets } => {
+                ConfiguredFeature::ReplaceSingleBlock(ReplaceSingleBlockFeature {
+                    targets: ore::compile_targets(targets, &mut sources.hash)?,
+                })
+            }
             FeatureDefinition::NoOp(_) => ConfiguredFeature::NoOp,
             FeatureDefinition::Ore(definition) => {
                 ConfiguredFeature::Ore(ore::compile(definition, &mut sources.hash)?)

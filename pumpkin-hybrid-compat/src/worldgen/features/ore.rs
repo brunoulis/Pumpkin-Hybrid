@@ -61,9 +61,15 @@ impl OreDefinition {
             self.discard_chance_on_air_exposure,
         )?;
         for target in &mut self.targets {
-            target.target.validate()?;
+            target.validate()?;
         }
         Ok(())
+    }
+}
+
+impl OreTarget {
+    pub(super) fn validate(&mut self) -> Result<()> {
+        self.target.validate()
     }
 }
 

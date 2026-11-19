@@ -1,6 +1,6 @@
 use pumpkin_hybrid_compat::{
     Result,
-    worldgen::ore::{OreDefinition, Rule},
+    worldgen::ore::{OreDefinition, OreTarget as TargetDefinition, Rule},
 };
 use pumpkin_world::generation::{
     feature::features::ore::{OreFeature, OreTarget},
@@ -14,9 +14,11 @@ use pumpkin_world::generation::{
 use super::{block_id, block_tag};
 use crate::material::block_state;
 
-pub(super) fn compile(definition: &OreDefinition, sources: &mut String) -> Result<OreFeature> {
-    let targets = definition
-        .targets
+pub(super) fn compile_targets(
+    definitions: &[TargetDefinition],
+    sources: &mut String,
+) -> Result<Vec<OreTarget>> {
+    definitions
         .iter()
         .map(|entry| {
             Ok(OreTarget {
@@ -24,11 +26,14 @@ pub(super) fn compile(definition: &OreDefinition, sources: &mut String) -> Resul
                 state: block_state(entry.state.clone())?,
             })
         })
-        .collect::<Result<_>>()?;
+        .collect()
+}
+
+pub(super) fn compile(definition: &OreDefinition, sources: &mut String) -> Result<OreFeature> {
     Ok(OreFeature {
         size: i32::from(definition.size),
         discard_chance_on_air_exposure: definition.discard_chance_on_air_exposure,
-        targets,
+        targets: compile_targets(&definition.targets, sources)?,
     })
 }
 
