@@ -9,6 +9,7 @@ mod command_blocker;
 mod energy;
 mod generator;
 mod menu;
+mod mining_dimensions;
 mod pot_food;
 mod pot_loot;
 mod random_item;
@@ -472,7 +473,7 @@ fn main() -> Result<()> {
 #[tokio::main]
 async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--reload | --play] [--serve <puerto | IP:puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--reload | --play] [--serve <puerto | IP:puerto>]";
     let pot_jar = args.next().ok_or(usage)?;
     let pot_jar = (pot_jar != "--no-cooking-pot").then(|| PathBuf::from(pot_jar));
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
@@ -508,6 +509,11 @@ async fn run() -> Result<()> {
     } else {
         None
     };
+    let mining_jar = if args.next_if(|arg| arg == "--mining-dimensions").is_some() {
+        Some(PathBuf::from(args.next().ok_or(usage)?))
+    } else {
+        None
+    };
     let reload = args.next_if(|arg| arg == "--reload").is_some();
     let play = !reload && args.next_if(|arg| arg == "--play").is_some();
     let listen = match args.next() {
@@ -524,7 +530,7 @@ async fn run() -> Result<()> {
         }
         _ => return Err(usage.into()),
     };
-    if (!play && (pot_jar.is_none() || random_item_jar.is_some()))
+    if (!play && (pot_jar.is_none() || random_item_jar.is_some() || mining_jar.is_some()))
         || listen.is_none()
             && (play || bukkit_jar.is_some() || blocker_jar.is_some() || teleport_jar.is_some())
     {
@@ -536,7 +542,13 @@ async fn run() -> Result<()> {
         config.basic.allow_end = false;
         config.basic.allow_nether = false;
     }
-    let _world_lock = serve::prepare_world(&config.basic, (!play).then_some(reload))?;
+    let mining_dimensions = mining_jar
+        .as_deref()
+        .map(mining_dimensions::load)
+        .transpose()?
+        .unwrap_or_default();
+    let _world_lock =
+        serve::prepare_world(&config.basic, (!play).then_some(reload), &mining_dimensions)?;
     use pumpkin_config::chunk::ChunkConfig;
     if !play || !matches!(config.advanced.world.chunk, ChunkConfig::Anvil(_)) {
         config.advanced.world.chunk = ChunkConfig::Anvil(Default::default());
@@ -586,6 +598,7 @@ async fn run() -> Result<()> {
                 blocker: blocker_jar,
                 teleport: teleport_jar,
                 random_item: random_item_jar,
+                mining_dimensions,
                 generator: generator_jar,
             },
             listen,

@@ -1,0 +1,148 @@
+use crate::{Result, checksum::digest, jar_reader::JarReader};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    io::{Read, Seek},
+    path::Path,
+};
+use zip::ZipArchive;
+
+const NAMESPACE: &str = "everyminingdimension";
+const DIMENSIONS: [&str; 3] = [
+    "everyminingdimension:overworld_mining_dimension",
+    "everyminingdimension:nether_mining_dimension",
+    "everyminingdimension:end_mining_dimension",
+];
+
+pub fn mining_artifact() -> [&'static str; 4] {
+    let mut fields = include_str!("../worldgen-artifacts.lock").split_whitespace();
+    std::array::from_fn(|_| fields.next().expect("pinned mining dimension artifact"))
+}
+
+pub struct MiningDimension {
+    pub name: &'static str,
+    pub type_name: String,
+    pub generator: Value,
+    pub properties: DimensionProperties,
+}
+
+#[derive(Deserialize)]
+pub struct DimensionProperties {
+    pub min_y: i32,
+    pub height: i32,
+    pub logical_height: i32,
+    pub coordinate_scale: f64,
+    pub has_skylight: bool,
+    pub has_ceiling: bool,
+    pub has_ender_dragon_fight: bool,
+    pub ambient_light: f32,
+    pub infiniburn: String,
+    pub monster_spawn_light_level: i32,
+    pub monster_spawn_block_light_limit: u8,
+}
+
+#[derive(Deserialize)]
+struct Definition {
+    #[serde(rename = "type")]
+    type_name: String,
+    generator: Value,
+}
+
+pub fn mining_dimensions(jar: &Path) -> Result<Vec<MiningDimension>> {
+    let mut file = JarReader::open(jar)?;
+    if digest(&mut file)? != mining_artifact()[2] {
+        return Err(format!(
+            "{}: se esperaba el JAR original de Every Mining Dimension",
+            jar.display()
+        )
+        .into());
+    }
+    file.rewind()?;
+    let mut archive = ZipArchive::new(file)?;
+    DIMENSIONS
+        .into_iter()
+        .map(|name| {
+            let (_, path) = name.split_once(':').expect("namespaced dimension");
+            let entry = format!("data/{NAMESPACE}/dimension/{path}.json");
+            let definition: Definition = read_json(&mut archive, &entry)?;
+            let type_path = format!("{path}_type");
+            if definition.type_name != format!("{NAMESPACE}:{type_path}")
+                || definition.generator["type"] != "minecraft:flat"
+            {
+                return Err(
+                    format!("{entry}: tipo de dimensión o generador fuera del perfil").into(),
+                );
+            }
+            let entry = format!("data/{NAMESPACE}/dimension_type/{type_path}.json");
+            let properties = read_json(&mut archive, &entry)?;
+            Ok(MiningDimension {
+                name,
+                type_name: definition.type_name,
+                generator: definition.generator,
+                properties,
+            })
+        })
+        .collect()
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(
+    archive: &mut ZipArchive<impl Read + Seek>,
+    entry: &str,
+) -> Result<T> {
+    const LIMIT: u64 = 16 * 1024;
+    let mut bytes = Vec::new();
+    archive
+        .by_name(entry)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(format!("{entry}: supera el límite de {LIMIT} bytes").into());
+    }
+    serde_json::from_slice(&bytes).map_err(|error| format!("{entry}: {error}").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "set PUMPKIN_WORLDGEN_MINING_JAR to the published Every Mining Dimension 3.0.0 JAR"]
+    fn reads_original_mining_layers_and_rejects_a_changed_jar() {
+        let jar = std::env::var_os("PUMPKIN_WORLDGEN_MINING_JAR").unwrap();
+        let jar = Path::new(&jar);
+        let definitions = mining_dimensions(jar).unwrap();
+        let summary: Vec<_> = definitions
+            .iter()
+            .map(|definition| {
+                (
+                    definition.name,
+                    definition.properties.min_y,
+                    definition.properties.height,
+                    definition.generator["settings"]["layers"]
+                        .as_array()
+                        .unwrap()
+                        .last()
+                        .unwrap()["block"]
+                        .as_str()
+                        .unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (DIMENSIONS[0], -64, 384, "minecraft:grass_block"),
+                (DIMENSIONS[1], 0, 384, "minecraft:netherrack"),
+                (DIMENSIONS[2], 0, 384, "minecraft:end_stone"),
+            ]
+        );
+
+        let scratch = tempfile::tempdir().unwrap();
+        let changed = scratch.path().join("changed.jar");
+        let mut bytes = std::fs::read(jar).unwrap();
+        bytes.push(0);
+        std::fs::write(&changed, bytes).unwrap();
+        let error = mining_dimensions(&changed).err().unwrap();
+        assert!(error.to_string().contains("se esperaba el JAR original"));
+    }
+}

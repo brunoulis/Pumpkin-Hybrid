@@ -1,0 +1,296 @@
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -22,7 +22,7 @@
+ use connection_cache::{CachedBranding, CachedStatus};
+ use key_store::KeyStore;
+ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+-use pumpkin_data::dimension::Dimension;
++use pumpkin_data::{dimension::Dimension, registry::RegistryEntryData};
+ use pumpkin_util::permission::PermissionManager;
+ use pumpkin_util::text::color::NamedColor;
+ use pumpkin_world::dimension::into_level;
+@@ -67,6 +67,13 @@
+
+ use crate::data::advancement_data::AdvancementManager;
+
++/// World and Java registry data that an embedding host has already validated.
++pub struct AdditionalDimension {
++    pub dimension: Dimension,
++    pub generator: pumpkin_world::world_info::Dimension,
++    pub registry_entry: RegistryEntryData,
++}
++
+ /// Represents a Minecraft server instance.
+ #[repr(C)]
+ pub struct Server {
+@@ -101,6 +108,7 @@
+     pub worlds: ArcSwap<Vec<Arc<World>>>,
+     /// All the dimensions that exist on the server.
+     pub dimensions: Vec<Dimension>,
++    pub(crate) additional_dimension_types: Vec<RegistryEntryData>,
+     /// Assigns unique IDs to containers.
+     container_id: AtomicU32,
+     pub recipe_manager: Arc<recipe::RecipeManager>,
+@@ -157,7 +165,6 @@
+ }
+
+ impl Server {
+-    #[expect(clippy::too_many_lines)]
+     pub async fn new(
+         basic_config: BasicConfiguration,
+         advanced_config: AdvancedConfiguration,
+@@ -165,6 +172,26 @@
+         vanilla_data: VanillaData,
+         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
+     ) -> Result<Arc<Self>, WorldInfoError> {
++        Self::new_with_dimensions(
++            basic_config,
++            advanced_config,
++            telemetry_config,
++            vanilla_data,
++            plugin_loaders,
++            Vec::new(),
++        )
++        .await
++    }
++
++    #[expect(clippy::too_many_lines)]
++    pub async fn new_with_dimensions(
++        basic_config: BasicConfiguration,
++        advanced_config: AdvancedConfiguration,
++        telemetry_config: TelemetryConfig,
++        vanilla_data: VanillaData,
++        plugin_loaders: Vec<Arc<dyn PluginLoader>>,
++        additional_dimensions: Vec<AdditionalDimension>,
++    ) -> Result<Arc<Self>, WorldInfoError> {
+         let permission_manager = Arc::new(PermissionManager::new());
+         // First register the default commands. After that, plugins can put in their own.
+         let command_dispatcher = ArcSwap::from_pointee(default_dispatcher(
+@@ -180,7 +207,7 @@
+
+         let block_registry = super::block::registry::default_registry();
+
+-        let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
++        let mut level_info = match AnvilLevelInfo.read_world_info(&world_path) {
+             Ok(level_info) => {
+                 let dat_path = world_path.join(LEVEL_DAT_FILE_NAME);
+                 if dat_path.exists() {
+@@ -226,6 +253,12 @@
+             }
+         };
+
++        for additional in &additional_dimensions {
++            level_info.world_gen_settings.dimensions.insert(
++                additional.dimension.minecraft_name.to_owned(),
++                additional.generator.clone(),
++            );
++        }
+         let seed = level_info.world_gen_settings.seed;
+         let level_info = Arc::new(ArcSwap::new(Arc::new(level_info)));
+
+@@ -251,7 +284,7 @@
+
+         let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
+
+-        let dimensions = {
++        let mut dimensions = {
+             let mut dimensions = vec![Dimension::OVERWORLD];
+             if basic_config.allow_nether {
+                 dimensions.push(Dimension::THE_NETHER);
+@@ -261,6 +294,11 @@
+             }
+             dimensions
+         };
++        let mut additional_dimension_types = Vec::with_capacity(additional_dimensions.len());
++        for additional in additional_dimensions {
++            dimensions.push(additional.dimension);
++            additional_dimension_types.push(additional.registry_entry);
++        }
+         info!(
+             "Enabled dimensions: {:?}",
+             dimensions
+@@ -292,6 +330,7 @@
+             map_id: level_info.load().map_id.into(),
+             worlds: ArcSwap::from_pointee(vec![]),
+             dimensions,
++            additional_dimension_types,
+             command_dispatcher,
+             block_registry: block_registry.clone(),
+             item_registry: super::item::items::default_registry(),
+@@ -395,7 +434,17 @@
+                     .to_pretty_console()
+             );
+             let config = Arc::new(server.advanced_config.world.clone());
+-            let level = into_level(dim.clone(), &config, world_path.clone(), seed);
++            let level = if Dimension::from_name(dim.minecraft_name).is_some() {
++                into_level(dim.clone(), &config, world_path.clone(), seed)
++            } else {
++                pumpkin_world::level::Level::from_root_folder_with_settings(
++                    &config,
++                    world_path.clone(),
++                    seed,
++                    dim.clone(),
++                    Some(&server.level_info.load().world_gen_settings),
++                )
++            };
+             let world = Arc::new(World::load(
+                 level.clone(),
+                 server.level_info.clone(),
+@@ -656,8 +705,13 @@
+
+         let (world, nbt) = if let Ok(Some(data)) = self.player_data_storage.load_data(&profile.id) {
+             if let Some(dimension_key) = data.get_string("Dimension") {
+-                if let Some(dimension) = Dimension::from_name(dimension_key) {
+-                    let world = self.get_world_from_dimension(dimension);
++                if let Some(world) = self
++                    .worlds
++                    .load()
++                    .iter()
++                    .find(|world| world.dimension.minecraft_name == dimension_key)
++                    .cloned()
++                {
+                     (world, Some(data))
+                 } else {
+                     warn!("Invalid dimension key in player data: {dimension_key}");
+diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
+--- a/crates/pumpkin-core/src/lib.rs
++++ b/crates/pumpkin-core/src/lib.rs
+@@ -255,12 +255,32 @@
+         vanilla_data: VanillaData,
+         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
+     ) -> Result<Self, WorldInfoError> {
+-        let server = Server::new(
++        Self::new_with_dimensions(
+             basic_config,
+             advanced_config,
+             telemetry_config,
+             vanilla_data,
+             plugin_loaders,
++            Vec::new(),
++        )
++        .await
++    }
++
++    pub async fn new_with_dimensions(
++        basic_config: BasicConfiguration,
++        advanced_config: AdvancedConfiguration,
++        telemetry_config: TelemetryConfig,
++        vanilla_data: VanillaData,
++        plugin_loaders: Vec<Arc<dyn PluginLoader>>,
++        additional_dimensions: Vec<crate::server::AdditionalDimension>,
++    ) -> Result<Self, WorldInfoError> {
++        let server = Server::new_with_dimensions(
++            basic_config,
++            advanced_config,
++            telemetry_config,
++            vanilla_data,
++            plugin_loaders,
++            additional_dimensions,
+         )
+         .await?;
+
+diff --git a/crates/pumpkin-core/src/net/java/login/known_packs.rs b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+--- a/crates/pumpkin-core/src/net/java/login/known_packs.rs
++++ b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+@@ -11,7 +11,18 @@
+             return;
+         }
+         let version = CURRENT_MC_VERSION;
+-        let registry = pumpkin_data::registry::Registry::get_synced(version);
++        let mut registry = pumpkin_data::registry::Registry::get_synced(version);
++        if let Some(dimensions) = registry
++            .iter_mut()
++            .find(|reg| reg.registry_id == "minecraft:dimension_type")
++        {
++            dimensions.registry_entries.extend(server.additional_dimension_types.iter().map(
++                |entry| pumpkin_data::registry::RegistryEntryData {
++                    entry_id: entry.entry_id.clone(),
++                    data: entry.data.clone(),
++                },
++            ));
++        }
+         for reg in &registry {
+             if reg.registry_id == "minecraft:damage_type" {
+                 let merged = server
+diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.rs
+--- a/crates/pumpkin-world/src/level.rs
++++ b/crates/pumpkin-world/src/level.rs
+@@ -139,12 +139,23 @@
+
+ impl Level {
+     #[must_use]
+-    #[expect(clippy::too_many_lines)]
+     pub fn from_root_folder(
+         level_config: &LevelConfig,
+         root_folder: PathBuf,
+         seed: i64,
+         dimension: Dimension,
++    ) -> Arc<Self> {
++        Self::from_root_folder_with_settings(level_config, root_folder, seed, dimension, None)
++    }
++
++    #[must_use]
++    #[expect(clippy::too_many_lines)]
++    pub fn from_root_folder_with_settings(
++        level_config: &LevelConfig,
++        root_folder: PathBuf,
++        seed: i64,
++        dimension: Dimension,
++        settings: Option<&crate::world_info::WorldGenSettings>,
+     ) -> Arc<Self> {
+         let (namespace, name) = match dimension.minecraft_name.split_once(':') {
+             Some((ns, n)) => (ns, n),
+@@ -198,8 +209,16 @@
+         let mut biome_source: Option<crate::world_info::BiomeSource> = None;
+         let mut structure_overrides: Option<Vec<String>> = None;
+
+-        if let Some(wgs) = crate::world_info::data_files::read_world_gen_settings(main_folder)
+-            && let Some(dim_settings) = wgs.dimensions.get(dimension.minecraft_name)
++        let saved_settings;
++        let settings = match settings {
++            Some(settings) => Some(settings),
++            None => {
++                saved_settings = crate::world_info::data_files::read_world_gen_settings(main_folder);
++                saved_settings.as_ref()
++            }
++        };
++        if let Some(dim_settings) =
++            settings.and_then(|settings| settings.dimensions.get(dimension.minecraft_name))
+         {
+             biome_source.clone_from(&dim_settings.generator.biome_source);
+
+diff --git a/crates/pumpkin-core/src/net/java/play/confirm_teleport.rs b/crates/pumpkin-core/src/net/java/play/confirm_teleport.rs
+--- a/crates/pumpkin-core/src/net/java/play/confirm_teleport.rs
++++ b/crates/pumpkin-core/src/net/java/play/confirm_teleport.rs
+@@ -5,7 +5,7 @@
+     pub fn handle_confirm_teleport(&self, player: &Player, confirm_teleport: &SConfirmTeleport) {
+         enum TeleportResult {
+             Success,
+-            WrongId,
++            StaleId,
+             NotTeleporting,
+         }
+
+@@ -22,7 +22,7 @@
+                     *awaiting_teleport = None;
+                     TeleportResult::Success
+                 } else {
+-                    TeleportResult::WrongId
++                    TeleportResult::StaleId
+                 }
+             } else {
+                 TeleportResult::NotTeleporting
+@@ -31,9 +31,9 @@
+
+         match result {
+             TeleportResult::Success => {}
+-            TeleportResult::WrongId => {
+-                self.try_kick(&TextComponent::text("Wrong teleport id"));
+-            }
++            // A newer teleport supersedes an older request. Java 26.3 ignores
++            // the old acknowledgement while it waits for the current one.
++            TeleportResult::StaleId => {}
+             TeleportResult::NotTeleporting => {
+                 self.try_kick(&TextComponent::text(
+                     "Send Teleport confirm, but we did not teleport",

@@ -63,6 +63,24 @@ En una instancia nueva, usa el mismo host de contenido construido arriba. La pre
 
 Conecta un cliente Minecraft Java 26.3 a `127.0.0.1:25595`. El mod añade un comando del servidor y el cliente puede conectarse sin instalarlo. Desde la consola del servidor, concede el permiso de operador con `op <jugador>`. En el juego, ejecuta `/getRandomItem 3 1` con esa grafía para recibir tres objetos aleatorios. Para que CommandBlocker filtre el comando, añade `/getRandomItem` a `Commands` con `Mode: BLACKLIST` en `plugins/CommandBlocker/config.yml`. [Perfil Forge y pruebas](docs/hybrid/AOT.md#random-items-command-forge-con-plugins-bukkit)
 
+## Dimensiones mineras en Pumpkin 26.3
+
+Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.
+
+```bash
+./target/debug/pumpkin-hybrid-compat prepare-content-aot .local/mining-instance --mining-dimensions --command-blocker
+./target/debug/pumpkin-hybrid-compat check-content-aot .local/mining-instance
+./target/debug/pumpkin-hybrid-compat run-content-aot .local/mining-instance "$content_host" 25596
+```
+
+Con Minecraft Java 26.3 conectado a `127.0.0.1:25596`, usa la consola para mover al jugador. Las tres claves terminan en `overworld_mining_dimension`, `nether_mining_dimension` y `end_mining_dimension`.
+
+```text
+execute in everyminingdimension:overworld_mining_dimension run tp <jugador> 8.5 64 8.5
+```
+
+El JAR se usa para registrar y generar las dimensiones planas. Los bloques de teletransporte y las decoraciones del generador quedan pendientes. Conserva el JAR en la instancia cuando vuelvas a abrir el mundo. [Alcance de la prueba](docs/hybrid/AOT.md#dimensiones-mineras-de-every-mining-dimension)
+
 ## Piloto AOT en Pumpkin 26.3
 
 En Linux, desde este workspace y con Rust 1.100, `curl` y un enlazador C:

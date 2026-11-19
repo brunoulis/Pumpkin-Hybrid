@@ -44,7 +44,7 @@ def original_jars(template, work):
     mods = []
     for line in (WORKSPACE / "worldgen-artifacts.lock").read_text().splitlines():
         _, filename, digest, url = line.split()
-        jar = work / filename
+        jar = work / Path(filename).name
         request = Request(url, headers={"User-Agent": "Pumpkin-Hybrid/worldgen-reference"})
         with urlopen(request, timeout=60) as source, jar.open("xb") as target:
             shutil.copyfileobj(source, target)

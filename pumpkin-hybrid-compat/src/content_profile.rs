@@ -18,6 +18,7 @@ const PROFILE: &str = "Fabric 26.3 AOT";
 const NEOFORGE_PROFILE: &str = "NeoForge 26.3 AOT";
 const NEOFORGE_CLUMPS: &str = "clumps-neoforge";
 const FORGE_RANDOM_ITEM: &str = "randomitem";
+const MINING_DIMENSIONS: &str = "mining";
 const BLOCKER_CONFIG: &str = "plugins/CommandBlocker/config.yml";
 
 pub(super) struct ContentProfile {
@@ -26,6 +27,7 @@ pub(super) struct ContentProfile {
     forge_random_item: Artifact<'static>,
     fabric_api: Artifact<'static>,
     teleport: Artifact<'static>,
+    mining: Artifact<'static>,
     announcements: [Artifact<'static>; 3],
     blocker: Artifact<'static>,
 }
@@ -70,6 +72,7 @@ pub(super) struct ContentPlan {
     pub plugin: Option<PathBuf>,
     pub fabric_api: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
+    pub mining: Option<PathBuf>,
     pub random_item: Option<PathBuf>,
     pub command_blocker: Option<PathBuf>,
     pub fabric_mods: Vec<dependencies::Mod>,
@@ -109,7 +112,17 @@ impl ContentProfile {
         if forge_random_item.role != FORGE_RANDOM_ITEM {
             return Err("Rol incorrecto en forge-artifacts.lock".into());
         }
+        let [role, path, hash, url] = pumpkin_hybrid_compat::worldgen::mining_artifact();
+        if role != MINING_DIMENSIONS {
+            return Err("Rol incorrecto en worldgen-artifacts.lock".into());
+        }
         Ok(Self {
+            mining: Artifact {
+                role,
+                path,
+                hash,
+                url,
+            },
             content: [pot, tech_reborn, clumps],
             forge_random_item,
             neoforge_clumps,
@@ -138,6 +151,23 @@ impl ContentProfile {
         }
         if teleport && !found.contains_key(self.teleport.role) {
             self.teleport.install(instance)?;
+        }
+        self.install_plugins(instance, command_blocker, plugins)
+    }
+
+    pub fn install_mining(&self, instance: &Path, command_blocker: bool) -> Result<()> {
+        let found = self.installed_mods(instance)?;
+        let loader = Loader::from_mods(&found);
+        if loader != Loader::Fabric {
+            return Err(format!(
+                "{PROFILE}: la instancia contiene mods del perfil {}",
+                loader.profile()
+            )
+            .into());
+        }
+        let plugins = self.resolve_plugins(instance, None, loader)?;
+        if !found.contains_key(MINING_DIMENSIONS) {
+            self.mining.install(instance)?;
         }
         self.install_plugins(instance, command_blocker, plugins)
     }
@@ -263,6 +293,10 @@ impl ContentProfile {
         }
         let neoforge = found.remove(NEOFORGE_CLUMPS);
         let random_item = found.remove(FORGE_RANDOM_ITEM);
+        let mining = found.remove(MINING_DIMENSIONS);
+        if demo && mining.is_some() {
+            return Err("Every Mining Dimension requiere el arranque de un mundo de juego".into());
+        }
         let mut take = |role| {
             let path = found.remove(role);
             if demo && path.is_none() {
@@ -284,7 +318,7 @@ impl ContentProfile {
         let teleport = found.remove(self.teleport.role);
         let fabric_mods = dependencies::resolve(
             instance,
-            [&pot, &tech_reborn, &fabric_clumps, &teleport]
+            [&pot, &tech_reborn, &fabric_clumps, &teleport, &mining]
                 .into_iter()
                 .filter_map(|path| path.as_deref()),
         )?;
@@ -298,6 +332,7 @@ impl ContentProfile {
             fabric_api: found.remove(self.fabric_api.role),
             teleport,
             random_item,
+            mining,
             fabric_mods,
         })
     }
@@ -312,6 +347,7 @@ impl ContentProfile {
                 .chain([
                     &self.fabric_api,
                     &self.teleport,
+                    &self.mining,
                     &self.neoforge_clumps,
                     &self.forge_random_item,
                 ])

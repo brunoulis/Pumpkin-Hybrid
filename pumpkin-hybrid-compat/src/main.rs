@@ -89,21 +89,23 @@ fn execute() -> Result<()> {
         }
         #[cfg(target_os = "linux")]
         ["prepare-content-aot", instance, options @ ..] => {
-            const USAGE: &str = "Uso: prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge]";
-            let (mut blocker, mut teleport, mut neoforge, mut forge) = (false, false, false, false);
+            const USAGE: &str = "Uso: prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge | --mining-dimensions]";
+            let (mut blocker, mut teleport, mut neoforge, mut forge, mut mining) =
+                (false, false, false, false, false);
             for option in options {
                 let enabled = match *option {
                     "--command-blocker" => &mut blocker,
                     "--teleport-commands" => &mut teleport,
                     "--neoforge" => &mut neoforge,
                     "--forge" => &mut forge,
+                    "--mining-dimensions" => &mut mining,
                     _ => return Err(USAGE.into()),
                 };
                 if std::mem::replace(enabled, true) {
                     return Err(USAGE.into());
                 }
             }
-            if u8::from(neoforge) + u8::from(forge) + u8::from(teleport) > 1 {
+            if u8::from(neoforge) + u8::from(forge) + u8::from(teleport) + u8::from(mining) > 1 {
                 return Err(USAGE.into());
             }
             let profile = content_profile::ContentProfile::load()?;
@@ -112,6 +114,8 @@ fn execute() -> Result<()> {
                 profile.install_neoforge(instance, blocker)?;
             } else if forge {
                 profile.install_forge(instance, blocker)?;
+            } else if mining {
+                profile.install_mining(instance, blocker)?;
             } else {
                 profile.install(instance, blocker, teleport)?;
             }
@@ -159,6 +163,7 @@ fn execute() -> Result<()> {
                 ("Clumps", &plan.clumps),
                 ("Bukkit", &plan.plugin),
                 ("Random Items Command", &plan.random_item),
+                ("Every Mining Dimension", &plan.mining),
             ] {
                 if let Some(path) = path {
                     println!("{role}  {}", path.display());
@@ -220,6 +225,9 @@ fn execute() -> Result<()> {
             }
             if let Some(random_item) = plan.random_item {
                 process.arg("--randomitem").arg(random_item);
+            }
+            if let Some(mining) = plan.mining {
+                process.arg("--mining-dimensions").arg(mining);
             }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);
@@ -360,7 +368,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge | --mining-dimensions] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }

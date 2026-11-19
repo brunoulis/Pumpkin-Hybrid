@@ -9,6 +9,7 @@ El perfil Fabric verificado usa Minecraft Java 26.3, Fabric Loader 0.20.1 en el 
 | Random Items Command Forge 1.1 | `/getRandomItem` con permisos, límites, entrega de ítems y persistencia de inventario junto a CommandBlocker. [Pruebas](AOT.md#random-items-command-forge-con-plugins-bukkit) | API general de Forge y registros de contenido agregado por otros mods. |
 | Farmer’s Delight Refabricated 3.6.30 | Olla, menú, arroz, sidra de manzana, experiencia, comparador y guardado. [Pruebas](AOT.md#sidra-de-manzana-de-farmers-delight) | El resto del contenido, el recetario y automatización del inventario. |
 | Tech Reborn 6.2.1 | Generador de combustible, depósito de baja tensión, batería roja, cable de estaño y control de salida por redstone. [Pruebas](AOT.md#control-de-redstone-de-energía-de-tech-reborn) | Otras máquinas y cables, y el resto de los controles de RebornCore. |
+| Every Mining Dimension Fabric 3.0.0 | Las tres dimensiones planas cargan desde el JAR. Un cliente Java 26.3 comprobó el terreno, la transición entre mundos y el guardado. [Prueba](AOT.md#dimensiones-mineras-de-every-mining-dimension) | Bloques de teletransporte, entrypoint Java, decoración y comportamiento ambiental completo. |
 | Teleport Commands 1.3.5 | `/worldspawn`, `/sethome` y `/home` con permisos y persistencia. [Pruebas](AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido) | Cobertura del resto de comandos y APIs dinámicas. |
 | HNoJoinMessage 1.0.0 y NoJoinLeaveMessages 1.0 | Callbacks de entrada y salida en dos plugins Bukkit de anuncios. [Pruebas](AOT.md#descubrimiento-de-plugins-bukkit-por-descriptor) | API general de Bukkit, dependencias entre plugins y puntos de entrada de Paper. |
 | SimpleJoinMessages 1.0 | Avisos de entrada y salida con nombre y colores. [Pruebas](AOT.md#avisos-personalizados-con-simplejoinmessages) | Otros métodos de composición de texto y APIs dinámicas. |
@@ -16,7 +17,7 @@ El perfil Fabric verificado usa Minecraft Java 26.3, Fabric Loader 0.20.1 en el 
 
 La cobertura de Fabric y Bukkit es parcial. Los perfiles nativos de NeoForge y Forge cubren Clumps y Random Items Command, respectivamente. Arclight 1.21.1 con NeoForge sirve de referencia Java para Clumps, Farmer’s Delight, Create y LuckPerms. Paper y PatchBukkit sirven de referencia Java para el comportamiento de plugins. [Resultados de referencia](REFERENCE.md) · [Referencia PatchBukkit](NATIVE.md)
 
-Every Mining Dimension 3.0.0 y Nullscape 2.0.1 tienen pruebas reproducibles en Fabric 26.3 sobre Java. La carga de esos JAR y de sus dimensiones en Pumpkin queda pendiente. [Resultados de dimensiones](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
+Nullscape 2.0.1 tiene una prueba reproducible en Fabric 26.3 sobre Java. El perfil nativo todavía necesita los ajustes de ruido y biomas del End. [Referencia de generación](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
 
 El arranque de juego acepta subconjuntos de este perfil. La preparación de la demostración instala el conjunto completo. [Selección de extensiones](AOT.md#selección-de-extensiones-por-instancia)
 

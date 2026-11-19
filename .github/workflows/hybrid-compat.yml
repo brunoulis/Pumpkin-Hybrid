@@ -44,6 +44,10 @@ jobs:
           target/debug/pumpkin-hybrid-compat prepare-content-aot "$forge" --forge --command-blocker
           PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$forge"
 
+          mining="$RUNNER_TEMP/pumpkin-hybrid-mining"
+          target/debug/pumpkin-hybrid-compat prepare-content-aot "$mining" --mining-dimensions
+          PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$mining"
+
           for artifact_role in announcements simple-join-messages fabric-api; do
             read -r role path checksum url < <(awk -v role="$artifact_role" '$1 == role' content-artifacts.lock)
             destination="$RUNNER_TEMP/${path##*/}"
@@ -71,4 +75,5 @@ jobs:
           export PUMPKIN_AOT_FARMERS_JAR="$(artifact_path farmers-delight content-artifacts.lock)"
           export PUMPKIN_AOT_TECH_REBORN_JAR="$(artifact_path tech-reborn content-artifacts.lock)"
           export PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR="$forge/$(awk '$1 == "randomitem" { print $2 }' forge-artifacts.lock)"
+          export PUMPKIN_WORLDGEN_MINING_JAR="$mining/$(awk '$1 == "mining" { print $2 }' worldgen-artifacts.lock)"
           cargo +1.100.0 test --locked --workspace -- --include-ignored

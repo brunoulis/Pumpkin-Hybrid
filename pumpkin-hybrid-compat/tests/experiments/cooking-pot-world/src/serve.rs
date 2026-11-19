@@ -2,6 +2,7 @@ use pumpkin_config::{BasicConfiguration, PumpkinConfig};
 use pumpkin_core::block::entities::dynamic_block_entity_ids;
 use pumpkin_core::data::VanillaData;
 use pumpkin_core::plugin::loader::PluginLoader;
+use pumpkin_core::server::AdditionalDimension;
 use pumpkin_core::world::{BlockFlags, World};
 use pumpkin_core::{PumpkinServer, net::java::install_fabric_registry_payload};
 use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
@@ -35,19 +36,25 @@ pub struct Extensions {
     pub blocker: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
     pub random_item: Option<PathBuf>,
+    pub mining_dimensions: Vec<AdditionalDimension>,
     pub generator: Option<PathBuf>,
 }
 
 const WORLD_PROFILE: &str = ".pumpkin-hybrid-fabric-26.3";
-const WORLD_MODS: [&str; 3] = ["farmers-delight", "tech-reborn", "clumps"];
+const WORLD_MODS: [&str; 4] = [
+    "farmers-delight",
+    "tech-reborn",
+    "clumps",
+    "everyminingdimension",
+];
 
-fn save_world_mods(world: &Path, selected: [bool; 3]) -> Result<()> {
+fn save_world_mods(world: &Path, selected: [bool; 4]) -> Result<()> {
     let marker = world.join(WORLD_PROFILE);
     let previous = fs::read_to_string(&marker)?;
-    let mut required = [false; 3];
+    let mut required = [false; 4];
     if previous.is_empty() {
         // Empty markers on saved worlds predate selectable mods and imply the full profile.
-        required.fill(world.join("level.dat").try_exists()?);
+        required[..3].fill(world.join("level.dat").try_exists()?);
     } else {
         let mut lines = previous.lines();
         if lines.next() != Some("v1") {
@@ -136,7 +143,11 @@ impl Listen {
     }
 }
 
-pub fn prepare_world(config: &BasicConfiguration, demo_reload: Option<bool>) -> Result<File> {
+pub fn prepare_world(
+    config: &BasicConfiguration,
+    demo_reload: Option<bool>,
+    additional: &[AdditionalDimension],
+) -> Result<File> {
     let world = config.get_world_path();
     fs::create_dir_all(&world)?;
     let path = world.join(".pumpkin-hybrid.lock");
@@ -159,7 +170,7 @@ pub fn prepare_world(config: &BasicConfiguration, demo_reload: Option<bool>) -> 
             return Err(format!("{}: {error}", path.display()).into());
         }
     }
-    check_anvil_world(&world, config)?;
+    check_anvil_world(&world, config, additional)?;
     let has_level = world.join("level.dat").try_exists()?;
     let profile = world.join(WORLD_PROFILE);
     let owned = profile.try_exists()?;
@@ -196,7 +207,11 @@ pub fn stop_on_signal() -> Result<()> {
     Ok(())
 }
 
-fn check_anvil_world(world: &Path, config: &BasicConfiguration) -> Result<()> {
+fn check_anvil_world(
+    world: &Path,
+    config: &BasicConfiguration,
+    additional: &[AdditionalDimension],
+) -> Result<()> {
     let has_level = world.join("level.dat").try_exists()?;
     if !has_level
         && (world.join("level.dat_old").try_exists()?
@@ -222,30 +237,44 @@ fn check_anvil_world(world: &Path, config: &BasicConfiguration) -> Result<()> {
         } else {
             canonical
         };
-        for storage in ["region", "entities"] {
-            let folder = dimension.join(storage);
-            let entries = match fs::read_dir(&folder) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Err(error) => return Err(format!("{}: {error}", folder.display()).into()),
+        check_dimension_regions(world, &dimension, has_level)?;
+    }
+    for entry in additional {
+        let (namespace, name) = entry
+            .dimension
+            .minecraft_name
+            .split_once(':')
+            .ok_or("Nombre de dimensión sin namespace")?;
+        let dimension = world.join("dimensions").join(namespace).join(name);
+        check_dimension_regions(world, &dimension, has_level)?;
+    }
+    Ok(())
+}
+
+fn check_dimension_regions(world: &Path, dimension: &Path, has_level: bool) -> Result<()> {
+    for storage in ["region", "entities"] {
+        let folder = dimension.join(storage);
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", folder.display()).into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Some((_, format)) = entry.file_name().to_str().and_then(parse_region_file_name)
+            else {
+                continue;
             };
-            for entry in entries {
-                let entry = entry?;
-                let Some((_, format)) = entry.file_name().to_str().and_then(parse_region_file_name)
-                else {
-                    continue;
-                };
-                if format != RegionFormat::Anvil {
-                    return Err(format!(
-                        "{}: formato {}. El perfil Fabric 26.3 abre mundos Anvil.",
-                        entry.path().display(),
-                        format.name()
-                    )
-                    .into());
-                }
-                if !has_level {
-                    return Err(missing_level(world));
-                }
+            if format != RegionFormat::Anvil {
+                return Err(format!(
+                    "{}: formato {}. El perfil Fabric 26.3 abre mundos Anvil.",
+                    entry.path().display(),
+                    format.name()
+                )
+                .into());
+            }
+            if !has_level {
+                return Err(missing_level(world));
             }
         }
     }
@@ -334,7 +363,12 @@ pub async fn run(
     if demo.is_none() {
         save_world_mods(
             &config.basic.get_world_path(),
-            [has_cooking_pot, has_generator, has_clumps],
+            [
+                has_cooking_pot,
+                has_generator,
+                has_clumps,
+                !extensions.mining_dimensions.is_empty(),
+            ],
         )?;
     }
 
@@ -343,7 +377,7 @@ pub async fn run(
     config.advanced.networking.lan_broadcast.enabled = false;
     config.advanced.networking.management.enabled = false;
     config.telemetry.enabled = false;
-    let app = PumpkinServer::new(
+    let app = PumpkinServer::new_with_dimensions(
         config.basic,
         config.advanced,
         config.telemetry,
@@ -353,6 +387,7 @@ pub async fn run(
             .cloned()
             .map(|loader| loader as Arc<dyn PluginLoader>)
             .collect(),
+        extensions.mining_dimensions,
     )
     .await?;
     for loader in loaders {
@@ -525,10 +560,10 @@ mod tests {
         fs::write(overworld.join("r.0.0.mca"), b"anvil").unwrap();
         let foreign = nether.join("r.0.0.pump");
         fs::write(&foreign, b"pump").unwrap();
-        check_anvil_world(world.path(), &config).unwrap();
+        check_anvil_world(world.path(), &config, &[]).unwrap();
 
         config.allow_nether = true;
-        let error = check_anvil_world(world.path(), &config)
+        let error = check_anvil_world(world.path(), &config, &[])
             .unwrap_err()
             .to_string();
         assert!(error.contains("r.0.0.pump: formato pump"), "{error}");
@@ -537,7 +572,7 @@ mod tests {
         config.allow_nether = false;
         let legacy = overworld.join("r.-1.1.linear");
         fs::write(&legacy, b"linear").unwrap();
-        let error = check_anvil_world(world.path(), &config)
+        let error = check_anvil_world(world.path(), &config, &[])
             .unwrap_err()
             .to_string();
         assert!(error.contains("r.-1.1.linear: formato linear"), "{error}");
@@ -551,13 +586,15 @@ mod tests {
             default_level_name: world.path().display().to_string(),
             ..Default::default()
         };
-        let first = prepare_world(&config, None).unwrap();
+        let first = prepare_world(&config, None, &[]).unwrap();
         fs::write(world.path().join("level.dat"), b"metadata").unwrap();
-        let error = prepare_world(&config, Some(true)).unwrap_err().to_string();
+        let error = prepare_world(&config, Some(true), &[])
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("el mundo ya está abierto"), "{error}");
         drop(first);
-        assert!(prepare_world(&config, None).is_ok());
-        assert!(prepare_world(&config, Some(true)).is_err());
+        assert!(prepare_world(&config, None, &[]).is_ok());
+        assert!(prepare_world(&config, Some(true), &[]).is_err());
     }
 
     #[test]
@@ -565,27 +602,37 @@ mod tests {
         let world = tempfile::tempdir().unwrap();
         let marker = world.path().join(WORLD_PROFILE);
         File::create_new(&marker).unwrap();
-        save_world_mods(world.path(), [false; 3]).unwrap();
+        save_world_mods(world.path(), [false; 4]).unwrap();
         assert_eq!(fs::read_to_string(&marker).unwrap(), "v1\n");
         fs::write(world.path().join("level.dat"), b"metadata").unwrap();
-        save_world_mods(world.path(), [false, true, false]).unwrap();
-        let error = save_world_mods(world.path(), [false, false, true])
+        save_world_mods(world.path(), [false, true, false, false]).unwrap();
+        let error = save_world_mods(world.path(), [false, false, true, false])
             .unwrap_err()
             .to_string();
         assert!(error.contains("falta el JAR de tech-reborn"), "{error}");
         assert_eq!(fs::read_to_string(&marker).unwrap(), "v1\ntech-reborn\n");
-        save_world_mods(world.path(), [true, true, true]).unwrap();
+        save_world_mods(world.path(), [true, true, true, false]).unwrap();
         let full = fs::read_to_string(&marker).unwrap();
         assert_eq!(full, "v1\nfarmers-delight\ntech-reborn\nclumps\n");
 
         fs::write(&marker, "").unwrap();
-        let legacy = save_world_mods(world.path(), [true, true, false])
+        let legacy = save_world_mods(world.path(), [true, true, false, false])
             .unwrap_err()
             .to_string();
         assert!(legacy.contains("falta el JAR de clumps"), "{legacy}");
         assert_eq!(fs::read_to_string(&marker).unwrap(), "");
-        save_world_mods(world.path(), [true, true, true]).unwrap();
+        save_world_mods(world.path(), [true, true, true, false]).unwrap();
         assert_eq!(fs::read_to_string(&marker).unwrap(), full);
+        save_world_mods(world.path(), [true; 4]).unwrap();
+        let with_mining = fs::read_to_string(&marker).unwrap();
+        let error = save_world_mods(world.path(), [true, true, true, false])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("falta el JAR de everyminingdimension"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&marker).unwrap(), with_mining);
     }
 
     #[test]
@@ -596,7 +643,7 @@ mod tests {
         fs::create_dir(&region).unwrap();
         let chunk = region.join("r.0.0.mca");
         fs::write(&chunk, b"existing terrain").unwrap();
-        let error = check_anvil_world(world.path(), &config)
+        let error = check_anvil_world(world.path(), &config, &[])
             .unwrap_err()
             .to_string();
         assert!(error.contains("falta level.dat"), "{error}");
@@ -612,7 +659,7 @@ mod tests {
             ..Default::default()
         };
         fs::write(world.path().join("level.dat"), b"foreign metadata").unwrap();
-        let error = prepare_world(&config, None).unwrap_err().to_string();
+        let error = prepare_world(&config, None, &[]).unwrap_err().to_string();
         assert!(error.contains("mundo externo al perfil"), "{error}");
         assert_eq!(
             fs::read(world.path().join("level.dat")).unwrap(),

@@ -8,4 +8,7 @@ pub mod fabric_sync;
 #[cfg(target_os = "linux")]
 pub mod jar_reader;
 
+#[cfg(target_os = "linux")]
+pub mod worldgen;
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

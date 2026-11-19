@@ -354,4 +354,4 @@ python3 benchmarks/dimension_mods.py \
 
 La plantilla aporta el lanzador y las bibliotecas de Fabric, `server.properties`, `eula.txt` y el JAR fijado de Fabric API en `mods/`. El banco crea sus propios mundos y deja los logs de los arranques en el directorio de trabajo.
 
-En Pumpkin, `check-content-aot` identificó ambos mods pero rechazó sus JAR como extensiones fuera del perfil. Una copia del mundo generado por Fabric también se rechazó antes de abrirlo, porque el arranque normal exige un mundo del perfil híbrido. Los resultados de juego de esta sección corresponden a Fabric sobre Java. Quedan las transiciones de jugador y el comportamiento de los bloques de teletransporte.
+Los resultados de juego de esta sección corresponden a Fabric sobre Java. El host de contenido posterior genera las tres dimensiones mineras en mundos propios. Nullscape y la importación directa de este guardado de Fabric quedan pendientes. [Prueba nativa de las dimensiones mineras](AOT.md#dimensiones-mineras-de-every-mining-dimension)
