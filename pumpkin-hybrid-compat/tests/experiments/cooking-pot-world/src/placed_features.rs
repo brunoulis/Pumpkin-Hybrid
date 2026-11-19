@@ -4,7 +4,7 @@ use std::{
 };
 
 use pumpkin_data::{
-    Block, BlockDirection,
+    Block, BlockDirection, BlockId,
     configured_feature::ConfiguredFeature as ConfiguredKey,
     dynamic_tag,
     placed_feature::PlacedFeature as Key,
@@ -15,37 +15,48 @@ use pumpkin_hybrid_compat::{
     checksum::digest,
     worldgen::{
         BlockSet, ColumnDirection, FabricConfiguredFeature, FabricPlacedFeature, FeatureDefinition,
-        FeaturePredicate, FeatureSource, HeightRange, PlacedDefinition, Placement, StateProvider,
+        FeaturePredicate, FeatureSource, GeodeDefinition, HeightRange, MaterialBlock,
+        NoiseNormalization, NoiseParameters, PlacedDefinition, Placement, StateProvider,
         VerticalAnchor,
     },
 };
 use pumpkin_util::{
     math::{int_provider::IntProvider, pool::Weighted, vector3::Vector3},
+    noise::perlin::{NoiseNormalization as EngineNormalization, NormalNoise, NormalNoiseOptions},
+    random::legacy_rand::LegacyRand,
     y_offset::{AboveBottom, Absolute, BelowTop, YOffset},
 };
-use pumpkin_world::generation::{
-    block_predicate::{
-        BlockPredicate, MatchingBlockTagPredicate, MatchingBlocksBlockPredicate,
-        MatchingBlocksWrapper, OffsetBlocksBlockPredicate,
-    },
-    block_state_provider::{BlockStateProvider, SimpleStateProvider, WeightedBlockStateProvider},
-    feature::{
-        configured_features::{CONFIGURED_FEATURES, ConfiguredFeature},
-        features::{
-            block_column::{BlockColumnFeature, Layer},
-            chorus_plant::ChorusPlantFeature,
-            simple_block::SimpleBlockFeature,
-            vegetation_patch::VegetationPatchFeature,
+use pumpkin_world::{
+    block::BlockStateCodec,
+    generation::{
+        block_predicate::{
+            BlockPredicate, MatchingBlockTagPredicate, MatchingBlocksBlockPredicate,
+            MatchingBlocksWrapper, OffsetBlocksBlockPredicate,
         },
-        placed_features::{
-            BiomePlacementModifier, BlockFilterPlacementModifier,
-            CountOnEveryLayerPlacementModifier, CountPlacementModifier, Feature,
-            HeightRangePlacementModifier, PlacedFeature, PlacementModifier,
-            RarityFilterPlacementModifier, SquarePlacementModifier,
-            install_placed_feature_overrides,
+        block_state_provider::{
+            BlockStateProvider, DatapackNoiseBlockStateProvider, DatapackSlowPalette,
+            SimpleStateProvider, WeightedBlockStateProvider,
         },
+        feature::{
+            configured_features::{CONFIGURED_FEATURES, ConfiguredFeature},
+            features::{
+                block_column::{BlockColumnFeature, Layer},
+                chorus_plant::ChorusPlantFeature,
+                geode::GeodeFeature,
+                simple_block::SimpleBlockFeature,
+                spring_feature::BlockWrapper,
+                vegetation_patch::VegetationPatchFeature,
+            },
+            placed_features::{
+                BiomePlacementModifier, BlockFilterPlacementModifier,
+                CountOnEveryLayerPlacementModifier, CountPlacementModifier, Feature,
+                HeightRangePlacementModifier, PlacedFeature, PlacementModifier,
+                RarityFilterPlacementModifier, SquarePlacementModifier,
+                install_placed_feature_overrides,
+            },
+        },
+        height_provider::{HeightProvider, TrapezoidHeightProvider, UniformHeightProvider},
     },
-    height_provider::{HeightProvider, TrapezoidHeightProvider, UniformHeightProvider},
 };
 
 fn vertical_anchor(anchor: VerticalAnchor) -> YOffset {
@@ -102,11 +113,7 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
     })
 }
 
-fn tag_predicate(
-    tag: &str,
-    offset: OffsetBlocksBlockPredicate,
-    sources: &mut String,
-) -> Result<BlockPredicate> {
+fn tag_members(tag: &str, sources: &mut String) -> Result<(&'static [u16], Vec<u16>)> {
     let ids = get_tag_ids(RegistryKey::Block, tag);
     let dynamic = dynamic_tag::with_ids(RegistryKey::Block, tag, <[u16]>::to_vec);
     if ids.is_none() && dynamic.is_none() {
@@ -122,6 +129,15 @@ fn tag_predicate(
     members.dedup();
     let bytes = serde_json::to_vec(&members)?;
     sources.push_str(&digest(bytes.as_slice())?);
+    Ok((ids, members))
+}
+
+fn tag_predicate(
+    tag: &str,
+    offset: OffsetBlocksBlockPredicate,
+    sources: &mut String,
+) -> Result<BlockPredicate> {
+    let (ids, _) = tag_members(tag, sources)?;
     let names = get_tag_values(RegistryKey::Block, tag).unwrap_or_default();
     Ok(BlockPredicate::MatchingBlockTag(
         MatchingBlockTagPredicate {
@@ -193,6 +209,152 @@ fn state_provider(provider: &StateProvider) -> Result<BlockStateProvider> {
                     .collect::<Result<_>>()?,
             })
         }
+        StateProvider::Noise {
+            seed,
+            noise,
+            scale,
+            states,
+        } => cached_noise_provider(*seed, noise, *scale, states, None)?,
+        StateProvider::DualNoise {
+            seed,
+            noise,
+            scale,
+            states,
+            variety,
+            slow_noise,
+            slow_scale,
+        } => cached_noise_provider(
+            *seed,
+            noise,
+            *scale,
+            states,
+            Some(DatapackSlowPalette {
+                noise: seed_noise(*seed, slow_noise),
+                scale: *slow_scale,
+                min: variety.min_inclusive,
+                max: variety.max_inclusive,
+            }),
+        )?,
+    })
+}
+
+fn seed_noise(seed: i64, settings: &NoiseParameters) -> NormalNoise {
+    let amplitudes;
+    let modifiers = if settings.amplitude_modifiers.is_empty() {
+        amplitudes = vec![1.0; usize::from(settings.octave_count)];
+        amplitudes.as_slice()
+    } else {
+        &settings.amplitude_modifiers
+    };
+    NormalNoise::with_options(
+        &mut LegacyRand::from_seed(seed as u64),
+        settings.base_octave,
+        modifiers,
+        NormalNoiseOptions {
+            base_amplitude: settings.base_amplitude,
+            normalization: match settings.normalize {
+                NoiseNormalization::Enabled(true) => EngineNormalization::Enabled,
+                NoiseNormalization::Enabled(false) => EngineNormalization::Disabled,
+                NoiseNormalization::Mode(_) => EngineNormalization::Legacy,
+            },
+        },
+    )
+}
+
+fn cached_noise_provider(
+    seed: i64,
+    noise: &NoiseParameters,
+    scale: f32,
+    states: &[MaterialBlock],
+    palette: Option<DatapackSlowPalette>,
+) -> Result<BlockStateProvider> {
+    Ok(BlockStateProvider::DatapackNoise(Box::new(
+        DatapackNoiseBlockStateProvider {
+            fast: seed_noise(seed, noise),
+            scale,
+            states: states
+                .iter()
+                .cloned()
+                .map(super::material::block_state)
+                .collect::<Result<_>>()?,
+            palette,
+        },
+    )))
+}
+
+fn geode_blocks(blocks: &BlockSet, sources: &mut String) -> Result<BlockWrapper> {
+    let block = |id: &str| {
+        Block::from_name(id)
+            .map(|entry| entry.name.to_owned())
+            .ok_or_else(|| format!("bloque {id} desconocido"))
+    };
+    Ok(match blocks {
+        BlockSet::One(id) if id.starts_with('#') => {
+            let (_, members) = tag_members(&id[1..], sources)?;
+            BlockWrapper::Multi(
+                members
+                    .into_iter()
+                    .map(|id| {
+                        BlockId::from_raw(id)
+                            .map(|entry| entry.to_block().name.to_owned())
+                            .ok_or("ID inválido en etiqueta de geoda")
+                    })
+                    .collect::<std::result::Result<_, _>>()?,
+            )
+        }
+        BlockSet::One(id) => BlockWrapper::Single(block(id)?),
+        BlockSet::Many(ids) => BlockWrapper::Multi(
+            ids.iter()
+                .map(|id| block(id))
+                .collect::<std::result::Result<_, _>>()?,
+        ),
+    })
+}
+
+fn geode(definition: &GeodeDefinition, sources: &mut String) -> Result<GeodeFeature> {
+    let blocks = &definition.blocks;
+    let inner_placements = blocks
+        .inner_placements
+        .iter()
+        .cloned()
+        .map(|value| {
+            let block = Block::from_state_id(super::material::block_state(value.clone())?.id);
+            let properties = match value {
+                MaterialBlock::Name(_) => None,
+                MaterialBlock::State { properties, .. } => Some(properties.into_iter().collect()),
+            };
+            Ok(BlockStateCodec {
+                name: block,
+                properties,
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(GeodeFeature {
+        filling_provider: state_provider(&blocks.filling_provider)?,
+        inner_layer_provider: state_provider(&blocks.inner_layer_provider)?,
+        alternate_inner_layer_provider: state_provider(&blocks.alternate_inner_layer_provider)?,
+        middle_layer_provider: state_provider(&blocks.middle_layer_provider)?,
+        outer_layer_provider: state_provider(&blocks.outer_layer_provider)?,
+        inner_placements,
+        cannot_replace: geode_blocks(&blocks.cannot_replace, sources)?,
+        invalid_blocks: geode_blocks(&blocks.invalid_blocks, sources)?,
+        filling: definition.layers.filling,
+        inner_layer: definition.layers.inner_layer,
+        middle_layer: definition.layers.middle_layer,
+        outer_layer: definition.layers.outer_layer,
+        generate_crack_chance: definition.crack.generate_crack_chance,
+        base_crack_size: definition.crack.base_crack_size,
+        crack_point_offset: definition.crack.crack_point_offset,
+        use_potential_placements_chance: definition.use_potential_placements_chance,
+        use_alternate_layer0_chance: definition.use_alternate_layer0_chance,
+        placements_require_layer0_alternate: definition.placements_require_layer0_alternate,
+        outer_wall_distance: definition.outer_wall_distance.clone(),
+        distribution_points: definition.distribution_points.clone(),
+        point_offset: definition.point_offset.clone(),
+        min_gen_offset: definition.min_gen_offset,
+        max_gen_offset: definition.max_gen_offset,
+        noise_multiplier: definition.noise_multiplier,
+        invalid_blocks_threshold: definition.invalid_blocks_threshold,
     })
 }
 
@@ -254,6 +416,9 @@ impl Compiler<'_> {
     ) -> Result<ConfiguredFeature> {
         Ok(match definition {
             FeatureDefinition::ChorusPlant {} => ConfiguredFeature::ChorusPlant(ChorusPlantFeature),
+            FeatureDefinition::Geode(definition) => {
+                ConfiguredFeature::Geode(Box::new(geode(definition, sources)?))
+            }
             FeatureDefinition::NoOp {} => ConfiguredFeature::NoOp,
             FeatureDefinition::SimpleBlock {
                 to_place,

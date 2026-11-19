@@ -1,0 +1,126 @@
+diff --git a/crates/pumpkin-world/src/generation/block_state_provider.rs b/crates/pumpkin-world/src/generation/block_state_provider.rs
+--- a/crates/pumpkin-world/src/generation/block_state_provider.rs
++++ b/crates/pumpkin-world/src/generation/block_state_provider.rs
+@@ -8,4 +8,5 @@
+         position::BlockPos,
+     },
++    noise::perlin::{Noise, NormalNoise},
+     random::{RandomGenerator, RandomImpl, legacy_rand::LegacyRand},
+ };
+@@ -22,4 +23,5 @@
+     NoiseProvider(NoiseBlockStateProvider),
+     DualNoise(DualNoiseBlockStateProvider),
++    DatapackNoise(Box<DatapackNoiseBlockStateProvider>),
+     Pillar(PillarBlockStateProvider),
+     RandomizedInt(RandomizedIntBlockStateProvider),
+@@ -39,4 +41,5 @@
+             Self::Weighted(provider) => Some(provider.get(random)),
+             Self::DualNoise(provider) => Some(provider.get(pos)),
++            Self::DatapackNoise(provider) => Some(provider.get(pos)),
+             Self::Pillar(provider) => Some(provider.get_with_random(random, pos)),
+             Self::RandomizedInt(provider) => provider.get_for_bonemeal(random, pos),
+@@ -57,4 +60,5 @@
+             Self::NoiseProvider(provider) => provider.get(pos),
+             Self::DualNoise(provider) => provider.get(pos),
++            Self::DatapackNoise(provider) => provider.get(pos),
+             Self::Pillar(provider) => provider.get_with_random(random, pos),
+             Self::RandomizedInt(provider) => provider.get_state_for_world(world, random, pos),
+@@ -86,4 +90,5 @@
+             Self::Weighted(provider) => provider.get(random),
+             Self::DualNoise(provider) => provider.get(pos),
++            Self::DatapackNoise(provider) => provider.get(pos),
+             Self::Pillar(provider) => provider.get_with_random(random, pos),
+             Self::RandomizedInt(provider) => provider.get(random, pos, chunk, block_registry),
+@@ -276,4 +281,58 @@
+ }
+
++pub struct DatapackNoiseBlockStateProvider {
++    pub fast: NormalNoise,
++    pub scale: f32,
++    pub states: Vec<&'static BlockState>,
++    pub palette: Option<DatapackSlowPalette>,
++}
++
++pub struct DatapackSlowPalette {
++    pub noise: NormalNoise,
++    pub scale: f32,
++    pub min: u8,
++    pub max: u8,
++}
++
++impl DatapackNoiseBlockStateProvider {
++    fn get(&self, pos: BlockPos) -> &'static BlockState {
++        let scale = f64::from(self.scale);
++        let value = self.fast.get(
++            f64::from(pos.0.x) * scale,
++            f64::from(pos.0.y) * scale,
++            f64::from(pos.0.z) * scale,
++        );
++        if let Some(palette) = &self.palette {
++            let count = clamped_map(
++                f64::from(palette.sample(pos)),
++                -1.0,
++                1.0,
++                f64::from(palette.min),
++                f64::from(palette.max) + 1.0,
++            ) as usize;
++            let index = Self::index(value, count) as i32;
++            // Only the selected entry affects the result of the slow palette lookup.
++            let palette_value = palette.sample(pos.add(index * 54545, 0, index * 34234));
++            self.states[Self::index(palette_value, self.states.len())]
++        } else {
++            self.states[Self::index(value, self.states.len())]
++        }
++    }
++
++    fn index(value: f32, len: usize) -> usize {
++        (((1.0 + value) / 2.0).clamp(0.0, 0.9999) * len as f32) as usize
++    }
++}
++
++impl DatapackSlowPalette {
++    fn sample(&self, pos: BlockPos) -> f32 {
++        self.noise.get(
++            f64::from(pos.0.x as f32 * self.scale),
++            f64::from(pos.0.y as f32 * self.scale),
++            f64::from(pos.0.z as f32 * self.scale),
++        )
++    }
++}
++
+ pub struct DualNoiseBlockStateProvider {
+     pub base: NoiseBlockStateProvider,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/geode.rs b/crates/pumpkin-world/src/generation/feature/features/geode.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/geode.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/geode.rs
+@@ -11,5 +11,5 @@
+     block::BlockStateCodec, generation::proto_chunk::GenerationCache, world::WorldPortalExt,
+ };
+-use pumpkin_util::random::RandomImpl;
++use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
+ use std::cmp::Ordering;
+
+@@ -103,5 +103,7 @@
+         let origin = pos;
+         let num_points = self.distribution_points.get(random);
+-        let noise = NormalNoise::create(random, -4, &[1.0]);
++        let mut world_random =
++            RandomGenerator::Legacy(LegacyRand::from_seed(chunk.get_center_chunk().world_seed));
++        let noise = NormalNoise::create(&mut world_random, -4, &[1.0]);
+
+         // Precompute sets of raw block ids for fast lookups
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -140,4 +140,5 @@
+     pub default_block: &'static BlockState,
+     biome_mixer_seed: i64,
++    pub(crate) world_seed: u64,
+     pub(crate) flat_block_map: Vec<BlockStateId>,
+     pub flat_biome_map: Box<[u8]>,
+@@ -249,4 +250,5 @@
+             default_block,
+             biome_mixer_seed,
++            world_seed: generator.seed(),
+             flat_block_map: Vec::new(),
+             flat_biome_map: vec![

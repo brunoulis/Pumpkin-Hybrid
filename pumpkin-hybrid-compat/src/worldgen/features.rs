@@ -1,6 +1,6 @@
 use super::{
     MaterialBlock,
-    density::resource_id,
+    density::{NoiseParameters, resource_id},
     fabric::{Placement, validate_placement},
 };
 use crate::Result;
@@ -10,6 +10,9 @@ use pumpkin_util::math::{
     vertical_surface_type::VerticalSurfaceType,
 };
 use serde::Deserialize;
+
+mod geode;
+pub use geode::GeodeDefinition;
 
 pub struct FabricConfiguredFeature {
     pub definition: FeatureDefinition,
@@ -21,6 +24,8 @@ pub struct FabricConfiguredFeature {
 pub enum FeatureDefinition {
     #[serde(rename = "minecraft:chorus_plant", alias = "chorus_plant")]
     ChorusPlant {},
+    #[serde(rename = "minecraft:geode", alias = "geode")]
+    Geode(Box<GeodeDefinition>),
     #[serde(rename = "minecraft:no_op", alias = "no_op")]
     NoOp {},
     #[serde(rename = "minecraft:simple_block", alias = "simple_block")]
@@ -91,6 +96,30 @@ pub enum StateProvider {
     Weighted {
         entries: Vec<Weighted<MaterialBlock>>,
     },
+    #[serde(rename = "minecraft:noise", alias = "noise")]
+    Noise {
+        seed: i64,
+        noise: NoiseParameters,
+        scale: f32,
+        states: Vec<MaterialBlock>,
+    },
+    #[serde(rename = "minecraft:dual_noise", alias = "dual_noise")]
+    DualNoise {
+        seed: i64,
+        noise: NoiseParameters,
+        scale: f32,
+        states: Vec<MaterialBlock>,
+        variety: NoiseVariety,
+        slow_noise: NoiseParameters,
+        slow_scale: f32,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseVariety {
+    pub min_inclusive: u8,
+    pub max_inclusive: u8,
 }
 
 #[derive(Clone, Deserialize)]
@@ -174,7 +203,11 @@ fn validate_weights(weights: impl Iterator<Item = i32>) -> Result<()> {
 fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) -> Result<()> {
     match provider {
         IntProvider::Constant(_)
-        | IntProvider::Object(NormalIntProvider::Constant(_) | NormalIntProvider::Uniform(_)) => {}
+        | IntProvider::Object(
+            NormalIntProvider::Constant(_)
+            | NormalIntProvider::Uniform(_)
+            | NormalIntProvider::BiasedToBottom(_),
+        ) => {}
         IntProvider::Object(NormalIntProvider::WeightedList(list)) => {
             validate_weights(list.distribution.iter().map(|entry| entry.weight))?;
             for entry in &list.distribution {
@@ -193,8 +226,51 @@ fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) -> Result<()>
 
 impl StateProvider {
     fn validate(&self) -> Result<()> {
-        if let Self::Weighted { entries } = self {
-            validate_weights(entries.iter().map(|entry| entry.weight))?;
+        let validate_scale = |scale: f32| {
+            if !scale.is_finite() || scale <= 0.0 {
+                return Err("la escala de ruido debe ser positiva y finita");
+            }
+            Ok(())
+        };
+        let validate_noise =
+            |noise: &NoiseParameters, scale, states: &[MaterialBlock]| -> Result<()> {
+                noise.validate()?;
+                validate_scale(scale)?;
+                if states.is_empty() {
+                    return Err("states requiere al menos un estado".into());
+                }
+                Ok(())
+            };
+        match self {
+            Self::Simple { .. } => {}
+            Self::Weighted { entries } => {
+                validate_weights(entries.iter().map(|entry| entry.weight))?
+            }
+            Self::Noise {
+                noise,
+                scale,
+                states,
+                ..
+            } => validate_noise(noise, *scale, states)?,
+            Self::DualNoise {
+                noise,
+                scale,
+                states,
+                variety,
+                slow_noise,
+                slow_scale,
+                ..
+            } => {
+                validate_noise(noise, *scale, states)?;
+                slow_noise.validate()?;
+                validate_scale(*slow_scale)?;
+                if variety.min_inclusive == 0
+                    || variety.max_inclusive < variety.min_inclusive
+                    || variety.max_inclusive > 64
+                {
+                    return Err("variety debe definir un rango dentro de 1..=64".into());
+                }
+            }
         }
         Ok(())
     }
@@ -222,6 +298,7 @@ impl FeatureDefinition {
     pub(super) fn validate(&mut self) -> Result<()> {
         match self {
             Self::ChorusPlant {} | Self::NoOp {} => {}
+            Self::Geode(definition) => definition.validate()?,
             Self::SimpleBlock { to_place, .. } => to_place.validate()?,
             Self::BlockColumn {
                 layers,
@@ -283,5 +360,35 @@ impl FeatureDefinition {
             } => vegetation_feature.referenced_feature(),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_geode_with_fractional_crack_offset_and_biased_distribution() {
+        let provider = json!({"type":"minecraft:simple", "state":"minecraft:end_stone"});
+        let mut input = json!({
+            "type":"minecraft:geode",
+            "blocks":{
+                "filling_provider":provider, "inner_layer_provider":provider,
+                "alternate_inner_layer_provider":provider, "middle_layer_provider":provider,
+                "outer_layer_provider":provider, "inner_placements":["minecraft:end_stone"],
+                "cannot_replace":"#minecraft:geode_cannot_replace", "invalid_blocks":["minecraft:bedrock"]
+            },
+            "layers":{"filling":1,"inner_layer":1.5,"middle_layer":2,"outer_layer":2.75},
+            "crack":{"generate_crack_chance":0.625,"base_crack_size":1.4,"crack_point_offset":1.05},
+            "distribution_points":{"type":"minecraft:biased_to_bottom","min_inclusive":3,"max_inclusive":4},
+            "min_gen_offset":-16,"max_gen_offset":16,"invalid_blocks_threshold":25
+        });
+        let mut feature: FeatureDefinition = serde_json::from_value(input.clone()).unwrap();
+        assert!(feature.validate().is_ok());
+        input["max_gen_offset"] = json!(17);
+        let mut feature: FeatureDefinition = serde_json::from_value(input).unwrap();
+        let error = feature.validate().unwrap_err();
+        assert!(error.to_string().contains("max_gen_offset"), "{error}");
     }
 }
