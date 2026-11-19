@@ -324,3 +324,34 @@ Se comprobaron otras topologías con el mismo perfil. Cada cable de estaño tien
 Para repetirlo, usa el perfil Fabric fijado y carga el chunk de las posiciones con `forceload add 1 1`. Ejecuta `tick freeze`, coloca la línea con el generador en `1 150 1`, el cable en `2 150 1` y el depósito en `3 150 1`. La segunda línea usa las mismas posiciones en Z=3 y coloca primero el cable. Carga el generador con `{Items:{Items:[{Slot:0b,id:"minecraft:coal",count:1}]}}` y el depósito con `[facing=east]`. Ejecuta `tick step 1` y consulta `data get block <posición> PowerAcceptor.energy` en generadores y depósitos, y `data get block <posición> energy` en los cables.
 
 Para la rama coloca `techreborn:tin_cable{energy:65L}` en `1 150 9`, el depósito casi lleno en `2 150 9` con `[facing=east]{PowerAcceptor:{energy:39997L}}` y el depósito vacío en `1 150 10` con `[facing=south]`. Para el reparto entre dos cables, ponlos contiguos y usa `{energy:33L}` o `{energy:257L}` en el primero. Avanza los ticks con el mundo congelado y registra el primer despacho efectivo.
+
+## Dimensiones nuevas y generación del End en Fabric 26.3
+
+La prueba usa Minecraft 26.3, Fabric Loader 0.20.1, su lanzador 1.1.2, Fabric API 0.166.2+26.3 y Temurin 25.0.5+8. Descarga dos JAR publicados y comprueba el SHA-256. Cada escenario crea un mundo con semilla `20261119`. El control conserva Fabric API y la misma configuración de generación del Overworld. [Inventario de JAR](../../worldgen-artifacts.lock)
+
+| JAR | Contrato observado |
+| --- | --- |
+| Every Mining Dimension Fabric 3.0.0 | Declara tres dimensiones de minería con generador plano y tipos de dimensión propios. El mod incluye un entrypoint Java y bloques de teletransporte. |
+| Nullscape 2.0.1+26.3 | Sustituye la definición de `minecraft:the_end`, sus ajustes de ruido y su tipo de dimensión. El JAR incluye datos de generación y declara un descriptor Fabric sin entrypoints. |
+
+Every Mining Dimension generó roca madre a Y=-64 y césped a Y=63 en su dimensión Overworld. En las dimensiones mineras Nether y End generó roca madre a Y=0 y, a Y=63, netherrack y piedra del End respectivamente. También se comprobó pizarra profunda a Y=-63 y piedra a Y=-2 en la primera. Cada dimensión conservó un bloque de oro colocado a Y=70 tras reiniciar. Las comprobaciones se hicieron desde la consola mediante `execute in`.
+
+| Coordenadas X, Z del End | Superficie con Nullscape | Superficie del control |
+| --- | ---: | ---: |
+| 0, 0 | 51 | 68 |
+| 1280, 0 | 172 | 0 |
+| 1792, 256 | 0 | 0 |
+| 2048, 1536 | 101 | 59 |
+
+Se midió la primera posición libre sobre el terreno con `positioned over world_surface`. En `1280 171 0` la referencia con el mod tenía obsidiana y el control tenía aire. El cero es el resultado de la consulta de altura en una columna vacía.
+
+```bash
+python3 benchmarks/dimension_mods.py \
+  --java /ruta/a/java25/bin/java \
+  --fabric-template /ruta/a/instancia-fabric-26.3 \
+  --work /ruta/nueva/a/dimension-mods
+```
+
+La plantilla aporta el lanzador y las bibliotecas de Fabric, `server.properties`, `eula.txt` y el JAR fijado de Fabric API en `mods/`. El banco crea sus propios mundos y deja los logs de los arranques en el directorio de trabajo.
+
+En Pumpkin, `check-content-aot` identificó ambos mods pero rechazó sus JAR como extensiones fuera del perfil. Una copia del mundo generado por Fabric también se rechazó antes de abrirlo, porque el arranque normal exige un mundo del perfil híbrido. Los resultados de juego de esta sección corresponden a Fabric sobre Java. Quedan las transiciones de jugador y el comportamiento de los bloques de teletransporte.

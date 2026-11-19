@@ -458,6 +458,13 @@ struct FabricIdentity {
 
 fn describe_mod(path: &Path) -> Result<String> {
     let mut archive = ZipArchive::new(JarReader::open(path)?)?;
+    if archive.file_names().any(|name| name == "fabric.mod.json") {
+        let identity: FabricIdentity = serde_json::from_slice(&read_metadata(&mut archive)?)?;
+        return Ok(format!(
+            "mod Fabric {:?} (versión {:?})",
+            identity.id, identity.version
+        ));
+    }
     if archive
         .file_names()
         .any(|name| name == "META-INF/neoforge.mods.toml")
@@ -469,13 +476,6 @@ fn describe_mod(path: &Path) -> Result<String> {
         .any(|name| name == "META-INF/mods.toml")
     {
         return Ok("JAR de Forge".into());
-    }
-    if archive.file_names().any(|name| name == "fabric.mod.json") {
-        let identity: FabricIdentity = serde_json::from_slice(&read_metadata(&mut archive)?)?;
-        return Ok(format!(
-            "mod Fabric {:?} (versión {:?})",
-            identity.id, identity.version
-        ));
     }
     Ok("JAR sin metadatos Fabric, NeoForge o Forge".into())
 }
@@ -495,6 +495,27 @@ fn read_metadata(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Vec<u8>> 
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn describes_fabric_identity_in_a_multiloader_jar() {
+        let scratch = tempfile::tempdir().unwrap();
+        let jar = scratch.path().join("multiloader.jar");
+        let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+        for (name, data) in [
+            ("META-INF/neoforge.mods.toml", "modLoader=\"javafml\""),
+            ("fabric.mod.json", r#"{"id":"example","version":"1.2.3"}"#),
+        ] {
+            archive
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(data.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+        assert_eq!(
+            describe_mod(&jar).unwrap(),
+            r#"mod Fabric "example" (versión "1.2.3")"#
+        );
+    }
 
     #[test]
     fn empty_game_profile_is_valid_but_demo_requires_content() {

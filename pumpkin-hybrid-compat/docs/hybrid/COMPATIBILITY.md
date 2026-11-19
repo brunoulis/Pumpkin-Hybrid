@@ -16,6 +16,8 @@ El perfil Fabric verificado usa Minecraft Java 26.3, Fabric Loader 0.20.1 en el 
 
 La cobertura de Fabric y Bukkit es parcial. Los perfiles nativos de NeoForge y Forge cubren Clumps y Random Items Command, respectivamente. Arclight 1.21.1 con NeoForge sirve de referencia Java para Clumps, Farmer’s Delight, Create y LuckPerms. Paper y PatchBukkit sirven de referencia Java para el comportamiento de plugins. [Resultados de referencia](REFERENCE.md) · [Referencia PatchBukkit](NATIVE.md)
 
+Every Mining Dimension 3.0.0 y Nullscape 2.0.1 tienen pruebas reproducibles en Fabric 26.3 sobre Java. La carga de esos JAR y de sus dimensiones en Pumpkin queda pendiente. [Resultados de dimensiones](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
+
 El arranque de juego acepta subconjuntos de este perfil. La preparación de la demostración instala el conjunto completo. [Selección de extensiones](AOT.md#selección-de-extensiones-por-instancia)
 
 El motor Pumpkin aporta sus APIs nativa y Wasm. La matriz del host híbrido registra resultados para las combinaciones que tienen una prueba publicada en este repositorio. La importación de mundos externos y la cobertura general del runtime Java siguen en la [hoja de ruta](ROADMAP.md).
