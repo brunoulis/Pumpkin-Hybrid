@@ -16,6 +16,7 @@ use pumpkin_hybrid_compat::{
     Result,
     aot::{GeneratorFuel, PreparedSolidFuel, prepare_solid_fuel},
 };
+use pumpkin_inventory::inventory::{Clearable, Inventory};
 use pumpkin_nbt::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::{
@@ -26,9 +27,13 @@ use std::{
     },
 };
 
+use super::menu::{GeneratorMenu, get_slot, inventory_items, open_extended, update_slot};
+
 pub(super) const ID: &str = "techreborn:solid_fuel_generator";
 pub(super) const CAPACITY: i64 = 10_000;
 const GENERATION: i32 = 10;
+const SLOTS: usize = 2;
+const INVENTORY: &str = "Items";
 const COAL: BlockPos = BlockPos::new(7, 150, 1);
 const FULL: BlockPos = BlockPos::new(9, 150, 1);
 const LAVA: BlockPos = BlockPos::new(11, 150, 1);
@@ -124,6 +129,11 @@ impl BlockEntity for Generator {
         Some(NbtCompound::new())
     }
 
+    fn on_use(self: Arc<Self>, player: &pumpkin_core::entity::player::Player) -> bool {
+        let pos = self.pos;
+        open_extended(player, &GeneratorMenu(self), pos, "techreborn:generator")
+    }
+
     fn ordered_tick(&self) -> Option<u64> {
         Some(self.order)
     }
@@ -159,6 +169,58 @@ impl BlockEntity for Generator {
     }
 }
 
+impl Inventory for Generator {
+    fn size(&self) -> usize {
+        SLOTS
+    }
+
+    fn is_empty(&self) -> bool {
+        self.nbt
+            .lock()
+            .unwrap()
+            .get_compound(INVENTORY)
+            .and_then(|inventory| inventory.get_list("Items"))
+            .is_none_or(<[_]>::is_empty)
+    }
+
+    fn get_stack(&self, slot: usize) -> ItemStack {
+        get_slot(&self.nbt.lock().unwrap(), INVENTORY, slot)
+    }
+
+    fn remove_stack(&self, slot: usize) -> ItemStack {
+        self.remove_stack_specific(slot, u8::MAX)
+    }
+
+    fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        update_slot(&self.nbt, INVENTORY, SLOTS, slot, |stack| {
+            stack.split(amount)
+        })
+    }
+
+    fn set_stack(&self, slot: usize, stack: ItemStack) {
+        update_slot(&self.nbt, INVENTORY, SLOTS, slot, |previous| {
+            std::mem::replace(previous, stack)
+        });
+    }
+
+    fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
+        // shortcut: only plain vanilla fuels are supported. Battery items require energy APIs.
+        slot == 0 && !stack.item.is_dynamic() && stack.patch.is_empty() && burn_ticks(stack) >= 4
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl Clearable for Generator {
+    fn clear(&self) {
+        if let Some(items) = inventory_items(&mut self.nbt.lock().unwrap(), INVENTORY) {
+            items.clear();
+        }
+    }
+}
+
 fn get_fuel(stack: &NbtCompound) -> Result<GeneratorFuel> {
     let id = stack.get_string("id").ok_or("missing fuel ID")?;
     let item = Item::from_registry_key(id).ok_or("unknown fuel item")?;
@@ -170,13 +232,16 @@ fn get_fuel(stack: &NbtCompound) -> Result<GeneratorFuel> {
     {
         return Err(format!("Combustible fuera del perfil: {id}").into());
     }
-    let cooking_ticks = ItemStack::new(1, item)
-        .get_data_component::<CookingFuelImpl>()
-        .map_or(0, |fuel| i32::from(fuel.get_burn_ticks(false)));
     Ok(GeneratorFuel {
-        cooking_ticks,
+        cooking_ticks: burn_ticks(&ItemStack::new(1, item)),
         returns_bucket: item == &Item::LAVA_BUCKET,
     })
+}
+
+fn burn_ticks(stack: &ItemStack) -> i32 {
+    stack
+        .get_data_component::<CookingFuelImpl>()
+        .map_or(0, |fuel| i32::from(fuel.get_burn_ticks(false)))
 }
 
 fn active_state(block: &Block, current: BlockStateId, active: bool) -> BlockStateId {

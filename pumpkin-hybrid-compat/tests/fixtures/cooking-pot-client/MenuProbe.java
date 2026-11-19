@@ -20,12 +20,16 @@ public final class MenuProbe implements ClientModInitializer {
     private static final BlockPos CABLE_POS = new BlockPos(14, 150, 2);
     private static final Identifier TIN_CABLE = Identifier.parse("techreborn:tin_cable");
     private static final Identifier CABLE_ENTITY = Identifier.parse("techreborn:cable");
+    private static final BlockPos FUEL_TEST_POS = new BlockPos(4, 150, 4);
+    private static final Identifier COAL = Identifier.parse("minecraft:coal");
     private int stage;
     private int ticks;
     private boolean sawGenerator;
     private boolean sawStorage;
     private boolean sawCable;
     private boolean loadedLocalChunk;
+    private int fuelStage;
+    private int fuelTicks;
 
     public void onInitializeClient() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -66,6 +70,10 @@ public final class MenuProbe implements ClientModInitializer {
                     sawCable = true;
                 }
             }
+            if (player != null && client.level != null && client.gameMode != null
+                && player.distanceToSqr(Vec3.atCenterOf(FUEL_TEST_POS)) < 5) {
+                checkFuelMenu(client);
+            }
             if (stage == 3 || player == null || client.level == null || client.gameMode == null
                 || player.distanceToSqr(Vec3.atCenterOf(POS)) > 16) return;
             if (stage <= 1 && player.containerMenu == player.inventoryMenu && ++ticks % 20 == 0 && POT.equals(BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(POS).getBlock()))) {
@@ -89,5 +97,51 @@ public final class MenuProbe implements ClientModInitializer {
                 stage = 3;
             }
         });
+    }
+
+    private void checkFuelMenu(net.minecraft.client.Minecraft client) {
+        var player = client.player;
+        var menu = player.containerMenu;
+        if (fuelStage == 0 && menu == player.inventoryMenu && ++fuelTicks % 20 == 0
+            && GENERATOR.equals(BuiltInRegistries.BLOCK.getKey(
+                client.level.getBlockState(FUEL_TEST_POS).getBlock()))) {
+            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND,
+                new BlockHitResult(new Vec3(4.5, 150.6, 4.99), Direction.SOUTH, FUEL_TEST_POS, false));
+            return;
+        }
+        var screen = client.gui.screen();
+        if (menu == player.inventoryMenu || screen == null
+            || !screen.getClass().getName().equals("techreborn.client.gui.GuiGenerator")) return;
+        if (fuelStage == 0 && menu.slots.size() == 38) {
+            for (int slot = 0; slot < 36; slot++) {
+                var stack = menu.getSlot(slot).getItem();
+                if (COAL.equals(BuiltInRegistries.ITEM.getKey(stack.getItem())) && stack.getCount() == 2) {
+                    System.out.println("TECH_REBORN_MENU_READY " + menu.slots.size() + " " + slot);
+                    client.gameMode.handleContainerInput(menu.containerId, slot, 0, ContainerInput.PICKUP, player);
+                    fuelStage = 1;
+                    break;
+                }
+            }
+        } else if (fuelStage == 1 && menu.getCarried().getCount() == 2) {
+            client.gameMode.handleContainerInput(menu.containerId, 36, 0, ContainerInput.PICKUP, player);
+            fuelStage = 2;
+        } else if (fuelStage == 2 && menu.getCarried().isEmpty()
+            && COAL.equals(BuiltInRegistries.ITEM.getKey(menu.getSlot(36).getItem().getItem()))) {
+            System.out.println("TECH_REBORN_FUEL_INSERTED " + menu.getSlot(36).getItem().getCount());
+            fuelStage = 3;
+        } else if (fuelStage == 3) {
+            var entity = client.level.getBlockEntity(FUEL_TEST_POS);
+            if (entity == null) return;
+            try {
+                long energy = (long) entity.getClass().getMethod("getEnergy").invoke(entity);
+                int burn = entity.getClass().getField("burnTime").getInt(entity);
+                if (energy > 0 && burn > 0) {
+                    System.out.println("TECH_REBORN_MENU_SYNC " + energy + " " + burn);
+                    fuelStage = 4;
+                }
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Generator fields unavailable", error);
+            }
+        }
     }
 }

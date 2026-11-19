@@ -292,7 +292,7 @@ git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-
 git -C "$repo" worktree add --detach "$trial/engine" 32831d67a9861964784106e113485cc48854e8c7
 git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$trial/engine"
 compat="$trial/engine/pumpkin-hybrid-compat"
-git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks}.patch
+git -C "$trial/engine" apply "$compat/docs/hybrid/experiments/"{dynamic-block-chunk-properties,dynamic-block-entities,fabric-registry-sync,fabric-extended-menu,clumps-registry-draft,ordered-block-ticks,fabric-menu-content-updates}.patch
 fixture="$compat/tests/experiments/cooking-pot-world"
 cp "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$trial/target"
@@ -312,7 +312,13 @@ La prueba diferencial verificó nueve estados con el ELF compilado en frío y re
 
 Con los mismos parches aislados que usa la olla, el ensayo registró `techreborn:solid_fuel_generator` y ejecutó ambos módulos en un mundo de Pumpkin. Un tick consumió carbón y cargó 400 ticks de combustión, convirtió un cubo de lava en un cubo vacío y cargó 5.000 ticks, y mantuvo un generador con 9.995 unidades en pausa. Los tres bloques quedaron activos según la regla de Tech Reborn. Tras guardar en Anvil y reiniciar con la caché caliente, el primer tick añadió 10 unidades a los generadores que tenían espacio. El proceso servidor cargó ambos ELF sin JVM. El perfil usa la capacidad y producción predeterminadas y los proveedores de combustible de Pumpkin para pilas vanilla sin componentes personalizados.
 
-Para repetir ese caso, añade `--generator /ruta/al/TechReborn-6.2.1.jar` antes de `--reload` en el binario del [ensayo de la olla](#tick-y-reinicio-en-un-mundo-de-pumpkin). Usa la misma opción en la primera ejecución. Con `--generator … --serve 25593`, un cliente Fabric con ambos mods reconoció el generador activo y su entidad en `9 150 1`. En esa misma sesión, la consola de Pumpkin leyó energía en el generador de `11 150 1` y arroz cocinado en la olla. Quedan la interfaz del generador, la carga de baterías y el soporte de otros bloques del mod.
+Para repetir ese caso, añade `--generator /ruta/al/TechReborn-6.2.1.jar` antes de `--reload` en el binario del [ensayo de la olla](#tick-y-reinicio-en-un-mundo-de-pumpkin). Usa la misma opción en la primera ejecución. Con `--generator … --serve 25593`, un cliente Fabric con ambos mods reconoció el generador activo y su entidad en `9 150 1`. En esa misma sesión, la consola de Pumpkin leyó energía en el generador de `11 150 1` y arroz cocinado en la olla.
+
+### Menú y combustible del generador
+
+Pumpkin abre `techreborn:generator` con la API de menús extendidos de Fabric y la posición del bloque. El cliente usa su pantalla original, con las 36 ranuras del jugador, la ranura de combustible en el índice 36 y la de batería en el 37. Los clics normales actualizan la ranura en el mismo NBT del mundo que consume el tick AOT. Una extensión del ciclo de actualización del inventario transmite la energía, el tiempo restante y la duración de combustión con el formato de RebornCore. [Gancho del ensayo](experiments/fabric-menu-content-updates.patch)
+
+En Fabric y en el perfil nativo, la sonda tomó dos carbones de la ranura 27 y los colocó en la 36. La pantalla recibió 10 unidades de energía con 399 ticks de combustión restantes y el NBT del servidor conservó un carbón. Tras guardar y abrir el mismo mundo en Pumpkin, el carbón restante, la combustión y la energía reaparecieron con los seis módulos en caché. La ranura de batería, los controles de configuración y el movimiento rápido quedan pendientes. [Sonda del cliente](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
 
 ### Transferencia directa de Tech Reborn
 

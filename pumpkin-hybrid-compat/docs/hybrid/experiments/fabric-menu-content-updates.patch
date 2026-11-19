@@ -1,0 +1,16 @@
+diff --git a/crates/pumpkin-inventory/src/screen_handler.rs b/crates/pumpkin-inventory/src/screen_handler.rs
+--- a/crates/pumpkin-inventory/src/screen_handler.rs
++++ b/crates/pumpkin-inventory/src/screen_handler.rs
+@@ -609,7 +609,11 @@
+             self.update_tracked_properties(idx as i32, value);
+             self.check_property_updates(idx as i32, value);
+         }
+-    }
++        self.send_extension_updates();
++    }
++
++    /// Sends additional state for handlers that use an extended menu protocol.
++    fn send_extension_updates(&mut self) {}
+
+     /// Checks if a slot index is valid.
+     fn is_slot_valid(&self, slot: i32) -> bool {

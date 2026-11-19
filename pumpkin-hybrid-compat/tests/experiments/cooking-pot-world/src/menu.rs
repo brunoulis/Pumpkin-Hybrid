@@ -12,27 +12,36 @@ use pumpkin_inventory::{
 };
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{java::client::play::CCustomPayload, ser::NetworkWriteExt};
-use pumpkin_util::text::TextComponent;
+use pumpkin_util::{math::position::BlockPos, text::TextComponent};
 
 use std::{
     any::Any,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
-use super::{FixturePot, POT_ID};
+use super::{FixturePot, POT_ID, generator::Generator};
 
 const SLOTS: usize = 9;
 const CONTAINER_SLOT: usize = 7;
 
 pub(super) fn open(pot: Arc<FixturePot>, player: &Player) -> bool {
+    let pos = pot.position;
+    open_extended(player, &MenuFactory(pot), pos, POT_ID)
+}
+
+pub(super) fn open_extended(
+    player: &Player,
+    factory: &dyn ScreenHandlerFactory,
+    pos: BlockPos,
+    key: &str,
+) -> bool {
     if player.as_java().is_none() || player.is_spectator() {
         return false;
     }
-    let pos = pot.position;
     player
-        .open_handled_screen_with(&MenuFactory(pot), Some(pos), |id, _, title| {
+        .open_handled_screen_with(factory, Some(pos), |id, _, title| {
             let mut data = Vec::new();
-            data.write_string(POT_ID).ok()?;
+            data.write_string(key).ok()?;
             data.write_u8(id).ok()?;
             data.write_component(title, &CURRENT_MC_VERSION).ok()?;
             data.write_block_pos(&pos, &CURRENT_MC_VERSION).ok()?;
@@ -54,9 +63,10 @@ impl ScreenHandlerFactory for MenuFactory {
         player_inventory: &Arc<PlayerInventory>,
         _player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        let mut screen = CookingScreen {
+        let mut screen = ModScreen {
             behaviour: ScreenHandlerBehaviour::new(sync_id, None),
             entity: self.0.clone(),
+            generator_sync: None,
         };
         for slot in 0..SLOTS {
             screen.add_slot(Arc::new(PotSlot(NormalSlot::new(self.0.clone(), slot))));
@@ -75,12 +85,108 @@ impl ScreenHandlerFactory for MenuFactory {
     }
 }
 
-struct CookingScreen {
-    behaviour: ScreenHandlerBehaviour,
-    entity: Arc<dyn BlockEntity>,
+pub(super) struct GeneratorMenu(pub Arc<Generator>);
+
+impl ScreenHandlerFactory for GeneratorMenu {
+    fn create_screen_handler(
+        &self,
+        sync_id: u8,
+        player_inventory: &Arc<PlayerInventory>,
+        player: &dyn InventoryPlayer,
+    ) -> Option<SharedScreenHandler> {
+        let player = player.as_any().downcast_ref::<Player>()?;
+        let observer = player.world().get_player_by_uuid(player.gameprofile.id)?;
+        let mut screen = ModScreen {
+            behaviour: ScreenHandlerBehaviour::new(sync_id, None),
+            entity: self.0.clone(),
+            generator_sync: Some(GeneratorSync {
+                player: Arc::downgrade(&observer),
+                generator: self.0.clone(),
+                previous: None,
+            }),
+        };
+        let player_slots: Arc<dyn Inventory> = player_inventory.clone();
+        screen.add_player_slots(&player_slots);
+        for slot in 0..2 {
+            screen.add_slot(Arc::new(GeneratorSlot(NormalSlot::new(
+                self.0.clone(),
+                slot,
+            ))));
+        }
+        Some(Arc::new(Mutex::new(screen)))
+    }
+
+    #[allow(deprecated)]
+    fn get_display_name(&self) -> TextComponent {
+        TextComponent::translate("block.techreborn.solid_fuel_generator", [])
+    }
 }
 
-impl ScreenHandler for CookingScreen {
+struct GeneratorSync {
+    player: Weak<Player>,
+    generator: Arc<Generator>,
+    previous: Option<(i64, i32, i32)>,
+}
+
+impl GeneratorSync {
+    fn send(&mut self) {
+        let Some(player) = self.player.upgrade() else {
+            return;
+        };
+        let pos = self.generator.get_position();
+        if !player.can_interact_with_block_at(&pos, 1.0)
+            || !player
+                .world()
+                .get_block_entity(&pos)
+                .is_some_and(|current| {
+                    current
+                        .as_any()
+                        .downcast_ref::<Generator>()
+                        .is_some_and(|live| std::ptr::eq(live, self.generator.as_ref()))
+                })
+        {
+            return;
+        }
+        let (energy, burn, total) = {
+            let nbt = self.generator.nbt.lock().unwrap();
+            (
+                nbt.get_compound("PowerAcceptor")
+                    .and_then(|power| power.get_long("energy"))
+                    .unwrap_or(0),
+                nbt.get_int("BurnTime").unwrap_or(0),
+                nbt.get_int("TotalBurnTime").unwrap_or(0),
+            )
+        };
+        let current = (energy, burn, total);
+        if self.previous == Some(current) {
+            return;
+        }
+        self.previous = Some(current);
+        let mut data = Vec::new();
+        // RebornCore adds redstone configuration before the three energy fields.
+        data.write_var_int(&3.into()).unwrap();
+        data.write_string("reborncore:var_long").unwrap();
+        data.write_var_int(&2.into()).unwrap();
+        data.write_var_long(&energy.into()).unwrap();
+        for (id, value) in [(5, burn), (6, total)] {
+            data.write_string("reborncore:int").unwrap();
+            data.write_var_int(&id.into()).unwrap();
+            data.write_i32(value).unwrap();
+        }
+        player.try_send_client_packet(&CCustomPayload::new(
+            "reborncore:screen_handler_update",
+            &data,
+        ));
+    }
+}
+
+struct ModScreen {
+    behaviour: ScreenHandlerBehaviour,
+    entity: Arc<dyn BlockEntity>,
+    generator_sync: Option<GeneratorSync>,
+}
+
+impl ScreenHandler for ModScreen {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -92,6 +198,12 @@ impl ScreenHandler for CookingScreen {
     }
     fn get_behaviour_mut(&mut self) -> &mut ScreenHandlerBehaviour {
         &mut self.behaviour
+    }
+
+    fn send_extension_updates(&mut self) {
+        if let Some(sync) = &mut self.generator_sync {
+            sync.send();
+        }
     }
 
     fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
@@ -107,8 +219,28 @@ impl ScreenHandler for CookingScreen {
     }
 
     fn quick_move(&mut self, _player: &dyn InventoryPlayer, _slot_index: i32) -> ItemStack {
-        // shortcut: shift-click requires the original menu routing and output side effects.
+        // shortcut: shift-click requires each mod's menu routing and slot side effects.
         ItemStack::EMPTY.clone()
+    }
+}
+
+struct GeneratorSlot(NormalSlot);
+
+impl Slot for GeneratorSlot {
+    fn get_inventory(&self) -> Arc<dyn Inventory> {
+        self.0.get_inventory()
+    }
+    fn get_index(&self) -> usize {
+        self.0.get_index()
+    }
+    fn set_id(&self, id: usize) {
+        self.0.set_id(id);
+    }
+    fn mark_dirty(&self) {
+        self.0.mark_dirty();
+    }
+    fn can_insert(&self, stack: &ItemStack) -> bool {
+        self.0.inventory.is_valid_slot_for(self.0.index, stack)
     }
 }
 
@@ -166,17 +298,7 @@ impl Inventory for FixturePot {
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
-        let nbt = self.nbt.lock().unwrap();
-        nbt.get_compound("Inventory")
-            .and_then(|inventory| inventory.get_list("Items"))
-            .and_then(|items| {
-                items
-                    .iter()
-                    .filter_map(NbtTag::extract_compound)
-                    .find(|stack| slot_index(stack) == slot)
-            })
-            .and_then(read_stack)
-            .unwrap_or_else(|| ItemStack::EMPTY.clone())
+        get_slot(&self.nbt.lock().unwrap(), "Inventory", slot)
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
@@ -184,11 +306,15 @@ impl Inventory for FixturePot {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        self.update_slot(slot, |stack| stack.split(amount))
+        update_slot(&self.nbt, "Inventory", SLOTS, slot, |stack| {
+            stack.split(amount)
+        })
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
-        self.update_slot(slot, |previous| std::mem::replace(previous, stack));
+        update_slot(&self.nbt, "Inventory", SLOTS, slot, |previous| {
+            std::mem::replace(previous, stack)
+        });
     }
 
     fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
@@ -210,63 +336,83 @@ impl Inventory for FixturePot {
 
 impl Clearable for FixturePot {
     fn clear(&self) {
-        inventory_items(&mut self.nbt.lock().unwrap()).clear();
+        if let Some(items) = inventory_items(&mut self.nbt.lock().unwrap(), "Inventory") {
+            items.clear();
+        }
     }
 }
 
-impl FixturePot {
-    fn update_slot(
-        &self,
-        slot: usize,
-        update: impl FnOnce(&mut ItemStack) -> ItemStack,
-    ) -> ItemStack {
-        if slot >= SLOTS {
-            return ItemStack::EMPTY.clone();
+pub(super) fn get_slot(nbt: &NbtCompound, key: &str, slot: usize) -> ItemStack {
+    nbt.get_compound(key)
+        .and_then(|inventory| inventory.get_list("Items"))
+        .and_then(|items| {
+            items
+                .iter()
+                .filter_map(NbtTag::extract_compound)
+                .find(|stack| slot_index(stack) == slot)
+        })
+        .and_then(read_stack)
+        .unwrap_or_else(|| ItemStack::EMPTY.clone())
+}
+
+pub(super) fn update_slot(
+    nbt: &Mutex<NbtCompound>,
+    key: &str,
+    size: usize,
+    slot: usize,
+    update: impl FnOnce(&mut ItemStack) -> ItemStack,
+) -> ItemStack {
+    if slot >= size {
+        return ItemStack::EMPTY.clone();
+    }
+    let mut nbt = nbt.lock().unwrap();
+    let Some(items) = inventory_items(&mut nbt, key) else {
+        return ItemStack::EMPTY.clone();
+    };
+    let existing = items.iter().position(|tag| {
+        tag.extract_compound()
+            .is_some_and(|stack| slot_index(stack) == slot)
+    });
+    let mut stack = existing
+        .and_then(|index| items[index].extract_compound().and_then(read_stack))
+        .unwrap_or_else(|| ItemStack::EMPTY.clone());
+    let result = update(&mut stack);
+    if stack.is_empty() {
+        if let Some(index) = existing {
+            items.remove(index);
         }
-        let mut nbt = self.nbt.lock().unwrap();
-        let items = inventory_items(&mut nbt);
-        let existing = items.iter().position(|tag| {
-            tag.extract_compound()
-                .is_some_and(|stack| slot_index(stack) == slot)
-        });
-        let mut stack = existing
-            .and_then(|index| items[index].extract_compound().and_then(read_stack))
-            .unwrap_or_else(|| ItemStack::EMPTY.clone());
-        let result = update(&mut stack);
-        if stack.is_empty() {
-            if let Some(index) = existing {
-                items.remove(index);
-            }
+    } else {
+        let mut item = NbtCompound::new();
+        stack.write_item_stack(&mut item);
+        item.put_byte("Slot", slot as i8);
+        if let Some(index) = existing {
+            items[index] = NbtTag::Compound(item);
         } else {
-            let mut item = NbtCompound::new();
-            stack.write_item_stack(&mut item);
-            item.put_byte("Slot", slot as i8);
-            if let Some(index) = existing {
-                items[index] = NbtTag::Compound(item);
-            } else {
-                items.push(NbtTag::Compound(item));
-            }
+            items.push(NbtTag::Compound(item));
         }
-        result
     }
+    result
 }
 
-fn inventory_items(nbt: &mut NbtCompound) -> &mut Vec<NbtTag> {
+pub(super) fn inventory_items<'a>(
+    nbt: &'a mut NbtCompound,
+    key: &str,
+) -> Option<&'a mut Vec<NbtTag>> {
     let NbtTag::Compound(inventory) = nbt
         .child_tags
-        .entry("Inventory".into())
+        .entry(key.into())
         .or_insert_with(|| NbtTag::Compound(NbtCompound::new()))
     else {
-        unreachable!("validated pot inventory");
+        return None;
     };
-    let NbtTag::List(items) = inventory
+    match inventory
         .child_tags
         .entry("Items".into())
         .or_insert_with(|| NbtTag::List(Vec::new()))
-    else {
-        unreachable!("validated pot item list");
-    };
-    items
+    {
+        NbtTag::List(items) => Some(items),
+        _ => None,
+    }
 }
 
 fn slot_index(nbt: &NbtCompound) -> usize {
