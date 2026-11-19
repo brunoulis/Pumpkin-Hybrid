@@ -34,6 +34,7 @@ pub struct Extensions {
     pub clumps: Option<PathBuf>,
     pub blocker: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
+    pub random_item: Option<PathBuf>,
     pub generator: Option<PathBuf>,
 }
 
@@ -310,6 +311,11 @@ pub async fn run(
             cache,
             &config.basic.get_world_path(),
         )?));
+    }
+    if let Some(jar) = extensions.random_item {
+        let loader = super::random_item::loader(jar.canonicalize()?, cache)?;
+        check_enabled(loader.name())?;
+        loaders.push(Arc::new(loader));
     }
     if let Some(jar) = extensions.clumps {
         check_enabled("Clumps")?;

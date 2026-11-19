@@ -51,6 +51,18 @@ Usa el mismo host de contenido para una instancia nueva en Linux. Esta preparaci
 
 Conecta un cliente Minecraft Java 26.3 a `127.0.0.1:25594`. Clumps modifica el comportamiento de los orbes en el servidor y este perfil usa el cliente estándar. [Perfil NeoForge y alcance](docs/hybrid/AOT.md#clumps-neoforge-con-plugins-bukkit)
 
+## Random Items Command Forge con plugins Bukkit
+
+En una instancia nueva, usa el mismo host de contenido construido arriba. La preparación descarga Random Items Command 1.1, HNoJoinMessage y CommandBlocker. El lanzador identifica el JAR original de Forge por SHA-256. Cada instancia admite una familia de cargadores de mods.
+
+```bash
+./target/debug/pumpkin-hybrid-compat prepare-content-aot .local/forge-instance --forge --command-blocker
+./target/debug/pumpkin-hybrid-compat check-content-aot .local/forge-instance
+./target/debug/pumpkin-hybrid-compat run-content-aot .local/forge-instance "$content_host" 25595
+```
+
+Conecta un cliente Minecraft Java 26.3 a `127.0.0.1:25595`. El mod añade un comando del servidor y el cliente puede conectarse sin instalarlo. Desde la consola del servidor, concede el permiso de operador con `op <jugador>`. En el juego, ejecuta `/getRandomItem 3 1` con esa grafía para recibir tres objetos aleatorios. Para que CommandBlocker filtre el comando, añade `/getRandomItem` a `Commands` con `Mode: BLACKLIST` en `plugins/CommandBlocker/config.yml`. [Perfil Forge y pruebas](docs/hybrid/AOT.md#random-items-command-forge-con-plugins-bukkit)
+
 ## Piloto AOT en Pumpkin 26.3
 
 En Linux, desde este workspace y con Rust 1.100, `curl` y un enlazador C:

@@ -1,0 +1,34 @@
+diff --git a/crates/pumpkin-command/src/node/dispatcher.rs b/crates/pumpkin-command/src/node/dispatcher.rs
+index 42d64905c..778e5262d 100644
+--- a/crates/pumpkin-command/src/node/dispatcher.rs
++++ b/crates/pumpkin-command/src/node/dispatcher.rs
+@@ -256,7 +256,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
+     pub fn register(&mut self, command_node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
+         let mut node = command_node.into();
+         let name = Self::normalize_command_name(&node.meta.literal);
+-        node.meta.literal = name.clone().into();
++        if !node.meta.preserve_case {
++            node.meta.literal = name.clone().into();
++        }
+         node.meta.literal_lowercase.clone_from(&name);
+         self.reactivate_plugin_command(&name);
+         let main_node_id = self.tree.add_child_to_root(node);
+diff --git a/crates/pumpkin-command/src/node/mod.rs b/crates/pumpkin-command/src/node/mod.rs
+index 825120d43..a803afc81 100644
+--- a/crates/pumpkin-command/src/node/mod.rs
++++ b/crates/pumpkin-command/src/node/mod.rs
+@@ -187,4 +187,6 @@ pub struct CommandNodeMetadata {
+     pub literal_lowercase: String,
+     pub description: Cow<'static, str>,
+     pub source: Option<String>,
++    /// Preserve the literal when registering a case-sensitive external command.
++    pub preserve_case: bool,
+ }
+@@ -200,6 +202,7 @@ impl CommandNodeMetadata {
+             literal_lowercase: literal.to_lowercase(),
+             description: description.into(),
+             source: None,
++            preserve_case: false,
+         }
+     }
+ }

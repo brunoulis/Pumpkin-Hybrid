@@ -8,6 +8,7 @@ mod flow;
 mod homes;
 mod mixins;
 mod native;
+pub mod random_item;
 mod safe_position;
 mod solid_fuel;
 mod world_spawn;

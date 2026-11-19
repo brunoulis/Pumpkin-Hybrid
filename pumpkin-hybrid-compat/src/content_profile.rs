@@ -17,11 +17,13 @@ use super::{Artifact, aot_profile, checksum, verify, write_default};
 const PROFILE: &str = "Fabric 26.3 AOT";
 const NEOFORGE_PROFILE: &str = "NeoForge 26.3 AOT";
 const NEOFORGE_CLUMPS: &str = "clumps-neoforge";
+const FORGE_RANDOM_ITEM: &str = "randomitem";
 const BLOCKER_CONFIG: &str = "plugins/CommandBlocker/config.yml";
 
 pub(super) struct ContentProfile {
     content: [Artifact<'static>; 3],
     neoforge_clumps: Artifact<'static>,
+    forge_random_item: Artifact<'static>,
     fabric_api: Artifact<'static>,
     teleport: Artifact<'static>,
     announcements: [Artifact<'static>; 3],
@@ -32,13 +34,30 @@ pub(super) struct ContentProfile {
 pub(super) enum Loader {
     Fabric,
     NeoForge,
+    Forge,
 }
 
 impl Loader {
+    fn from_role(role: &str) -> Self {
+        match role {
+            NEOFORGE_CLUMPS => Self::NeoForge,
+            FORGE_RANDOM_ITEM => Self::Forge,
+            _ => Self::Fabric,
+        }
+    }
+
+    fn from_mods(mods: &BTreeMap<&'static str, PathBuf>) -> Self {
+        mods.keys()
+            .map(|role| Self::from_role(role))
+            .find(|loader| *loader != Self::Fabric)
+            .unwrap_or(Self::Fabric)
+    }
+
     pub fn profile(self) -> &'static str {
         match self {
             Self::Fabric => PROFILE,
             Self::NeoForge => NEOFORGE_PROFILE,
+            Self::Forge => "Forge 26.3 AOT",
         }
     }
 }
@@ -51,6 +70,7 @@ pub(super) struct ContentPlan {
     pub plugin: Option<PathBuf>,
     pub fabric_api: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
+    pub random_item: Option<PathBuf>,
     pub command_blocker: Option<PathBuf>,
     pub fabric_mods: Vec<dependencies::Mod>,
 }
@@ -85,8 +105,13 @@ impl ContentProfile {
         if neoforge_clumps.role != NEOFORGE_CLUMPS {
             return Err("Rol incorrecto en neoforge-artifacts.lock".into());
         }
+        let forge_random_item = Artifact::parse(include_str!("../forge-artifacts.lock"))?;
+        if forge_random_item.role != FORGE_RANDOM_ITEM {
+            return Err("Rol incorrecto en forge-artifacts.lock".into());
+        }
         Ok(Self {
             content: [pot, tech_reborn, clumps],
+            forge_random_item,
             neoforge_clumps,
             fabric_api,
             teleport,
@@ -97,8 +122,13 @@ impl ContentProfile {
 
     pub fn install(&self, instance: &Path, command_blocker: bool, teleport: bool) -> Result<()> {
         let found = self.installed_mods(instance)?;
-        if found.contains_key(NEOFORGE_CLUMPS) {
-            return Err(format!("{PROFILE}: la instancia ya contiene Clumps NeoForge").into());
+        let loader = Loader::from_mods(&found);
+        if loader != Loader::Fabric {
+            return Err(format!(
+                "{PROFILE}: la instancia ya contiene mods del perfil {}",
+                loader.profile()
+            )
+            .into());
         }
         let plugins = self.resolve_plugins(instance, None, Loader::Fabric)?;
         for artifact in &self.content {
@@ -113,13 +143,32 @@ impl ContentProfile {
     }
 
     pub fn install_neoforge(&self, instance: &Path, command_blocker: bool) -> Result<()> {
+        self.install_single_mod(instance, command_blocker, &self.neoforge_clumps)
+    }
+
+    pub fn install_forge(&self, instance: &Path, command_blocker: bool) -> Result<()> {
+        self.install_single_mod(instance, command_blocker, &self.forge_random_item)
+    }
+
+    fn install_single_mod(
+        &self,
+        instance: &Path,
+        command_blocker: bool,
+        artifact: &Artifact<'_>,
+    ) -> Result<()> {
+        let loader = Loader::from_role(artifact.role);
         let found = self.installed_mods(instance)?;
-        if !found.is_empty() && !found.contains_key(NEOFORGE_CLUMPS) {
-            return Err(format!("{NEOFORGE_PROFILE}: la instancia ya contiene mods Fabric").into());
+        if !found.is_empty() && !found.contains_key(artifact.role) {
+            return Err(format!(
+                "{}: la instancia ya contiene mods del perfil {}",
+                loader.profile(),
+                Loader::from_mods(&found).profile()
+            )
+            .into());
         }
-        let plugins = self.resolve_plugins(instance, None, Loader::NeoForge)?;
-        if !found.contains_key(NEOFORGE_CLUMPS) {
-            self.neoforge_clumps.install(instance)?;
+        let plugins = self.resolve_plugins(instance, None, loader)?;
+        if !found.contains_key(artifact.role) {
+            artifact.install(instance)?;
         }
         self.install_plugins(instance, command_blocker, plugins)
     }
@@ -153,14 +202,7 @@ impl ContentProfile {
 
     pub fn install_client(&self, directory: &Path, instance: Option<&Path>) -> Result<Loader> {
         let selected = instance.map(|path| self.installed_mods(path)).transpose()?;
-        let loader = if selected
-            .as_ref()
-            .is_some_and(|mods| mods.contains_key(NEOFORGE_CLUMPS))
-        {
-            Loader::NeoForge
-        } else {
-            Loader::Fabric
-        };
+        let loader = selected.as_ref().map_or(Loader::Fabric, Loader::from_mods);
         let wanted: Vec<_> = self
             .content
             .iter()
@@ -180,7 +222,7 @@ impl ContentProfile {
         lock.lock()?;
         let found = self.installed_mods(directory)?;
         for (role, path) in &found {
-            if (instance.is_some() || *role == NEOFORGE_CLUMPS)
+            if (instance.is_some() || Loader::from_role(role) != Loader::Fabric)
                 && !wanted.iter().any(|artifact| artifact.role == *role)
             {
                 return Err(format!(
@@ -211,17 +253,16 @@ impl ContentProfile {
         demo: bool,
     ) -> Result<ContentPlan> {
         let mut found = self.installed_mods(instance)?;
+        let loader = Loader::from_mods(&found);
+        if demo && loader != Loader::Fabric {
+            return Err(format!(
+                "{}: usa el arranque normal para este perfil",
+                loader.profile()
+            )
+            .into());
+        }
         let neoforge = found.remove(NEOFORGE_CLUMPS);
-        let loader = if neoforge.is_some() {
-            if demo {
-                return Err(
-                    format!("{NEOFORGE_PROFILE}: usa el arranque normal para Clumps").into(),
-                );
-            }
-            Loader::NeoForge
-        } else {
-            Loader::Fabric
-        };
+        let random_item = found.remove(FORGE_RANDOM_ITEM);
         let mut take = |role| {
             let path = found.remove(role);
             if demo && path.is_none() {
@@ -256,6 +297,7 @@ impl ContentProfile {
             command_blocker,
             fabric_api: found.remove(self.fabric_api.role),
             teleport,
+            random_item,
             fabric_mods,
         })
     }
@@ -267,7 +309,12 @@ impl ContentProfile {
             let artifact = self
                 .content
                 .iter()
-                .chain([&self.fabric_api, &self.teleport, &self.neoforge_clumps])
+                .chain([
+                    &self.fabric_api,
+                    &self.teleport,
+                    &self.neoforge_clumps,
+                    &self.forge_random_item,
+                ])
                 .find(|artifact| artifact.hash == hash);
             let Some(artifact) = artifact else {
                 let actual =
@@ -287,6 +334,9 @@ impl ContentProfile {
                 )
                 .into());
             }
+        }
+        if found.contains_key(FORGE_RANDOM_ITEM) && found.len() > 1 {
+            return Err("Una instancia de Minecraft 26.3 requiere un solo cargador. Se encontraron JAR de Forge y otro cargador en mods/".into());
         }
         if found.contains_key(NEOFORGE_CLUMPS) && found.len() > 1 {
             return Err("Una instancia de Minecraft 26.3 requiere un solo cargador. Se encontraron JAR de Fabric y NeoForge en mods/".into());
@@ -539,6 +589,37 @@ mod tests {
         profile.install_client(&client, Some(&instance)).unwrap();
         assert!(renamed.is_file() && !pot.exists());
         assert_eq!(fs::read(client.join("options.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR, PUMPKIN_AOT_CLUMPS_JAR and PUMPKIN_AOT_NEOFORGE_CLUMPS_JAR"]
+    fn forge_discovers_the_original_jar_and_refuses_other_loaders() {
+        let original = std::env::var_os("PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR").unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let instance = scratch.path().join("server");
+        fs::create_dir_all(instance.join("mods")).unwrap();
+        let renamed = Path::new("mods/renamed.jar");
+        fs::copy(original, instance.join(renamed)).unwrap();
+        let profiles = ContentProfile::load().unwrap();
+        let plan = profiles.resolve(&instance, None, false).unwrap();
+        assert_eq!(plan.loader, Loader::Forge);
+        assert_eq!(plan.random_item.as_deref(), Some(renamed));
+        assert!(plan.fabric_mods.is_empty());
+        assert!(profiles.resolve(&instance, None, true).is_err());
+        let client = scratch.path().join("client");
+        assert_eq!(
+            profiles.install_client(&client, Some(&instance)).unwrap(),
+            Loader::Forge
+        );
+        assert!(!client.join("mods").exists());
+
+        let mixed = instance.join("mods/other.jar");
+        for variable in ["PUMPKIN_AOT_CLUMPS_JAR", "PUMPKIN_AOT_NEOFORGE_CLUMPS_JAR"] {
+            fs::copy(std::env::var_os(variable).unwrap(), &mixed).unwrap();
+            let error = profiles.resolve(&instance, None, false).err().unwrap();
+            assert!(error.to_string().contains("un solo cargador"), "{error}");
+            assert!(profiles.install_forge(&instance, false).is_err());
+        }
     }
 
     #[test]

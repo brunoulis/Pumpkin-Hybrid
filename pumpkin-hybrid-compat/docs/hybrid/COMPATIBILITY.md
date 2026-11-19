@@ -6,6 +6,7 @@ El perfil Fabric verificado usa Minecraft Java 26.3, Fabric Loader 0.20.1 en el 
 | --- | --- | --- |
 | Clumps Fabric 26.3.2 | Fusión de orbes al generar XP y durante el tick, recogida y Mending. [Pruebas](AOT.md#mending-al-recoger-orbes-de-clumps) | Transformación general de Mixins de otros mods. |
 | Clumps NeoForge 26.3.2 | Fusión, recogida de XP y recarga junto a CommandBlocker. [Pruebas](AOT.md#clumps-neoforge-con-plugins-bukkit) | API general de NeoForge y eventos para otros mods. |
+| Random Items Command Forge 1.1 | `/getRandomItem` con permisos, límites, entrega de ítems y persistencia de inventario junto a CommandBlocker. [Pruebas](AOT.md#random-items-command-forge-con-plugins-bukkit) | API general de Forge y registros de contenido agregado por otros mods. |
 | Farmer’s Delight Refabricated 3.6.30 | Olla, menú, arroz, sidra de manzana, experiencia, comparador y guardado. [Pruebas](AOT.md#sidra-de-manzana-de-farmers-delight) | El resto del contenido, el recetario y automatización del inventario. |
 | Tech Reborn 6.2.1 | Generador de combustible, depósito de baja tensión, batería roja, cable de estaño y control de salida por redstone. [Pruebas](AOT.md#control-de-redstone-de-energía-de-tech-reborn) | Otras máquinas y cables, y el resto de los controles de RebornCore. |
 | Teleport Commands 1.3.5 | `/worldspawn`, `/sethome` y `/home` con permisos y persistencia. [Pruebas](AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido) | Cobertura del resto de comandos y APIs dinámicas. |
@@ -13,7 +14,7 @@ El perfil Fabric verificado usa Minecraft Java 26.3, Fabric Loader 0.20.1 en el 
 | SimpleJoinMessages 1.0 | Avisos de entrada y salida con nombre y colores. [Pruebas](AOT.md#avisos-personalizados-con-simplejoinmessages) | Otros métodos de composición de texto y APIs dinámicas. |
 | CommandBlocker 1.7.2 | Filtro de comandos con permiso de excepción, probado contra comandos del mod. [Pruebas](AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido) | APIs de plugins más allá de su perfil fijado. |
 
-La cobertura de Fabric y Bukkit es parcial. NeoForge tiene un perfil nativo para Clumps. Forge queda pendiente. Arclight 1.21.1 con NeoForge sirve de referencia Java para Clumps, Farmer’s Delight, Create y LuckPerms. Paper y PatchBukkit sirven de referencia Java para el comportamiento de plugins. [Resultados de referencia](REFERENCE.md) · [Referencia PatchBukkit](NATIVE.md)
+La cobertura de Fabric y Bukkit es parcial. Los perfiles nativos de NeoForge y Forge cubren Clumps y Random Items Command, respectivamente. Arclight 1.21.1 con NeoForge sirve de referencia Java para Clumps, Farmer’s Delight, Create y LuckPerms. Paper y PatchBukkit sirven de referencia Java para el comportamiento de plugins. [Resultados de referencia](REFERENCE.md) · [Referencia PatchBukkit](NATIVE.md)
 
 El arranque de juego acepta subconjuntos de este perfil. La preparación de la demostración instala el conjunto completo. [Selección de extensiones](AOT.md#selección-de-extensiones-por-instancia)
 

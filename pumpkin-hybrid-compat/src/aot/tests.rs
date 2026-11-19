@@ -1640,3 +1640,64 @@ fn bukkit_compiles_the_real_string_concat_plugin() {
     );
     assert!(!invalid_cache.exists());
 }
+
+#[test]
+#[ignore = "set PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR to the original Random Items Command Forge 1.1 JAR"]
+fn forge_random_item_draws_match_java_random() {
+    use super::random_item::{JavaRandom, prepare_random_item};
+
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let cold = prepare_random_item(&jar, cache.path()).unwrap();
+    assert!(!cold.cache_hit);
+    let warm = prepare_random_item(&jar, cache.path()).unwrap();
+    assert!(warm.cache_hit);
+    assert_eq!(cold.module, warm.module);
+    for module in [cold, warm] {
+        let mut random = JavaRandom::seeded(20261119);
+        let limits = [1, 16, 64, 0, 99];
+        let draws = module.draw(&mut random, &limits, 10, 64).unwrap();
+        assert_eq!(
+            draws,
+            [
+                [0, 1],
+                [4, 15],
+                [0, 1],
+                [2, 39],
+                [4, 42],
+                [0, 1],
+                [4, 57],
+                [0, 1],
+                [4, 7],
+                [1, 12]
+            ]
+        );
+        let draws = module.draw(&mut random, &limits, 10, 1).unwrap();
+        assert_eq!(
+            draws,
+            [
+                [4, 1],
+                [0, 1],
+                [1, 1],
+                [3, 1],
+                [1, 1],
+                [0, 1],
+                [3, 1],
+                [2, 1],
+                [3, 1],
+                [3, 1]
+            ]
+        );
+        // The first 31-bit sample does not fit nextInt(3)'s rejection threshold.
+        let mut rejection = JavaRandom::seeded(186643064605892);
+        assert_eq!(
+            module.draw(&mut rejection, &[64; 3], 5, 64).unwrap(),
+            [[2, 38], [0, 16], [1, 43], [0, 16], [2, 14]]
+        );
+        assert!(module.draw(&mut random, &[], 1, 64).unwrap().is_empty());
+        assert!(module.draw(&mut random, &limits, 28, 1).is_err());
+        assert!(module.draw(&mut random, &limits, 1, 65).is_err());
+        assert!(module.draw(&mut random, &limits, 0, 1).is_err());
+        assert!(module.draw(&mut random, &limits, 1, 0).is_err());
+    }
+}

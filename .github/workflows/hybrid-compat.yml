@@ -40,6 +40,9 @@ jobs:
           neoforge="$RUNNER_TEMP/pumpkin-hybrid-neoforge"
           target/debug/pumpkin-hybrid-compat prepare-content-aot "$neoforge" --neoforge --command-blocker
           PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$neoforge"
+          forge="$RUNNER_TEMP/pumpkin-hybrid-forge"
+          target/debug/pumpkin-hybrid-compat prepare-content-aot "$forge" --forge --command-blocker
+          PATH= target/debug/pumpkin-hybrid-compat check-content-aot "$forge"
 
           for artifact_role in announcements simple-join-messages fabric-api; do
             read -r role path checksum url < <(awk -v role="$artifact_role" '$1 == role' content-artifacts.lock)
@@ -67,4 +70,5 @@ jobs:
           export PUMPKIN_AOT_NEOFORGE_CLUMPS_JAR="$neoforge/$(awk '$1 == "clumps-neoforge" { print $2 }' neoforge-artifacts.lock)"
           export PUMPKIN_AOT_FARMERS_JAR="$(artifact_path farmers-delight content-artifacts.lock)"
           export PUMPKIN_AOT_TECH_REBORN_JAR="$(artifact_path tech-reborn content-artifacts.lock)"
+          export PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR="$forge/$(awk '$1 == "randomitem" { print $2 }' forge-artifacts.lock)"
           cargo +1.100.0 test --locked --workspace -- --include-ignored

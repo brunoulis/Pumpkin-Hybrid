@@ -561,6 +561,16 @@ NeoForge 26.3.0.113 sobre Java 25 sirvió de referencia. Con dos orbes de 3 y 7 
 En Pumpkin, un cliente estándar Minecraft 26.3 entró en un mundo nuevo con Clumps NeoForge, HNoJoinMessage y CommandBlocker. El host cargó tres ELF y reprodujo el mapa y el valor de la referencia. Tras reiniciar con `PATH` vacío, los tres módulos conservaron su identidad en caché y el jugador recogió los 10 XP del orbe recuperado. Los procesos de Pumpkin funcionaron sin JVM. Una sesión adicional con un cliente instrumentado confirmó que seguían guardados los 10 XP y que CommandBlocker denegaba `/msg` en la misma instancia.
 
 
+### Random Items Command Forge con plugins Bukkit
+
+`prepare-content-aot <instancia> --forge --command-blocker` instala el [JAR original fijado](../../forge-artifacts.lock) de Random Items Command 1.1 para Minecraft 26.3, HNoJoinMessage y CommandBlocker. El lanzador conserva los archivos ya verificados aunque se hayan renombrado y rechaza la mezcla de Forge con Fabric o NeoForge.
+
+El compilador verifica el JAR y los puntos del bytecode de `RandomItemCommand.give` que definen la selección. Cranelift genera el bucle de selección, el límite por pila y `java.util.Random.nextInt`, incluida la ruta de rechazo que evita sesgar la distribución. Una prueba compara 25 pares de índice y cantidad con un oráculo Java de semilla fija. El host registra el comando con la grafía original, comprueba el nivel de operador y entrega los objetos del registro vanilla de Pumpkin. El adaptador cubre ese punto de entrada del JAR. La API general de Forge, las transformaciones de otros mods y el registro de nuevos objetos quedan pendientes.
+
+Forge 26.3-66.1.9 sobre Java 25 ejecutó el JAR original con un cliente estándar Minecraft 26.3. `/getRandomItem 3 1` entregó tres objetos y el rechazo del argumento `28` dejó el inventario intacto. En Pumpkin, un cliente Minecraft 26.3 con Fabric e instrumentación para enviar comandos verificó las mismas acciones. CommandBlocker bloqueó el comando al jugador sin permiso de excepción. Tras concederle operador, el comando entregó los tres objetos. El segundo arranque recuperó el inventario y `/getRandomItem` sin argumentos añadió un cuarto objeto. Una sesión adicional con el cliente estándar 26.3 confirmó que podía entrar sin instalar el mod y recibir los tres objetos al ejecutar el comando desde la consola como el jugador.
+
+Los dos arranques de Pumpkin cargaron tres ELF. La prueba consultó los mapas de memoria del servidor para confirmar la ausencia de `libjvm` y `libjli`. El reinicio con `PATH` vacío conservó el inodo, tamaño y fecha de modificación de cada módulo. `plugin unload randomitem` retiró el comando. Para volver a activarlo, reinicia la instancia con el JAR en `mods/`.
+
 ### Avisos personalizados con SimpleJoinMessages
 
 Paper 26.3 compilación 205 ejecutó el JAR publicado de SimpleJoinMessages 1.0. El cliente recibió `[+] HybridPaperProbe` y el servidor registró `[-] HybridPaperProbe` al desconectarse. El JAR, su SHA-256 y la URL de descarga están fijados en el inventario. [Artefactos](../../content-artifacts.lock) · [SimpleJoinMessages](https://modrinth.com/plugin/simple-join-and-leave-messages)

@@ -89,26 +89,29 @@ fn execute() -> Result<()> {
         }
         #[cfg(target_os = "linux")]
         ["prepare-content-aot", instance, options @ ..] => {
-            const USAGE: &str = "Uso: prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge]";
-            let (mut blocker, mut teleport, mut neoforge) = (false, false, false);
+            const USAGE: &str = "Uso: prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge]";
+            let (mut blocker, mut teleport, mut neoforge, mut forge) = (false, false, false, false);
             for option in options {
                 let enabled = match *option {
                     "--command-blocker" => &mut blocker,
                     "--teleport-commands" => &mut teleport,
                     "--neoforge" => &mut neoforge,
+                    "--forge" => &mut forge,
                     _ => return Err(USAGE.into()),
                 };
                 if std::mem::replace(enabled, true) {
                     return Err(USAGE.into());
                 }
             }
-            if neoforge && teleport {
+            if u8::from(neoforge) + u8::from(forge) + u8::from(teleport) > 1 {
                 return Err(USAGE.into());
             }
             let profile = content_profile::ContentProfile::load()?;
             let instance = Path::new(instance);
             if neoforge {
                 profile.install_neoforge(instance, blocker)?;
+            } else if forge {
+                profile.install_forge(instance, blocker)?;
             } else {
                 profile.install(instance, blocker, teleport)?;
             }
@@ -132,6 +135,11 @@ fn execute() -> Result<()> {
                         "Cliente Minecraft Java 26.3 · Clumps NeoForge funciona sin mods de cliente"
                     )
                 }
+                content_profile::Loader::Forge => {
+                    println!(
+                        "Cliente Minecraft Java 26.3 · Random Items Command funciona sin mods de cliente"
+                    )
+                }
                 content_profile::Loader::Fabric => println!(
                     "Cliente Minecraft 26.3 · Fabric Loader 0.20.1 · mods en {directory}/mods"
                 ),
@@ -150,6 +158,7 @@ fn execute() -> Result<()> {
                 ("Tech Reborn", &plan.tech_reborn),
                 ("Clumps", &plan.clumps),
                 ("Bukkit", &plan.plugin),
+                ("Random Items Command", &plan.random_item),
             ] {
                 if let Some(path) = path {
                     println!("{role}  {}", path.display());
@@ -208,6 +217,9 @@ fn execute() -> Result<()> {
             }
             if let Some(teleport) = plan.teleport {
                 process.arg("--teleport-commands").arg(teleport);
+            }
+            if let Some(random_item) = plan.random_item {
+                process.arg("--randomitem").arg(random_item);
             }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);
@@ -348,7 +360,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }
