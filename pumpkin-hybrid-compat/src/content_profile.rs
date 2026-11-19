@@ -658,6 +658,35 @@ mod tests {
     }
 
     #[test]
+    fn discovers_a_fabric_jar_with_biome_tags() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let path = mods.join("renamed.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (name, content) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"biome_group","version":"1.0","depends":{"minecraft":"26.3"}}"#,
+            ),
+            (
+                "data/terrain/tags/worldgen/biome/end/islands.json",
+                r##"{"values":["minecraft:end_midlands","#minecraft:is_end",{"id":"example:optional_biome","required":false}]}"##,
+            ),
+        ] {
+            jar.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            jar.write_all(content.as_bytes()).unwrap();
+        }
+        jar.finish().unwrap();
+        let plan = ContentProfile::load()
+            .unwrap()
+            .resolve(scratch.path(), None, false)
+            .unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
+    }
+
+    #[test]
     fn resolves_worldgen_overlays_in_server_pack_order() {
         let scratch = tempfile::tempdir().unwrap();
         let mods = scratch.path().join("mods");

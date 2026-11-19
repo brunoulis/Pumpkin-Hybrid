@@ -81,6 +81,8 @@ Para JAR con `overlays`, Pumpkin Hybrid selecciona los recursos de generación d
 
 Las dimensiones por ruido pueden declarar una lista `multi_noise` con parámetros climáticos propios y biomas vanilla. [Formato y pruebas](docs/hybrid/AOT.md#listas-de-biomas-por-clima-en-jars-fabric)
 
+Los JAR Fabric de datos también pueden añadir etiquetas de biomas o ampliar etiquetas vanilla. Se usan en consultas de juego y se sincronizan con el cliente Java 26.3. [Etiquetas de biomas](docs/hybrid/AOT.md#etiquetas-de-biomas-en-jars-fabric)
+
 ## Dimensiones mineras en Pumpkin 26.3
 
 Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.

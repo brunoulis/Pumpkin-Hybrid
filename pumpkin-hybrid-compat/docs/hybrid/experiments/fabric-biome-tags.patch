@@ -1,0 +1,228 @@
+diff --git a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
+--- a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
++++ b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
+@@ -71,7 +71,10 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> Sug
+         let biomes = pumpkin_data::biome::Biome::ALL
+             .iter()
+             .map(|biome| format!("minecraft:{}", biome.registry_id));
+-        builder
+-            .filter_and_suggest_iter(biomes.chain(tag_names(RegistryKey::WorldgenBiome)))
+-            .build()
++        let builder = builder.filter_and_suggest_iter(biomes);
++        if let Some(tags) = pumpkin_data::biome_tags::all() {
++            builder.filter_and_suggest_iter(tags.keys().map(|tag| format!("#{tag}"))).build()
++        } else {
++            builder.filter_and_suggest_iter(tag_names(RegistryKey::WorldgenBiome)).build()
++        }
+     } else if *registry == POI_REGISTRY {
+diff --git a/crates/pumpkin-data/src/biome_tags.rs b/crates/pumpkin-data/src/biome_tags.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/src/biome_tags.rs
+@@ -0,0 +1,66 @@
++//! Biome tags supplied by the embedding host before generation and networking start.
++
++use std::{collections::BTreeMap, sync::OnceLock};
++
++pub struct Members {
++    pub ids: Box<[u16]>,
++    pub names: Box<[&'static str]>,
++}
++
++static BIOME_TAGS: OnceLock<BTreeMap<String, Members>> = OnceLock::new();
++
++#[must_use]
++pub fn all() -> Option<&'static BTreeMap<String, Members>> {
++    BIOME_TAGS.get()
++}
++
++#[must_use]
++pub fn get(name: &str) -> Option<&'static Members> {
++    let tags = all()?;
++    let name = name.strip_prefix('#').unwrap_or(name);
++    if name.contains(':') {
++        return tags.get(name);
++    }
++    let qualified = format!("minecraft:{name}");
++    tags.get(qualified.as_str())
++}
++
++/// Installs the host's resolved tag additions as part of the Minecraft registry.
++#[cfg(feature = "biome")]
++pub fn install(overrides: BTreeMap<String, Vec<u16>>) -> Result<(), &'static str> {
++    use crate::tag::{RegistryKey, get_latest_map};
++    let mut tags: BTreeMap<_, _> = get_latest_map(RegistryKey::WorldgenBiome)
++        .entries()
++        .map(|(&name, &(names, ids, _))| {
++            (
++                name.to_owned(),
++                Members {
++                    ids: (*ids).into(),
++                    names: (*names).into(),
++                },
++            )
++        })
++        .collect();
++    for (name, ids) in overrides {
++        let names = ids
++            .iter()
++            .map(|&id| {
++                u8::try_from(id)
++                    .ok()
++                    .and_then(crate::biome::Biome::from_id)
++                    .map(|biome| biome.registry_id)
++                    .ok_or("invalid biome tag member")
++            })
++            .collect::<Result<_, _>>()?;
++        tags.insert(
++            name,
++            Members {
++                names,
++                ids: ids.into(),
++            },
++        );
++    }
++    BIOME_TAGS
++        .set(tags)
++        .map_err(|_| "biome tags already installed")
++}
+diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
+--- a/crates/pumpkin-data/src/dynamic_tag.rs
++++ b/crates/pumpkin-data/src/dynamic_tag.rs
+@@ -144,6 +144,11 @@
+ /// has that name. `tag` may be `#`-prefixed and without the `minecraft:` namespace.
+ #[must_use]
+ pub fn contains_id(registry: RegistryKey, tag: &str, id: u16) -> Option<bool> {
++    if registry == RegistryKey::WorldgenBiome
++        && let Some(tag) = crate::biome_tags::get(tag)
++    {
++        return Some(tag.ids.contains(&id));
++    }
+     if !HAS_TAGS.load(Ordering::Acquire) {
+         return None;
+     }
+@@ -173,6 +178,11 @@
+ /// blocks are checked by `id`, other registries by `location`.
+ #[must_use]
+ pub fn is_member(registry: RegistryKey, tag: &str, location: &str, id: u16) -> Option<bool> {
++    if registry == RegistryKey::WorldgenBiome
++        && let Some(member) = contains_id(registry, tag, id)
++    {
++        return Some(member);
++    }
+     if has_ids(registry) {
+         return contains_id(registry, tag, id);
+     }
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -269,7 +269,35 @@
+ #[cfg(feature = "tag")]
+ #[rustfmt::skip]
+ #[path = "generated/tag.rs"]
+-pub mod tag;
++mod generated_tag;
++
++#[cfg(feature = "tag")]
++pub mod biome_tags;
++
++#[cfg(feature = "tag")]
++pub mod tag {
++    pub use super::generated_tag::*;
++
++    #[must_use]
++    pub fn get_tag_values(key: RegistryKey, tag: &str) -> Option<&'static [&'static str]> {
++        if key == RegistryKey::WorldgenBiome
++            && let Some(tag) = super::biome_tags::get(tag)
++        {
++            return Some(&tag.names);
++        }
++        super::generated_tag::get_tag_values(key, tag)
++    }
++
++    #[must_use]
++    pub fn get_tag_ids(key: RegistryKey, tag: &str) -> Option<&'static [u16]> {
++        if key == RegistryKey::WorldgenBiome
++            && let Some(tag) = super::biome_tags::get(tag)
++        {
++            return Some(&tag.ids);
++        }
++        super::generated_tag::get_tag_ids(key, tag)
++    }
++}
+
+ #[cfg(feature = "tag")]
+ pub mod dynamic_tag;
+diff --git a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+--- a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
++++ b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+@@ -61,6 +61,18 @@
+                 return Ok(());
+             }
+
++            if registry_key == RegistryKey::WorldgenBiome
++                && *version == pumpkin_data::packet::CURRENT_MC_VERSION
++                && let Some(tags) = pumpkin_data::biome_tags::all()
++            {
++                p.write_var_int(&VarInt(tags.len() as i32))?;
++                for (name, tag) in tags {
++                    p.write_string_bounded(name, u16::MAX as usize)?;
++                    p.write_list(&tag.ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
++                }
++                return Ok(());
++            }
++
+             let Some(values) = get_registry_key_tags(*version, registry_key) else {
+                 // no tags defined for that registry key in this version
+                 // write an empty list and continue
+diff --git a/crates/pumpkin-protocol/src/java/client/play/update_tags.rs b/crates/pumpkin-protocol/src/java/client/play/update_tags.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/update_tags.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/update_tags.rs
+@@ -131,6 +131,18 @@
+                 return Ok(());
+             }
+
++            if registry_key == RegistryKey::WorldgenBiome
++                && *version == pumpkin_data::packet::CURRENT_MC_VERSION
++                && let Some(tags) = pumpkin_data::biome_tags::all()
++            {
++                p.write_var_int(&VarInt(tags.len() as i32))?;
++                for (name, tag) in tags {
++                    p.write_string_bounded(name, u16::MAX as usize)?;
++                    p.write_list(&tag.ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
++                }
++                return Ok(());
++            }
++
+             let Some(values) = get_registry_key_tags(*version, registry_key) else {
+                 // no tags defined for that registry key in this version
+                 // write an empty list and continue
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
+@@ -52,7 +52,11 @@
+ ) -> bool {
+     let start_x = get_center_x(chunk_x);
+     let start_z = get_center_z(chunk_z);
+-    let start_biomes = pumpkin_data::tag::WorldgenBiome::MINECRAFT_HAS_STRUCTURE_OCEAN_MONUMENT.1;
++    let start_biomes = pumpkin_data::tag::get_tag_ids(
++        pumpkin_data::tag::RegistryKey::WorldgenBiome,
++        "minecraft:has_structure/ocean_monument",
++    )
++    .unwrap_or(&[]);
+     if !start_biomes.contains(
+         &(biome_supplier
+             .biome(
+@@ -74,7 +78,11 @@
+     let max_y = biome_coords::from_block(sea_level + 29);
+     let min_z = biome_coords::from_block(center_z - 29);
+     let max_z = biome_coords::from_block(center_z + 29);
+-    let allowed = pumpkin_data::tag::WorldgenBiome::MINECRAFT_REQUIRED_OCEAN_MONUMENT_SURROUNDING.1;
++    let allowed = pumpkin_data::tag::get_tag_ids(
++        pumpkin_data::tag::RegistryKey::WorldgenBiome,
++        "minecraft:required_ocean_monument_surrounding",
++    )
++    .unwrap_or(&[]);
+
+     (min_x..=max_x).all(|x| {
+         (min_z..=max_z).all(|z| {

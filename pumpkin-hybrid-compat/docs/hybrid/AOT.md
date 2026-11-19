@@ -661,7 +661,7 @@ En Fabric Loader 0.20.1 sobre Java 25 y en Pumpkin 26.3, el mismo JAR de prueba 
 
 Un cliente estándar visitó ambos mundos en Pumpkin con FreshGreeting activo y recuperó los dos bloques de diamante que había guardado. Entre arranques se renombró el JAR del Overworld y se alteró un recurso de una capa inactiva. Se reutilizó el ELF del plugin y el servidor funcionó sin JVM. Cambiar en una copia el recurso de la capa activa provocó el rechazo y dejó intactos los 34 archivos del guardado.
 
-El JAR publicado de Nullscape 2.0.1 ya supera la lectura de sus `overlays`. El primer recurso que se rechaza es `data/c/tags/worldgen/biome/end_islands.json`. Nullscape también requiere sus sustituciones de tipos, biomas, ruido, funciones de densidad, reglas de materiales y otros registros. [Referencia de Nullscape en Fabric](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
+El JAR publicado de Nullscape 2.0.1 ya supera la lectura de sus `overlays`. También requiere sus sustituciones de tipos, biomas, ruido, funciones de densidad, reglas de materiales y otros registros. [Referencia de Nullscape en Fabric](REFERENCE.md#dimensiones-nuevas-y-generación-del-end-en-fabric-263)
 
 ### Listas de biomas por clima en JARs Fabric
 
@@ -672,6 +672,18 @@ Pumpkin construye un índice R-tree por lista durante el arranque y lo usa para 
 Con semilla 881, Fabric Loader 0.20.1 sobre Java 25 y Pumpkin 26.3 leyeron los mismos dos JAR con nombres de archivo distintos de sus identificadores. El JAR del End alternó `end_midlands` y `the_end` según la erosión. El de `climate:valley` eligió bosque a Y=−32 y llanura a Y=168 en las dos columnas comprobadas. Coincidieron los biomas de los ocho puntos. En Pumpkin, `locate biome` localizó bosque en `(8, -32, 8)` y `end_midlands` en `(8, 63, 8)`. Un rango de erosión invertido se rechazó antes de crear un mundo.
 
 Un cliente estándar visitó ambas dimensiones y, tras reiniciar, recuperó su posición en el valle y los bloques de oro guardados en los dos mundos. FreshGreeting saludó al jugador en ambos arranques. Se reutilizó su ELF y los mapas de memoria del servidor confirmaron la ausencia de JVM. Una prueba del host verificó el guardado y la lectura NBT de puntos, pares y rangos con nombre.
+
+### Etiquetas de biomas en JARs Fabric
+
+El lector admite `data/<namespace>/tags/worldgen/biome/<ruta>.json` en JAR Fabric de datos. El host combina las entradas de una etiqueta de varios JAR, resuelve las referencias `#etiqueta` declaradas por ellos y conserva los miembros vanilla de una etiqueta ampliada. Las referencias opcionales ausentes se omiten. Los ciclos, miembros obligatorios ausentes y declaraciones `replace: true` se rechazan antes de abrir el mundo.
+
+El host publica las etiquetas resueltas una vez y Pumpkin reutiliza sus IDs en los comandos, las comprobaciones de bioma y el registro que recibe Minecraft Java 26.3. El contrato cubre biomas vanilla. Las referencias anidadas de los JAR se resuelven durante el arranque y las etiquetas vanilla incorporadas en Pumpkin parten de su lista de miembros precompilada. [Parche del host aislado](experiments/fabric-biome-tags.patch)
+
+Se copiaron los mismos dos JAR de etiquetas a Fabric Loader 0.20.1 sobre Java 25 y a Pumpkin 26.3. Ambos combinaron dos definiciones de `grove:group/wooded`. `grove:search` referenció el grupo, y el primer JAR añadió el bosque a `minecraft:is_end`. Los seis resultados de `execute if biome` coincidieron entre el valle de prueba y el End. En Pumpkin, `locate biome #grove:search` devolvió `forest` y `end_midlands` en las posiciones comprobadas.
+
+Un cliente 26.3 instrumentado leyó `forest` con ID 22 y `end_midlands` con ID 19 en `grove:search`. También comprobó que `minecraft:is_end` conservaba los biomas vanilla y añadía el bosque. Tras reiniciar, se repitieron las consultas, se recuperaron los dos bloques de diamante guardados y el plugin FreshGreeting reutilizó su ELF. El servidor funcionó sin JVM en ambos arranques.
+
+El inventario de Nullscape 2.0.1 ya lee `data/c/tags/worldgen/biome/end_islands.json` y se detiene en `data/c/worldgen/biome_colors.json`. La ejecución del mod sigue requiriendo sus biomas propios y el resto de sus datos de generación.
 
 ### Dimensiones mineras de Every Mining Dimension
 

@@ -7,8 +7,10 @@ use std::{
 };
 use zip::ZipArchive;
 
+mod biome_tags;
 mod fabric;
 mod overlays;
+pub use biome_tags::{BiomeTag, TagEntry};
 pub use fabric::{
     FabricWorldgen, HeightRange, PlacedFeatureOverride, Placement, VerticalAnchor, fabric_worldgen,
 };

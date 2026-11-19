@@ -1,3 +1,4 @@
+use super::biome_tags::{BiomeTag, biome_tag_name};
 use super::{Definition, DimensionDefinition, overlays::active_directories, read_json};
 use crate::{Result, jar_reader::JarReader};
 use serde::Deserialize;
@@ -11,6 +12,7 @@ const PREFIX: &str = "data/minecraft/worldgen/placed_feature/";
 pub struct FabricWorldgen {
     pub placed_features: Vec<PlacedFeatureOverride>,
     pub dimensions: Vec<DimensionDefinition>,
+    pub biome_tags: Vec<BiomeTag>,
 }
 
 pub struct PlacedFeatureOverride {
@@ -135,6 +137,7 @@ fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
 fn worldgen_entry(name: &str) -> bool {
     (name.starts_with(PREFIX) && name.ends_with(".json"))
         || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
+        || biome_tag_name(name).is_some()
 }
 
 /// Reads the supported data-only Fabric world generation contracts.
@@ -216,6 +219,13 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
     for (name, (_, physical)) in entries {
+        if let Some((namespace, tag_name)) = biome_tag_name(&name) {
+            let mut tag: BiomeTag = read_json(&mut archive, &physical)?;
+            tag.set_name(format!("{namespace}:{tag_name}"))
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result.biome_tags.push(tag);
+            continue;
+        }
         if let Some((namespace, kind, key)) = dimension_entry(&name) {
             let id = format!("{namespace}:{key}");
             if kind == "dimension_type" {
