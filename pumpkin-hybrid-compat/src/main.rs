@@ -85,11 +85,19 @@ fn execute() -> Result<()> {
         }
         #[cfg(target_os = "linux")]
         ["prepare-content-aot", instance, options @ ..] => {
-            if !matches!(options, [] | ["--command-blocker"]) {
-                return Err("Uso: prepare-content-aot <instancia> [--command-blocker]".into());
-            }
-            content_profile::ContentProfile::load()?
-                .install(Path::new(instance), !options.is_empty())?;
+            let (blocker, teleport) = match options {
+                [] => (false, false),
+                ["--command-blocker"] => (true, false),
+                ["--teleport-commands"] => (false, true),
+                ["--command-blocker", "--teleport-commands"]
+                | ["--teleport-commands", "--command-blocker"] => (true, true),
+                _ => return Err("Uso: prepare-content-aot <instancia> [--command-blocker] [--teleport-commands]".into()),
+            };
+            content_profile::ContentProfile::load()?.install(
+                Path::new(instance),
+                blocker,
+                teleport,
+            )?;
         }
         #[cfg(target_os = "linux")]
         ["check-content-aot", instance] => {
@@ -106,6 +114,9 @@ fn execute() -> Result<()> {
             }
             if let Some(blocker) = plan.command_blocker {
                 println!("CommandBlocker  {}", blocker.display());
+            }
+            if let Some(teleport) = plan.teleport {
+                println!("Teleport Commands  {}", teleport.display());
             }
             if let Some(api) = plan.fabric_api {
                 println!("Fabric API para el cliente  {}", api.display());
@@ -147,6 +158,9 @@ fn execute() -> Result<()> {
                 .arg(plan.clumps);
             if let Some(blocker) = plan.command_blocker {
                 process.arg("--command-blocker").arg(blocker);
+            }
+            if let Some(teleport) = plan.teleport {
+                process.arg("--teleport-commands").arg(teleport);
             }
             if reload {
                 process.arg("--reload");
@@ -289,7 +303,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }

@@ -10,6 +10,8 @@ mod energy;
 mod generator;
 mod menu;
 mod serve;
+#[path = "../../../../host/src/server/teleport_commands/mod.rs"]
+mod teleport_commands;
 
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::block::entities::{
@@ -235,7 +237,7 @@ fn read_pot(world: &World, pos: BlockPos) -> NbtCompound {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--reload] [--serve <puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--reload] [--serve <puerto>]";
     let jar = PathBuf::from(args.next().ok_or(usage)?);
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
         args.next();
@@ -260,6 +262,11 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let teleport_jar = if args.next_if(|arg| arg == "--teleport-commands").is_some() {
+        Some(PathBuf::from(args.next().ok_or(usage)?))
+    } else {
+        None
+    };
     let reload = args.next_if(|arg| arg == "--reload").is_some();
     let port = match args.next() {
         None => None,
@@ -277,7 +284,7 @@ async fn main() -> Result<()> {
         }
         _ => return Err(usage.into()),
     };
-    if port.is_none() && (bukkit_jar.is_some() || blocker_jar.is_some()) {
+    if port.is_none() && (bukkit_jar.is_some() || blocker_jar.is_some() || teleport_jar.is_some()) {
         return Err(usage.into());
     }
     let pot = aot::prepare_cooking_pot(&jar, Path::new(".aot-cache"))?;
@@ -355,6 +362,7 @@ async fn main() -> Result<()> {
                 bukkit: bukkit_jar,
                 clumps: clumps_jar,
                 blocker: blocker_jar,
+                teleport: teleport_jar,
             },
             port,
             reload,

@@ -19,6 +19,7 @@ const BLOCKER_CONFIG: &str = "plugins/CommandBlocker/config.yml";
 pub(super) struct ContentProfile {
     required: [Artifact<'static>; 3],
     fabric_api: Artifact<'static>,
+    teleport: Artifact<'static>,
     announcements: [Artifact<'static>; 2],
     blocker: Artifact<'static>,
 }
@@ -29,6 +30,7 @@ pub(super) struct ContentPlan {
     pub clumps: PathBuf,
     pub plugin: PathBuf,
     pub fabric_api: Option<PathBuf>,
+    pub teleport: Option<PathBuf>,
     pub command_blocker: Option<PathBuf>,
 }
 
@@ -54,22 +56,27 @@ impl ContentProfile {
         ] {
             return Err("Roles incorrectos en content-artifacts.lock".into());
         }
-        let [_, plugin, blocker, clumps] = aot_profile()?;
+        let [mut teleport, plugin, blocker, clumps] = aot_profile()?;
+        teleport.role = "teleport-commands";
         Ok(Self {
             required: [pot, tech_reborn, clumps],
             fabric_api,
+            teleport,
             announcements: [plugin, announcements],
             blocker,
         })
     }
 
-    pub fn install(&self, instance: &Path, command_blocker: bool) -> Result<()> {
+    pub fn install(&self, instance: &Path, command_blocker: bool, teleport: bool) -> Result<()> {
         let found = self.installed_mods(instance)?;
         let (announcements, blocker) = self.resolve_plugins(instance, None)?;
         for artifact in &self.required {
             if !found.contains_key(artifact.role) {
                 artifact.install(instance)?;
             }
+        }
+        if teleport && !found.contains_key(self.teleport.role) {
+            self.teleport.install(instance)?;
         }
         if announcements.is_none() {
             self.announcements[0].install(instance)?;
@@ -113,6 +120,7 @@ impl ContentProfile {
             plugin,
             command_blocker,
             fabric_api: found.remove(self.fabric_api.role),
+            teleport: found.remove(self.teleport.role),
         })
     }
 
@@ -123,7 +131,7 @@ impl ContentProfile {
             let artifact = self
                 .required
                 .iter()
-                .chain([&self.fabric_api])
+                .chain([&self.fabric_api, &self.teleport])
                 .find(|artifact| artifact.hash == hash);
             let Some(artifact) = artifact else {
                 let actual =
@@ -279,7 +287,7 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    #[ignore = "set PUMPKIN_AOT_CONTENT_TEST_DIR to an instance prepared with prepare-content-aot --command-blocker"]
+    #[ignore = "set PUMPKIN_AOT_CONTENT_TEST_DIR to an instance prepared with prepare-content-aot --command-blocker --teleport-commands"]
     fn resolves_original_jars_after_rename_and_rejects_conflicts() {
         let source = PathBuf::from(std::env::var_os("PUMPKIN_AOT_CONTENT_TEST_DIR").unwrap());
         let scratch = tempfile::tempdir().unwrap();
@@ -306,9 +314,21 @@ mod tests {
         assert_eq!(plan.tech_reborn, Path::new("mods/maquinas.jar"));
         assert_eq!(plan.clumps, Path::new("mods/experiencia.JAR"));
         assert_eq!(plan.plugin, Path::new(plugin));
-        profile.install(world, false).unwrap();
+        assert_eq!(plan.teleport, None);
+        profile.install(world, false, false).unwrap();
         assert!(!world.join(profile.required[0].path).exists());
         assert!(!world.join(profile.announcements[0].path).exists());
+
+        let homes = "mods/hogares.jar";
+        fs::copy(source.join(profile.teleport.path), world.join(homes)).unwrap();
+        let plan = profile.resolve(world, None).unwrap();
+        assert_eq!(plan.teleport, Some(PathBuf::from(homes)));
+        profile.install(world, false, true).unwrap();
+        assert!(!world.join(profile.teleport.path).exists());
+        fs::copy(world.join(homes), world.join(profile.teleport.path)).unwrap();
+        let error = profile.resolve(world, None).err().unwrap().to_string();
+        assert!(error.contains("teleport-commands duplicado"), "{error}");
+        fs::remove_file(world.join(profile.teleport.path)).unwrap();
 
         let duplicate = world.join("mods/copia.jar");
         fs::copy(world.join(&plan.pot), &duplicate).unwrap();
@@ -334,11 +354,11 @@ mod tests {
         fs::copy(source.join(profile.blocker.path), world.join(blocker)).unwrap();
         let error = profile.resolve(world, None).err().unwrap().to_string();
         assert!(error.contains(BLOCKER_CONFIG), "{error}");
-        profile.install(world, true).unwrap();
+        profile.install(world, true, false).unwrap();
         let config = world.join(BLOCKER_CONFIG);
         let custom = "Mode: BLACKLIST\nCommands: [/tell]\n";
         fs::write(&config, custom).unwrap();
-        profile.install(world, true).unwrap();
+        profile.install(world, true, false).unwrap();
         assert_eq!(fs::read_to_string(config).unwrap(), custom);
         let plan = profile.resolve(world, None).unwrap();
         assert_eq!(plan.command_blocker, Some(PathBuf::from(blocker)));

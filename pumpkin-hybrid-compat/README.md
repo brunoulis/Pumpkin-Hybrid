@@ -22,6 +22,8 @@ Si tienes varios plugins de anuncios en `plugins/`, elige el de la partida con `
 
 Para añadir CommandBlocker 1.7.2 al mismo perfil, ejecuta `prepare-content-aot .local/content-instance --command-blocker`. El lanzador detecta el JAR al arrancar, también si lo has renombrado. Edita `plugins/CommandBlocker/config.yml` para configurar las reglas. La configuración de demostración bloquea `/msg`, `/tell` y `/w` para jugadores sin permiso de excepción. [Prueba con ambos plugins](docs/hybrid/AOT.md#commandblocker-junto-a-los-tres-mods-fabric)
 
+Añade `--teleport-commands` a `prepare-content-aot` para instalar Teleport Commands 1.3.5. `run-content-aot` activa automáticamente su JAR original en `mods/`, incluso si tiene otro nombre. El perfil admite `/worldspawn`, `/sethome` y `/home`. Puedes añadir `/worldspawn` y `/sethome` a la lista de CommandBlocker para limitar esos comandos a operadores. [Prueba con los cuatro mods y ambos plugins](docs/hybrid/AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido)
+
 ## Piloto AOT en Pumpkin 26.3
 
 En Linux, desde este workspace y con Rust 1.100, `curl`, `sha256sum` y un enlazador C:

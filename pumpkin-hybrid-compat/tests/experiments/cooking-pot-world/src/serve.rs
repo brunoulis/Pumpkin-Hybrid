@@ -26,6 +26,7 @@ pub struct Extensions {
     pub bukkit: Option<PathBuf>,
     pub clumps: Option<PathBuf>,
     pub blocker: Option<PathBuf>,
+    pub teleport: Option<PathBuf>,
 }
 
 pub async fn run(
@@ -62,6 +63,16 @@ pub async fn run(
         loaders.push(Arc::new(PilotLoader::command_blocker(
             jar.canonicalize()?,
             cache,
+        )?));
+    }
+    if let Some(jar) = extensions.teleport {
+        use super::teleport_commands;
+
+        check_enabled(teleport_commands::NAME)?;
+        loaders.push(Arc::new(teleport_commands::loader(
+            jar.canonicalize()?,
+            cache,
+            &config.basic.get_world_path(),
         )?));
     }
     if let Some(jar) = extensions.clumps {

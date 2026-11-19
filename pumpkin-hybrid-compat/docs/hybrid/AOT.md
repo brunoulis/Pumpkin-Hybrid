@@ -182,6 +182,16 @@ Se comparó el mismo archivo de configuración y el mismo JAR con un cliente rea
 
 En Pumpkin se usaron Clumps, Farmer’s Delight, Tech Reborn, NoJoinLeaveMessages y CommandBlocker. El cliente recogió arroz y cargó la batería. Tras reiniciar el mismo mundo, recuperó la batería con 50 unidades y recogió los 11 XP del orbe guardado. Se comprobó la supresión del anuncio de entrada y el estado del filtro durante los dos arranques. El servidor reutilizó los siete módulos ELF y carecía de JVM en ambos procesos. [Configuración del perfil](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
 
+### Teleport Commands y CommandBlocker en el perfil de contenido
+
+`prepare-content-aot <instancia> --teleport-commands --command-blocker` instala Teleport Commands 1.3.5 y CommandBlocker 1.7.2 en el perfil Fabric 26.3. El lanzador reconoce el mod por el SHA-256 fijado y muestra su ruta con `check-content-aot`. El host comparte con el piloto de teletransporte los cuatro módulos AOT de redondeo de coordenadas, búsqueda segura, aparición del mundo y hogares. El archivo `TeleportCommands/storage.json` se guarda dentro del mundo que usa el host.
+
+Para probar la interacción, añade `/worldspawn` y `/sethome` a `Commands` en `plugins/CommandBlocker/config.yml` con `Mode: BLACKLIST`. Desde un cliente Fabric conectado, prueba ambos comandos primero como jugador normal y luego con permiso de operador. Si se permite `/sethome`, vuelve al hogar con `/home <nombre>` después de reiniciar el mismo mundo. [Instalación](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
+
+En el perfil con Clumps, Farmer’s Delight, Tech Reborn y HNoJoinMessage, el lanzador detectó Teleport Commands en `mods/hogares.jar`. CommandBlocker denegó `/worldspawn true` y `/sethome blocked` al jugador normal. Las consultas del servidor confirmaron que conservó su posición y el archivo de hogares seguía sin cambios. Con permiso de operador, guardó `Station`, se movió a `(4.5, 150, 5.5)` con `/worldspawn true` y volvió a `(12.5, 150, 5.5)` con `/home station`. Un cliente de las mismas versiones obtuvo las mismas coordenadas en Fabric Java con los cuatro mods originales. En esa referencia y en Pumpkin coincidieron el nombre, el destino y el hogar predeterminado. Las dos sesiones locales usaron UUID distintos para el mismo nombre en modo sin autenticación.
+
+El cliente también retiró arroz de la olla en el arranque en frío. Tras guardar y reiniciar Pumpkin, el mismo jugador recuperó su hogar, el filtro siguió bloqueando ambos comandos y `/worldspawn true` volvió a funcionar para el jugador normal al descargar CommandBlocker. Los dos procesos servidor cargaron once ELF sin `libjvm` ni `libjli`. El segundo conservó los once archivos de caché y arrancó con solo `sha256sum` en `PATH`. El arranque de una instancia previa sin Teleport Commands se comprobó con sus siete módulos.
+
 ### Hogares persistentes en Pumpkin
 
 El host registra `/sethome <nombre>`, `/home` y `/home <nombre>` a partir de los literales de `home.class` del JAR fijado. La especialización AOT extrae la condición que asigna el primer hogar como predeterminado y los offsets de centrado. El ELF decide si corresponde mover al jugador y devuelve el destino. Pumpkin aplica el movimiento y el host procesa los comandos de hogar en el orden en que se aceptan.

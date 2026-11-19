@@ -17,6 +17,7 @@ debug = false
 
 [dependencies]
 pumpkin-hybrid-compat = { path = "../../.." }
+pumpkin-command = { path = "../../../../crates/pumpkin-command" }
 pumpkin-core = { path = "../../../../crates/pumpkin-core" }
 pumpkin-config = { path = "../../../../crates/pumpkin-config" }
 pumpkin-data = { path = "../../../../crates/pumpkin-data" }
@@ -28,5 +29,7 @@ rand = "0.10.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
+serde_json = "1"
+tempfile = "3"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
