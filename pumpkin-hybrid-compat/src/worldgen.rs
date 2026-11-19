@@ -7,6 +7,7 @@ use std::{
 };
 use zip::ZipArchive;
 
+mod ambient;
 mod biomes;
 mod density;
 mod fabric;
@@ -155,16 +156,7 @@ pub enum BedRuleChoice {
 #[serde(deny_unknown_fields)]
 struct AmbientSounds {
     #[serde(skip_serializing_if = "Option::is_none")]
-    mood: Option<AmbientMood>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct AmbientMood {
-    block_search_extent: u8,
-    offset: f64,
-    sound: String,
-    tick_delay: u32,
+    mood: Option<ambient::AmbientMood>,
 }
 
 #[derive(Deserialize, Serialize)]

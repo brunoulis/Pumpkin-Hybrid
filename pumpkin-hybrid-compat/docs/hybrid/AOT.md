@@ -882,4 +882,12 @@ Un JAR de datos puede aportar una definición admitida para un bioma existente d
 
 Dos instancias con la misma semilla fijaron `minecraft:end_barrens` en el End. En la segunda, el lanzador descubrió un JAR que reemplazó su clima, color de agua y elementos de generación. Fabric 26.3 recibió el ID `17` en ambas instancias y los colores RGB `4159204` y `9995221`, respectivamente. Nueve chunks conservaron el nombre `minecraft:end_barrens` en Anvil. El reemplazo generó 144 bloques de roca musgosa en esos chunks. La instancia de control generó cero. El servidor funcionó sin JVM y coexistió con FreshGreeting.
 
-El host reabrió el guardado con la misma definición. Cambiar el color de agua en una copia rechazó la apertura y conservó los hashes de sus 32 archivos. El JAR publicado de Nullscape supera el requisito de namespace propio y se detiene en `minecraft:audio/ambient_sounds` del mismo bioma. Aún requiere atributos de ambiente y aparición de criaturas, además de sus elementos de generación personalizados.
+El host reabrió el guardado con la misma definición. Cambiar el color de agua en una copia rechazó la apertura y conservó los hashes de sus 32 archivos.
+
+## Audio y partículas ambientales de biomas Fabric
+
+El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.
+
+Un JAR de prueba conservó los atributos de audio y partículas del bioma `nullscape:shadowlands` publicado. En un chunk del End con ese bioma, el cliente Fabric 26.3 confirmó el bucle `minecraft:ambient.warped_forest.loop`, el sonido ambiental ocasional `minecraft:ambient.soul_sand_valley.mood`, su sonido adicional con probabilidad `0.0111` y la partícula `minecraft:ash` con probabilidad `0.08`. El host funcionó junto a FreshGreeting con `PATH` vacío y sin JVM.
+
+La prueba aisló los efectos ambientales de la aparición de criaturas y la decoración. Un sonido desconocido y una partícula que requiere parámetros rechazaron el arranque antes de modificar el guardado. El JAR completo de Nullscape alcanza ahora `minecraft:gameplay/natural_mob_spawns` en `minecraft:end_barrens`.

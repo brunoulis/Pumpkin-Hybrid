@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use pumpkin_data::{biome::Biome, biome_registry::Registration, placed_feature::PlacedFeature};
+use pumpkin_data::{
+    biome::Biome, biome_registry::Registration, particle::Particle, placed_feature::PlacedFeature,
+    sound::Sound,
+};
 use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
@@ -23,6 +26,54 @@ pub(super) fn install(jars: Vec<(PathBuf, Vec<FabricBiome>)>) -> Result<BTreeMap
                     biome.name
                 )
                 .into());
+            }
+            if let Some(sound) = biome.ambient.sounds.iter().find(|sound| {
+                Sound::from_name(sound.strip_prefix("minecraft:").unwrap_or(sound)).is_none()
+            }) {
+                return Err(format!(
+                    "{}: bioma {} requiere el sonido {sound}",
+                    jar.display(),
+                    biome.name
+                )
+                .into());
+            }
+            for particle in &biome.ambient.particles {
+                use Particle::*;
+                let name = particle.strip_prefix("minecraft:").unwrap_or(particle);
+                if matches!(
+                    Particle::from_name(name),
+                    None | Some(
+                        Block
+                            | BlockMarker
+                            | BlockCrumble
+                            | DragonBreath
+                            | Dust
+                            | DustColorTransition
+                            | DustPillar
+                            | Effect
+                            | EntityEffect
+                            | FallingDust
+                            | Flash
+                            | Geyser
+                            | GeyserBase
+                            | GeyserPlume
+                            | GeyserPoof
+                            | InstantEffect
+                            | Item
+                            | SculkCharge
+                            | Shriek
+                            | TintedLeaves
+                            | Trail
+                            | Vibration
+                    )
+                ) {
+                    return Err(format!(
+                        "{}: bioma {} requiere la partícula simple {particle}",
+                        jar.display(),
+                        biome.name
+                    )
+                    .into());
+                }
             }
             let fingerprint = digest(serde_json::to_vec(&biome.definition)?.as_slice())?;
             if saved.insert(biome.name.clone(), fingerprint).is_some() {

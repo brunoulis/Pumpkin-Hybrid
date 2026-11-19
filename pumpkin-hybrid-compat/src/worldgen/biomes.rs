@@ -2,11 +2,14 @@ use crate::Result;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::ambient::AmbientReferences;
+
 pub struct FabricBiome {
     pub name: String,
     pub definition: Value,
     pub weather: BiomeWeather,
     pub features: Vec<Vec<String>>,
+    pub ambient: AmbientReferences,
 }
 
 #[derive(Deserialize)]
@@ -67,22 +70,83 @@ impl FabricBiome {
                 return Err(format!("effects.{key} fuera del contrato de colores").into());
             }
         }
-        for (key, value) in &decoded.attributes {
-            if !matches!(
-                key.as_str(),
+        let mut ambient = AmbientReferences::default();
+        for (key, value) in decoded.attributes {
+            match key.as_str() {
                 "minecraft:visual/sky_color"
-                    | "minecraft:visual/fog_color"
-                    | "minecraft:visual/water_fog_color"
-            ) || !is_color(value)
-            {
-                return Err(format!("attributes.{key} fuera del contrato de colores").into());
+                | "minecraft:visual/fog_color"
+                | "minecraft:visual/water_fog_color"
+                    if is_color(&value) =>
+                {
+                    Ok(())
+                }
+                "minecraft:audio/ambient_sounds" => ambient.register_sounds(value),
+                "minecraft:visual/ambient_particles" => ambient.register_particles(value),
+                _ => Err("fuera del contrato de atributos de bioma".into()),
             }
+            .map_err(|error| format!("attributes.{key}: {error}"))?;
         }
         Ok(Self {
             name,
             definition,
             weather: decoded.weather,
             features: decoded.features,
+            ambient,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preserves_client_ambient_attributes_and_checks_their_shape() {
+        let definition = json!({
+            "temperature": 0.5, "downfall": 0.5, "has_precipitation": false,
+            "effects": {"water_color": 9995221}, "features": [], "carvers": [],
+            "attributes": {
+                "minecraft:audio/ambient_sounds": {
+                    "loop": "minecraft:ambient.warped_forest.loop",
+                    "mood": {"sound":"minecraft:ambient.cave","tick_delay":6000,"block_search_extent":8,"offset":2},
+                    "additions": {"sound":"minecraft:block.amethyst_block.chime","tick_chance":0.004}
+                },
+                "minecraft:visual/ambient_particles": {
+                    "modifier": "append",
+                    "argument": [{"particle":{"type":"minecraft:ash"},"probability":0.08}]
+                }
+            },
+        });
+        let biome = FabricBiome::parse("example:basin".into(), definition.clone()).unwrap();
+        assert_eq!(biome.definition, definition);
+        assert_eq!(biome.ambient.particles, ["minecraft:ash"]);
+        assert_eq!(
+            biome.ambient.sounds,
+            [
+                "minecraft:ambient.cave",
+                "minecraft:ambient.warped_forest.loop",
+                "minecraft:block.amethyst_block.chime",
+            ],
+        );
+
+        let mut null_sound = definition.clone();
+        null_sound["attributes"]["minecraft:audio/ambient_sounds"]["loop"] = Value::Null;
+        let error = FabricBiome::parse("example:basin".into(), null_sound)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("minecraft:audio/ambient_sounds"));
+
+        let mut malformed = definition;
+        malformed["attributes"]["minecraft:visual/ambient_particles"]["argument"][0]["probability"] =
+            json!(1.2);
+        let error = FabricBiome::parse("example:basin".into(), malformed)
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("minecraft:visual/ambient_particles")
+        );
     }
 }
