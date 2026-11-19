@@ -186,3 +186,13 @@ Un cubo de lava produjo `BurnTime:5000` y dejó un cubo vacío al cargarse. En e
 ### Transferencia a la unidad de baja tensión
 
 Se compararon un generador pegado a `techreborn:low_voltage_su[facing=east]` y otro separado por un bloque de `techreborn:tin_cable`. Ambos empezaron con un carbón y sin energía. En el tick 2 la conexión directa dejó 10 unidades en el generador y cero en el depósito. Con cable, las 10 unidades ya estaban en el depósito. En el tick 6 la conexión directa tenía 10 en el generador y 40 en el depósito, mientras que con cable tenía cero y 50. El transporte directo y el transporte por cable necesitan pruebas de orden distintas al integrarse en Pumpkin.
+
+Se verificaron también tres límites de la conexión directa, con el depósito situado al este del generador y sin combustible nuevo. Cada fila compara un solo tick en Fabric.
+
+| Condición | Generador y depósito antes | Generador y depósito después |
+| --- | --- | --- |
+| El depósito admite solo 3 unidades más | 10 y 39.997 | 7 y 40.000 |
+| La cara de salida del depósito apunta al generador | 10 y 0 | 10 y 0 |
+| El generador dispone de 80 unidades transferibles | 80 y 0 | 48 y 32 |
+
+La implementación de `PowerAcceptorBlockEntity.tick` recorre las seis caras antes de la producción del generador. `EnergyStorageUtil.move`, del JAR anidado Team Reborn Energy 5.0.0, primero simula la extracción y luego confirma la inserción y la extracción del mismo importe en una transacción. La unidad de baja tensión solo recibe energía por las caras distintas de su salida.
