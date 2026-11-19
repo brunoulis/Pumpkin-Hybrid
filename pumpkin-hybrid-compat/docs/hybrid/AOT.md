@@ -715,7 +715,7 @@ Pumpkin cargó tres ELF, uno para los bloques y dos para HNoJoinMessage y Comman
 
 El lanzador descubre `worldgen/noise_settings` y `worldgen/density_function` en JAR de datos Fabric 26.3. Un generador `minecraft:noise` puede seleccionar ajustes con namespace propio. El workspace de compatibilidad resuelve las funciones entre los JAR instalados, detecta duplicados, ciclos y referencias ausentes y prepara las pilas de densidad, superficie y clima de Pumpkin. La huella guardada de la dimensión incluye los ajustes y las definiciones de sus dependencias transitivas. El host detecta cambios antes de abrir la partida.
 
-El contrato inicial admite constantes, referencias, gradientes, interpolación con celdas de 4, 8 o 16 bloques, `add`, `sub`, `mul`, `min`, `max`, `abs`, `square`, `cube`, `half_negative`, `quarter_negative`, `squeeze`, `clamp`, `lerp`, `range_choice`, `slice`, operaciones de mezcla y `beardifier`. Los ajustes usan estados predeterminados de bloques registrados, una regla de material incorporada y `spawn_target` vacío. Quedan pendientes los parámetros de ruido propios, las referencias a funciones vanilla, los splines, las definiciones de material aportadas por paquetes, los acuíferos y los reemplazos del registro de ajustes vanilla.
+El contrato inicial admite constantes, referencias, gradientes, interpolación con celdas de 4, 8 o 16 bloques, `add`, `sub`, `mul`, `min`, `max`, `abs`, `square`, `cube`, `half_negative`, `quarter_negative`, `squeeze`, `clamp`, `lerp`, `range_choice`, `slice`, operaciones de mezcla y `beardifier`. Los ajustes usan estados predeterminados de bloques registrados, una regla de material incorporada y `spawn_target` vacío. Quedan pendientes las referencias a funciones vanilla, los splines, las definiciones de material aportadas por paquetes, los acuíferos y los reemplazos del registro de ajustes vanilla.
 
 En un mundo con semilla 881, `shelf_terrain` generó una dimensión nueva con un gradiente Y de 1 a −1 entre 0 y 64 y un gradiente X de 0 a 1 entre 0 y 96. El primero procedía de un JAR independiente. `end_terrain` reemplazó el generador del End con sus propios ajustes. Interpoló dos gradientes verticales, de 1 a −1 y de 1,5 a −0,5 entre Y=0 e Y=64, con un peso de 0 a 1 entre Z=0 y Z=96 y celdas de 8×4. Los dos generadores usaron el bioma `minecraft:the_void`.
 
@@ -731,3 +731,30 @@ La comparación Anvil con Fabric Loader 0.20.1 sobre Java 25 encontró igualdad 
 Un cliente Fabric 26.3 visitó ambos mundos de Pumpkin con FreshGreeting activo. Pumpkin recuperó los cuatro bloques de diamante al reabrir la partida con un JAR renombrado, reutilizó el ELF del plugin con `PATH` vacío y se comprobó la ausencia de `libjvm` y `libjli` en los dos arranques. En copias del guardado, eliminar o cambiar la función del JAR compartido impidió abrir el mundo y dejó intactos los SHA-256 de sus 40 archivos.
 
 El JAR publicado de Nullscape 2.0.1 sigue fuera del contrato. El diagnóstico actual señala `data/c/worldgen/biome_colors.json`.
+
+## Parámetros de ruido en JARs Fabric
+
+El cargador resuelve `minecraft:noise` por identificador en `worldgen/noise` de los JAR instalados. Usa las octavas, la amplitud base, los modificadores y la normalización declarados por el paquete. Con la misma semilla, el identificador del recurso selecciona la secuencia aleatoria del muestreador. Se admiten escalas XZ e Y y los desplazamientos opcionales que aporta cada función. La huella de la dimensión incluye los parámetros que consume, incluso si llegan desde otro JAR. La forma inicial acepta parámetros con namespace propio y ajustes con `legacy_random_source: false`.
+
+Con semilla 881, un JAR independiente suministró tres recursos a los JAR que definen `shelf:test` y el generador del End. El primero usó normalización por defecto. El segundo combinó muestreo desplazado en X y Z con normalización `legacy` y un recurso con normalización desactivada. Ambos sumaron ruido a un gradiente vertical. Fabric Loader 0.20.1 sobre Java 25 y Pumpkin generaron las mismas capas en los cuatro puntos.
+
+| Dimensión | X, Z | Primer Y de aire sobre la capa |
+| --- | --- | ---: |
+| `shelf:test` | 203, 187 | 38 |
+| `shelf:test` | −249, 216 | 18 |
+| `minecraft:the_end` | 215, 199 | 25 |
+| `minecraft:the_end` | −241, 224 | 37 |
+
+Se compararon 196.604 posiciones de bloque en los cuatro chunks Anvil, excluidos los cuatro bloques de diamante colocados por la prueba. Todas coincidieron. Un cliente Fabric 26.3 visitó los dos mundos, recuperó los cuatro bloques tras reiniciar y recibió el saludo de FreshGreeting en ambos arranques. El servidor reutilizó el ELF con `PATH` vacío y carecía de `libjvm` y `libjli`. También reabrió un guardado del perfil anterior con las mismas huellas de dimensión.
+
+En dos copias del mundo, retirar el JAR de parámetros o cambiar la amplitud base de `sample:default` impidió abrir la partida. Los SHA-256 de sus 40 archivos se conservaron en ambos casos.
+
+SHA-256 de los tres JAR de prueba usados en ambos motores.
+
+| JAR | SHA-256 |
+| --- | --- |
+| `sampling_library.jar` | `be1703a1757221c3a06c16660a4588a5b62a78975b83c8e3b66badabdc91b18c` |
+| `shelf_noise.jar` | `b76cf9b70ccfd5ea4c15322a83344f240faf12882c5a19468cc46a4efcde6166` |
+| `end_noise.jar` | `2d38fd11253efe791ee44365b06f4aaa136dd4bd3f250aa589b6c7cc69bc313d` |
+
+El cargador validó los 54 JSON de `worldgen/noise` extraídos sin cambios del JAR publicado de Nullscape 2.0.1 en un ensayo aislado. El JAR completo aún se detiene en `worldgen/biome_colors.json` en la ruta nativa.

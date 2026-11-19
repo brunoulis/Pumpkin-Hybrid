@@ -145,6 +145,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
         || worldgen_resource_name(name, "worldgen/density_function/").is_some()
+        || worldgen_resource_name(name, "worldgen/noise/").is_some()
 }
 
 /// Reads the supported data-only Fabric world generation contracts.
@@ -226,6 +227,19 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
     for (name, (_, physical)) in entries {
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/noise/") {
+            if namespace == "minecraft" {
+                return Err(format!(
+                    "{physical}: se requieren parámetros de ruido con namespace propio"
+                )
+                .into());
+            }
+            result.noise.parameters.insert(
+                format!("{namespace}:{key}"),
+                read_json(&mut archive, &physical)?,
+            );
+            continue;
+        }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/noise_settings/") {
             if namespace == "minecraft" {
                 return Err(format!(

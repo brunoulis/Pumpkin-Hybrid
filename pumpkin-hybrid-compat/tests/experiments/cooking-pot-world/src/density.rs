@@ -1,19 +1,25 @@
 use pumpkin_data::{
     Block,
+    chunk::DoublePerlinNoiseParameters,
     material_rule::MaterialRule,
     noise_router::{
         Axis, BaseMultiNoiseRouter, BaseNoiseFunctionComponent as Component, BaseNoiseRouter,
         BaseNoiseRouters, BaseSurfaceEstimator, BinaryData, BinaryOperation, ClampData,
-        GradientData, RangeChoiceData, Tiling, UnaryData, UnaryOperation, WrapperType,
+        GradientData, NoiseData, RangeChoiceData, ShiftedNoiseData, Tiling, UnaryData,
+        UnaryOperation, WrapperType,
     },
     noise_settings::{GenerationShapeConfig, NoiseSettings},
 };
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
-        Binary, CompiledNoiseRouter, DensityAxis, DensityNode, NoiseRegistry,
-        Tiling as DensityTiling, Unary,
+        Binary, CompiledNoiseRouter, DensityAxis, DensityNode,
+        NoiseNormalization as JsonNormalization, NoiseRegistry, Tiling as DensityTiling, Unary,
     },
+};
+use pumpkin_util::{
+    math::java_string_hash,
+    noise::perlin::{NoiseNormalization, NormalNoiseOptions},
 };
 use pumpkin_world::generation::generator::{CustomNoiseSettings, install_custom_noise};
 use std::collections::BTreeMap;
@@ -21,9 +27,38 @@ use std::collections::BTreeMap;
 pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String>> {
     let mut settings = BTreeMap::new();
     let mut fingerprints = BTreeMap::new();
-    for (id, definition) in registry.settings {
+    let parameters: BTreeMap<_, _> = registry
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(index, (name, settings))| {
+            let hash = md5::compute(name.as_bytes());
+            let mut noise = DoublePerlinNoiseParameters::new(
+                DoublePerlinNoiseParameters::COUNT + index,
+                settings.base_octave,
+                if settings.amplitude_modifiers.is_empty() {
+                    vec![1.0; usize::from(settings.octave_count)].leak()
+                } else {
+                    settings.amplitude_modifiers.clone().leak()
+                },
+                u64::from_be_bytes(hash[0..8].try_into().expect("MD5 first half")),
+                u64::from_be_bytes(hash[8..16].try_into().expect("MD5 second half")),
+                java_string_hash(name),
+            );
+            noise.options = Some(NormalNoiseOptions {
+                base_amplitude: settings.base_amplitude,
+                normalization: match settings.normalize {
+                    JsonNormalization::Enabled(true) => NoiseNormalization::Enabled,
+                    JsonNormalization::Enabled(false) => NoiseNormalization::Disabled,
+                    JsonNormalization::Mode(_) => NoiseNormalization::Legacy,
+                },
+            });
+            (name.as_str(), noise)
+        })
+        .collect();
+    for (id, definition) in &registry.settings {
         let result = (|| -> Result<_> {
-            let mut router = definition.compile(&registry.functions)?;
+            let mut router = definition.compile(&registry)?;
             let fingerprint = std::mem::take(&mut router.fingerprint);
             let default_block =
                 Block::from_name(definition.default_block.name()).ok_or_else(|| {
@@ -64,7 +99,7 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
                         spawn_target: &[],
                     },
                     surface_rule,
-                    router: lower_router(router),
+                    router: lower_router(router, &parameters),
                 },
                 fingerprint,
             ))
@@ -72,7 +107,7 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
         .map_err(|error| format!("{id}: {error}"))?;
         let (custom, fingerprint) = result;
         fingerprints.insert(id.clone(), fingerprint);
-        settings.insert(id, custom);
+        settings.insert(id.clone(), custom);
     }
     if !settings.is_empty() {
         install_custom_noise(settings)?;
@@ -80,13 +115,16 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
     Ok(fingerprints)
 }
 
-fn lower_router(mut router: CompiledNoiseRouter) -> BaseNoiseRouters {
+fn lower_router(
+    mut router: CompiledNoiseRouter,
+    parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
+) -> BaseNoiseRouters {
     let zero = router.terrain.len();
     router.terrain.push(DensityNode::Constant(0.0));
     let [temperature, vegetation, continents, erosion, depth, ridges] = router.climate_outputs;
     BaseNoiseRouters {
         noise: BaseNoiseRouter {
-            full_component_stack: lower_stack(router.terrain),
+            full_component_stack: lower_stack(router.terrain, parameters),
             barrier_noise: zero,
             fluid_level_floodedness_noise: zero,
             fluid_level_spread_noise: zero,
@@ -99,10 +137,10 @@ fn lower_router(mut router: CompiledNoiseRouter) -> BaseNoiseRouters {
             vein_gap: zero,
         },
         surface_estimator: BaseSurfaceEstimator {
-            full_component_stack: lower_stack(router.surface),
+            full_component_stack: lower_stack(router.surface, parameters),
         },
         multi_noise: BaseMultiNoiseRouter {
-            full_component_stack: lower_stack(router.climate),
+            full_component_stack: lower_stack(router.climate, parameters),
             temperature,
             vegetation,
             continents,
@@ -113,7 +151,10 @@ fn lower_router(mut router: CompiledNoiseRouter) -> BaseNoiseRouters {
     }
 }
 
-fn lower_stack(nodes: Vec<DensityNode>) -> &'static [Component] {
+fn lower_stack(
+    nodes: Vec<DensityNode>,
+    parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
+) -> &'static [Component] {
     // Pumpkin's base router expects immutable tables that live for the server process.
     nodes
         .into_iter()
@@ -210,6 +251,34 @@ fn lower_stack(nodes: Vec<DensityNode>) -> &'static [Component] {
                     cell_size_y,
                 },
             },
+            DensityNode::Noise {
+                id,
+                xz_scale,
+                y_scale,
+                shifts,
+            } => {
+                let noise_id = parameters[id.as_str()];
+                if let Some([shift_x_index, shift_y_index, shift_z_index]) = shifts {
+                    Component::ShiftedNoise {
+                        shift_x_index,
+                        shift_y_index,
+                        shift_z_index,
+                        data: Box::leak(Box::new(ShiftedNoiseData {
+                            noise_id,
+                            xz_scale,
+                            y_scale,
+                        })),
+                    }
+                } else {
+                    Component::Noise {
+                        data: Box::leak(Box::new(NoiseData {
+                            noise_id,
+                            xz_scale,
+                            y_scale,
+                        })),
+                    }
+                }
+            }
             DensityNode::BlendDensity(input_index) => Component::BlendDensity { input_index },
             DensityNode::BlendAlpha => Component::BlendAlpha,
             DensityNode::BlendOffset => Component::BlendOffset,
@@ -269,15 +338,12 @@ mod tests {
         registry
             .functions
             .insert("library:layer".into(), layer.clone());
-        let original = settings.compile(&registry.functions).unwrap().fingerprint;
+        let original = settings.compile(&registry).unwrap().fingerprint;
         registry.functions.insert("other:unused".into(), json!(8));
-        assert_eq!(
-            settings.compile(&registry.functions).unwrap().fingerprint,
-            original
-        );
+        assert_eq!(settings.compile(&registry).unwrap().fingerprint, original);
         layer["from_value"] = json!(2);
         registry.functions.insert("library:layer".into(), layer);
-        let changed = settings.compile(&registry.functions).unwrap().fingerprint;
+        let changed = settings.compile(&registry).unwrap().fingerprint;
         assert_ne!(original, changed);
 
         registry.settings.insert("shelf:custom".into(), settings);

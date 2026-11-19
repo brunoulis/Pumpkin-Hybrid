@@ -19,6 +19,66 @@ pub(super) fn resource_id(id: &str) -> Result<String> {
 pub struct NoiseRegistry {
     pub settings: BTreeMap<String, NoiseSettings>,
     pub functions: BTreeMap<String, Value>,
+    pub parameters: BTreeMap<String, NoiseParameters>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseParameters {
+    pub base_octave: i32,
+    #[serde(default = "one")]
+    pub base_amplitude: f64,
+    #[serde(default = "one_octave")]
+    pub octave_count: u8,
+    #[serde(default)]
+    pub amplitude_modifiers: Vec<f64>,
+    #[serde(default)]
+    pub normalize: NoiseNormalization,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum NoiseNormalization {
+    Enabled(bool),
+    Mode(NoiseNormalizationMode),
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoiseNormalizationMode {
+    Legacy,
+}
+
+impl Default for NoiseNormalization {
+    fn default() -> Self {
+        Self::Enabled(true)
+    }
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn one_octave() -> u8 {
+    1
+}
+
+impl NoiseParameters {
+    fn validate(&self) -> Result<()> {
+        if !(-32..=32).contains(&self.base_octave)
+            || !(1..=32).contains(&self.octave_count)
+            || !(f64::from(1.0e-5_f32)..=1_000_000.0).contains(&self.base_amplitude)
+            || (!self.amplitude_modifiers.is_empty()
+                && self.amplitude_modifiers.len() != usize::from(self.octave_count))
+            || self
+                .amplitude_modifiers
+                .iter()
+                .any(|value| !(-1_000_000.0..=1_000_000.0).contains(value))
+        {
+            return Err("parámetros de octavas fuera del contrato de ruido".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -89,12 +149,17 @@ impl NoiseRegistry {
         }
         for (id, settings) in &self.settings {
             settings
-                .compile(&self.functions)
+                .compile(self)
                 .map_err(|error| format!("{id}: {error}"))?;
         }
-        let mut library = DensityCompiler::new(&self.functions);
+        let mut library = DensityCompiler::new(self);
         for id in self.functions.keys() {
             library.reference(id, 0)?;
+        }
+        for (id, parameters) in &self.parameters {
+            parameters
+                .validate()
+                .map_err(|error| format!("{id}: {error}"))?;
         }
         Ok(())
     }
@@ -110,12 +175,17 @@ impl NoiseRegistry {
                 return Err(format!("función de densidad duplicada {id}").into());
             }
         }
+        for (id, parameters) in other.parameters {
+            if self.parameters.insert(id.clone(), parameters).is_some() {
+                return Err(format!("parámetros de ruido duplicados {id}").into());
+            }
+        }
         Ok(())
     }
 }
 
 impl NoiseSettings {
-    pub fn compile(&self, functions: &BTreeMap<String, Value>) -> Result<CompiledNoiseRouter> {
+    pub fn compile(&self, registry: &NoiseRegistry) -> Result<CompiledNoiseRouter> {
         let shape = &self.noise;
         if shape.min_y % 16 != 0
             || !(16..=384).contains(&shape.height)
@@ -135,13 +205,13 @@ impl NoiseSettings {
             resource_id(id)?;
         }
         let router = &self.noise_router;
-        let mut terrain = DensityCompiler::new(functions);
+        let mut terrain = DensityCompiler::new(registry);
         let erosion = terrain.compile(&router.erosion, 0)?;
         let depth = terrain.compile(&router.depth, 0)?;
         let final_density = terrain.compile(&router.final_density, 0)?;
-        let mut surface = DensityCompiler::new(functions);
+        let mut surface = DensityCompiler::new(registry);
         surface.compile(&router.chunk_surface_level, 0)?;
-        let mut climate = DensityCompiler::new(functions);
+        let mut climate = DensityCompiler::new(registry);
         let climate_outputs = [
             climate.compile(&router.temperature, 0)?,
             climate.compile(&router.vegetation, 0)?,
@@ -153,9 +223,26 @@ impl NoiseSettings {
         let dependencies = [&terrain.resolved, &surface.resolved, &climate.resolved]
             .into_iter()
             .flat_map(BTreeMap::keys)
-            .map(|id| (id, &functions[id]))
+            .map(|id| (id, &registry.functions[id]))
             .collect::<BTreeMap<_, _>>();
-        let fingerprint = digest(serde_json::to_vec(&(self, dependencies))?.as_slice())?;
+        let parameters = [
+            &terrain.parameters,
+            &surface.parameters,
+            &climate.parameters,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|id| (id, &registry.parameters[id]))
+        .collect::<BTreeMap<_, _>>();
+        let bytes = if parameters.is_empty() {
+            serde_json::to_vec(&(self, dependencies))?
+        } else {
+            if self.legacy_random_source {
+                return Err("el ruido propio requiere legacy_random_source: false".into());
+            }
+            serde_json::to_vec(&(self, dependencies, parameters))?
+        };
+        let fingerprint = digest(bytes.as_slice())?;
         Ok(CompiledNoiseRouter {
             fingerprint,
             terrain: terrain.nodes,
@@ -260,6 +347,12 @@ pub enum DensityNode {
         cell_size_xz: i32,
         cell_size_y: i32,
     },
+    Noise {
+        id: String,
+        xz_scale: f64,
+        y_scale: f64,
+        shifts: Option<[usize; 3]>,
+    },
     BlendDensity(usize),
     BlendAlpha,
     BlendOffset,
@@ -280,18 +373,20 @@ struct Input {
 }
 
 struct DensityCompiler<'a> {
-    functions: &'a BTreeMap<String, Value>,
+    registry: &'a NoiseRegistry,
     visiting: BTreeSet<String>,
     resolved: BTreeMap<String, usize>,
+    parameters: BTreeSet<String>,
     nodes: Vec<DensityNode>,
 }
 
 impl<'a> DensityCompiler<'a> {
-    fn new(functions: &'a BTreeMap<String, Value>) -> Self {
+    fn new(registry: &'a NoiseRegistry) -> Self {
         Self {
-            functions,
+            registry,
             visiting: BTreeSet::new(),
             resolved: BTreeMap::new(),
+            parameters: BTreeSet::new(),
             nodes: Vec::new(),
         }
     }
@@ -305,6 +400,7 @@ impl<'a> DensityCompiler<'a> {
             return Err(format!("ciclo en la función de densidad {id}").into());
         }
         let expression = self
+            .registry
             .functions
             .get(&id)
             .ok_or_else(|| format!("función de densidad desconocida {id}"))?;
@@ -463,6 +559,42 @@ impl<'a> DensityCompiler<'a> {
                     cell_size_y,
                 }
             }
+            SpecialOperator::Noise {
+                noise,
+                xz_scale,
+                y_scale,
+                shift_x,
+                shift_y,
+                shift_z,
+            } => {
+                let id = resource_id(&noise)?;
+                self.registry
+                    .parameters
+                    .get(&id)
+                    .ok_or_else(|| format!("parámetros de ruido desconocidos {id}"))?
+                    .validate()
+                    .map_err(|error| format!("{id}: {error}"))?;
+                if !xz_scale.is_finite() || !y_scale.is_finite() {
+                    return Err("escala de ruido no finita".into());
+                }
+                let shifts = if shift_x.is_some() || shift_y.is_some() || shift_z.is_some() {
+                    let zero = Value::from(0);
+                    Some([
+                        self.compile(shift_x.as_ref().unwrap_or(&zero), depth)?,
+                        self.compile(shift_y.as_ref().unwrap_or(&zero), depth)?,
+                        self.compile(shift_z.as_ref().unwrap_or(&zero), depth)?,
+                    ])
+                } else {
+                    None
+                };
+                self.parameters.insert(id.clone());
+                Node::Noise {
+                    id,
+                    xz_scale,
+                    y_scale,
+                    shifts,
+                }
+            }
             SpecialOperator::BlendDensity { input } => {
                 Node::BlendDensity(self.compile(&input, depth)?)
             }
@@ -503,6 +635,14 @@ enum SpecialOperator {
         input: Value,
         cell_size_xz: i32,
         cell_size_y: i32,
+    },
+    Noise {
+        noise: String,
+        xz_scale: f64,
+        y_scale: f64,
+        shift_x: Option<Value>,
+        shift_y: Option<Value>,
+        shift_z: Option<Value>,
     },
     BlendDensity {
         input: Value,

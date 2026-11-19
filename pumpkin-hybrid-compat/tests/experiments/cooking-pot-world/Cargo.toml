@@ -19,6 +19,7 @@ debug = false
 opt-level = 3
 
 [dependencies]
+md5 = "=0.8.1"
 pumpkin-hybrid-compat = { path = "../../.." }
 pumpkin-command = { path = "../../../../crates/pumpkin-command" }
 pumpkin-core = { path = "../../../../crates/pumpkin-core" }

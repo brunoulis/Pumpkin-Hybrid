@@ -85,7 +85,7 @@ Los JAR Fabric de datos también pueden añadir etiquetas de biomas o ampliar et
 
 También puedes instalar JAR de datos con biomas propios para dimensiones planas o por ruido. El cliente recibe el registro al conectarse y los chunks guardan el nombre completo del bioma. Conserva sus definiciones para reabrir el mundo. [Biomas propios](docs/hybrid/AOT.md#biomas-propios-en-jars-fabric)
 
-Los generadores de ruido también pueden elegir ajustes y funciones declarados por los JAR en `mods/`. Las referencias se resuelven por identificador, incluso entre JAR. Al reabrir un mundo, Pumpkin Hybrid comprueba los recursos de densidad que usa cada dimensión. [Contratos y prueba de densidad](docs/hybrid/AOT.md#densidad-de-terreno-en-jars-fabric)
+Los generadores de ruido también pueden elegir ajustes, funciones y parámetros de octavas declarados por los JAR en `mods/`. Las referencias se resuelven por identificador, incluso entre JAR. Al reabrir un mundo, Pumpkin Hybrid comprueba los recursos de generación que usa cada dimensión. [Prueba de densidad](docs/hybrid/AOT.md#densidad-de-terreno-en-jars-fabric) · [Prueba de ruido propio](docs/hybrid/AOT.md#parámetros-de-ruido-en-jars-fabric)
 
 ## Dimensiones mineras en Pumpkin 26.3
 

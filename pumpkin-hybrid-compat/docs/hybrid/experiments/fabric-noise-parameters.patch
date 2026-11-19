@@ -1,0 +1,146 @@
+diff --git a/crates/pumpkin-data/src/generated/noise_parameter.rs b/crates/pumpkin-data/src/generated/noise_parameter.rs
+index 5bff40d54..f5690c014 100644
+--- a/crates/pumpkin-data/src/generated/noise_parameter.rs
++++ b/crates/pumpkin-data/src/generated/noise_parameter.rs
+@@ -1,4 +1,5 @@
+ /* This file is generated. Do not edit manually. */
++#[derive(Clone, Copy)]
+ pub struct DoublePerlinNoiseParameters {
+     pub id: usize,
+     pub first_octave: i32,
+@@ -6,6 +7,7 @@ pub struct DoublePerlinNoiseParameters {
+     pub lo: u64,
+     pub hi: u64,
+     pub string_hash: i32,
++    pub options: Option<pumpkin_util::noise::perlin::NormalNoiseOptions>,
+ }
+ impl DoublePerlinNoiseParameters {
+     pub const COUNT: usize = 64usize;
+@@ -24,6 +26,7 @@ impl DoublePerlinNoiseParameters {
+             lo,
+             hi,
+             string_hash,
++            options: None,
+         }
+     }
+     pub fn id_to_parameters(id: &str) -> Option<&'static DoublePerlinNoiseParameters> {
+diff --git a/crates/pumpkin-util/src/noise/perlin.rs b/crates/pumpkin-util/src/noise/perlin.rs
+index 68e4965d9..d6eb8bc6b 100644
+--- a/crates/pumpkin-util/src/noise/perlin.rs
++++ b/crates/pumpkin-util/src/noise/perlin.rs
+@@ -628,6 +628,19 @@ pub fn legacy_fbm(
+     NoiseStack::new(layers)
+ }
+
++#[derive(Clone, Copy)]
++pub enum NoiseNormalization {
++    Enabled,
++    Disabled,
++    Legacy,
++}
++
++#[derive(Clone, Copy)]
++pub struct NormalNoiseOptions {
++    pub base_amplitude: f64,
++    pub normalization: NoiseNormalization,
++}
++
+ pub struct NormalNoise {
+     stack: NoiseStack<PerlinNoise>,
+     max_value: f32,
+@@ -673,10 +686,41 @@ impl NormalNoise {
+                 max_value: (target_amplitude * TARGET_DEVIATION * 6.0) as f32,
+             };
+         }
+-        let base_amplitude = parity_base_amplitude(first_octave, amplitudes);
+-        let octaves = build_octaves(first_octave, base_amplitude, octave_count, true, amplitudes);
+-        let target_amplitude: f64 = octaves.iter().map(|o| o.amplitude.abs()).sum();
+-        let normalization_factor = compute_normalization_factor(target_amplitude, &octaves);
++        Self::with_options(
++            random,
++            first_octave,
++            amplitudes,
++            NormalNoiseOptions {
++                base_amplitude: parity_base_amplitude(first_octave, amplitudes),
++                normalization: NoiseNormalization::Enabled,
++            },
++        )
++    }
++
++    pub fn with_options(
++        random: &mut impl RandomImpl,
++        first_octave: i32,
++        amplitudes: &[f64],
++        options: NormalNoiseOptions,
++    ) -> Self {
++        let octave_count = amplitudes.len();
++        let octaves = build_octaves(
++            first_octave,
++            options.base_amplitude,
++            octave_count,
++            !matches!(options.normalization, NoiseNormalization::Disabled),
++            amplitudes,
++        );
++        let mut target_amplitude: f64 = octaves.iter().map(|o| o.amplitude.abs()).sum();
++        let mut normalization_factor = compute_normalization_factor(target_amplitude, &octaves);
++        if matches!(options.normalization, NoiseNormalization::Legacy)
++            && normalization_factor != 0.0
++        {
++            let parity =
++                parity_normalization_factor(options.base_amplitude, octave_count, amplitudes);
++            target_amplitude *= parity / normalization_factor;
++            normalization_factor = parity;
++        }
+         let first_random = random.next_splitter();
+         let second_random = random.next_splitter();
+         let mut layers = Vec::with_capacity(octaves.len() * 2);
+diff --git a/crates/pumpkin-world/src/generation/noise/perlin.rs b/crates/pumpkin-world/src/generation/noise/perlin.rs
+index 1d4a0c7cd..66a54fcec 100644
+--- a/crates/pumpkin-world/src/generation/noise/perlin.rs
++++ b/crates/pumpkin-world/src/generation/noise/perlin.rs
+@@ -22,6 +22,16 @@ impl DoublePerlinNoiseSampler {
+         parameters: &DoublePerlinNoiseParameters,
+         legacy: bool,
+     ) -> Self {
++        if let Some(options) = parameters.options {
++            return Self {
++                noise: NormalNoise::with_options(
++                    rand,
++                    parameters.first_octave,
++                    parameters.amplitudes,
++                    options,
++                ),
++            };
++        }
+         Self::new(rand, parameters.first_octave, parameters.amplitudes, legacy)
+     }
+
+diff --git a/tools/pumpkin-codegen/src/noise_parameter.rs b/tools/pumpkin-codegen/src/noise_parameter.rs
+index 4ec9f7d81..852a9ef5d 100644
+--- a/tools/pumpkin-codegen/src/noise_parameter.rs
++++ b/tools/pumpkin-codegen/src/noise_parameter.rs
+@@ -102,6 +102,7 @@ pub fn build() -> TokenStream {
+     let count = json.len();
+
+     quote! {
++        #[derive(Clone, Copy)]
+         pub struct DoublePerlinNoiseParameters {
+             pub id: usize,
+             pub first_octave: i32,
+@@ -109,6 +110,7 @@ pub fn build() -> TokenStream {
+             pub lo: u64,
+             pub hi: u64,
+             pub string_hash: i32,
++            pub options: Option<pumpkin_util::noise::perlin::NormalNoiseOptions>,
+         }
+
+         impl DoublePerlinNoiseParameters {
+@@ -122,7 +124,7 @@ pub fn build() -> TokenStream {
+                 hi: u64,
+                 string_hash: i32,
+             ) -> Self {
+-                Self { id, first_octave, amplitudes, lo, hi, string_hash }
++                Self { id, first_octave, amplitudes, lo, hi, string_hash, options: None }
+             }
+
+             pub fn id_to_parameters(id: &str) -> Option<&'static DoublePerlinNoiseParameters> {

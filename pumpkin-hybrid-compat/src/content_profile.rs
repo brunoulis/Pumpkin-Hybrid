@@ -841,13 +841,52 @@ mod tests {
         write(
             "library.jar",
             "noise_library",
-            &[("data/shared/worldgen/density_function/ridge.json", "1")],
+            &[(
+                "data/shared/worldgen/density_function/ridge.json",
+                r#"{"type":"minecraft:noise","noise":"sampling:ridge","xz_scale":1,"y_scale":0}"#,
+            )],
+        );
+        write(
+            "sampling.jar",
+            "noise_sampling",
+            &[(
+                "data/sampling/worldgen/noise/ridge.json",
+                r#"{"base_octave":-5,"base_amplitude":2,"octave_count":3,"amplitude_modifiers":[1,0,0.5]}"#,
+            )],
         );
         let profile = ContentProfile::load().unwrap();
         let plan = profile.resolve(scratch.path(), None, false).unwrap();
         assert_eq!(
             plan.terrain,
-            [Path::new("mods/library.jar"), Path::new("mods/terrain.jar")]
+            [
+                Path::new("mods/library.jar"),
+                Path::new("mods/sampling.jar"),
+                Path::new("mods/terrain.jar"),
+            ]
+        );
+
+        fs::remove_file(mods.join("sampling.jar")).unwrap();
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("parámetros de ruido desconocidos sampling:ridge"),
+            "{error}"
+        );
+        write(
+            "sampling.jar",
+            "noise_sampling",
+            &[(
+                "data/sampling/worldgen/noise/ridge.json",
+                r#"{"base_octave":-5,"octave_count":2,"amplitude_modifiers":[1]}"#,
+            )],
+        );
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("sampling:ridge: parámetros de octavas"),
+            "{error}"
         );
 
         write(
