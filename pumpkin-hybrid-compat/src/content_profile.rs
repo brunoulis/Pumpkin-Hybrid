@@ -12,7 +12,7 @@ use pumpkin_hybrid_compat::{
     Result,
     aot::{fabric_command::inspect_fabric_command, inspect_bukkit},
     jar_reader::JarReader,
-    worldgen::fabric_worldgen,
+    worldgen::{NoiseRegistry, fabric_worldgen},
 };
 use serde::Deserialize;
 use zip::ZipArchive;
@@ -384,6 +384,8 @@ impl ContentProfile {
         let mut terrain = Vec::new();
         let mut commands = Vec::new();
         let mut sources = BTreeMap::new();
+        let mut noise = NoiseRegistry::default();
+        let mut noise_dimensions = Vec::new();
         for path in jars(instance, "mods")? {
             let hash = checksum(&instance.join(&path))?;
             let artifact = self
@@ -401,6 +403,24 @@ impl ContentProfile {
                 let worldgen = fabric_worldgen(&instance.join(&path))
                     .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
                 if let Some(worldgen) = worldgen {
+                    noise
+                        .extend(worldgen.noise)
+                        .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
+                    noise_dimensions.extend(
+                        worldgen
+                            .dimensions
+                            .iter()
+                            .filter(|dimension| dimension.generator["type"] == "minecraft:noise")
+                            .map(|dimension| {
+                                (
+                                    dimension.name.clone(),
+                                    dimension.generator["settings"]
+                                        .as_str()
+                                        .expect("validated noise settings reference")
+                                        .to_owned(),
+                                )
+                            }),
+                    );
                     let keys = worldgen
                         .placed_features
                         .into_iter()
@@ -470,6 +490,9 @@ impl ContentProfile {
                 .into());
             }
         }
+        noise
+            .validate(&noise_dimensions)
+            .map_err(|error| format!("{PROFILE}: {error}"))?;
         let mixed = found.len() > 1 || !terrain.is_empty() || !commands.is_empty();
         if found.contains_key(FORGE_RANDOM_ITEM) && mixed {
             return Err("Una instancia de Minecraft 26.3 requiere un solo cargador. Se encontraron JAR de Forge y otro cargador en mods/".into());
@@ -782,6 +805,69 @@ mod tests {
             spring.placement[..],
             [pumpkin_hybrid_compat::worldgen::Placement::Count { count: 0 }]
         ));
+    }
+
+    #[test]
+    fn discovers_noise_settings_and_density_references_across_fabric_jars() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let write = |file: &str, id: &str, entries: &[(&str, &str)]| {
+            let mut jar = zip::ZipWriter::new(File::create(mods.join(file)).unwrap());
+            jar.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            write!(jar, r#"{{"schemaVersion":1,"id":"{id}","version":"1.0"}}"#).unwrap();
+            for (name, data) in entries {
+                jar.start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                jar.write_all(data.as_bytes()).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        write(
+            "terrain.jar",
+            "custom_terrain",
+            &[
+                (
+                    "data/minecraft/dimension/the_end.json",
+                    r#"{"type":"minecraft:the_end","generator":{"type":"minecraft:noise","settings":"ridge:terrain","biome_source":{"type":"minecraft:fixed","biome":"minecraft:the_void"}}}"#,
+                ),
+                (
+                    "data/ridge/worldgen/noise_settings/terrain.json",
+                    r#"{"sea_level":0,"default_block":{"id":"minecraft:end_stone"},"default_fluid":{"id":"minecraft:air"},"noise":{"min_y":0,"height":128},"material_rule":"minecraft:end","noise_router":{"final_density":"shared:ridge","chunk_surface_level":0,"temperature":0,"vegetation":0,"continents":0,"erosion":0,"depth":0,"ridges":0},"spawn_target":[]}"#,
+                ),
+            ],
+        );
+        write(
+            "library.jar",
+            "noise_library",
+            &[("data/shared/worldgen/density_function/ridge.json", "1")],
+        );
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(
+            plan.terrain,
+            [Path::new("mods/library.jar"), Path::new("mods/terrain.jar")]
+        );
+
+        write(
+            "library.jar",
+            "noise_library",
+            &[(
+                "data/shared/worldgen/density_function/ridge.json",
+                r#"{"type":"minecraft:add","left":1,"right":"shared:ridge"}"#,
+            )],
+        );
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(error.to_string().contains("ciclo"), "{error}");
+        fs::remove_file(mods.join("library.jar")).unwrap();
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("función de densidad desconocida shared:ridge"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -1,0 +1,78 @@
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+index 9bece4bea..e17fa4d33 100644
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -11,6 +11,28 @@ use crate::generation::{GlobalRandomConfig, Seed};
+ pub mod biome_finder;
+ pub mod structure_finder;
+
++pub struct CustomNoiseSettings {
++    pub settings: NoiseSettings,
++    pub surface_rule: &'static MaterialRule,
++    pub router: BaseNoiseRouters,
++}
++
++static CUSTOM_NOISE: std::sync::OnceLock<std::collections::BTreeMap<String, CustomNoiseSettings>> =
++    std::sync::OnceLock::new();
++
++pub fn install_custom_noise(
++    settings: std::collections::BTreeMap<String, CustomNoiseSettings>,
++) -> Result<(), &'static str> {
++    CUSTOM_NOISE
++        .set(settings)
++        .map_err(|_| "custom noise settings already installed")
++}
++
++#[must_use]
++pub fn custom_noise_settings(name: &str) -> Option<&'static CustomNoiseSettings> {
++    CUSTOM_NOISE.get()?.get(name)
++}
++
+ pub trait GeneratorInit {
+     fn new(seed: Seed, dimension: Dimension) -> Self;
+ }
+@@ -173,19 +195,35 @@ impl VanillaGenerator {
+         biome_source: Option<&crate::world_info::BiomeSource>,
+         structure_overrides: Option<&[String]>,
+     ) -> Self {
+-        let settings = settings_name
+-            .and_then(NoiseSettings::from_name)
+-            .unwrap_or_else(|| NoiseSettings::from_dimension(&dimension));
+-        let surface_rule = settings_name
+-            .and_then(MaterialRule::from_name)
+-            .unwrap_or_else(|| MaterialRule::from_dimension(&dimension));
++        let custom = settings_name.and_then(custom_noise_settings);
++        let settings = custom.map_or_else(
++            || {
++                settings_name
++                    .and_then(NoiseSettings::from_name)
++                    .unwrap_or_else(|| NoiseSettings::from_dimension(&dimension))
++            },
++            |custom| &custom.settings,
++        );
++        let surface_rule = custom.map_or_else(
++            || {
++                settings_name
++                    .and_then(MaterialRule::from_name)
++                    .unwrap_or_else(|| MaterialRule::from_dimension(&dimension))
++            },
++            |custom| custom.surface_rule,
++        );
+         let biome_supplier =
+             crate::biome::ActiveBiomeSupplier::from_biome_source(biome_source, &dimension);
+         let random_config = GlobalRandomConfig::new(seed.0, settings.legacy_random_source);
+
+-        let base = settings_name
+-            .and_then(BaseNoiseRouters::from_name)
+-            .unwrap_or_else(|| BaseNoiseRouters::from_dimension(&dimension));
++        let base = custom.map_or_else(
++            || {
++                settings_name
++                    .and_then(BaseNoiseRouters::from_name)
++                    .unwrap_or_else(|| BaseNoiseRouters::from_dimension(&dimension))
++            },
++            |custom| &custom.router,
++        );
+         let terrain_cache = TerrainCache::from_random(&random_config);
+
+         let default_block = settings.default_block;

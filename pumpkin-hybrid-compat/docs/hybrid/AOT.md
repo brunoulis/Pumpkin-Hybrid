@@ -710,3 +710,24 @@ El compilador comprueba el JAR publicado y lee los métodos `useWithoutItem` y `
 Fabric Loader 0.20.1 sobre Java 25 y Pumpkin ejecutaron el mismo recorrido con un cliente Minecraft 26.3 instrumentado para enviar el clic derecho. En los dos servidores, los bloques llevaron al jugador a Y=64 en las dimensiones mineras Overworld, Nether y End. Los retornos de Overworld y Nether lo dejaron en Y=200 en sus respectivas columnas de origen. Se guardó al mismo jugador en el End minero y, tras reiniciar, su bloque de vuelta lo devolvió a `(14.5, 200, 8.5)`. La prueba colocó los bloques iniciales con `setblock` y comprobó desde el cliente la identidad de cada bloque de vuelta generado por el mod.
 
 Pumpkin cargó tres ELF, uno para los bloques y dos para HNoJoinMessage y CommandBlocker. El segundo arranque reutilizó los tres y los mapas de memoria del proceso confirmaron la ausencia de JVM. La prueba unitaria del AOT cubre además el resultado de usar un bloque en una dimensión ajena a su recorrido. Las recetas, las reglas de aparición de criaturas y la conservación del impulso al teletransportarse quedan pendientes.
+
+## Densidad de terreno en JARs Fabric
+
+El lanzador descubre `worldgen/noise_settings` y `worldgen/density_function` en JAR de datos Fabric 26.3. Un generador `minecraft:noise` puede seleccionar ajustes con namespace propio. El workspace de compatibilidad resuelve las funciones entre los JAR instalados, detecta duplicados, ciclos y referencias ausentes y prepara las pilas de densidad, superficie y clima de Pumpkin. La huella guardada de la dimensión incluye los ajustes y las definiciones de sus dependencias transitivas. El host detecta cambios antes de abrir la partida.
+
+El contrato inicial admite constantes, referencias, gradientes, interpolación con celdas de 4, 8 o 16 bloques, `add`, `sub`, `mul`, `min`, `max`, `abs`, `square`, `cube`, `half_negative`, `quarter_negative`, `squeeze`, `clamp`, `lerp`, `range_choice`, `slice`, operaciones de mezcla y `beardifier`. Los ajustes usan estados predeterminados de bloques registrados, una regla de material incorporada y `spawn_target` vacío. Quedan pendientes los parámetros de ruido propios, las referencias a funciones vanilla, los splines, las definiciones de material aportadas por paquetes, los acuíferos y los reemplazos del registro de ajustes vanilla.
+
+En un mundo con semilla 881, `shelf_terrain` generó una dimensión nueva con un gradiente Y de 1 a −1 entre 0 y 64 y un gradiente X de 0 a 1 entre 0 y 96. El primero procedía de un JAR independiente. `end_terrain` reemplazó el generador del End con sus propios ajustes. Interpoló dos gradientes verticales, de 1 a −1 y de 1,5 a −0,5 entre Y=0 e Y=64, con un peso de 0 a 1 entre Z=0 y Z=96 y celdas de 8×4. Los dos generadores usaron el bioma `minecraft:the_void`.
+
+| Dimensión | X, Z | Primer Y de aire sobre la capa en Fabric y Pumpkin |
+| --- | --- | ---: |
+| `shelf:test` | 12, 8 | 36 |
+| `shelf:test` | 60, 40 | 52 |
+| `minecraft:the_end` | 12, 12 | 34 |
+| `minecraft:the_end` | 60, 61 | 43 |
+
+La comparación Anvil con Fabric Loader 0.20.1 sobre Java 25 encontró igualdad en los chunks alejados del origen, excluidos los bloques colocados para la prueba de persistencia. En los chunks del origen se observaron 256 diferencias por la plataforma de piedra de `the_void` en cada dimensión y 24 bloques adicionales de generación del End en Pumpkin. Las cuatro posiciones de la tabla coincidieron en altura y bloque de superficie.
+
+Un cliente Fabric 26.3 visitó ambos mundos de Pumpkin con FreshGreeting activo. Pumpkin recuperó los cuatro bloques de diamante al reabrir la partida con un JAR renombrado, reutilizó el ELF del plugin con `PATH` vacío y se comprobó la ausencia de `libjvm` y `libjli` en los dos arranques. En copias del guardado, eliminar o cambiar la función del JAR compartido impidió abrir el mundo y dejó intactos los SHA-256 de sus 40 archivos.
+
+El JAR publicado de Nullscape 2.0.1 sigue fuera del contrato. El diagnóstico actual señala `data/c/worldgen/biome_colors.json`.

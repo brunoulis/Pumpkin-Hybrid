@@ -1,5 +1,6 @@
 use super::biome_tags::{BiomeTag, biome_tag_name, valid_resource_id, worldgen_resource_name};
 use super::biomes::FabricBiome;
+use super::density::{NoiseRegistry, resource_id};
 use super::{Definition, DimensionDefinition, overlays::active_directories, read_json};
 use crate::{Result, jar_reader::JarReader};
 use serde::Deserialize;
@@ -15,6 +16,7 @@ pub struct FabricWorldgen {
     pub dimensions: Vec<DimensionDefinition>,
     pub biome_tags: Vec<BiomeTag>,
     pub biomes: Vec<FabricBiome>,
+    pub noise: NoiseRegistry,
 }
 
 pub struct PlacedFeatureOverride {
@@ -141,6 +143,8 @@ fn worldgen_entry(name: &str) -> bool {
         || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
         || biome_tag_name(name).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
+        || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
+        || worldgen_resource_name(name, "worldgen/density_function/").is_some()
 }
 
 /// Reads the supported data-only Fabric world generation contracts.
@@ -222,6 +226,33 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
     for (name, (_, physical)) in entries {
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/noise_settings/") {
+            if namespace == "minecraft" {
+                return Err(format!(
+                    "{physical}: se requieren ajustes de ruido con namespace propio"
+                )
+                .into());
+            }
+            result.noise.settings.insert(
+                format!("{namespace}:{key}"),
+                read_json(&mut archive, &physical)?,
+            );
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/density_function/")
+        {
+            if namespace == "minecraft" {
+                return Err(format!(
+                    "{physical}: se requieren funciones de densidad con namespace propio"
+                )
+                .into());
+            }
+            result.noise.functions.insert(
+                format!("{namespace}:{key}"),
+                read_json(&mut archive, &physical)?,
+            );
+            continue;
+        }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/biome/") {
             if namespace == "minecraft" {
                 return Err(
@@ -358,13 +389,8 @@ fn validate_noise_generator(generator: &Value) -> Result<()> {
     }
     let settings = generator["settings"]
         .as_str()
-        .ok_or("settings debe referenciar una configuración de ruido vanilla")?;
-    if !matches!(
-        settings.strip_prefix("minecraft:").unwrap_or(settings),
-        "overworld" | "amplified" | "large_biomes" | "nether" | "end"
-    ) {
-        return Err(format!("settings {settings} fuera del contrato de ruido").into());
-    }
+        .ok_or("settings debe referenciar una configuración de ruido")?;
+    resource_id(settings)?;
     let source = generator["biome_source"]
         .as_object()
         .ok_or("biome_source ausente o inválido")?;

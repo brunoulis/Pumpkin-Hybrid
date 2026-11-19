@@ -1,0 +1,513 @@
+use super::biome_tags::valid_resource_id;
+use crate::{Result, checksum::digest};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn resource_id(id: &str) -> Result<String> {
+    if !valid_resource_id(id) {
+        return Err(format!("identificador de generación inválido {id:?}").into());
+    }
+    Ok(if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    })
+}
+
+#[derive(Default)]
+pub struct NoiseRegistry {
+    pub settings: BTreeMap<String, NoiseSettings>,
+    pub functions: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseSettings {
+    pub sea_level: i32,
+    pub default_block: BlockName,
+    pub default_fluid: BlockName,
+    pub noise: NoiseShape,
+    pub material_rule: String,
+    pub noise_router: NoiseRouter,
+    pub spawn_target: [(); 0],
+    #[serde(default)]
+    pub legacy_random_source: bool,
+    #[serde(default)]
+    pub disable_mob_generation: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum BlockName {
+    Name(String),
+    State { id: String },
+}
+
+impl BlockName {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Name(name) | Self::State { id: name } => name,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseShape {
+    pub min_y: i8,
+    pub height: u16,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseRouter {
+    pub final_density: Value,
+    pub chunk_surface_level: Value,
+    pub temperature: Value,
+    pub vegetation: Value,
+    pub continents: Value,
+    pub erosion: Value,
+    pub depth: Value,
+    pub ridges: Value,
+}
+
+pub fn is_builtin_noise_settings(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("minecraft:").unwrap_or(name),
+        "overworld" | "amplified" | "large_biomes" | "nether" | "end"
+    )
+}
+
+impl NoiseRegistry {
+    pub fn validate(&self, dimensions: &[(String, String)]) -> Result<()> {
+        for (dimension, settings) in dimensions {
+            let id = resource_id(settings)?;
+            if !self.settings.contains_key(&id) && !is_builtin_noise_settings(&id) {
+                return Err(format!("{dimension}: ajustes de ruido desconocidos {id}").into());
+            }
+        }
+        for (id, settings) in &self.settings {
+            settings
+                .compile(&self.functions)
+                .map_err(|error| format!("{id}: {error}"))?;
+        }
+        let mut library = DensityCompiler::new(&self.functions);
+        for id in self.functions.keys() {
+            library.reference(id, 0)?;
+        }
+        Ok(())
+    }
+
+    pub fn extend(&mut self, other: Self) -> Result<()> {
+        for (id, settings) in other.settings {
+            if self.settings.insert(id.clone(), settings).is_some() {
+                return Err(format!("ajustes de ruido duplicados {id}").into());
+            }
+        }
+        for (id, function) in other.functions {
+            if self.functions.insert(id.clone(), function).is_some() {
+                return Err(format!("función de densidad duplicada {id}").into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NoiseSettings {
+    pub fn compile(&self, functions: &BTreeMap<String, Value>) -> Result<CompiledNoiseRouter> {
+        let shape = &self.noise;
+        if shape.min_y % 16 != 0
+            || !(16..=384).contains(&shape.height)
+            || !shape.height.is_multiple_of(16)
+            || i32::from(shape.min_y) + i32::from(shape.height) <= 0
+        {
+            return Err("rango vertical de los ajustes de ruido fuera del contrato".into());
+        }
+        if self.disable_mob_generation {
+            return Err("disable_mob_generation: true fuera del contrato".into());
+        }
+        for id in [
+            self.default_block.name(),
+            self.default_fluid.name(),
+            &self.material_rule,
+        ] {
+            resource_id(id)?;
+        }
+        let router = &self.noise_router;
+        let mut terrain = DensityCompiler::new(functions);
+        let erosion = terrain.compile(&router.erosion, 0)?;
+        let depth = terrain.compile(&router.depth, 0)?;
+        let final_density = terrain.compile(&router.final_density, 0)?;
+        let mut surface = DensityCompiler::new(functions);
+        surface.compile(&router.chunk_surface_level, 0)?;
+        let mut climate = DensityCompiler::new(functions);
+        let climate_outputs = [
+            climate.compile(&router.temperature, 0)?,
+            climate.compile(&router.vegetation, 0)?,
+            climate.compile(&router.continents, 0)?,
+            climate.compile(&router.erosion, 0)?,
+            climate.compile(&router.depth, 0)?,
+            climate.compile(&router.ridges, 0)?,
+        ];
+        let dependencies = [&terrain.resolved, &surface.resolved, &climate.resolved]
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .map(|id| (id, &functions[id]))
+            .collect::<BTreeMap<_, _>>();
+        let fingerprint = digest(serde_json::to_vec(&(self, dependencies))?.as_slice())?;
+        Ok(CompiledNoiseRouter {
+            fingerprint,
+            terrain: terrain.nodes,
+            erosion,
+            depth,
+            final_density,
+            surface: surface.nodes,
+            climate: climate.nodes,
+            climate_outputs,
+        })
+    }
+}
+
+pub struct CompiledNoiseRouter {
+    pub fingerprint: String,
+    pub terrain: Vec<DensityNode>,
+    pub erosion: usize,
+    pub depth: usize,
+    pub final_density: usize,
+    pub surface: Vec<DensityNode>,
+    pub climate: Vec<DensityNode>,
+    pub climate_outputs: [usize; 6],
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tiling {
+    #[default]
+    ClampToEdge,
+    Repeat,
+    MirroredRepeat,
+}
+
+#[derive(Clone, Copy)]
+pub enum Binary {
+    Add,
+    Mul,
+    Min,
+    Max,
+    Sub,
+}
+
+#[derive(Clone, Copy)]
+pub enum Unary {
+    Abs,
+    Square,
+    Cube,
+    HalfNegative,
+    QuarterNegative,
+    Squeeze,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gradient {
+    pub axis: Axis,
+    #[serde(default)]
+    pub tiling: Tiling,
+    pub from_coordinate: i32,
+    pub to_coordinate: i32,
+    pub from_value: f32,
+    pub to_value: f32,
+}
+
+pub enum DensityNode {
+    Constant(f32),
+    Gradient(Gradient),
+    Binary(Binary, usize, usize),
+    Unary(Unary, usize),
+    Clamp {
+        input: usize,
+        min: f32,
+        max: f32,
+    },
+    Lerp {
+        alpha: usize,
+        first: usize,
+        second: usize,
+    },
+    RangeChoice {
+        input: usize,
+        min_inclusive: f32,
+        max_exclusive: f32,
+        when_in_range: usize,
+        when_out_of_range: usize,
+    },
+    Slice {
+        input: usize,
+        axis: Axis,
+        coordinate: i32,
+    },
+    Interpolated {
+        input: usize,
+        cell_size_xz: i32,
+        cell_size_y: i32,
+    },
+    BlendDensity(usize),
+    BlendAlpha,
+    BlendOffset,
+    Beardifier,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TwoInputs {
+    left: Value,
+    right: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    input: Value,
+}
+
+struct DensityCompiler<'a> {
+    functions: &'a BTreeMap<String, Value>,
+    visiting: BTreeSet<String>,
+    resolved: BTreeMap<String, usize>,
+    nodes: Vec<DensityNode>,
+}
+
+impl<'a> DensityCompiler<'a> {
+    fn new(functions: &'a BTreeMap<String, Value>) -> Self {
+        Self {
+            functions,
+            visiting: BTreeSet::new(),
+            resolved: BTreeMap::new(),
+            nodes: Vec::new(),
+        }
+    }
+
+    fn reference(&mut self, id: &str, depth: usize) -> Result<usize> {
+        let id = resource_id(id)?;
+        if let Some(&index) = self.resolved.get(&id) {
+            return Ok(index);
+        }
+        if !self.visiting.insert(id.clone()) {
+            return Err(format!("ciclo en la función de densidad {id}").into());
+        }
+        let expression = self
+            .functions
+            .get(&id)
+            .ok_or_else(|| format!("función de densidad desconocida {id}"))?;
+        let index = self
+            .compile(expression, depth + 1)
+            .map_err(|error| format!("{id}: {error}"))?;
+        self.visiting.remove(&id);
+        self.resolved.insert(id, index);
+        Ok(index)
+    }
+
+    fn compile(&mut self, expression: &Value, depth: usize) -> Result<usize> {
+        if depth >= 96 || self.nodes.len() >= 4096 {
+            return Err("grafo de funciones de densidad fuera del límite del perfil".into());
+        }
+        let node = match expression {
+            Value::Number(number) => {
+                let value = number.as_f64().ok_or("densidad numérica inválida")? as f32;
+                if !value.is_finite() {
+                    return Err("densidad fuera del rango f32".into());
+                }
+                DensityNode::Constant(value)
+            }
+            Value::String(id) => return self.reference(id, depth),
+            Value::Object(fields) => {
+                let mut fields = fields.clone();
+                let kind = fields
+                    .remove("type")
+                    .ok_or("función de densidad sin type")?;
+                let kind = kind.as_str().ok_or("type de densidad inválido")?;
+                self.operator(kind, Value::Object(fields), depth + 1)
+                    .map_err(|error| format!("{kind}: {error}"))?
+            }
+            _ => return Err("se requiere un número, referencia u operación de densidad".into()),
+        };
+        let index = self.nodes.len();
+        self.nodes.push(node);
+        Ok(index)
+    }
+
+    fn operator(&mut self, kind: &str, fields: Value, depth: usize) -> Result<DensityNode> {
+        use DensityNode as Node;
+        let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
+        let binary = match kind {
+            "add" => Some(Binary::Add),
+            "sub" => Some(Binary::Sub),
+            "mul" => Some(Binary::Mul),
+            "min" => Some(Binary::Min),
+            "max" => Some(Binary::Max),
+            _ => None,
+        };
+        if let Some(op) = binary {
+            let args: TwoInputs = serde_json::from_value(fields)?;
+            return Ok(Node::Binary(
+                op,
+                self.compile(&args.left, depth)?,
+                self.compile(&args.right, depth)?,
+            ));
+        }
+        let unary = match kind {
+            "abs" => Some(Unary::Abs),
+            "square" => Some(Unary::Square),
+            "cube" => Some(Unary::Cube),
+            "half_negative" => Some(Unary::HalfNegative),
+            "quarter_negative" => Some(Unary::QuarterNegative),
+            "squeeze" => Some(Unary::Squeeze),
+            _ => None,
+        };
+        if let Some(op) = unary {
+            let args: Input = serde_json::from_value(fields)?;
+            return Ok(Node::Unary(op, self.compile(&args.input, depth)?));
+        }
+        let args = serde_json::from_value::<SpecialOperator>({
+            let Value::Object(mut fields) = fields else {
+                unreachable!("operator fields come from a JSON object");
+            };
+            fields.insert("type".into(), Value::String(kind.into()));
+            Value::Object(fields)
+        })?;
+        Ok(match args {
+            SpecialOperator::Gradient(gradient) => {
+                if gradient.from_coordinate >= gradient.to_coordinate
+                    || !(-30_000_000..=30_000_000).contains(&gradient.from_coordinate)
+                    || !(-30_000_000..=30_000_000).contains(&gradient.to_coordinate)
+                    || !(gradient.to_value - gradient.from_value).is_finite()
+                {
+                    return Err("rango de gradiente inválido".into());
+                }
+                Node::Gradient(gradient)
+            }
+            SpecialOperator::Clamp { input, min, max } => {
+                if !min.is_finite() || !max.is_finite() || min > max {
+                    return Err("límites de clamp inválidos".into());
+                }
+                Node::Clamp {
+                    input: self.compile(&input, depth)?,
+                    min,
+                    max,
+                }
+            }
+            SpecialOperator::Lerp {
+                alpha,
+                first,
+                second,
+            } => Node::Lerp {
+                alpha: self.compile(&alpha, depth)?,
+                first: self.compile(&first, depth)?,
+                second: self.compile(&second, depth)?,
+            },
+            SpecialOperator::RangeChoice {
+                input,
+                min_inclusive,
+                max_exclusive,
+                when_in_range,
+                when_out_of_range,
+            } => {
+                if !min_inclusive.is_finite()
+                    || !max_exclusive.is_finite()
+                    || min_inclusive >= max_exclusive
+                {
+                    return Err("límites de range_choice inválidos".into());
+                }
+                Node::RangeChoice {
+                    input: self.compile(&input, depth)?,
+                    min_inclusive,
+                    max_exclusive,
+                    when_in_range: self.compile(&when_in_range, depth)?,
+                    when_out_of_range: self.compile(&when_out_of_range, depth)?,
+                }
+            }
+            SpecialOperator::Slice {
+                input,
+                axis,
+                coordinate,
+            } => {
+                if !(-30_000_000..=30_000_000).contains(&coordinate) {
+                    return Err("coordenada de slice fuera del mundo".into());
+                }
+                Node::Slice {
+                    input: self.compile(&input, depth)?,
+                    axis,
+                    coordinate,
+                }
+            }
+            SpecialOperator::Interpolated {
+                input,
+                cell_size_xz,
+                cell_size_y,
+            } => {
+                if !matches!(cell_size_xz, 4 | 8 | 16) || !matches!(cell_size_y, 4 | 8 | 16) {
+                    return Err("tamaño de celda fuera del contrato 4, 8 o 16".into());
+                }
+                Node::Interpolated {
+                    input: self.compile(&input, depth)?,
+                    cell_size_xz,
+                    cell_size_y,
+                }
+            }
+            SpecialOperator::BlendDensity { input } => {
+                Node::BlendDensity(self.compile(&input, depth)?)
+            }
+            SpecialOperator::BlendAlpha {} => Node::BlendAlpha,
+            SpecialOperator::BlendOffset {} => Node::BlendOffset,
+            SpecialOperator::Beardifier {} => Node::Beardifier,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum SpecialOperator {
+    Gradient(Gradient),
+    Clamp {
+        input: Value,
+        min: f32,
+        max: f32,
+    },
+    Lerp {
+        alpha: Value,
+        first: Value,
+        second: Value,
+    },
+    RangeChoice {
+        input: Value,
+        min_inclusive: f32,
+        max_exclusive: f32,
+        when_in_range: Value,
+        when_out_of_range: Value,
+    },
+    Slice {
+        input: Value,
+        axis: Axis,
+        coordinate: i32,
+    },
+    Interpolated {
+        input: Value,
+        cell_size_xz: i32,
+        cell_size_y: i32,
+    },
+    BlendDensity {
+        input: Value,
+    },
+    BlendAlpha {},
+    BlendOffset {},
+    Beardifier {},
+}

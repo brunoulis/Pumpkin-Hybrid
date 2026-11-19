@@ -15,6 +15,7 @@ use pumpkin_hybrid_compat::{
 };
 use pumpkin_nbt::{Nbt, NbtCompound};
 use pumpkin_util::math::int_provider::IntProvider;
+use pumpkin_world::generation::generator::custom_noise_settings;
 use pumpkin_world::world_info::{
     BiomeSource, Dimension as GeneratorDefinition, FlatPresetSettings, Generator, GeneratorSettings,
 };
@@ -50,10 +51,13 @@ fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<
             }
         }
         (Some(GeneratorSettings::Reference(name)), "minecraft:noise") => {
-            let settings = NoiseSettings::from_name(name)
-                .filter(|_| {
-                    BaseNoiseRouters::from_name(name).is_some()
-                        && MaterialRule::from_name(name).is_some()
+            let settings = custom_noise_settings(name)
+                .map(|custom| &custom.settings)
+                .or_else(|| {
+                    NoiseSettings::from_name(name).filter(|_| {
+                        BaseNoiseRouters::from_name(name).is_some()
+                            && MaterialRule::from_name(name).is_some()
+                    })
                 })
                 .ok_or_else(|| format!("ajustes de ruido {name} no implementados por el motor"))?;
             if i32::from(settings.shape.min_y) != min_y || i32::from(settings.shape.height) > height
@@ -80,6 +84,7 @@ fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<
 pub(super) fn load(
     mining: Option<&Path>,
     mut custom: Vec<DimensionDefinition>,
+    noise: &BTreeMap<String, String>,
 ) -> Result<LoadedDimensions> {
     let mut definitions = mining
         .map(mining_dimensions)
@@ -100,10 +105,15 @@ pub(super) fn load(
             )
             .into());
         }
-        saved.insert(
-            definition.name.clone(),
-            digest(serde_json::to_vec(definition)?.as_slice())?,
-        );
+        let noise_fingerprint = definition.generator["settings"]
+            .as_str()
+            .and_then(|name| noise.get(name));
+        let bytes = if let Some(fingerprint) = noise_fingerprint {
+            serde_json::to_vec(&(definition, fingerprint))?
+        } else {
+            serde_json::to_vec(definition)?
+        };
+        saved.insert(definition.name.clone(), digest(bytes.as_slice())?);
     }
     definitions.append(&mut custom);
     if definitions.is_empty() {

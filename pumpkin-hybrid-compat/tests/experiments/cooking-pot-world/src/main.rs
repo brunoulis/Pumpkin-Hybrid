@@ -8,6 +8,7 @@ mod clumps;
 mod clumps_award;
 #[path = "../../../../host/src/server/command_blocker.rs"]
 mod command_blocker;
+mod density;
 mod dimensions;
 mod energy;
 mod fabric_command;
@@ -561,10 +562,14 @@ async fn run() -> Result<()> {
     let mut feature_overrides = Vec::new();
     let mut biome_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
+    let mut noise = pumpkin_hybrid_compat::worldgen::NoiseRegistry::default();
     for jar in terrain_jars {
         let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(&jar)
             .map_err(|error| format!("{}: {error}", jar.display()))?
             .ok_or_else(|| format!("{}: el JAR no declara generación admitida", jar.display()))?;
+        noise
+            .extend(worldgen.noise)
+            .map_err(|error| format!("{}: {error}", jar.display()))?;
         custom_dimensions.extend(worldgen.dimensions);
         biome_tag_jars.push((jar.clone(), worldgen.biome_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
@@ -573,7 +578,8 @@ async fn run() -> Result<()> {
     placed_features::install(feature_overrides)?;
     let saved_biomes = biomes::install(biome_jars)?;
     biome_tags::install(biome_tag_jars)?;
-    let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions)?;
+    let saved_noise = density::install(noise)?;
+    let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions, &saved_noise)?;
     let mut config = PumpkinConfig::load(&std::env::current_dir()?);
     if !play {
         config.basic.default_level_name = "cooking-pot-test-world".into();

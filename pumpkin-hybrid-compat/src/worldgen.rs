@@ -9,10 +9,15 @@ use zip::ZipArchive;
 
 mod biome_tags;
 mod biomes;
+mod density;
 mod fabric;
 mod overlays;
 pub use biome_tags::{BiomeTag, TagEntry};
 pub use biomes::{FabricBiome, TemperatureModifier};
+pub use density::{
+    Axis as DensityAxis, Binary, CompiledNoiseRouter, DensityNode, NoiseRegistry, NoiseSettings,
+    Tiling, Unary, is_builtin_noise_settings,
+};
 pub use fabric::{
     FabricWorldgen, HeightRange, PlacedFeatureOverride, Placement, VerticalAnchor, fabric_worldgen,
 };

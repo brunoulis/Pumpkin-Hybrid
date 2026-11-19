@@ -1,0 +1,307 @@
+use pumpkin_data::{
+    Block,
+    material_rule::MaterialRule,
+    noise_router::{
+        Axis, BaseMultiNoiseRouter, BaseNoiseFunctionComponent as Component, BaseNoiseRouter,
+        BaseNoiseRouters, BaseSurfaceEstimator, BinaryData, BinaryOperation, ClampData,
+        GradientData, RangeChoiceData, Tiling, UnaryData, UnaryOperation, WrapperType,
+    },
+    noise_settings::{GenerationShapeConfig, NoiseSettings},
+};
+use pumpkin_hybrid_compat::{
+    Result,
+    worldgen::{
+        Binary, CompiledNoiseRouter, DensityAxis, DensityNode, NoiseRegistry,
+        Tiling as DensityTiling, Unary,
+    },
+};
+use pumpkin_world::generation::generator::{CustomNoiseSettings, install_custom_noise};
+use std::collections::BTreeMap;
+
+pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String>> {
+    let mut settings = BTreeMap::new();
+    let mut fingerprints = BTreeMap::new();
+    for (id, definition) in registry.settings {
+        let result = (|| -> Result<_> {
+            let mut router = definition.compile(&registry.functions)?;
+            let fingerprint = std::mem::take(&mut router.fingerprint);
+            let default_block =
+                Block::from_name(definition.default_block.name()).ok_or_else(|| {
+                    format!(
+                        "bloque base desconocido {}",
+                        definition.default_block.name()
+                    )
+                })?;
+            let default_fluid = Block::from_name(definition.default_fluid.name())
+                .filter(|block| {
+                    [Block::AIR.id, Block::WATER.id, Block::LAVA.id].contains(&block.id)
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "fluido base fuera del contrato {}",
+                        definition.default_fluid.name()
+                    )
+                })?;
+            let surface_rule =
+                MaterialRule::from_name(&definition.material_rule).ok_or_else(|| {
+                    format!("regla de material desconocida {}", definition.material_rule)
+                })?;
+            Ok((
+                CustomNoiseSettings {
+                    settings: NoiseSettings {
+                        aquifers_enabled: false,
+                        ore_veins_enabled: false,
+                        legacy_random_source: definition.legacy_random_source,
+                        sea_level: definition.sea_level,
+                        default_block: default_block.default_state,
+                        default_fluid: default_fluid.default_state,
+                        shape: GenerationShapeConfig {
+                            min_y: definition.noise.min_y,
+                            height: definition.noise.height,
+                            size_horizontal: 1,
+                            size_vertical: 1,
+                        },
+                        spawn_target: &[],
+                    },
+                    surface_rule,
+                    router: lower_router(router),
+                },
+                fingerprint,
+            ))
+        })()
+        .map_err(|error| format!("{id}: {error}"))?;
+        let (custom, fingerprint) = result;
+        fingerprints.insert(id.clone(), fingerprint);
+        settings.insert(id, custom);
+    }
+    if !settings.is_empty() {
+        install_custom_noise(settings)?;
+    }
+    Ok(fingerprints)
+}
+
+fn lower_router(mut router: CompiledNoiseRouter) -> BaseNoiseRouters {
+    let zero = router.terrain.len();
+    router.terrain.push(DensityNode::Constant(0.0));
+    let [temperature, vegetation, continents, erosion, depth, ridges] = router.climate_outputs;
+    BaseNoiseRouters {
+        noise: BaseNoiseRouter {
+            full_component_stack: lower_stack(router.terrain),
+            barrier_noise: zero,
+            fluid_level_floodedness_noise: zero,
+            fluid_level_spread_noise: zero,
+            lava_noise: zero,
+            erosion: router.erosion,
+            depth: router.depth,
+            final_density: router.final_density,
+            vein_toggle: zero,
+            vein_ridged: zero,
+            vein_gap: zero,
+        },
+        surface_estimator: BaseSurfaceEstimator {
+            full_component_stack: lower_stack(router.surface),
+        },
+        multi_noise: BaseMultiNoiseRouter {
+            full_component_stack: lower_stack(router.climate),
+            temperature,
+            vegetation,
+            continents,
+            erosion,
+            depth,
+            ridges,
+        },
+    }
+}
+
+fn lower_stack(nodes: Vec<DensityNode>) -> &'static [Component] {
+    // Pumpkin's base router expects immutable tables that live for the server process.
+    nodes
+        .into_iter()
+        .map(|node| match node {
+            DensityNode::Constant(value) => Component::Constant { value },
+            DensityNode::Gradient(gradient) => Component::Gradient {
+                data: Box::leak(Box::new(GradientData {
+                    axis: axis(gradient.axis),
+                    tiling: match gradient.tiling {
+                        DensityTiling::ClampToEdge => Tiling::ClampToEdge,
+                        DensityTiling::Repeat => Tiling::Repeat,
+                        DensityTiling::MirroredRepeat => Tiling::MirroredRepeat,
+                    },
+                    from_coordinate: gradient.from_coordinate,
+                    to_coordinate: gradient.to_coordinate,
+                    from_value: gradient.from_value,
+                    to_value: gradient.to_value,
+                })),
+            },
+            DensityNode::Binary(op, argument1_index, argument2_index) => Component::Binary {
+                argument1_index,
+                argument2_index,
+                data: Box::leak(Box::new(BinaryData {
+                    operation: match op {
+                        Binary::Add => BinaryOperation::Add,
+                        Binary::Sub => BinaryOperation::Sub,
+                        Binary::Mul => BinaryOperation::Mul,
+                        Binary::Min => BinaryOperation::Min,
+                        Binary::Max => BinaryOperation::Max,
+                    },
+                })),
+            },
+            DensityNode::Unary(op, input_index) => Component::Unary {
+                input_index,
+                data: Box::leak(Box::new(UnaryData {
+                    operation: match op {
+                        Unary::Abs => UnaryOperation::Abs,
+                        Unary::Square => UnaryOperation::Square,
+                        Unary::Cube => UnaryOperation::Cube,
+                        Unary::HalfNegative => UnaryOperation::HalfNegative,
+                        Unary::QuarterNegative => UnaryOperation::QuarterNegative,
+                        Unary::Squeeze => UnaryOperation::Squeeze,
+                    },
+                })),
+            },
+            DensityNode::Clamp { input, min, max } => Component::Clamp {
+                input_index: input,
+                data: Box::leak(Box::new(ClampData {
+                    min_value: min,
+                    max_value: max,
+                })),
+            },
+            DensityNode::Lerp {
+                alpha,
+                first,
+                second,
+            } => Component::Lerp {
+                alpha_index: alpha,
+                first_index: first,
+                second_index: second,
+            },
+            DensityNode::RangeChoice {
+                input,
+                min_inclusive,
+                max_exclusive,
+                when_in_range,
+                when_out_of_range,
+            } => Component::RangeChoice {
+                input_index: input,
+                when_in_range_index: when_in_range,
+                when_out_range_index: when_out_of_range,
+                data: Box::leak(Box::new(RangeChoiceData {
+                    min_inclusive,
+                    max_exclusive,
+                })),
+            },
+            DensityNode::Slice {
+                input,
+                axis: coordinate_axis,
+                coordinate,
+            } => Component::Slice {
+                input_index: input,
+                axis: axis(coordinate_axis),
+                coordinate,
+            },
+            DensityNode::Interpolated {
+                input,
+                cell_size_xz,
+                cell_size_y,
+            } => Component::Wrapper {
+                input_index: input,
+                wrapper: WrapperType::Interpolated {
+                    cell_size_xz,
+                    cell_size_y,
+                },
+            },
+            DensityNode::BlendDensity(input_index) => Component::BlendDensity { input_index },
+            DensityNode::BlendAlpha => Component::BlendAlpha,
+            DensityNode::BlendOffset => Component::BlendOffset,
+            DensityNode::Beardifier => Component::Beardifier,
+        })
+        .collect::<Vec<_>>()
+        .leak()
+}
+
+fn axis(axis: DensityAxis) -> Axis {
+    match axis {
+        DensityAxis::X => Axis::X,
+        DensityAxis::Y => Axis::Y,
+        DensityAxis::Z => Axis::Z,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::world_seed::Seed;
+    use pumpkin_world::{
+        ProtoChunk,
+        generation::generator::{VanillaGenerator, WorldGenerator},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn named_density_changes_generated_blocks_and_tracks_transitive_resources() {
+        let mut registry = NoiseRegistry::default();
+        let settings =
+            serde_json::from_value::<pumpkin_hybrid_compat::worldgen::NoiseSettings>(json!({
+                "sea_level": 0,
+                "default_block": {"id": "minecraft:end_stone"},
+                "default_fluid": {"id": "minecraft:air"},
+                "noise": {"min_y": 0, "height": 128},
+                "material_rule": "minecraft:end",
+                "noise_router": {
+                    "final_density": "shelf:terrain", "chunk_surface_level": 0,
+                    "temperature": 0, "vegetation": 0, "continents": 0,
+                    "erosion": 0, "depth": 0, "ridges": 0
+                },
+                "spawn_target": []
+            }))
+            .unwrap();
+        registry.functions.insert(
+            "shelf:terrain".into(),
+            json!({
+                "type": "minecraft:add", "left": "library:layer", "right": 0.25
+            }),
+        );
+        let mut layer = json!({
+            "type": "minecraft:gradient", "axis": "y",
+            "from_coordinate": 0, "to_coordinate": 64, "from_value": 1, "to_value": -1
+        });
+        registry
+            .functions
+            .insert("library:layer".into(), layer.clone());
+        let original = settings.compile(&registry.functions).unwrap().fingerprint;
+        registry.functions.insert("other:unused".into(), json!(8));
+        assert_eq!(
+            settings.compile(&registry.functions).unwrap().fingerprint,
+            original
+        );
+        layer["from_value"] = json!(2);
+        registry.functions.insert("library:layer".into(), layer);
+        let changed = settings.compile(&registry.functions).unwrap().fingerprint;
+        assert_ne!(original, changed);
+
+        registry.settings.insert("shelf:custom".into(), settings);
+        assert_eq!(install(registry).unwrap()["shelf:custom"], changed);
+        let world = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+            Seed(881),
+            Dimension::THE_END,
+            Some("shelf:custom"),
+        )));
+        let WorldGenerator::Noise(generator) = &world else {
+            unreachable!()
+        };
+        let mut chunk = ProtoChunk::new(0, 0, &world);
+        chunk.step_to_biomes(generator);
+        chunk.set_structure_starts(generator);
+        chunk.set_structure_references(generator);
+        chunk.step_to_noise(generator);
+        assert_eq!(
+            chunk.get_block_state_raw(8, 47, 8),
+            Block::END_STONE.default_state.id
+        );
+        assert_eq!(
+            chunk.get_block_state_raw(8, 48, 8),
+            Block::AIR.default_state.id
+        );
+    }
+}
