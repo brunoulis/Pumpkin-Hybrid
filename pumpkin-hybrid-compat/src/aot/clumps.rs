@@ -182,6 +182,34 @@ fn lower(bytes: &[u8]) -> Result<i64> {
         "merge",
         "(Lnet/minecraft/world/entity/ExperienceOrb;Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V",
     )?;
+    let award = method(
+        &class,
+        "tryMergeToExisting",
+        "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/phys/Vec3;ILorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V",
+    )?;
+    let award_at = |offset| {
+        award
+            .iter()
+            .find_map(|(n, op)| (*n == offset).then_some(op))
+    };
+    if ![1, 2, 3]
+        .into_iter()
+        .all(|offset| matches!(award_at(offset), Some(Opcode::Dconst1)))
+        || !matches!(award_at(4), Some(Opcode::Invokestatic(member))
+            if bytecode::matches_member(member, "net/minecraft/world/phys/AABB", "(Lnet/minecraft/world/phys/Vec3;DDD)Lnet/minecraft/world/phys/AABB;")
+                && member.name_and_type.name == "ofSize")
+    {
+        return Err(format!("{ENTRY}.tryMergeToExisting@4: se esperaba un cubo unitario").into());
+    }
+    if !matches!(award_at(199), Some(Opcode::Iconst0))
+        || !matches!(award_at(200), Some(Opcode::Invokeinterface(member, 2))
+            if bytecode::matches_member(member, "com/blamejared/clumps/mixin/ExperienceOrbAccess", "(I)V")
+                && member.name_and_type.name == "clumps$setAge")
+    {
+        return Err(
+            format!("{ENTRY}.tryMergeToExisting@200: se esperaba reiniciar la edad").into(),
+        );
+    }
     let math_min = merge.iter().any(|(offset, op)| {
         *offset == 65
             && matches!(op, Opcode::Invokestatic(member)
@@ -198,6 +226,7 @@ fn lower(bytes: &[u8]) -> Result<i64> {
             110,
             merge.iter().find_map(|(n, op)| (*n == 110).then_some(op)),
         ),
+        ("tryMergeToExisting", 128, award_at(128)),
     ] {
         let combine = lambda_target(
             &class,

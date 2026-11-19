@@ -4,7 +4,7 @@ use pumpkin_core::{
         player::Player,
     },
     server::Server,
-    world::entity_islands::AuditedReach,
+    world::{World, entity_islands::AuditedReach},
 };
 use pumpkin_data::{damage::DamageType, entity::EntityType, tracked_data::experience_orb};
 use pumpkin_hybrid_compat::{
@@ -12,7 +12,7 @@ use pumpkin_hybrid_compat::{
     aot::{PreparedClumps, prepare_clumps},
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::math::{get_section_cord, vector3::Vector3};
+use pumpkin_util::math::{boundingbox::BoundingBox, get_section_cord, vector3::Vector3};
 use std::{
     path::Path,
     sync::{
@@ -35,14 +35,17 @@ pub fn install(jar: &Path, cache: &Path) -> Result<()> {
         },
         module.module.display()
     );
-    if !ExperienceOrbEntity::install_decorator(move |orb| {
-        Arc::new(ClumpsOrb {
-            orb,
-            module: module.clone(),
-            data: Mutex::default(),
-            claimed: AtomicBool::new(false),
-        })
-    }) {
+    if !ExperienceOrbEntity::install_decorator(
+        move |orb| {
+            Arc::new(ClumpsOrb {
+                orb,
+                module: module.clone(),
+                data: Mutex::default(),
+                claimed: AtomicBool::new(false),
+            })
+        },
+        merge_spawn,
+    ) {
         return Err("Clumps: ya existe un decorador de orbes".into());
     }
     Ok(())
@@ -87,6 +90,26 @@ impl ClumpsOrb {
         }
     }
 
+    fn merge_entries(&self, entries: impl IntoIterator<Item = [i32; 2]>, age: i32) {
+        let mut state = self.data();
+        let data = state.get_or_insert_with(|| self.single());
+        data.count = data
+            .entries
+            .iter()
+            .map(|pair| pair[1])
+            .reduce(i32::wrapping_add)
+            .unwrap_or(1);
+        data.entries.extend(entries);
+        self.orb.set_lifetime_ticks(self.module.merge(
+            &mut data.entries,
+            self.orb.lifetime_ticks(),
+            age,
+        ));
+        data.total = self.module.resolve(&data.entries).0;
+        self.get_entity()
+            .set_synced_data(experience_orb::DATA_VALUE, data.total);
+    }
+
     fn scan(&self) {
         let entity = self.get_entity();
         if entity.is_removed() || entity.tick_count.load(Ordering::Relaxed) % SCAN_PERIOD != 1 {
@@ -97,19 +120,7 @@ impl ClumpsOrb {
             .bounding_box
             .load()
             .expand(SCAN_RADIUS, SCAN_RADIUS, SCAN_RADIUS);
-        let mut candidates =
-            world.get_entities_of_type_at_box(&area, |ty| ty == &EntityType::EXPERIENCE_ORB);
-        // Vanilla walks X sections first, then their packed unsigned Z and Y coordinates.
-        candidates.sort_by_key(|hit| {
-            let pos = hit.get_entity().pos.load();
-            let section = |coord: f64| get_section_cord(coord.floor() as i32);
-            (
-                section(pos.x),
-                section(pos.z) & 0x3f_ffff,
-                section(pos.y) & 0xf_ffff,
-            )
-        });
-        for hit in candidates {
+        for hit in candidates(&world, &area) {
             let Some(other) = hit.cast_any().downcast_ref::<Self>() else {
                 continue;
             };
@@ -128,28 +139,53 @@ impl ClumpsOrb {
                     .as_ref()
                     .map(|data| data.entries.clone())
                     .unwrap_or_else(|| other.single().entries);
-                {
-                    let mut state = self.data();
-                    let data = state.get_or_insert_with(|| self.single());
-                    data.count = data
-                        .entries
-                        .iter()
-                        .map(|pair| pair[1])
-                        .reduce(i32::wrapping_add)
-                        .unwrap_or(1);
-                    data.entries.extend(entries);
-                    self.orb.set_lifetime_ticks(self.module.merge(
-                        &mut data.entries,
-                        self.orb.lifetime_ticks(),
-                        other.orb.lifetime_ticks(),
-                    ));
-                    data.total = self.module.resolve(&data.entries).0;
-                    entity.set_synced_data(experience_orb::DATA_VALUE, data.total);
-                }
+                self.merge_entries(entries, other.orb.lifetime_ticks());
                 target.remove();
             });
         }
     }
+}
+
+fn candidates(world: &World, area: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+    let mut candidates =
+        world.get_entities_of_type_at_box(area, |ty| ty == &EntityType::EXPERIENCE_ORB);
+    // Vanilla walks X sections first, then their packed unsigned Z and Y coordinates.
+    candidates.sort_by_key(|hit| {
+        let pos = hit.get_entity().pos.load();
+        let section = |coord: f64| get_section_cord(coord.floor() as i32);
+        (
+            section(pos.x),
+            section(pos.z) & 0x3f_ffff,
+            section(pos.y) & 0xf_ffff,
+        )
+    });
+    candidates
+}
+
+fn merge_spawn(world: &World, position: Vector3<f64>, value: u32) -> bool {
+    // The fixed 26.3.2 injection searches a unit cube and accepts any live orb.
+    let area = BoundingBox::new(
+        position.add_raw(-0.5, -0.5, -0.5),
+        position.add_raw(0.5, 0.5, 0.5),
+    );
+    for hit in candidates(world, &area) {
+        let Some(orb) = hit.cast_any().downcast_ref::<ClumpsOrb>() else {
+            continue;
+        };
+        let entity = orb.get_entity();
+        let mut merged = false;
+        world.with_live_entities(&[entity.entity_id], || {
+            if !orb.claimed.load(Ordering::Acquire) {
+                orb.merge_entries([[value as i32, 1]], 0);
+                orb.orb.set_lifetime_ticks(0);
+                merged = true;
+            }
+        });
+        if merged {
+            return true;
+        }
+    }
+    false
 }
 
 impl EntityBase for ClumpsOrb {
@@ -265,24 +301,27 @@ impl EntityBase for ClumpsOrb {
         if entity.is_removed() || self.claimed.swap(true, Ordering::AcqRel) {
             return;
         }
-        let xp = self
-            .data()
-            .as_ref()
-            .map_or(self.orb.value() as i32, |data| {
-                // The Java pickup callback only processes positive counts and positive XP.
-                data.entries
-                    .iter()
-                    .filter(|[value, count]| *value > 0 && *count > 0)
-                    .fold(0_i32, |xp, [value, count]| {
-                        xp.wrapping_add(value.wrapping_mul(*count))
-                    })
-            });
         if !player.living_entity.pickup(entity, 1) {
             self.claimed.store(false, Ordering::Release);
             return;
         }
         let world = entity.world.load();
-        if !world.with_live_entities(&[entity.entity_id], || entity.remove()) {
+        let mut xp = 0;
+        if !world.with_live_entities(&[entity.entity_id], || {
+            xp = self
+                .data()
+                .as_ref()
+                .map_or(self.orb.value() as i32, |data| {
+                    // The Java pickup callback only processes positive counts and positive XP.
+                    data.entries
+                        .iter()
+                        .filter(|[value, count]| *value > 0 && *count > 0)
+                        .fold(0_i32, |xp, [value, count]| {
+                            xp.wrapping_add(value.wrapping_mul(*count))
+                        })
+                });
+            entity.remove();
+        }) {
             self.claimed.store(false, Ordering::Release);
             return;
         }

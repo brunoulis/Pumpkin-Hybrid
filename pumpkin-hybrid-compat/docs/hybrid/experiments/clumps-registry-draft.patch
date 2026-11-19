@@ -1,30 +1,32 @@
 diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-core/src/entity/experience_orb.rs
+index cc96cb774..b6bfca10d 100644
 --- a/crates/pumpkin-core/src/entity/experience_orb.rs
 +++ b/crates/pumpkin-core/src/entity/experience_orb.rs
-@@ -1,7 +1,7 @@
- use core::f32;
+@@ -2,5 +2,5 @@ use core::f32;
  use std::sync::{
      Arc,
 -    atomic::{AtomicU32, Ordering},
 +    atomic::{AtomicI32, Ordering},
  };
 
- use pumpkin_data::entity::EntityType;
-@@ -21,8 +21,11 @@
- pub struct ExperienceOrbEntity {
+@@ -22,7 +22,15 @@ pub struct ExperienceOrbEntity {
      entity: Entity,
      amount: u32,
 -    orb_age: AtomicU32,
 +    orb_age: AtomicI32,
  }
-+
-+type OrbDecorator = Box<dyn Fn(ExperienceOrbEntity) -> Arc<dyn EntityBase> + Send + Sync>;
-+static ORB_DECORATOR: std::sync::OnceLock<OrbDecorator> = std::sync::OnceLock::new();
 
++type OrbDecorator = Box<dyn Fn(ExperienceOrbEntity) -> Arc<dyn EntityBase> + Send + Sync>;
++type OrbSpawnMerge = fn(&World, Vector3<f64>, u32) -> bool;
++struct OrbHooks {
++    decorate: OrbDecorator,
++    try_merge_spawn: OrbSpawnMerge,
++}
++static ORB_HOOKS: std::sync::OnceLock<OrbHooks> = std::sync::OnceLock::new();
++
  impl ExperienceOrbEntity {
      pub fn new(entity: Entity, amount: u32) -> Self {
-@@ -30,7 +33,73 @@
-         Self {
+@@ -31,5 +39,77 @@ impl ExperienceOrbEntity {
              entity,
              amount,
 -            orb_age: AtomicU32::new(0),
@@ -35,8 +37,14 @@ diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-c
 +    /// Install before server startup. The decorator retains the original entity.
 +    pub fn install_decorator(
 +        decorator: impl Fn(Self) -> Arc<dyn EntityBase> + Send + Sync + 'static,
++        try_merge_spawn: fn(&World, Vector3<f64>, u32) -> bool,
 +    ) -> bool {
-+        ORB_DECORATOR.set(Box::new(decorator)).is_ok()
++        ORB_HOOKS
++            .set(OrbHooks {
++                decorate: Box::new(decorator),
++                try_merge_spawn,
++            })
++            .is_ok()
 +    }
 +
 +    pub const fn value(&self) -> u32 {
@@ -52,8 +60,8 @@ diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-c
 +    }
 +
 +    pub(crate) fn into_entity(self) -> Arc<dyn EntityBase> {
-+        if let Some(decorate) = ORB_DECORATOR.get() {
-+            decorate(self)
++        if let Some(hooks) = ORB_HOOKS.get() {
++            (hooks.decorate)(self)
 +        } else {
 +            Arc::new(self)
 +        }
@@ -97,18 +105,21 @@ diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-c
 +            entity.remove();
          }
      }
-
-@@ -40,7 +109,7 @@
+@@ -40,6 +120,12 @@ impl ExperienceOrbEntity {
              let i = Self::round_to_orb_size(amount);
              amount -= i;
++            if ORB_HOOKS
++                .get()
++                .is_some_and(|hooks| (hooks.try_merge_spawn)(world, position, i))
++            {
++                continue;
++            }
              let entity = Entity::new(world.clone(), position, &EntityType::EXPERIENCE_ORB);
 -            let orb = Arc::new(Self::new(entity, i));
 +            let orb = Self::new(entity, i).into_entity();
              world.spawn_entity(orb);
          }
-     }
-@@ -97,35 +166,7 @@
-     }
+@@ -98,33 +184,5 @@ impl EntityBase for ExperienceOrbEntity {
 
      fn tick(&self, caller: &dyn EntityBase, server: &Server) {
 -        let entity = &self.entity;
@@ -143,7 +154,6 @@ diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-c
 +        self.tick_with_before_motion(caller, server, || {});
      }
 
-     fn get_entity(&self) -> &Entity {
 diff --git a/crates/pumpkin-core/src/entity/type.rs b/crates/pumpkin-core/src/entity/type.rs
 --- a/crates/pumpkin-core/src/entity/type.rs
 +++ b/crates/pumpkin-core/src/entity/type.rs

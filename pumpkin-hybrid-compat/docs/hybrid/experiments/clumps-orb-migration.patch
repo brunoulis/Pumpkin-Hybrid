@@ -1,5 +1,5 @@
 diff --git a/crates/pumpkin-core/src/entity/experience_orb.rs b/crates/pumpkin-core/src/entity/experience_orb.rs
-index 431f2252939c4910c8242734613884ff84886ff2..f7e1dc9105c3b93df469db5ecef91c7a87e522c7 100644
+index 431f2252939c4910c8242734613884ff84886ff2..0af05e482e113e72c3ecc7372a5cddfa67856a25 100644
 --- a/crates/pumpkin-core/src/entity/experience_orb.rs
 +++ b/crates/pumpkin-core/src/entity/experience_orb.rs
 @@ -4 +4 @@ use std::sync::{
@@ -8,19 +8,30 @@ index 431f2252939c4910c8242734613884ff84886ff2..f7e1dc9105c3b93df469db5ecef91c7a
 @@ -29 +29 @@ pub struct ExperienceOrbEntity {
 -    orb_age: AtomicU32,
 +    orb_age: AtomicI32,
-@@ -32,0 +33,3 @@ pub struct ExperienceOrbEntity {
+@@ -32,0 +33,8 @@ pub struct ExperienceOrbEntity {
 +type OrbDecorator = Box<dyn Fn(ExperienceOrbEntity) -> Arc<dyn EntityBase> + Send + Sync>;
-+static ORB_DECORATOR: std::sync::OnceLock<OrbDecorator> = std::sync::OnceLock::new();
++type OrbSpawnMerge = fn(&World, Vector3<f64>, u32) -> bool;
++struct OrbHooks {
++    decorate: OrbDecorator,
++    try_merge_spawn: OrbSpawnMerge,
++}
++static ORB_HOOKS: std::sync::OnceLock<OrbHooks> = std::sync::OnceLock::new();
 +
-@@ -43 +46 @@ impl ExperienceOrbEntity {
+@@ -43 +51 @@ impl ExperienceOrbEntity {
 -            orb_age: AtomicU32::new(0),
 +            orb_age: AtomicI32::new(0),
-@@ -47,0 +51,81 @@ impl ExperienceOrbEntity {
+@@ -47,0 +56,87 @@ impl ExperienceOrbEntity {
 +    /// Install before server startup. The decorator must retain the original entity.
 +    pub fn install_decorator(
 +        decorator: impl Fn(Self) -> Arc<dyn EntityBase> + Send + Sync + 'static,
++        try_merge_spawn: fn(&World, Vector3<f64>, u32) -> bool,
 +    ) -> bool {
-+        ORB_DECORATOR.set(Box::new(decorator)).is_ok()
++        ORB_HOOKS
++            .set(OrbHooks {
++                decorate: Box::new(decorator),
++                try_merge_spawn,
++            })
++            .is_ok()
 +    }
 +
 +    pub const fn value(&self) -> u32 {
@@ -36,8 +47,8 @@ index 431f2252939c4910c8242734613884ff84886ff2..f7e1dc9105c3b93df469db5ecef91c7a
 +    }
 +
 +    pub(crate) fn into_entity(self) -> Arc<dyn EntityBase> {
-+        if let Some(decorate) = ORB_DECORATOR.get() {
-+            decorate(self)
++        if let Some(hooks) = ORB_HOOKS.get() {
++            (hooks.decorate)(self)
 +        } else {
 +            Arc::new(self)
 +        }
@@ -97,10 +108,16 @@ index 431f2252939c4910c8242734613884ff84886ff2..f7e1dc9105c3b93df469db5ecef91c7a
 +        }
 +    }
 +
-@@ -123 +207 @@ impl ExperienceOrbEntity {
+@@ -123 +218,7 @@ impl ExperienceOrbEntity {
 -            let orb = Arc::new(Self::new_with_direction(world, position, direction, i));
++            if ORB_HOOKS
++                .get()
++                .is_some_and(|hooks| (hooks.try_merge_spawn)(world, position, i))
++            {
++                continue;
++            }
 +            let orb = Self::new_with_direction(world, position, direction, i).into_entity();
-@@ -276,44 +360 @@ impl EntityBase for ExperienceOrbEntity {
+@@ -276,44 +377 @@ impl EntityBase for ExperienceOrbEntity {
 -        let entity = &self.entity;
 -        entity.tick(caller, server);
 -        let bounding_box = entity.bounding_box.load();

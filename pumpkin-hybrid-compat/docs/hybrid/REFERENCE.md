@@ -65,6 +65,19 @@ data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] Value
 
 La referencia devolvió un orbe, `clumpedMap: {3: 1, 7: 1}` y `Value: 10s`. Ejecuta `save-all flush` y `stop`. Al reiniciar, espera a que se cargue el chunk y repite las tres consultas. En la prueba, se recuperaron los mismos valores. Un cliente Minecraft 26.3 entró con cero experiencia y se teletransportó con `tp <jugador> 8.5 120.2 1.5`. Desapareció el orbe y `experience query` devolvió nivel 1 y 3 puntos.
 
+### Fusión al generar experiencia en Fabric
+
+El oráculo llama a `ExperienceOrb.award` en un chunk que ya admite ticks de entidades y consulta los resultados antes del tick siguiente. Clumps 26.3.2 busca en un cubo de lado 1, incorpora la porción al primer orbe vivo de la consulta y guarda en `Count` la cantidad anterior a la incorporación. La edad pasa a cero. [Oráculo Java](../../tests/fixtures/ClumpsAwardOracle.java)
+
+| Entrega | Estado observado en Fabric 26.3 |
+| --- | --- |
+| 11 XP sin orbe cercano | Un orbe de 11, mapa `{1: 1, 3: 1, 7: 1}`, `Count: 2` |
+| 7 XP junto a un orbe de 3 XP con edad 42 | Un orbe de 10, mapa `{3: 1, 7: 1}`, `Count: 1`, edad 0 |
+| 1 XP con un orbe de 3 separado 0,875 bloques | Dos orbes con valores 1 y 3 |
+| 0 XP | Cero orbes |
+
+Compila la sonda con el classpath de Clumps y Fabric 26.3 de la prueba de reducción. Para ejecutar esta sonda, usa `compat.oracle.ClumpsAwardOracle` como entrypoint de servidor y un mundo nuevo. Las líneas `CLUMPS_AWARD` registran el mapa, el valor, la cantidad y la edad. [Preparación de la referencia](AOT.md#reducción-de-experiencia-de-clumps)
+
 ### Contrato pendiente en Pumpkin
 
 El bytecode del JAR aplica la fusión en `merge` y `tryMergeToExisting`, guarda y recupera `clumpedMap` mediante `ValueOutput` y `ValueInput`, y modifica la recogida y la reparación en `playerTouch`. `clumps$resolve` reduce cada par de valor y cantidad a un total con aritmética Java de 32 bits. Este método ofrece un primer caso diferencial AOT con entradas pequeñas y con desbordamiento.

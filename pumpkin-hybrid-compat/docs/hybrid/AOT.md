@@ -256,11 +256,19 @@ data get entity @e[type=minecraft:experience_orb,tag=compat_orb,limit=1] clumped
 data get entity @e[type=minecraft:experience_orb,tag=far_orb,limit=1] Value
 ```
 
-El alcance demostrado es la fusión durante el tick, el guardado y la recogida sin Mending. El lanzador permite instalar el JAR fijado y activar Clumps con `--clumps` usando el host experimental. La fusión al generar XP y la reparación con Mending siguen pendientes.
+El lanzador instala el JAR fijado y activa Clumps con `--clumps` usando el host experimental. La reparación con Mending sigue pendiente.
 
 También se ejecutó la prueba con `prepare-aot` y `run-aot`, activando juntos `--clumps` y `--command-blocker`. Se descargaron los cuatro JAR, se rechazó un JAR de Clumps alterado y se repitió la recogida con el cliente tras reiniciar. El servidor reutilizó siete módulos AOT. El `PATH` del lanzador en ese arranque sólo contenía `sha256sum`. [Configuración del perfil](../../aot-artifacts.lock)
 
 Una segunda prueba colocó tres orbes en `x=15.95`, `x=16.20` y `x=15.70` en ese orden, con pares `[3, 2]`, `[7, 3]` y `[3, 1]`. Se usó `tick freeze` durante la creación y `tick step 1` para ejecutar el primer tick. Fabric 26.3 y el host experimental dieron `clumpedMap: {3: 3, 7: 3}`, `Count: 3` y `Value: 30s`. Dentro de cada sección, el host usa el orden del índice de Pumpkin. El coste de la sincronización bajo carga queda por medir.
+
+### Fusión de Clumps al generar experiencia
+
+Cada porción de experiencia busca un orbe vivo dentro de un cubo unitario antes de crear una entidad. El adaptador usa el índice espacial de Pumpkin y el ELF de Clumps para incorporar la porción, actualizar el valor sincronizado y reiniciar la edad. La mutación del orbe y la lectura al recogerlo se realizan bajo la exclusión que Pumpkin usa para las capturas de entidades. El compilador verifica los límites del cubo, la suma y el reinicio de edad en el bytecode de `tryMergeToExisting`. [Casos de referencia](REFERENCE.md#fusión-al-generar-experiencia-en-fabric)
+
+En el checkout aislado del perfil de contenido, ejecuta el host sin `--serve` en un directorio nuevo con el JAR de Farmer’s Delight y `--clumps /ruta/Clumps-fabric-26.3-26.3.2.jar`. La prueba llama a la ruta normal de generación de Pumpkin y busca la marca `CLUMPS_WORLD_AWARD_OK` antes de cerrar el mundo. La comparación cubre los cuatro casos de Fabric en el mismo tick, incluidos el orbe previo de edad 42, el candidato fuera de alcance y una entrega de cero XP.
+
+En una partida con los tres mods y HNoJoinMessage, una botella encantada añadió 8 XP a un orbe de 3. Pumpkin guardó `{1: 1, 3: 1, 7: 1}` y `Value: 11s`. Tras reiniciar, el mismo cliente recuperó la batería de Tech Reborn con 60 unidades y recogió los 11 XP, que equivalen a nivel 1 y 4 puntos. La entidad desapareció al recogerla. Ambos arranques cargaron seis módulos ELF sin JVM y el segundo reutilizó los seis artefactos. En la misma partida, el cliente retiró dos arroces cocinados de la olla.
 
 ### Decisiones de la olla de Farmer’s Delight
 

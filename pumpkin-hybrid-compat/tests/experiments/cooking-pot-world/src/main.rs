@@ -3,6 +3,7 @@ mod aot_plugins;
 mod cable;
 #[path = "../../../../host/src/server/clumps.rs"]
 mod clumps;
+mod clumps_award;
 mod energy;
 mod generator;
 mod menu;
@@ -252,7 +253,7 @@ async fn main() -> Result<()> {
         }
         _ => return Err(usage.into()),
     };
-    if port.is_none() && (bukkit_jar.is_some() || clumps_jar.is_some()) {
+    if port.is_none() && bukkit_jar.is_some() {
         return Err(usage.into());
     }
     let pot = aot::prepare_cooking_pot(&jar, Path::new(".aot-cache"))?;
@@ -323,6 +324,9 @@ async fn main() -> Result<()> {
             config, block, generator, bukkit_jar, clumps_jar, port, reload,
         )
         .await;
+    }
+    if let Some(jar) = &clumps_jar {
+        clumps::install(jar, Path::new(".aot-cache"))?;
     }
     let server = Server::new(
         config.basic,
@@ -440,6 +444,9 @@ async fn main() -> Result<()> {
     );
     println!("WORLD_TICK_COOKING_OK {served}");
     println!("WORLD_TICK_COLD_OK {cooled}");
+    if clumps_jar.is_some() {
+        clumps_award::run(&world);
+    }
     server.shutdown().await;
     Ok(())
 }
