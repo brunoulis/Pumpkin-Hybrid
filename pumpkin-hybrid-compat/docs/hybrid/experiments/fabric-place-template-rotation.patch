@@ -1,0 +1,157 @@
+diff --git a/crates/pumpkin-core/src/command/commands/place.rs b/crates/pumpkin-core/src/command/commands/place.rs
+index b7e9815..c537bf9 100644
+--- a/crates/pumpkin-core/src/command/commands/place.rs
++++ b/crates/pumpkin-core/src/command/commands/place.rs
+@@ -6,6 +6,7 @@ use pumpkin_data::{Block, BlockStateId, Mirror, Rotation};
+ use pumpkin_util::identifier::Identifier;
+ use pumpkin_util::math::block_box::BlockBox;
+ use pumpkin_util::math::position::BlockPos;
++use pumpkin_util::math::vector2::Vector2;
+ use pumpkin_util::math::vector3::Vector3;
+ use pumpkin_util::random::hash_block_pos;
+ use pumpkin_util::text::TextComponent;
+@@ -47,6 +48,10 @@ static TEMPLATE_NOT_FOUND: CommandErrorType<1> = CommandErrorType::new(
+     translation::java::COMMANDS_PLACE_TEMPLATE_INVALID,
+     "commands.place.template.invalid",
+ );
++static TEMPLATE_FAILED: CommandErrorType<0> = CommandErrorType::new(
++    translation::java::COMMANDS_PLACE_TEMPLATE_FAILED,
++    "commands.place.template.failed",
++);
+ static JIGSAW_FAILED: CommandErrorType<1> = CommandErrorType::new(
+     translation::java::COMMANDS_PLACE_JIGSAW_FAILED,
+     "commands.place.jigsaw.failed",
+@@ -127,7 +132,7 @@ impl WorldPortalExt for CommandBlockRegistry {
+     }
+ }
+
+-struct PlaceTemplateExecutor;
++struct PlaceTemplateExecutor(Rotation);
+
+ impl CommandExecutor for PlaceTemplateExecutor {
+     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+@@ -150,13 +155,29 @@ impl CommandExecutor for PlaceTemplateExecutor {
+             );
+         };
+
++        let rotation = self.0;
++        let (x, z) = rotation.rotate_offset(template.size.x - 1, template.size.z - 1);
++        let origin = block_pos.0 + Vector3::new(x.min(0), 0, z.min(0));
++        let size = rotation.transform_size(template.size);
++        if size.x <= 0 || size.y <= 0 || size.z <= 0 {
++            return Err(TEMPLATE_FAILED.create_without_context());
++        }
++        let world = context.world();
++        for chunk_x in (origin.x >> 4)..=((origin.x + size.x - 1) >> 4) {
++            for chunk_z in (origin.z >> 4)..=((origin.z + size.z - 1) >> 4) {
++                if !world.level.is_chunk_loaded(&Vector2::new(chunk_x, chunk_z)) {
++                    return Err(TEMPLATE_FAILED.create_without_context());
++                }
++            }
++        }
++
+         let mut placer = WorldBlockPlacer::new(context.world());
+         pumpkin_world::generation::structure::template::place_template_with_options(
+             &mut placer,
+             &template,
+-            block_pos.0,
++            origin,
+             (0, 0),
+-            Rotation::None,
++            rotation,
+             false,
+             false,
+             &[],
+@@ -165,6 +186,17 @@ impl CommandExecutor for PlaceTemplateExecutor {
+         );
+
+         placer.finalize();
++        for nbt in pumpkin_world::generation::structure::template::template_entities(
++            &template, origin, rotation, None,
++        ) {
++            if let Some(entity) = crate::entity::r#type::load_static_entity_from_nbt(
++                &nbt,
++                Vector3::default(),
++                context.world(),
++            ) {
++                context.world().spawn_entity(entity);
++            }
++        }
+         context
+             .world()
+             .queue_block_updates(&placer.changed_positions);
+@@ -703,9 +735,26 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
+             .then(
+                 literal("template").then(
+                     argument("template", TemplateNameArgumentType)
+-                        .executes(PlaceTemplateExecutor)
++                        .executes(PlaceTemplateExecutor(Rotation::None))
+                         .then(
+-                            argument("pos", BlockPosArgumentType).executes(PlaceTemplateExecutor),
++                            argument("pos", BlockPosArgumentType)
++                                .executes(PlaceTemplateExecutor(Rotation::None))
++                                .then(
++                                    literal("none").executes(PlaceTemplateExecutor(Rotation::None)),
++                                )
++                                .then(
++                                    literal("clockwise_90")
++                                        .executes(PlaceTemplateExecutor(Rotation::Clockwise90)),
++                                )
++                                .then(
++                                    literal("180")
++                                        .executes(PlaceTemplateExecutor(Rotation::Rotate180)),
++                                )
++                                .then(
++                                    literal("counterclockwise_90").executes(PlaceTemplateExecutor(
++                                        Rotation::CounterClockwise90,
++                                    )),
++                                ),
+                         ),
+                 ),
+             )
+diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/crates/pumpkin-world/src/generation/structure/template/mod.rs
+index 798484c..0d1bbb4 100644
+--- a/crates/pumpkin-world/src/generation/structure/template/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/mod.rs
+@@ -252,15 +252,27 @@ pub(crate) fn place_template_entities(
+     rotation: Rotation,
+     chunk_box: &pumpkin_util::math::block_box::BlockBox,
+ ) {
+-    for entity in &template.entities {
++    for nbt in template_entities(template, origin, rotation, Some(chunk_box)) {
++        chunk.add_structure_entity(nbt);
++    }
++}
++
++/// Transforms template entities for a placement whose origin is the rotated bounding-box minimum.
++pub fn template_entities<'a>(
++    template: &'a StructureTemplate,
++    origin: Vector3<i32>,
++    rotation: Rotation,
++    chunk_box: Option<&'a pumpkin_util::math::block_box::BlockBox>,
++) -> impl Iterator<Item = NbtCompound> + 'a {
++    template.entities.iter().filter_map(move |entity| {
+         let block_pos = rotation.transform_pos(entity.block_pos, template.size);
+         let world_block_pos = Vector3::new(
+             origin.x + block_pos.x,
+             origin.y + block_pos.y,
+             origin.z + block_pos.z,
+         );
+-        if !chunk_box.contains_pos(&world_block_pos) {
+-            continue;
++        if chunk_box.is_some_and(|bounds| !bounds.contains_pos(&world_block_pos)) {
++            return None;
+         }
+
+         let pos = match rotation {
+@@ -306,8 +318,8 @@ pub(crate) fn place_template_entities(
+             nbt.put("Rotation", NbtTag::List(vec![yaw.into(), pitch.into()]));
+         }
+
+-        chunk.add_structure_entity(nbt);
+-    }
++        Some(nbt)
++    })
+ }
+
+ /// Returns the block entity ID for blocks that require one, or None if not needed.
