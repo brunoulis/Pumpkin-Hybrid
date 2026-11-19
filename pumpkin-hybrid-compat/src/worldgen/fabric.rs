@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, path::Path};
 use zip::ZipArchive;
 
 const PREFIX: &str = "data/minecraft/worldgen/placed_feature/";
+const BLOCK_LOOT_PREFIX: &str = "loot_table/blocks/";
 
 #[derive(Default)]
 pub struct FabricWorldgen {
@@ -16,6 +17,7 @@ pub struct FabricWorldgen {
     pub dimensions: Vec<DimensionDefinition>,
     pub biome_tags: Vec<BiomeTag>,
     pub biomes: Vec<FabricBiome>,
+    pub block_loot_tables: BTreeMap<String, Value>,
     pub noise: NoiseRegistry,
 }
 
@@ -145,6 +147,7 @@ fn worldgen_entry(name: &str) -> bool {
     (name.starts_with(PREFIX) && name.ends_with(".json"))
         || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
         || biome_tag_name(name).is_some()
+        || worldgen_resource_name(name, BLOCK_LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
         || worldgen_resource_name(name, "worldgen/density_function/").is_some()
@@ -153,7 +156,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "worldgen/material_condition/").is_some()
 }
 
-/// Reads the supported data-only Fabric world generation contracts.
+/// Reads the supported data-only Fabric generation and block loot contracts.
 /// Other JARs return None so the caller can report its usual inventory error.
 pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
@@ -237,6 +240,18 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             name.as_str(),
             "data/c/worldgen/biome_colors.json" | "data/c/worldgen/structure_icons.json"
         ) {
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, BLOCK_LOOT_PREFIX) {
+            let table: Value = read_json(&mut archive, &physical)?;
+            if !matches!(table["type"].as_str(), Some("minecraft:block" | "block")) {
+                return Err(
+                    format!("{physical}: se requiere una tabla de tipo minecraft:block").into(),
+                );
+            }
+            result
+                .block_loot_tables
+                .insert(format!("{namespace}:blocks/{key}"), table);
             continue;
         }
         for (prefix, registry) in [

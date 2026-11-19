@@ -421,6 +421,12 @@ impl ContentProfile {
                                 .into_iter()
                                 .map(|biome| ("biome", biome.name)),
                         )
+                        .chain(
+                            worldgen
+                                .block_loot_tables
+                                .into_keys()
+                                .map(|key| ("loot_table", key)),
+                        )
                         .chain(worldgen.dimensions.into_iter().flat_map(|dimension| {
                             [
                                 Some(("dimension", dimension.name)),
@@ -719,6 +725,45 @@ mod tests {
             .to_string();
         assert!(
             error.contains("biome terrain:orchard/bloom se repite"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn discovers_a_fabric_jar_with_a_block_loot_table() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar = mods.join("renamed.jar");
+        let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+        for (path, data) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"regional_drops","version":"1.0","depends":{"minecraft":"26.3"}}"#,
+            ),
+            (
+                "data/minecraft/loot_table/blocks/amethyst_block.json",
+                r#"{"type":"minecraft:block","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:amethyst_block","condition":{"type":"minecraft:location_check","predicate":{"dimension":"minecraft:the_end"}}}]}]}"#,
+            ),
+        ] {
+            archive
+                .start_file(path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(data.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
+        assert_eq!(plan.fabric_mods[0].id, "regional_drops");
+
+        fs::copy(&jar, mods.join("duplicate.jar")).unwrap();
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("loot_table minecraft:blocks/amethyst_block se repite"),
             "{error}"
         );
     }

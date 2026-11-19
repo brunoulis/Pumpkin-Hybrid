@@ -1,8 +1,9 @@
 use pumpkin_config::{BasicConfiguration, PumpkinConfig};
 use pumpkin_core::block::entities::dynamic_block_entity_ids;
 use pumpkin_core::data::VanillaData;
+use pumpkin_core::data::datapack::DatapackManager;
 use pumpkin_core::plugin::loader::PluginLoader;
-use pumpkin_core::server::AdditionalDimension;
+use pumpkin_core::server::{AdditionalDimension, ServerContent};
 use pumpkin_core::world::{BlockFlags, World};
 use pumpkin_core::{PumpkinServer, net::java::install_fabric_registry_payload};
 use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
@@ -41,6 +42,7 @@ pub struct Extensions {
     pub fabric_commands: Vec<PathBuf>,
     pub dimensions: LoadedDimensions,
     pub saved_biomes: BTreeMap<String, String>,
+    pub datapacks: DatapackManager,
     pub generator: Option<PathBuf>,
 }
 
@@ -442,7 +444,7 @@ pub async fn run(
     config.advanced.networking.lan_broadcast.enabled = false;
     config.advanced.networking.management.enabled = false;
     config.telemetry.enabled = false;
-    let app = PumpkinServer::new_with_dimensions(
+    let app = PumpkinServer::new_with_content(
         config.basic,
         config.advanced,
         config.telemetry,
@@ -452,7 +454,10 @@ pub async fn run(
             .cloned()
             .map(|loader| loader as Arc<dyn PluginLoader>)
             .collect(),
-        extensions.dimensions.entries,
+        ServerContent {
+            additional_dimensions: extensions.dimensions.entries,
+            datapacks: extensions.datapacks,
+        },
     )
     .await?;
     for loader in loaders {

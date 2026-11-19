@@ -1,0 +1,307 @@
+diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
+--- a/crates/pumpkin-core/src/lib.rs
++++ b/crates/pumpkin-core/src/lib.rs
+@@ -255,32 +255,32 @@
+         vanilla_data: VanillaData,
+         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
+     ) -> Result<Self, WorldInfoError> {
+-        Self::new_with_dimensions(
++        Self::new_with_content(
+             basic_config,
+             advanced_config,
+             telemetry_config,
+             vanilla_data,
+             plugin_loaders,
+-            Vec::new(),
++            crate::server::ServerContent::default(),
+         )
+         .await
+     }
+
+-    pub async fn new_with_dimensions(
++    pub async fn new_with_content(
+         basic_config: BasicConfiguration,
+         advanced_config: AdvancedConfiguration,
+         telemetry_config: TelemetryConfig,
+         vanilla_data: VanillaData,
+         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
+-        additional_dimensions: Vec<crate::server::AdditionalDimension>,
++        content: crate::server::ServerContent,
+     ) -> Result<Self, WorldInfoError> {
+-        let server = Server::new_with_dimensions(
++        let server = Server::new_with_content(
+             basic_config,
+             advanced_config,
+             telemetry_config,
+             vanilla_data,
+             plugin_loaders,
+-            additional_dimensions,
++            content,
+         )
+         .await?;
+
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -165,6 +165,12 @@
+     world_info_writer: Arc<dyn WorldInfoWriter>,
+ }
+
++#[derive(Default)]
++pub struct ServerContent {
++    pub additional_dimensions: Vec<AdditionalDimension>,
++    pub datapacks: crate::data::datapack::DatapackManager,
++}
++
+ impl Server {
+     pub async fn new(
+         basic_config: BasicConfiguration,
+@@ -173,26 +179,30 @@
+         vanilla_data: VanillaData,
+         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
+     ) -> Result<Arc<Self>, WorldInfoError> {
+-        Self::new_with_dimensions(
++        Self::new_with_content(
+             basic_config,
+             advanced_config,
+             telemetry_config,
+             vanilla_data,
+             plugin_loaders,
+-            Vec::new(),
++            ServerContent::default(),
+         )
+         .await
+     }
+
+     #[expect(clippy::too_many_lines)]
+-    pub async fn new_with_dimensions(
++    pub async fn new_with_content(
+         basic_config: BasicConfiguration,
+         advanced_config: AdvancedConfiguration,
+         telemetry_config: TelemetryConfig,
+         vanilla_data: VanillaData,
+         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
+-        additional_dimensions: Vec<AdditionalDimension>,
++        content: ServerContent,
+     ) -> Result<Arc<Self>, WorldInfoError> {
++        let ServerContent {
++            additional_dimensions,
++            datapacks,
++        } = content;
+         let permission_manager = Arc::new(PermissionManager::new());
+         // First register the default commands. After that, plugins can put in their own.
+         let command_dispatcher = ArcSwap::from_pointee(default_dispatcher(
+@@ -336,7 +346,7 @@
+             permission_manager,
+             container_id: 0.into(),
+             recipe_manager: Arc::new(recipe::RecipeManager::new()),
+-            datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
++            datapack_manager: Arc::new(datapacks),
+             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
+             map_id: level_info.load().map_id.into(),
+             worlds: ArcSwap::from_pointee(vec![]),
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -80,6 +80,7 @@
+     context_int_providers: RwLock<ContextProviderRegistry>,
+     context_float_providers: RwLock<ContextProviderRegistry>,
+     damage_types: RwLock<DamageTypeRegistry>,
++    builtin_loot_tables: HashMap<String, Arc<DynamicLootTable>>,
+     loot_tables: RwLock<HashMap<String, Arc<DynamicLootTable>>>,
+     dynamic_registries: RwLock<HashMap<String, HashMap<String, RegistryEntryData>>>,
+     trade_registry: RwLock<TradeRegistry>,
+@@ -103,6 +104,13 @@
+ impl DatapackManager {
+     #[must_use]
+     pub fn new() -> Self {
++        Self::with_builtin_loot_tables(HashMap::new())
++    }
++
++    #[must_use]
++    pub fn with_builtin_loot_tables(
++        builtin_loot_tables: HashMap<String, Arc<DynamicLootTable>>,
++    ) -> Self {
+         Self {
+             loaded_packs: RwLock::new(Vec::new()),
+             functions: RwLock::new(HashMap::new()),
+@@ -111,6 +119,7 @@
+             context_int_providers: RwLock::new(HashMap::new()),
+             context_float_providers: RwLock::new(HashMap::new()),
+             damage_types: RwLock::new(HashMap::new()),
++            builtin_loot_tables,
+             loot_tables: RwLock::new(HashMap::new()),
+             dynamic_registries: RwLock::new(HashMap::new()),
+             trade_registry: RwLock::new(TradeRegistry::new()),
+@@ -134,7 +143,7 @@
+         let mut all_context_int_providers: ContextProviderRegistry = HashMap::new();
+         let mut all_context_float_providers: ContextProviderRegistry = HashMap::new();
+         let mut all_damage_type_defs: HashMap<String, DamageTypeDefinition> = HashMap::new();
+-        let mut all_loot_tables: HashMap<String, Arc<DynamicLootTable>> = HashMap::new();
++        let mut all_loot_tables = self.builtin_loot_tables.clone();
+
+         // Embedded test instances are compile-time constants and always load,
+         // so on-disk packs can override them by id.
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -20,11 +20,29 @@
+     json: &str,
+     predicates: &impl Fn(&str) -> Option<Value>,
+ ) -> Option<Table> {
+-    Parser { predicates }.table(&serde_json::from_str::<Value>(json).ok()?)
++    Parser {
++        predicates,
++        checked: false,
++    }
++    .table(&serde_json::from_str::<Value>(json).ok()?)
++}
++
++/// Rejects conditions and functions the parser would otherwise omit or disable.
++#[must_use]
++pub fn parse_loot_table_checked(
++    value: &Value,
++    predicates: &impl Fn(&str) -> Option<Value>,
++) -> Option<Table> {
++    Parser {
++        predicates,
++        checked: true,
++    }
++    .table(value)
+ }
+
+ struct Parser<'a, R> {
+     predicates: &'a R,
++    checked: bool,
+ }
+
+ fn kind(value: &Value) -> &str {
+@@ -91,7 +109,7 @@
+         };
+         Some(Table {
+             pools,
+-            functions: self.functions(value),
++            functions: self.functions(value)?,
+         })
+     }
+
+@@ -112,8 +130,8 @@
+             entries,
+             rolls,
+             bonus_rolls,
+-            condition: self.conditions(value),
+-            functions: self.functions(value),
++            condition: self.conditions(value)?,
++            functions: self.functions(value)?,
+         })
+     }
+
+@@ -168,18 +186,17 @@
+                 .and_then(Value::as_i64)
+                 .and_then(|value| i32::try_from(value).ok())
+                 .unwrap_or(0),
+-            condition: self.conditions(value),
+-            functions: self.functions(value),
++            condition: self.conditions(value)?,
++            functions: self.functions(value)?,
+         })
+     }
+
+-    fn conditions(&self, value: &Value) -> Condition {
+-        value
+-            .get("condition")
+-            .or_else(|| value.get("conditions"))
+-            .map_or(Condition::None, |value| {
+-                self.condition(value, 0).unwrap_or(Condition::Never)
+-            })
++    fn conditions(&self, value: &Value) -> Option<Condition> {
++        let Some(value) = value.get("condition").or_else(|| value.get("conditions")) else {
++            return Some(Condition::None);
++        };
++        self.condition(value, 0)
++            .or_else(|| (!self.checked).then_some(Condition::Never))
+     }
+
+     fn condition(&self, value: &Value, depth: usize) -> Option<Condition> {
+@@ -267,7 +284,7 @@
+             }
+             "entity_properties" => Self::entity_properties(value)?,
+             "damage_source_properties" => Self::damage_source_properties(value),
+-            "location_check" => Self::location_check(value)?,
++            "location_check" => self.location_check(value)?,
+             "match_block" => Condition::MatchBlock(value.get("predicate").unwrap_or(value).clone()),
+             "match_tool" => Condition::MatchTool(
+                 value
+@@ -283,18 +300,29 @@
+         })
+     }
+
+-    fn location_check(value: &Value) -> Option<Condition> {
++    fn location_check(&self, value: &Value) -> Option<Condition> {
+         let offset = |key| {
+             value.get(key).map_or(Some(0), |value| {
+                 value.as_i64().and_then(|value| i32::try_from(value).ok())
+             })
+         };
++        let predicate = value
++            .get("predicate")
++            .cloned()
++            .unwrap_or_else(|| serde_json::json!({}));
++        if self.checked
++            && !predicate.as_object()?.iter().all(|(key, value)| match key.as_str() {
++                "block" => value.is_object(),
++                "biomes" => value.is_string() || value.is_array(),
++                "dimension" => value.is_string(),
++                _ => false,
++            })
++        {
++            return None;
++        }
+         Some(Condition::LocationCheck {
+             offset: [offset("offsetX")?, offset("offsetY")?, offset("offsetZ")?],
+-            predicate: value
+-                .get("predicate")
+-                .cloned()
+-                .unwrap_or_else(|| serde_json::json!({})),
++            predicate,
+         })
+     }
+
+@@ -374,13 +402,13 @@
+         all(conditions)
+     }
+
+-    fn functions(&self, value: &Value) -> Vec<Function> {
++    fn functions(&self, value: &Value) -> Option<Vec<Function>> {
+         let Some(functions) = value.get("modifier").or_else(|| value.get("functions")) else {
+-            return Vec::new();
+-        };
+-        many(functions)
++            return Some(Vec::new());
++        };
++        let parsed = many(functions)
+             .iter()
+-            .filter_map(|function| {
++            .map(|function| {
+                 let kind = match kind(function) {
+                     "set_count" => {
+                         let count = provider(function.get("count")?)?;
+@@ -465,9 +493,13 @@
+                 Some(Function {
+                     kind,
+                     enchantment,
+-                    condition: self.conditions(function),
++                    condition: self.conditions(function)?,
+                 })
+-            })
+-            .collect()
+-    }
+-}
++            });
++        if self.checked {
++            parsed.collect()
++        } else {
++            Some(parsed.flatten().collect())
++        }
++    }
++}

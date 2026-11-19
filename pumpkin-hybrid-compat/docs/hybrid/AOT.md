@@ -844,10 +844,18 @@ Los dos chunks completos en Anvil coincidieron con Fabric en 196.606 estados de 
 
 El lector acepta `data/c/worldgen/biome_colors.json` y `data/c/worldgen/structure_icons.json` junto a recursos de generación admitidos. Son metadatos de visores de mapas. El host deja ambos recursos en el JAR original y los omite al construir los registros del servidor. La prueba de descubrimiento comprueba ambas rutas y conserva el rechazo de recursos desconocidos y bytecode Java. [Convención de Minecraft Datapack Map](https://github.com/jacobsjo/mc-datapack-map/wiki/Biome-and-Structure-Metadata)
 
-`check-content-aot` con el JAR publicado de Nullscape 2.0.1 y el SHA-256 de `worldgen-artifacts.lock` pasa de esos metadatos y rechaza ahora `data/minecraft/loot_table/blocks/amethyst_block.json`. Esa tabla cambia el botín por dimensión. El ensayo sigue limitado al inventario del JAR completo.
+`check-content-aot` con el JAR publicado de Nullscape 2.0.1 y el SHA-256 de `worldgen-artifacts.lock` superó esos metadatos. La tabla de botín de amatista fue el siguiente recurso que requirió soporte.
 
 ## Predicado de dimensión en tablas de botín
 
 El cargador de datapacks de Pumpkin puede leer la tabla de amatista original de Nullscape. El evaluador de `location_check` del commit fijado trataba `dimension` como un campo desconocido. Como la segunda entrada de la tabla invierte la comprobación del End, el bloque soltaba amatista en los 24 intentos de cada dimensión. El [parche del host aislado](experiments/loot-location-dimension.patch) comprueba el identificador de la dimensión actual. Para identificadores sin namespace aplica el valor por defecto `minecraft`.
 
-En una copia del mundo de prueba se habilitó un datapack que contenía solo la tabla original, sin editar. Con un cliente Fabric 26.3 manteniendo cargado el chunk de prueba, se ejecutó `/loot spawn <pos> mine <pos>` 24 veces en cada mundo. Con el parche se obtuvo un bloque en 3 de los 24 intentos del End y en los 24 del Overworld. La tabla fija una probabilidad de 1/8 en el End. Queda integrar la carga automática de las tablas del JAR a través del lanzador y verificarla también al recargar los datapacks.
+En una copia del mundo de prueba se habilitó un datapack que contenía solo la tabla original, sin editar. Con un cliente Fabric 26.3 manteniendo cargado el chunk de prueba, se ejecutó `/loot spawn <pos> mine <pos>` 24 veces en cada mundo. Con el parche se obtuvo un bloque en 3 de los 24 intentos del End y en los 24 del Overworld. La tabla fija una probabilidad de 1/8 en el End.
+
+## Tablas de botín de bloques desde JARs Fabric
+
+El lanzador descubre `data/<namespace>/loot_table/blocks/` en JARs Fabric de datos, aplica la selección de overlays y rechaza IDs duplicados entre JARs. El host valida y compila las tablas antes de abrir el guardado. El [parche del cargador de datapacks](experiments/fabric-block-loot.patch) conserva esas tablas en memoria y las incorpora en cada recarga antes de aplicar los datapacks habilitados del mundo.
+
+Se empaquetó la tabla original de amatista de Nullscape en un JAR de prueba con descriptor Fabric y nombre arbitrario. `run-content-aot` la cargó automáticamente sin crear un datapack en el guardado. La prueba con un cliente Fabric 26.3 obtuvo amatista en 7 de 48 intentos en el End al arrancar y en 2 de 48 tras `/reload`. En el Overworld obtuvo amatista en los 12 intentos de cada fase. Al habilitar un datapack del mundo que sustituía la tabla, se obtuvo diamante. Al desactivarlo, volvió a aplicarse el botín del JAR. El proceso del servidor arrancó con `PATH` vacío y no cargó `libjvm` ni `libjli`.
+
+Una condición desconocida, un campo no admitido de `location_check` y una función de botín desconocida rechazaron el arranque antes de modificar el guardado. El inventario del JAR publicado completo supera ahora la tabla y se detiene en `data/minecraft/tags/block/base_stone_overworld.json`.

@@ -30,6 +30,7 @@ use pumpkin_core::block::entities::{
     BlockEntity, DynamicBlockEntityRegistration, register_dynamic_block_entities,
 };
 use pumpkin_core::data::VanillaData;
+use pumpkin_core::data::datapack::DatapackManager;
 use pumpkin_core::server::Server;
 use pumpkin_core::world::{BlockFlags, World};
 use pumpkin_data::Block;
@@ -42,7 +43,9 @@ use pumpkin_data::item_registry::ItemRegistration;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_hybrid_compat::{Result, aot, content_host};
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
+use pumpkin_util::loot_table::parser::parse_loot_table_checked;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -563,6 +566,7 @@ async fn run() -> Result<()> {
     let mut feature_overrides = Vec::new();
     let mut biome_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
+    let mut block_loot_tables = HashMap::new();
     let mut noise = pumpkin_hybrid_compat::worldgen::NoiseRegistry::default();
     for jar in terrain_jars {
         let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(&jar)
@@ -571,10 +575,22 @@ async fn run() -> Result<()> {
         noise
             .extend(worldgen.noise)
             .map_err(|error| format!("{}: {error}", jar.display()))?;
+        for (id, definition) in worldgen.block_loot_tables {
+            let table = parse_loot_table_checked(&definition, &|name| {
+                pumpkin_data::loot_table::get_loot_predicate(name).cloned()
+            })
+            .ok_or_else(|| format!("{}: loot_table {id} fuera del contrato de botín", jar.display()))?;
+            if block_loot_tables.insert(id.clone(), Arc::new(table)).is_some() {
+                return Err(format!("{}: loot_table {id} duplicada", jar.display()).into());
+            }
+        }
         custom_dimensions.extend(worldgen.dimensions);
         biome_tag_jars.push((jar.clone(), worldgen.biome_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
         feature_overrides.push((jar, worldgen.placed_features));
+    }
+    if !block_loot_tables.is_empty() {
+        println!("Botín Fabric: {} tablas de bloques", block_loot_tables.len());
     }
     noise.validate_dimensions(custom_dimensions.iter().filter_map(|dimension| {
         dimension
@@ -666,6 +682,7 @@ async fn run() -> Result<()> {
                 fabric_commands,
                 dimensions,
                 saved_biomes,
+                datapacks: DatapackManager::with_builtin_loot_tables(block_loot_tables),
                 generator: generator_jar,
             },
             listen,
