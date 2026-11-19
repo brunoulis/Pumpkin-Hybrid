@@ -1,0 +1,190 @@
+diff --git a/crates/pumpkin-data/build.rs b/crates/pumpkin-data/build.rs
+--- a/crates/pumpkin-data/build.rs
++++ b/crates/pumpkin-data/build.rs
+@@ -25,24 +25,68 @@
+
+     if mc_data_dir.is_dir() {
+         copy_conventional_tags(&assets_dir, &datapack_dir);
+-        return Ok(());
+-    }
+-
+-    println!(
+-        "cargo:warning=Vanilla datapack missing at {}. Downloading Minecraft {MC_VERSION} server jar...",
+-        mc_data_dir.display()
+-    );
+-
+-    if let Err(e) = ensure_datapack(&assets_dir, MC_VERSION) {
+-        return Err(format!(
+-            "Failed to download and extract vanilla datapack: {e}\n\
+-             Please ensure you have an active internet connection or set PUMPKIN_MINECRAFT_SERVER_JAR\n\
+-             or manually place Minecraft {MC_VERSION} data in {}",
++    } else {
++        println!(
++            "cargo:warning=Vanilla datapack missing at {}. Downloading Minecraft {MC_VERSION} server jar...",
+             mc_data_dir.display()
+-        )
+-        .into());
+-    }
+-
++        );
++        ensure_datapack(&assets_dir, MC_VERSION).map_err(|error| {
++            format!(
++                "Failed to download and extract vanilla datapack: {error}\n\
++                 Please ensure you have an active internet connection or set PUMPKIN_MINECRAFT_SERVER_JAR\n\
++                 or manually place Minecraft {MC_VERSION} data in {}",
++                mc_data_dir.display()
++            )
++        })?;
++    }
++    write_block_tag_references(&datapack_dir.join("data"))?;
++    Ok(())
++}
++
++fn write_block_tag_references(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
++    let mut edges = std::collections::BTreeSet::new();
++    for entry in fs::read_dir(data_dir)? {
++        let entry = entry?;
++        let base = entry.path().join("tags/block");
++        if base.is_dir() {
++            let namespace = entry.file_name();
++            let namespace = namespace.to_str().ok_or("Invalid datapack namespace")?;
++            collect_tag_references(&base, &base, namespace, &mut edges)?;
++        }
++    }
++    let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
++    let edges: Vec<_> = edges.into_iter().collect();
++    fs::write(out_dir.join("block_tag_references.rs"), format!("&{edges:?}"))?;
++    Ok(())
++}
++
++fn collect_tag_references(
++    base: &Path,
++    directory: &Path,
++    namespace: &str,
++    edges: &mut std::collections::BTreeSet<(String, String)>,
++) -> Result<(), Box<dyn std::error::Error>> {
++    for entry in fs::read_dir(directory)? {
++        let path = entry?.path();
++        if path.is_dir() {
++            collect_tag_references(base, &path, namespace, edges)?;
++        } else if path.extension().is_some_and(|extension| extension == "json") {
++            let name = path.strip_prefix(base)?.with_extension("");
++            let name = format!("{namespace}:{}", name.to_string_lossy().replace('\\', "/"));
++            let tag: serde_json::Value = serde_json::from_reader(File::open(&path)?)?;
++            for value in tag["values"].as_array().into_iter().flatten() {
++                let id = value.as_str().or_else(|| value["id"].as_str());
++                if let Some(reference) = id.and_then(|id| id.strip_prefix('#')) {
++                    let reference = if reference.contains(':') {
++                        format!("#{reference}")
++                    } else {
++                        format!("#minecraft:{reference}")
++                    };
++                    edges.insert((name.clone(), reference));
++                }
++            }
++        }
++    }
+     Ok(())
+ }
+
+diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
+--- a/crates/pumpkin-data/src/dynamic_tag.rs
++++ b/crates/pumpkin-data/src/dynamic_tag.rs
+@@ -15,6 +15,10 @@
+ const VANILLA_NAMESPACE_PREFIX: &str = "minecraft:";
+ /// Bounds `#tag` references so a cycle cannot recurse forever.
+ const MAX_TAG_DEPTH: u8 = 8;
++
++/// Parent block tags and their direct references in Pumpkin's shipped data.
++pub const VANILLA_BLOCK_TAG_REFERENCES: &[(&str, &str)] =
++    include!(concat!(env!("OUT_DIR"), "/block_tag_references.rs"));
+
+ type Tags = HashMap<(RegistryKey, String), Vec<String>>;
+
+@@ -117,6 +121,19 @@
+     publish(overlay);
+ }
+
++/// Adds a group of tags and publishes the membership snapshot once.
++pub fn register_tags(
++    registry: RegistryKey,
++    tags: impl IntoIterator<Item = (String, Vec<String>)>,
++) {
++    let mut guard = OVERLAY.write().unwrap_or_else(PoisonError::into_inner);
++    let overlay = guard.get_or_insert_with(Overlay::default);
++    for (name, entries) in tags {
++        add_entries(&mut overlay.plugin, registry, &name, entries);
++    }
++    publish(overlay);
++}
++
+ /// Replaces all datapack tags of a registry with `tags` (tag name and its entries).
+ pub fn replace_datapack_tags(
+     registry: RegistryKey,
+@@ -149,6 +166,16 @@
+     {
+         return Some(tag.ids.contains(&id));
+     }
++    with_ids(registry, tag, |ids| ids.binary_search(&id).is_ok())
++}
++
++/// Reads the runtime members of an item or block tag from the current snapshot.
++#[must_use]
++pub fn with_ids<T>(
++    registry: RegistryKey,
++    tag: &str,
++    read: impl FnOnce(&[u16]) -> T,
++) -> Option<T> {
+     if !HAS_TAGS.load(Ordering::Acquire) {
+         return None;
+     }
+@@ -171,7 +198,7 @@
+             None => tags.get(normalize(tag).as_str())?,
+         }
+     };
+-    Some(ids.binary_search(&id).is_ok())
++    Some(read(ids))
+ }
+
+ /// Whether the entry is in the runtime tag, `None` when no runtime tag has that name. Items and
+diff --git a/crates/pumpkin-command/src/argument_types/block_predicate.rs b/crates/pumpkin-command/src/argument_types/block_predicate.rs
+--- a/crates/pumpkin-command/src/argument_types/block_predicate.rs
++++ b/crates/pumpkin-command/src/argument_types/block_predicate.rs
+@@ -151,13 +151,15 @@
+
+             let tag_ids = get_tag_ids(RegistryKey::Block, &normalized)
+                 .or_else(|| get_tag_ids(RegistryKey::Block, stripped));
+-
+-            let block_ids = match tag_ids {
+-                Some(ids) => ids.to_vec(),
+-                None => {
+-                    return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
+-                }
+-            };
++            let runtime_ids =
++                pumpkin_data::dynamic_tag::with_ids(RegistryKey::Block, &normalized, <[u16]>::to_vec);
++            if tag_ids.is_none() && runtime_ids.is_none() {
++                return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
++            }
++            let mut block_ids = runtime_ids.unwrap_or_default();
++            block_ids.extend_from_slice(tag_ids.unwrap_or_default());
++            block_ids.sort_unstable();
++            block_ids.dedup();
+
+             let properties = parse_properties(reader)?;
+             let nbt = parse_nbt(reader)?;
+diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs b/crates/pumpkin-world/src/generation/structure/template/processor.rs
+--- a/crates/pumpkin-world/src/generation/structure/template/processor.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/processor.rs
+@@ -68,6 +68,11 @@
+     #[must_use]
+     pub fn from_tag_str(tag: &str) -> Self {
+         let raw_tag = tag.strip_prefix('#').unwrap_or(tag);
++        if pumpkin_data::dynamic_tag::with_ids(pumpkin_data::tag::RegistryKey::Block, raw_tag, |_| ())
++            .is_some()
++        {
++            return Self::Dynamic(raw_tag.to_owned());
++        }
+         if let Some(ids) =
+             pumpkin_data::tag::get_tag_ids(pumpkin_data::tag::RegistryKey::Block, raw_tag)
+         {

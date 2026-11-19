@@ -1,6 +1,6 @@
 use super::{
-    biome_tags::valid_resource_id,
     material::{CompiledMaterial, MaterialRegistry},
+    tags::valid_resource_id,
 };
 use crate::{Result, checksum::digest};
 use serde::{Deserialize, Serialize};

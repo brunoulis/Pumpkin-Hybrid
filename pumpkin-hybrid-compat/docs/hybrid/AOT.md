@@ -858,4 +858,12 @@ El lanzador descubre `data/<namespace>/loot_table/blocks/` en JARs Fabric de dat
 
 Se empaquetó la tabla original de amatista de Nullscape en un JAR de prueba con descriptor Fabric y nombre arbitrario. `run-content-aot` la cargó automáticamente sin crear un datapack en el guardado. La prueba con un cliente Fabric 26.3 obtuvo amatista en 7 de 48 intentos en el End al arrancar y en 2 de 48 tras `/reload`. En el Overworld obtuvo amatista en los 12 intentos de cada fase. Al habilitar un datapack del mundo que sustituía la tabla, se obtuvo diamante. Al desactivarlo, volvió a aplicarse el botín del JAR. El proceso del servidor arrancó con `PATH` vacío y no cargó `libjvm` ni `libjli`.
 
-Una condición desconocida, un campo no admitido de `location_check` y una función de botín desconocida rechazaron el arranque antes de modificar el guardado. El inventario del JAR publicado completo supera ahora la tabla y se detiene en `data/minecraft/tags/block/base_stone_overworld.json`.
+Una condición desconocida, un campo no admitido de `location_check` y una función de botín desconocida rechazaron el arranque antes de modificar el guardado.
+
+## Etiquetas de bloques desde JARs Fabric
+
+El host resuelve `data/<namespace>/tags/block/` junto con las etiquetas vanilla. Conserva los miembros existentes, combina aportes de varios JAR y sigue referencias a otras etiquetas, incluidas las dependencias del datapack base. El [parche del host aislado](experiments/fabric-block-tags.patch) incorpora esas dependencias al construir el binario y publica las ampliaciones en el registro dinámico que usa la sincronización con clientes. Los filtros de estructuras y de `/fill` consultan ese registro.
+
+El ensayo empaquetó sin editar las 19 etiquetas de bloques del JAR publicado de Nullscape y añadió un segundo JAR con una etiqueta que referencia `minecraft:base_stone_overworld`. En Fabric 26.3, la piedra del End apareció en esa etiqueta vanilla, en su dependiente `minecraft:dripstone_replaceable_blocks` y en la etiqueta del segundo JAR. La piedra normal conservó su pertenencia. Sin esos JAR, la piedra del End quedó fuera de las tres. `/fill … replace #etiqueta` reprodujo el mismo resultado en el servidor, también después de `/reload`. El host arrancó con `PATH` vacío y sin cargar JVM.
+
+Una prueba ejecutó `ForestRockFeature` sobre un chunk del End. La colocación sobre piedra del End falló con la etiqueta vanilla y produjo roca musgosa tras ampliar la etiqueta. También se verificó el filtro de estructura para la etiqueta derivada. Un ciclo, una referencia obligatoria ausente y `replace: true` rechazaron el arranque sin modificar el guardado. El inventario del JAR publicado completo llega ahora a `data/minecraft/tags/function/load.json`.

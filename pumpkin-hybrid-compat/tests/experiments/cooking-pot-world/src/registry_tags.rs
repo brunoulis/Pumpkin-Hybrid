@@ -1,0 +1,208 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use pumpkin_data::{
+    Block, BlockId, biome_registry, dynamic_tag,
+    tag::{RegistryKey, get_tag_ids},
+};
+use pumpkin_hybrid_compat::{Result, worldgen::TagDefinition};
+
+type Definitions<'a> = BTreeMap<&'a str, Vec<(&'a Path, &'a str, bool)>>;
+
+fn resolve<'a>(
+    name: &'a str,
+    definitions: &Definitions<'a>,
+    registry: RegistryKey,
+    member_id: &impl Fn(&str) -> Option<u16>,
+    visiting: &mut Vec<&'a str>,
+    resolved: &mut BTreeMap<String, Vec<u16>>,
+) -> Result<()> {
+    if resolved.contains_key(name) {
+        return Ok(());
+    }
+    if visiting.contains(&name) || visiting.len() == 64 {
+        return Err(format!("etiqueta #{name}: ciclo o demasiadas referencias anidadas").into());
+    }
+    visiting.push(name);
+    let vanilla = |id: &str| get_tag_ids(registry, id);
+    let mut ids: BTreeSet<u16> = vanilla(name).into_iter().flatten().copied().collect();
+    for &(source, id, required) in &definitions[name] {
+        let found = if let Some(reference) = id.strip_prefix('#') {
+            let qualified;
+            let reference = if reference.contains(':') {
+                reference
+            } else {
+                qualified = format!("minecraft:{reference}");
+                &qualified
+            };
+            if let Some((&target, _)) = definitions.get_key_value(reference) {
+                resolve(target, definitions, registry, member_id, visiting, resolved)?;
+                ids.extend(resolved[target].iter().copied());
+                true
+            } else if let Some(existing) = vanilla(reference) {
+                ids.extend(existing.iter().copied());
+                true
+            } else {
+                false
+            }
+        } else {
+            let member = member_id(id);
+            ids.extend(member);
+            member.is_some()
+        };
+        if !found && required {
+            return Err(format!("{}: etiqueta #{name} requiere {id}", source.display()).into());
+        }
+    }
+    visiting.pop();
+    resolved.insert(name.to_owned(), ids.into_iter().collect());
+    Ok(())
+}
+
+fn definitions(jars: &[(PathBuf, Vec<TagDefinition>)]) -> Definitions<'_> {
+    let mut definitions: Definitions<'_> = BTreeMap::new();
+    for (jar, tags) in jars {
+        for tag in tags {
+            definitions
+                .entry(&tag.name)
+                .or_default()
+                .extend(tag.values.iter().map(|entry| {
+                    let (id, required) = entry.parts();
+                    (jar.as_path(), id, required)
+                }));
+        }
+    }
+    definitions
+}
+
+fn resolve_all(
+    definitions: &Definitions<'_>,
+    registry: RegistryKey,
+    member_id: impl Fn(&str) -> Option<u16>,
+) -> Result<BTreeMap<String, Vec<u16>>> {
+    let mut resolved = BTreeMap::new();
+    let mut visiting = Vec::new();
+    for &name in definitions.keys() {
+        resolve(
+            name,
+            definitions,
+            registry,
+            &member_id,
+            &mut visiting,
+            &mut resolved,
+        )?;
+    }
+    Ok(resolved)
+}
+
+pub(super) fn install_biomes(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<()> {
+    let resolved = resolve_all(&definitions(&jars), RegistryKey::WorldgenBiome, |id| {
+        biome_registry::by_name(id).map(|biome| u16::from(biome.id))
+    })?;
+    if !resolved.is_empty() {
+        let count = resolved.len();
+        pumpkin_data::biome_tags::install(resolved)?;
+        println!("Generación Fabric: {count} etiquetas de biomas");
+    }
+    Ok(())
+}
+
+pub(super) fn install_blocks(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<()> {
+    let mut definitions = definitions(&jars);
+    if definitions.is_empty() {
+        return Ok(());
+    }
+    let references = dynamic_tag::VANILLA_BLOCK_TAG_REFERENCES;
+    // Generated tag IDs are already flattened. Revisit each shipped parent of a changed tag.
+    loop {
+        let mut changed = false;
+        for &(parent, reference) in references {
+            if definitions.contains_key(&reference[1..]) && !definitions.contains_key(parent) {
+                definitions.insert(parent, Vec::new());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for &(parent, reference) in references {
+        if definitions.contains_key(&reference[1..]) {
+            definitions
+                .get_mut(parent)
+                .expect("tag closure includes the parent")
+                .push((Path::new("Minecraft"), reference, true));
+        }
+    }
+    let tags = resolve_all(&definitions, RegistryKey::Block, |id| {
+        Block::from_name(id).map(|block| block.id.as_u16())
+    })?;
+    let count = tags.len();
+    let tags = tags
+        .into_iter()
+        .map(|(name, ids)| {
+            let vanilla = get_tag_ids(RegistryKey::Block, &name).unwrap_or_default();
+            let entries = ids
+                .into_iter()
+                .filter(|id| !vanilla.contains(id))
+                .map(|id| {
+                    BlockId::from_raw(id)
+                        .map(|block| block.to_block().name.to_owned())
+                        .ok_or("ID de bloque inválido en etiqueta Fabric")
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok((name, entries))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    dynamic_tag::register_tags(RegistryKey::Block, tags);
+    println!("Generación Fabric: {count} etiquetas de bloques");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::{
+        math::position::BlockPos,
+        random::{RandomGenerator, legacy_rand::LegacyRand},
+        world_seed::Seed,
+    };
+    use pumpkin_world::generation::{
+        feature::features::forest_rock::ForestRockFeature,
+        generator::{VanillaGenerator, WorldGenerator},
+        proto_chunk::ProtoChunk,
+        structure::template::processor::BlockTagFilter,
+    };
+
+    #[test]
+    fn an_extended_block_tag_changes_feature_placement() {
+        let world = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+            Seed(881),
+            Dimension::THE_END,
+            None,
+        )));
+        let mut chunk = ProtoChunk::new(0, 0, &world);
+        chunk.set_block_state(8, 40, 8, Block::END_STONE.default_state);
+        let feature = ForestRockFeature {
+            state: Block::MOSSY_COBBLESTONE.default_state,
+        };
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(10));
+        let pos = BlockPos::new(8, 41, 8);
+        assert!(!feature.generate(&mut chunk, &mut random, pos));
+        let filter = || BlockTagFilter::from_tag_str("minecraft:dripstone_replaceable_blocks");
+        assert!(!filter().matches(Block::END_STONE.id));
+
+        let mut tag: TagDefinition =
+            serde_json::from_str(r#"{"values":["minecraft:end_stone"]}"#).unwrap();
+        tag.name = "minecraft:base_stone_overworld".into();
+        install_blocks(vec![(PathBuf::from("terrain.jar"), vec![tag])]).unwrap();
+
+        assert!(filter().matches(Block::END_STONE.id));
+        assert!(feature.generate(&mut chunk, &mut random, pos));
+        assert_eq!(
+            chunk.get_block_state_raw(8, 41, 8),
+            Block::MOSSY_COBBLESTONE.default_state.id
+        );
+    }
+}

@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BiomeTag {
+pub struct TagDefinition {
     #[serde(skip)]
     pub name: String,
     #[serde(default)]
@@ -49,6 +49,10 @@ pub(super) fn biome_tag_name(path: &str) -> Option<(&str, &str)> {
     worldgen_resource_name(path, "tags/worldgen/biome/")
 }
 
+pub(super) fn block_tag_name(path: &str) -> Option<(&str, &str)> {
+    worldgen_resource_name(path, "tags/block/")
+}
+
 pub(super) fn worldgen_resource_name<'a>(
     path: &'a str,
     prefix: &str,
@@ -64,16 +68,18 @@ pub(super) fn valid_resource_id(id: &str) -> bool {
     !namespace.is_empty() && namespace.bytes().all(namespace_char) && valid_path(path)
 }
 
-impl BiomeTag {
-    pub(super) fn set_name(&mut self, name: String) -> Result<()> {
+impl TagDefinition {
+    pub(super) fn set_name(&mut self, name: String, registry: &str) -> Result<()> {
         if self.replace {
-            return Err("replace: true fuera del contrato de etiquetas de biomas".into());
+            return Err(
+                format!("replace: true fuera del contrato de etiquetas de {registry}").into(),
+            );
         }
         for value in &self.values {
             let (id, _) = value.parts();
             let id = id.strip_prefix('#').unwrap_or(id);
             if !valid_resource_id(id) {
-                return Err(format!("identificador de etiqueta o bioma inválido {id:?}").into());
+                return Err(format!("identificador de etiqueta o miembro inválido {id:?}").into());
             }
         }
         self.name = name;

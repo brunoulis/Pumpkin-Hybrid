@@ -7,13 +7,12 @@ use std::{
 };
 use zip::ZipArchive;
 
-mod biome_tags;
 mod biomes;
 mod density;
 mod fabric;
 mod material;
 mod overlays;
-pub use biome_tags::{BiomeTag, TagEntry};
+mod tags;
 pub use biomes::{FabricBiome, TemperatureModifier};
 pub use density::{
     Axis as DensityAxis, Binary, CompiledNoiseRouter, DensityNode, DistanceMetric,
@@ -24,6 +23,7 @@ pub use fabric::{
     FabricWorldgen, HeightRange, PlacedFeatureOverride, Placement, VerticalAnchor, fabric_worldgen,
 };
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};
+pub use tags::{TagDefinition, TagEntry};
 
 const NAMESPACE: &str = "everyminingdimension";
 const DIMENSIONS: [&str; 3] = [

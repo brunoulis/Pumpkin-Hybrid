@@ -1,6 +1,5 @@
 #[path = "../../../../host/src/server/aot_plugins.rs"]
 mod aot_plugins;
-mod biome_tags;
 mod biomes;
 mod cable;
 #[path = "../../../../host/src/server/clumps.rs"]
@@ -21,6 +20,7 @@ mod pot_food;
 mod pot_loot;
 mod random_item;
 mod reborn_payload;
+mod registry_tags;
 mod serve;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
@@ -565,6 +565,7 @@ async fn run() -> Result<()> {
     let mut custom_dimensions = Vec::new();
     let mut feature_overrides = Vec::new();
     let mut biome_tag_jars = Vec::new();
+    let mut block_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
     let mut block_loot_tables = HashMap::new();
     let mut noise = pumpkin_hybrid_compat::worldgen::NoiseRegistry::default();
@@ -586,6 +587,7 @@ async fn run() -> Result<()> {
         }
         custom_dimensions.extend(worldgen.dimensions);
         biome_tag_jars.push((jar.clone(), worldgen.biome_tags));
+        block_tag_jars.push((jar.clone(), worldgen.block_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
         feature_overrides.push((jar, worldgen.placed_features));
     }
@@ -599,7 +601,7 @@ async fn run() -> Result<()> {
     }))?;
     placed_features::install(feature_overrides)?;
     let saved_biomes = biomes::install(biome_jars)?;
-    biome_tags::install(biome_tag_jars)?;
+    registry_tags::install_biomes(biome_tag_jars)?;
     let saved_noise = density::install(noise)?;
     let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions, &saved_noise)?;
     let mut config = PumpkinConfig::load(&std::env::current_dir()?);
@@ -622,11 +624,6 @@ async fn run() -> Result<()> {
             .into());
         }
     }
-    let _world_lock = serve::prepare_world(
-        &config.basic,
-        (!play).then_some(reload),
-        &dimensions.entries,
-    )?;
     use pumpkin_config::chunk::ChunkConfig;
     if !play || !matches!(config.advanced.world.chunk, ChunkConfig::Anvil(_)) {
         config.advanced.world.chunk = ChunkConfig::Anvil(Default::default());
@@ -659,7 +656,13 @@ async fn run() -> Result<()> {
     }
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
+    registry_tags::install_blocks(block_tag_jars)?;
     Block::freeze_dynamic_registry();
+    let _world_lock = serve::prepare_world(
+        &config.basic,
+        (!play).then_some(reload),
+        &dimensions.entries,
+    )?;
 
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);

@@ -769,6 +769,40 @@ mod tests {
     }
 
     #[test]
+    fn discovers_a_fabric_jar_with_block_tags() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar = mods.join("renamed.jar");
+        let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+        for (path, data) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"regional_stone","version":"1.0","depends":{"minecraft":"26.3"}}"#,
+            ),
+            (
+                "data/minecraft/tags/block/base_stone_overworld.json",
+                r#"{"values":["minecraft:end_stone"]}"#,
+            ),
+            (
+                "data/example/tags/block/cave_stone.json",
+                r##"{"values":["#minecraft:base_stone_overworld",{"id":"missing:block","required":false}]}"##,
+            ),
+        ] {
+            archive
+                .start_file(path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(data.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
+        assert_eq!(plan.fabric_mods[0].id, "regional_stone");
+    }
+
+    #[test]
     fn discovers_a_fabric_jar_with_biome_tags() {
         let scratch = tempfile::tempdir().unwrap();
         let mods = scratch.path().join("mods");

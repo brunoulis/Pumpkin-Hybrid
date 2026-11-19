@@ -1,6 +1,8 @@
-use super::biome_tags::{BiomeTag, biome_tag_name, valid_resource_id, worldgen_resource_name};
 use super::biomes::FabricBiome;
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
+use super::tags::{
+    TagDefinition, biome_tag_name, block_tag_name, valid_resource_id, worldgen_resource_name,
+};
 use super::{Definition, DimensionDefinition, overlays::active_directories, read_json};
 use crate::{Result, jar_reader::JarReader};
 use serde::Deserialize;
@@ -15,7 +17,8 @@ const BLOCK_LOOT_PREFIX: &str = "loot_table/blocks/";
 pub struct FabricWorldgen {
     pub placed_features: Vec<PlacedFeatureOverride>,
     pub dimensions: Vec<DimensionDefinition>,
-    pub biome_tags: Vec<BiomeTag>,
+    pub biome_tags: Vec<TagDefinition>,
+    pub block_tags: Vec<TagDefinition>,
     pub biomes: Vec<FabricBiome>,
     pub block_loot_tables: BTreeMap<String, Value>,
     pub noise: NoiseRegistry,
@@ -147,6 +150,7 @@ fn worldgen_entry(name: &str) -> bool {
     (name.starts_with(PREFIX) && name.ends_with(".json"))
         || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
         || biome_tag_name(name).is_some()
+        || block_tag_name(name).is_some()
         || worldgen_resource_name(name, BLOCK_LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -327,12 +331,17 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             result.biomes.push(biome);
             continue;
         }
-        if let Some((namespace, tag_name)) = biome_tag_name(&name) {
-            let mut tag: BiomeTag = read_json(&mut archive, &physical)?;
-            tag.set_name(format!("{namespace}:{tag_name}"))
-                .map_err(|error| format!("{physical}: {error}"))?;
-            result.biome_tags.push(tag);
-            continue;
+        for (tag_name, registry, tags) in [
+            (biome_tag_name(&name), "biomas", &mut result.biome_tags),
+            (block_tag_name(&name), "bloques", &mut result.block_tags),
+        ] {
+            if let Some((namespace, name)) = tag_name {
+                let mut tag: TagDefinition = read_json(&mut archive, &physical)?;
+                tag.set_name(format!("{namespace}:{name}"), registry)
+                    .map_err(|error| format!("{physical}: {error}"))?;
+                tags.push(tag);
+                continue 'entries;
+            }
         }
         if let Some((namespace, kind, key)) = dimension_entry(&name) {
             let id = format!("{namespace}:{key}");
