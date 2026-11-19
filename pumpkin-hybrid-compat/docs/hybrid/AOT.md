@@ -1087,8 +1087,20 @@ Pumpkin conservó los estados al reabrir los 108 chunks con FreshGreeting desde 
 
 ## Conteos de colocación de Minecraft 26.3
 
-El validador admite hasta 4.096 intentos por modificador `minecraft:count`, el rango del códec de Minecraft 26.3. La validación conserva el límite combinado de 262.144 candidatos por cadena de colocación. Las pruebas rechazan tanto 4.097 intentos en un modificador como un producto de 4.096 por 65.
+El validador admite hasta 4.096 intentos por modificador `minecraft:count`, el rango del códec de Minecraft 26.3. Las pruebas rechazan 4.097 intentos en un modificador y cadenas sin filtros de rareza que superan 262.144 candidatos.
 
 Los dos JSON originales de `shadow/basalt` de Nullscape 2.0.1 se cargaron con su conteo de 3.400 en un bioma de prueba. El filtro final produjo cero bloques de basalto adicionales sobre la superficie del ensayo en ambos servidores. Una segunda dimensión probó el máximo de 4.096 intentos con dispersión horizontal y alturas entre Y=90 e Y=120. Los 115.090 bloques de oro coincidieron en posición y los 108 chunks de las tres dimensiones, incluido el control, coincidieron bloque por bloque entre Y=0 e Y=127.
 
 Pumpkin conservó esos estados al reabrir el mundo con FreshGreeting desde caché, `PATH` vacío y sin JVM en el servidor. El inventario del JAR publicado acepta `shadow/basalt.json` y se detiene en el límite combinado de `shadow/pillar.json`.
+
+## Cadenas de colocación con filtros de rareza
+
+La validación comprueba el producto máximo de candidatos tras cada modificador. Un filtro de rareza aumenta el margen de las etapas siguientes en proporción a su campo `chance`, con un multiplicador máximo de ocho. El techo absoluto para una cadena es de 2.097.152 candidatos aunque pasen todos los filtros. La ejecución de Pumpkin conserva el orden original y recorre las repeticiones con iteradores.
+
+Las configuraciones y colocaciones intactas de `shadow/pillar` y `shadow/pillar_down` de Nullscape 2.0.1 se ejecutaron sobre una capa de coral muerto en dos dimensiones de prueba con semilla `881`. En 36 chunks por dimensión, Pumpkin generó 58.606 bloques de coral de burbuja y cuerno en el suelo y 51.149 en el techo. Fabric 26.3 generó 52.229 y 51.079, respectivamente. Hubo 16.449 diferencias de estado en el suelo y 13.825 en el techo. El control coincidió bloque por bloque. Los 108 chunks de Pumpkin conservaron sus estados tras reiniciar con FreshGreeting desde caché, `PATH` vacío y sin JVM en el servidor.
+
+Un segundo ensayo mantuvo ambas cadenas intactas y sustituyó sus decoraciones configuradas por bloques marcadores. Los 176 bloques de oro y los 163 de diamante coincidieron en posición, sin diferencias en los 108 chunks. La divergencia se observa al ejecutar la decoración de vegetación.
+
+En una ejecución, el proceso nativo alcanzó un máximo de 259.280 KiB de RSS al recorrer las tres dimensiones en frío y 206.704 KiB al reabrir el guardado. El recorrido de la dimensión de suelo consumió 16,49 segundos de CPU en frío y 5,05 segundos en caliente. Son mediciones del proceso completo durante ese ensayo.
+
+El inventario del JAR publicado supera las dos cadenas de colocación y llega a `data/nullscape/worldgen/processor_list/disintegrate_20.json`.

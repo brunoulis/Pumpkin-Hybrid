@@ -67,6 +67,31 @@ mod tests {
     }
 
     #[test]
+    fn admits_expansion_after_rarity_with_a_hard_candidate_limit() {
+        let count = |count| Placement::Count {
+            count: IntProvider::Constant(count),
+        };
+        let rarity = || Placement::RarityFilter { chance: 1000 };
+        validate_placement(&mut [count(4096), rarity(), count(512)]).unwrap();
+        for mut placement in [
+            [count(4096), count(65), rarity()],
+            [count(4096), rarity(), count(513)],
+            [
+                count(4096),
+                Placement::RarityFilter { chance: 1 },
+                count(65),
+            ],
+        ] {
+            assert!(
+                validate_placement(&mut placement)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("candidatos")
+            );
+        }
+    }
+
+    #[test]
     fn reads_biased_height_anchors_and_rejects_invalid_inner() {
         let read = |inner: Option<i64>| -> Result<()> {
             let mut height = serde_json::json!({
@@ -230,10 +255,12 @@ pub enum VerticalAnchor {
 
 pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
     const MAX_CANDIDATES: u32 = 262_144;
+    const MAX_RARITY_MULTIPLIER: u64 = 8;
     if placement.len() > 16 {
         return Err("placement admite hasta 16 modificadores".into());
     }
     let mut candidates = 1u64;
+    let mut rarity_multiplier = 1;
     for modifier in placement {
         match modifier {
             Placement::Count { count } => {
@@ -265,8 +292,13 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
                 }
                 candidates *= max_count as u64;
             }
-            Placement::RarityFilter { chance } if !(1..=i32::MAX as u32).contains(chance) => {
-                return Err("chance debe ser un entero positivo de Java".into());
+            Placement::RarityFilter { chance } => {
+                if !(1..=i32::MAX as u32).contains(chance) {
+                    return Err("chance debe ser un entero positivo de Java".into());
+                }
+                // Keep a hard bound even if every random draw passes the filter.
+                rarity_multiplier =
+                    (rarity_multiplier * u64::from(*chance)).min(MAX_RARITY_MULTIPLIER);
             }
             Placement::HeightRange { height } => {
                 if let HeightRange::BiasedToBottom {
@@ -325,10 +357,9 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
             }
             _ => {}
         }
-        if candidates > u64::from(MAX_CANDIDATES) {
-            return Err(
-                format!("placement supera {MAX_CANDIDATES} candidatos por elemento").into(),
-            );
+        let limit = u64::from(MAX_CANDIDATES) * rarity_multiplier;
+        if candidates > limit {
+            return Err(format!("placement supera {limit} candidatos por elemento").into());
         }
     }
     Ok(())
