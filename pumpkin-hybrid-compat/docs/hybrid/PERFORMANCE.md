@@ -83,7 +83,7 @@ Las doce ejecuciones se limitaron a cuatro núcleos físicos del Intel Core i7-9
 | Pumpkin AOT, 64 redes | 0,301 | 90,8 | 90,8 | 2,3 | 1,12 | 1,09 | 1,40 | 1,72 |
 | Fabric Java, 64 redes | 9,824 | 699,1 | 699,2 | 2,6 | 0,80 | 0,80 | 0,90 | 1,20 |
 
-Con 512 tramos activos, Pumpkin AOT usó el 13 % de la memoria residente de Fabric y registró 1,12 ms por tick frente a 0,80 ms. La medición fija una referencia para reducir el coste de las redes en Pumpkin. El coste con jugadores conectados, la concurrencia entre chunks y la comparación de carga de juego con Paper o Arclight siguen pendientes.
+Con 512 tramos activos, Pumpkin AOT usó el 13 % de la memoria residente de Fabric y registró 1,12 ms por tick frente a 0,80 ms. La medición fija una referencia para reducir el coste de las redes en Pumpkin. La concurrencia entre chunks y la comparación de carga de juego con Paper o Arclight siguen pendientes.
 
 ### Lecturas de vecinos y estados de cable
 
@@ -97,3 +97,30 @@ Se compararon los dos binarios optimizados de Pumpkin, con la instrumentación r
 | Después | 91,7 | 1,8 | 0,86 | 0,85 | 1,06 | 1,46 |
 
 El tiempo medio por tick bajó un 23 % en esta prueba. Los resultados de Fabric en la tabla anterior corresponden a otra serie de ejecuciones.
+
+### Redes de estaño con un cliente Fabric conectado
+
+Añade `--client-command /ruta/al/ejecutable` al comando anterior para medir con un jugador. El banco llama al ejecutable con dos argumentos, el puerto local y el nombre del jugador. El ejecutable mantiene el cliente arrancado en el mismo grupo de procesos y envía su salida al registro `client.log`. Usa los mismos JAR de Fabric en el cliente para ambas instancias.
+
+Compila `MenuProbe.java` con Java 25 y el classpath del cliente Minecraft 26.3 y Fabric API. Empaqueta las clases y `fabric.mod.json` en un JAR en `mods/` del cliente. Activa la sonda con `-Dpumpkin.probe.benchmark=true` en la JVM del cliente. Un ejecutable de conexión con PortableMC puede usar esta invocación desde una sesión gráfica o bajo Xvfb. [Sonda Fabric](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
+
+```bash
+#!/usr/bin/env bash
+exec portablemc --main-dir /ruta/al/cliente start fabric:26.3:0.20.1 \
+  --mc-dir /ruta/a/la/instancia-del-cliente --jvm /ruta/a/java25/bin/java \
+  --jvm-arg=-Dpumpkin.probe.benchmark=true \
+  --join-server 127.0.0.1 --join-server-port "$1" --username "$2"
+```
+
+El banco fija la distancia de visión y simulación de ambos servidores en cinco chunks. Configura también la distancia de renderizado del cliente en cinco. El jugador permanece sobre una plataforma en el chunk de las redes. La medición comienza después de que el cliente confirme los 49 chunks del cuadrado central y se estabilice durante ocho segundos por defecto. El servidor verifica al jugador antes y después de la ventana, y el banco invalida la muestra si algún depósito recibe una cantidad de energía distinta de 10 unidades por tick. CPU y RSS corresponden al proceso del servidor. La medición excluye el inicio de sesión y el envío inicial de chunks.
+
+En tres rondas alternadas, se usó el host con soporte de batería roja y el mismo perfil Fabric 26.3 con Temurin 25.0.5. Los servidores se limitaron a cuatro núcleos físicos del i7-9750H. El cliente ejecutó con Xvfb y un límite de 30 FPS en los otros dos núcleos físicos. Cada ventana duró diez segundos. Las celdas muestran la mediana de tres rondas y los percentiles provienen de 100 ticks por ronda.
+
+| Servidor y carga con un jugador | RSS (MiB) | Pico RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pumpkin AOT, 0 redes | 113,1 | 113,1 | 0,4 | 0,11 | 0,11 | 0,15 | 0,18 |
+| Fabric Java, 0 redes | 749,3 | 750,3 | 3,7 | 0,50 | 0,50 | 0,70 | 0,80 |
+| Pumpkin AOT, 64 redes | 119,3 | 119,3 | 2,3 | 0,97 | 0,94 | 1,12 | 1,47 |
+| Fabric Java, 64 redes | 756,0 | 756,4 | 4,9 | 1,10 | 1,00 | 1,30 | 1,90 |
+
+Los 64 depósitos recibieron 2.040 unidades en 204 ticks en las seis ejecuciones con tramos activos. Las seis ejecuciones de Pumpkin cargaron los módulos nativos del perfil con la caché caliente y sin JVM. La carga de este ensayo fue un jugador inmóvil y redes de estaño en un solo chunk.

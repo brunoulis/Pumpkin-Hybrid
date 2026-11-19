@@ -37,6 +37,8 @@ public final class MenuProbe implements ClientModInitializer {
     private int batterySlot;
     private long removedCharge;
     private boolean sawSavedBattery;
+    private static final boolean BENCHMARK = Boolean.getBoolean("pumpkin.probe.benchmark");
+    private boolean benchmarkViewReady;
 
     public void onInitializeClient() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -45,6 +47,12 @@ public final class MenuProbe implements ClientModInitializer {
                 && client.level.hasChunkAt(player.blockPosition())) {
                 System.out.println("PUMPKIN_PROBE_CHUNK_READY");
                 loadedLocalChunk = true;
+            }
+            if (BENCHMARK) {
+                if (!benchmarkViewReady && loadedLocalChunk) {
+                    checkBenchmarkView(client);
+                }
+                return;
             }
             if (BATTERY_MODE.equals("reload") && loadedLocalChunk && !sawSavedBattery && player != null) {
                 for (int i = 0; i < 36; i++) {
@@ -114,6 +122,18 @@ public final class MenuProbe implements ClientModInitializer {
                 stage = 3;
             }
         });
+    }
+
+    private void checkBenchmarkView(net.minecraft.client.Minecraft client) {
+        if (client.player == null || client.level == null
+            || !client.player.blockPosition().equals(new BlockPos(8, 150, 8))) return;
+        for (int x = -3; x <= 3; x++) {
+            for (int z = -3; z <= 3; z++) {
+                if (!client.level.hasChunkAt(new BlockPos(x * 16, 150, z * 16))) return;
+            }
+        }
+        benchmarkViewReady = true;
+        System.out.println("PUMPKIN_BENCHMARK_VIEW_READY 49");
     }
 
     private void checkFuelMenu(net.minecraft.client.Minecraft client) {

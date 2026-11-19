@@ -1,7 +1,7 @@
 """Compare Tech Reborn tin networks in Fabric and the Pumpkin AOT content host."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -9,13 +9,17 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import socket
 import statistics
 import subprocess
 import time
+import tomllib
 
 from idle import ANSI, PERCENTILES, cpu_ticks, memory_kib, send, stop, wait_for
 
+PLAYER = "PumpkinBench"
+PLAYER_DISTANCE = 5
 FABRIC_READY = "Loading Minecraft 26.3 with Fabric Loader 0.20.1"
 FABRIC_FILES = (
     ".fabric", "eula.txt", "config", "fabric-server.jar", "libraries", "mods",
@@ -48,6 +52,39 @@ def launch(command, directory, log):
             raise RuntimeError(f"Server stopped with {process.returncode}. Log: {log}")
 
 
+@contextmanager
+def launch_client(command, port, directory):
+    log = directory / "client.log"
+    with log.open("x") as out, subprocess.Popen(
+        [command, str(port), PLAYER], cwd=directory, stdin=subprocess.DEVNULL,
+        stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+    ) as process:
+        try:
+            yield process, log
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+
+
+def check_player(server, server_log, client, client_log):
+    if client.poll() is not None:
+        raise RuntimeError(f"Client exited with {client.returncode}. Log: {client_log}")
+    roster = response(server, server_log, "list",
+                      r"There are (\d+) of a max of \d+ players online: *([^\r\n]*)")
+    if roster[1] != "1" or roster[2].strip() != PLAYER:
+        raise RuntimeError(f"Expected only {PLAYER}. Received: {roster[0]}")
+
+
 def response(process, log, command, pattern, timeout=20):
     offset = log.stat().st_size
     send(process, command)
@@ -67,7 +104,7 @@ def copy_entries(source, destination, entries):
             shutil.copy2(path, destination / entry)
 
 
-def fabric_properties(path, port):
+def fabric_properties(path, port, with_player):
     overrides = {
         "server-ip": "127.0.0.1",
         "server-port": str(port),
@@ -77,9 +114,30 @@ def fabric_properties(path, port):
         "generate-structures": "false",
         "pause-when-empty-seconds": "-1",
     }
+    if with_player:
+        overrides.update({
+            "online-mode": "false",
+            "view-distance": str(PLAYER_DISTANCE),
+            "simulation-distance": str(PLAYER_DISTANCE),
+        })
     lines = path.read_text().splitlines()
     retained = [line for line in lines if line.partition("=")[0] not in overrides]
     path.write_text("\n".join(retained + [f"{key}={value}" for key, value in overrides.items()]) + "\n")
+
+
+def configure_pumpkin_player(path):
+    text = path.read_text()
+    section = re.search(r"(?ms)^\[networking\.java\][ \t]*\n(.*?)(?=^\[|\Z)", text)
+    if not section:
+        raise RuntimeError(f"Missing [networking.java] in {path}")
+    limits = ("view_distance", "simulation_distance")
+    settings = re.sub(r"(?m)^(view_distance|simulation_distance)[ \t]*=.*$",
+                      rf"\1 = {PLAYER_DISTANCE}", section[1])
+    text = text[:section.start(1)] + settings + text[section.end(1):]
+    config = tomllib.loads(text)["networking"]["java"]
+    if any(config.get(key) != PLAYER_DISTANCE for key in limits):
+        raise RuntimeError(f"Could not set the Java player distances in {path}")
+    path.write_text(text)
 
 
 def fabric_command(java):
@@ -111,7 +169,7 @@ def make_world(options, lines, directory):
     copy_entries(
         options.fabric_template, directory, FABRIC_FILES,
     )
-    fabric_properties(directory / "server.properties", free_port())
+    fabric_properties(directory / "server.properties", free_port(), bool(options.client_command))
     log = directory / "prepare.log"
     with launch(fabric_command(options.java), directory, log) as process:
         wait_for(process, log, lambda report: "Done (" in report, 120)
@@ -122,6 +180,10 @@ def make_world(options, lines, directory):
         response(process, log, "gamerule random_tick_speed 0", r"Game rule")
         response(process, log, "gamerule spawn_mobs false", r"Game rule")
         commands = []
+        if options.client_command:
+            response(process, log, "fill 7 149 7 9 149 9 minecraft:stone",
+                     r"Successfully filled 9 block")
+            response(process, log, "setworldspawn 8 150 8", r"Set the world spawn")
         for y, z in locations(lines):
             commands.extend([
                 f"setblock 2 {y} {z} techreborn:solid_fuel_generator"
@@ -175,19 +237,21 @@ def measure(options, engine, snapshot, lines, run):
             options.native_template, run,
             [".aot-cache", "mods", "plugins", "pumpkin.toml"],
         )
+        if options.client_command:
+            configure_pumpkin_player(run / "pumpkin.toml")
         world = "cooking-pot-test-world"
         command = [options.launcher, "run-content-aot", run, options.host, str(port), "--reload"]
         ready = "FABRIC_EXPERIMENT_READY"
     else:
         copy_entries(snapshot, run, FABRIC_FILES)
-        fabric_properties(run / "server.properties", port)
+        fabric_properties(run / "server.properties", port, bool(options.client_command))
         world = "world"
         command = fabric_command(options.java)
         ready = "Done ("
     shutil.copytree(snapshot / "world", run / world, ignore=shutil.ignore_patterns("session.lock"))
     log = run / "measurement.log"
     launch_time = time.monotonic()
-    with launch(command, run, log) as process:
+    with launch(command, run, log) as process, ExitStack() as clients:
         wait_for(process, log, lambda report: ready in report, 120)
         ready_seconds = time.monotonic() - launch_time
         if engine == "pumpkin":
@@ -198,7 +262,16 @@ def measure(options, engine, snapshot, lines, run):
                 "cache hit: false" in log.read_text() or "Módulo AOT compilado" in log.read_text()
             ):
                 raise RuntimeError(f"Expected six warm native modules. Log: {log}")
+        connected = None
+        if options.client_command:
+            connected = clients.enter_context(launch_client(options.client_command, port, run))
+            client, client_log = connected
+            wait_for(client, client_log, lambda text: "PUMPKIN_PROBE_CHUNK_READY" in text, 120)
+            response(process, log, f"tp {PLAYER} 8.5 150 8.5", r"Teleported")
+            wait_for(client, client_log, lambda text: "PUMPKIN_BENCHMARK_VIEW_READY 49" in text, 90)
         time.sleep(options.settle)
+        if connected:
+            check_player(process, log, *connected)
         response(process, log, "tick freeze", r"The game is frozen")
         before, before_tick = energy_snapshot(process, log, lines)
         response(process, log, "tick unfreeze", r"The game is running normally")
@@ -217,6 +290,8 @@ def measure(options, engine, snapshot, lines, run):
         timing = wait_for(process, log, tick_report, 20, offset)
         response(process, log, "tick freeze", r"The game is frozen")
         after, after_tick = energy_snapshot(process, log, lines)
+        if connected:
+            check_player(process, log, *connected)
         ticks = after_tick - before_tick
         increments = [after[point] - value for point, value in before.items()]
         if ticks < options.seconds * 10 or any(value != ticks * 10 for value in increments):
@@ -224,6 +299,7 @@ def measure(options, engine, snapshot, lines, run):
     return {
         **timing,
         "engine": engine,
+        "players": int(connected is not None),
         "lines": lines,
         "cables": lines * 8,
         "game_ticks_between_snapshots": ticks,
@@ -240,6 +316,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("java", "launcher", "host", "fabric-template", "native-template", "work"):
         parser.add_argument(f"--{option}", type=lambda value: Path(value).resolve(), required=True)
+    parser.add_argument("--client-command", type=lambda value: Path(value).resolve(),
+                        help="executable that connects the Fabric probe client; passed port and username")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--settle", type=int, default=8)
     parser.add_argument("--seconds", type=int, default=10)
@@ -249,6 +327,9 @@ def main():
         parser.error("Use 1 to 64 networks and at least one round")
     if options.seconds < 5 or options.settle < 5:
         parser.error("Use at least five seconds for stabilization and measurement")
+    if options.client_command and not (options.client_command.is_file()
+                                       and os.access(options.client_command, os.X_OK)):
+        parser.error("--client-command must name an executable file")
     verify_fabric_template(options.fabric_template)
     options.work.mkdir()
     snapshots = {lines: options.work / f"snapshot-{lines}" for lines in (0, options.lines)}
