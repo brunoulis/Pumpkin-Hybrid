@@ -42,7 +42,9 @@ public final class MenuProbe implements ClientModInitializer {
     private long removedCharge;
     private boolean sawSavedBattery;
     private static final boolean BENCHMARK = Boolean.getBoolean("pumpkin.probe.benchmark");
+    private static final boolean BENCHMARK_MOVING = Boolean.getBoolean("pumpkin.probe.benchmark.moving");
     private boolean benchmarkViewReady;
+    private boolean benchmarkWalking;
 
     public void onInitializeClient() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -55,6 +57,10 @@ public final class MenuProbe implements ClientModInitializer {
             if (BENCHMARK) {
                 if (!benchmarkViewReady && loadedLocalChunk) {
                     checkBenchmarkView(client);
+                }
+                if (BENCHMARK_MOVING && benchmarkViewReady && player != null) {
+                    if (player.blockPosition().getZ() == 10) benchmarkWalking = true;
+                    client.options.keyUp.setDown(benchmarkWalking && player.blockPosition().getZ() < 80);
                 }
                 return;
             }
@@ -199,8 +205,9 @@ public final class MenuProbe implements ClientModInitializer {
     }
 
     private void checkBenchmarkView(net.minecraft.client.Minecraft client) {
-        if (client.player == null || client.level == null
-            || !client.player.blockPosition().equals(new BlockPos(8, 150, 8))) return;
+        if (client.player == null || client.level == null) return;
+        BlockPos pos = client.player.blockPosition();
+        if (pos.getY() != 150 || pos.getZ() != 8 || (pos.getX() != 8 && pos.getX() != 12)) return;
         for (int x = -3; x <= 3; x++) {
             for (int z = -3; z <= 3; z++) {
                 if (!client.level.hasChunkAt(new BlockPos(x * 16, 150, z * 16))) return;

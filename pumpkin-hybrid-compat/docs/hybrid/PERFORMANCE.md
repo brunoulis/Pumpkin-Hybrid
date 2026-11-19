@@ -100,7 +100,7 @@ El tiempo medio por tick bajó un 23 % en esta prueba. Los resultados de Fabric 
 
 ### Redes de estaño con un cliente Fabric conectado
 
-Añade `--client-command /ruta/al/ejecutable` al comando anterior para medir con un jugador. El banco llama al ejecutable con dos argumentos, el puerto local y el nombre del jugador. El ejecutable mantiene el cliente arrancado en el mismo grupo de procesos y envía su salida al registro `client.log`. Usa los mismos JAR de Fabric en el cliente para ambas instancias.
+Añade `--client-command /ruta/al/ejecutable` al comando anterior para medir con un jugador. El banco llama al ejecutable con dos argumentos, el puerto local y el nombre del jugador. El ejecutable mantiene el cliente arrancado en el mismo grupo de procesos y envía su salida a `<jugador>/client.log`. Usa los mismos JAR de Fabric en el cliente para ambas instancias.
 
 Compila `MenuProbe.java` con Java 25 y el classpath del cliente Minecraft 26.3 y Fabric API. Empaqueta las clases y `fabric.mod.json` en un JAR en `mods/` del cliente. Activa la sonda con `-Dpumpkin.probe.benchmark=true` en la JVM del cliente. Un ejecutable de conexión con PortableMC puede usar esta invocación desde una sesión gráfica o bajo Xvfb. [Sonda Fabric](../../tests/fixtures/cooking-pot-client/MenuProbe.java)
 
@@ -124,3 +124,20 @@ En tres rondas alternadas, se usó el host con soporte de batería roja y el mis
 | Fabric Java, 64 redes | 756,0 | 756,4 | 4,9 | 1,10 | 1,00 | 1,30 | 1,90 |
 
 Los 64 depósitos recibieron 2.040 unidades en 204 ticks en las seis ejecuciones con tramos activos. Las seis ejecuciones de Pumpkin cargaron los módulos nativos del perfil con la caché caliente y sin JVM. La carga de este ensayo fue un jugador inmóvil y redes de estaño en un solo chunk.
+
+### Dos clientes en movimiento y CommandBlocker
+
+Al comando de redes con cliente, añade `--players 2 --moving --command-blocker`. Prepara la plantilla nativa con CommandBlocker y arráncala una vez con la misma compilación del host para llenar la caché. El lanzador de clientes debe usar una instancia de cliente distinta por nombre. En el ejemplo anterior, cambia `--mc-dir` a una ruta como `"/ruta/a/clientes/$2"` y añade `-Dpumpkin.probe.benchmark.moving=true` a la lista de argumentos JVM cuando la variable `PUMPKIN_BENCHMARK_MOVING` sea `1`. Copia los mismos JAR, la sonda y los ajustes de vídeo a ambos directorios. [Instalación de CommandBlocker](../../README.md#ensayo-nativo-con-tres-mods-y-un-plugin)
+
+El banco conecta a un cliente cada vez y espera a que reciba los 49 chunks iniciales. Tras estabilizarse ambos, el banco comprueba sus posiciones y los coloca a la entrada de dos carriles paralelos. Cada cliente camina hacia el sur mediante su tecla de avance. Al acabar la ventana el servidor comprueba que cada jugador cruzó al menos un borde de chunk, siguió en su carril y conservó la altura del suelo. El JSON registra la distancia de cada jugador y la energía ganada por depósito. Pumpkin verifica siete ELF reutilizados, ausencia de JVM en el servidor y carga de CommandBlocker. La referencia ejecuta los tres mods completos en Fabric Java. La actividad medida es el movimiento y las redes de estaño.
+
+Las tres rondas alternadas usaron el host optimizado con Rust 1.100.0 y Temurin 25.0.5+8 en Linux 7.3.4-1-cachyos. Cada servidor tuvo cuatro núcleos físicos del Intel Core i7-9750H. Ambos clientes se limitaron a 30 FPS con Xvfb en los otros dos núcleos físicos. Cada celda contiene la mediana de tres pasadas de diez segundos. Cada jugador caminó entre 42,76 y 43,40 bloques. En las seis pasadas con 64 redes, cada depósito ganó 2.140 unidades en 214 ticks entre lecturas, incluidos los comandos entre la ventana y las lecturas.
+
+| Servidor con dos jugadores | Arranque (s) | RSS (MiB) | Pico RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pumpkin AOT, 0 redes | 0,402 | 109,1 | 111,3 | 4,5 | 0,32 | 0,31 | 0,40 | 0,65 |
+| Fabric Java, 0 redes | 10,112 | 745,7 | 749,9 | 13,8 | 0,60 | 0,40 | 1,50 | 8,20 |
+| Pumpkin AOT, 64 redes | 0,502 | 116,9 | 118,3 | 6,5 | 1,20 | 1,18 | 1,51 | 1,79 |
+| Fabric Java, 64 redes | 10,113 | 745,8 | 746,3 | 17,9 | 1,20 | 1,00 | 2,10 | 6,10 |
+
+En el ensayo de conexión simultánea, un cliente Pumpkin se desconectó al intentar confirmar un lote de chunks. Con las conexiones escalonadas, un cliente de cada pasada de Pumpkin registró que la entidad del otro jugador llegó antes de su información de perfil y la descartó. La base experimental `32831d67a` es anterior a la corrección upstream del orden de información y seguimiento de jugadores. Las cifras sirven para esta carga con dos sesiones activas. Quedan por validar las conexiones simultáneas y la visibilidad entre jugadores con una base que incluya esa corrección. [Pumpkin #3708](https://github.com/Pumpkin-MC/Pumpkin/pull/3708)

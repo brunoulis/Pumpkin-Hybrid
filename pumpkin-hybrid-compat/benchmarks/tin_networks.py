@@ -20,6 +20,8 @@ from idle import ANSI, PERCENTILES, cpu_ticks, memory_kib, send, stop, wait_for
 
 PLAYER = "PumpkinBench"
 PLAYER_DISTANCE = 5
+STAGING_Z = 8.5
+WALK_START_Z = 10.5
 FABRIC_READY = "Loading Minecraft 26.3 with Fabric Loader 0.20.1"
 FABRIC_FILES = (
     ".fabric", "eula.txt", "config", "fabric-server.jar", "libraries", "mods",
@@ -39,7 +41,7 @@ def free_port():
 
 @contextmanager
 def launch(command, directory, log):
-    env = {**os.environ, "RAYON_NUM_THREADS": "4", "NO_COLOR": "1"}
+    env = {**os.environ, "RAYON_NUM_THREADS": "4", "RUST_LOG": "info", "NO_COLOR": "1"}
     with log.open("x") as out, subprocess.Popen(
         command, cwd=directory, stdin=subprocess.PIPE, stdout=out,
         stderr=subprocess.STDOUT, text=True, env=env,
@@ -53,11 +55,13 @@ def launch(command, directory, log):
 
 
 @contextmanager
-def launch_client(command, port, directory):
+def launch_client(command, port, name, directory, moving):
+    directory.mkdir()
     log = directory / "client.log"
     with log.open("x") as out, subprocess.Popen(
-        [command, str(port), PLAYER], cwd=directory, stdin=subprocess.DEVNULL,
+        [command, str(port), name], cwd=directory, stdin=subprocess.DEVNULL,
         stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+        env={**os.environ, "PUMPKIN_BENCHMARK_MOVING": str(int(moving))},
     ) as process:
         try:
             yield process, log
@@ -76,13 +80,30 @@ def launch_client(command, port, directory):
                 process.wait()
 
 
-def check_player(server, server_log, client, client_log):
-    if client.poll() is not None:
-        raise RuntimeError(f"Client exited with {client.returncode}. Log: {client_log}")
+def check_players(server, server_log, connected):
+    for client, client_log in connected.values():
+        if client.poll() is not None:
+            raise RuntimeError(f"Client exited with {client.returncode}. Log: {client_log}")
     roster = response(server, server_log, "list",
                       r"There are (\d+) of a max of \d+ players online: *([^\r\n]*)")
-    if roster[1] != "1" or roster[2].strip() != PLAYER:
-        raise RuntimeError(f"Expected only {PLAYER}. Received: {roster[0]}")
+    online = {name.strip() for name in roster[2].split(",") if name.strip()}
+    if int(roster[1]) != len(connected) or online != set(connected):
+        raise RuntimeError(f"Expected {', '.join(connected)}. Received: {roster[0]}")
+
+
+def player_position(server, log, name):
+    match = response(server, log, f"data get entity {name} Pos",
+                     r"entity data: \[([^\]\r\n]+)\]")
+    x, y, z = (float(axis.strip().rstrip("dD")) for axis in match[1].split(","))
+    return x, y, z
+
+
+def walked_distance(staging, end):
+    x, y, z = end
+    distance = z - WALK_START_Z
+    if abs(x - staging[0]) > 0.5 or abs(y - staging[1]) > 0.01 or not 16 <= distance <= 70:
+        raise ValueError(f"Invalid player walk from {staging} to {end}")
+    return distance
 
 
 def response(process, log, command, pattern, timeout=20):
@@ -180,8 +201,20 @@ def make_world(options, lines, directory):
         response(process, log, "gamerule spawn_mobs false", r"Game rule")
         commands = []
         if options.client_command:
-            response(process, log, "fill 7 149 7 9 149 9 minecraft:stone",
-                     r"Successfully filled 9 block")
+            end_x = 13 if options.players == 2 else 9
+            end_z = 82 if options.moving else 9
+            if options.moving:
+                response(process, log, f"forceload add 7 16 {end_x} {end_z}", r"Marked \d+ chunks")
+                deadline = time.monotonic() + 15
+                for z in range(16, end_z + 1, 16):
+                    while response(process, log, f"execute if loaded 7 149 {z}",
+                                   r"Test (passed|failed)")[1] == "failed":
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError(f"The walking lane did not load. Log: {log}")
+            response(process, log, f"fill 7 149 7 {end_x} 149 {end_z} minecraft:stone",
+                     r"Successfully filled \d+ block")
+            if options.moving:
+                response(process, log, f"forceload remove 7 16 {end_x} {end_z}", r"Unmarked \d+ chunks")
             response(process, log, "setworldspawn 8 150 8", r"Set the world spawn")
         for y, z in locations(lines):
             commands.extend([
@@ -254,26 +287,43 @@ def measure(options, engine, snapshot, lines, run):
         wait_for(process, log, lambda report: ready in report, 120)
         ready_seconds = time.monotonic() - launch_time
         if engine == "pumpkin":
+            expected = 7 if options.command_blocker else 6
             maps = Path(f"/proc/{process.pid}/maps").read_text()
+            startup = log.read_text()
             modules = {line.rsplit(maxsplit=1)[-1] for line in maps.splitlines()
                        if line.endswith("/module.so")}
-            if len(modules) != 6 or "libjvm" in maps or "libjli" in maps or (
-                "cache hit: false" in log.read_text() or "Módulo AOT compilado" in log.read_text()
+            if len(modules) != expected or "libjvm" in maps or "libjli" in maps or (
+                "cache hit: false" in startup or "Módulo AOT compilado" in startup
+                or options.command_blocker and "Loaded CommandBlocker" not in startup
             ):
-                raise RuntimeError(f"Expected six warm native modules. Log: {log}")
-        connected = None
+                raise RuntimeError(f"Expected {expected} warm native modules. Log: {log}")
+        connected = {}
+        staging = {}
         if options.client_command:
-            connected = clients.enter_context(launch_client(options.client_command, port, run))
-            client, client_log = connected
-            wait_for(client, client_log, lambda text: "PUMPKIN_PROBE_CHUNK_READY" in text, 120)
-            response(process, log, f"tp {PLAYER} 8.5 150 8.5", r"Teleported")
-            wait_for(client, client_log, lambda text: "PUMPKIN_BENCHMARK_VIEW_READY 49" in text, 90)
+            for index in range(options.players):
+                name = PLAYER if index == 0 else f"{PLAYER}{index + 1}"
+                client, client_log = clients.enter_context(
+                    launch_client(options.client_command, port, name, run / name, options.moving)
+                )
+                connected[name] = client, client_log
+                wait_for(client, client_log, lambda text: "PUMPKIN_PROBE_CHUNK_READY" in text, 120)
+                x, y, z = staging[name] = (8.5 + 4 * index, 150, STAGING_Z)
+                response(process, log, f"tp {name} {x} {y} {z} 0 0", r"Teleported")
+                wait_for(client, client_log, lambda text: "PUMPKIN_BENCHMARK_VIEW_READY 49" in text, 90)
         time.sleep(options.settle)
         if connected:
-            check_player(process, log, *connected)
+            check_players(process, log, connected)
         response(process, log, "tick freeze", r"The game is frozen")
         before, before_tick = energy_snapshot(process, log, lines)
         response(process, log, "tick unfreeze", r"The game is running normally")
+        if options.moving:
+            teleports = []
+            for name, (x, y, _) in staging.items():
+                observed = player_position(process, log, name)
+                if observed != staging[name]:
+                    raise RuntimeError(f"{name} moved before the start: {observed}. Log: {log}")
+                teleports.append(f"tp {name} {x} {y} {WALK_START_Z} 0 0")
+            response(process, log, "\n".join(teleports), fr"Teleported {next(reversed(staging))} ")
 
         samples = []
         start = time.monotonic()
@@ -284,13 +334,20 @@ def measure(options, engine, snapshot, lines, run):
             samples.append(rss)
         elapsed = time.monotonic() - start
         cpu_seconds = (cpu_ticks(process.pid) - cpu_before) / os.sysconf("SC_CLK_TCK")
+        distances = {}
+        if options.moving:
+            for name, start_pos in staging.items():
+                try:
+                    distances[name] = walked_distance(start_pos, player_position(process, log, name))
+                except ValueError as error:
+                    raise RuntimeError(f"{name}: {error}. Log: {log}") from error
         offset = log.stat().st_size
         send(process, "tick query")
         timing = wait_for(process, log, tick_report, 20, offset)
         response(process, log, "tick freeze", r"The game is frozen")
         after, after_tick = energy_snapshot(process, log, lines)
         if connected:
-            check_player(process, log, *connected)
+            check_players(process, log, connected)
         ticks = after_tick - before_tick
         increments = [after[point] - value for point, value in before.items()]
         if ticks < options.seconds * 10 or any(value != ticks * 10 for value in increments):
@@ -298,7 +355,9 @@ def measure(options, engine, snapshot, lines, run):
     return {
         **timing,
         "engine": engine,
-        "players": int(connected is not None),
+        "players": len(connected),
+        "walked_blocks": distances,
+        "native_modules": expected if engine == "pumpkin" else 0,
         "lines": lines,
         "cables": lines * 8,
         "game_ticks_between_snapshots": ticks,
@@ -317,6 +376,12 @@ def main():
         parser.add_argument(f"--{option}", type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument("--client-command", type=lambda value: Path(value).resolve(),
                         help="executable that connects the Fabric probe client; passed port and username")
+    parser.add_argument("--players", type=int, choices=(1, 2),
+                        help="number of Fabric clients; defaults to one with --client-command")
+    parser.add_argument("--moving", action="store_true",
+                        help="measure clients walking along parallel lanes")
+    parser.add_argument("--command-blocker", action="store_true",
+                        help="require CommandBlocker and seven warm native modules in Pumpkin")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--settle", type=int, default=8)
     parser.add_argument("--seconds", type=int, default=10)
@@ -329,6 +394,11 @@ def main():
     if options.client_command and not (options.client_command.is_file()
                                        and os.access(options.client_command, os.X_OK)):
         parser.error("--client-command must name an executable file")
+    if not options.client_command and (options.players or options.moving):
+        parser.error("--players and --moving require --client-command")
+    if options.moving and options.seconds > 15:
+        parser.error("Use at most 15 seconds for the walking lanes")
+    options.players = (options.players or 1) if options.client_command else 0
     verify_fabric_template(options.fabric_template)
     options.work.mkdir()
     snapshots = {lines: options.work / f"snapshot-{lines}" for lines in (0, options.lines)}
