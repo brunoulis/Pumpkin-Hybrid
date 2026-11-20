@@ -1373,6 +1373,16 @@ El JAR de ensayo conservó byte por byte el avance `backrooms:entities/window` d
 
 El desafío principal del JAR íntegro ocupa 83.692 bytes. El lector admite ahora hasta 128 KiB descomprimidos por avance, con pruebas en el límite exacto y un byte por encima. El inventario del JAR continúa hasta `data/backrooms/advancement/main/progress/furnace.json`, cuyo criterio de inventario exige que el jugador esté en un bioma de la etiqueta `#backrooms:backrooms`.
 
+### Avances de inventario con ubicación del jugador
+
+El disparador `minecraft:inventory_changed` admite un filtro `location_check` por bioma, etiqueta de bioma y dimensión. El servidor evalúa la ubicación solo después de que el inventario satisfaga los filtros de objetos, incluidos los de `custom_data`. Reutiliza la consulta de bioma de los disparadores de combate. [Parche del host aislado](experiments/fabric-inventory-location-advancements.patch)
+
+Un JAR de ensayo conservó el avance de horno original de Aria Backrooms 1.1.0 y aportó una etiqueta de bioma adaptada a tres dimensiones de prueba. En Fabric 26.3 y Pumpkin, el horno no concedió el avance en la dimensión de llanura y sí lo concedió en el bosque. Un segundo avance distinguió dos dimensiones de bosque y rechazó hornos con datos incorrectos. Ambos avances y una sola ejecución de la recompensa persistieron tras reiniciar. Pumpkin cargó el módulo nativo de SimpleJoinMessages en ambos arranques sin `libjvm` ni `libjli`. [JAR y hash](../../worldgen-artifacts.lock)
+
+El inventario del JAR íntegro supera el avance de horno. Se detiene en `data/backrooms/advancement/objects/void_stone.json`, que usa un predicado de bloque bajo el jugador para el bloque `backrooms:void_stone`, definido por Filament.
+
+La referencia Fabric 26.3 cargó el JAR íntegro con Fabric API 0.166.2, Filament 1.8.12 y Polymer 0.18.7. En `backrooms:level_0` se colocó el bloque `backrooms:void_stone` en `8 60 8`. La comprobación del identificador pasó antes de guardar y después de reabrir el mismo mundo. Este resultado fija el comportamiento de referencia para el registro y la persistencia nativos de los bloques Filament. [Versiones y hashes](../../worldgen-artifacts.lock)
+
 ## Avances que desbloquean recetas desde JARs Fabric
 
 El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)

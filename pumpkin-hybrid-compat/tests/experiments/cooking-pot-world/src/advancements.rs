@@ -159,6 +159,9 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                 )
             }
             FabricCriterion::InventoryChanged { conditions } => {
+                let player_location = conditions
+                    .player
+                    .map(|player| combat_location(Some(player.into_location())));
                 let mut custom_data = Vec::new();
                 let items: Vec<_> = conditions
                     .items
@@ -201,10 +204,16 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                     items: items.leak(),
                     slots: None,
                 }));
-                let condition = if custom_data.iter().any(Option::is_some) {
-                    AdvancementCondition::InventoryChangedWithCustomData {
+                let custom_data = if custom_data.iter().any(Option::is_some) {
+                    &*custom_data.leak()
+                } else {
+                    &[]
+                };
+                let condition = if player_location.is_some() || !custom_data.is_empty() {
+                    AdvancementCondition::InventoryChangedFiltered {
                         condition,
-                        custom_data: custom_data.leak(),
+                        custom_data,
+                        player_location,
                     }
                 } else {
                     AdvancementCondition::InventoryChanged(condition)

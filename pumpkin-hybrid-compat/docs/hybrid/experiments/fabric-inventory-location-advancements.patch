@@ -1,0 +1,85 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1,4 +1,4 @@
+ use pumpkin_data::{
+-    advancement_data::AdvancementProgressCheck,
++    advancement_data::{AdvancementProgressCheck, CombatLocationCondition},
+     data_component_impl::CustomDataImpl,
+     item::Item,
+@@ -280,4 +280,5 @@
+     pub slots: Option<InventorySlotsPredicate>,
+     custom_data: &'static [Option<NbtCompound>],
++    pub player_location: Option<CombatLocationCondition>,
+ }
+
+@@ -354,4 +355,5 @@
+             slots,
+             custom_data: &[],
++            player_location: None,
+         }
+     }
+@@ -1316,8 +1318,12 @@
+         use pumpkin_data::advancement_data::AdvancementCondition as AC;
+         match cond {
+-            AC::InventoryChanged(ic) | AC::InventoryChangedWithCustomData { condition: ic, .. } => {
+-                let custom_data = match cond {
+-                    AC::InventoryChangedWithCustomData { custom_data, .. } => custom_data,
+-                    _ => &[],
++            AC::InventoryChanged(ic) | AC::InventoryChangedFiltered { condition: ic, .. } => {
++                let (custom_data, player_location) = match cond {
++                    AC::InventoryChangedFiltered {
++                        custom_data,
++                        player_location,
++                        ..
++                    } => (custom_data, player_location),
++                    _ => (&[][..], None),
+                 };
+                 let items =
+@@ -1373,4 +1379,5 @@
+                     slots,
+                     custom_data,
++                    player_location,
+                 })
+             }
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -43,5 +43,5 @@
+ }
+
+-fn matches_combat_location(expected: &CombatLocationCondition, subject: &dyn EntityBase) -> bool {
++fn matches_entity_location(expected: &CombatLocationCondition, subject: &dyn EntityBase) -> bool {
+     if expected.dimension.is_none() && expected.biome.is_none() {
+         return true;
+@@ -247,6 +247,6 @@
+                 CriterionConditions::PlayerKilledEntityFiltered(condition) => {
+                     matches_combat_entity(condition.entity_types, entity_type)
+-                        && matches_combat_location(&condition.victim, victim)
+-                        && matches_combat_location(&condition.player, self)
++                        && matches_entity_location(&condition.victim, victim)
++                        && matches_entity_location(&condition.player, self)
+                 }
+                 CriterionConditions::Custom { .. } => mob_kill,
+@@ -356,4 +356,8 @@
+             CriterionConditions::InventoryChanged(pred) => {
+                 pred.matches(&items, slots_full, slots_empty, slots_occupied)
++                    && pred
++                        .player_location
++                        .as_ref()
++                        .is_none_or(|location| matches_entity_location(location, self))
+             }
+             CriterionConditions::Custom { .. } => true,
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -242,7 +242,8 @@
+     Empty,
+     InventoryChanged(&'static InventoryChangedCondition),
+-    InventoryChangedWithCustomData {
++    InventoryChangedFiltered {
+         condition: &'static InventoryChangedCondition,
+         custom_data: &'static [Option<NbtCompound>],
++        player_location: Option<CombatLocationCondition>,
+     },
+     RecipeUnlocked(&'static str),

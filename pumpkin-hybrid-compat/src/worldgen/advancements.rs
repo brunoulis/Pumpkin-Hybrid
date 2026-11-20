@@ -113,6 +113,7 @@ pub enum Criterion {
 #[serde(deny_unknown_fields)]
 pub struct InventoryConditions {
     pub items: Vec<InventoryItem>,
+    pub player: Option<PlayerLocationCheck>,
 }
 
 #[derive(Deserialize)]
@@ -292,20 +293,25 @@ struct CombatEntityPredicate {
 #[serde(deny_unknown_fields)]
 pub struct KillConditions {
     pub entity: Option<CombatEntity>,
-    pub player: Option<KillPlayer>,
+    pub player: Option<PlayerLocationCheck>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
-pub enum KillPlayer {
+pub enum PlayerLocationCheck {
     #[serde(rename = "minecraft:location_check", alias = "location_check")]
     LocationCheck { predicate: CombatLocation },
 }
 
-impl KillPlayer {
+impl PlayerLocationCheck {
     pub fn into_location(self) -> CombatLocation {
         let Self::LocationCheck { predicate } = self;
         predicate
+    }
+
+    fn valid(&self) -> bool {
+        let Self::LocationCheck { predicate } = self;
+        predicate.valid()
     }
 }
 
@@ -545,6 +551,14 @@ impl FabricAdvancement {
                 {
                     return Err(format!("criteria.{name}: filtro de inventario inválido").into());
                 }
+                Criterion::InventoryChanged { conditions }
+                    if conditions
+                        .player
+                        .as_ref()
+                        .is_some_and(|player| !player.valid()) =>
+                {
+                    return Err(format!("criteria.{name}: ubicación del jugador inválida").into());
+                }
                 Criterion::ChangedDimension { conditions }
                     if [&conditions.from, &conditions.to]
                         .into_iter()
@@ -571,9 +585,10 @@ impl FabricAdvancement {
                                 .location
                                 .as_ref()
                                 .is_some_and(|location| !location.valid())
-                    }) || conditions.player.as_ref().is_some_and(
-                        |KillPlayer::LocationCheck { predicate }| !predicate.valid(),
-                    ) =>
+                    }) || conditions
+                        .player
+                        .as_ref()
+                        .is_some_and(|player| !player.valid()) =>
                 {
                     return Err(format!("criteria.{name}: entidad o ubicación inválida").into());
                 }
@@ -859,6 +874,29 @@ mod tests {
             r#""trigger": "minecraft:tick", "conditions": {"player": {}}"#,
         );
         assert!(serde_json::from_str::<FabricAdvancement>(&filtered_tick).is_err());
+    }
+
+    #[test]
+    fn validates_inventory_advancement_player_location() {
+        let fixture = r##"{
+            "criteria": {"furnace": {"trigger":"minecraft:inventory_changed","conditions":{
+                "player":{"type":"minecraft:location_check","predicate":{
+                    "biomes":"#example:rooms","dimension":"example:floor_1"
+                }},
+                "items":[{"items":"minecraft:furnace"}]
+            }}}
+        }"##;
+        let parsed: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        parsed.validate().unwrap();
+
+        for (source, replacement) in [
+            ("#example:rooms", "#example:Invalid"),
+            ("example:floor_1", "#example:floor_1"),
+        ] {
+            let invalid: FabricAdvancement =
+                serde_json::from_str(&fixture.replace(source, replacement)).unwrap();
+            assert!(invalid.validate().is_err());
+        }
     }
 
     #[test]
