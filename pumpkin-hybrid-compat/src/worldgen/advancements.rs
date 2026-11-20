@@ -65,6 +65,7 @@ pub struct Rewards {
     pub experience: i32,
     #[serde(default)]
     pub recipes: Vec<String>,
+    pub function: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -291,6 +292,14 @@ impl FabricAdvancement {
         if self.rewards.recipes.iter().any(|id| !valid_resource_id(id)) {
             return Err("rewards.recipes contiene un identificador inválido".into());
         }
+        if self
+            .rewards
+            .function
+            .as_deref()
+            .is_some_and(|id| !valid_resource_id(id))
+        {
+            return Err("rewards.function contiene un identificador inválido".into());
+        }
         if let Some(display) = &self.display
             && (!valid_resource_id(&display.icon.id)
                 || display
@@ -352,6 +361,20 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_advancement_reward_function_ids() {
+        let json = r#"{"criteria":{"map":{"trigger":"minecraft:impossible"}},
+            "rewards":{"experience":3,"function":"example:rewards/map"}}"#;
+        let advancement: FabricAdvancement = serde_json::from_str(json).unwrap();
+        advancement.validate().unwrap();
+
+        for id in ["rewards/map", "#example:rewards/map", "example:Bad"] {
+            let replaced = json.replace("example:rewards/map", id);
+            let advancement: FabricAdvancement = serde_json::from_str(&replaced).unwrap();
+            assert_eq!(advancement.validate().is_ok(), id == "rewards/map");
+        }
+    }
 
     #[test]
     fn parses_custom_data_inventory_predicates() {

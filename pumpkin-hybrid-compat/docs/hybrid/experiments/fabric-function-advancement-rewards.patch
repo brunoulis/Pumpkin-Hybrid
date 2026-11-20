@@ -1,0 +1,129 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement.rs b/crates/pumpkin-core/src/entity/player/advancement.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement.rs
+@@ -2,6 +2,7 @@
+ pub mod trigger;
+ mod visibility_evaluator;
+
++use crate::command::CommandSender;
+ use crate::data::advancement_data::AdvancementManager;
+ use crate::entity::EntityBase;
+ use crate::entity::player::Player;
+@@ -9,7 +10,9 @@
+ use pumpkin_data::advancement_data::{
+     AdvancementNode, AdvancementProgressData, AdvancementRequirement, AdvancementReward, Criteria,
+ };
+-use pumpkin_data::advancement_data::{advancement_tree, find_advancement};
++use pumpkin_data::advancement_data::{
++    advancement_reward_function, advancement_tree, find_advancement,
++};
+ use pumpkin_data::{Advancement, translation};
+ use pumpkin_protocol::bedrock::server::text::SText;
+ use pumpkin_protocol::java::client::play::{
+@@ -28,6 +31,41 @@
+ use tracing::{error, warn};
+ use uuid::Uuid;
+
++tokio::task_local! {
++    static ADVANCEMENT_REWARD_DEPTH: u8;
++}
++
++fn run_reward_function(player: &Arc<Player>, id: &Identifier) {
++    let Some(function) = advancement_reward_function(id) else {
++        return;
++    };
++    let Some(server) = player.world().server.upgrade() else {
++        return;
++    };
++    let depth = ADVANCEMENT_REWARD_DEPTH
++        .try_with(|depth| *depth)
++        .unwrap_or(0);
++    // A reward can grant another advancement and re-enter the command dispatcher.
++    if depth >= 8 {
++        warn!(%id, function, "Advancement reward nesting limit reached");
++        return;
++    }
++    let source = CommandSender::Player(player.clone())
++        .into_source(&server)
++        .with_output(CommandSender::Dummy)
++        .with_silent();
++    let task_server = server.clone();
++    server.run_command_task(ADVANCEMENT_REWARD_DEPTH.scope(depth + 1, async move {
++        if let Err(error) = task_server
++            .datapack_manager
++            .run_function(&task_server, &source, function, None, false, true)
++            .await
++        {
++            warn!(function, %error, "Could not run advancement reward function");
++        }
++    }));
++}
++
+ #[derive(Clone, Serialize, Deserialize, Debug, Default)]
+ pub struct CriterionProgress(pub Option<SystemTime>);
+
+@@ -638,6 +676,7 @@
+             server.plugin_manager.fire_blocking(&server, &mut event);
+         }
+         Self::grant_reward(player, advancement.reward);
++        run_reward_function(player, &advancement.id);
+         if let Some(display) = advancement.display
+             && display.announce_to_chat
+             && player
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -494,10 +494,25 @@
+ }
+ pub trait Criterion {}
+
+-static INSTALLED_ADVANCEMENTS: OnceLock<AdvancementTree> = OnceLock::new();
++struct InstalledAdvancements {
++    tree: AdvancementTree,
++    reward_functions: BTreeMap<Identifier, String>,
++}
++
++static INSTALLED_ADVANCEMENTS: OnceLock<InstalledAdvancements> = OnceLock::new();
+
+ pub fn advancement_tree() -> &'static AdvancementTree {
+-    INSTALLED_ADVANCEMENTS.get().unwrap_or(&ADVANCEMENT_TREE)
++    INSTALLED_ADVANCEMENTS
++        .get()
++        .map_or(&ADVANCEMENT_TREE, |installed| &installed.tree)
++}
++
++pub fn advancement_reward_function(id: &Identifier) -> Option<&'static str> {
++    INSTALLED_ADVANCEMENTS
++        .get()?
++        .reward_functions
++        .get(id)
++        .map(String::as_str)
+ }
+
+ pub fn find_advancement(id: &str) -> Option<&'static Advancement> {
+@@ -509,7 +524,14 @@
+ /// Installs additional advancement nodes before players create their listeners.
+ pub fn install_advancements(
+     mut additions: BTreeMap<Identifier, Advancement>,
++    reward_functions: BTreeMap<Identifier, String>,
+ ) -> Result<(), String> {
++    if let Some(id) = reward_functions
++        .keys()
++        .find(|id| !additions.contains_key(*id))
++    {
++        return Err(format!("reward function requires unknown advancement {id}"));
++    }
+     if additions.is_empty() {
+         return Ok(());
+     }
+@@ -577,6 +599,9 @@
+         }
+     }
+     INSTALLED_ADVANCEMENTS
+-        .set(tree)
++        .set(InstalledAdvancements {
++            tree,
++            reward_functions,
++        })
+         .map_err(|_| "advancements already installed".into())
+ }

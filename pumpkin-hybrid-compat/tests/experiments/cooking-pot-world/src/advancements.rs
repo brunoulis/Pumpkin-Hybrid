@@ -26,9 +26,13 @@ use serde_json::{Number, Value};
 
 pub(super) fn install(jars: Vec<(PathBuf, BTreeMap<String, FabricAdvancement>)>) -> Result<()> {
     let mut additions = BTreeMap::new();
+    let mut reward_functions = BTreeMap::new();
     for (jar, definitions) in jars {
         for (name, definition) in definitions {
             let id = Identifier::parse(&name)?;
+            if let Some(function) = &definition.rewards.function {
+                reward_functions.insert(id.clone(), Identifier::parse(function)?.to_string());
+            }
             let advancement = lower(id.clone(), definition)
                 .map_err(|error| format!("{}: advancement {name}: {error}", jar.display()))?;
             if additions.insert(id, advancement).is_some() {
@@ -37,7 +41,7 @@ pub(super) fn install(jars: Vec<(PathBuf, BTreeMap<String, FabricAdvancement>)>)
         }
     }
     let count = additions.len();
-    install_advancements(additions)?;
+    install_advancements(additions, reward_functions)?;
     if count > 0 {
         println!("Avances Fabric: {count}");
     }

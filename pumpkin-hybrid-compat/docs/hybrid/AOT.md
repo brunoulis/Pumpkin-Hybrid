@@ -1319,7 +1319,15 @@ El inventario del JAR original de Aria Backrooms pasa `outpost_1.json`. El sigui
 
 Un JAR de prueba reutilizó el criterio intacto de `colony_map.json` de Aria Backrooms y prescindió de su recompensa de función. Con un cliente 26.3, Fabric y Pumpkin dejaron el avance pendiente al recibir un mapa normal, papel con la marca o un mapa con una marca de valor o tipo distinto. Ambos concedieron el avance al recibir `filled_map[custom_data={colony_map:true,other_key:9}]`. El caso SNBT comprobó un compuesto anidado y una lista vacía. Los tres avances comprobados en el ensayo de reinicio se conservaron. Pumpkin ejecutó SimpleJoinMessages y reutilizó su módulo nativo con `PATH` vacío y sin JVM.
 
-El inventario del JAR publicado supera `predicates.minecraft:custom_data` y se detiene en `rewards.function` del mismo avance. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario del JAR publicado supera `predicates.minecraft:custom_data`. El mismo avance usa una [función de recompensa](#funciones-de-recompensa-en-avances-fabric). [JAR y hash](../../worldgen-artifacts.lock)
+
+### Funciones de recompensa en avances Fabric
+
+El lector acepta `rewards.function` como identificador de una función de Minecraft. Al completar un avance, Pumpkin ejecuta su función en el sistema de comandos del servidor con `@s`, posición y dimensión del jugador, permisos de nivel 2 y salida silenciosa. Las recompensas pueden conceder otros avances después de que se libere el bloqueo del progreso. El host limita a ocho los niveles de recompensas anidadas. Una función ausente deja el avance concedido y genera un aviso. [Parche del host aislado](experiments/fabric-function-advancement-rewards.patch)
+
+Un JAR de prueba combinó el criterio original del mapa de Aria Backrooms con una función de ensayo y otra recompensa encadenada. La función incrementó un marcador del jugador sin permisos de operador en el Nether a Y=74. Un mapa normal dejó el marcador intacto. Dos mapas marcados concedieron el avance una vez y el marcador del avance encadenado quedó también en uno. La prueba incluyó un avance con una función ausente y una recompensa con `stop`. Los servidores siguieron disponibles y conservaron el progreso y ambos marcadores tras reiniciar. Pumpkin reutilizó su módulo nativo de SimpleJoinMessages con `PATH` vacío y sin JVM.
+
+El inventario del JAR publicado de Aria Backrooms pasa `colony_map.json` y se detiene en el disparador `minecraft:changed_dimension` de `data/backrooms/advancement/enter_check/level_0.9.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Avances que desbloquean recetas desde JARs Fabric
 
