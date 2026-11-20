@@ -149,7 +149,9 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 
 ## 4. Consumo, rendimiento y publicación
 
-Con Better Craftables y 256 hornos activos, los dos motores verificaron 204 ticks de cocción por horno. Pumpkin usó 125,2 MiB de RSS y el 3,5 % de un núcleo lógico. Fabric usó 681,0 MiB y el 1,8 %. La diferencia de CPU bajo carga queda como referencia para optimizar la resolución de recetas y el tick de los hornos. [Medición](PERFORMANCE.md#256-hornos-con-better-craftables)
+Con Better Craftables y 256 hornos activos, los dos motores verificaron 204 ticks de cocción por horno. Pumpkin usó 125,2 MiB de RSS y el 3,5 % de un núcleo lógico. Fabric usó 681,0 MiB y el 1,8 %. [Medición](PERFORMANCE.md#256-hornos-con-better-craftables)
+
+En tres rondas con copias idénticas de esos guardados, evitar las cadenas temporales en la comparación de ingredientes redujo el CPU de Pumpkin del 3,5 % al 1,1 % de un núcleo y el tick medio de 0,59 a 0,22 ms. [Comparación entre compilaciones](PERFORMANCE.md#comparaciones-de-ingredientes-sin-asignaciones)
 
 El paquete Linux incluye el lanzador y el host de release del mismo código. En x86-64 se verificó la instalación del perfil Fabric 26.3 desde una carpeta vacía, con tres mods publicados y tres plugins Bukkit. El cliente recorrió las nuevas dimensiones y recuperó su partida tras el reinicio con cinco módulos nativos en caché. [Prueba de instalación](AOT.md#instalación-desde-el-paquete-linux)
 

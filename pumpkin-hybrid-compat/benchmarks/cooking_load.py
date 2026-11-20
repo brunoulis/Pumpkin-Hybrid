@@ -52,7 +52,7 @@ def affinity(args, command):
 def start_ready(process, log, native, cache):
     if native:
         wait_for(process, log, lambda report: "FABRIC_EXPERIMENT_READY" in report and
-                 f"Módulo AOT {cache}" in report, 100)
+                 (cache is None or f"Módulo AOT {cache}" in report), 100)
         maps = Path(f"/proc/{process.pid}/maps").read_text()
         if "libjvm" in maps or "libjli" in maps or "/module.so" not in maps:
             raise RuntimeError(f"Expected a native module without JVM. {log}")
@@ -106,13 +106,14 @@ def prepare(args, native, mods, plugin, snapshots):
 
 
 def measure(args, engine, world, run, active, template):
-    native = engine == "pumpkin"
+    native = engine != "fabric"
     directory = args.work / f"{run}-{engine}-{'active' if active else 'control'}"
     port = free_port()
     if native:
         copy_entries(template, directory, ("pumpkin.toml", "plugins", "mods", ".aot-cache"))
+        host = args.baseline_host if engine == "baseline" else args.host
         command = ["/usr/bin/env", "PATH=", args.launcher, "run-content-aot",
-                   directory, args.host, str(port)]
+                   directory, host, str(port)]
     else:
         files = tuple(name for name in FABRIC_FILES if (template / name).exists())
         copy_entries(template, directory, files)
@@ -169,6 +170,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("java", "fabric-template", "pumpkin-template", "launcher", "host", "mod-directory", "work"):
         parser.add_argument(f"--{name}", type=lambda path: Path(path).resolve(), required=True)
+    parser.add_argument("--baseline-host", type=lambda path: Path(path).resolve(),
+                        help="compare two Pumpkin builds on the same worlds instead of running Fabric")
     parser.add_argument("--cpus", required=True, help="four logical CPUs, one thread per core")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--settle", type=int, default=7)
@@ -177,26 +180,40 @@ def main():
     if args.rounds < 1 or args.settle < 3 or args.seconds < 6 or args.settle + args.seconds > 30:
         parser.error("Require positive rounds, at least 3 seconds settling, and a 6–30 second window before completion")
     args.work.mkdir()
-    checksum(args.fabric_template / "fabric-server.jar", FABRIC_LAUNCHER_SHA256)
+    if not args.baseline_host:
+        checksum(args.fabric_template / "fabric-server.jar", FABRIC_LAUNCHER_SHA256)
     better = artifact("worldgen-artifacts.lock", "better-craftables", args.mod_directory)
-    api = artifact("content-artifacts.lock", "fabric-api", args.fabric_template)
     plugin = artifact("content-artifacts.lock", "simple-join-messages", args.pumpkin_template)
-    mods = [better, api]
     snapshots = {(engine, active): args.work / f"{engine}-world-{'active' if active else 'control'}"
                  for engine in ("fabric", "pumpkin") for active in (False, True)}
-    print(json.dumps({
+    metadata = {
         "cpus": args.cpus, "settle": args.settle, "seconds": args.seconds,
         "host_sha256": digest(args.host), "launcher_sha256": digest(args.launcher),
-    }), flush=True)
-    templates = {
-        "fabric": prepare(args, False, mods, plugin, snapshots),
-        "pumpkin": prepare(args, True, mods, plugin, snapshots),
     }
-    cases = [("fabric", False), ("pumpkin", False), ("fabric", True), ("pumpkin", True)]
+    if args.baseline_host:
+        metadata["baseline_host_sha256"] = digest(args.baseline_host)
+    print(json.dumps(metadata), flush=True)
+    if args.baseline_host:
+        templates = {}
+        reference = "baseline"
+    else:
+        api = artifact("content-artifacts.lock", "fabric-api", args.fabric_template)
+        templates = {"fabric": prepare(args, False, [better, api], plugin, snapshots)}
+        reference = "fabric"
+    templates["pumpkin"] = prepare(args, True, [better], plugin, snapshots)
+    if args.baseline_host:
+        # Different builds can use distinct cache keys even for the same plugin JAR.
+        directory = templates["pumpkin"]
+        log = directory / "prepare-baseline.log"
+        command = [args.launcher, "run-content-aot", directory, args.baseline_host, str(free_port())]
+        with launch(affinity(args, command), directory, log) as process:
+            start_ready(process, log, True, None)
+    cases = [(reference, False), ("pumpkin", False), (reference, True), ("pumpkin", True)]
     for run in range(1, args.rounds + 1):
         order = cases if run % 2 else list(reversed(cases))
         for engine, active in order:
-            result = measure(args, engine, snapshots[engine, active], run, active, templates[engine])
+            world_engine = "pumpkin" if engine == "baseline" else engine
+            result = measure(args, engine, snapshots[world_engine, active], run, active, templates[world_engine])
             print(json.dumps(result), flush=True)
 
 

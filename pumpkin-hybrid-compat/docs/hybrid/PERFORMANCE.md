@@ -288,3 +288,18 @@ Tres rondas alternadas en Linux 7.3.4-1-cachyos, con cuatro núcleos físicos de
 Con 256 hornos activos, Pumpkin usó un 81,6 % menos de memoria residente y cerca del doble de CPU. La mediana del incremento de CPU en las parejas control y carga fue de 2,8 puntos porcentuales de un núcleo en Pumpkin y 0,3 en Fabric. Los dos servidores se mantuvieron en el ritmo de 20 TPS durante este escenario. El banco mide el proceso completo. El coste de cada etapa del tick y la carga con jugadores quedan por aislar.
 
 SHA-256 del host `fe77c8c864f0a1b124ba9cedf9c17595f5476d079da170fc2d441a6d0d64a695` y del lanzador `d6441ee6d59016d1d313027a37acfd09182610f89850e495b9ec4e774f6ed483`.
+
+### Comparaciones de ingredientes sin asignaciones
+
+El generador de Pumpkin compara el prefijo `minecraft:` y la clave del ítem por separado para los ingredientes directos y las listas de alternativas. El catálogo conserva su orden y las etiquetas se resuelven como antes. En una microprueba aislada de 10.000 comparaciones directas, un asignador instrumentado contó 20.000 asignaciones antes del cambio y cero después. [Parche del generador](experiments/java-recipe-ingredient-matching.patch)
+
+La comparación usa los mismos parámetros de la prueba anterior y añade `--baseline-host /ruta/host-anterior`. Ambos binarios de Pumpkin usan copias idénticas de los mismos guardados, el mismo lanzador y SimpleJoinMessages en caché. Los dos módulos del plugin tienen el mismo SHA-256. Cada pasada activa verificó los mismos 204 ticks en cada horno. Las celdas muestran las medianas de tres rondas.
+
+| Compilación de Pumpkin | Hornos activos | RSS (MiB) | CPU (% de un núcleo) | MSPT | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Anterior | 0 | 139,7 | 0,7 | 0,17 | 0,22 | 0,33 |
+| Nueva | 0 | 130,4 | 0,8 | 0,17 | 0,22 | 0,27 |
+| Anterior | 256 | 133,5 | 3,5 | 0,59 | 0,74 | 0,95 |
+| Nueva | 256 | 125,6 | 1,1 | 0,22 | 0,27 | 0,30 |
+
+Con los hornos activos, el CPU bajó un 69 % y el tiempo medio por tick un 63 %. La prueba cubre cocción sin jugadores. SHA-256 del host nuevo `792b3c8769bbd6bb3b0d40a55e2e0f1de544623fb0a7a7e4c54cb5ae175c4edb`.
