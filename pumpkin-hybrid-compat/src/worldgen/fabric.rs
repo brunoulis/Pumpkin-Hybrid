@@ -3,6 +3,7 @@ use super::carvers::{BuiltinCarver, FabricCarver};
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
 use super::features::{
     FabricConfiguredFeature, FeatureDefinition, FeaturePredicate, PlacedDefinition, bounds,
+    deserialize_int_provider,
 };
 use super::functions::{FunctionPack, parse_function};
 use super::jigsaw_resources::{FabricProcessorList, FabricTemplatePool};
@@ -305,8 +306,11 @@ pub enum Placement {
     },
     #[serde(rename = "minecraft:offset")]
     Offset {
+        #[serde(deserialize_with = "deserialize_int_provider")]
         x: IntProvider,
+        #[serde(deserialize_with = "deserialize_int_provider")]
         y: IntProvider,
+        #[serde(deserialize_with = "deserialize_int_provider")]
         z: IntProvider,
     },
 }

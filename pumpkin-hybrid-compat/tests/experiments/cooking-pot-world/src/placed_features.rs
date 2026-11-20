@@ -52,6 +52,7 @@ use pumpkin_world::{
                 geode::GeodeFeature,
                 multiface_growth::MultifaceGrowthFeature,
                 netherrack_replace_blobs::ReplaceBlobsFeature,
+                random_neighbor_spread::RandomNeighborSpreadFeature,
                 random_selector::{RandomFeature, RandomFeatureEntry},
                 replace_single_block::ReplaceSingleBlockFeature,
                 simple_block::SimpleBlockFeature,
@@ -552,19 +553,8 @@ fn geode(definition: &GeodeDefinition, sources: &mut String) -> Result<GeodeFeat
     })
 }
 
-fn multiface_growth(
-    definition: &MultifaceGrowth,
-    sources: &mut String,
-) -> Result<MultifaceGrowthFeature> {
-    let place_block = block_id(&definition.block)?;
-    if ![Block::GLOW_LICHEN.id, Block::SCULK_VEIN.id].contains(&place_block) {
-        return Err(format!(
-            "multiface_growth: bloque {} fuera del contrato",
-            definition.block
-        )
-        .into());
-    }
-    let can_be_placed_on = match &definition.can_be_placed_on {
+fn block_ids(blocks: &BlockSet, sources: &mut String) -> Result<Vec<BlockId>> {
+    Ok(match blocks {
         BlockSet::One(tag) if tag.starts_with('#') => tag_members(&tag[1..], sources)?
             .1
             .into_iter()
@@ -577,7 +567,21 @@ fn multiface_growth(
             .iter()
             .map(|block| block_id(block))
             .collect::<Result<_>>()?,
-    };
+    })
+}
+
+fn multiface_growth(
+    definition: &MultifaceGrowth,
+    sources: &mut String,
+) -> Result<MultifaceGrowthFeature> {
+    let place_block = block_id(&definition.block)?;
+    if ![Block::GLOW_LICHEN.id, Block::SCULK_VEIN.id].contains(&place_block) {
+        return Err(format!(
+            "multiface_growth: bloque {} fuera del contrato",
+            definition.block
+        )
+        .into());
+    }
     Ok(MultifaceGrowthFeature {
         place_block,
         search_range: i32::from(definition.search_range),
@@ -585,7 +589,7 @@ fn multiface_growth(
         can_place_on_ceiling: definition.can_place_on_ceiling,
         can_place_on_wall: definition.can_place_on_wall,
         chance_of_spreading: definition.chance_of_spreading,
-        can_be_placed_on,
+        can_be_placed_on: block_ids(&definition.can_be_placed_on, sources)?,
     })
 }
 
@@ -729,6 +733,21 @@ impl Compiler<'_> {
                     targets: ore::compile_targets(targets, &mut sources.hash)?,
                 })
             }
+            FeatureDefinition::RandomNeighborSpread {
+                block,
+                accepted_neighbors,
+                can_replace,
+                attempts,
+                xz_offset,
+                y_offset,
+            } => ConfiguredFeature::RandomNeighborSpread(RandomNeighborSpreadFeature {
+                block: state_provider(block, &mut sources.hash)?,
+                accepted_neighbors: block_ids(accepted_neighbors, &mut sources.hash)?,
+                can_replace: block_predicate(can_replace, &mut sources.hash)?,
+                attempts: attempts.clone(),
+                xz_offset: xz_offset.clone(),
+                y_offset: y_offset.clone(),
+            }),
             FeatureDefinition::NoOp(_) => ConfiguredFeature::NoOp,
             FeatureDefinition::Ore(definition) => {
                 ConfiguredFeature::Ore(ore::compile(definition, &mut sources.hash)?)

@@ -1033,7 +1033,7 @@ El JAR de prueba contiene el recurso original y los descriptores mínimos `fabri
 
 Los tres recuentos de netherrack de Pumpkin se conservaron al reabrir ese guardado. En otra generación desde cero, los recuentos de Pumpkin variaron hasta tres bloques por muestra y se mantuvo el aumento con el reemplazo.
 
-El JAR completo arrancó en Fabric Loader 0.20.1. La validación de Pumpkin supera `basalt_pillar_base.json` y llega ahora al tipo `random_neighbor_spread` de `glowstone.json`. [Definiciones de features](#definiciones-de-features-en-el-registro-minecraft)
+El JAR completo arrancó en Fabric Loader 0.20.1. La validación de Pumpkin supera `basalt_pillar_base.json` y `glowstone.json`. El siguiente recurso pendiente es `spring_closed.json`. [Definiciones de features](#definiciones-de-features-en-el-registro-minecraft) · [Piedra luminosa](#expansión-por-vecinos-en-jars-fabric)
 
 ## Definiciones de features en el registro Minecraft
 
@@ -1048,6 +1048,20 @@ Con semilla 20261119, se compararon tres chunks guardados del Nether, entre Y=16
 | (−30, 32) | 176 → 0 → 396 | 176 → 0 → 396 |
 
 Ambos motores conservaron los recuentos al reiniciar. La muestra de piedra del Overworld se mantuvo en cada motor. Pumpkin cargó FreshGreeting desde la caché con `PATH` vacío y sin JVM. Los JAR de prueba del reemplazo y del ID nuevo tienen SHA-256 `bd9cdf63857cea129471b21f27580130b9dff7cc69cdaad1384cb2ded06eb9bb` y `13d63e9e4fc33c9bac1e27d1013bb5c384f69122d68f289265bf1dd82e858159`, respectivamente.
+
+## Expansión por vecinos en JARs Fabric
+
+El cargador admite `minecraft:random_neighbor_spread` y lo ejecuta con el generador Rust de Pumpkin. Los JAR pueden elegir el estado, los vecinos por bloque o etiqueta y la condición de reemplazo. El validador comprueba el intervalo de Minecraft 26.3 de 1 a 3.000 intentos y los desplazamientos. Los proveedores trapezoidales aceptan `min` y `max` tanto en la expansión como en `minecraft:offset`.
+
+Un JAR de prueba activó `glowstone.json` de Amplified Nether 1.3.0 sin modificar esa definición. Las dos colocaciones del mod se redirigieron al ID de esa definición. El control usó las mismas colocaciones y un intento por origen. La prueba contó la piedra luminosa entre Y=16 y Y=111 en tres chunks del Nether con semilla 20261119. [JAR publicado y hash](../../worldgen-artifacts.lock)
+
+| Chunk | Fabric, control → original | Pumpkin, control → original |
+| --- | ---: | ---: |
+| (1, 1) | 1 → 14 | 1 → 14 |
+| (25, −14) | 1 → 27 | 1 → 30 |
+| (−30, 32) | 0 → 0 | 0 → 0 |
+
+La generación con el recurso original se conservó tras reiniciar. La muestra de piedra del Overworld mantuvo el mismo recuento en cada motor. Pumpkin arrancó con FreshGreeting en caché nativa, con `PATH` vacío y sin JVM. Los JAR de prueba original y de control tienen SHA-256 `40b11cf955a9b5d49d8f6585f31e96ea2c07888813877d51ed497b3195f18c9b` y `cbb3c8c1db99a3ce7e008c27eae115eda70bb6a4e2c9cfd00c637c6ce9a0f2ea`, respectivamente.
 
 ## Decoraciones de bioma en JARs Fabric
 

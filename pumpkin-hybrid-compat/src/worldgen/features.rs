@@ -44,6 +44,21 @@ pub enum FeatureDefinition {
         alias = "replace_single_block"
     )]
     ReplaceSingleBlock { targets: Vec<ore::OreTarget> },
+    #[serde(
+        rename = "minecraft:random_neighbor_spread",
+        alias = "random_neighbor_spread"
+    )]
+    RandomNeighborSpread {
+        block: StateProvider,
+        accepted_neighbors: BlockSet,
+        can_replace: FeaturePredicate,
+        #[serde(deserialize_with = "deserialize_int_provider")]
+        attempts: IntProvider,
+        #[serde(deserialize_with = "deserialize_int_provider")]
+        xz_offset: IntProvider,
+        #[serde(deserialize_with = "deserialize_int_provider")]
+        y_offset: IntProvider,
+    },
     #[serde(rename = "minecraft:no_op", alias = "no_op")]
     NoOp(EmptyFeature),
     #[serde(rename = "minecraft:ore", alias = "ore")]
@@ -365,6 +380,44 @@ fn validate_weights(weights: impl Iterator<Item = i32>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn deserialize_int_provider<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<IntProvider, D::Error> {
+    fn normalize(value: &mut serde_json::Value) -> Result<()> {
+        match value {
+            serde_json::Value::Object(fields) => {
+                if fields.get("type").and_then(serde_json::Value::as_str)
+                    == Some("minecraft:trapezoid")
+                {
+                    for (alias, canonical) in [("min", "min_inclusive"), ("max", "max_inclusive")] {
+                        if let Some(bound) = fields.remove(alias)
+                            && fields.insert(canonical.to_owned(), bound).is_some()
+                        {
+                            return Err(format!(
+                                "trapezoid: límites duplicados {alias} y {canonical}"
+                            )
+                            .into());
+                        }
+                    }
+                }
+                for field in fields.values_mut() {
+                    normalize(field)?;
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    normalize(item)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut value = serde_json::Value::deserialize(deserializer)?;
+    normalize(&mut value).map_err(serde::de::Error::custom)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
 pub(super) fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) -> Result<()> {
     match provider {
         IntProvider::Constant(_) | IntProvider::Object(NormalIntProvider::Constant(_)) => {}
@@ -381,6 +434,15 @@ pub(super) fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) ->
                 return Err(format!("{field}: rango invertido en clamped").into());
             }
             bounds(&clamped.source, field, i32::MIN, i32::MAX)?;
+        }
+        IntProvider::Object(NormalIntProvider::Trapezoid(trapezoid)) => {
+            let span = i64::from(trapezoid.max_inclusive) - i64::from(trapezoid.min_inclusive);
+            if trapezoid.min_inclusive == i32::MIN
+                || span >= i64::from(i32::MAX)
+                || !(0..=span).contains(&i64::from(trapezoid.plateau))
+            {
+                return Err(format!("{field}: rango o plateau inválido en trapezoid").into());
+            }
         }
         IntProvider::Object(NormalIntProvider::WeightedList(list)) => {
             validate_weights(list.distribution.iter().map(|entry| entry.weight))?;
@@ -526,6 +588,21 @@ impl FeatureDefinition {
                     target.validate()?;
                 }
             }
+            Self::RandomNeighborSpread {
+                block,
+                accepted_neighbors,
+                can_replace,
+                attempts,
+                xz_offset,
+                y_offset,
+            } => {
+                block.validate()?;
+                accepted_neighbors.validate()?;
+                can_replace.validate()?;
+                bounds(attempts, "attempts", 1, 3000)?;
+                bounds(xz_offset, "xz_offset", -16, 16)?;
+                bounds(y_offset, "y_offset", -16, 16)?;
+            }
             Self::Ore(definition) => definition.validate()?,
             Self::Tree(definition) => definition.validate()?,
             Self::RandomSelector { features, default } => {
@@ -638,6 +715,31 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn validates_neighbor_spread_with_minecraft_trapezoid_offsets() {
+        let original = json!({
+            "type":"minecraft:random_neighbor_spread", "block":{"id":"minecraft:glowstone"},
+            "accepted_neighbors":"minecraft:glowstone",
+            "can_replace":{"type":"minecraft:matching_block_tag","tag":"minecraft:air"},
+            "attempts":1500,
+            "xz_offset":{"type":"minecraft:trapezoid","min":-7,"max":7,"plateau":0},
+            "y_offset":{"type":"minecraft:uniform","min_inclusive":-11,"max_inclusive":0}
+        });
+        let check = |json| -> Result<()> {
+            let mut feature: FeatureDefinition = serde_json::from_value(json)?;
+            feature.validate()
+        };
+        check(original.clone()).unwrap();
+        let mut bad = original.clone();
+        bad["xz_offset"]["plateau"] = json!(15);
+        assert!(check(bad).unwrap_err().to_string().contains("plateau"));
+        for attempts in [0, 3001] {
+            let mut bad = original.clone();
+            bad["attempts"] = json!(attempts);
+            assert!(check(bad).unwrap_err().to_string().contains("attempts"));
+        }
+    }
 
     #[test]
     fn reads_weighted_template_references_and_rejects_invalid_selection() {
