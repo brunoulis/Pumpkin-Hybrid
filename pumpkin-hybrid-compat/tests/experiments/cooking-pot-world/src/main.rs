@@ -572,6 +572,7 @@ async fn run() -> Result<()> {
         return Err(usage.into());
     }
     let mut custom_dimensions = Vec::new();
+    let mut standalone_dimension_types = BTreeMap::new();
     let mut dimension_heights = std::collections::BTreeMap::new();
     let mut feature_overrides = Vec::new();
     let mut structure_set_jars = Vec::new();
@@ -663,6 +664,14 @@ async fn run() -> Result<()> {
             }
         }
         custom_dimensions.extend(worldgen.dimensions);
+        for (id, properties) in worldgen.standalone_dimension_types {
+            if standalone_dimension_types
+                .insert(id.clone(), properties)
+                .is_some()
+            {
+                return Err(format!("{}: dimension_type {id} duplicado", jar.display()).into());
+            }
+        }
         for (id, height) in worldgen.dimension_heights {
             if dimension_heights.insert(id.clone(), height).is_some() {
                 return Err(format!("{}: dimension_type {id} duplicado", jar.display()).into());
@@ -680,6 +689,7 @@ async fn run() -> Result<()> {
         advancement_jars.push((jar.clone(), worldgen.advancements));
         feature_overrides.push((jar, worldgen.placed_features, worldgen.configured_features));
     }
+    dimensions::link_dimension_types(&mut custom_dimensions, standalone_dimension_types)?;
     if !loot_tables.is_empty() {
         println!("Botín Fabric: {} tablas", loot_tables.len());
     }

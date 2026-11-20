@@ -91,6 +91,28 @@ fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<
     Ok(())
 }
 
+pub(super) fn link_dimension_types(
+    dimensions: &mut [DimensionDefinition],
+    mut types: BTreeMap<String, DimensionProperties>,
+) -> Result<()> {
+    if types.is_empty() {
+        return Ok(());
+    }
+    dimensions.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    for dimension in dimensions {
+        let Some(properties) = types.remove(&dimension.type_name) else {
+            continue;
+        };
+        if dimension.properties.replace(properties).is_some() {
+            return Err(format!("dimension_type {} duplicado", dimension.type_name).into());
+        }
+    }
+    if let Some(id) = types.keys().next() {
+        return Err(format!("tipo de dimensión sin referencia {id}").into());
+    }
+    Ok(())
+}
+
 pub(super) fn load(
     mining: Option<&Path>,
     mut custom: Vec<DimensionDefinition>,

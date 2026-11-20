@@ -463,7 +463,8 @@ impl ContentProfile {
         let mut commands = Vec::new();
         let mut sources = BTreeMap::new();
         let mut biome_carvers = Vec::new();
-        let mut feature_references = Vec::new();
+        let mut resource_references = Vec::new();
+        let mut unused_dimension_types = BTreeSet::new();
         let mut noise = NoiseRegistry::default();
         let mut functions = FunctionPack::default();
         let mut noise_dimensions = Vec::new();
@@ -530,7 +531,7 @@ impl ContentProfile {
                     );
                     let mut record_reference = |owner: &str, kind, target: &str| {
                         if !target.starts_with("minecraft:") {
-                            feature_references.push((
+                            resource_references.push((
                                 path.clone(),
                                 owner.to_owned(),
                                 kind,
@@ -563,10 +564,15 @@ impl ContentProfile {
                             record_reference(id, kind, target)
                         });
                     }
+                    for dimension in &worldgen.dimensions {
+                        record_reference(&dimension.name, "dimension_type", &dimension.type_name);
+                    }
+                    unused_dimension_types
+                        .extend(worldgen.standalone_dimension_types.keys().cloned());
                     for biome in &worldgen.biomes {
                         for feature in biome.features.iter().flatten() {
                             if feature.contains(':') && !feature.starts_with("minecraft:") {
-                                feature_references.push((
+                                resource_references.push((
                                     path.clone(),
                                     biome.name.clone(),
                                     "placed_feature",
@@ -643,6 +649,12 @@ impl ContentProfile {
                                 .into_keys()
                                 .map(|id| ("dimension_type", id)),
                         )
+                        .chain(
+                            worldgen
+                                .standalone_dimension_types
+                                .into_keys()
+                                .map(|id| ("dimension_type", id)),
+                        )
                         .chain(worldgen.dimensions.into_iter().flat_map(|dimension| {
                             [
                                 Some(("dimension", dimension.name)),
@@ -701,7 +713,10 @@ impl ContentProfile {
                 }
             }
         }
-        for (path, owner, kind, target) in feature_references {
+        for (path, owner, kind, target) in resource_references {
+            if kind == "dimension_type" {
+                unused_dimension_types.remove(&target);
+            }
             if !sources.contains_key(&(kind, target.clone())) {
                 return Err(format!(
                     "{PROFILE}: {}: {owner} requiere {kind} {target}",
@@ -709,6 +724,14 @@ impl ContentProfile {
                 )
                 .into());
             }
+        }
+        if let Some(id) = unused_dimension_types.into_iter().next() {
+            let path = &sources[&("dimension_type", id.clone())];
+            return Err(format!(
+                "{PROFILE}: {}: tipo de dimensión sin referencia {id}",
+                path.display()
+            )
+            .into());
         }
         functions
             .resolve_tags()
@@ -2073,7 +2096,16 @@ mod tests {
                 ),
                 (
                     entry,
-                    serde_json::json!({"height":height,"logical_height":256,"min_y":0}),
+                    if entry.starts_with("data/minecraft/") {
+                        serde_json::json!({"height":height,"logical_height":256,"min_y":0})
+                    } else {
+                        serde_json::json!({
+                            "min_y":0,"height":height,"logical_height":256,"coordinate_scale":1,
+                            "has_skylight":true,"has_ceiling":false,"ambient_light":0,
+                            "infiniburn":"#minecraft:infiniburn_overworld",
+                            "monster_spawn_light_level":0,"monster_spawn_block_light_limit":0
+                        })
+                    },
                 ),
             ] {
                 jar.start_file(path, zip::write::SimpleFileOptions::default())
@@ -2216,9 +2248,14 @@ mod tests {
         }));
 
         write("worlds:missing");
-        let error = fabric_worldgen(&jar).err().unwrap().to_string();
+        let error = ContentProfile::load()
+            .unwrap()
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
-            error.contains("south.json") && error.contains("worlds:missing"),
+            error.contains("worlds:south requiere dimension_type worlds:missing"),
             "{error}"
         );
     }
@@ -2267,6 +2304,80 @@ mod tests {
         assert_eq!(first.type_name, second.type_name);
         assert_eq!(first.properties.as_ref().unwrap().height, 128);
         assert!(second.properties.is_none());
+    }
+
+    #[test]
+    fn resolves_a_custom_dimension_type_from_another_jar() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let write = |name: &str, metadata: &str, entry: &str, data: &str| {
+            let mut jar = zip::ZipWriter::new(File::create(mods.join(name)).unwrap());
+            for (path, bytes) in [("fabric.mod.json", metadata), (entry, data)] {
+                jar.start_file(path, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                jar.write_all(bytes.as_bytes()).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        let world_jar = "a-terrain.jar";
+        let type_jar = "z-library.jar";
+        let custom_type = "data/library/dimension_type/shared.json";
+        let attributes = r##"{"min_y":0,"height":128,"logical_height":128,"coordinate_scale":1,"has_skylight":true,"has_ceiling":false,"ambient_light":0,"infiniburn":"#minecraft:infiniburn_overworld","monster_spawn_light_level":0,"monster_spawn_block_light_limit":0}"##;
+        write(
+            world_jar,
+            r#"{"schemaVersion":1,"id":"worlds","version":"1","depends":{"library":"^1.0.0"}}"#,
+            "data/worlds/dimension/field.json",
+            r#"{"type":"library:shared","generator":{"type":"minecraft:flat","settings":{"biome":"minecraft:plains","layers":[{"block":"minecraft:stone","height":1}]}}}"#,
+        );
+        write(
+            type_jar,
+            r#"{"schemaVersion":1,"id":"library","version":"1.0.0"}"#,
+            custom_type,
+            attributes,
+        );
+
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(
+            plan.terrain,
+            [
+                Path::new("mods/a-terrain.jar"),
+                Path::new("mods/z-library.jar")
+            ]
+        );
+        assert!(plan.fabric_mods.iter().any(|entry| entry.id == "library"));
+
+        write(
+            "duplicate.jar",
+            r#"{"schemaVersion":1,"id":"duplicate","version":"1"}"#,
+            custom_type,
+            attributes,
+        );
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("dimension_type library:shared se repite")
+                && error.contains("duplicate.jar")
+                && error.contains(type_jar),
+            "{error}"
+        );
+        fs::remove_file(mods.join("duplicate.jar")).unwrap();
+
+        fs::remove_file(mods.join(type_jar)).unwrap();
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains(world_jar)
+                && error.contains("worlds:field requiere dimension_type library:shared"),
+            "{error}"
+        );
     }
 
     #[test]

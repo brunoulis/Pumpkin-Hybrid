@@ -13,7 +13,7 @@ use super::tags::{
     worldgen_resource_name,
 };
 use super::{
-    Definition, DimensionDefinition, overlays::active_directories, read_json,
+    Definition, DimensionDefinition, DimensionProperties, overlays::active_directories, read_json,
     read_resource_with_limit,
 };
 use super::{FabricAdvancement, FabricStructureSet};
@@ -587,6 +587,8 @@ pub struct FabricWorldgen {
     pub placed_features: Vec<FabricPlacedFeature>,
     pub configured_features: BTreeMap<String, FabricConfiguredFeature>,
     pub dimensions: Vec<DimensionDefinition>,
+    /// Custom types with no dimension referring to them inside this JAR.
+    pub standalone_dimension_types: BTreeMap<String, DimensionProperties>,
     pub dimension_heights: BTreeMap<String, VanillaDimensionHeight>,
     pub biome_tags: Vec<TagDefinition>,
     pub block_tags: Vec<TagDefinition>,
@@ -1333,12 +1335,12 @@ pub(crate) fn read_fabric_worldgen(
                 .take()
                 .map(|path| read_json(archive, &path))
                 .transpose()?
-        } else if vanilla {
+        } else if vanilla || !type_name.starts_with("minecraft:") {
             None
         } else {
-            return Err(format!(
-                "{entry}: se requiere un tipo vanilla conocido o un tipo propio en el mismo JAR ({type_name})"
-            ).into());
+            return Err(
+                format!("{entry}: tipo de dimensión vanilla desconocido {type_name}").into(),
+            );
         };
         result.dimensions.push(DimensionDefinition {
             name,
@@ -1350,7 +1352,10 @@ pub(crate) fn read_fabric_worldgen(
     for (name, path) in types {
         let Some(path) = path else { continue };
         if !name.starts_with("minecraft:") {
-            return Err(format!("{path}: tipo de dimensión sin referencia").into());
+            result
+                .standalone_dimension_types
+                .insert(name, read_json(archive, &path)?);
+            continue;
         }
         let height = VanillaDimensionHeight::parse(read_json(archive, &path)?)
             .map_err(|error| format!("{path}: {error}"))?;

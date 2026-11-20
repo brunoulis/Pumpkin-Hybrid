@@ -696,7 +696,7 @@ Un cliente Minecraft 26.3 estándar entró al mundo modificado de Pumpkin, recor
 
 ### Dimensiones planas desde JARs Fabric
 
-El lanzador descubre `data/<namespace>/dimension/<nombre>.json` y `data/<namespace>/dimension_type/<tipo>.json` en los JAR Fabric de datos de `mods/`. Cada dimensión referencia un tipo vanilla o uno declarado en el mismo JAR. El perfil admite `minecraft:flat` con capas de bloques vanilla y un bioma vanilla, lista vacía de estructuras y generación de lagos y decoraciones desactivada. El tipo usa alturas alineadas a secciones de 16 bloques, iluminación de aparición constante y un máximo de 384 bloques de altura. Los conflictos de claves y los recursos fuera de este perfil producen un diagnóstico. [Preparación](../../README.md#cambios-en-la-generación-del-mundo)
+El lanzador descubre `data/<namespace>/dimension/<nombre>.json` y `data/<namespace>/dimension_type/<tipo>.json` en los JAR Fabric de datos de `mods/`. Cada dimensión referencia un tipo vanilla o uno declarado en cualquier JAR de datos instalado. El perfil admite `minecraft:flat` con capas de bloques vanilla y un bioma vanilla, lista vacía de estructuras y generación de lagos y decoraciones desactivada. El tipo usa alturas alineadas a secciones de 16 bloques, iluminación de aparición constante y un máximo de 384 bloques de altura. Los conflictos de claves y los recursos fuera de este perfil producen un diagnóstico. [Preparación](../../README.md#cambios-en-la-generación-del-mundo)
 
 El host reutiliza el registro y el generador plano de Pumpkin y envía los tipos al cliente durante la configuración Java. Guarda la huella de cada definición por clave de dimensión. Si falta una definición o cambian sus datos, rechaza la reapertura antes de cargar el mundo. Renombrar el JAR conserva la huella. [Host](../../tests/experiments/cooking-pot-world/src/dimensions.rs)
 
@@ -714,9 +714,11 @@ El JAR publicado de Desert Dimension 0.0.2 arrancó en Fabric 26.3 con WorldPort
 
 ### Dimensiones con un tipo personalizado compartido
 
-Varias dimensiones del mismo JAR pueden referenciar un único `dimension_type` personalizado. El host asigna un ID interno a cada mundo, publica el tipo una vez en el registro Java y guarda huellas separadas que incluyen el tipo y el generador de cada dimensión. Queda resolver tipos personalizados declarados en otro JAR. [Lector de datos Fabric](../../src/worldgen/fabric.rs) · [Host](../../tests/experiments/cooking-pot-world/src/dimensions.rs)
+Varias dimensiones pueden referenciar un único `dimension_type` personalizado, incluso desde otros JAR instalados en `mods/`. El host asigna un ID interno a cada mundo, publica el tipo una vez en el registro Java y guarda huellas separadas que incluyen el tipo y el generador de cada dimensión. El inventario de la instancia verifica que cada tipo tenga una sola declaración y que se resuelvan todas las referencias. [Lector de datos Fabric](../../src/worldgen/fabric.rs) · [Host](../../tests/experiments/cooking-pot-world/src/dimensions.rs)
 
 Un JAR de prueba añadió `worlds:north` y `worlds:shared`, con capas de piedra y granito respectivamente. Fabric Loader 0.20.1 y Pumpkin 26.3 anunciaron cinco tipos al cliente, con una única entrada para `worlds:shared`, de Y=0 a Y=127. Su ID de red fue 2 en Fabric y 4 en Pumpkin. En ambos motores, cada mundo conservó un bloque distinto en las mismas coordenadas y el cliente volvió a `worlds:shared` tras reiniciar. Pumpkin reutilizó el módulo nativo de SimpleJoinMessages con `PATH` vacío y sin JVM. En una copia del guardado, cambiar la altura a 144 bloqueó la apertura y conservó los SHA-256 de los 42 archivos del mundo.
+
+Al repartir los mismos recursos entre tres JAR, cada mundo declaró una dependencia Fabric del JAR del tipo. Ambos motores volvieron a enviar una sola entrada y conservaron las capas y los bloques al reiniciar. Pumpkin también abrió el guardado del ensayo de un solo JAR con los tres archivos separados y recuperó ambos bloques. Con el proveedor ausente, el lanzamiento identificó el tipo que faltaba y dejó intactos los 42 archivos del guardado. El perfil aún requiere que al menos una dimensión instalada use cada tipo personalizado.
 
 ### Dimensiones por ruido desde JARs Fabric
 
