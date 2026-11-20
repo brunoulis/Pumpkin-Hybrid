@@ -425,7 +425,16 @@ impl ContentProfile {
             [&pot, &tech_reborn, &fabric_clumps, &teleport, &mining]
                 .into_iter()
                 .filter_map(|path| path.as_deref())
-                .chain(terrain.iter().chain(&commands).map(PathBuf::as_path)),
+                .chain(
+                    terrain
+                        .iter()
+                        .chain(
+                            commands
+                                .iter()
+                                .filter(|path| terrain.binary_search(path).is_err()),
+                        )
+                        .map(PathBuf::as_path),
+                ),
         )?;
         Ok(ContentPlan {
             loader,
@@ -468,8 +477,33 @@ impl ContentProfile {
                 ])
                 .find(|artifact| artifact.hash == hash);
             let Some(artifact) = artifact else {
-                let worldgen = fabric_worldgen(&instance.join(&path))
+                let mut worldgen = fabric_worldgen(&instance.join(&path))
                     .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
+                let registrations = match &mut worldgen {
+                    Some(resources) => std::mem::take(&mut resources.commands),
+                    None => inspect_fabric_commands(&instance.join(&path))
+                        .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?
+                        .unwrap_or_default(),
+                };
+                let has_commands = !registrations.is_empty();
+                if has_commands {
+                    let mut registrations = registrations;
+                    registrations.dedup_by(|next, previous| next.command == previous.command);
+                    for registration in registrations {
+                        if let Some(previous) =
+                            sources.insert(("comando", registration.command.clone()), path.clone())
+                        {
+                            return Err(format!(
+                                "{PROFILE}: el comando /{} se repite en {} y {}",
+                                registration.command,
+                                previous.display(),
+                                path.display()
+                            )
+                            .into());
+                        }
+                    }
+                    commands.push(path.clone());
+                }
                 if let Some(worldgen) = worldgen {
                     functions
                         .extend(worldgen.functions)
@@ -621,24 +655,7 @@ impl ContentProfile {
                     terrain.push(path);
                     continue;
                 }
-                let registrations = inspect_fabric_commands(&instance.join(&path))
-                    .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
-                if let Some(mut registrations) = registrations {
-                    registrations.dedup_by(|next, previous| next.command == previous.command);
-                    for registration in registrations {
-                        if let Some(previous) =
-                            sources.insert(("comando", registration.command.clone()), path.clone())
-                        {
-                            return Err(format!(
-                                "{PROFILE}: el comando /{} se repite en {} y {}",
-                                registration.command,
-                                previous.display(),
-                                path.display()
-                            )
-                            .into());
-                        }
-                    }
-                    commands.push(path);
+                if has_commands {
                     continue;
                 }
                 let actual =
@@ -2318,6 +2335,64 @@ mod tests {
             "{error}"
         );
         assert!(!scratch.path().join(".aot-cache").exists());
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+    fn discovers_commands_and_dimensions_in_the_same_jar() {
+        let source = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+        let instance = tempfile::tempdir().unwrap();
+        let mods = instance.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar = Path::new("mods/renamed.jar");
+        fs::copy(
+            source.join("hybrid_dimension.jar"),
+            instance.path().join(jar),
+        )
+        .unwrap();
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(instance.path(), None, false).unwrap();
+        assert_eq!(plan.commands, [jar]);
+        assert_eq!(plan.terrain, [jar]);
+        assert_eq!(plan.fabric_mods.len(), 1);
+        assert_eq!(plan.fabric_mods[0].id, "hybrid_dimension");
+        let cache = tempfile::tempdir().unwrap();
+        let module = pumpkin_hybrid_compat::aot::fabric_command::prepare_fabric_command(
+            &instance.path().join(jar),
+            cache.path(),
+        )
+        .unwrap();
+        assert_eq!(module.identity.command, "commonentry");
+
+        fs::copy(source.join("split_entries.jar"), mods.join("commands.jar")).unwrap();
+        let error = profile
+            .resolve(instance.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("comando /commonentry se repite"), "{error}");
+        fs::remove_file(mods.join("commands.jar")).unwrap();
+        fs::copy(
+            source.join("hybrid_unknown_data.jar"),
+            instance.path().join(jar),
+        )
+        .unwrap();
+        let error = profile
+            .resolve(instance.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("data/split/recipe/unknown.json"), "{error}");
+        assert!(!instance.path().join(".aot-cache").exists());
+        let error = pumpkin_hybrid_compat::aot::fabric_command::prepare_fabric_command(
+            &instance.path().join(jar),
+            cache.path(),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains("data/split/recipe/unknown.json"), "{error}");
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 1);
     }
 
     #[test]

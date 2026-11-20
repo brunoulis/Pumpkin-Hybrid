@@ -236,11 +236,13 @@ fn execute() -> Result<()> {
             if let Some(mining) = plan.mining {
                 process.arg("--mining-dimensions").arg(mining);
             }
-            for jar in plan.terrain {
+            for jar in &plan.terrain {
                 process.arg("--worldgen").arg(jar);
             }
             for jar in plan.commands {
-                process.arg("--fabric-command").arg(jar);
+                if plan.terrain.binary_search(&jar).is_err() {
+                    process.arg("--fabric-command").arg(jar);
+                }
             }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);

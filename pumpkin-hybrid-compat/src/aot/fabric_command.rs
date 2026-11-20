@@ -399,6 +399,38 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
         "fabric.mod.json",
         128 * 1024,
     )?)?;
+    let commands = read_entrypoints(&mut archive, &metadata)?;
+    if commands.is_some()
+        && archive.file_names().any(|path| {
+            !path.ends_with('/')
+                && (path.starts_with("data/")
+                    || path
+                        .split_once('/')
+                        .is_some_and(|(_, tail)| tail.starts_with("data/")))
+        })
+        && crate::worldgen::read_fabric_worldgen(&mut archive, true)?.is_none()
+    {
+        return Err("El JAR de comandos contiene recursos de generación fuera del perfil".into());
+    }
+    Ok(commands)
+}
+
+pub(crate) fn inspect_entrypoints(
+    archive: &mut zip::ZipArchive<impl Read + Seek>,
+    metadata: &Value,
+) -> Result<Option<Vec<FabricCommand>>> {
+    Ok(read_entrypoints(archive, metadata)?.map(|commands| {
+        commands
+            .into_iter()
+            .map(|command| command.identity)
+            .collect()
+    }))
+}
+
+fn read_entrypoints(
+    archive: &mut zip::ZipArchive<impl Read + Seek>,
+    metadata: &Value,
+) -> Result<Option<Vec<Translation>>> {
     let Some(points) = metadata["entrypoints"]
         .as_object()
         .filter(|entry| !entry.is_empty())
@@ -459,11 +491,7 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
         !path.ends_with('/')
             && (path.ends_with(".jar")
                 || path.starts_with("META-INF/versions/")
-                || path.starts_with("META-INF/services/")
-                || path.starts_with("data/")
-                || path
-                    .split_once('/')
-                    .is_some_and(|(_, tail)| tail.starts_with("data/")))
+                || path.starts_with("META-INF/services/"))
     }) {
         return Err(format!("{other}: recurso fuera del contrato de comandos Fabric").into());
     }
@@ -515,7 +543,7 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
                 return Err(format!("fabric.mod.json: entrypoint {binary_name} duplicado o límite de 32 clases excedido").into());
             }
             let name = binary_name.replace('.', "/");
-            let bytes = bytecode::read_entry(&mut archive, &format!("{name}.class"), 64 * 1024)
+            let bytes = bytecode::read_entry(archive, &format!("{name}.class"), 64 * 1024)
                 .map_err(|error| format!("{name}: {error}"))?;
             let class =
                 cafebabe::parse_class(&bytes).map_err(|error| format!("{name}: {error}"))?;

@@ -608,6 +608,12 @@ El JAR de prueba declaró dos inicializadores comunes, uno dedicado y uno de cli
 
 Tras reabrir el mundo de Pumpkin, un cliente Fabric ejecutó los tres comandos y `/playtime`, y FreshGreeting emitió el saludo y la despedida.
 
+### Comandos y generación en un mismo JAR Fabric
+
+El inventario comprueba los recursos de datos y el bytecode del mismo JAR, resuelve sus dependencias una vez y entrega ambas capacidades al host. El host instala la generación al abrir el mundo y enlaza el comando con su módulo nativo. Se mantienen los diagnósticos de comandos duplicados entre JAR y de recursos activos fuera del contrato.
+
+Un único JAR de prueba registró `/commonentry` y declaró una dimensión plana. Fabric 26.3 y Pumpkin seleccionaron la capa de amatista del overlay aplicable a 26.3. El comando devolvió 21 antes y después de reiniciar, y ambos servidores recuperaron la esmeralda guardada en `split:cavern`. En Pumpkin se cargaron también los JAR publicados de Amplified Nether y SimpleJoinMessages. El reinicio reutilizó los módulos del comando y del plugin con `PATH` vacío y sin JVM. Un cliente Fabric recibió el tipo de dimensión y vio la esmeralda y la capa de amatista en el mundo reabierto.
+
 ### Simple Playtime Command desde el JAR publicado
 
 El compilador reconoce la lectura de una estadística personalizada del jugador a partir de las referencias JVM de la clase. Valida las firmas, los locales, la pila, los divisores y el cierre que genera la respuesta de Brigadier. Cranelift compila la aritmética `long` en un ELF. Pumpkin aporta el valor de su registro de estadísticas y aplica el formato decimal con relleno y las reglas de respuesta al emisor. El comando se descubre por descriptor y bytecode. [JAR publicado y SHA-256](../../fabric-command-artifacts.lock)

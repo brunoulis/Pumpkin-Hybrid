@@ -585,6 +585,9 @@ async fn run() -> Result<()> {
         let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(&jar)
             .map_err(|error| format!("{}: {error}", jar.display()))?
             .ok_or_else(|| format!("{}: el JAR no declara generación admitida", jar.display()))?;
+        if !worldgen.commands.is_empty() {
+            fabric_commands.push(jar.clone());
+        }
         noise
             .extend(worldgen.noise)
             .map_err(|error| format!("{}: {error}", jar.display()))?;

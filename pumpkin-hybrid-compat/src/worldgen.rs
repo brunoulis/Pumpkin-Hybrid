@@ -33,6 +33,7 @@ pub use density::{
     NoiseNormalization, NoiseParameters, NoiseRegistry, NoiseSettings, Spline, SplineValue, Tiling,
     Unary, is_builtin_noise_settings,
 };
+pub(crate) use fabric::read_fabric_worldgen;
 pub use fabric::{
     FabricPlacedFeature, FabricWorldgen, HeightRange, Placement, ScanDirection,
     VanillaDimensionHeight, VerticalAnchor, fabric_worldgen,

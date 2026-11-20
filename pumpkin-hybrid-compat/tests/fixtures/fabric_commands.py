@@ -359,5 +359,48 @@ public final class Client implements ClientModInitializer {
                 }))
 
 
+        for module, extra in [
+            ("hybrid_dimension", None),
+            ("hybrid_unknown_data", "data/split/recipe/unknown.json"),
+        ]:
+            with ZipFile(output / f"{module}.jar", "w") as jar:
+                jar.write(classes["Common"], "split/Common.class")
+                jar.writestr("fabric.mod.json", json.dumps({
+                    "schemaVersion": 1, "id": module, "version": "1.0",
+                    "entrypoints": {"main": ["split.Common"]},
+                    "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
+                                "fabric-command-api-v2": "*"},
+                }))
+                jar.writestr("pack.mcmeta", json.dumps({
+                    "pack": {"min_format": [121, 0], "max_format": [121, 0],
+                             "description": "Combined Fabric command and dimension"},
+                    "overlays": {"entries": [{"directory": "v26",
+                                             "min_format": [121, 0], "max_format": [121, 0]}]},
+                }))
+                dimension = {
+                    "type": "split:cavern",
+                    "generator": {"type": "minecraft:flat", "settings": {
+                        "biome": "minecraft:plains",
+                        "layers": [{"block": "minecraft:bedrock", "height": 1},
+                                   {"block": "minecraft:amethyst_block", "height": 4}],
+                        "structure_overrides": [], "lakes": False, "features": False,
+                    }},
+                }
+                dimension["generator"]["settings"]["layers"][1]["block"] = "minecraft:gold_block"
+                jar.writestr("data/split/dimension/cavern.json", json.dumps(dimension))
+                dimension["generator"]["settings"]["layers"][1]["block"] = "minecraft:amethyst_block"
+                jar.writestr("v26/data/split/dimension/cavern.json", json.dumps(dimension))
+                jar.writestr("data/split/dimension_type/cavern.json", json.dumps({
+                    "min_y": 0, "height": 256, "logical_height": 256, "coordinate_scale": 1,
+                    "has_skylight": True, "has_ceiling": False, "has_ender_dragon_fight": False,
+                    "ambient_light": 0, "infiniburn": "#minecraft:infiniburn_overworld",
+                    "monster_spawn_light_level": 0, "monster_spawn_block_light_limit": 0,
+                    "skybox": "overworld",
+                    "default_clock": "minecraft:overworld",
+                }))
+                if extra:
+                    jar.writestr(extra, "{}")
+
+
 if __name__ == "__main__":
     main(*map(Path, sys.argv[1:]))

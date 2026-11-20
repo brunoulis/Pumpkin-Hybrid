@@ -17,6 +17,7 @@ use super::{
     read_resource_with_limit,
 };
 use super::{FabricAdvancement, FabricStructureSet};
+use crate::aot::fabric_command::{FabricCommand, inspect_entrypoints};
 use crate::checksum::digest;
 use crate::{Result, jar_reader::JarReader};
 use pumpkin_nbt::nbt_compress::read_gzip_compound_tag;
@@ -317,6 +318,7 @@ mod tests {
 
 #[derive(Default)]
 pub struct FabricWorldgen {
+    pub commands: Vec<FabricCommand>,
     pub placed_features: Vec<FabricPlacedFeature>,
     pub configured_features: BTreeMap<String, FabricConfiguredFeature>,
     pub dimensions: Vec<DimensionDefinition>,
@@ -628,7 +630,14 @@ fn worldgen_entry(name: &str) -> bool {
 /// Reads the supported data-only Fabric generation and block loot contracts.
 /// Other JARs return None so the caller can report its usual inventory error.
 pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
-    let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
+    read_fabric_worldgen(&mut ZipArchive::new(JarReader::open(jar)?)?, false)
+}
+
+// The command compiler uses this entry after verifying the same archive's initializers.
+pub(crate) fn read_fabric_worldgen(
+    archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
+    command_initializers_verified: bool,
+) -> Result<Option<FabricWorldgen>> {
     if archive.index_for_name("fabric.mod.json").is_none()
         || !archive.file_names().any(|name| {
             worldgen_entry(name)
@@ -640,7 +649,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         return Ok(None);
     }
     let pack: Value = if archive.index_for_name("pack.mcmeta").is_some() {
-        read_json(&mut archive, "pack.mcmeta")?
+        read_json(archive, "pack.mcmeta")?
     } else {
         Value::Null
     };
@@ -668,7 +677,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         return Ok(None);
     }
 
-    let metadata: Value = read_json(&mut archive, "fabric.mod.json")?;
+    let metadata: Value = read_json(archive, "fabric.mod.json")?;
     for field in ["jars", "languageAdapters", "accessWidener", "classTweaker"] {
         if metadata.get(field).is_some_and(|value| {
             !value.as_array().is_some_and(Vec::is_empty)
@@ -687,16 +696,26 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             return Err(format!("pack.mcmeta: {field} fuera del contrato").into());
         }
     }
-    let has_initializer = crate::aot::inert_fabric::verify(&mut archive, &metadata)?;
-    if let Some(name) = archive.file_names().find(|name| {
-        name.ends_with(".jar")
-            || name.ends_with(".class")
-                && (!has_initializer || name.starts_with("META-INF/versions/"))
-            || has_initializer && name.starts_with("META-INF/services/") && !name.ends_with('/')
-    }) {
-        return Err(format!("{name}: código Java fuera del contrato de generación").into());
-    }
     let mut result = FabricWorldgen::default();
+    if !command_initializers_verified {
+        let has_initializer = match crate::aot::inert_fabric::verify(archive, &metadata) {
+            Ok(has_initializer) => has_initializer,
+            Err(inert_error) => {
+                result.commands = inspect_entrypoints(archive, &metadata)
+                    .map_err(|error| format!("{inert_error}; registro de comandos: {error}"))?
+                    .ok_or(inert_error)?;
+                true
+            }
+        };
+        if let Some(name) = archive.file_names().find(|name| {
+            name.ends_with(".jar")
+                || name.ends_with(".class")
+                    && (!has_initializer || name.starts_with("META-INF/versions/"))
+                || has_initializer && name.starts_with("META-INF/services/") && !name.ends_with('/')
+        }) {
+            return Err(format!("{name}: código Java fuera del contrato de generación").into());
+        }
+    }
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
     'entries: for (name, (_, physical)) in entries {
@@ -709,7 +728,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, BLOCK_LOOT_PREFIX) {
-            let table: Value = read_json(&mut archive, &physical)?;
+            let table: Value = read_json(archive, &physical)?;
             if !matches!(table["type"].as_str(), Some("minecraft:block" | "block")) {
                 return Err(
                     format!("{physical}: se requiere una tabla de tipo minecraft:block").into(),
@@ -738,7 +757,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
                     )
                     .into());
                 }
-                registry.insert(id, read_json(&mut archive, &physical)?);
+                registry.insert(id, read_json(archive, &physical)?);
                 continue 'entries;
             }
         }
@@ -749,10 +768,10 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
                 )
                 .into());
             }
-            result.noise.parameters.insert(
-                format!("{namespace}:{key}"),
-                read_json(&mut archive, &physical)?,
-            );
+            result
+                .noise
+                .parameters
+                .insert(format!("{namespace}:{key}"), read_json(archive, &physical)?);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/noise_settings/") {
@@ -760,7 +779,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             if namespace == "minecraft" && !is_builtin_noise_settings(&id) {
                 return Err(format!("{physical}: ajustes vanilla desconocidos {id}").into());
             }
-            let bytes = read_resource_with_limit(&mut archive, &physical, NOISE_SETTINGS_LIMIT)?;
+            let bytes = read_resource_with_limit(archive, &physical, NOISE_SETTINGS_LIMIT)?;
             let settings =
                 serde_json::from_slice(&bytes).map_err(|error| format!("{physical}: {error}"))?;
             result.noise.settings.insert(id, settings);
@@ -768,14 +787,14 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/density_function/")
         {
-            result.noise.functions.insert(
-                format!("{namespace}:{key}"),
-                read_json(&mut archive, &physical)?,
-            );
+            result
+                .noise
+                .functions
+                .insert(format!("{namespace}:{key}"), read_json(archive, &physical)?);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "advancement/") {
-            let advancement: FabricAdvancement = read_json(&mut archive, &physical)?;
+            let advancement: FabricAdvancement = read_json(archive, &physical)?;
             advancement
                 .validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
@@ -785,7 +804,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/structure_set/") {
-            let mut set: FabricStructureSet = read_json(&mut archive, &physical)?;
+            let mut set: FabricStructureSet = read_json(archive, &physical)?;
             set.name = format!("{namespace}:{key}");
             set.validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
@@ -799,7 +818,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
                 );
             }
             let mut definition: FabricStructure =
-                serde_json::from_value(read_feature_json(&mut archive, &physical)?)
+                serde_json::from_value(read_feature_json(archive, &physical)?)
                     .map_err(|error| format!("{physical}: {error}"))?;
             definition
                 .validate()
@@ -811,7 +830,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/processor_list/") {
             let mut list: FabricProcessorList =
-                serde_json::from_value(read_feature_json(&mut archive, &physical)?)
+                serde_json::from_value(read_feature_json(archive, &physical)?)
                     .map_err(|error| format!("{physical}: {error}"))?;
             list.validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
@@ -822,7 +841,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/template_pool/") {
             let mut pool: FabricTemplatePool =
-                serde_json::from_value(read_feature_json(&mut archive, &physical)?)
+                serde_json::from_value(read_feature_json(archive, &physical)?)
                     .map_err(|error| format!("{physical}: {error}"))?;
             pool.validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
@@ -832,8 +851,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = resource_name(&name, "structure/", ".nbt") {
-            let bytes =
-                read_resource_with_limit(&mut archive, &physical, STRUCTURE_TEMPLATE_LIMIT)?;
+            let bytes = read_resource_with_limit(archive, &physical, STRUCTURE_TEMPLATE_LIMIT)?;
             read_gzip_compound_tag(Cursor::new(&bytes))
                 .map_err(|error| format!("{physical}: {error}"))?;
             result
@@ -842,11 +860,9 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/biome/") {
-            let biome = FabricBiome::parse(
-                format!("{namespace}:{key}"),
-                read_json(&mut archive, &physical)?,
-            )
-            .map_err(|error| format!("{physical}: {error}"))?;
+            let biome =
+                FabricBiome::parse(format!("{namespace}:{key}"), read_json(archive, &physical)?)
+                    .map_err(|error| format!("{physical}: {error}"))?;
             result.biomes.push(biome);
             continue;
         }
@@ -855,13 +871,13 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             if namespace == "minecraft" && BuiltinCarver::from_id(&id).is_none() {
                 return Err(format!("{physical}: carver vanilla desconocido {id}").into());
             }
-            let config = FabricCarver::parse(read_json(&mut archive, &physical)?)
+            let config = FabricCarver::parse(read_json(archive, &physical)?)
                 .map_err(|error| format!("{physical}: {error}"))?;
             result.carvers.insert(id, config);
             continue;
         }
         if let Some((namespace, key)) = resource_name(&name, "function/", ".mcfunction") {
-            let commands = parse_function(&physical, &read_resource(&mut archive, &physical)?)?;
+            let commands = parse_function(&physical, &read_resource(archive, &physical)?)?;
             result
                 .functions
                 .bodies
@@ -878,7 +894,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             ),
         ] {
             if let Some((namespace, name)) = tag_name {
-                let mut tag: TagDefinition = read_json(&mut archive, &physical)?;
+                let mut tag: TagDefinition = read_json(archive, &physical)?;
                 tag.set_name(format!("{namespace}:{name}"), registry)
                     .map_err(|error| format!("{physical}: {error}"))?;
                 tags.push(tag);
@@ -895,7 +911,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, FEATURE_PREFIX) {
-            let raw = read_feature_json(&mut archive, &physical)?;
+            let raw = read_feature_json(archive, &physical)?;
             let fingerprint = digest(serde_json::to_vec(&raw)?.as_slice())?;
             let mut definition: FeatureDefinition =
                 serde_json::from_value(raw).map_err(|error| format!("{physical}: {error}"))?;
@@ -912,7 +928,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, PLACED_FEATURE_PREFIX) {
-            let definition = read_feature_json(&mut archive, &physical)?;
+            let definition = read_feature_json(archive, &physical)?;
             let fingerprint = digest(serde_json::to_vec(&definition)?.as_slice())?;
             let mut definition: PlacedDefinition = serde_json::from_value(definition)
                 .map_err(|error| format!("{physical}: {error}"))?;
@@ -929,7 +945,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         return Err(format!("{physical}: recurso fuera del contrato de generación").into());
     }
     for (name, entry) in definitions {
-        let definition: Definition = read_json(&mut archive, &entry)?;
+        let definition: Definition = read_json(archive, &entry)?;
         match definition.generator["type"].as_str() {
             Some("minecraft:flat") => validate_flat_generator(&definition.generator),
             Some("minecraft:noise") => validate_noise_generator(&definition.generator),
@@ -942,7 +958,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         }
         let properties = match types.remove(&definition.type_name) {
             Some(type_path) if vanilla || !definition.type_name.starts_with("minecraft:") => {
-                Some(read_json(&mut archive, &type_path)?)
+                Some(read_json(archive, &type_path)?)
             }
             None if vanilla => None,
             _ => return Err(format!(
@@ -962,7 +978,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
         if !name.starts_with("minecraft:") {
             return Err(format!("{path}: tipo de dimensión sin referencia").into());
         }
-        let height = VanillaDimensionHeight::parse(read_json(&mut archive, &path)?)
+        let height = VanillaDimensionHeight::parse(read_json(archive, &path)?)
             .map_err(|error| format!("{path}: {error}"))?;
         result.dimension_heights.insert(name, height);
     }
