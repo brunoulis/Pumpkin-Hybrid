@@ -86,6 +86,7 @@ pub(super) fn install(
                         preferred_biomes: "",
                     })
                 }
+                PlacementKind::DimensionOrigin => StructurePlacementType::DimensionOrigin,
             };
             let preferred_ring_biomes = placement
                 .preferred_biomes
@@ -95,7 +96,7 @@ pub(super) fn install(
             let set_data = StructureSet {
                 structures: structures.leak(),
                 placement: StructurePlacement {
-                    salt: placement.salt as u32,
+                    salt: placement.salt.unwrap_or(0) as u32,
                     frequency: placement.frequency,
                     frequency_reduction_method: placement.frequency_reduction_method.map(
                         |method| match method {

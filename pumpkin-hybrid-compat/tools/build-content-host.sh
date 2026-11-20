@@ -76,8 +76,9 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-crafting-recipe
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-timeline-registries.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-mushroom-trees.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-concentric-rings.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-dimension-origin.patch"
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
-    -p pumpkin-codegen -- item >&2
+    -p pumpkin-codegen -- item structures >&2
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build "${build_options[@]}" --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 if [[ $# == 1 ]]; then

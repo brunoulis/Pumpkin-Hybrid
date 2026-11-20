@@ -24,7 +24,7 @@ pub struct WeightedStructure {
 pub struct Placement {
     #[serde(rename = "type")]
     pub kind: PlacementKind,
-    pub salt: i64,
+    pub salt: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spacing: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,6 +49,8 @@ pub enum PlacementKind {
     RandomSpread,
     #[serde(rename = "minecraft:concentric_rings", alias = "concentric_rings")]
     ConcentricRings,
+    #[serde(rename = "minecraft:dimension_origin", alias = "dimension_origin")]
+    DimensionOrigin,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -127,8 +129,24 @@ impl FabricStructureSet {
                     return Err("campos de random_spread en concentric_rings".into());
                 }
             }
+            PlacementKind::DimensionOrigin => {
+                if placement.spacing.is_some()
+                    || placement.separation.is_some()
+                    || placement.spread_type.is_some()
+                    || placement.distance.is_some()
+                    || placement.spread.is_some()
+                    || placement.count.is_some()
+                    || placement.preferred_biomes.is_some()
+                    || placement.frequency.is_some()
+                    || placement.frequency_reduction_method.is_some()
+                    || placement.exclusion_zone.is_some()
+                {
+                    return Err("dimension_origin solo admite salt opcional".into());
+                }
+            }
         }
-        if (placement.salt as i32) < 0
+        if (placement.salt.is_none() && !matches!(placement.kind, PlacementKind::DimensionOrigin))
+            || placement.salt.is_some_and(|salt| (salt as i32) < 0)
             || placement
                 .frequency
                 .is_some_and(|f| !(0.0..=1.0).contains(&f))
@@ -163,6 +181,21 @@ impl FabricStructureSet {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_dimension_origin_without_grid_parameters() {
+        for placement in [
+            json!({"type":"minecraft:dimension_origin","salt":0}),
+            json!({"type":"minecraft:dimension_origin"}),
+        ] {
+            let set: FabricStructureSet = serde_json::from_value(json!({
+                "structures":[{"structure":"example:island","weight":1}],
+                "placement": placement
+            }))
+            .unwrap();
+            set.validate().unwrap();
+        }
+    }
 
     #[test]
     fn reads_concentric_rings_with_biome_lists_and_keeps_random_spread_serialization() {

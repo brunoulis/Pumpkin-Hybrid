@@ -1,0 +1,137 @@
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -258,17 +258,7 @@
+
+     #[must_use]
+     pub fn find_spawn_position(&self) -> pumpkin_util::math::position::BlockPos {
+-        if self.settings.spawn_target.is_empty() {
+-            return pumpkin_util::math::position::BlockPos::ZERO;
+-        }
+-        let mut sampler =
+-            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
+-                &self.base_router.multi_noise,
+-            );
+-        crate::biome::position_finder::SpawnFinder::find_spawn_position(
+-            self.settings.spawn_target,
+-            &mut sampler,
+-        )
++        spawn_position(self.settings, &self.base_router)
+     }
+
+     #[must_use]
+@@ -458,6 +448,18 @@
+                 );
+             }
+         }
++        if !settings.spawn_target.is_empty()
++            && structure_sets::all().enumerate().any(|(index, set)| {
++                enabled_structure_sets.contains(&index)
++                    && matches!(
++                        set.placement.placement_type,
++                        StructurePlacementType::DimensionOrigin
++                    )
++            })
++        {
++            let spawn = spawn_position(settings, &base_router);
++            global_structure_cache.dimension_origin = (spawn.0.x >> 4, spawn.0.z >> 4);
++        }
+
+         Self {
+             random_config,
+@@ -478,6 +480,22 @@
+             feature_order,
+         }
+     }
++}
++
++fn spawn_position(
++    settings: &NoiseSettings,
++    base_router: &ProtoNoiseRouters,
++) -> pumpkin_util::math::position::BlockPos {
++    if settings.spawn_target.is_empty() {
++        return pumpkin_util::math::position::BlockPos::ZERO;
++    }
++    let mut sampler = super::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
++        &base_router.multi_noise,
++    );
++    crate::biome::position_finder::SpawnFinder::find_spawn_position(
++        settings.spawn_target,
++        &mut sampler,
++    )
+ }
+
+ impl GeneratorInit for VanillaGenerator {
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -1849,6 +1849,12 @@
+                         &mut candidate_chunks,
+                     );
+                 }
++                StructurePlacementType::DimensionOrigin => {
++                    let (x, z) = global_cache.dimension_origin;
++                    if (x - chunk_x).abs() <= 8 && (z - chunk_z).abs() <= 8 {
++                        candidate_chunks.push((x, z));
++                    }
++                }
+             }
+
+             for &(candidate_chunk_x, candidate_chunk_z) in &candidate_chunks {
+diff --git a/crates/pumpkin-world/src/generation/structure/placement.rs b/crates/pumpkin-world/src/generation/structure/placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/placement.rs
+@@ -48,6 +48,7 @@
+     stronghold_job_started: Once,
+     stronghold_bounds: OnceLock<StrongholdRingBounds>,
+     dynamic_rings: FxHashMap<usize, Vec<(i32, i32)>>,
++    pub(crate) dimension_origin: (i32, i32),
+     /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z).
+     ///
+     /// A jigsaw structure's placement is fully determined by its start chunk and the
+@@ -88,6 +89,7 @@
+             stronghold_job_started: Once::new(),
+             stronghold_bounds: OnceLock::new(),
+             dynamic_rings: FxHashMap::default(),
++            dimension_origin: (0, 0),
+             structure_starts: OnceLock::new(),
+         }
+     }
+@@ -723,6 +725,9 @@
+         StructurePlacementType::ConcentricRings(placement) => {
+             global_cache.is_stronghold_chunk(calculator.seed, placement, chunk_x, chunk_z)
+         }
++        StructurePlacementType::DimensionOrigin => {
++            (chunk_x, chunk_z) == global_cache.dimension_origin
++        }
+     }
+ }
+
+diff --git a/tools/pumpkin-codegen/src/structures.rs b/tools/pumpkin-codegen/src/structures.rs
+--- a/tools/pumpkin-codegen/src/structures.rs
++++ b/tools/pumpkin-codegen/src/structures.rs
+@@ -71,6 +71,8 @@
+         /// Biome tag that ring placements must be located within.
+         preferred_biomes: String,
+     },
++    #[serde(rename = "minecraft:dimension_origin")]
++    DimensionOrigin,
+ }
+
+ /// Deserialized structure pool alias binding.
+@@ -278,6 +280,7 @@
+                     })
+                 ));
+             }
++            Self::DimensionOrigin => tokens.extend(quote!(StructurePlacementType::DimensionOrigin)),
+         }
+     }
+ }
+@@ -927,6 +930,7 @@
+         pub enum StructurePlacementType {
+             RandomSpread(RandomSpreadStructurePlacement),
+             ConcentricRings(ConcentricRingsStructurePlacement),
++            DimensionOrigin,
+         }
+
+         pub struct RandomSpreadStructurePlacement {
