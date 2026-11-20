@@ -1565,6 +1565,14 @@ mod tests {
                 .contains("sampling:ridge: parámetros de octavas"),
             "{error}"
         );
+        write(
+            "sampling.jar",
+            "noise_sampling",
+            &[(
+                "data/sampling/worldgen/noise/ridge.json",
+                r#"{"base_octave":-5,"base_amplitude":2,"octave_count":3,"amplitude_modifiers":[1,0,0.5]}"#,
+            )],
+        );
 
         let write_ridge = |source| {
             write(
@@ -1582,11 +1590,19 @@ mod tests {
                 {"location":5,"derivative":0,"value":2}
             ]}}"#,
         );
+        profile.resolve(scratch.path(), None, false).unwrap();
+        write_ridge(
+            r#"{"type":"minecraft:spline","spline":{"coordinate":"minecraft:y","points":[{"location":0.75,"derivative":0,"value":1},{"location":-0.6,"derivative":0,"value":2}]}}"#,
+        );
+        profile.resolve(scratch.path(), None, false).unwrap();
+        write_ridge(
+            r#"{"type":"minecraft:spline","spline":{"coordinate":"minecraft:y","points":[]}}"#,
+        );
         let error = profile.resolve(scratch.path(), None, false).err().unwrap();
         assert!(
             error
                 .to_string()
-                .contains("ubicaciones estrictamente crecientes"),
+                .contains("el spline requiere puntos finitos"),
             "{error}"
         );
         write_ridge(

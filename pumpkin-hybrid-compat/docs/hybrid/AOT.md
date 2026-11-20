@@ -886,7 +886,17 @@ El host toma del preset normal la referencia de ruido de cada dimensión vanilla
 
 Un JAR de prueba reemplazó `minecraft:nether` con densidad sólida y una regla de oro. El JAR aportó los ajustes y la regla de material. Fabric 26.3 y Pumpkin generaron y conservaron al reiniciar los 4.096 bloques de oro de la sección Y=64 a Y=79 del chunk (1, 1). Pumpkin ejecutó FreshGreeting desde caché sin JVM. En una copia del mundo, cambiar el nivel del mar impidió reabrir el guardado y conservó los SHA-256 de sus 20 archivos.
 
-El JAR completo de Amplified Nether supera la selección automática de `minecraft:nether`. El compilador aún rechaza las ubicaciones descendentes de las splines en `amplified_nether:math/sloped_cheese`.
+El JAR completo de Amplified Nether supera la selección automática de `minecraft:nether`.
+
+## Splines y ruido combinado de JARs Fabric
+
+El compilador conserva el orden de los puntos de las splines. El host usa la búsqueda de tramos de Minecraft, incluidas ubicaciones repetidas o fuera de orden. El operador `old_blended_noise` valida los cinco parámetros del codec y usa el muestreador de terreno de Pumpkin. [Parche del host aislado](experiments/fabric-spline-order.patch)
+
+Un JAR de prueba incluía una spline de puntos fuera de orden y el recurso intacto `base_3d_noise.json` de Amplified Nether 1.3.0. Con semilla 20261119, Fabric 26.3 y Pumpkin coincidieron en las posiciones de 12.288 bloques sólidos de la spline y 4.744 del ruido. La muestra se tomó del chunk (1, 1) de cada dimensión, entre Y=−32 e Y=47. Ambos resultados se conservaron al reiniciar. Pumpkin reutilizó FreshGreeting desde caché con `PATH` vacío y sin JVM.
+
+Durante la primera solicitud de ambos chunks, el proceso Fabric registró 722 MiB de RSS y 11,65 s de CPU. El host Pumpkin de desarrollo registró 174 MiB y 53,83 s de CPU. El ensayo usó cuatro workers Rayon y Java con `ActiveProcessorCount=4`. Cada medición corresponde a una ejecución.
+
+El inventario del JAR completo supera `amplified_nether:math/sloped_cheese` y `amplified_nether:math/base_3d_noise`. En el siguiente paso, los ajustes del Nether requieren la condición de material `minecraft:y_above`.
 
 ## Metadatos de visores de mapas en JARs Fabric
 

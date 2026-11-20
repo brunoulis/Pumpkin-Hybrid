@@ -1,0 +1,55 @@
+diff --git a/crates/pumpkin-world/src/generation/noise/router/density_function/spline.rs b/crates/pumpkin-world/src/generation/noise/router/density_function/spline.rs
+--- a/crates/pumpkin-world/src/generation/noise/router/density_function/spline.rs
++++ b/crates/pumpkin-world/src/generation/noise/router/density_function/spline.rs
+@@ -117,7 +117,19 @@
+             let location = location_of(*location_function_index);
+
+             let n = points.len();
+-            let index_greater_than_x = points.partition_point(|p| location >= p.location);
++            // Minecraft's search also defines the result for points stored out of order.
++            let mut index_greater_than_x = 0;
++            let mut remaining = n;
++            while remaining != 0 {
++                let half = remaining / 2;
++                let mid = index_greater_than_x + half;
++                if location < points[mid].location {
++                    remaining = half;
++                } else {
++                    index_greater_than_x = mid + 1;
++                    remaining -= half + 1;
++                }
++            }
+
+             if index_greater_than_x == 0 {
+                 let point = &points[0];
+@@ -243,3 +255,30 @@
+         self.max_value
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn preserves_the_java_interval_for_unsorted_control_points() {
++        static VALUES: [SplineRepr; 5] = [
++            SplineRepr::Fixed { value: 0.0 },
++            SplineRepr::Fixed { value: 1.0 },
++            SplineRepr::Fixed { value: 2.0 },
++            SplineRepr::Fixed { value: 3.0 },
++            SplineRepr::Fixed { value: 4.0 },
++        ];
++        let locations = [-3.0, -2.0, -1.0, 1.0, -0.5];
++        let points = Box::leak(Box::new(std::array::from_fn::<_, 5, _>(|index| SplinePoint {
++            location: locations[index],
++            derivative: 0.0,
++            value: &VALUES[index],
++        })));
++        let spline = SplineRepr::Standard {
++            location_function_index: 0,
++            points,
++        };
++        assert_eq!(sample_spline_with(&spline, &mut |_| 0.0), 4.0);
++    }
++}

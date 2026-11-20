@@ -502,6 +502,16 @@ pub enum SplineValue {
     Curve(Spline),
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OldBlendedNoise {
+    pub xz_scale: f64,
+    pub y_scale: f64,
+    pub xz_factor: f64,
+    pub y_factor: f64,
+    pub smear_scale_multiplier: f64,
+}
+
 pub enum DensityNode {
     Constant(f32),
     Gradient(Gradient),
@@ -540,6 +550,7 @@ pub enum DensityNode {
         y_scale: f64,
         shifts: Option<[usize; 3]>,
     },
+    OldBlendedNoise(OldBlendedNoise),
     Cache(usize),
     Spline(Spline),
     DistanceToPoint {
@@ -821,6 +832,22 @@ impl<'a> DensityCompiler<'a> {
                     shifts,
                 }
             }
+            SpecialOperator::OldBlendedNoise(noise) => {
+                for (field, value) in [
+                    ("xz_scale", noise.xz_scale),
+                    ("y_scale", noise.y_scale),
+                    ("xz_factor", noise.xz_factor),
+                    ("y_factor", noise.y_factor),
+                ] {
+                    if !(0.001..=1000.0).contains(&value) {
+                        return Err(format!("{field} fuera de 0.001..=1000").into());
+                    }
+                }
+                if !(1.0..=8.0).contains(&noise.smear_scale_multiplier) {
+                    return Err("smear_scale_multiplier fuera de 1..=8".into());
+                }
+                Node::OldBlendedNoise(noise)
+            }
             SpecialOperator::BlendDensity { input } => {
                 Node::BlendDensity(self.compile(&input, depth)?)
             }
@@ -860,13 +887,8 @@ impl<'a> DensityCompiler<'a> {
             || points
                 .iter()
                 .any(|point| !point.location.is_finite() || !point.derivative.is_finite())
-            || points
-                .windows(2)
-                .any(|pair| pair[0].location >= pair[1].location)
         {
-            return Err(
-                "el spline requiere puntos finitos con ubicaciones estrictamente crecientes".into(),
-            );
+            return Err("el spline requiere puntos finitos".into());
         }
         let coordinate = self.compile(&coordinate, depth + 1)?;
         let points = points
@@ -922,6 +944,7 @@ enum SpecialOperator {
         shift_y: Option<Value>,
         shift_z: Option<Value>,
     },
+    OldBlendedNoise(OldBlendedNoise),
     BlendDensity {
         input: Value,
     },
@@ -945,6 +968,31 @@ enum SpecialOperator {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn accepts_the_nether_blended_noise_parameters_and_enforces_the_codec_ranges() {
+        let registry = NoiseRegistry::default();
+        let source = json!({
+            "type":"minecraft:old_blended_noise", "xz_scale":0.25, "y_scale":0.375,
+            "xz_factor":80.0, "y_factor":60.0, "smear_scale_multiplier":8.0
+        });
+        DensityCompiler::new(&registry).compile(&source, 0).unwrap();
+        for (field, outside) in [
+            ("y_factor", 0.0),
+            ("xz_scale", 1001.0),
+            ("smear_scale_multiplier", 8.1),
+        ] {
+            let mut invalid = source.clone();
+            invalid[field] = json!(outside);
+            assert!(
+                DensityCompiler::new(&registry)
+                    .compile(&invalid, 0)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(field)
+            );
+        }
+    }
 
     #[test]
     fn fingerprints_the_surface_and_exclusion_functions_of_an_aquifer() {

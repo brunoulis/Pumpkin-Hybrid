@@ -4,8 +4,9 @@ use pumpkin_data::{
     noise_router::{
         Axis, BaseMultiNoiseRouter, BaseNoiseFunctionComponent as Component, BaseNoiseRouter,
         BaseNoiseRouters, BaseSurfaceEstimator, BaseVeinRouter, BinaryData, BinaryOperation,
-        ClampData, DistanceMetric, DistanceToPointData, GradientData, NoiseData, RangeChoiceData,
-        ShiftedNoiseData, SplinePoint, SplineRepr, Tiling, UnaryData, UnaryOperation, WrapperType,
+        ClampData, DistanceMetric, DistanceToPointData, GradientData, InterpolatedNoiseSamplerData,
+        NoiseData, RangeChoiceData, ShiftedNoiseData, SplinePoint, SplineRepr, Tiling, UnaryData,
+        UnaryOperation, WrapperType,
     },
     noise_settings::{GenerationShapeConfig, NoiseSettings},
 };
@@ -338,6 +339,15 @@ fn lower_stack(
                     }
                 }
             }
+            DensityNode::OldBlendedNoise(noise) => Component::InterpolatedNoiseSampler {
+                data: Box::leak(Box::new(InterpolatedNoiseSamplerData {
+                    xz_scale: noise.xz_scale,
+                    y_scale: noise.y_scale,
+                    xz_factor: noise.xz_factor,
+                    y_factor: noise.y_factor,
+                    smear_scale_multiplier: noise.smear_scale_multiplier,
+                })),
+            },
             DensityNode::Cache(input_index) => Component::Wrapper {
                 input_index,
                 wrapper: WrapperType::Cache,
