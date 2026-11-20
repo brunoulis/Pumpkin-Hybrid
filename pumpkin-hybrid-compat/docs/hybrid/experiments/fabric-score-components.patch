@@ -1,0 +1,335 @@
+diff --git a/crates/pumpkin-command/src/argument_types/component.rs b/crates/pumpkin-command/src/argument_types/component.rs
+--- a/crates/pumpkin-command/src/argument_types/component.rs
++++ b/crates/pumpkin-command/src/argument_types/component.rs
+@@ -5,8 +5,8 @@
+ use crate::context::command_context::CommandContext;
+ use crate::errors::command_syntax_error::CommandSyntaxError;
+ use crate::errors::error_types::CommandErrorType;
+-use crate::string_reader::StringReader;
+ use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
++use crate::{snbt::SnbtParser, string_reader::StringReader};
+
+ pub const ERROR_INVALID_JSON: CommandErrorType<1> = CommandErrorType::new(
+     translation::java::ARGUMENT_COMPONENT_INVALID,
+@@ -24,6 +24,16 @@
+         if let Ok(comp) = serde_json::from_str::<TextComponent>(remaining) {
+             reader.set_cursor(reader.string().len());
+             return Ok(comp);
++        }
++
++        if matches!(reader.peek(), Some('{' | '[')) {
++            let start = reader.cursor();
++            if let Ok(tag) = SnbtParser::parse_for_commands(reader)
++                && let Ok(component) = TextComponent::try_from_nbt(&tag)
++            {
++                return Ok(component);
++            }
++            reader.set_cursor(start);
+         }
+
+         let s = reader.read_string()?;
+diff --git a/crates/pumpkin-core/src/command/commands/tellraw.rs b/crates/pumpkin-core/src/command/commands/tellraw.rs
+--- a/crates/pumpkin-core/src/command/commands/tellraw.rs
++++ b/crates/pumpkin-core/src/command/commands/tellraw.rs
+@@ -18,8 +18,19 @@
+         let targets = EntityArgumentType::get_players(context, "targets")?;
+         let text = ComponentArgumentType::get(context, "message")?;
+
++        let needs_resolution = super::super::score_text::needs_resolution(&text.0);
+         for target in &targets {
+-            target.send_system_message(&text);
++            let resolved = needs_resolution
++                .then(|| {
++                    super::super::score_text::resolve(
++                        text.clone(),
++                        &context.source,
++                        target.as_ref(),
++                    )
++                })
++                .transpose()?;
++            let text = resolved.as_ref().unwrap_or(&text);
++            target.send_system_message(text);
+         }
+
+         Ok(targets.len() as i32)
+diff --git a/crates/pumpkin-core/src/command/commands/title.rs b/crates/pumpkin-core/src/command/commands/title.rs
+--- a/crates/pumpkin-core/src/command/commands/title.rs
++++ b/crates/pumpkin-core/src/command/commands/title.rs
+@@ -60,8 +60,19 @@
+         let text = ComponentArgumentType::get(context, "title")?;
+         let mode = self.0;
+
++        let needs_resolution = super::super::score_text::needs_resolution(&text.0);
+         for target in &targets {
+-            target.show_title(&text, &mode);
++            let resolved = needs_resolution
++                .then(|| {
++                    super::super::score_text::resolve(
++                        text.clone(),
++                        &context.source,
++                        target.as_ref(),
++                    )
++                })
++                .transpose()?;
++            let text = resolved.as_ref().unwrap_or(&text);
++            target.show_title(text, &mode);
+         }
+
+         let mode_name = format!("{mode:?}").to_lowercase();
+diff --git a/crates/pumpkin-core/src/command/mod.rs b/crates/pumpkin-core/src/command/mod.rs
+--- a/crates/pumpkin-core/src/command/mod.rs
++++ b/crates/pumpkin-core/src/command/mod.rs
+@@ -31,6 +31,7 @@
+ pub mod commands;
+ pub mod context;
+ pub mod node;
++mod score_text;
+
+ pub mod dispatcher {
+     pub use pumpkin_command::dispatcher::*;
+diff --git a/crates/pumpkin-core/src/command/score_text.rs b/crates/pumpkin-core/src/command/score_text.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-core/src/command/score_text.rs
+@@ -0,0 +1,122 @@
++use pumpkin_protocol::NumberFormat;
++use pumpkin_util::text::{
++    ScoreContent, TextComponent, TextComponentBase, TextContent, hover::HoverEvent,
++};
++
++use super::{
++    CommandSource,
++    argument_types::{
++        entity::NOT_SINGLE_ENTITY_ERROR_TYPE, entity_selector::parser::EntitySelectorParser,
++    },
++    errors::command_syntax_error::CommandSyntaxError,
++    string_reader::StringReader,
++};
++use crate::entity::EntityBase;
++
++pub(super) fn needs_resolution(component: &TextComponentBase) -> bool {
++    match &*component.content {
++        TextContent::Score { .. } => return true,
++        TextContent::Translate { with, .. } | TextContent::Custom { with, .. }
++            if with.iter().any(needs_resolution) =>
++        {
++            return true;
++        }
++        _ => {}
++    }
++    matches!(&component.style.hover_event, Some(HoverEvent::ShowText { value })
++        if value.iter().any(needs_resolution))
++        || component.extra.iter().any(needs_resolution)
++}
++
++pub(super) fn resolve(
++    mut component: TextComponent,
++    source: &CommandSource,
++    recipient: &dyn EntityBase,
++) -> Result<TextComponent, CommandSyntaxError> {
++    resolve_node(&mut component.0, source, recipient, 0)?;
++    Ok(component)
++}
++
++fn resolve_node(
++    node: &mut TextComponentBase,
++    source: &CommandSource,
++    recipient: &dyn EntityBase,
++    depth: u8,
++) -> Result<(), CommandSyntaxError> {
++    if depth > 100 {
++        return Ok(());
++    }
++    for child in &mut node.extra {
++        resolve_node(child, source, recipient, depth + 1)?;
++    }
++    if let Some(HoverEvent::ShowText { value }) = &mut node.style.hover_event {
++        for child in value {
++            resolve_node(child, source, recipient, depth + 1)?;
++        }
++    }
++    match &mut *node.content {
++        TextContent::Score { score } => {
++            let mut value = score_text(score, source, recipient)?.0;
++            *value.style = std::mem::take(&mut *node.style).over(*value.style);
++            value.extra.append(&mut node.extra);
++            *node = value;
++        }
++        TextContent::Translate { with, .. } | TextContent::Custom { with, .. } => {
++            for child in with {
++                resolve_node(child, source, recipient, depth + 1)?;
++            }
++        }
++        _ => {}
++    }
++    Ok(())
++}
++
++fn score_text(
++    score: &ScoreContent,
++    source: &CommandSource,
++    recipient: &dyn EntityBase,
++) -> Result<TextComponent, CommandSyntaxError> {
++    let holder = if score.name == "*" {
++        recipient.get_scoreboard_name()
++    } else {
++        let mut reader = StringReader::new(&score.name);
++        match EntitySelectorParser::new(&mut reader, true).parse_and_consume() {
++            Ok(selector) if reader.remaining_part().is_empty() => {
++                match selector.find_entities(source)?.as_slice() {
++                    [entity] => entity.get_scoreboard_name(),
++                    [] => selector
++                        .entity_uuid
++                        .and_then(|uuid| source.server.as_ref()?.get_player_by_uuid(uuid))
++                        .map_or_else(|| score.name.clone(), |player| player.get_scoreboard_name()),
++                    _ => return Err(NOT_SINGLE_ENTITY_ERROR_TYPE.create_without_context()),
++                }
++            }
++            _ => score.name.clone(),
++        }
++    };
++    let board = source
++        .world()
++        .scoreboard
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    let Some(value) = board.get_score(&holder, &score.objective) else {
++        return Ok(TextComponent::empty());
++    };
++    let format = value.number_format.as_ref().or_else(|| {
++        board
++            .get_objective(&score.objective)?
++            .number_format
++            .as_ref()
++    });
++    let text = match format {
++        Some(NumberFormat::Blank) => TextComponent::empty(),
++        Some(NumberFormat::Fixed(text)) => text.clone(),
++        Some(NumberFormat::Styled(style)) => {
++            let mut text = TextComponent::text(value.value.0.to_string());
++            *text.0.style = style.clone();
++            text
++        }
++        None => TextComponent::text(value.value.0.to_string()),
++    };
++    Ok(text)
++}
+diff --git a/crates/pumpkin-util/src/text/legacy.rs b/crates/pumpkin-util/src/text/legacy.rs
+--- a/crates/pumpkin-util/src/text/legacy.rs
++++ b/crates/pumpkin-util/src/text/legacy.rs
+@@ -278,6 +278,7 @@
+                 ));
+             }
+             TextContent::EntityNames { selector, .. } => text.push_str(selector),
++            TextContent::Score { .. } => {}
+             TextContent::Keybind { keybind } => text.push_str(keybind),
+             TextContent::Custom { key, with, .. } => {
+                 text.push_str(&get_translation_text(key.clone(), locale, with.clone()));
+diff --git a/crates/pumpkin-util/src/text/mod.rs b/crates/pumpkin-util/src/text/mod.rs
+--- a/crates/pumpkin-util/src/text/mod.rs
++++ b/crates/pumpkin-util/src/text/mod.rs
+@@ -93,6 +93,12 @@
+                     compound.put_list("with", list);
+                 }
+             }
++            TextContent::Score { score } => {
++                let mut value = pumpkin_nbt::NbtCompound::new();
++                value.put_string("name", score.name.clone());
++                value.put_string("objective", score.objective.clone());
++                compound.put_compound("score", value);
++            }
+             TextContent::EntityNames {
+                 selector,
+                 separator,
+@@ -448,6 +454,9 @@
+                         .collect();
+                     map.insert("with".to_string(), serde_json::Value::Array(list));
+                 }
++            }
++            TextContent::Score { score } => {
++                map.insert("score".to_owned(), serde_json::json!(score));
+             }
+             TextContent::EntityNames {
+                 selector,
+@@ -1001,6 +1010,7 @@
+                 selector,
+                 separator: _,
+             } => selector.into_owned(),
++            TextContent::Score { .. } => String::new(),
+             TextContent::Keybind { keybind } => keybind.into_owned(),
+             TextContent::Custom { key, with, .. } => translation_to_pretty(key, Locale::EnUs, with),
+             TextContent::PlayerSprite { ref profile, .. } => profile
+@@ -1055,6 +1065,7 @@
+                 let _ = write!(text, "%{key}");
+             }
+             TextContent::EntityNames { selector, .. } => text.push_str(selector),
++            TextContent::Score { .. } => {}
+             TextContent::Keybind { keybind } => text.push_str(keybind),
+             TextContent::Custom { key, .. } => {
+                 let _ = write!(text, "%{key}");
+@@ -1120,6 +1131,7 @@
+                 text.push_str(&get_translation_text(key.to_string(), locale, with.clone()));
+             }
+             TextContent::EntityNames { selector, .. } => text.push_str(selector),
++            TextContent::Score { .. } => {}
+             TextContent::Keybind { keybind } => text.push_str(keybind),
+             TextContent::Custom { key, with, .. } => {
+                 text.push_str(&get_translation_text(key.clone(), locale, with.clone()));
+@@ -1165,6 +1177,7 @@
+                 selector,
+                 separator: _,
+             } => selector.into_owned(),
++            TextContent::Score { .. } => String::new(),
+             TextContent::Keybind { keybind } => keybind.into_owned(),
+             TextContent::Custom { key, with, .. } => get_translation_text(key, locale, with),
+             TextContent::PlayerSprite { profile, .. } => profile
+@@ -2123,6 +2136,12 @@
+     }
+ }
+
++#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
++pub struct ScoreContent {
++    pub name: String,
++    pub objective: String,
++}
++
+ /// The content type of the text component.
+ #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+ #[serde(untagged)]
+@@ -2144,6 +2163,8 @@
+         )]
+         with: Vec<TextComponentBase>,
+     },
++    /// A scoreboard value resolved by the command source.
++    Score { score: ScoreContent },
+     /// Displays the name of one or more entities found by a selector.
+     EntityNames {
+         /// The entity selector string (e.g., "@e[type=pig]").
+diff --git a/crates/pumpkin-util/src/text/style.rs b/crates/pumpkin-util/src/text/style.rs
+--- a/crates/pumpkin-util/src/text/style.rs
++++ b/crates/pumpkin-util/src/text/style.rs
+@@ -69,6 +69,24 @@
+ }
+
+ impl Style {
++    /// Applies the explicit values in this style over a base style.
++    #[must_use]
++    pub fn over(self, base: Self) -> Self {
++        Self {
++            color: self.color.or(base.color),
++            bold: self.bold.or(base.bold),
++            italic: self.italic.or(base.italic),
++            underlined: self.underlined.or(base.underlined),
++            strikethrough: self.strikethrough.or(base.strikethrough),
++            obfuscated: self.obfuscated.or(base.obfuscated),
++            insertion: self.insertion.or(base.insertion),
++            click_event: self.click_event.or(base.click_event),
++            hover_event: self.hover_event.or(base.hover_event),
++            font: self.font.or(base.font),
++            shadow_color: self.shadow_color.or(base.shadow_color),
++        }
++    }
++
+     /// Returns `true` if no styling options are set.
+     #[must_use]
+     pub const fn is_empty(&self) -> bool {

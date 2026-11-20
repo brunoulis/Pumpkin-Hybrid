@@ -1420,7 +1420,13 @@ El host carga `world/data/minecraft/scoreboard.dat` antes de las funciones del d
 
 Pumpkin guardó el minuto acumulado y la puntuación de desconexión de Join Play Time. El mismo cliente volvió a entrar después de reiniciar con `PATH` vacío. El JAR eliminó la puntuación de desconexión y conservó el minuto. El servidor reutilizó el módulo Bukkit sin JVM.
 
-Un marcador creado en Fabric 26.3 se abrió en Pumpkin, donde un comando ejecutado en el End cambió un valor de −29 a −27. Se verificaron el autoguardado, el reintento tras un fallo de escritura de `/save-all` y el rechazo de un archivo ilegible. Fabric volvió a abrir el marcador de Pumpkin, leyó −27 y encontró el equipo guardado. Una comparación NBT verificó los formatos de número, los colores, el nombre del titular, el objetivo de la barra lateral, el estado de un objetivo `trigger`, el texto alternativo de una traducción y un componente `score`. El formato de disco conserva `display_auto_update`, las reglas de visibilidad y los componentes que dependen del contexto. La visualización de esos componentes y el comportamiento de `display_auto_update` quedan pendientes.
+Un marcador creado en Fabric 26.3 se abrió en Pumpkin, donde un comando ejecutado en el End cambió un valor de −29 a −27. Se verificaron el autoguardado, el reintento tras un fallo de escritura de `/save-all` y el rechazo de un archivo ilegible. Fabric volvió a abrir el marcador de Pumpkin, leyó −27 y encontró el equipo guardado. Una comparación NBT verificó los formatos de número, los colores, el nombre del titular, el objetivo de la barra lateral, el estado de un objetivo `trigger`, el texto alternativo de una traducción y un componente `score`. El formato de disco conserva `display_auto_update`, las reglas de visibilidad y los componentes que dependen del contexto. El comportamiento de `display_auto_update` queda pendiente.
+
+### Puntuaciones en títulos y mensajes
+
+`/title` y `/tellraw` resuelven los componentes `score` usando el origen del comando para los selectores y el destinatario para `*`. Una puntuación ausente aporta texto vacío. Se respeta el formato del titular y, en su ausencia, el del objetivo. [Parche del host aislado](experiments/fabric-score-components.patch)
+
+Un cliente Fabric 26.3 registró los paquetes de título y subtítulo al volver a entrar tras reiniciar. Con el mismo JAR publicado de Join Play Time, Fabric y Pumpkin enviaron `Welcome back!` y `0d 0h 1m`. En una prueba adicional con un comando originado en el End, ambos enviaron `Scores -7/3/end` al leer un titular literal, el destinatario y una puntuación ausente. Con SNBT, el estilo explícito del título prevaleció sobre el formato fijo guardado, el sufijo heredó el color y `/tellraw` resolvió el nombre del jugador en minúsculas. Pumpkin reabrió el mundo con la caché nativa de SimpleJoinMessages, `PATH` vacío y sin JVM en el servidor.
 
 ## Generación automática de portales de retorno
 
