@@ -18,7 +18,7 @@ use pumpkin_util::text::TextComponent;
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -58,7 +58,11 @@ impl PilotLoader {
         }
     }
 
-    pub(super) fn bukkit(jar: PathBuf, cache: &Path) -> CompatResult<Self> {
+    pub(super) fn bukkit(
+        jar: PathBuf,
+        cache: &Path,
+        announcements: &Arc<BukkitAnnouncements>,
+    ) -> CompatResult<Self> {
         let module = prepare_bukkit(&jar, cache)
             .map_err(|error| format!("AOT Bukkit en {}: {error}", jar.display()))?;
         let descriptor = &module.descriptor;
@@ -71,7 +75,10 @@ impl PilotLoader {
         Ok(Self::new(
             jar,
             vec![(module.module.clone(), module.cache_hit)],
-            Arc::new(BukkitMessages(Arc::new(module))),
+            Arc::new(BukkitMessages {
+                module: Arc::new(module),
+                announcements: announcements.clone(),
+            }),
             identity,
         ))
     }
@@ -161,24 +168,21 @@ impl PluginLoader for PilotLoader {
     }
 }
 
-struct BukkitMessages(Arc<PreparedBukkit>);
+struct BukkitMessages {
+    module: Arc<PreparedBukkit>,
+    announcements: Arc<BukkitAnnouncements>,
+}
 
 impl Plugin for BukkitMessages {
-    fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
+    fn on_load(&self, _context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let callbacks = Arc::new(BukkitMessages(self.0.clone()));
-            context.register_event::<PlayerJoinEvent, _>(
-                callbacks.clone(),
-                self.priority(BukkitEvent::Join),
-                true,
-            );
-            context.register_event::<PlayerLeaveEvent, _>(
-                callbacks,
-                self.priority(BukkitEvent::Quit),
-                true,
-            );
-            if let Some(message) = self.0.enable_log() {
-                tracing::info!("[{}] {message}", self.0.descriptor.name);
+            self.announcements
+                .plugins
+                .write()
+                .unwrap()
+                .push(self.module.clone());
+            if let Some(message) = self.module.enable_log() {
+                tracing::info!("[{}] {message}", self.module.descriptor.name);
             }
             Ok(())
         })
@@ -186,48 +190,78 @@ impl Plugin for BukkitMessages {
 
     fn on_unload(&self, _context: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            if let Some(message) = self.0.disable_log() {
-                tracing::info!("[{}] {message}", self.0.descriptor.name);
+            self.announcements
+                .plugins
+                .write()
+                .unwrap()
+                .retain(|plugin| !Arc::ptr_eq(plugin, &self.module));
+            if let Some(message) = self.module.disable_log() {
+                tracing::info!("[{}] {message}", self.module.descriptor.name);
             }
             Ok(())
         })
     }
 }
 
-impl BukkitMessages {
-    fn priority(&self, event: BukkitEvent) -> EventPriority {
-        match self.0.priority(event) {
-            BukkitPriority::Normal => EventPriority::Normal,
-            BukkitPriority::Highest => EventPriority::Highest,
-        }
+#[derive(Default)]
+pub(super) struct BukkitAnnouncements {
+    plugins: RwLock<Vec<Arc<PreparedBukkit>>>,
+}
+
+impl BukkitAnnouncements {
+    pub(super) fn register(self: &Arc<Self>, server: &Server) {
+        server.plugin_manager.register::<PlayerJoinEvent, _>(
+            self.clone(),
+            EventPriority::Normal,
+            true,
+        );
+        server.plugin_manager.register::<PlayerLeaveEvent, _>(
+            self.clone(),
+            EventPriority::Normal,
+            true,
+        );
     }
 
-    fn update_announcement(
+    fn update(
         &self,
         event: BukkitEvent,
         username: &str,
         message: &mut TextComponent,
         cancelled: &mut bool,
     ) {
-        match self.0.announcement(event, username) {
-            Ok(BukkitAnnouncement::Keep) => {}
-            Ok(BukkitAnnouncement::Suppress) => *cancelled = true,
-            Ok(BukkitAnnouncement::Replace(text)) => {
-                *message = TextComponent::from_legacy_string(&text);
+        // Bukkit setters update a nullable message. Only the final setter can suppress it.
+        let plugins = self.plugins.read().unwrap();
+        let mut announcement = BukkitAnnouncement::Keep;
+        for priority in [BukkitPriority::Normal, BukkitPriority::Highest] {
+            for plugin in plugins
+                .iter()
+                .filter(|plugin| plugin.priority(event) == priority)
+            {
+                match plugin.announcement(event, username) {
+                    Ok(BukkitAnnouncement::Keep) => {}
+                    Ok(effect) => announcement = effect,
+                    Err(error) => tracing::error!("Error de ejecución Bukkit AOT: {error}"),
+                }
             }
-            Err(error) => tracing::error!("Error de ejecución Bukkit AOT: {error}"),
+        }
+        match announcement {
+            BukkitAnnouncement::Keep => {}
+            BukkitAnnouncement::Suppress => *cancelled = true,
+            BukkitAnnouncement::Replace(text) => {
+                *message = TextComponent::from_legacy_string(&text)
+            }
         }
     }
 }
 
-impl EventHandler<PlayerJoinEvent> for BukkitMessages {
+impl EventHandler<PlayerJoinEvent> for BukkitAnnouncements {
     fn handle_blocking<'a>(
         &'a self,
         _server: &'a Arc<Server>,
         event: &'a mut PlayerJoinEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            self.update_announcement(
+            self.update(
                 BukkitEvent::Join,
                 &event.player.gameprofile.name,
                 &mut event.join_message,
@@ -237,14 +271,14 @@ impl EventHandler<PlayerJoinEvent> for BukkitMessages {
     }
 }
 
-impl EventHandler<PlayerLeaveEvent> for BukkitMessages {
+impl EventHandler<PlayerLeaveEvent> for BukkitAnnouncements {
     fn handle_blocking<'a>(
         &'a self,
         _server: &'a Arc<Server>,
         event: &'a mut PlayerLeaveEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            self.update_announcement(
+            self.update(
                 BukkitEvent::Quit,
                 &event.player.gameprofile.name,
                 &mut event.leave_message,

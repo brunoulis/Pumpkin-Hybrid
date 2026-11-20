@@ -28,13 +28,15 @@ use std::{
 };
 
 use super::{
-    add_pot, aot_plugins::PilotLoader, dimensions::LoadedDimensions, fixture_stack,
-    load_test_chunk, place_pot, write_fixture_pot,
+    add_pot,
+    aot_plugins::{BukkitAnnouncements, PilotLoader},
+    dimensions::LoadedDimensions,
+    fixture_stack, load_test_chunk, place_pot, write_fixture_pot,
 };
 
 pub struct Extensions {
     pub has_cooking_pot: bool,
-    pub bukkit: Option<PathBuf>,
+    pub bukkit: Vec<PathBuf>,
     pub clumps: Option<PathBuf>,
     pub blocker: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
@@ -385,8 +387,10 @@ pub async fn run(
         check_enabled(loader.name())?;
         loaders.push(Arc::new(loader));
     }
-    if let Some(jar) = extensions.bukkit {
-        let loader = PilotLoader::bukkit(jar.canonicalize()?, cache)?;
+    let has_bukkit = !extensions.bukkit.is_empty();
+    let announcements = Arc::new(BukkitAnnouncements::default());
+    for jar in extensions.bukkit {
+        let loader = PilotLoader::bukkit(jar.canonicalize()?, cache, &announcements)?;
         check_enabled(loader.name())?;
         loaders.push(Arc::new(loader));
     }
@@ -468,6 +472,9 @@ pub async fn run(
         true,
     )
     .await?;
+    if has_bukkit {
+        announcements.register(&app.server);
+    }
     for loader in loaders {
         loader.activate(&app).await?;
     }

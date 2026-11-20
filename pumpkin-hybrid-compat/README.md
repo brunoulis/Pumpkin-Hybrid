@@ -29,7 +29,7 @@ Para empezar una partida con una selección propia, crea un directorio de instan
 
 `run-content-aot` abre los JAR admitidos, comprueba su SHA-256 dentro del proceso, prepara automáticamente sus módulos nativos antes de cargar el mundo y reutiliza los ELF validados de `.aot-cache/`. La recarga con caché completa funciona con `PATH` vacío. La cobertura depende de los contratos documentados para cada extensión de Minecraft 26.3. [Alcance del perfil](docs/hybrid/ROADMAP.md#3-compatibilidad-incremental)
 
-Si tienes varios plugins de anuncios en `plugins/`, elige el de la partida con `--bukkit plugins/NoJoinLeaveMessages.jar` al ejecutar `run-content-aot`. También puedes indicar así otro JAR de anuncios cuyo bytecode cumpla el perfil. [Plugins probados y alcance](docs/hybrid/AOT.md#descubrimiento-de-plugins-bukkit-por-descriptor)
+Coloca en `plugins/` los JAR Bukkit de anuncios que quieras activar. El lanzador comprueba sus nombres y bytecode, y ejecuta los callbacks admitidos por prioridad Bukkit. Puedes seleccionar un único JAR de anuncios con `--bukkit plugins/NoJoinLeaveMessages.jar`. CommandBlocker se detecta por separado. [Plugins probados y alcance](docs/hybrid/AOT.md#varios-plugins-bukkit-en-una-instancia-fabric)
 
 Para añadir CommandBlocker 1.7.2 al mismo perfil, ejecuta `prepare-content-aot .local/content-instance --command-blocker`. El lanzador detecta el JAR al arrancar, también si lo has renombrado. Edita `plugins/CommandBlocker/config.yml` para configurar las reglas. La configuración de demostración bloquea `/msg`, `/tell` y `/w` para jugadores sin permiso de excepción. [Prueba con ambos plugins](docs/hybrid/AOT.md#commandblocker-junto-a-los-tres-mods-fabric)
 
@@ -65,7 +65,7 @@ Conecta un cliente Minecraft Java 26.3 a `127.0.0.1:25595`. El mod añade un com
 
 ## Comandos de mods Fabric
 
-Copia a `mods/` un JAR Fabric compatible que registre su comando con `CommandRegistrationCallback`. `check-content-aot` comprueba el descriptor y el bytecode. `run-content-aot` prepara la caché y activa el comando junto con los plugins de la instancia. El perfil admite una cadena de hasta 16 argumentos enteros, permisos de nivel de Minecraft y comandos que consultan, colocan o sustituyen condicionalmente un bloque vanilla en un chunk cargado. Puedes usar el cliente estándar de Minecraft Java 26.3. [Patrón de bytecode y pruebas](docs/hybrid/AOT.md#comandos-fabric-reconocidos-por-bytecode)
+Copia a `mods/` un JAR Fabric compatible que registre su comando con `CommandRegistrationCallback`. `check-content-aot` comprueba el descriptor y el bytecode. `run-content-aot` prepara la caché y activa el comando junto con los plugins de la instancia. El perfil admite ramas con hasta 16 argumentos enteros por ruta, permisos de nivel de Minecraft y comandos que consultan, colocan o sustituyen condicionalmente un bloque vanilla en un chunk cargado. Puedes usar el cliente estándar de Minecraft Java 26.3. [Patrón de bytecode y pruebas](docs/hybrid/AOT.md#comandos-fabric-reconocidos-por-bytecode)
 
 Simple Playtime Command 1.1.0 se instala copiando su JAR Fabric 26.3 a `mods/`. El comando `/playtime` está disponible para los jugadores desde el arranque y lee su tiempo de juego guardado. [JAR publicado](https://modrinth.com/mod/simple-playtime-command/version/PxrVrsA8) · [Prueba comparativa](docs/hybrid/AOT.md#simple-playtime-command-desde-el-jar-publicado)
 

@@ -161,13 +161,15 @@ fn execute() -> Result<()> {
                 ("Farmer’s Delight", &plan.pot),
                 ("Tech Reborn", &plan.tech_reborn),
                 ("Clumps", &plan.clumps),
-                ("Bukkit", &plan.plugin),
                 ("Random Items Command", &plan.random_item),
                 ("Every Mining Dimension", &plan.mining),
             ] {
                 if let Some(path) = path {
                     println!("{role}  {}", path.display());
                 }
+            }
+            for path in plan.plugins {
+                println!("Bukkit  {}", path.display());
             }
             if let Some(blocker) = plan.command_blocker {
                 println!("CommandBlocker  {}", blocker.display());
@@ -214,14 +216,14 @@ fn execute() -> Result<()> {
                     .as_deref()
                     .unwrap_or_else(|| Path::new("--no-cooking-pot")),
             );
-            for (option, jar) in [
-                ("--generator", plan.tech_reborn),
-                ("--bukkit", plan.plugin),
-                ("--clumps", plan.clumps),
-            ] {
-                if let Some(jar) = jar {
-                    process.arg(option).arg(jar);
-                }
+            if let Some(jar) = plan.tech_reborn {
+                process.arg("--generator").arg(jar);
+            }
+            for jar in plan.plugins {
+                process.arg("--bukkit").arg(jar);
+            }
+            if let Some(jar) = plan.clumps {
+                process.arg("--clumps").arg(jar);
             }
             if let Some(blocker) = plan.command_blocker {
                 process.arg("--command-blocker").arg(blocker);

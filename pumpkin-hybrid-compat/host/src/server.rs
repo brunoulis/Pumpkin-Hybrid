@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::signal::unix::{SignalKind, signal};
 
-use aot_plugins::PilotLoader;
+use aot_plugins::{BukkitAnnouncements, PilotLoader};
 
 pub async fn run() -> CompatResult<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -43,8 +43,10 @@ pub async fn run() -> CompatResult<()> {
         return Err("Activa los plugins de Pumpkin para arrancar el piloto AOT".into());
     }
     let cache_dir = directory.join(".aot-cache");
+    let announcements = Arc::new(BukkitAnnouncements::default());
+    let has_bukkit = bukkit.is_some();
     let bukkit = bukkit
-        .map(|jar| PilotLoader::bukkit(jar, &cache_dir))
+        .map(|jar| PilotLoader::bukkit(jar, &cache_dir, &announcements))
         .transpose()?;
     let names = [
         Some(teleport_commands::NAME),
@@ -106,6 +108,9 @@ pub async fn run() -> CompatResult<()> {
         true,
     )
     .await?;
+    if has_bukkit {
+        announcements.register(&server.server);
+    }
     for loader in loaders {
         loader.activate(&server).await?;
     }

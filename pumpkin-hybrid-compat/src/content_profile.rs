@@ -74,7 +74,7 @@ pub(super) struct ContentPlan {
     pub pot: Option<PathBuf>,
     pub tech_reborn: Option<PathBuf>,
     pub clumps: Option<PathBuf>,
-    pub plugin: Option<PathBuf>,
+    pub plugins: Vec<PathBuf>,
     pub fabric_api: Option<PathBuf>,
     pub teleport: Option<PathBuf>,
     pub mining: Option<PathBuf>,
@@ -227,9 +227,9 @@ impl ContentProfile {
         &self,
         instance: &Path,
         command_blocker: bool,
-        (announcements, blocker): (Option<PathBuf>, Option<PathBuf>),
+        (announcements, blocker): (Vec<PathBuf>, Option<PathBuf>),
     ) -> Result<()> {
-        if announcements.is_none() {
+        if announcements.is_empty() {
             self.default_announcement.install(instance)?;
         }
         if command_blocker || blocker.is_some() {
@@ -344,8 +344,8 @@ impl ContentProfile {
             Ok(path)
         };
         let [pot, tech_reborn, clumps] = &self.content;
-        let (plugin, command_blocker) = self.resolve_plugins(instance, custom_plugin, loader)?;
-        if demo && plugin.is_none() {
+        let (plugins, command_blocker) = self.resolve_plugins(instance, custom_plugin, loader)?;
+        if demo && plugins.is_empty() {
             return Err(format!("{PROFILE}: falta un JAR Bukkit de anuncios en plugins/").into());
         }
         if command_blocker.is_some() && !instance.join(BLOCKER_CONFIG).is_file() {
@@ -367,7 +367,7 @@ impl ContentProfile {
             pot,
             tech_reborn,
             clumps: neoforge.or(fabric_clumps),
-            plugin,
+            plugins,
             command_blocker,
             fabric_api: found.remove(self.fabric_api.role),
             teleport,
@@ -640,9 +640,9 @@ impl ContentProfile {
         instance: &Path,
         explicit: Option<&str>,
         loader: Loader,
-    ) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    ) -> Result<(Vec<PathBuf>, Option<PathBuf>)> {
         let profile = loader.profile();
-        let mut announcements = Vec::new();
+        let mut plugins = Vec::new();
         let mut blocker = None;
         for path in jars(instance, "plugins")? {
             let hash = checksum(&instance.join(&path))?;
@@ -656,37 +656,38 @@ impl ContentProfile {
                     .into());
                 }
             } else if explicit.is_none() {
-                announcements.push(path);
+                plugins.push(path);
             }
         }
-        let announcement = match (explicit, announcements.as_slice()) {
-            (Some(path), _) => {
-                let path = PathBuf::from(path);
-                if !instance.join(&path).is_file() {
-                    return Err(format!(
-                        "{profile}: {} debe ser un archivo JAR de plugin",
-                        path.display()
-                    )
-                    .into());
-                }
-                Some(path)
+        if let Some(path) = explicit {
+            let path = PathBuf::from(path);
+            if !instance.join(&path).is_file() {
+                return Err(format!(
+                    "{profile}: {} debe ser un archivo JAR de plugin",
+                    path.display()
+                )
+                .into());
             }
-            (None, []) => None,
-            (None, [path]) => Some(path.clone()),
-            (None, multiple) => {
-                let paths = multiple
-                    .iter()
-                    .map(|path| path.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(format!("{profile}: varios JAR de anuncios en plugins/ ({paths}). Selecciona uno con --bukkit").into());
-            }
-        };
-        if let Some(path) = &announcement {
-            inspect_bukkit(&instance.join(path))
+            plugins.push(path);
+        }
+        let mut names = BTreeMap::new();
+        if let Some(path) = &blocker {
+            names.insert("commandblocker".to_owned(), path);
+        }
+        for path in &plugins {
+            let plugin = inspect_bukkit(&instance.join(path))
                 .map_err(|error| format!("{profile}: {}: {error}", path.display()))?;
+            if let Some(previous) = names.insert(plugin.name.to_ascii_lowercase(), path) {
+                return Err(format!(
+                    "{profile}: plugin Bukkit {} duplicado en {} y {}",
+                    plugin.name,
+                    previous.display(),
+                    path.display()
+                )
+                .into());
+            }
         }
-        Ok((announcement, blocker))
+        Ok((plugins, blocker))
     }
 }
 
@@ -2097,13 +2098,38 @@ mod tests {
         };
         create_variant(false, &mut original);
         let profile = ContentProfile::load().unwrap();
+        let first = Path::new("plugins/first.jar");
+        fs::copy(
+            std::env::var_os("PUMPKIN_AOT_BUKKIT_JAR").unwrap(),
+            scratch.path().join(first),
+        )
+        .unwrap();
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(plan.plugins, [first, relative]);
+        fs::copy(
+            scratch.path().join(relative),
+            scratch.path().join("plugins/copy.jar"),
+        )
+        .unwrap();
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("duplicado")
+                && error.contains("plugins/copy.jar")
+                && error.contains("plugins/renamed.jar"),
+            "{error}"
+        );
+        fs::remove_file(scratch.path().join("plugins/copy.jar")).unwrap();
+        fs::remove_file(scratch.path().join(first)).unwrap();
         assert_eq!(
             profile
                 .resolve(scratch.path(), None, false)
                 .unwrap()
-                .plugin
-                .as_deref(),
-            Some(relative)
+                .plugins,
+            [relative]
         );
         create_variant(true, &mut original);
         let error = profile
@@ -2124,7 +2150,7 @@ mod tests {
         let profile = ContentProfile::load().unwrap();
         let plan = profile.resolve(instance.path(), None, false).unwrap();
         assert!(plan.pot.is_none() && plan.tech_reborn.is_none() && plan.clumps.is_none());
-        assert!(plan.plugin.is_none() && plan.command_blocker.is_none());
+        assert!(plan.plugins.is_empty() && plan.command_blocker.is_none());
         assert!(plan.fabric_mods.is_empty());
         assert!(profile.resolve(instance.path(), None, true).is_err());
     }
@@ -2312,7 +2338,7 @@ mod tests {
             plan.clumps.as_deref(),
             Some(Path::new("mods/experiencia.JAR"))
         );
-        assert_eq!(plan.plugin.as_deref(), Some(Path::new(plugin)));
+        assert_eq!(plan.plugins, [Path::new(plugin)]);
         assert_eq!(plan.teleport, None);
         assert!(plan.fabric_mods.iter().any(|module| {
             module.id == "reborncore"
@@ -2387,7 +2413,7 @@ mod tests {
         assert_eq!(fs::read_to_string(config).unwrap(), custom);
         let plan = profile.resolve(world, None, false).unwrap();
         assert_eq!(plan.command_blocker, Some(PathBuf::from(blocker)));
-        assert_eq!(plan.plugin.as_deref(), Some(Path::new(plugin)));
+        assert_eq!(plan.plugins, [Path::new(plugin)]);
         let duplicate = world.join("plugins/duplicado.jar");
         fs::copy(world.join(blocker), &duplicate).unwrap();
         let error = profile
@@ -2404,14 +2430,13 @@ mod tests {
             .err()
             .unwrap()
             .to_string();
-        assert!(error.contains("--bukkit"), "{error}");
+        assert!(
+            error.contains("plugin Bukkit HNoJoinMessage duplicado"),
+            "{error}"
+        );
         assert_eq!(
-            profile
-                .resolve(world, Some(plugin), false)
-                .unwrap()
-                .plugin
-                .as_deref(),
-            Some(Path::new(plugin))
+            profile.resolve(world, Some(plugin), false).unwrap().plugins,
+            [Path::new(plugin)]
         );
         fs::remove_file(world.join(plan.clumps.unwrap())).unwrap();
         let error = profile

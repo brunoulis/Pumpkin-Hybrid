@@ -926,6 +926,16 @@ Durante la primera solicitud de ambos chunks, el proceso Fabric registró 722 Mi
 
 El inventario del JAR completo supera `amplified_nether:math/sloped_cheese` y `amplified_nether:math/base_3d_noise`.
 
+## Varios plugins Bukkit en una instancia Fabric
+
+`check-content-aot` muestra cada JAR de anuncios que puede traducir y rechaza dos descriptores con el mismo nombre, incluso si difieren solo en mayúsculas. `run-content-aot` prepara un módulo por plugin. Los callbacks de un mismo evento se ejecutan de `NORMAL` a `HIGHEST`, en orden de activación dentro de cada prioridad. El último cambio determina el mensaje. Descargar un plugin retira sus callbacks sin retirar los de los demás.
+
+La prueba partió de una carpeta vacía. `prepare-content-aot <instancia> --mining-dimensions --command-blocker` instaló Every Mining Dimension, HNoJoinMessage y CommandBlocker. Se añadieron los JAR originales de Amplified Nether, Simple Playtime Command y SimpleJoinMessages, comprobando sus hashes. `prepare-content-client <cliente> --instance <instancia>` instaló Fabric API y Every Mining Dimension para el cliente Fabric 26.3. El servidor creó su configuración y un mundo Anvil con seis dimensiones, sin copiar una configuración ni un mundo previos. [Hashes de generación](../../worldgen-artifacts.lock) · [Hashes de comandos](../../fabric-command-artifacts.lock) · [Hashes de plugins](../../content-artifacts.lock)
+
+En Paper 26.3 y Pumpkin, HNoJoinMessage suprimió los anuncios de SimpleJoinMessages al ejecutarse con prioridad superior. En Pumpkin, al descargar HNoJoinMessage durante la partida, el siguiente anuncio de despedida de SimpleJoinMessages apareció. `/playtime` leyó al jugador conectado. El cliente cruzó a las tres dimensiones mineras y volvió del End minero tras reiniciar. El techo del Nether modificado se comprobó en Y=255 y permaneció tras guardar y reabrir. El arranque en caliente reutilizó los cinco ELF con `PATH` vacío y sin `libjvm` ni `libjli` en el proceso del servidor.
+
+En la misma instancia, seis arranques en caliente con el binario de depuración y cuatro CPU alternaron SimpleJoinMessages solo y ambos plugins de anuncios. La mediana al anunciar disponibilidad fue de 165 ms en ambas configuraciones. El RSS mediano fue de 122,1 y 123,1 MiB, respectivamente. Los tiempos estuvieron entre 160 y 427 ms. La muestra corresponde al arranque sin jugadores.
+
 ## Amplified Nether desde el JAR publicado
 
 El host acepta las condiciones de material `y_above` y `hole`, y resuelve los parámetros de ruido vanilla de `noise_threshold` con el registro de Pumpkin. Esto completa la carga del JAR publicado de Amplified Nether 1.3.0 para Minecraft 26.3. La prueba usó el SHA-256 fijado en [worldgen-artifacts.lock](../../worldgen-artifacts.lock).

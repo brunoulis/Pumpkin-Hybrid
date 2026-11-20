@@ -487,7 +487,7 @@ fn main() -> Result<()> {
 #[tokio::main]
 async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>] [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--worldgen <JAR Fabric>]... [--fabric-command <JAR Fabric>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>]... [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--worldgen <JAR Fabric>]... [--fabric-command <JAR Fabric>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
     let pot_jar = args.next().ok_or(usage)?;
     let pot_jar = (pot_jar != "--no-cooking-pot").then(|| PathBuf::from(pot_jar));
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
@@ -496,12 +496,10 @@ async fn run() -> Result<()> {
     } else {
         None
     };
-    let bukkit_jar = if args.peek().is_some_and(|arg| arg == "--bukkit") {
-        args.next();
-        Some(PathBuf::from(args.next().ok_or(usage)?))
-    } else {
-        None
-    };
+    let mut bukkit_jars = Vec::new();
+    while args.next_if(|arg| arg == "--bukkit").is_some() {
+        bukkit_jars.push(PathBuf::from(args.next().ok_or(usage)?));
+    }
     let clumps_jar = if args.peek().is_some_and(|arg| arg == "--clumps") {
         args.next();
         Some(PathBuf::from(args.next().ok_or(usage)?))
@@ -559,7 +557,7 @@ async fn run() -> Result<()> {
             || !terrain_jars.is_empty()))
         || listen.is_none()
             && (play
-                || bukkit_jar.is_some()
+                || !bukkit_jars.is_empty()
                 || blocker_jar.is_some()
                 || teleport_jar.is_some()
                 || !fabric_commands.is_empty())
@@ -743,7 +741,7 @@ async fn run() -> Result<()> {
             }),
             serve::Extensions {
                 has_cooking_pot: block.is_some(),
-                bukkit: bukkit_jar,
+                bukkit: bukkit_jars,
                 clumps: clumps_jar,
                 blocker: blocker_jar,
                 teleport: teleport_jar,
