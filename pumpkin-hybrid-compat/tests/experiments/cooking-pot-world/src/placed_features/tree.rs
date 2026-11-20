@@ -6,6 +6,7 @@ use pumpkin_hybrid_compat::{
         TreeDefinition, TrunkDefinition,
     },
 };
+use pumpkin_util::math::int_provider::UniformIntProvider;
 use pumpkin_world::generation::feature::{
     features::tree::{
         TreeFeature,
@@ -16,15 +17,15 @@ use pumpkin_world::generation::feature::{
         },
         foliage::{
             FoliagePlacer, FoliageType, acacia::AcaciaFoliagePlacer, bush::BushFoliagePlacer,
-            pine::PineFoliagePlacer,
+            fancy::LargeOakFoliagePlacer, pine::PineFoliagePlacer,
         },
         root::{
             RootPlacer,
             mangrove::{AboveRootPlacement, MangroveRootPlacement, MangroveRootPlacer},
         },
         trunk::{
-            TrunkPlacer, TrunkType, bending::BendingTrunkPlacer, forking::ForkingTrunkPlacer,
-            giant::GiantTrunkPlacer, straight::StraightTrunkPlacer,
+            TrunkPlacer, TrunkType, bending::BendingTrunkPlacer, cherry::CherryTrunkPlacer,
+            forking::ForkingTrunkPlacer, giant::GiantTrunkPlacer, straight::StraightTrunkPlacer,
         },
     },
     size::{FeatureSize, FeatureSizeType, TwoLayersFeatureSize},
@@ -133,11 +134,29 @@ pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Resu
             min_height_for_leaves: *min_height_for_leaves,
             bend_length: bend_length.clone(),
         }),
+        TrunkDefinition::Cherry {
+            branch_count,
+            branch_horizontal_length,
+            branch_start_offset_from_top: start,
+            branch_end_offset_from_top,
+            ..
+        } => TrunkType::Cherry(CherryTrunkPlacer {
+            count: branch_count.clone(),
+            horizontal_length: branch_horizontal_length.clone(),
+            start_offset_from_top: UniformIntProvider::new(
+                start.min_inclusive,
+                start.max_inclusive,
+            ),
+            end_offset_from_top: branch_end_offset_from_top.clone(),
+        }),
     };
     let (radius, offset) = definition.foliage_placer.size();
     let foliage = match &definition.foliage_placer {
         FoliageDefinition::Acacia { .. } => FoliageType::Acacia(AcaciaFoliagePlacer),
         FoliageDefinition::Bush { height, .. } => FoliageType::Bush(BushFoliagePlacer {
+            height: i32::from(*height),
+        }),
+        FoliageDefinition::Fancy { height, .. } => FoliageType::Fancy(LargeOakFoliagePlacer {
             height: i32::from(*height),
         }),
         FoliageDefinition::Pine { height, .. } => FoliageType::Pine(PineFoliagePlacer {

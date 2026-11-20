@@ -44,6 +44,26 @@ pub enum TrunkDefinition {
         min_height_for_leaves: u32,
         bend_length: IntProvider,
     },
+    #[serde(
+        rename = "minecraft:cherry_trunk_placer",
+        alias = "cherry_trunk_placer"
+    )]
+    Cherry {
+        base_height: u8,
+        height_rand_a: u8,
+        height_rand_b: u8,
+        branch_count: IntProvider,
+        branch_horizontal_length: IntProvider,
+        branch_start_offset_from_top: BranchStartOffset,
+        branch_end_offset_from_top: IntProvider,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BranchStartOffset {
+    pub min_inclusive: i32,
+    pub max_inclusive: i32,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -59,6 +79,12 @@ impl TrunkDefinition {
         match self {
             Self::Straight(heights) | Self::Giant(heights) | Self::Forking(heights) => *heights,
             Self::Bending {
+                base_height,
+                height_rand_a,
+                height_rand_b,
+                ..
+            }
+            | Self::Cherry {
                 base_height,
                 height_rand_a,
                 height_rand_b,
@@ -80,6 +106,15 @@ pub enum FoliageDefinition {
         alias = "bush_foliage_placer"
     )]
     Bush {
+        radius: IntProvider,
+        offset: IntProvider,
+        height: u8,
+    },
+    #[serde(
+        rename = "minecraft:fancy_foliage_placer",
+        alias = "fancy_foliage_placer"
+    )]
+    Fancy {
         radius: IntProvider,
         offset: IntProvider,
         height: u8,
@@ -107,6 +142,7 @@ impl FoliageDefinition {
     pub fn size(&self) -> (&IntProvider, &IntProvider) {
         match self {
             Self::Bush { radius, offset, .. }
+            | Self::Fancy { radius, offset, .. }
             | Self::Pine { radius, offset, .. }
             | Self::Acacia { radius, offset } => (radius, offset),
         }
@@ -241,11 +277,39 @@ impl TreeDefinition {
             }
             bounds(bend_length, "bend_length", 1, 64)?;
         }
+        if let TrunkDefinition::Cherry {
+            branch_count,
+            branch_horizontal_length,
+            branch_start_offset_from_top: start,
+            branch_end_offset_from_top,
+            ..
+        } = &self.trunk_placer
+        {
+            bounds(branch_count, "branch_count", 1, 3)?;
+            bounds(branch_horizontal_length, "branch_horizontal_length", 2, 16)?;
+            if !(-16..=0).contains(&start.min_inclusive)
+                || !(-16..=0).contains(&start.max_inclusive)
+                || start.min_inclusive >= start.max_inclusive
+            {
+                return Err(
+                    "branch_start_offset_from_top requiere dos o más valores en -16..=0".into(),
+                );
+            }
+            bounds(
+                branch_end_offset_from_top,
+                "branch_end_offset_from_top",
+                -16,
+                16,
+            )?;
+        }
         let (radius, offset) = self.foliage_placer.size();
         bounds(radius, "radius", 0, 16)?;
         bounds(offset, "offset", 0, 16)?;
         match &self.foliage_placer {
             FoliageDefinition::Pine { height, .. } => bounds(height, "height", 0, 24)?,
+            FoliageDefinition::Fancy { height, .. } if *height > 16 => {
+                return Err("tree: height del follaje fancy supera 16".into());
+            }
             FoliageDefinition::Bush { height, .. } if *height > 32 => {
                 return Err("tree: height del follaje de arbusto supera 32".into());
             }
@@ -341,6 +405,25 @@ impl TreeDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_cherry_branches_and_fancy_foliage() {
+        let branch = json!({
+            "type":"minecraft:cherry_trunk_placer",
+            "base_height":3,"height_rand_a":11,"height_rand_b":0,
+            "branch_count":{"type":"minecraft:uniform","min_inclusive":2,"max_inclusive":3},
+            "branch_horizontal_length":{"type":"minecraft:uniform","min_inclusive":4,"max_inclusive":7},
+            "branch_start_offset_from_top":{"min_inclusive":-3,"max_inclusive":0},
+            "branch_end_offset_from_top":{"type":"minecraft:uniform","min_inclusive":0,"max_inclusive":2}
+        });
+        let trunk: TrunkDefinition = serde_json::from_value(branch).unwrap();
+        assert_eq!(trunk.heights().base_height, 3);
+        let foliage: FoliageDefinition = serde_json::from_value(json!({
+            "type":"minecraft:fancy_foliage_placer","height":4,"offset":4,"radius":2
+        }))
+        .unwrap();
+        assert_eq!(foliage.size().0.get_max(), 2);
+    }
 
     #[test]
     fn reads_trunk_vine_decorator() {
