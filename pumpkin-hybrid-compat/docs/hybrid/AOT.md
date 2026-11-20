@@ -630,7 +630,15 @@ Un JAR generado con `tests/fixtures/fabric_commands.py` delegó el registro a tr
 
 Otro JAR de prueba reenvió el dispatcher a un método de instancia y a uno estático de otra clase. En Fabric 26.3 y Pumpkin, el cliente recibió `Forwarded` de `/forwardinfo` y los mensajes `Bound=-12` y `Bound=36` de `/boundvalue`. Los retornos coincidieron en 7, -2 y 22. Al reiniciar, Pumpkin reutilizó el ELF de los comandos y el de SimpleJoinMessages con `PATH` vacío y sin JVM. [Generación de los JAR de prueba](../../tests/fixtures/fabric_commands.py)
 
-El inventario leyó el JAR publicado de Saro’s Easy Fly, siguió la lambda y su llamada a `registerCommands` y rechazó el predicado de permisos en el offset 6. Quedan traducir ese predicado, los argumentos de texto y las operaciones sobre las capacidades de vuelo. [JAR publicado](https://modrinth.com/mod/saros-easy-fly/version/KpvwJ6cn)
+### Permisos por lista de operadores en comandos Fabric
+
+El compilador verifica el predicado Brigadier que consulta `PlayerList.isOp` y devuelve una constante cuando el origen carece de jugador. El host consulta la lista de operadores por UUID. El parche de `/op` y `/deop` libera el bloqueo de la lista antes de regenerar el árbol de comandos, cuyos predicados vuelven a consultar la lista.
+
+Un cliente Fabric 26.3 recibió el mismo árbol en Fabric y Pumpkin con operadores de nivel 1. `/operatoronly` permaneció oculto y el servidor rechazó su ejecución directa hasta conceder `/op`. El permiso se conservó tras reiniciar y `/deop` retiró el comando del cliente y volvió a denegar la ejecución. La consola obtuvo 11 en ambos arranques. Pumpkin ejecutó el JAR de prueba junto a SimpleJoinMessages y reutilizó ambos ELF con `PATH` vacío y sin JVM. [Generación de los JAR de prueba](../../tests/fixtures/fabric_commands.py)
+
+Con `/execute as` desde la consola, Brigadier evalúa el permiso sobre el origen inicial. El callback usa la entidad seleccionada para entregar `sendSystemMessage`. En ambos servidores, el comando devolvió 11 y el jugador seleccionado recibió el mensaje.
+
+El inventario reconoce ese predicado en el JAR publicado de Saro’s Easy Fly. El diagnóstico avanza al constructor de argumentos de Brigadier en el offset 29 de `registerCommands`. Quedan los argumentos de texto y las operaciones sobre las capacidades de vuelo. [JAR publicado](https://modrinth.com/mod/saros-easy-fly/version/KpvwJ6cn)
 
 ### Comandos y generación en un mismo JAR Fabric
 

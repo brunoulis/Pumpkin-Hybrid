@@ -101,6 +101,16 @@ pub(super) fn method_code<'a, 'bytes>(
 pub(super) fn code_body<'a, 'bytes>(
     method: &'a MethodInfo<'bytes>,
 ) -> Result<&'a CodeData<'bytes>> {
+    let body = unique_code_body(method)?;
+    if !body.exception_table.is_empty() {
+        return Err("El perfil inicial requiere un método con un cuerpo y sin manejadores".into());
+    }
+    Ok(body)
+}
+
+pub(super) fn unique_code_body<'a, 'bytes>(
+    method: &'a MethodInfo<'bytes>,
+) -> Result<&'a CodeData<'bytes>> {
     let mut code = method
         .attributes
         .iter()
@@ -109,7 +119,7 @@ pub(super) fn code_body<'a, 'bytes>(
             _ => None,
         });
     let body = code.next().ok_or("Falta el bytecode del método AOT")?;
-    if code.next().is_some() || !body.exception_table.is_empty() {
+    if code.next().is_some() {
         return Err("El perfil inicial requiere un método con un cuerpo y sin manejadores".into());
     }
     Ok(body)

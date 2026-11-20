@@ -1712,7 +1712,10 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
     let jar = root.join("world_write.jar");
     let module = prepare_fabric_command(&jar, cache.path()).unwrap();
     assert_eq!(module.identity.command, "paintblock");
-    assert_eq!(module.identity.permission_level, 2);
+    assert_eq!(
+        module.identity.permission,
+        super::fabric_command::CommandPermission::Level(2)
+    );
     assert_eq!(module.identity.block.as_deref(), Some("gold_block"));
     for height in [140, 150, 155] {
         assert_eq!(
@@ -1739,7 +1742,10 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
     assert!(!cold.cache_hit && warm.cache_hit);
     for module in [&cold, &warm] {
         assert_eq!(module.identity.block.as_deref(), Some("gold_block"));
-        assert_eq!(module.identity.permission_level, 0);
+        assert_eq!(
+            module.identity.permission,
+            super::fabric_command::CommandPermission::Level(0)
+        );
         assert_eq!(
             module.run(&[144]).unwrap(),
             FabricEffect::CheckBlock([8, 144, 8])
@@ -1767,7 +1773,10 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
     assert!(!cold.cache_hit && warm.cache_hit);
     for module in [&cold, &warm] {
         assert_eq!(module.identity.command, "gildstone");
-        assert_eq!(module.identity.permission_level, 2);
+        assert_eq!(
+            module.identity.permission,
+            super::fabric_command::CommandPermission::Level(2)
+        );
         assert_eq!(module.identity.block.as_deref(), Some("gold_block"));
         assert_eq!(module.identity.expected_block.as_deref(), Some("stone"));
         assert_eq!(
@@ -1881,7 +1890,10 @@ fn compiles_ordered_command_bundle_into_one_cached_library() {
                 result: 11,
             }
         );
-        assert_eq!(place.identity.permission_level, 2);
+        assert_eq!(
+            place.identity.permission,
+            super::fabric_command::CommandPermission::Level(2)
+        );
         assert_eq!(place.identity.block.as_deref(), Some("emerald_block"));
         assert_eq!(
             place.run(&[141]).unwrap(),
@@ -1936,9 +1948,12 @@ fn compiles_brigadier_tree_callbacks_from_one_jar() {
         assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 1);
         assert!(home.identity.path.is_empty());
         assert_eq!(info.identity.path[0].node.name(), "info");
-        assert_eq!(info.identity.path[0].permission_level, None);
+        assert_eq!(info.identity.path[0].permission, None);
         assert_eq!(place.identity.path[0].node.name(), "place");
-        assert_eq!(place.identity.path[0].permission_level, Some(2));
+        assert_eq!(
+            place.identity.path[0].permission,
+            Some(super::fabric_command::CommandPermission::Level(2))
+        );
         for (command, arguments, text, expected) in [
             (home, &[][..], "Tree-ready", 17),
             (info, &[][..], "Tree-info", 4),
@@ -2074,6 +2089,47 @@ fn follows_registration_helpers_with_the_original_dispatcher() {
         assert!(error.contains(expected), "{jar}: {error}");
         assert_eq!(fs::read_dir(rejected.path()).unwrap().count(), 0);
     }
+}
+
+#[test]
+#[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+fn compiles_a_guard_using_the_operator_list_and_console_fallback() {
+    use super::fabric_command::{CommandPermission, FabricEffect, prepare_fabric_command};
+    let root = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let guard = prepare_fabric_command(&root.join("operator_guard.jar"), cache.path()).unwrap();
+    assert_eq!(guard.identity.command, "operatoronly");
+    assert_eq!(
+        guard.identity.permission,
+        CommandPermission::Operator {
+            allow_non_player: true
+        }
+    );
+    let deny =
+        prepare_fabric_command(&root.join("operator_deny_console.jar"), cache.path()).unwrap();
+    assert_eq!(
+        deny.identity.permission,
+        CommandPermission::Operator {
+            allow_non_player: false
+        }
+    );
+    assert_eq!(
+        guard.run(&[]).unwrap(),
+        FabricEffect::Message {
+            message: "Operator accepted".into(),
+            result: 11
+        }
+    );
+    let rejected = tempfile::tempdir().unwrap();
+    let error = prepare_fabric_command(&root.join("operator_inverted.jar"), rejected.path())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("bytecode @6") && error.contains("predicado de permisos"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(rejected.path()).unwrap().count(), 0);
 }
 
 #[test]

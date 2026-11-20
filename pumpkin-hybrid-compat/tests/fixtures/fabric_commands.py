@@ -448,6 +448,50 @@ public final class Bound implements DedicatedServerModInitializer {{
                                 "fabric-command-api-v2": "*"},
                 }))
 
+        for module, negate, fallback in [
+            ("operator_guard", "", "true"),
+            ("operator_deny_console", "", "false"),
+            ("operator_inverted", "!", "true"),
+        ]:
+            source = root / "Guard.java"
+            source.write_text(f"""
+package guard;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+
+public final class Guard implements ModInitializer {{
+    public void onInitialize() {{
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, side) ->
+            dispatcher.register(Commands.literal("operatoronly").requires(Guard::allows)
+                .executes(ctx -> {{
+                    ctx.getSource().sendSystemMessage(Component.literal("Operator accepted"));
+                    return 11;
+                }})));
+    }}
+
+    private static boolean allows(CommandSourceStack source) {{
+        try {{
+            return {negate}source.getServer().getPlayerList().isOp(source.getPlayerOrException().nameAndId());
+        }} catch (Exception error) {{
+            return {fallback};
+        }}
+    }}
+}}
+""", encoding="utf-8")
+            subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
+                            "-classpath", classpath, "-d", root, source], check=True)
+            with ZipFile(output / f"{module}.jar", "w") as jar:
+                jar.write(root / "guard/Guard.class", "guard/Guard.class")
+                jar.writestr("fabric.mod.json", json.dumps({
+                    "schemaVersion": 1, "id": module, "version": "1.0",
+                    "entrypoints": {"main": ["guard.Guard"]},
+                    "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
+                                "fabric-command-api-v2": "*"},
+                }))
+
         for module, extra in [
             ("hybrid_dimension", None),
             ("hybrid_unknown_data", "data/split/recipe/unknown.json"),

@@ -17,8 +17,8 @@ use pumpkin_data::{Block, statistic::CustomStatistic};
 use pumpkin_hybrid_compat::{
     Result,
     aot::fabric_command::{
-        CommandNode, FabricEffect, FabricStatistic, MAX_INTEGER_ARGUMENTS, PreparedFabricCommand,
-        prepare_fabric_commands,
+        CommandNode, CommandPermission, FabricEffect, FabricStatistic, MAX_INTEGER_ARGUMENTS,
+        PreparedFabricCommand, prepare_fabric_commands,
     },
 };
 use pumpkin_util::{
@@ -151,7 +151,7 @@ fn registration(
         commands,
         0,
         &permission,
-        Some(info.permission_level),
+        Some(info.permission),
         permissions,
     )
     .into();
@@ -164,10 +164,10 @@ fn configure<B: ArgumentBuilder>(
     commands: &[FabricCommand],
     depth: usize,
     permission: &str,
-    level: Option<u8>,
+    requirement: Option<CommandPermission>,
     permissions: &mut Vec<Permission>,
 ) -> B {
-    if let Some(level) = level {
+    if let Some(CommandPermission::Level(level)) = requirement {
         let default = match level {
             0 => PermissionDefault::Allow,
             1 => PermissionDefault::Op(PermissionLvl::One),
@@ -180,6 +180,22 @@ fn configure<B: ArgumentBuilder>(
         let permission = permission.to_owned();
         builder = builder.requires(Requirement(Arc::new(move |source: &CommandSource| {
             source.has_permission(&permission)
+        })));
+    } else if let Some(CommandPermission::Operator { allow_non_player }) = requirement {
+        builder = builder.requires(Requirement(Arc::new(move |source: &CommandSource| {
+            let Some(player) = source.player_or_none() else {
+                return allow_non_player;
+            };
+            source.server.as_ref().is_some_and(|server| {
+                server
+                    .data
+                    .operator_config
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .ops
+                    .iter()
+                    .any(|operator| operator.uuid == player.gameprofile.id)
+            })
         })));
     }
     let children = match commands.split_first() {
@@ -200,7 +216,7 @@ fn configure<B: ArgumentBuilder>(
                 children,
                 depth + 1,
                 &permission,
-                step.permission_level,
+                step.permission,
                 permissions,
             )
             .into(),
@@ -212,7 +228,7 @@ fn configure<B: ArgumentBuilder>(
                 children,
                 depth + 1,
                 &permission,
-                step.permission_level,
+                step.permission,
                 permissions,
             )
             .into(),
@@ -276,8 +292,12 @@ impl CommandExecutor for FabricCommand {
                     context
                         .source
                         .send_feedback(text, self.module.broadcasts_statistic_feedback());
-                } else {
-                    context.source.send_message(text);
+                } else if !context.source.silent {
+                    if let Some(player) = context.source.player_or_none() {
+                        player.send_system_message(&text);
+                    } else {
+                        context.source.output.send_message(text);
+                    }
                 }
                 Ok(result)
             }

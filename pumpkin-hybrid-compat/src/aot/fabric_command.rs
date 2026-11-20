@@ -37,8 +37,10 @@ use std::{
     sync::Arc,
 };
 
+mod permission;
 mod statistic;
 mod world;
+pub use permission::CommandPermission;
 pub use statistic::FabricStatistic;
 use statistic::{StatisticBody, StatisticLayout};
 use world::{PositionExpression, WorldCommand};
@@ -103,7 +105,7 @@ impl CommandNode {
 #[derive(Clone, PartialEq, Eq)]
 pub struct CommandStep {
     pub node: CommandNode,
-    pub permission_level: Option<u8>,
+    pub permission: Option<CommandPermission>,
 }
 
 pub struct FabricCommand {
@@ -113,7 +115,7 @@ pub struct FabricCommand {
     /// Nodes below the command root leading to this callback.
     pub path: Vec<CommandStep>,
     pub arguments: Vec<IntegerArgument>,
-    pub permission_level: u8,
+    pub permission: CommandPermission,
     pub block: Option<String>,
     pub expected_block: Option<String>,
     pub statistic: Option<FabricStatistic>,
@@ -336,6 +338,7 @@ fn prepare_commands(jar: &Path, cache: &Path, single: bool) -> Result<Vec<Prepar
         cache,
         concat!(
             include_str!("fabric_command.rs"),
+            include_str!("fabric_command/permission.rs"),
             include_str!("fabric_command/world.rs"),
             include_str!("fabric_command/statistic.rs"),
             include_str!("integer.rs")
@@ -756,7 +759,7 @@ impl<R: Read + Seek> RegistrationCompiler<'_, R> {
                     self.id,
                     self.version,
                     command,
-                    tree.step.permission_level.unwrap_or(0),
+                    tree.step.permission.unwrap_or(CommandPermission::Level(0)),
                     path,
                     execute,
                 )?);
@@ -873,7 +876,7 @@ fn translate_command(
     id: &str,
     version: &str,
     command: &str,
-    permission_level: u8,
+    permission: CommandPermission,
     path: Vec<CommandStep>,
     target: CallbackTarget<'_>,
 ) -> Result<Translation> {
@@ -932,7 +935,7 @@ fn translate_command(
             command: command.to_owned(),
             path,
             arguments,
-            permission_level,
+            permission,
             block,
             expected_block,
             statistic,
@@ -990,7 +993,7 @@ impl<'a> Builder<'a> {
         Self {
             step: CommandStep {
                 node,
-                permission_level: None,
+                permission: None,
             },
             erased: false,
             execute: None,
@@ -1141,16 +1144,36 @@ fn command_declaration<'a>(
                     COMMANDS,
                     "Lnet/minecraft/server/permissions/PermissionCheck;",
                 )
-                && active.step.permission_level.is_none() =>
+                && active.step.permission.is_none() =>
             {
-                active.step.permission_level = Some(match level.name_and_type.name.as_ref() {
+                let level = match level.name_and_type.name.as_ref() {
                     "LEVEL_ALL" => 0,
                     "LEVEL_MODERATORS" => 1,
                     "LEVEL_GAMEMASTERS" => 2,
                     "LEVEL_ADMINS" => 3,
                     "LEVEL_OWNERS" => 4,
                     _ => return Err(bad().into()),
-                });
+                };
+                active.step.permission = Some(CommandPermission::Level(level));
+                active.erased = true;
+                rest
+            }
+            (Opcode::Invokedynamic(site), [(_, Opcode::Invokevirtual(requires)), rest @ ..])
+                if !bound
+                    && capacity >= depth + 2
+                    && active.step.permission.is_none()
+                    && call(
+                        requires,
+                        owner,
+                        "requires",
+                        "(Ljava/util/function/Predicate;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
+                    ) =>
+            {
+                active.step.permission = Some(permission::operator_predicate(class, site)
+                    .ok_or_else(|| format!(
+                        "{}.{name}: bytecode @{offset}: predicado de permisos fuera del contrato",
+                        class.this_class
+                    ))?);
                 active.erased = true;
                 rest
             }
