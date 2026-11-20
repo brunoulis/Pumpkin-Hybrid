@@ -210,3 +210,33 @@ Tras la señal de disponibilidad se esperaron dos segundos y se tomaron ocho mue
 | Fabric en Java | 679,6 | 1,62 | 8,21 |
 
 Las cifras corresponden a reposo con dos comandos pequeños. Queda por medir su coste con jugadores y otros mods activos.
+
+## Bloques repetidores y cargas simultáneas en el End
+
+El banco de pruebas coloca 64 bloques repetidores en un chunk forzado del Overworld. Cada repetidor activo llama a una función con macro que incrementa su propio marcador y ejecuta un `return run` anidado. El control coloca los mismos bloques con la ejecución automática desactivada. El banco comprueba el número de llamadas de cada bloque frente a los ticks transcurridos. [Banco de pruebas](../../benchmarks/function_load.py)
+
+Cada pasada crea un mundo sin jugadores. Fabric usa su plantilla plana con semilla 20261119. Pumpkin usa su generador y la semilla 881 de la plantilla nativa. Cada motor tiene su propio control para medir el coste de activar los repetidores. La prueba de carga de chunks se ejecuta después de medir la CPU, la memoria y los percentiles del tick. Ambos motores cargan Nullscape 2.0.1. La plantilla Fabric incluye Fabric API 0.166.2+26.3 y la nativa incluye el plugin FreshGreeting con su caché AOT caliente. El banco verifica que el host nativo mapea el módulo y ejecuta con `PATH` vacío y sin JVM.
+
+Prepara el checkout aislado con el constructor del host. Compila allí `pumpkin-hybrid-compat/tests/experiments/cooking-pot-world/Cargo.toml` con `cargo +1.100.0 build --locked --release`, `CARGO_PROFILE_RELEASE_LTO=false` y `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`. Usa el ejecutable `cooking-pot-world-test` resultante con un lanzador del mismo contrato. [Constructor del host](../../tools/build-content-host.sh)
+
+En un Intel Core i7-9750H con afinidad en cuatro núcleos físicos se completaron tres rondas por motor y condición. Se esperaron seis segundos y se muestrearon ocho. Fabric Loader 0.20.1 usó Temurin 25.0.5, `-Xms384m -Xmx1200m` y `-XX:ActiveProcessorCount=4`. El host Pumpkin usó `RAYON_NUM_THREADS=4`. Cada pasada activa completó 10.496 llamadas en 164 ticks. Los controles completaron cero.
+
+| Motor | Repetidores | RSS (MiB) | CPU (% de un núcleo) | MSPT medio | p95 (ms) | p99 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Fabric | Inactivos | 708,3 | 1,87 | 0,30 | 0,40 | 0,50 |
+| Fabric | Activos | 765,0 | 8,00 | 0,80 | 1,00 | 1,20 |
+| Pumpkin | Inactivos | 131,3 | 0,87 | 0,24 | 0,33 | 0,35 |
+| Pumpkin | Activos | 131,2 | 6,75 | 1,77 | 2,26 | 2,52 |
+
+La tabla muestra medianas de las tres pasadas. En cada pasada se tomó una muestra de RSS por segundo y el informe de los últimos 100 ticks. Al activar los repetidores, la mediana de las diferencias por ronda fue de 5,88 puntos de CPU y 1,93 ms de p95 en Pumpkin, y de 6,13 puntos y 0,60 ms en Fabric. Los resultados corresponden a estos mundos y a esta ventana sin jugadores.
+
+En cada ronda activa, las dos solicitudes sobre chunks fríos colocaron oro y los marcadores quedaron en una sola ejecución por solicitud. Pumpkin respondió a consultas mientras ambas seguían pendientes. En Fabric, la primera consulta de cada ronda ya mostró las dos funciones terminadas.
+
+```bash
+taskset -c 0-3 python3 -B benchmarks/function_load.py \
+  --java /ruta/java25/bin/java --launcher /ruta/lanzador --host /ruta/host-optimizado \
+  --fabric-template /ruta/plantilla-fabric --native-template /ruta/plantilla-pumpkin \
+  --work /ruta/nueva/repetidores --blocks 64 --rounds 3 --seconds 8 --settle 6
+```
+
+El banco escribe una muestra JSON por pasada y conserva el JAR generado, los mundos y los registros en el directorio de trabajo. El JAR de prueba tiene SHA-256 `1dbc3cde62ab77fba108de3a2705fc3b6d84552c3633c2e243e863aa3afed025`. [Comprobación de cadencia y cargas](AOT.md#cadencia-de-los-bloques-repetidores)
