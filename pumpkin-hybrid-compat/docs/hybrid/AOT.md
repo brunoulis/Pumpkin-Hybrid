@@ -1063,6 +1063,20 @@ Un JAR de prueba activó `glowstone.json` de Amplified Nether 1.3.0 sin modifica
 
 La generación con el recurso original se conservó tras reiniciar. La muestra de piedra del Overworld mantuvo el mismo recuento en cada motor. Pumpkin arrancó con FreshGreeting en caché nativa, con `PATH` vacío y sin JVM. Los JAR de prueba original y de control tienen SHA-256 `40b11cf955a9b5d49d8f6585f31e96ea2c07888813877d51ed497b3195f18c9b` y `cbb3c8c1db99a3ce7e008c27eae115eda70bb6a4e2c9cfd00c637c6ce9a0f2ea`, respectivamente.
 
+## Manantiales desde JARs Fabric
+
+El cargador interpreta `minecraft:spring_feature` por su tipo de recurso. Convierte el estado del fluido a un estado de bloque, resuelve los bloques válidos y conserva el tipo de fluido para programar su tick al generar. El host recupera los ticks pendientes cuando el chunk se activa. [Parche del host aislado](experiments/fabric-spring-features.patch)
+
+Con semilla 20261119 se extrajo intacto `data/minecraft/worldgen/feature/spring_closed.json` de Amplified Nether 1.3.0. Un JAR de prueba redirigió la colocación `spring_closed` del mod a esa definición. El control conservó la colocación y usó `no_op`. Fabric 26.3 y Pumpkin coincidieron en las posiciones y estados de todos los bloques de lava entre Y=16 e Y=111 de los tres chunks muestreados.
+
+| Chunk del Nether | Lava con el control | Lava con el recurso original |
+| --- | ---: | ---: |
+| (1, 1) | 916 | 930 |
+| (25, −14) | 252 | 272 |
+| (−30, 32) | 28 | 54 |
+
+El estado original se materializó como lava de nivel cero y se conservó al reabrir el mundo en ambos servidores. El ensayo inicial de Pumpkin guardó los ticks pendientes de 19, 23 y 28 posiciones en esos chunks. Después de registrar los ticks al activar el chunk, quedaron cero tras el reinicio, igual que en Fabric. Pumpkin cargó FreshGreeting desde caché nativa con `PATH` vacío y sin JVM. El inventario del JAR publicado completo superó las definiciones de manantiales y se detuvo en `worldgen/noise_settings/nether.json`, de 36.787 bytes.
+
 ## Decoraciones de bioma en JARs Fabric
 
 El inventario registra decoraciones configuradas de tipo `minecraft:chorus_plant` y decoraciones colocadas con namespace propio. Resuelve el identificador de la decoración configurada y las listas de los biomas entre JAR. Pumpkin usa el orden del generador de la dimensión, conserva la semilla por paso y ejecuta `count_on_every_layer` con su filtro de bioma. El cargador omite `worldgen/configured_surface_builder` porque Minecraft 26.3 carece de ese registro.

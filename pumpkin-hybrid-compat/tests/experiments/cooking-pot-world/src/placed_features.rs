@@ -8,6 +8,7 @@ use pumpkin_data::{
     Block, BlockDirection, BlockId, BlockState, Property, PropertyKey,
     configured_feature::ConfiguredFeature as ConfiguredKey,
     dynamic_tag,
+    fluid::Fluid,
     placed_feature::PlacedFeature as Key,
     tag::{RegistryKey, Tag, get_tag_ids, get_tag_values},
 };
@@ -57,7 +58,7 @@ use pumpkin_world::{
                 replace_single_block::ReplaceSingleBlockFeature,
                 simple_block::SimpleBlockFeature,
                 simple_random_selector::SimpleRandomFeature,
-                spring_feature::BlockWrapper,
+                spring_feature::{BlockWrapper, SpringFeatureFeature},
                 template::{TemplateBlocks, TemplateFeature},
                 vegetation_patch::VegetationPatchFeature,
             },
@@ -474,7 +475,7 @@ fn cached_noise_provider(
     )))
 }
 
-fn geode_blocks(blocks: &BlockSet, sources: &mut String) -> Result<BlockWrapper> {
+fn block_wrapper(blocks: &BlockSet, sources: &mut String) -> Result<BlockWrapper> {
     let block = |id: &str| {
         Block::from_name(id)
             .map(|entry| entry.name.to_owned())
@@ -489,7 +490,7 @@ fn geode_blocks(blocks: &BlockSet, sources: &mut String) -> Result<BlockWrapper>
                     .map(|id| {
                         BlockId::from_raw(id)
                             .map(|entry| entry.to_block().name.to_owned())
-                            .ok_or("ID inválido en etiqueta de geoda")
+                            .ok_or("ID inválido en etiqueta de bloques")
                     })
                     .collect::<std::result::Result<_, _>>()?,
             )
@@ -531,8 +532,8 @@ fn geode(definition: &GeodeDefinition, sources: &mut String) -> Result<GeodeFeat
         middle_layer_provider: state_provider(&blocks.middle_layer_provider, sources)?,
         outer_layer_provider: state_provider(&blocks.outer_layer_provider, sources)?,
         inner_placements,
-        cannot_replace: geode_blocks(&blocks.cannot_replace, sources)?,
-        invalid_blocks: geode_blocks(&blocks.invalid_blocks, sources)?,
+        cannot_replace: block_wrapper(&blocks.cannot_replace, sources)?,
+        invalid_blocks: block_wrapper(&blocks.invalid_blocks, sources)?,
         filling: definition.layers.filling,
         inner_layer: definition.layers.inner_layer,
         middle_layer: definition.layers.middle_layer,
@@ -748,6 +749,28 @@ impl Compiler<'_> {
                 xz_offset: xz_offset.clone(),
                 y_offset: y_offset.clone(),
             }),
+            FeatureDefinition::Spring {
+                state,
+                requires_block_below,
+                rock_count,
+                hole_count,
+                valid_blocks,
+            } => {
+                let block = super::material::block_state(state.legacy_block()?)?;
+                let fluid = state.id.strip_prefix("minecraft:").unwrap_or(&state.id);
+                let fluid = Fluid::from_registry_key(fluid)
+                    .ok_or_else(|| format!("spring_feature: fluido {} desconocido", state.id))?;
+                ConfiguredFeature::SpringWithFluid(
+                    SpringFeatureFeature {
+                        state: block,
+                        requires_block_below: *requires_block_below,
+                        rock_count: *rock_count,
+                        hole_count: *hole_count,
+                        valid_blocks: block_wrapper(valid_blocks, &mut sources.hash)?,
+                    },
+                    fluid,
+                )
+            }
             FeatureDefinition::NoOp(_) => ConfiguredFeature::NoOp,
             FeatureDefinition::Ore(definition) => {
                 ConfiguredFeature::Ore(ore::compile(definition, &mut sources.hash)?)

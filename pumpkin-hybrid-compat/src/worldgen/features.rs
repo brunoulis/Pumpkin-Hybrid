@@ -10,6 +10,7 @@ use pumpkin_util::math::{
     vertical_surface_type::VerticalSurfaceType,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 mod geode;
 pub use geode::GeodeDefinition;
@@ -58,6 +59,17 @@ pub enum FeatureDefinition {
         xz_offset: IntProvider,
         #[serde(deserialize_with = "deserialize_int_provider")]
         y_offset: IntProvider,
+    },
+    #[serde(rename = "minecraft:spring_feature", alias = "spring_feature")]
+    Spring {
+        state: SpringFluidState,
+        #[serde(default = "requires_block_below")]
+        requires_block_below: bool,
+        #[serde(default = "spring_rock_count")]
+        rock_count: i32,
+        #[serde(default = "spring_hole_count")]
+        hole_count: i32,
+        valid_blocks: BlockSet,
     },
     #[serde(rename = "minecraft:no_op", alias = "no_op")]
     NoOp(EmptyFeature),
@@ -109,6 +121,66 @@ pub enum FeatureDefinition {
 // Minecraft's no-op codec ignores the contents of its configuration.
 #[derive(Deserialize)]
 pub struct EmptyFeature {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpringFluidState {
+    pub id: String,
+    #[serde(default)]
+    properties: BTreeMap<String, String>,
+}
+
+impl SpringFluidState {
+    pub fn legacy_block(&self) -> Result<MaterialBlock> {
+        let (block, flowing) = match self.id.as_str() {
+            "minecraft:empty" => ("minecraft:air", false),
+            "minecraft:water" => ("minecraft:water", false),
+            "minecraft:lava" => ("minecraft:lava", false),
+            "minecraft:flowing_water" => ("minecraft:water", true),
+            "minecraft:flowing_lava" => ("minecraft:lava", true),
+            id => return Err(format!("spring_feature: fluido {id} desconocido").into()),
+        };
+        let mut falling = true;
+        let mut level = 1;
+        for (key, value) in &self.properties {
+            match (key.as_str(), value.as_str()) {
+                ("falling", "true" | "false") if block != "minecraft:air" => {
+                    falling = value == "true";
+                }
+                ("level", "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") if flowing => {
+                    level = value.parse::<u8>()?;
+                }
+                _ => {
+                    return Err(format!(
+                        "spring_feature: propiedad del fluido {} inválida {key}={value}",
+                        self.id,
+                    )
+                    .into());
+                }
+            }
+        }
+        if !flowing {
+            return Ok(MaterialBlock::Name(block.to_owned()));
+        }
+        let legacy_level = (8 - level) + if falling { 8 } else { 0 };
+        Ok(MaterialBlock::State {
+            id: block.to_owned(),
+            properties: BTreeMap::from([("level".to_owned(), legacy_level.to_string())]),
+        })
+    }
+}
+
+fn requires_block_below() -> bool {
+    true
+}
+
+fn spring_rock_count() -> i32 {
+    4
+}
+
+fn spring_hole_count() -> i32 {
+    1
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -603,6 +675,15 @@ impl FeatureDefinition {
                 bounds(xz_offset, "xz_offset", -16, 16)?;
                 bounds(y_offset, "y_offset", -16, 16)?;
             }
+            Self::Spring {
+                state,
+                valid_blocks,
+                ..
+            } => {
+                state.id = resource_id(&state.id)?;
+                state.legacy_block()?;
+                valid_blocks.validate()?;
+            }
             Self::Ore(definition) => definition.validate()?,
             Self::Tree(definition) => definition.validate()?,
             Self::RandomSelector { features, default } => {
@@ -715,6 +796,62 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn accepts_the_original_lava_spring_fluid_state() {
+        let mut feature: FeatureDefinition = serde_json::from_value(json!({
+            "type":"minecraft:spring_feature",
+            "rock_count":5, "hole_count":0, "requires_block_below":false,
+            "valid_blocks":["minecraft:netherrack"],
+            "state":{"id":"minecraft:lava","properties":{"falling":"true"}}
+        }))
+        .unwrap();
+        feature.validate().unwrap();
+        let FeatureDefinition::Spring { state, .. } = feature else {
+            panic!("expected a spring");
+        };
+        assert!(
+            matches!(state.legacy_block().unwrap(), MaterialBlock::Name(id) if id == "minecraft:lava")
+        );
+    }
+
+    #[test]
+    fn resolves_falling_flowing_water_and_rejects_a_block_state_property() {
+        let definition = |properties| {
+            serde_json::from_value::<FeatureDefinition>(json!({
+                "type":"minecraft:spring_feature", "valid_blocks":"#minecraft:base_stone_overworld",
+                "state":{"id":"flowing_water","properties":properties}
+            }))
+            .unwrap()
+        };
+        let mut feature = definition(json!({"falling":"true", "level":"3"}));
+        feature.validate().unwrap();
+        let FeatureDefinition::Spring {
+            state,
+            requires_block_below,
+            rock_count,
+            hole_count,
+            ..
+        } = feature
+        else {
+            panic!("expected a spring");
+        };
+        assert!(requires_block_below);
+        assert_eq!((rock_count, hole_count), (4, 1));
+        let MaterialBlock::State { id, properties } = state.legacy_block().unwrap() else {
+            panic!("expected a flowing water block state");
+        };
+        assert_eq!(id, "minecraft:water");
+        assert_eq!(properties["level"], "13");
+        let mut invalid = definition(json!({"waterlogged":"true"}));
+        assert!(
+            invalid
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("waterlogged=true")
+        );
+    }
 
     #[test]
     fn validates_neighbor_spread_with_minecraft_trapezoid_offsets() {
