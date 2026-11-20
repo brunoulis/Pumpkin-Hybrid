@@ -1,0 +1,913 @@
+diff --git a/crates/pumpkin-core/src/command/commands/scoreboard.rs b/crates/pumpkin-core/src/command/commands/scoreboard.rs
+--- a/crates/pumpkin-core/src/command/commands/scoreboard.rs
++++ b/crates/pumpkin-core/src/command/commands/scoreboard.rs
+@@ -166,6 +166,7 @@
+                     display_name,
+                     number_format,
+                     locked: false,
++                    imported_text: Default::default(),
+                 };
+
+                 scoreboard.update_score(target, updated_score);
+diff --git a/crates/pumpkin-core/src/command/commands/team.rs b/crates/pumpkin-core/src/command/commands/team.rs
+--- a/crates/pumpkin-core/src/command/commands/team.rs
++++ b/crates/pumpkin-core/src/command/commands/team.rs
+@@ -16,7 +16,6 @@
+ use pumpkin_util::PermissionLvl;
+ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
+ use pumpkin_util::text::TextComponent;
+-use pumpkin_util::text::color::NamedColor;
+
+ const DESCRIPTION: &str = "Manages teams.";
+ const PERMISSION: &str = "minecraft:command.team";
+@@ -118,7 +117,9 @@
+             options: Team::ALLOW_FRIENDLY_FIRE | Team::SEE_FRIENDLY_INVISIBLES,
+             nametag_visibility: NameTagVisibility::Always,
+             collision_rule: CollisionRule::Always,
+-            color: NamedColor::White,
++            death_message_visibility: NameTagVisibility::Always,
++            imported_text: Default::default(),
++            color: None,
+             player_prefix: TextComponent::empty(),
+             player_suffix: TextComponent::empty(),
+             players: vec![],
+@@ -457,11 +458,11 @@
+         };
+
+         let mut team = team.clone();
+-        if team.color == NamedColor::White {
++        if team.color.is_none() {
+             return Err(COLOR_UNCHANGED_ERROR.create_without_context());
+         }
+
+-        team.color = NamedColor::White;
++        team.color = None;
+         let team_display_name = team.display_name.clone();
+         scoreboard.update_team(&world, team);
+
+@@ -500,11 +501,11 @@
+         };
+
+         let mut team = team.clone();
+-        if team.color == new_color {
++        if team.color == Some(new_color) {
+             return Err(COLOR_UNCHANGED_ERROR.create_without_context());
+         }
+
+-        team.color = new_color;
++        team.color = Some(new_color);
+         let team_display_name = team.display_name.clone();
+         scoreboard.update_team(&world, team);
+
+diff --git a/crates/pumpkin-core/src/command/commands/teammsg.rs b/crates/pumpkin-core/src/command/commands/teammsg.rs
+--- a/crates/pumpkin-core/src/command/commands/teammsg.rs
++++ b/crates/pumpkin-core/src/command/commands/teammsg.rs
+@@ -46,7 +46,10 @@
+             return Err(NO_TEAM_ERROR.create_without_context());
+         };
+
+-        let team_display_name = team.display_name.clone().color_named(team.color);
++        let mut team_display_name = team.display_name.clone();
++        if let Some(color) = team.color {
++            team_display_name = team_display_name.color_named(color);
++        }
+         let message_component = TextComponent::text(message_text);
+
+         let online_players = world.players.load();
+diff --git a/crates/pumpkin-core/src/command/commands/trigger.rs b/crates/pumpkin-core/src/command/commands/trigger.rs
+--- a/crates/pumpkin-core/src/command/commands/trigger.rs
++++ b/crates/pumpkin-core/src/command/commands/trigger.rs
+@@ -70,13 +70,15 @@
+
+         let new_value = current_value + 1;
+
++        let existing = scoreboard.get_score(&player_name, &objective_name);
+         let updated_score = ScoreboardScore {
+             entity_name: player_name,
+             objective_name: objective_name.clone(),
+             value: VarInt(new_value),
+-            display_name: None,
+-            number_format: None,
++            display_name: existing.and_then(|score| score.display_name.clone()),
++            number_format: existing.and_then(|score| score.number_format.clone()),
+             locked: true,
++            imported_text: Default::default(),
+         };
+
+         scoreboard.update_score(&world, updated_score);
+@@ -138,13 +140,15 @@
+
+         let new_value = current_value + value;
+
++        let existing = scoreboard.get_score(&player_name, &objective_name);
+         let updated_score = ScoreboardScore {
+             entity_name: player_name,
+             objective_name: objective_name.clone(),
+             value: VarInt(new_value),
+-            display_name: None,
+-            number_format: None,
++            display_name: existing.and_then(|score| score.display_name.clone()),
++            number_format: existing.and_then(|score| score.number_format.clone()),
+             locked: true,
++            imported_text: Default::default(),
+         };
+
+         scoreboard.update_score(&world, updated_score);
+@@ -201,13 +205,15 @@
+             return Err(UNPRIMED_TRIGGER_ERROR.create_without_context());
+         }
+
++        let existing = scoreboard.get_score(&player_name, &objective_name);
+         let updated_score = ScoreboardScore {
+             entity_name: player_name,
+             objective_name: objective_name.clone(),
+             value: VarInt(value),
+-            display_name: None,
+-            number_format: None,
++            display_name: existing.and_then(|score| score.display_name.clone()),
++            number_format: existing.and_then(|score| score.number_format.clone()),
+             locked: true,
++            imported_text: Default::default(),
+         };
+
+         scoreboard.update_score(&world, updated_score);
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -113,6 +113,7 @@
+     /// Manages multiple worlds within the server.
+     pub worlds: ArcSwap<Vec<Arc<World>>>,
+     pub(crate) scoreboard: Arc<std::sync::Mutex<crate::world::scoreboard::Scoreboard>>,
++    scoreboard_save: std::sync::Mutex<()>,
+     /// All the dimensions that exist on the server.
+     pub dimensions: Vec<Dimension>,
+     pub(crate) additional_dimension_types: Vec<RegistryEntryData>,
+@@ -235,6 +236,7 @@
+         );
+
+         let world_path = basic_config.get_world_path();
++        let scoreboard = crate::world::scoreboard::Scoreboard::load_from_world(&world_path)?;
+
+         let block_registry = super::block::registry::default_registry();
+
+@@ -402,7 +404,8 @@
+             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
+             map_id: level_info.load().map_id.into(),
+             worlds: ArcSwap::from_pointee(vec![]),
+-            scoreboard: Arc::default(),
++            scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
++            scoreboard_save: std::sync::Mutex::new(()),
+             dimensions,
+             additional_dimension_types,
+             command_dispatcher,
+@@ -708,6 +711,19 @@
+         self.datapack_manager.is_feature_enabled(self, feature)
+     }
+
++    pub(crate) fn save_scoreboard(&self) -> std::io::Result<()> {
++        let _save = self
++            .scoreboard_save
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let snapshot = self
++            .scoreboard
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .clone();
++        snapshot.save_to_world(&self.basic_config.get_world_path())
++    }
++
+     pub async fn save_all(&self) -> Result<(), String> {
+         self.management_hub.broadcast_server_saving();
+
+@@ -744,6 +760,9 @@
+         if let Some(error) = save_error {
+             return Err(error);
+         }
++
++        self.save_scoreboard()
++            .map_err(|error| format!("Failed to save scoreboard.dat: {error}"))?;
+
+         self.management_hub.broadcast_server_saved();
+
+@@ -1009,6 +1028,9 @@
+         {
+             error!("Failed to save level.dat: {err}");
+         }
++        if let Err(error) = self.save_scoreboard() {
++            error!("Failed to save scoreboard.dat: {error}");
++        }
+         info!("Completed worlds");
+     }
+
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -2408,7 +2408,19 @@
+                     self.level.level_channel.notify();
+                     if let Some(server) = self.server.upgrade() {
+                         let world = self.clone();
++                        let scoreboard_server = server.clone();
+                         server.spawn_task(async move {
++                            if world.dimension.minecraft_name == "minecraft:overworld" {
++                                match tokio::task::spawn_blocking(move || {
++                                    scoreboard_server.save_scoreboard()
++                                })
++                                .await
++                                {
++                                    Ok(Ok(())) => {}
++                                    Ok(Err(error)) => error!("Failed to autosave scoreboard.dat: {error}"),
++                                    Err(error) => error!("Scoreboard autosave task failed: {error}"),
++                                }
++                            }
+                             if let Err(error) = world.save_forced_chunks().await {
+                                 error!(
+                                     "Failed to autosave forced chunks in {}: {error}",
+diff --git a/crates/pumpkin-core/src/world/scoreboard/persistence.rs b/crates/pumpkin-core/src/world/scoreboard/persistence.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-core/src/world/scoreboard/persistence.rs
+@@ -0,0 +1,450 @@
++use std::{fs, io, path::Path, sync::Arc};
++
++use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
++use pumpkin_util::version::JavaMinecraftVersion;
++use pumpkin_world::world_info::{
++    MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
++    data_files::{scoreboard_path, write_scoreboard_data},
++};
++
++use super::{
++    CollisionRule, NameTagVisibility, NamedColor, NoTarget, NumberFormat, RenderType, Scoreboard,
++    ScoreboardDisplaySlot, ScoreboardObjective, ScoreboardScore, Team, TextComponent, VarInt,
++};
++
++const DISPLAY_SLOTS: [(&str, ScoreboardDisplaySlot); 19] = {
++    use ScoreboardDisplaySlot::*;
++    [
++        ("list", List),
++        ("sidebar", Sidebar),
++        ("below_name", BelowName),
++        ("sidebar.team.black", TeamBlack),
++        ("sidebar.team.dark_blue", TeamDarkBlue),
++        ("sidebar.team.dark_green", TeamDarkGreen),
++        ("sidebar.team.dark_aqua", TeamDarkAqua),
++        ("sidebar.team.dark_red", TeamDarkRed),
++        ("sidebar.team.dark_purple", TeamDarkPurple),
++        ("sidebar.team.gold", TeamGold),
++        ("sidebar.team.gray", TeamGray),
++        ("sidebar.team.dark_gray", TeamDarkGray),
++        ("sidebar.team.blue", TeamBlue),
++        ("sidebar.team.green", TeamGreen),
++        ("sidebar.team.aqua", TeamAqua),
++        ("sidebar.team.red", TeamRed),
++        ("sidebar.team.light_purple", TeamLightPurple),
++        ("sidebar.team.yellow", TeamYellow),
++        ("sidebar.team.white", TeamWhite),
++    ]
++};
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub(crate) struct ImportedText(Option<Arc<[ImportedField]>>);
++
++#[derive(Debug, PartialEq)]
++struct ImportedField {
++    name: String,
++    original: NbtTag,
++    canonical: NbtTag,
++}
++
++impl ImportedText {
++    pub(crate) fn is_empty(&self) -> bool {
++        self.0.is_none()
++    }
++
++    fn capture(source: &NbtCompound, encoded: NbtTag, fields: &[&str]) -> Self {
++        let Some(encoded) = encoded.extract_compound() else {
++            return Self::default();
++        };
++        let changed: Vec<_> = fields
++            .iter()
++            .filter_map(|name| {
++                let original = source.get(name)?;
++                let canonical = encoded.get(name)?;
++                (original != canonical).then(|| ImportedField {
++                    name: (*name).to_owned(),
++                    original: original.clone(),
++                    canonical: canonical.clone(),
++                })
++            })
++            .collect();
++        Self((!changed.is_empty()).then(|| Arc::from(changed)))
++    }
++
++    fn restore(&self, data: &mut NbtCompound) {
++        if let Some(fields) = &self.0 {
++            for field in fields.iter() {
++                if data.get(&field.name) == Some(&field.canonical) {
++                    data.put(&field.name, field.original.clone());
++                }
++            }
++        }
++    }
++}
++
++impl Scoreboard {
++    pub fn load_from_world(world: &Path) -> io::Result<Self> {
++        let path = scoreboard_path(world);
++        let file = match fs::File::open(&path) {
++            Ok(file) => file,
++            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
++            Err(error) => return Err(error),
++        };
++        let data = read_gzip_compound_tag(file).map_err(io::Error::other);
++        data.and_then(|root| {
++            let data = root.get_compound("data").ok_or_else(|| invalid("data"))?;
++            if data.child_tags.is_empty() {
++                return Ok(Self::default());
++            }
++            if root.get_int("DataVersion") != Some(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION) {
++                return Err(invalid("DataVersion"));
++            }
++            Self::decode_saved_data(data)
++        })
++        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
++    }
++
++    pub fn save_to_world(&self, world: &Path) -> io::Result<()> {
++        let mut root = NbtCompound::new();
++        root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
++        root.put_compound("data", self.encode_saved_data());
++        write_scoreboard_data(world, root).map_err(io::Error::other)
++    }
++
++    fn decode_saved_data(data: &NbtCompound) -> io::Result<Self> {
++        let mut board = Self::new();
++        for objective in entries(data, "Objectives")? {
++            let objective = decode_objective(objective?)?;
++            if board.objectives.contains_key(&objective.name) {
++                return Err(invalid("duplicate objective"));
++            }
++            board.add_objective(&NoTarget, objective);
++        }
++        for score in entries(data, "PlayerScores")? {
++            let score = decode_score(score?)?;
++            if !board.objectives.contains_key(&score.objective_name)
++                || board
++                    .get_score(&score.entity_name, &score.objective_name)
++                    .is_some()
++            {
++                return Err(invalid("unknown objective or duplicate player score"));
++            }
++            board.update_score(&NoTarget, score);
++        }
++        for team in entries(data, "Teams")? {
++            let team = decode_team(team?)?;
++            if board.teams.insert(team.name.clone(), team).is_some() {
++                return Err(invalid("duplicate team"));
++            }
++        }
++        if let Some(slots) = field(data, "DisplaySlots", NbtTag::extract_compound)? {
++            for (name, objective) in &slots.child_tags {
++                let (_, slot) = DISPLAY_SLOTS
++                    .iter()
++                    .find(|(key, _)| *key == name.as_ref())
++                    .ok_or_else(|| invalid(name))?;
++                let objective = objective.extract_string().ok_or_else(|| invalid(name))?;
++                if !board.objectives.contains_key(objective) {
++                    return Err(invalid("unknown display objective"));
++                }
++                board.display_slots.insert(*slot, objective.to_owned());
++            }
++        }
++        Ok(board)
++    }
++
++    fn encode_saved_data(&self) -> NbtCompound {
++        let mut data = NbtCompound::new();
++        data.put_list(
++            "Objectives",
++            self.objectives.values().map(encode_objective).collect(),
++        );
++        data.put_list(
++            "PlayerScores",
++            self.scores
++                .values()
++                .flat_map(|scores| scores.values())
++                .map(encode_score)
++                .collect(),
++        );
++        data.put_list("Teams", self.teams.values().map(encode_team).collect());
++        let mut slots = NbtCompound::new();
++        for (name, slot) in DISPLAY_SLOTS {
++            if let Some(objective) = self.display_slots.get(&slot) {
++                slots.put_string(name, objective.to_owned());
++            }
++        }
++        data.put_compound("DisplaySlots", slots);
++        data
++    }
++}
++
++fn invalid(field: &str) -> io::Error {
++    io::Error::new(
++        io::ErrorKind::InvalidData,
++        format!("invalid scoreboard field {field}"),
++    )
++}
++
++fn field<'a, T>(
++    data: &'a NbtCompound,
++    name: &str,
++    decode: impl FnOnce(&'a NbtTag) -> Option<T>,
++) -> io::Result<Option<T>> {
++    data.get(name)
++        .map(|value| decode(value).ok_or_else(|| invalid(name)))
++        .transpose()
++}
++
++fn string<'a>(data: &'a NbtCompound, name: &str) -> io::Result<&'a str> {
++    field(data, name, NbtTag::extract_string)?.ok_or_else(|| invalid(name))
++}
++
++fn entries<'a>(
++    data: &'a NbtCompound,
++    name: &'a str,
++) -> io::Result<impl Iterator<Item = io::Result<&'a NbtCompound>>> {
++    Ok(field(data, name, NbtTag::extract_list)?
++        .unwrap_or(&[])
++        .iter()
++        .map(move |tag| tag.extract_compound().ok_or_else(|| invalid(name))))
++}
++
++fn flag(data: &NbtCompound, name: &str, default: bool) -> io::Result<bool> {
++    Ok(field(data, name, NbtTag::extract_byte)?.map_or(default, |b| b != 0))
++}
++
++fn text(data: &NbtCompound, name: &str) -> io::Result<Option<TextComponent>> {
++    field(data, name, |tag| {
++        TextComponent::try_from_nbt(tag)
++            .ok()
++            .or_else(|| is_contextual_component(tag).then(TextComponent::empty))
++    })
++}
++
++fn is_contextual_component(tag: &NbtTag) -> bool {
++    if let Some(values) = tag.extract_list() {
++        return !values.is_empty()
++            && values.iter().all(|tag| {
++                TextComponent::try_from_nbt(tag).is_ok() || is_contextual_component(tag)
++            });
++    }
++    tag.extract_compound().is_some_and(|data| {
++        data.get_compound("score").is_some_and(|score| {
++            score.get_string("name").is_some() && score.get_string("objective").is_some()
++        }) || (data.get_string("nbt").is_some()
++            && ["block", "entity", "storage"]
++                .iter()
++                .any(|key| data.get_string(key).is_some()))
++    })
++}
++
++fn component(value: &TextComponent) -> NbtTag {
++    value.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3)
++}
++
++fn decode_format(data: &NbtCompound) -> io::Result<Option<NumberFormat>> {
++    let Some(format) = field(data, "format", NbtTag::extract_compound)? else {
++        return Ok(None);
++    };
++    Ok(Some(match string(format, "type")? {
++        "minecraft:blank" => NumberFormat::Blank,
++        "minecraft:fixed" => {
++            NumberFormat::Fixed(text(format, "value")?.ok_or_else(|| invalid("format.value"))?)
++        }
++        "minecraft:styled" => {
++            let mut styled = format.clone();
++            styled.child_tags.remove("type");
++            styled.put_string("text", "".to_owned());
++            let styled =
++                TextComponent::try_from_nbt(&NbtTag::Compound(styled)).map_err(io::Error::other)?;
++            NumberFormat::Styled(*styled.0.style)
++        }
++        _ => return Err(invalid("format.type")),
++    }))
++}
++
++fn encode_format(data: &mut NbtCompound, format: Option<&NumberFormat>) {
++    let Some(format) = format else {
++        return;
++    };
++    let mut value = NbtCompound::new();
++    let kind = match format {
++        NumberFormat::Blank => "minecraft:blank",
++        NumberFormat::Fixed(text) => {
++            value.put("value", component(text));
++            "minecraft:fixed"
++        }
++        NumberFormat::Styled(style) => {
++            let mut styled = TextComponent::empty();
++            styled.0.style = Box::new(style.clone());
++            value = styled.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3);
++            value.child_tags.remove("text");
++            "minecraft:styled"
++        }
++    };
++    value.put_string("type", kind.to_owned());
++    data.put_compound("format", value);
++}
++
++fn decode_objective(data: &NbtCompound) -> io::Result<ScoreboardObjective> {
++    let name = string(data, "Name")?;
++    let render = match field(data, "RenderType", NbtTag::extract_string)?.unwrap_or("integer") {
++        "integer" => RenderType::Integer,
++        "hearts" => RenderType::Hearts,
++        _ => return Err(invalid("RenderType")),
++    };
++    let mut objective = ScoreboardObjective::new(
++        name,
++        text(data, "DisplayName")?.ok_or_else(|| invalid("DisplayName"))?,
++        render,
++        decode_format(data)?,
++        field(data, "CriteriaName", NbtTag::extract_string)?.unwrap_or("dummy"),
++    );
++    objective.display_auto_update = flag(data, "display_auto_update", false)?;
++    objective.imported_text = ImportedText::capture(
++        data,
++        encode_objective(&objective),
++        &["DisplayName", "format"],
++    );
++    Ok(objective)
++}
++
++fn encode_objective(objective: &ScoreboardObjective) -> NbtTag {
++    let mut data = NbtCompound::new();
++    data.put_string("Name", objective.name.clone());
++    data.put_string("CriteriaName", objective.criterion.clone());
++    data.put("DisplayName", component(&objective.display_name));
++    data.put_string(
++        "RenderType",
++        match objective.render_type {
++            RenderType::Integer => "integer",
++            RenderType::Hearts => "hearts",
++        }
++        .to_owned(),
++    );
++    data.put_bool("display_auto_update", objective.display_auto_update);
++    encode_format(&mut data, objective.number_format.as_ref());
++    objective.imported_text.restore(&mut data);
++    NbtTag::Compound(data)
++}
++
++fn decode_score(data: &NbtCompound) -> io::Result<ScoreboardScore> {
++    let mut score = ScoreboardScore::new(
++        string(data, "Name")?,
++        string(data, "Objective")?,
++        VarInt(field(data, "Score", NbtTag::extract_int)?.unwrap_or(0)),
++        text(data, "display")?,
++        decode_format(data)?,
++    );
++    score.locked = flag(data, "Locked", false)?;
++    score.imported_text = ImportedText::capture(data, encode_score(&score), &["display", "format"]);
++    Ok(score)
++}
++
++fn encode_score(score: &ScoreboardScore) -> NbtTag {
++    let mut data = NbtCompound::new();
++    data.put_string("Name", score.entity_name.clone());
++    data.put_string("Objective", score.objective_name.clone());
++    data.put_int("Score", score.value.0);
++    data.put_bool("Locked", score.locked);
++    if let Some(display) = &score.display_name {
++        data.put("display", component(display));
++    }
++    encode_format(&mut data, score.number_format.as_ref());
++    score.imported_text.restore(&mut data);
++    NbtTag::Compound(data)
++}
++
++fn visibility(data: &NbtCompound, key: &str) -> io::Result<NameTagVisibility> {
++    Ok(
++        match field(data, key, NbtTag::extract_string)?.unwrap_or("always") {
++            "always" => NameTagVisibility::Always,
++            "never" => NameTagVisibility::Never,
++            "hideForOtherTeams" => NameTagVisibility::HideForOtherTeams,
++            "hideForOwnTeam" => NameTagVisibility::HideForOwnTeam,
++            _ => return Err(invalid(key)),
++        },
++    )
++}
++
++fn decode_team(data: &NbtCompound) -> io::Result<Team> {
++    let name = string(data, "Name")?;
++    let mut options = 0;
++    if flag(data, "AllowFriendlyFire", true)? {
++        options |= Team::ALLOW_FRIENDLY_FIRE;
++    }
++    if flag(data, "SeeFriendlyInvisibles", true)? {
++        options |= Team::SEE_FRIENDLY_INVISIBLES;
++    }
++    let players = field(data, "Players", NbtTag::extract_list)?
++        .unwrap_or(&[])
++        .iter()
++        .map(|tag| {
++            tag.extract_string()
++                .map(str::to_owned)
++                .ok_or_else(|| invalid("Players"))
++        })
++        .collect::<io::Result<_>>()?;
++    let mut team = Team {
++        imported_text: ImportedText::default(),
++        name: name.to_owned(),
++        display_name: text(data, "DisplayName")?
++            .unwrap_or_else(|| TextComponent::text(name.to_owned())),
++        options,
++        nametag_visibility: visibility(data, "NameTagVisibility")?,
++        death_message_visibility: visibility(data, "DeathMessageVisibility")?,
++        collision_rule: match field(data, "CollisionRule", NbtTag::extract_string)?
++            .unwrap_or("always")
++        {
++            "always" => CollisionRule::Always,
++            "never" => CollisionRule::Never,
++            "pushOtherTeams" => CollisionRule::PushOtherTeams,
++            "pushOwnTeam" => CollisionRule::PushOwnTeam,
++            _ => return Err(invalid("CollisionRule")),
++        },
++        color: field(data, "TeamColor", NbtTag::extract_string)?
++            .map(|name| NamedColor::try_from(name).map_err(|()| invalid("TeamColor")))
++            .transpose()?,
++        player_prefix: text(data, "MemberNamePrefix")?.unwrap_or_else(TextComponent::empty),
++        player_suffix: text(data, "MemberNameSuffix")?.unwrap_or_else(TextComponent::empty),
++        players,
++    };
++    team.imported_text = ImportedText::capture(
++        data,
++        encode_team(&team),
++        &["DisplayName", "MemberNamePrefix", "MemberNameSuffix"],
++    );
++    Ok(team)
++}
++
++fn encode_team(team: &Team) -> NbtTag {
++    let mut data = NbtCompound::new();
++    data.put_string("Name", team.name.clone());
++    data.put("DisplayName", component(&team.display_name));
++    data.put_bool("AllowFriendlyFire", team.is_allow_friendly_fire());
++    data.put_bool("SeeFriendlyInvisibles", team.can_see_friendly_invisibles());
++    data.put_string(
++        "NameTagVisibility",
++        team.nametag_visibility.to_str().to_owned(),
++    );
++    data.put_string(
++        "DeathMessageVisibility",
++        team.death_message_visibility.to_str().to_owned(),
++    );
++    data.put_string("CollisionRule", team.collision_rule.to_str().to_owned());
++    if let Some(color) = team.color {
++        data.put_string("TeamColor", color.name().to_owned());
++    }
++    data.put("MemberNamePrefix", component(&team.player_prefix));
++    data.put("MemberNameSuffix", component(&team.player_suffix));
++    data.put_list(
++        "Players",
++        team.players
++            .iter()
++            .map(|name| NbtTag::String(name.clone().into_boxed_str()))
++            .collect(),
++    );
++    team.imported_text.restore(&mut data);
++    NbtTag::Compound(data)
++}
+diff --git a/crates/pumpkin-core/src/world/scoreboard.rs b/crates/pumpkin-core/src/world/scoreboard.rs
+--- a/crates/pumpkin-core/src/world/scoreboard.rs
++++ b/crates/pumpkin-core/src/world/scoreboard.rs
+@@ -1,3 +1,7 @@
++mod persistence;
++
++use persistence::ImportedText;
++
+ use std::sync::{Arc, LazyLock};
+
+ use rustc_hash::FxHashMap;
+@@ -396,7 +400,7 @@
+         self.display_slots.retain(|_, obj| obj != name);
+     }
+
+-    pub fn update_score(&mut self, target: &impl ScoreboardTarget, score: ScoreboardScore) {
++    pub fn update_score(&mut self, target: &impl ScoreboardTarget, mut score: ScoreboardScore) {
+         if !self.objectives.contains_key(&score.objective_name) {
+             warn!(
+                 "Tried to place a score into an objective which does not exist: {}",
+@@ -405,6 +409,11 @@
+             return;
+         }
+
++        if score.imported_text.is_empty()
++            && let Some(existing) = self.get_score(&score.entity_name, &score.objective_name)
++        {
++            score.imported_text = existing.imported_text.clone();
++        }
+         let je_packet = CUpdateScore::new(
+             score.entity_name.clone(),
+             score.objective_name.clone(),
+@@ -450,6 +459,7 @@
+             display_name: existing.as_ref().and_then(|s| s.display_name.clone()),
+             number_format: existing.as_ref().and_then(|s| s.number_format.clone()),
+             locked: existing.as_ref().is_none_or(|s| s.locked),
++            imported_text: ImportedText::default(),
+         };
+         self.update_score(target, score);
+     }
+@@ -552,7 +562,7 @@
+             options: team.options,
+             nametag_visibility: team.nametag_visibility.to_str(),
+             collision_rule: team.collision_rule.to_str(),
+-            color: team.color as i32,
++            color: team.color.map_or(-1, |color| color as i32),
+             player_prefix: &team.player_prefix,
+             player_suffix: &team.player_suffix,
+         };
+@@ -582,7 +592,7 @@
+             options: team.options,
+             nametag_visibility: team.nametag_visibility.to_str(),
+             collision_rule: team.collision_rule.to_str(),
+-            color: team.color as i32,
++            color: team.color.map_or(-1, |color| color as i32),
+             player_prefix: &team.player_prefix,
+             player_suffix: &team.player_suffix,
+         };
+@@ -619,7 +629,7 @@
+         team_name: &str,
+         player: String,
+     ) {
+-        let Some(team) = self.teams.get_mut(team_name) else {
++        let Some(team) = self.teams.get(team_name) else {
+             warn!(
+                 "Tried to add player to Team which does not exist, {}",
+                 team_name
+@@ -630,6 +640,12 @@
+         if team.players.contains(&player) {
+             return;
+         }
++        if let Some(previous) = self.get_entity_team(&player).map(|team| team.name.clone()) {
++            self.remove_player_from_team(target, &previous, &player);
++        }
++        let Some(team) = self.teams.get_mut(team_name) else {
++            return;
++        };
+
+         target.send_je(&CSetPlayerTeam {
+             team_name: team_name.to_string(),
+@@ -763,7 +779,7 @@
+                 options: team.options,
+                 nametag_visibility: team.nametag_visibility.to_str(),
+                 collision_rule: team.collision_rule.to_str(),
+-                color: team.color as i32,
++                color: team.color.map_or(-1, |color| color as i32),
+                 player_prefix: &team.player_prefix,
+                 player_suffix: &team.player_suffix,
+             };
+@@ -778,13 +794,15 @@
+     }
+ }
+
+-#[derive(Clone, Debug, PartialEq, Eq)]
++#[derive(Clone, Debug, PartialEq)]
+ pub struct ScoreboardObjective {
+     pub name: String,
+     pub display_name: TextComponent,
+     pub render_type: RenderType,
+     pub number_format: Option<NumberFormat>,
+     pub criterion: String,
++    pub display_auto_update: bool,
++    pub(crate) imported_text: ImportedText,
+     // Clones retain identity; recreating an objective with the same name gets a new token.
+     identity: std::sync::Arc<()>,
+ }
+@@ -804,6 +822,8 @@
+             render_type,
+             number_format,
+             criterion: criterion.into(),
++            display_auto_update: false,
++            imported_text: ImportedText::default(),
+             identity: std::sync::Arc::new(()),
+         }
+     }
+@@ -814,7 +834,7 @@
+     }
+ }
+
+-#[derive(Clone, Debug, PartialEq, Eq)]
++#[derive(Clone, Debug, PartialEq)]
+ pub struct ScoreboardScore {
+     pub entity_name: String,
+     pub objective_name: String,
+@@ -822,6 +842,7 @@
+     pub display_name: Option<TextComponent>,
+     pub number_format: Option<NumberFormat>,
+     pub locked: bool,
++    pub(crate) imported_text: ImportedText,
+ }
+
+ impl ScoreboardScore {
+@@ -840,6 +861,7 @@
+             display_name,
+             number_format,
+             locked: true,
++            imported_text: ImportedText::default(),
+         }
+     }
+ }
+@@ -890,8 +912,10 @@
+     pub display_name: TextComponent,
+     pub options: i8,
+     pub nametag_visibility: NameTagVisibility,
++    pub death_message_visibility: NameTagVisibility,
++    pub(crate) imported_text: ImportedText,
+     pub collision_rule: CollisionRule,
+-    pub color: NamedColor,
++    pub color: Option<NamedColor>,
+     pub player_prefix: TextComponent,
+     pub player_suffix: TextComponent,
+     pub players: Vec<String>,
+diff --git a/crates/pumpkin-util/src/text/mod.rs b/crates/pumpkin-util/src/text/mod.rs
+--- a/crates/pumpkin-util/src/text/mod.rs
++++ b/crates/pumpkin-util/src/text/mod.rs
+@@ -1336,7 +1336,11 @@
+     /// Parses a text component from its NBT representation
+     #[must_use]
+     pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Self {
+-        Self::deserialize(nbt_de::TagDeserializer(tag)).unwrap_or_else(|_| Self::empty())
++        Self::try_from_nbt(tag).unwrap_or_else(|_| Self::empty())
++    }
++
++    pub fn try_from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Result<Self, serde::de::value::Error> {
++        Self::deserialize(nbt_de::TagDeserializer(tag))
+     }
+
+     /// Creates a new text component with plain text content.
+diff --git a/crates/pumpkin-world/src/world_info/anvil.rs b/crates/pumpkin-world/src/world_info/anvil.rs
+--- a/crates/pumpkin-world/src/world_info/anvil.rs
++++ b/crates/pumpkin-world/src/world_info/anvil.rs
+@@ -21,7 +21,7 @@
+         minecraft_data_dir, read_game_rules, read_wandering_trader, read_weather,
+         read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
+         write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
+-        write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
++        write_stopwatches_stub, write_wandering_trader, write_weather,
+         write_world_clocks, write_world_gen_settings,
+     },
+     default_data_packs,
+@@ -531,11 +531,6 @@
+         // random_sequences.dat
+         if let Err(e) = write_random_sequences_stub(level_folder, data_version) {
+             error!("Failed to write random_sequences.dat: {e}");
+-        }
+-
+-        // scoreboard.dat
+-        if let Err(e) = write_scoreboard_stub(level_folder, data_version) {
+-            error!("Failed to write scoreboard.dat: {e}");
+         }
+
+         // stopwatches.dat
+@@ -1093,7 +1088,6 @@
+         let expected_files = [
+             "game_rules.dat",
+             "random_sequences.dat",
+-            "scoreboard.dat",
+             "stopwatches.dat",
+             "wandering_trader.dat",
+             "world_clocks.dat",
+diff --git a/crates/pumpkin-world/src/world_info/data_files.rs b/crates/pumpkin-world/src/world_info/data_files.rs
+--- a/crates/pumpkin-world/src/world_info/data_files.rs
++++ b/crates/pumpkin-world/src/world_info/data_files.rs
+@@ -688,20 +688,15 @@
+         .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+ }
+
+-pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
+-    let dir = ensure_minecraft_data_dir(level_folder)?;
+-    let path = dir.join("scoreboard.dat");
+-    if path.exists() {
+-        return Ok(());
+-    }
+-
+-    let mut root = NbtCompound::new();
+-    root.put_int("DataVersion", data_version);
+-    root.put_compound("data", NbtCompound::new());
+-
+-    let file = File::create(&path)?;
+-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
+-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
++pub fn scoreboard_path(level_folder: &Path) -> PathBuf {
++    level_folder.join("data/minecraft/scoreboard.dat")
++}
++
++pub fn write_scoreboard_data(level_folder: &Path, root: NbtCompound) -> Result<(), WorldInfoError> {
++    let data = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)
++        .map_err(|error| WorldInfoError::SerializationError(error.to_string()))?;
++    crate::chunk::io::write_file_atomically(&scoreboard_path(level_folder), &data, true)?;
++    Ok(())
+ }
+
+ pub fn write_stopwatches_stub(

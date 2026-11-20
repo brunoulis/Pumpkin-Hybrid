@@ -62,6 +62,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-spring-features
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-aquifers.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-spline-order.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-custom-stat-scoreboard.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-scoreboard-persistence.patch"
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build "${build_options[@]}" --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 if [[ $# == 1 ]]; then
