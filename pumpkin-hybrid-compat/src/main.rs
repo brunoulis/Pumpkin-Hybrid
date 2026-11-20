@@ -89,35 +89,34 @@ fn execute() -> Result<()> {
         }
         #[cfg(target_os = "linux")]
         ["prepare-content-aot", instance, options @ ..] => {
-            const USAGE: &str = "Uso: prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge | --mining-dimensions]";
-            let (mut blocker, mut teleport, mut neoforge, mut forge, mut mining) =
-                (false, false, false, false, false);
-            for option in options {
-                let enabled = match *option {
-                    "--command-blocker" => &mut blocker,
-                    "--teleport-commands" => &mut teleport,
-                    "--neoforge" => &mut neoforge,
-                    "--forge" => &mut forge,
-                    "--mining-dimensions" => &mut mining,
+            const USAGE: &str = "Uso: prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge | --mining-dimensions | --worldgen]";
+            let mut blocker = false;
+            let mut selection = None;
+            for &option in options {
+                match option {
+                    "--command-blocker" if !blocker => blocker = true,
+                    "--teleport-commands"
+                    | "--neoforge"
+                    | "--forge"
+                    | "--mining-dimensions"
+                    | "--worldgen"
+                        if selection.is_none() =>
+                    {
+                        selection = Some(option)
+                    }
                     _ => return Err(USAGE.into()),
-                };
-                if std::mem::replace(enabled, true) {
-                    return Err(USAGE.into());
                 }
-            }
-            if u8::from(neoforge) + u8::from(forge) + u8::from(teleport) + u8::from(mining) > 1 {
-                return Err(USAGE.into());
             }
             let profile = content_profile::ContentProfile::load()?;
             let instance = Path::new(instance);
-            if neoforge {
-                profile.install_neoforge(instance, blocker)?;
-            } else if forge {
-                profile.install_forge(instance, blocker)?;
-            } else if mining {
-                profile.install_mining(instance, blocker)?;
-            } else {
-                profile.install(instance, blocker, teleport)?;
+            match selection {
+                Some("--neoforge") => profile.install_neoforge(instance, blocker)?,
+                Some("--forge") => profile.install_forge(instance, blocker)?,
+                Some("--mining-dimensions") => profile.install_mining(instance, blocker)?,
+                Some("--worldgen") => profile.install_worldgen(instance, blocker)?,
+                _ => {
+                    profile.install(instance, blocker, selection == Some("--teleport-commands"))?
+                }
             }
         }
         #[cfg(target_os = "linux")]
@@ -382,7 +381,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge | --mining-dimensions] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge | --mining-dimensions | --worldgen] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }
@@ -502,6 +501,12 @@ impl<'a> Artifact<'a> {
         if path.try_exists()? {
             return verify(&path, self.hash);
         }
+        self.download(&path)?;
+        println!("Instalado {}", path.display());
+        Ok(())
+    }
+
+    fn download(&self, path: &Path) -> Result<()> {
         fs::create_dir_all(path.parent().ok_or("Ruta de descarga sin directorio")?)?;
         let partial = path.with_extension(format!("jar.part-{}", std::process::id()));
         let result = (|| {
@@ -528,8 +533,7 @@ impl<'a> Artifact<'a> {
                 return Err(format!("Error al descargar {} ({exit})", self.url).into());
             }
             verify(&partial, self.hash)?;
-            fs::rename(&partial, &path)?;
-            println!("Instalado {}", path.display());
+            fs::rename(&partial, path)?;
             Ok(())
         })();
         if result.is_err() {

@@ -936,6 +936,14 @@ En Paper 26.3 y Pumpkin, HNoJoinMessage suprimió los anuncios de SimpleJoinMess
 
 En la misma instancia, seis arranques en caliente con el binario de depuración y cuatro CPU alternaron SimpleJoinMessages solo y ambos plugins de anuncios. La mediana al anunciar disponibilidad fue de 165 ms en ambas configuraciones. El RSS mediano fue de 122,1 y 123,1 MiB, respectivamente. Los tiempos estuvieron entre 160 y 427 ms. La muestra corresponde al arranque sin jugadores.
 
+### Instalación automática del perfil de generación
+
+`prepare-content-aot <instancia> --worldgen --command-blocker` prepara los seis JAR fijados de la prueba anterior. Descarga los que faltan en una carpeta temporal de la instancia y verifica los hashes, la selección de mods y las identidades de los plugins antes de publicar las descargas. Si ya existe un JAR fijado con otro nombre, lo reutiliza. La configuración de CommandBlocker se crea solo si falta.
+
+El comando se ejecutó desde una carpeta vacía. Después de renombrar los JAR de Amplified Nether y Simple Playtime Command y editar las reglas de CommandBlocker, se repitió la preparación con `PATH` vacío. El conjunto de archivos y sus hashes se conservaron. Un JAR de plugin reempaquetado con el mismo nombre de SimpleJoinMessages provocó un diagnóstico de duplicado sin instalar el segundo JAR ni escribir la configuración. Una descarga con un hash incorrecto y una instancia Forge también se rechazaron antes de publicar archivos.
+
+El host creó el mundo y ejecutó `/playtime` con un jugador conectado. El cliente Fabric 26.3 cruzó las tres dimensiones mineras y volvió del End minero al reabrir. El techo del Nether permaneció en Y=255. Se verificó el aviso de despedida tras descargar HNoJoinMessage y se reabrió el mundo con los cinco ELF en caché, `PATH` vacío y sin JVM en el servidor. [Comandos de instalación](../../README.md#preparar-una-partida-con-dimensiones-generación-y-plugins)
+
 ## Amplified Nether desde el JAR publicado
 
 El host acepta las condiciones de material `y_above` y `hole`, y resuelve los parámetros de ruido vanilla de `noise_threshold` con el registro de Pumpkin. Esto completa la carga del JAR publicado de Amplified Nether 1.3.0 para Minecraft 26.3. La prueba usó el SHA-256 fijado en [worldgen-artifacts.lock](../../worldgen-artifacts.lock).

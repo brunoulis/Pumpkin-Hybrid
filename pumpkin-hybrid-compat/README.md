@@ -103,6 +103,22 @@ Los ajustes de ruido también pueden seleccionar reglas de material de los JAR i
 
 Un JAR puede sustituir ajustes de ruido vanilla si declara qué generador de dimensión los selecciona. El host verifica esos ajustes al reabrir el guardado. [Ajustes de ruido vanilla](docs/hybrid/AOT.md#reemplazo-de-ajustes-de-ruido-vanilla)
 
+## Preparar una partida con dimensiones, generación y plugins
+
+Con el lanzador y el host de contenido compilados como arriba, usa una instancia nueva.
+
+```bash
+launcher=./target/debug/pumpkin-hybrid-compat
+"$launcher" prepare-content-aot .local/worldgen-instance --worldgen --command-blocker
+"$launcher" check-content-aot .local/worldgen-instance
+"$launcher" prepare-content-client .local/worldgen-client --instance .local/worldgen-instance
+"$launcher" run-content-aot .local/worldgen-instance "$content_host" 25596
+```
+
+`--worldgen` descarga los JAR originales de Every Mining Dimension, Amplified Nether, Simple Playtime Command, HNoJoinMessage y SimpleJoinMessages. `--command-blocker` añade el filtro de comandos y su configuración inicial. El lanzador verifica todos los hashes y el inventario combinado antes de instalar los archivos. Repetir la preparación conserva los JAR verificados, incluso renombrados, y la configuración existente.
+
+En el launcher de Minecraft, usa `.local/worldgen-client` como directorio de un perfil 26.3 con Fabric Loader 0.20.1 y conecta a `127.0.0.1:25596`. `prepare-content-client` instala Fabric API y el mod de dimensiones para el cliente. Puedes quitar HNoJoinMessage de `plugins/` después de preparar la instancia si quieres ver los anuncios de SimpleJoinMessages. [Verificación desde una carpeta vacía](docs/hybrid/AOT.md#instalación-automática-del-perfil-de-generación)
+
 ## Dimensiones mineras en Pumpkin 26.3
 
 Usa el mismo host de contenido recién compilado. El lanzador descarga Every Mining Dimension Fabric 3.0.0 y verifica el JAR original.

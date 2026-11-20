@@ -2,7 +2,7 @@
 mod dependencies;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read, Seek},
     path::{Path, PathBuf},
@@ -34,6 +34,7 @@ pub(super) struct ContentProfile {
     teleport: Artifact<'static>,
     mining: Artifact<'static>,
     default_announcement: Artifact<'static>,
+    simple_join: Artifact<'static>,
     blocker: Artifact<'static>,
 }
 
@@ -142,6 +143,7 @@ impl ContentProfile {
             fabric_api,
             teleport,
             default_announcement: plugin,
+            simple_join,
             blocker,
         })
     }
@@ -183,6 +185,78 @@ impl ContentProfile {
             self.mining.install(instance)?;
         }
         self.install_plugins(instance, command_blocker, plugins)
+    }
+
+    pub fn install_worldgen(&self, instance: &Path, command_blocker: bool) -> Result<()> {
+        let amplified_entry = include_str!("../worldgen-artifacts.lock")
+            .lines()
+            .find(|line| line.starts_with("amplified-nether "))
+            .ok_or("Falta Amplified Nether en worldgen-artifacts.lock")?;
+        let mut amplified = Artifact::parse(amplified_entry)?;
+        let mut playtime = Artifact::parse(include_str!("../fabric-command-artifacts.lock"))?;
+        let amplified_path = format!("mods/{}", amplified.path);
+        let playtime_path = format!("mods/{}", playtime.path);
+        amplified.path = &amplified_path;
+        playtime.path = &playtime_path;
+
+        fs::create_dir_all(instance)?;
+        let lock = File::open(instance)?;
+        lock.lock()?;
+        let existing = self.installed_mods(instance)?;
+        let loader = Loader::from_mods(&existing.known);
+        if loader != Loader::Fabric {
+            return Err(format!(
+                "{PROFILE}: la instancia contiene mods del perfil {}",
+                loader.profile()
+            )
+            .into());
+        }
+        let (_, installed_blocker) = self.resolve_plugins(instance, None, loader)?;
+        let configure_blocker = command_blocker || installed_blocker.is_some();
+        let config = instance.join(BLOCKER_CONFIG);
+        if configure_blocker && config.try_exists()? && !config.is_file() {
+            return Err(format!("{} debe ser un archivo", config.display()).into());
+        }
+
+        let stage = tempfile::tempdir_in(instance)?;
+        let mut hashes = BTreeSet::new();
+        for folder in ["mods", "plugins"] {
+            fs::create_dir(stage.path().join(folder))?;
+            for path in jars(instance, folder)? {
+                let source = instance.join(&path).canonicalize()?;
+                hashes.insert(checksum(&source)?);
+                std::os::unix::fs::symlink(source, stage.path().join(path))?;
+            }
+        }
+        let pending: Vec<_> = [
+            &self.mining,
+            &amplified,
+            &playtime,
+            &self.default_announcement,
+            &self.simple_join,
+        ]
+        .into_iter()
+        .chain(command_blocker.then_some(&self.blocker))
+        .filter(|artifact| !hashes.contains(artifact.hash))
+        .collect();
+        for artifact in &pending {
+            if instance.join(artifact.path).try_exists()? {
+                verify(&instance.join(artifact.path), artifact.hash)?;
+            }
+            artifact.download(&stage.path().join(artifact.path))?;
+        }
+        if configure_blocker {
+            write_blocker_config(stage.path())?;
+        }
+        self.resolve(stage.path(), None, false)?;
+
+        if configure_blocker {
+            write_blocker_config(instance)?;
+        }
+        for artifact in pending {
+            copy_verified_jar(artifact, &stage.path().join(artifact.path), instance)?;
+        }
+        Ok(())
     }
 
     pub fn install_neoforge(&self, instance: &Path, command_blocker: bool) -> Result<()> {
@@ -236,16 +310,7 @@ impl ContentProfile {
             if blocker.is_none() {
                 self.blocker.install(instance)?;
             }
-            let config = instance.join(BLOCKER_CONFIG);
-            fs::create_dir_all(
-                config
-                    .parent()
-                    .ok_or("Ruta de configuración de CommandBlocker inválida")?,
-            )?;
-            write_default(
-                &config,
-                "Mode: BLACKLIST\nCommands:\n  - /msg\n  - /tell\n  - /w\nMessage: \"CommandBlocker blocked that command.\"\n",
-            )?;
+            write_blocker_config(instance)?;
         }
         Ok(())
     }
@@ -304,7 +369,7 @@ impl ContentProfile {
                 .zip(selected.as_ref())
                 .and_then(|(instance, mods)| Some(instance.join(mods.known.get(artifact.role)?)));
             match source {
-                Some(source) => copy_client_jar(artifact, &source, directory)?,
+                Some(source) => copy_verified_jar(artifact, &source, directory)?,
                 None => artifact.install(directory)?,
             }
         }
@@ -691,7 +756,21 @@ impl ContentProfile {
     }
 }
 
-fn copy_client_jar(artifact: &Artifact<'_>, source: &Path, directory: &Path) -> Result<()> {
+fn write_blocker_config(instance: &Path) -> Result<()> {
+    let config = instance.join(BLOCKER_CONFIG);
+    fs::create_dir_all(
+        config
+            .parent()
+            .ok_or("Ruta de configuración de CommandBlocker inválida")?,
+    )?;
+    write_default(
+        &config,
+        "Mode: BLACKLIST\nCommands:\n  - /msg\n  - /tell\n  - /w\nMessage: \"CommandBlocker blocked that command.\"\n",
+    )?;
+    Ok(())
+}
+
+fn copy_verified_jar(artifact: &Artifact<'_>, source: &Path, directory: &Path) -> Result<()> {
     let destination = directory.join(artifact.path);
     let parent = destination.parent().ok_or("Ruta de JAR sin directorio")?;
     fs::create_dir_all(parent)?;
@@ -2170,7 +2249,7 @@ mod tests {
         let destination = scratch.path().join(artifact.path);
 
         fs::write(&source, b"changed").unwrap();
-        let error = copy_client_jar(&artifact, &source, scratch.path()).unwrap_err();
+        let error = copy_verified_jar(&artifact, &source, scratch.path()).unwrap_err();
         assert!(error.to_string().contains("SHA-256 incorrecto al copiar"));
         assert!(!destination.exists());
         assert!(
@@ -2182,10 +2261,10 @@ mod tests {
 
         fs::write(&source, b"original").unwrap();
         fs::write(&destination, b"existing").unwrap();
-        assert!(copy_client_jar(&artifact, &source, scratch.path()).is_err());
+        assert!(copy_verified_jar(&artifact, &source, scratch.path()).is_err());
         assert_eq!(fs::read(&destination).unwrap(), b"existing");
         fs::write(&destination, b"original").unwrap();
-        copy_client_jar(&artifact, &source, scratch.path()).unwrap();
+        copy_verified_jar(&artifact, &source, scratch.path()).unwrap();
         assert_eq!(fs::read(&destination).unwrap(), b"original");
     }
 

@@ -82,3 +82,56 @@ fi"#,
         "--no-cooking-pot\n--play\n--serve\n25593\n",
     );
 }
+
+#[test]
+fn worldgen_recipe_rejects_mixed_installation_options_before_writing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let instance = scratch.path().join("instance");
+    for options in [
+        ["--worldgen", "--forge"],
+        ["--worldgen", "--neoforge"],
+        ["--worldgen", "--mining-dimensions"],
+        ["--worldgen", "--teleport-commands"],
+        ["--worldgen", "--worldgen"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_pumpkin-hybrid-compat"))
+            .arg("prepare-content-aot")
+            .arg(&instance)
+            .args(options)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{options:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(" | --worldgen]"));
+        assert!(!instance.exists(), "{options:?}");
+    }
+}
+
+#[test]
+fn worldgen_recipe_does_not_publish_an_unverified_download() {
+    let scratch = tempfile::tempdir().unwrap();
+    let instance = scratch.path().join("instance");
+    fs::create_dir(&instance).unwrap();
+    fs::write(instance.join("keep.txt"), "existing setup").unwrap();
+    let curl = scratch.path().join("curl");
+    fs::write(
+        &curl,
+        "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\nprintf tampered > \"$2\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_pumpkin-hybrid-compat"))
+        .arg("prepare-content-aot")
+        .arg(&instance)
+        .args(["--worldgen", "--command-blocker"])
+        .env("PATH", scratch.path())
+        .output()
+        .unwrap();
+    assert!(!result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("SHA-256 incorrecto"));
+    assert_eq!(
+        fs::read_to_string(instance.join("keep.txt")).unwrap(),
+        "existing setup"
+    );
+    assert_eq!(fs::read_dir(&instance).unwrap().count(), 1);
+}
