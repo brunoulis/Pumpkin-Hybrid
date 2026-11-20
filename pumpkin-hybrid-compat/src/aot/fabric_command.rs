@@ -513,8 +513,14 @@ fn read_entrypoints(
         .filter(|value| !value.is_empty())
         .ok_or("fabric.mod.json: falta version")?
         .to_owned();
-    let mut translated = Vec::new();
-    let mut names = BTreeSet::new();
+    let mut compiler = RegistrationCompiler {
+        archive,
+        id: &id,
+        version: &version,
+        names: BTreeSet::new(),
+        translated: Vec::new(),
+        remaining: 64,
+    };
     let mut entrypoints = BTreeSet::new();
     for (phase, interface, initializer) in [
         ("main", "net/fabricmc/api/ModInitializer", "onInitialize"),
@@ -531,43 +537,45 @@ fn read_entrypoints(
             .as_array()
             .ok_or_else(|| format!("fabric.mod.json: entrypoints.{phase} debe ser una lista"))?;
         for entry in entries {
-            let binary_name = entry.as_str().filter(|name| {
-                name.split('.').all(|segment| {
-                    let mut chars = segment.bytes();
-                    let first = |ch: u8| ch.is_ascii_alphabetic() || matches!(ch, b'_' | b'$');
-                    chars.next().is_some_and(first)
-                        && chars.all(|ch| first(ch) || ch.is_ascii_digit())
-                })
-            }).ok_or_else(|| format!("fabric.mod.json: entrypoints.{phase} requiere un nombre de clase sin adaptador"))?;
+            let binary_name = entry.as_str().filter(|name| valid_class_name(name, '.'))
+                .ok_or_else(|| format!("fabric.mod.json: entrypoints.{phase} requiere un nombre de clase sin adaptador"))?;
             if entrypoints.len() >= 32 || !entrypoints.insert(binary_name) {
                 return Err(format!("fabric.mod.json: entrypoint {binary_name} duplicado o límite de 32 clases excedido").into());
             }
             let name = binary_name.replace('.', "/");
-            let bytes = bytecode::read_entry(archive, &format!("{name}.class"), 64 * 1024)
-                .map_err(|error| format!("{name}: {error}"))?;
+            let bytes = compiler.class_bytes(&name)?;
             let class =
                 cafebabe::parse_class(&bytes).map_err(|error| format!("{name}: {error}"))?;
-            verify_entrypoint(&class, &name, interface)?;
-            translate_entrypoint(
-                &class,
-                initializer,
-                &id,
-                &version,
-                &mut names,
-                &mut translated,
-            )?;
+            verify_command_class(&class, &name, Some(interface))?;
+            compiler.initializer(&class, initializer, false)?;
         }
     }
     if entrypoints.is_empty() {
         return Ok(None);
     }
-    Ok(Some(translated))
+    if compiler.translated.is_empty() {
+        return Err("No hay comandos de Brigadier en los inicializadores Fabric".into());
+    }
+    Ok(Some(compiler.translated))
 }
 
-fn verify_entrypoint(class: &ClassFile<'_>, name: &str, interface: &str) -> Result<()> {
+fn valid_class_name(name: &str, separator: char) -> bool {
+    name.split(separator).all(|segment| {
+        let mut chars = segment.bytes();
+        let first = |ch: u8| ch.is_ascii_alphabetic() || matches!(ch, b'_' | b'$');
+        chars.next().is_some_and(first) && chars.all(|ch| first(ch) || ch.is_ascii_digit())
+    })
+}
+
+fn verify_command_class(class: &ClassFile<'_>, name: &str, interface: Option<&str>) -> Result<()> {
+    let correct_interface = match (interface, class.interfaces.as_slice()) {
+        (Some(expected), [only]) => &**only == expected,
+        (None, []) => true,
+        _ => false,
+    };
     if &*class.this_class != name
         || class.super_class.as_deref() != Some("java/lang/Object")
-        || !matches!(class.interfaces.as_slice(), [only] if &**only == interface)
+        || !correct_interface
         || !class.fields.iter().all(|field| {
             field
                 .access_flags
@@ -585,7 +593,15 @@ fn verify_entrypoint(class: &ClassFile<'_>, name: &str, interface: &str) -> Resu
         || !(61..=69).contains(&class.major_version)
         || class.minor_version != 0
     {
-        return Err(format!("{name}: clase de entrada fuera del contrato de comandos").into());
+        let role = if interface.is_some() {
+            "de entrada"
+        } else {
+            "auxiliar"
+        };
+        return Err(format!("{name}: clase {role} fuera del contrato de comandos").into());
+    }
+    if interface.is_none() {
+        return Ok(());
     }
     let code = opcodes(method(class, "<init>", "()V", false, 1, 1)?);
     if !matches!(code, [(_, Opcode::Aload(0)), (_, Opcode::Invokespecial(member)), (_, Opcode::Return)]
@@ -596,16 +612,97 @@ fn verify_entrypoint(class: &ClassFile<'_>, name: &str, interface: &str) -> Resu
     Ok(())
 }
 
-fn translate_entrypoint(
-    class: &ClassFile<'_>,
-    initializer: &str,
-    id: &str,
-    version: &str,
-    names: &mut BTreeSet<String>,
-    translated: &mut Vec<Translation>,
-) -> Result<()> {
-    let name = &class.this_class;
-    for register in registrations(class, initializer)? {
+struct RegistrationCompiler<'a, R> {
+    archive: &'a mut zip::ZipArchive<R>,
+    id: &'a str,
+    version: &'a str,
+    names: BTreeSet<String>,
+    translated: Vec<Translation>,
+    remaining: u8,
+}
+
+impl<R: Read + Seek> RegistrationCompiler<'_, R> {
+    fn class_bytes(&mut self, name: &str) -> Result<Vec<u8>> {
+        let path = format!("{name}.class");
+        bytecode::read_entry(self.archive, &path, 64 * 1024)
+            .map_err(|error| format!("{path}: {error}").into())
+    }
+
+    fn initializer(
+        &mut self,
+        class: &ClassFile<'_>,
+        name: &str,
+        static_method: bool,
+    ) -> Result<()> {
+        self.remaining = self.remaining.checked_sub(1).ok_or_else(|| {
+            format!(
+                "{}.{name}: límite de llamadas de inicialización excedido",
+                class.this_class
+            )
+        })?;
+        let body = method(
+            class,
+            name,
+            "()V",
+            static_method,
+            0,
+            u16::from(!static_method),
+        )?;
+        let Some(((_, Opcode::Return), mut code)) = opcodes(body).split_last() else {
+            return Err(format!(
+                "{}.{name}: falta el retorno del inicializador",
+                class.this_class
+            )
+            .into());
+        };
+        while let Some((offset, opcode)) = code.first() {
+            if let Opcode::Invokestatic(helper) = opcode
+                && helper.name_and_type.descriptor == "()V"
+                && !helper.name_and_type.name.starts_with('<')
+                && valid_class_name(&helper.class_name, '/')
+            {
+                self.call_helper(class, helper)?;
+                code = &code[1..];
+                continue;
+            }
+            let (register, rest) = match_registration(class, code)
+                .filter(|_| body.max_stack >= 2)
+                .ok_or_else(|| format!(
+                    "{}.{name}: bytecode @{offset}: se esperaba CommandRegistrationCallback.EVENT.register o un inicializador estático del JAR",
+                    class.this_class
+                ))?;
+            self.register(class, register)?;
+            code = rest;
+        }
+        Ok(())
+    }
+
+    fn call_helper(&mut self, caller: &ClassFile<'_>, helper: &MemberRef<'_>) -> Result<()> {
+        let target = &helper.name_and_type.name;
+        let owner: &str = &helper.class_name;
+        if owner == &*caller.this_class {
+            return self.initializer(caller, target, true);
+        }
+        let bytes = self.class_bytes(owner)?;
+        let class = cafebabe::parse_class(&bytes).map_err(|error| format!("{owner}: {error}"))?;
+        verify_command_class(&class, owner, None)?;
+        if !class.methods.iter().any(|method| {
+            &method.name == target
+                && method.descriptor.to_string() == "()V"
+                && method
+                    .access_flags
+                    .contains(MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC)
+        }) {
+            return Err(format!(
+                "{owner}.{target}: se requiere un método auxiliar estático público"
+            )
+            .into());
+        }
+        self.initializer(&class, target, true)
+    }
+
+    fn register(&mut self, class: &ClassFile<'_>, register: &str) -> Result<()> {
+        let name = &class.this_class;
         let body = method(class, register, REGISTER_SIGNATURE, true, 3, 3)?;
         let Some(((_, Opcode::Return), mut commands)) = opcodes(body).split_last() else {
             return Err(format!(
@@ -626,7 +723,7 @@ fn translate_entrypoint(
                 + 1;
             let (command, tree) =
                 command_declaration(class, register, &commands[..end], body.max_stack)?;
-            if !names.insert(command.to_owned()) {
+            if !self.names.insert(command.to_owned()) {
                 return Err(format!(
                     "{name}.{register}: bytecode @{offset}: comando /{command} duplicado",
                 )
@@ -635,10 +732,10 @@ fn translate_entrypoint(
             let mut callbacks = Vec::new();
             tree.collect_callbacks(&mut Vec::new(), &mut callbacks);
             for (path, execute) in callbacks {
-                translated.push(translate_command(
+                self.translated.push(translate_command(
                     class,
-                    id,
-                    version,
+                    self.id,
+                    self.version,
                     command,
                     tree.step.permission_level.unwrap_or(0),
                     path,
@@ -647,8 +744,8 @@ fn translate_entrypoint(
             }
             commands = &commands[end..];
         }
+        Ok(())
     }
-    Ok(())
 }
 
 fn translate_command(
@@ -716,51 +813,36 @@ fn translate_command(
     })
 }
 
-fn registrations<'a>(class: &'a ClassFile<'_>, initializer: &str) -> Result<Vec<&'a str>> {
-    let code = opcodes(method(class, initializer, "()V", false, 2, 1)?);
-    let invalid = || {
-        format!(
-            "{}.{initializer}: se esperaba CommandRegistrationCallback.EVENT.register",
-            class.this_class
-        )
+fn match_registration<'a, 'bytes>(
+    class: &'a ClassFile<'bytes>,
+    code: &'a [Instruction<'bytes>],
+) -> Option<(&'a str, &'a [Instruction<'bytes>])> {
+    let [
+        (_, Opcode::Getstatic(event)),
+        (_, Opcode::Invokedynamic(listener)),
+        (_, Opcode::Invokevirtual(register)),
+        rest @ ..,
+    ] = code
+    else {
+        return None;
     };
-    let Some(((_, Opcode::Return), events)) = code.split_last() else {
-        return Err(invalid().into());
-    };
-    let (events, remainder) = events.as_chunks::<3>();
-    if events.is_empty() || !remainder.is_empty() {
-        return Err(invalid().into());
+    if !call(
+        event,
+        REGISTER,
+        "EVENT",
+        "Lnet/fabricmc/fabric/api/event/Event;",
+    ) || !call(register, FABRIC_EVENT, "register", "(Ljava/lang/Object;)V")
+    {
+        return None;
     }
-    events
-        .iter()
-        .map(|event| {
-            let [
-                (_, Opcode::Getstatic(event)),
-                (_, Opcode::Invokedynamic(listener)),
-                (_, Opcode::Invokevirtual(register)),
-            ] = event
-            else {
-                return Err(invalid().into());
-            };
-            if !call(
-                event,
-                REGISTER,
-                "EVENT",
-                "Lnet/fabricmc/fabric/api/event/Event;",
-            ) || !call(register, FABRIC_EVENT, "register", "(Ljava/lang/Object;)V")
-            {
-                return Err(invalid().into());
-            }
-            lambda(
-                class,
-                listener,
-                "register",
-                "()Lnet/fabricmc/fabric/api/command/v2/CommandRegistrationCallback;",
-                REGISTER_SIGNATURE,
-            )
-            .ok_or_else(|| invalid().into())
-        })
-        .collect()
+    let target = lambda(
+        class,
+        listener,
+        "register",
+        "()Lnet/fabricmc/fabric/api/command/v2/CommandRegistrationCallback;",
+        REGISTER_SIGNATURE,
+    )?;
+    Some((target, rest))
 }
 
 struct Builder<'a> {

@@ -402,5 +402,58 @@ public final class Client implements ClientModInitializer {
                     jar.writestr(extra, "{}")
 
 
+        for module, body, static_init in [
+            ("delegated_commands", "commands();", ""),
+            ("delegated_effects", 'commands(); System.out.println("side effect");', ""),
+            ("delegated_cycle", "install();", ""),
+            ("delegated_clinit", "commands();", 'static { System.out.println("init"); }'),
+            ("delegated_missing", "commands();", ""),
+        ]:
+            main_source = root / "Entry.java"
+            helper_source = root / "Registrar.java"
+            main_source.write_text(f"""
+package delegated;
+import net.fabricmc.api.ModInitializer;
+
+public final class Entry implements ModInitializer {{
+    public void onInitialize() {{ start(); }}
+    private static void start() {{ shared.Registrar.install(); }}
+}}
+""", encoding="utf-8")
+            helper_source.write_text(f"""
+package shared;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+
+public final class Registrar {{
+    {static_init}
+    public static void install() {{
+        {body}
+    }}
+    private static void commands() {{
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
+            dispatcher.register(Commands.literal("delegatedinfo").executes(ctx -> {{
+                ctx.getSource().sendSystemMessage(Component.literal("Helper ready"));
+                return 29;
+            }})));
+    }}
+}}
+""", encoding="utf-8")
+            subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
+                            "-classpath", classpath, "-d", root, main_source, helper_source],
+                           check=True)
+            with ZipFile(output / f"{module}.jar", "w") as jar:
+                jar.write(root / "delegated/Entry.class", "delegated/Entry.class")
+                if module != "delegated_missing":
+                    jar.write(root / "shared/Registrar.class", "shared/Registrar.class")
+                jar.writestr("fabric.mod.json", json.dumps({
+                    "schemaVersion": 1, "id": module, "version": "1.0",
+                    "entrypoints": {"main": ["delegated.Entry"]},
+                    "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
+                                "fabric-command-api-v2": "*"},
+                }))
+
+
 if __name__ == "__main__":
     main(*map(Path, sys.argv[1:]))

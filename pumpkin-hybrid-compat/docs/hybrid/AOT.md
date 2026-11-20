@@ -608,6 +608,12 @@ El JAR de prueba declaró dos inicializadores comunes, uno dedicado y uno de cli
 
 Tras reabrir el mundo de Pumpkin, un cliente Fabric ejecutó los tres comandos y `/playtime`, y FreshGreeting emitió el saludo y la despedida.
 
+### Registro de comandos Fabric mediante métodos auxiliares
+
+El compilador sigue llamadas estáticas `()V` desde los inicializadores y resuelve las clases en el mismo JAR. Las llamadas entre clases requieren un método público y las clases auxiliares deben carecer de `<clinit>`. El análisis admite 64 invocaciones por JAR contando los puntos de entrada. Las pruebas cubren el rechazo de recursión, efectos fuera del registro y clases ausentes.
+
+Un JAR generado con `tests/fixtures/fabric_commands.py` delegó el registro a tres métodos estáticos en dos paquetes. `/delegatedinfo` devolvió 29 y mostró `Helper ready` en Fabric 26.3 y Pumpkin antes y después de reiniciar. Un cliente Fabric ejecutó el comando y `/playtime` en la instancia con Amplified Nether y FreshGreeting. El servidor nativo reutilizó los ELF con `PATH` vacío y sin `libjvm` ni `libjli`. Descargar el JAR de prueba retiró `/delegatedinfo` y conservó `/playtime`.
+
 ### Comandos y generación en un mismo JAR Fabric
 
 El inventario comprueba los recursos de datos y el bytecode del mismo JAR, resuelve sus dependencias una vez y entrega ambas capacidades al host. El host instala la generación al abrir el mundo y enlaza el comando con su módulo nativo. Se mantienen los diagnósticos de comandos duplicados entre JAR y de recursos activos fuera del contrato.

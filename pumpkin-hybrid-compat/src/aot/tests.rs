@@ -2005,6 +2005,42 @@ fn compiles_common_and_dedicated_entrypoints_in_one_module() {
 }
 
 #[test]
+#[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+fn compiles_command_registration_from_static_jar_helpers() {
+    use super::fabric_command::{FabricEffect, prepare_fabric_command};
+    use std::borrow::Cow;
+
+    let root = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let jar = root.join("delegated_commands.jar");
+    for warm in [false, true] {
+        let prepared = prepare_fabric_command(&jar, cache.path()).unwrap();
+        assert_eq!(prepared.cache_hit, warm);
+        assert_eq!(prepared.identity.command, "delegatedinfo");
+        assert_eq!(
+            prepared.run(&[]).unwrap(),
+            FabricEffect::Message {
+                message: Cow::Borrowed("Helper ready"),
+                result: 29,
+            }
+        );
+    }
+    for (case, expected) in [
+        ("delegated_effects", "shared/Registrar.install"),
+        ("delegated_cycle", "límite de llamadas"),
+        ("delegated_clinit", "shared/Registrar: clase auxiliar"),
+        ("delegated_missing", "shared/Registrar.class"),
+    ] {
+        let error = prepare_fabric_command(&root.join(format!("{case}.jar")), cache.path())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(expected), "{case}: {error}");
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR to the original Random Items Command Forge 1.1 JAR"]
 fn forge_random_item_draws_match_java_random() {
     use super::random_item::{JavaRandom, prepare_random_item};
