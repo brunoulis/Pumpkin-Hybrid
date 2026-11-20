@@ -143,6 +143,31 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_vanilla_crafting_recipe_replacements() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("renamed.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        jar.start_file("fabric.mod.json", options).unwrap();
+        jar.write_all(br#"{"schemaVersion":1,"id":"recipe_example","version":"1"}"#)
+            .unwrap();
+        jar.start_file("data/minecraft/recipe/bread.json", options)
+            .unwrap();
+        jar.write_all(
+            br#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:wheat"],"result":{"id":"minecraft:bread","count":2}}"#,
+        )
+        .unwrap();
+        jar.finish().unwrap();
+
+        let worldgen = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(worldgen.recipes.len(), 1);
+        assert_eq!(
+            worldgen.recipes["minecraft:bread"]["result"]["id"],
+            "minecraft:bread"
+        );
+    }
+
+    #[test]
     fn reads_chest_loot_tables_and_checks_their_context() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("loot.jar");
@@ -1015,11 +1040,6 @@ pub(crate) fn read_fabric_worldgen(
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "recipe/") {
-            if namespace == "minecraft" {
-                return Err(
-                    format!("{physical}: se requiere una receta con namespace propio").into(),
-                );
-            }
             result
                 .recipes
                 .insert(format!("{namespace}:{key}"), read_json(archive, &physical)?);

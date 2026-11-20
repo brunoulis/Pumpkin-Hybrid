@@ -87,11 +87,12 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-command-storage-p
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-live-entity-selectors.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-dynamic-recipe-book.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-advancement-recipe-rewards.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-crafting-recipe-overrides.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
-    -p pumpkin-codegen -- structures dimension >&2
+    -p pumpkin-codegen -- structures dimension recipes >&2
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build "${build_options[@]}" --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 if [[ $# == 1 ]]; then

@@ -1,0 +1,525 @@
+diff --git a/crates/pumpkin-core/src/net/java/play/place_recipe.rs b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
+--- a/crates/pumpkin-core/src/net/java/play/place_recipe.rs
++++ b/crates/pumpkin-core/src/net/java/play/place_recipe.rs
+@@ -13,13 +13,12 @@
+             GenericIngredient, compute_biggest_craftable, take_n_ingredient,
+         };
+         use crate::server::recipe::DynamicRecipe;
+-        use pumpkin_data::recipes::{
+-            CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
+-        };
++        use pumpkin_data::recipes::{CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING};
+         use pumpkin_data::screen::WindowType;
+-        use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
++        use pumpkin_inventory::crafting::recipe_provider::{GenericRecipe, RecipeProvider};
+         use pumpkin_protocol::java::client::play::{
+             dynamic_recipe_book_entries, recipe_book_crafting_count,
++            recipe_book_vanilla_crafting_entries,
+         };
+
+         let target_id = packet.recipe_display_id.0 as usize;
+@@ -39,7 +38,8 @@
+
+         let crafting_display_count = recipe_book_crafting_count();
+         let cooking_display_count = RECIPES_COOKING.len();
+-        let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
++        let recipe_catalog = server.recipe_manager.recipe_catalog();
++        let dynamic_recipes = recipe_catalog.dynamic_recipes();
+
+         let (window_type, grid_width, crafting_inv) = {
+             let screen_handler_arc = player
+@@ -97,22 +97,16 @@
+             };
+             ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
+         } else if target_id < crafting_display_count {
+-            // Crafting recipe
+-            let mut counter = 0usize;
+-            let recipe = RECIPES_CRAFTING.iter().find(|r| {
+-                if matches!(
+-                    r,
+-                    CraftingRecipeTypes::CraftingSpecial(_)
+-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+-                ) {
+-                    return false;
+-                }
+-                let found = counter == target_id;
+-                counter += 1;
+-                found
+-            });
+-            let Some(recipe) = recipe else { return };
+-
++            let Some((index, _, recipe)) = recipe_book_vanilla_crafting_entries().nth(target_id)
++            else {
++                return;
++            };
++            if matches!(
++                recipe_catalog.crafting_recipe(index, recipe),
++                GenericRecipe::Dynamic(_)
++            ) {
++                return;
++            }
+             match recipe {
+                 CraftingRecipeTypes::CraftingShaped { pattern, key, .. } => {
+                     for (row, row_str) in pattern.iter().enumerate() {
+@@ -155,7 +149,7 @@
+             }
+             let dynamic_id = target_id - crafting_display_count - cooking_display_count;
+             let Some((_, recipe @ DynamicRecipe::Crafting(crafting))) =
+-                dynamic_recipe_book_entries(&dynamic_recipes).nth(dynamic_id)
++                dynamic_recipe_book_entries(dynamic_recipes).nth(dynamic_id)
+             else {
+                 return;
+             };
+diff --git a/crates/pumpkin-core/src/server/recipe.rs b/crates/pumpkin-core/src/server/recipe.rs
+--- a/crates/pumpkin-core/src/server/recipe.rs
++++ b/crates/pumpkin-core/src/server/recipe.rs
+@@ -1,10 +1,10 @@
+-use std::sync::RwLock;
++use std::sync::{Arc, RwLock};
+
+-use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
++use pumpkin_inventory::crafting::recipe_provider::{RecipeCatalog, RecipeProvider};
+ pub use pumpkin_protocol::codec::recipe::DynamicRecipe;
+
+ pub struct RecipeManager {
+-    dynamic_recipes: RwLock<Vec<DynamicRecipe>>,
++    catalog: RwLock<Arc<RecipeCatalog>>,
+ }
+
+ impl Default for RecipeManager {
+@@ -15,50 +15,38 @@
+
+ impl RecipeManager {
+     #[must_use]
+-    pub const fn new() -> Self {
++    pub fn new() -> Self {
+         Self {
+-            dynamic_recipes: RwLock::new(Vec::new()),
++            catalog: RwLock::new(Arc::default()),
+         }
+     }
+
+     pub fn add_recipe(&self, recipe: DynamicRecipe) {
+-        let mut recipes = self
+-            .dynamic_recipes
+-            .write()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        recipes.push(recipe);
++        self.add_recipes([recipe]);
+     }
+
+     pub fn add_recipes(&self, new_recipes: impl IntoIterator<Item = DynamicRecipe>) {
+-        let mut recipes = self
+-            .dynamic_recipes
++        let mut catalog = self
++            .catalog
+             .write()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        recipes.extend(new_recipes);
++        Arc::make_mut(&mut catalog).extend(new_recipes);
+     }
+
+-    pub fn set_recipes(&self, new_recipes: Vec<DynamicRecipe>) {
+-        let mut recipes = self
+-            .dynamic_recipes
++    pub fn set_recipes(&self, recipes: Vec<DynamicRecipe>) {
++        let catalog = Arc::new(RecipeCatalog::new(recipes));
++        *self
++            .catalog
+             .write()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        *recipes = new_recipes;
++            .unwrap_or_else(std::sync::PoisonError::into_inner) = catalog;
+     }
+
+     pub fn clear(&self) {
+-        let mut recipes = self
+-            .dynamic_recipes
+-            .write()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        recipes.clear();
++        self.set_recipes(Vec::new());
+     }
+
+     pub(crate) fn with_dynamic_recipes<T>(&self, inspect: impl FnOnce(&[DynamicRecipe]) -> T) -> T {
+-        let recipes = self
+-            .dynamic_recipes
+-            .read()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        inspect(&recipes)
++        inspect(self.recipe_catalog().dynamic_recipes())
+     }
+
+     pub fn get_dynamic_recipes_internal(&self) -> Vec<DynamicRecipe> {
+@@ -67,7 +55,10 @@
+ }
+
+ impl RecipeProvider for RecipeManager {
+-    fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+-        self.get_dynamic_recipes_internal()
++    fn recipe_catalog(&self) -> Arc<RecipeCatalog> {
++        self.catalog
++            .read()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .clone()
+     }
+ }
+diff --git a/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs b/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs
+--- a/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs
+@@ -46,8 +46,8 @@
+ use pumpkin_data::statistic::StatisticCategory;
+ use pumpkin_data::tag;
+ use pumpkin_data::tag::Taggable;
++use pumpkin_protocol::codec::recipe::OwnedCraftingRecipe;
+ use pumpkin_protocol::codec::recipe::OwnedRecipeIngredient;
+-use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe};
+
+ /// The result slot in a crafting screen.
+ pub struct ResultSlot {
+@@ -1038,9 +1038,14 @@
+     let input_width = bottom_x + 1 - top_x;
+     let input_height = bottom_y + 1 - top_y;
+
+-    for recipe in RECIPES_CRAFTING {
++    let catalog = provider.map(RecipeProvider::recipe_catalog);
++    for (index, vanilla) in RECIPES_CRAFTING.iter().enumerate() {
++        let recipe = catalog.as_ref().map_or_else(
++            || GenericRecipe::Vanilla(vanilla),
++            |catalog| catalog.crafting_recipe(index, vanilla),
++        );
+         if let Some(result) = recipe_matches(
+-            GenericRecipe::Vanilla(recipe),
++            recipe,
+             input_height,
+             input_width,
+             top_x,
+@@ -1052,20 +1057,17 @@
+         }
+     }
+
+-    if let Some(provider) = provider {
+-        let dynamic = provider.get_dynamic_recipes();
+-        for recipe in &dynamic {
+-            if let DynamicRecipe::Crafting(crafting) = recipe
+-                && let Some(result) = recipe_matches(
+-                    GenericRecipe::Dynamic(crafting),
+-                    input_height,
+-                    input_width,
+-                    top_x,
+-                    top_y,
+-                    count,
+-                    inventory,
+-                )
+-            {
++    if let Some(catalog) = catalog {
++        for recipe in catalog.crafting_additions() {
++            if let Some(result) = recipe_matches(
++                GenericRecipe::Dynamic(recipe),
++                input_height,
++                input_width,
++                top_x,
++                top_y,
++                count,
++                inventory,
++            ) {
+                 return Some(result);
+             }
+         }
+@@ -1545,6 +1547,55 @@
+     }
+
+     #[test]
++    fn crafting_replacement_disables_the_original_recipe_but_preserves_neighbors() {
++        use super::super::recipe_provider::RecipeCatalog;
++        use pumpkin_protocol::codec::recipe::DynamicRecipe;
++
++        struct Provider(Arc<RecipeCatalog>);
++        impl RecipeProvider for Provider {
++            fn recipe_catalog(&self) -> Arc<RecipeCatalog> {
++                self.0.clone()
++            }
++        }
++        let provider = Provider(Arc::new(RecipeCatalog::new(vec![DynamicRecipe::Crafting(
++            OwnedCraftingRecipe::Shapeless {
++                recipe_id: Some("minecraft:bread".into()),
++                category: pumpkin_data::recipes::RecipeCategoryTypes::Misc,
++                group: None,
++                ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:feather".into())],
++                result: pumpkin_protocol::codec::recipe::OwnedRecipeResult {
++                    item_id: "minecraft:bread".into(),
++                    count: 2,
++                    stack: None,
++                },
++            },
++        )])));
++        let grid = CraftingInventory::new(3, 3);
++        for slot in 0..3 {
++            grid.set_stack(slot, ItemStack::new(1, &Item::WHEAT));
++        }
++        assert!(match_crafting_recipe(&grid, None).is_some());
++        assert!(match_crafting_recipe(&grid, Some(&provider)).is_none());
++
++        for slot in 0..3 {
++            grid.set_stack(slot, ItemStack::new(1, &Item::SUGAR_CANE));
++        }
++        assert_eq!(
++            match_crafting_recipe(&grid, Some(&provider))
++                .unwrap()
++                .item_id,
++            "minecraft:paper"
++        );
++        for slot in 0..3 {
++            grid.set_stack(slot, ItemStack::EMPTY.clone());
++        }
++        grid.set_stack(1, ItemStack::new(1, &Item::FEATHER));
++        let replacement = match_crafting_recipe(&grid, Some(&provider)).unwrap();
++        assert_eq!(replacement.item_id, "minecraft:bread");
++        assert_eq!(replacement.count, 2);
++    }
++
++    #[test]
+     fn padded_shaped_recipe_matches_in_any_column() {
+         for (grid_size, top_slot) in [(2, 0), (2, 1), (3, 0), (3, 1), (3, 5)] {
+             assert_eq!(
+diff --git a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs b/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
+--- a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
++++ b/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
+@@ -1,7 +1,77 @@
+-use pumpkin_protocol::codec::recipe::DynamicRecipe;
++use std::sync::Arc;
++
++use pumpkin_data::recipes::{CRAFTING_RECIPE_IDS, CraftingRecipeTypes};
++use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe};
+
+ pub trait RecipeProvider: Send + Sync {
+-    fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe>;
++    fn recipe_catalog(&self) -> Arc<RecipeCatalog>;
++
++    fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
++        self.recipe_catalog().dynamic_recipes().to_vec()
++    }
++}
++
++#[derive(Clone, Default)]
++pub struct RecipeCatalog {
++    recipes: Vec<DynamicRecipe>,
++    crafting_replacements: Box<[Option<usize>]>,
++    crafting_additions: Vec<usize>,
++}
++
++impl RecipeCatalog {
++    pub fn new(recipes: Vec<DynamicRecipe>) -> Self {
++        let mut catalog = Self::default();
++        catalog.extend(recipes);
++        catalog
++    }
++
++    pub fn extend(&mut self, recipes: impl IntoIterator<Item = DynamicRecipe>) {
++        for recipe in recipes {
++            let index = self.recipes.len();
++            if matches!(recipe, DynamicRecipe::Crafting(_)) {
++                let names = CRAFTING_RECIPE_IDS;
++                let replacement = recipe
++                    .recipe_id()
++                    .and_then(|id| names.binary_search(&id).ok());
++                if let Some(slot) = replacement {
++                    if self.crafting_replacements.is_empty() {
++                        self.crafting_replacements = vec![None; names.len()].into_boxed_slice();
++                    }
++                    self.crafting_replacements[slot].get_or_insert(index);
++                } else {
++                    self.crafting_additions.push(index);
++                }
++            }
++            self.recipes.push(recipe);
++        }
++    }
++
++    pub fn dynamic_recipes(&self) -> &[DynamicRecipe] {
++        &self.recipes
++    }
++
++    pub fn crafting_recipe<'a>(
++        &'a self,
++        index: usize,
++        vanilla: &'a CraftingRecipeTypes,
++    ) -> GenericRecipe<'a> {
++        if let Some(Some(replacement)) = self.crafting_replacements.get(index)
++            && let DynamicRecipe::Crafting(recipe) = &self.recipes[*replacement]
++        {
++            GenericRecipe::Dynamic(recipe)
++        } else {
++            GenericRecipe::Vanilla(vanilla)
++        }
++    }
++
++    pub fn crafting_additions(&self) -> impl Iterator<Item = &OwnedCraftingRecipe> {
++        self.crafting_additions
++            .iter()
++            .filter_map(|&index| match &self.recipes[index] {
++                DynamicRecipe::Crafting(recipe) => Some(recipe),
++                _ => None,
++            })
++    }
+ }
+
+ #[derive(Clone, Copy)]
+diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+@@ -2,13 +2,16 @@
+ use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::packet::clientbound::play::RECIPE_BOOK_ADD;
+ use pumpkin_data::recipes::{
+-    CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING, RecipeCategoryTypes,
+-    RecipeIngredientTypes, RecipeResultStruct,
++    CRAFTING_RECIPE_IDS, CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
++    RecipeCategoryTypes, RecipeIngredientTypes, RecipeResultStruct,
+ };
+ use pumpkin_macros::java_packet;
+ use pumpkin_util::version::JavaMinecraftVersion;
+ use std::borrow::Cow;
+-use std::{collections::HashMap, io::Write};
++use std::{
++    collections::{HashMap, HashSet},
++    io::Write,
++};
+
+ use crate::codec::item_stack_seralizer::ItemStackTemplateSerializer;
+ use crate::{ClientPacket, VarInt, WritingError, ser::NetworkWriteExt};
+@@ -59,13 +62,20 @@
+     )
+ }
+
++pub fn recipe_book_vanilla_crafting_entries()
++-> impl Iterator<Item = (usize, &'static str, &'static CraftingRecipeTypes)> {
++    CRAFTING_RECIPE_IDS
++        .iter()
++        .copied()
++        .zip(RECIPES_CRAFTING)
++        .enumerate()
++        .filter(|(_, (_, recipe))| crafting_has_display(recipe))
++        .map(|(index, (id, recipe))| (index, id, recipe))
++}
++
+ pub fn recipe_book_crafting_count() -> usize {
+-    static COUNT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+-        RECIPES_CRAFTING
+-            .iter()
+-            .filter(|r| crafting_has_display(r))
+-            .count()
+-    });
++    static COUNT: std::sync::LazyLock<usize> =
++        std::sync::LazyLock::new(|| recipe_book_vanilla_crafting_entries().count());
+     *COUNT
+ }
+
+@@ -580,8 +590,22 @@
+         let campfire = Item::from_registry_key("campfire")
+             .ok_or_else(|| WritingError::Message("campfire item must exist".into()))?;
+
++        let replaced_crafting: HashSet<_> = self
++            .dynamic_recipes
++            .iter()
++            .filter(|recipe| matches!(recipe, DynamicRecipe::Crafting(_)))
++            .filter_map(DynamicRecipe::recipe_id)
++            .filter(|id| id.starts_with("minecraft:"))
++            .collect();
+         let base_count = if self.include_base {
+-            recipe_book_dynamic_offset()
++            let crafting = if replaced_crafting.is_empty() {
++                recipe_book_crafting_count()
++            } else {
++                recipe_book_vanilla_crafting_entries()
++                    .filter(|(_, id, _)| !replaced_crafting.contains(id))
++                    .count()
++            };
++            crafting + RECIPES_COOKING.len()
+         } else {
+             0
+         };
+@@ -599,7 +623,7 @@
+         let highlight = !self.replace;
+
+         // Write crafting recipes
+-        for recipe in RECIPES_CRAFTING.iter().filter(|r| crafting_has_display(r)) {
++        for (_, id, recipe) in recipe_book_vanilla_crafting_entries() {
+             let (group, notification) = match recipe {
+                 CraftingRecipeTypes::CraftingShaped {
+                     group,
+@@ -615,7 +639,7 @@
+             };
+             let group_id = resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
+             let flags = entry_flags(self.replace, notification, highlight);
+-            if self.include_base {
++            if self.include_base && !replaced_crafting.contains(id) {
+                 write_entry(
+                     &mut write,
+                     display_id,
+@@ -1076,6 +1100,29 @@
+     }
+
+     #[test]
++    fn crafting_replacement_removes_one_base_display_and_adds_one_dynamic_display() {
++        assert_eq!(CRAFTING_RECIPE_IDS.len(), RECIPES_CRAFTING.len());
++        assert!(CRAFTING_RECIPE_IDS.is_sorted());
++        let recipes = [crafting("minecraft:bread")];
++        for (packet, expected_count) in [
++            (CRecipeBookAdd::new(true, &[]), recipe_book_dynamic_offset()),
++            (
++                CRecipeBookAdd::new(true, &recipes),
++                recipe_book_dynamic_offset(),
++            ),
++        ] {
++            let mut bytes = Vec::new();
++            packet
++                .write_packet_data(&mut bytes, &CURRENT_MC_VERSION)
++                .unwrap();
++            assert_eq!(
++                VarInt::decode(&mut bytes.as_slice()).unwrap().0 as usize,
++                expected_count
++            );
++        }
++    }
++
++    #[test]
+     fn selected_recipes_keep_their_catalogue_display_id() {
+         let recipes = [
+             crafting("example:hidden"),
+diff --git a/tools/pumpkin-codegen/src/recipes.rs b/tools/pumpkin-codegen/src/recipes.rs
+--- a/tools/pumpkin-codegen/src/recipes.rs
++++ b/tools/pumpkin-codegen/src/recipes.rs
+@@ -754,12 +754,14 @@
+     }
+
+     let mut crafting_recipes = Vec::new();
++    let mut crafting_ids = Vec::new();
+     let mut cooking_recipes = Vec::new();
+     let mut stonecutting_recipes = Vec::new();
+     let mut smithing_trim_recipes = Vec::new();
+     let mut smithing_transform_recipes = Vec::new();
+
+     for (recipe_id, recipe) in recipes_assets {
++        let crafting_count = crafting_recipes.len();
+         match recipe {
+             RecipeTypes::Blasting(recipe) => {
+                 let mut common_cooking_token = TokenStream::new();
+@@ -953,6 +955,9 @@
+                 });
+             }
+             RecipeTypes::CraftingSpecial => {}
++        }
++        if crafting_recipes.len() != crafting_count {
++            crafting_ids.push(recipe_id);
+         }
+     }
+
+@@ -1168,6 +1173,7 @@
+             Blocks,
+         }
+
++        pub static CRAFTING_RECIPE_IDS: &[&str] = &[#(#crafting_ids),*];
+         pub static RECIPES_CRAFTING: &[CraftingRecipeTypes] = &[
+             #(#crafting_recipes),*
+         ];

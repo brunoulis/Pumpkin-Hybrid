@@ -1091,11 +1091,17 @@ El JAR de prueba se descubrió con un nombre arbitrario junto a SimpleJoinMessag
 
 ## Recetas de fabricación desde JARs Fabric
 
-El lector registra recetas con y sin forma de `data/<namespace>/recipe/` con un identificador propio. El [parche del host aislado](experiments/fabric-crafting-recipes.patch) reutiliza el gestor de recetas de Pumpkin para fabricar y sincronizar el recetario. Valida el resultado con el codificador Java 26.3 antes de abrir el mundo. Los datapacks instalados en el mundo tienen prioridad si declaran el mismo identificador.
+El lector registra recetas con y sin forma de `data/<namespace>/recipe/` por su identificador de recurso. El [parche del host aislado](experiments/fabric-crafting-recipes.patch) reutiliza el gestor de recetas de Pumpkin para fabricar y sincronizar el recetario. Valida el resultado con el codificador Java 26.3 antes de abrir el mundo. Los datapacks instalados en el mundo tienen prioridad si declaran el mismo identificador.
 
 Se empaquetó sin editar `data/dream_shelter/recipe/hover_boots.json` del JAR publicado de The Dreaming Realm 1.4.1. El recurso tiene SHA-256 `8f464b32de5158217e330e71ed2009801bbc217b5c11b52f5c6a10c993f67d69`. En Fabric 26.3 y en Pumpkin, un cliente leyó las botas en el recetario, usó una pluma y unas botas de netherita, y retiró la salida con Mayús + clic. Coincidieron el objeto, la cantidad, el nombre literal, el tinte, el adorno de esmeralda, la descripción con formato y los tres modificadores ocultos. Los dos servidores conservaron los mismos valores al reabrir el mundo.
 
 Pumpkin descubrió el JAR con un nombre arbitrario y cargó SimpleJoinMessages sin JVM. Al reiniciar con `PATH` vacío reaprovechó el ELF del plugin. Una variante con material de adorno desconocido rechazó el arranque antes de crear el mundo.
+
+### Sustitución de recetas de fabricación vanilla
+
+Los IDs de las recetas vanilla se generan junto a sus definiciones. Una receta de fabricación cargada desde un JAR con el mismo ID ocupa su lugar en la búsqueda de resultados. El recetario Java muestra una sola entrada para ese ID y el servidor usa la definición efectiva cuando el cliente selecciona la receta. Una regresión verifica que reemplazar la receta del pan por otra con ingredientes distintos impide fabricar pan con los ingredientes anteriores y conserva la receta vecina del papel. [Parche del host aislado](experiments/java-crafting-recipe-overrides.patch)
+
+Se cargaron los JAR originales de Crafting Refinements: Six Stairs 5.0 y Cheaper Lantern Recipe 1.0. El host leyó cien recetas. En Fabric 26.3 y Pumpkin, el cliente seleccionó ambas recetas en el recetario, colocó los ingredientes y recogió seis escaleras de roble a partir de seis tablones y dos faroles a partir de una cadena y una antorcha. El inventario conservó las cantidades tras reiniciar. Pumpkin ejecutó SimpleJoinMessages en el mismo proceso y reutilizó la caché con `PATH` vacío y sin JVM. [Artefactos fijados](../../worldgen-artifacts.lock)
 
 ## Registros de relojes y líneas temporales desde JARs Fabric
 
@@ -1283,7 +1289,7 @@ El JAR original de Craftable Coral Blocks 1.0 para Minecraft 26.3 cargó diez av
 
 Se repitieron ambos desbloqueos y el reinicio en una instancia Pumpkin con los JAR originales de Craftable Coral Blocks, The Dreaming Realm y SimpleJoinMessages. Las dos dimensiones de Dreaming estuvieron disponibles y el cliente recibió el saludo del plugin en ambas conexiones. El proceso nativo conservó los dos avances al reabrir sin JVM.
 
-El inventario del JAR de Better Craftables 8.0.0 avanzó hasta `data/minecraft/recipe/acacia_hanging_sign.json`. Su carga completa sigue pendiente del soporte de sustitución de recetas vanilla. [JAR publicado](https://modrinth.com/datapack/better-craftables/version/2UkGDTXL)
+Con las [sustituciones de fabricación](#sustitución-de-recetas-de-fabricación-vanilla), el inventario del JAR de Better Craftables 8.0.0 avanza hasta `data/minecraft/tags/item/alternative_stone_slabs.json`. Quedan por admitir esas etiquetas de ítems y comprobar sus recetas de fundición. [JAR publicado](https://modrinth.com/datapack/better-craftables/version/2UkGDTXL)
 
 ## Macros de funciones con NBT
 
