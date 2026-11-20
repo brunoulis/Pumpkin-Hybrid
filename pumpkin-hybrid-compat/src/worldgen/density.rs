@@ -613,6 +613,34 @@ struct DensityCompiler<'a> {
     nodes: Vec<DensityNode>,
 }
 
+fn builtin_climate_density(id: &str) -> Option<Value> {
+    let (noise, cache) = match id {
+        "minecraft:overworld/continents" => ("minecraft:continentalness", true),
+        "minecraft:overworld/erosion" => ("minecraft:erosion", true),
+        "minecraft:overworld/ridges" => ("minecraft:ridge", true),
+        "minecraft:overworld/temperature" => ("minecraft:temperature", false),
+        "minecraft:overworld/vegetation" => ("minecraft:vegetation", false),
+        "minecraft:overworld_large_biomes/continents" => ("minecraft:continentalness_large", true),
+        "minecraft:overworld_large_biomes/erosion" => ("minecraft:erosion_large", true),
+        "minecraft:overworld_large_biomes/temperature" => ("minecraft:temperature_large", false),
+        "minecraft:overworld_large_biomes/vegetation" => ("minecraft:vegetation_large", false),
+        _ => return None,
+    };
+    let density = serde_json::json!({
+        "type": "minecraft:noise",
+        "noise": noise,
+        "shift_x": "minecraft:shift_x",
+        "shift_z": "minecraft:shift_z",
+        "xz_scale": 0.25,
+        "y_scale": 0.0,
+    });
+    Some(if cache {
+        serde_json::json!({"type": "minecraft:cache", "input": density})
+    } else {
+        density
+    })
+}
+
 impl<'a> DensityCompiler<'a> {
     fn new(registry: &'a NoiseRegistry) -> Self {
         Self {
@@ -629,7 +657,15 @@ impl<'a> DensityCompiler<'a> {
         if let Some(&index) = self.resolved.get(&id) {
             return Ok(index);
         }
-        let index = if let Some(expression) = self.registry.functions.get(&id) {
+        let builtin;
+        let expression = match self.registry.functions.get(&id) {
+            Some(expression) => Some(expression),
+            None => {
+                builtin = builtin_climate_density(&id);
+                builtin.as_ref()
+            }
+        };
+        let index = if let Some(expression) = expression {
             if !self.visiting.insert(id.clone()) {
                 return Err(format!("ciclo en la función de densidad {id}").into());
             }
@@ -980,6 +1016,61 @@ enum SpecialOperator {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn resolves_vanilla_climate_functions_without_a_datapack_override() {
+        let registry = NoiseRegistry::default();
+        let mut compiler = DensityCompiler::new(&registry);
+        let index = compiler
+            .reference("minecraft:overworld/continents", 0)
+            .unwrap();
+        let DensityNode::Cache(noise) = compiler.nodes[index] else {
+            panic!("continentalness should retain the vanilla cache");
+        };
+        let DensityNode::Noise {
+            ref id,
+            xz_scale,
+            y_scale,
+            shifts: Some([x, y, z]),
+        } = compiler.nodes[noise]
+        else {
+            panic!("continentalness should use shifted noise");
+        };
+        assert_eq!(id, "minecraft:continentalness");
+        assert_eq!((xz_scale, y_scale), (0.25, 0.0));
+        assert!(matches!(compiler.nodes[x], DensityNode::ShiftX));
+        assert!(matches!(compiler.nodes[y], DensityNode::Constant(0.0)));
+        assert!(matches!(compiler.nodes[z], DensityNode::ShiftZ));
+        assert_eq!(
+            compiler.reference("overworld/continents", 0).unwrap(),
+            index
+        );
+    }
+
+    #[test]
+    fn vanilla_climate_functions_observe_overrides_and_cycle_validation() {
+        let mut registry = NoiseRegistry::default();
+        registry
+            .functions
+            .insert("minecraft:overworld/continents".into(), json!(1.0));
+        let mut compiler = DensityCompiler::new(&registry);
+        let index = compiler.reference("overworld/continents", 0).unwrap();
+        assert!(matches!(compiler.nodes[index], DensityNode::Constant(1.0)));
+
+        registry.functions.remove("minecraft:overworld/continents");
+        registry.functions.insert(
+            "minecraft:shift_x".into(),
+            json!("minecraft:overworld/continents"),
+        );
+        let error = DensityCompiler::new(&registry)
+            .reference("overworld/continents", 0)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("ciclo en la función de densidad")
+        );
+    }
 
     #[test]
     fn accepts_the_nether_blended_noise_parameters_and_enforces_the_codec_ranges() {
