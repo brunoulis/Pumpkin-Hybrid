@@ -1837,6 +1837,68 @@ fn compiles_unknown_fabric_command_callbacks_and_reuses_modules() {
 }
 
 #[test]
+#[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+fn compiles_ordered_command_bundle_into_one_cached_library() {
+    use super::fabric_command::{FabricEffect, inspect_fabric_commands, prepare_fabric_commands};
+    use std::borrow::Cow;
+
+    let root = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let jar = root.join("command_bundle.jar");
+    let commands = inspect_fabric_commands(&jar).unwrap().unwrap();
+    assert_eq!(
+        commands
+            .iter()
+            .map(|command| command.command.as_str())
+            .collect::<Vec<_>>(),
+        ["bundleping", "bundleplace", "bundleecho"]
+    );
+    for (file, expected) in [
+        ("duplicate_commands.jar", "comando /bundleping duplicado"),
+        ("effectful_commands.jar", "bytecode @"),
+    ] {
+        let error = prepare_fabric_commands(&root.join(file), cache.path())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+    for cached in [false, true] {
+        let commands = prepare_fabric_commands(&jar, cache.path()).unwrap();
+        let [ping, place, echo] = commands.as_slice() else {
+            panic!("expected three commands")
+        };
+        assert!(
+            commands
+                .iter()
+                .all(|command| command.cache_hit == cached && command.module == ping.module)
+        );
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 1);
+        assert_eq!(
+            ping.run(&[]).unwrap(),
+            FabricEffect::Message {
+                message: Cow::Borrowed("Bundle-online"),
+                result: 11,
+            }
+        );
+        assert_eq!(place.identity.permission_level, 2);
+        assert_eq!(place.identity.block.as_deref(), Some("emerald_block"));
+        assert_eq!(
+            place.run(&[141]).unwrap(),
+            FabricEffect::SetBlock([8, 141, 8])
+        );
+        assert!(place.run(&[156]).is_err());
+        assert_eq!(
+            echo.run(&[i32::MIN]).unwrap(),
+            FabricEffect::Message {
+                message: Cow::Owned("Bundle=-2147483648".into()),
+                result: i32::MIN,
+            }
+        );
+    }
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR to the original Random Items Command Forge 1.1 JAR"]
 fn forge_random_item_draws_match_java_random() {
     use super::random_item::{JavaRandom, prepare_random_item};

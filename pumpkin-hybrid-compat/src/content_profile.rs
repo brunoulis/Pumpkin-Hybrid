@@ -10,7 +10,7 @@ use std::{
 
 use pumpkin_hybrid_compat::{
     Result,
-    aot::{fabric_command::inspect_fabric_command, inspect_bukkit},
+    aot::{fabric_command::inspect_fabric_commands, inspect_bukkit},
     jar_reader::JarReader,
     worldgen::{BuiltinCarver, FunctionPack, NoiseRegistry, fabric_worldgen},
 };
@@ -550,19 +550,21 @@ impl ContentProfile {
                     terrain.push(path);
                     continue;
                 }
-                let command = inspect_fabric_command(&instance.join(&path))
+                let registrations = inspect_fabric_commands(&instance.join(&path))
                     .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
-                if let Some(command) = command {
-                    if let Some(previous) =
-                        sources.insert(("comando", command.command.clone()), path.clone())
-                    {
-                        return Err(format!(
-                            "{PROFILE}: el comando /{} se repite en {} y {}",
-                            command.command,
-                            previous.display(),
-                            path.display()
-                        )
-                        .into());
+                if let Some(registrations) = registrations {
+                    for registration in registrations {
+                        if let Some(previous) =
+                            sources.insert(("comando", registration.command.clone()), path.clone())
+                        {
+                            return Err(format!(
+                                "{PROFILE}: el comando /{} se repite en {} y {}",
+                                registration.command,
+                                previous.display(),
+                                path.display()
+                            )
+                            .into());
+                        }
                     }
                     commands.push(path);
                     continue;
@@ -808,6 +810,22 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(error.contains("comando /atlasnote se repite"), "{error}");
+        assert!(!instance.path().join(".aot-cache").exists());
+
+        fs::remove_file(directory.join("c.jar")).unwrap();
+        fs::copy(source.join("command_bundle.jar"), directory.join("c.jar")).unwrap();
+        let plan = profile.resolve(instance.path(), None, false).unwrap();
+        assert_eq!(plan.commands.len(), 3);
+        fs::copy(source.join("echo_collision.jar"), directory.join("d.jar")).unwrap();
+        let error = profile
+            .resolve(instance.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("comando /bundleecho se repite en mods/c.jar y mods/d.jar"),
+            "{error}"
+        );
         assert!(!instance.path().join(".aot-cache").exists());
     }
 

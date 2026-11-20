@@ -31,6 +31,8 @@ def main(bundle, loader, api, output):
              "atlasnote", "Coordinates-ready", 7, ""),
             ("caldera", "Summit", "server", "onInitializeServer", "DedicatedServerModInitializer",
              "summitnote", "Summit-online", 2, ""),
+            ("echo_collision", "Echo", "main", "onInitialize", "ModInitializer",
+             "bundleecho", "Already registered", 3, ""),
             ("rejected", "Atlas", "main", "onInitialize", "ModInitializer",
              "atlasnote", "Coordinates-ready", 7, 'System.out.println("extra effect");'),
             ("arithmetic", "Counter", "main", "onInitialize", "ModInitializer",
@@ -159,6 +161,60 @@ public final class {cls} implements {kind} {{
                 jar.writestr("fabric.mod.json", json.dumps({
                     "schemaVersion": 1, "id": module, "version": "1.0", "environment": "server",
                     "entrypoints": {entry: [f"{module}.{cls}"]},
+                    "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
+                                "fabric-command-api-v2": "*"},
+                }))
+
+        for module, second, side_effect in (
+            ("command_bundle", "bundleplace", ""),
+            ("duplicate_commands", "bundleping", ""),
+            ("effectful_commands", "bundleplace", 'System.out.println("extra effect");'),
+            ("vanilla_collision", "help", ""),
+        ):
+            source = root / "Bundle.java"
+            source.write_text(f"""
+package {module};
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.Blocks;
+
+public final class Bundle implements ModInitializer {{
+    public void onInitialize() {{
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) -> {{
+            dispatcher.register(Commands.literal("bundleping").executes(ctx -> {{
+                ctx.getSource().sendSystemMessage(Component.literal("Bundle-online"));
+                return 11;
+            }}));
+            {side_effect}
+            dispatcher.register(Commands.literal("{second}")
+                .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                .then(Commands.argument("height", IntegerArgumentType.integer(140, 155))
+                    .executes(ctx -> ctx.getSource().getLevel().setBlockAndUpdate(
+                        new BlockPos(8, IntegerArgumentType.getInteger(ctx, "height"), 8),
+                        Blocks.EMERALD_BLOCK.defaultBlockState()) ? 1 : 0)));
+        }});
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
+            dispatcher.register(Commands.literal("bundleecho")
+                .then(Commands.argument("value", IntegerArgumentType.integer()).executes(ctx -> {{
+                    int value = IntegerArgumentType.getInteger(ctx, "value");
+                    ctx.getSource().sendSystemMessage(Component.literal("Bundle=" + value));
+                    return value;
+                }}))));
+    }}
+}}
+""", encoding="utf-8")
+            subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
+                            "-classpath", classpath, "-d", root, source], check=True)
+            klass = f"{module}/Bundle.class"
+            with ZipFile(output / f"{module}.jar", "w") as jar:
+                jar.write(root / klass, klass)
+                jar.writestr("fabric.mod.json", json.dumps({
+                    "schemaVersion": 1, "id": module, "version": "1.0", "environment": "server",
+                    "entrypoints": {"main": [f"{module}.Bundle"]},
                     "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
                                 "fabric-command-api-v2": "*"},
                 }))

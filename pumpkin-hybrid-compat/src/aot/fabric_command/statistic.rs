@@ -139,6 +139,15 @@ fn format_parts(template: &str, count: usize) -> Option<Vec<FormatPart>> {
     (numbers == count).then_some(parts)
 }
 
+pub(super) fn starts_with_player_read(body: &CodeData<'_>) -> bool {
+    matches!(
+        opcodes(body).get(3),
+        Some((_, Opcode::Invokevirtual(player))) if call(
+            player, SOURCE, "getPlayerOrException", "()Lnet/minecraft/server/level/ServerPlayer;"
+        )
+    )
+}
+
 pub(super) fn translate(
     class: &ClassFile<'_>,
     name: &str,

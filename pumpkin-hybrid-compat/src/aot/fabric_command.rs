@@ -28,6 +28,7 @@ use serde_json::Value;
 use std::{
     borrow::Cow,
     cell::OnceCell,
+    collections::BTreeSet,
     io::{Read, Seek},
     path::{Path, PathBuf},
     sync::Arc,
@@ -57,7 +58,6 @@ const LAMBDA_SIGNATURE: &str = concat!(
     "Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)",
     "Ljava/lang/invoke/CallSite;"
 );
-const SYMBOL: &str = "pumpkin_fabric_run_command";
 const START: i32 = 0;
 const MATCHED: i32 = 1;
 const UNMATCHED: i32 = 2;
@@ -110,7 +110,7 @@ pub struct PreparedFabricCommand {
     pub cache_hit: bool,
     callback: Callback,
     output: Output,
-    _library: libloading::Library,
+    _library: Arc<libloading::Library>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -256,12 +256,42 @@ impl PreparedFabricCommand {
 }
 
 pub fn inspect_fabric_command(jar: &Path) -> Result<Option<FabricCommand>> {
-    Ok(read(JarReader::open(jar)?)?.map(|command| command.identity))
+    inspect_fabric_commands(jar)?
+        .map(single_command)
+        .transpose()
+}
+
+pub fn inspect_fabric_commands(jar: &Path) -> Result<Option<Vec<FabricCommand>>> {
+    Ok(read(JarReader::open(jar)?)?.map(|commands| {
+        commands
+            .into_iter()
+            .map(|command| command.identity)
+            .collect()
+    }))
 }
 
 pub fn prepare_fabric_command(jar: &Path, cache: &Path) -> Result<PreparedFabricCommand> {
+    single_command(prepare_commands(jar, cache, true)?)
+}
+
+pub fn prepare_fabric_commands(jar: &Path, cache: &Path) -> Result<Vec<PreparedFabricCommand>> {
+    prepare_commands(jar, cache, false)
+}
+
+fn single_command<T>(mut commands: Vec<T>) -> Result<T> {
+    if commands.len() != 1 {
+        return Err("El JAR Fabric registra varios comandos".into());
+    }
+    Ok(commands.pop().expect("one command"))
+}
+
+fn command_symbol(index: usize) -> String {
+    format!("pumpkin_fabric_run_command_{index}")
+}
+
+fn prepare_commands(jar: &Path, cache: &Path, single: bool) -> Result<Vec<PreparedFabricCommand>> {
     let verified = OnceCell::new();
-    let ((library, callback), module, cache_hit) = prepare_cached(
+    let ((library, callbacks), module, cache_hit) = prepare_cached(
         jar,
         cache,
         concat!(
@@ -272,43 +302,58 @@ pub fn prepare_fabric_command(jar: &Path, cache: &Path) -> Result<PreparedFabric
         )
         .as_bytes(),
         |archive, _| {
-            let command = read(archive)?.ok_or("Falta un comando Fabric admitido")?;
+            let commands = read(archive)?.ok_or("Falta un comando Fabric admitido")?;
+            if single && commands.len() != 1 {
+                return Err("El JAR Fabric registra varios comandos".into());
+            }
             verified
-                .set(command)
+                .set(commands)
                 .map_err(|_| "El JAR Fabric ya se leyó")?;
             Ok(Vec::new())
         },
-        |_, isa| emit(verified.get().expect("verified command"), isa),
+        |_, isa| emit(verified.get().expect("verified commands"), isa),
         |path, _| {
             let library = native::load_library(path)?;
-            // SAFETY: emit exports SYMBOL with Callback's signature.
-            let callback = unsafe { *library.get::<Callback>(SYMBOL.as_bytes())? };
-            Ok((library, callback))
+            let callbacks = (0..verified.get().expect("verified commands").len())
+                .map(|index| {
+                    // SAFETY: emit exports each verified command with Callback's signature.
+                    unsafe { library.get::<Callback>(command_symbol(index).as_bytes()) }
+                        .map(|callback| *callback)
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok((Arc::new(library), callbacks))
         },
     )?;
-    let translation = verified.into_inner().expect("verified command");
-    let output = match &translation.body {
-        Body::Message(body) => Output::Message(body.into()),
-        Body::Statistic(body) => Output::Statistic(body.layout()),
-        Body::SetBlock(_) => Output::SetBlock,
-        Body::CheckBlock {
-            matched, unmatched, ..
-        } => Output::CheckBlock {
-            matched: matched.into(),
-            unmatched: unmatched.into(),
-        },
-    };
-    Ok(PreparedFabricCommand {
-        identity: translation.identity,
-        module,
-        cache_hit,
-        callback,
-        output,
-        _library: library,
-    })
+    Ok(verified
+        .into_inner()
+        .expect("verified commands")
+        .into_iter()
+        .zip(callbacks)
+        .map(|(translation, callback)| {
+            let output = match &translation.body {
+                Body::Message(body) => Output::Message(body.into()),
+                Body::Statistic(body) => Output::Statistic(body.layout()),
+                Body::SetBlock(_) => Output::SetBlock,
+                Body::CheckBlock {
+                    matched, unmatched, ..
+                } => Output::CheckBlock {
+                    matched: matched.into(),
+                    unmatched: unmatched.into(),
+                },
+            };
+            PreparedFabricCommand {
+                identity: translation.identity,
+                module: module.clone(),
+                cache_hit,
+                callback,
+                output,
+                _library: library.clone(),
+            }
+        })
+        .collect())
 }
 
-fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
+fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
     let mut archive = zip::ZipArchive::new(file)?;
     if archive.index_for_name("fabric.mod.json").is_none() {
         return Ok(None);
@@ -419,7 +464,7 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
                     .iter()
                     .any(|attribute| matches!(&attribute.data, AttributeData::ConstantValue(_)))
         })
-        || !matches!(class.methods.len(), 4 | 5)
+        || class.methods.iter().any(|method| method.name == "<clinit>")
         || !class.access_flags.contains(ClassAccessFlags::PUBLIC)
         || class
             .access_flags
@@ -435,45 +480,92 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
     {
         return Err(format!("{name}.<init>: constructor fuera del contrato").into());
     }
-    let register = registration(&class, initializer)?;
+    let mut translated = Vec::new();
+    let mut names = BTreeSet::new();
+    for register in registrations(&class, initializer)? {
+        let body = method(&class, register, REGISTER_SIGNATURE, true, 3, 3)?;
+        let Some(((_, Opcode::Return), mut commands)) = opcodes(body).split_last() else {
+            return Err(format!(
+                "{name}.{register}: se esperaba retorno del registro de Brigadier"
+            )
+            .into());
+        };
+        if commands.is_empty() {
+            return Err(format!("{name}.{register}: no hay comandos de Brigadier").into());
+        }
+        while let Some((offset, _)) = commands.first() {
+            let end = commands
+                .iter()
+                .position(|(_, op)| matches!(op, Opcode::Pop))
+                .ok_or_else(|| {
+                    format!("{name}.{register}: bytecode @{offset}: falta registro de Brigadier")
+                })?
+                + 1;
+            let declaration =
+                command_declaration(&class, register, &commands[..end], body.max_stack)?;
+            if !names.insert(declaration.command) {
+                return Err(format!(
+                    "{name}.{register}: bytecode @{offset}: comando /{} duplicado",
+                    declaration.command
+                )
+                .into());
+            }
+            translated.push(translate_command(&class, &id, &version, declaration)?);
+            commands = &commands[end..];
+        }
+    }
+    Ok(Some(translated))
+}
+
+fn translate_command(
+    class: &ClassFile<'_>,
+    id: &str,
+    version: &str,
+    declaration: Declaration<'_>,
+) -> Result<Translation> {
     let Declaration {
         command,
         permission_level,
         arguments,
         execute,
-    } = command_declaration(&class, register)?;
-    let callback = method(&class, execute, RUN_SIGNATURE, true, 2, 1)?;
+    } = declaration;
+    let callback = method(class, execute, RUN_SIGNATURE, true, 2, 1)?;
     let code = opcodes(callback);
-    let (body, block, expected_block) = if class.methods.len() == 5 && arguments.is_empty() {
+    let (body, block, expected_block) = if statistic::starts_with_player_read(callback) {
+        if !arguments.is_empty() {
+            return Err(format!(
+                "{}.{execute}: la consulta de estadística requiere un literal sin argumentos",
+                class.this_class
+            )
+            .into());
+        }
         (
-            Body::Statistic(statistic::translate(&class, execute, callback)?),
+            Body::Statistic(statistic::translate(class, execute, callback)?),
             None,
             None,
         )
-    } else if class.methods.len() == 4 {
-        match world::translate(&class, execute, &arguments, callback)? {
+    } else {
+        match world::translate(class, execute, &arguments, callback)? {
             Some(WorldCommand {
                 body,
                 block,
                 expected_block,
             }) => (body, Some(block), expected_block),
             None => (
-                Body::Message(command_body(&class, execute, &arguments, callback, code)?),
+                Body::Message(command_body(class, execute, &arguments, callback, code)?),
                 None,
                 None,
             ),
         }
-    } else {
-        return Err(format!("{name}: métodos fuera del contrato del comando Fabric").into());
     };
     let statistic = match &body {
         Body::Statistic(body) => Some(body.statistic),
         _ => None,
     };
-    Ok(Some(Translation {
+    Ok(Translation {
         identity: FabricCommand {
-            id,
-            version,
+            id: id.to_owned(),
+            version: version.to_owned(),
             command: command.to_owned(),
             arguments,
             permission_level,
@@ -482,39 +574,54 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
             statistic,
         },
         body,
-    }))
+    })
 }
 
-fn registration<'a>(class: &'a ClassFile<'_>, initializer: &str) -> Result<&'a str> {
+fn registrations<'a>(class: &'a ClassFile<'_>, initializer: &str) -> Result<Vec<&'a str>> {
     let code = opcodes(method(class, initializer, "()V", false, 2, 1)?);
-    if let [
-        (_, Opcode::Getstatic(event)),
-        (_, Opcode::Invokedynamic(listener)),
-        (_, Opcode::Invokevirtual(register)),
-        (_, Opcode::Return),
-    ] = code
-        && call(
-            event,
-            REGISTER,
-            "EVENT",
-            "Lnet/fabricmc/fabric/api/event/Event;",
+    let invalid = || {
+        format!(
+            "{}.{initializer}: se esperaba CommandRegistrationCallback.EVENT.register",
+            class.this_class
         )
-        && call(register, FABRIC_EVENT, "register", "(Ljava/lang/Object;)V")
-        && let Some(target) = lambda(
-            class,
-            listener,
-            "register",
-            "()Lnet/fabricmc/fabric/api/command/v2/CommandRegistrationCallback;",
-            REGISTER_SIGNATURE,
-        )
-    {
-        return Ok(target);
+    };
+    let Some(((_, Opcode::Return), events)) = code.split_last() else {
+        return Err(invalid().into());
+    };
+    let (events, remainder) = events.as_chunks::<3>();
+    if events.is_empty() || !remainder.is_empty() {
+        return Err(invalid().into());
     }
-    Err(format!(
-        "{}.{initializer}: se esperaba CommandRegistrationCallback.EVENT.register",
-        class.this_class
-    )
-    .into())
+    events
+        .iter()
+        .map(|event| {
+            let [
+                (_, Opcode::Getstatic(event)),
+                (_, Opcode::Invokedynamic(listener)),
+                (_, Opcode::Invokevirtual(register)),
+            ] = event
+            else {
+                return Err(invalid().into());
+            };
+            if !call(
+                event,
+                REGISTER,
+                "EVENT",
+                "Lnet/fabricmc/fabric/api/event/Event;",
+            ) || !call(register, FABRIC_EVENT, "register", "(Ljava/lang/Object;)V")
+            {
+                return Err(invalid().into());
+            }
+            lambda(
+                class,
+                listener,
+                "register",
+                "()Lnet/fabricmc/fabric/api/command/v2/CommandRegistrationCallback;",
+                REGISTER_SIGNATURE,
+            )
+            .ok_or_else(|| invalid().into())
+        })
+        .collect()
 }
 
 struct Declaration<'a> {
@@ -524,12 +631,17 @@ struct Declaration<'a> {
     execute: &'a str,
 }
 
-fn command_declaration<'a>(class: &'a ClassFile<'_>, name: &str) -> Result<Declaration<'a>> {
-    let body = method(class, name, REGISTER_SIGNATURE, true, 3, 3)?;
+fn command_declaration<'a>(
+    class: &'a ClassFile<'_>,
+    name: &str,
+    commands: &'a [Instruction<'_>],
+    max_stack: u16,
+) -> Result<Declaration<'a>> {
     let invalid = || {
         format!(
-            "{}.{name}: se esperaba un comando literal con un callback sin captura",
-            class.this_class
+            "{}.{name}: bytecode @{}: se esperaba un comando literal con un callback sin captura",
+            class.this_class,
+            commands.first().map_or(0, |(offset, _)| *offset)
         )
     };
     let [
@@ -540,8 +652,7 @@ fn command_declaration<'a>(class: &'a ClassFile<'_>, name: &str) -> Result<Decla
         (_, Opcode::Checkcast(ObjectArrayType::BinaryName(cast))),
         (_, Opcode::Invokevirtual(register)),
         (_, Opcode::Pop),
-        (_, Opcode::Return),
-    ] = opcodes(body)
+    ] = commands
     else {
         return Err(invalid().into());
     };
@@ -619,9 +730,8 @@ fn command_declaration<'a>(class: &'a ClassFile<'_>, name: &str) -> Result<Decla
                 format!("{}.{name}: argumento {label:?} duplicado", class.this_class).into(),
             );
         }
-        let (spec, rest) =
-            integer_argument(label, tail, usize::from(body.max_stack), arguments.len())
-                .ok_or_else(invalid)?;
+        let (spec, rest) = integer_argument(label, tail, usize::from(max_stack), arguments.len())
+            .ok_or_else(invalid)?;
         arguments.push(spec);
         remaining = rest;
     }
@@ -638,7 +748,7 @@ fn command_declaration<'a>(class: &'a ClassFile<'_>, name: &str) -> Result<Decla
     } else {
         ARGUMENT_BUILDER
     };
-    if usize::from(body.max_stack) < arguments.len() + 3
+    if usize::from(max_stack) < arguments.len() + 3
         || !call(executes, owner, "executes", "(Lcom/mojang/brigadier/Command;)Lcom/mojang/brigadier/builder/ArgumentBuilder;")
         || connections.len() != arguments.len()
         || !connections.iter().enumerate().all(|(index, (_, op))| {
@@ -957,8 +1067,15 @@ fn string<'a>(opcode: &'a Opcode<'_>) -> Option<&'a str> {
     }
 }
 
-fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
+fn emit(commands: &[Translation], isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     let mut object = native::new_module(isa)?;
+    for (index, command) in commands.iter().enumerate() {
+        emit_command(&mut object, &command.body, index)?;
+    }
+    Ok(object.finish().emit()?)
+}
+
+fn emit_command(object: &mut ObjectModule, body: &Body, index: usize) -> Result<()> {
     let config = object.target_config();
     let pointer = config.pointer_type();
     let mut context = object.make_context();
@@ -972,7 +1089,11 @@ fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
         .signature
         .returns
         .push(AbiParam::new(types::I32));
-    let function = object.declare_function(SYMBOL, Linkage::Export, &context.func.signature)?;
+    let function = object.declare_function(
+        &command_symbol(index),
+        Linkage::Export,
+        &context.func.signature,
+    )?;
     context.func.name = UserFuncName::user(0, function.as_u32());
     let mut front = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut front);
@@ -981,13 +1102,19 @@ fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     builder.switch_to_block(entry);
     let [argument, phase, output, payload]: [_; 4] = builder.block_params(entry).try_into()?;
     let args = [argument, output, payload];
-    match &command.body {
-        Body::Message(body) => emit_message(&mut object, &mut builder, "command_text", body, args)?,
+    match body {
+        Body::Message(body) => emit_message(
+            object,
+            &mut builder,
+            &format!("command_text_{index}"),
+            body,
+            args,
+        )?,
         Body::Statistic(body) => {
             emit_text(
-                &mut object,
+                object,
                 &mut builder,
-                "statistic_text",
+                &format!("statistic_text_{index}"),
                 &body.text,
                 output,
             )?;
@@ -1024,15 +1151,27 @@ fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
             builder.ins().brif(equal, yes, &[], no, &[]);
 
             builder.switch_to_block(yes);
-            emit_message(&mut object, &mut builder, "matched_text", matched, args)?;
+            emit_message(
+                object,
+                &mut builder,
+                &format!("matched_text_{index}"),
+                matched,
+                args,
+            )?;
             builder.switch_to_block(no);
-            emit_message(&mut object, &mut builder, "unmatched_text", unmatched, args)?;
+            emit_message(
+                object,
+                &mut builder,
+                &format!("unmatched_text_{index}"),
+                unmatched,
+                args,
+            )?;
         }
     }
     builder.seal_all_blocks();
     builder.finalize(config);
     object.define_function(function, &mut context)?;
-    Ok(object.finish().emit()?)
+    Ok(())
 }
 
 fn emit_message(

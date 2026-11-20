@@ -580,6 +580,16 @@ El JAR de prueba de `/gildstone <height>` solo convierte piedra en oro. Fabric s
 
 El JAR de prueba de `/gildcolumn <height> <column>` declara la altura primero y el callback lee la columna primero. Fabric 26.3 sobre Java 25 y Pumpkin 26.3 con un cliente instrumentado convirtieron piedra en oro en `(8, 150, 8)` y `(10, 153, 8)`, y conservaron la tierra en `(10, 150, 8)`. En Pumpkin se comprobó el rechazo sin permiso de operador, con cualquiera de los dos valores fuera de rango o con un argumento ausente. FreshGreeting siguió activo en la misma instancia. Al reabrir el mundo se recuperaron los tres bloques y se reutilizaron los tres módulos ELF. El proceso servidor funcionó sin JVM en ambos arranques.
 
+### Varios comandos en un JAR Fabric
+
+El lector sigue los registros sucesivos de `CommandRegistrationCallback` y cada llamada a `CommandDispatcher.register` dentro de sus callbacks. Verifica los nombres, permisos y cuerpos antes de compilar. Cada JAR produce un ELF con una función exportada por comando. El host prepara todos los nodos y publica el árbol de Brigadier de una vez. Al descargar el mod, Pumpkin desactiva todos los comandos de su origen.
+
+El generador de fixtures construye un JAR con dos registros de evento y tres comandos. Fabric 26.3 y Pumpkin devolvieron 11, −2147483648 y 1, y colocaron esmeralda en `(8, 151, 8)`. Ambos recuperaron el bloque y volvieron a ejecutar los tres comandos tras reiniciar. Pumpkin reutilizó un ELF por cada extensión con bytecode de la prueba, con `PATH` vacío y sin JVM. La instancia incluía el JAR de prueba y los JAR publicados de Simple Playtime Command y Amplified Nether, junto con FreshGreeting. Tras descargar el JAR de prueba, los tres comandos quedaron inactivos y `/playtime` siguió registrado. [Generador de fixtures](../../tests/fixtures/fabric_commands.py)
+
+Un cliente Fabric recibió el saludo de FreshGreeting y las respuestas de `/bundleping` y `/playtime`. El comando de escritura dejó intacto el aire en `(8, 150, 8)` antes de conceder al jugador permiso de operador. Con ese permiso, el mismo comando colocó esmeralda. FreshGreeting registró la despedida.
+
+El compilador rechaza nombres duplicados dentro del JAR y efectos fuera de los registros. El lanzador detecta duplicados entre JAR antes de compilar. El host rechazó un JAR de prueba que intentaba registrar `/help` como segundo comando en el mismo grupo.
+
 ### Simple Playtime Command desde el JAR publicado
 
 El compilador reconoce la lectura de una estadística personalizada del jugador a partir de las referencias JVM de la clase. Valida las firmas, los locales, la pila, los divisores y el cierre que genera la respuesta de Brigadier. Cranelift compila la aritmética `long` en un ELF. Pumpkin aporta el valor de su registro de estadísticas y aplica el formato decimal con relleno y las reglas de respuesta al emisor. El comando se descubre por descriptor y bytecode. [JAR publicado y SHA-256](../../fabric-command-artifacts.lock)
