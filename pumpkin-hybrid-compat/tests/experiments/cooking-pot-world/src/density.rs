@@ -80,7 +80,7 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
             {
                 return Err("fluido base fuera del contrato de estados por defecto".into());
             }
-            let (router, surface_rule, aquifer) =
+            let (router, surface_rule, aquifer, material_density) =
                 lower_router(router, &parameters, &surface_overrides)?;
             Ok((
                 CustomNoiseSettings {
@@ -102,6 +102,7 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
                     surface_rule,
                     router,
                     aquifer,
+                    material_density,
                 },
                 fingerprint,
             ))
@@ -128,6 +129,7 @@ fn lower_router(
     BaseNoiseRouters,
     SurfaceRules<'static>,
     Option<CustomAquiferSettings>,
+    &'static [Component],
 )> {
     let material = super::material::lower(router.material, parameters, overrides)?;
     let aquifer_surface = router
@@ -140,6 +142,7 @@ fn lower_router(
         .chain(&router.surface)
         .chain(&router.climate)
         .chain(aquifer_surface.unwrap_or_default())
+        .chain(&router.material_density)
     {
         if let DensityNode::Noise { id, .. } = node
             && noise_parameters(id, parameters).is_none()
@@ -165,6 +168,7 @@ fn lower_router(
         }),
     });
     let [temperature, vegetation, continents, erosion, depth, ridges] = router.climate_outputs;
+    let material_density = lower_stack(router.material_density, parameters);
     let router = BaseNoiseRouters {
         noise: BaseNoiseRouter {
             full_component_stack: lower_stack(router.terrain, parameters),
@@ -198,7 +202,7 @@ fn lower_router(
             ridges,
         },
     };
-    Ok((router, material, aquifer))
+    Ok((router, material, aquifer, material_density))
 }
 
 pub(super) fn noise_parameters(
@@ -251,6 +255,7 @@ fn lower_stack(
                 data: Box::leak(Box::new(UnaryData {
                     operation: match op {
                         Unary::Abs => UnaryOperation::Abs,
+                        Unary::Negate => UnaryOperation::Negate,
                         Unary::Square => UnaryOperation::Square,
                         Unary::Cube => UnaryOperation::Cube,
                         Unary::HalfNegative => UnaryOperation::HalfNegative,

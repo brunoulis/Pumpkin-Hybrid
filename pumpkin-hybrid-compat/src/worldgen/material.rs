@@ -16,22 +16,99 @@ const NATIVE_RULES: &[&str] = &[
     "minecraft:overworld_floating_islands",
 ];
 
+fn builtin_ore_vein(id: &str) -> Option<Value> {
+    let (ore, raw, filler, density) = match id {
+        "minecraft:overworld/copper_ore_vein" => (
+            "minecraft:copper_ore",
+            "minecraft:raw_copper_block",
+            "minecraft:granite",
+            "minecraft:overworld/ore_vein/copper_density",
+        ),
+        "minecraft:overworld/iron_ore_vein" => (
+            "minecraft:deepslate_iron_ore",
+            "minecraft:raw_iron_block",
+            "minecraft:tuff",
+            "minecraft:overworld/ore_vein/iron_density",
+        ),
+        _ => return None,
+    };
+    Some(serde_json::json!({
+        "type":"minecraft:ore_vein", "ore_block":ore, "raw_ore_block":raw, "filler_block":filler,
+        "raw_ore_chance":0.02, "density":density, "richness":"minecraft:overworld/ore_vein/richness",
+        "filler_gap":"minecraft:overworld/ore_vein/gap",
+    }))
+}
+
 #[derive(Default)]
 pub struct MaterialRegistry {
     pub rules: BTreeMap<String, Value>,
     pub conditions: BTreeMap<String, Value>,
 }
 
-pub enum CompiledMaterial {
+pub enum CompiledMaterial<D = Value> {
     Builtin(String),
-    Custom(MaterialRule),
+    Custom(MaterialRule<D>),
+}
+
+impl CompiledMaterial {
+    pub(super) fn map_densities(
+        &self,
+        compile: &mut impl FnMut(&Value) -> Result<usize>,
+    ) -> Result<CompiledMaterial<usize>> {
+        Ok(match self {
+            Self::Builtin(name) => CompiledMaterial::Builtin(name.clone()),
+            Self::Custom(rule) => CompiledMaterial::Custom(rule.map_densities(compile)?),
+        })
+    }
 }
 
 #[derive(Serialize)]
-pub enum MaterialRule {
+pub enum MaterialRule<D = Value> {
     Block(MaterialBlock),
-    Sequence(Vec<MaterialRule>),
-    Condition(MaterialCondition, Box<MaterialRule>),
+    Sequence(Vec<MaterialRule<D>>),
+    Condition(MaterialCondition, Box<MaterialRule<D>>),
+    OreVein(OreVein<D>),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OreVein<D> {
+    pub ore_block: MaterialBlock,
+    pub raw_ore_block: MaterialBlock,
+    pub filler_block: MaterialBlock,
+    pub raw_ore_chance: f32,
+    pub density: D,
+    pub richness: D,
+    pub filler_gap: D,
+}
+
+impl MaterialRule {
+    fn map_densities(
+        &self,
+        compile: &mut impl FnMut(&Value) -> Result<usize>,
+    ) -> Result<MaterialRule<usize>> {
+        Ok(match self {
+            Self::Block(block) => MaterialRule::Block(block.clone()),
+            Self::Sequence(rules) => MaterialRule::Sequence(
+                rules
+                    .iter()
+                    .map(|rule| rule.map_densities(compile))
+                    .collect::<Result<_>>()?,
+            ),
+            Self::Condition(condition, rule) => {
+                MaterialRule::Condition(condition.clone(), Box::new(rule.map_densities(compile)?))
+            }
+            Self::OreVein(rule) => MaterialRule::OreVein(OreVein {
+                ore_block: rule.ore_block.clone(),
+                raw_ore_block: rule.raw_ore_block.clone(),
+                filler_block: rule.filler_block.clone(),
+                raw_ore_chance: rule.raw_ore_chance,
+                density: compile(&rule.density)?,
+                richness: compile(&rule.richness)?,
+                filler_gap: compile(&rule.filler_gap)?,
+            }),
+        })
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -62,9 +139,11 @@ enum RuleInput {
     Sequence { sequence: Vec<Value> },
     #[serde(rename = "minecraft:condition", alias = "condition")]
     Condition { if_true: Value, then_run: Value },
+    #[serde(rename = "minecraft:ore_vein", alias = "ore_vein")]
+    OreVein(OreVein<Value>),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum MaterialCondition {
     #[serde(rename = "minecraft:not", alias = "not")]
@@ -103,7 +182,7 @@ pub enum MaterialCondition {
 // These atoms are inlined into Pumpkin's generated vanilla rules.
 pub const REPLACEABLE_RULES: &[&str] = &["minecraft:bedrock_floor", "minecraft:bedrock_roof"];
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceType {
     Floor,
@@ -162,13 +241,21 @@ impl MaterialRegistry {
     pub fn compile_replacements(
         &self,
         parameters: &BTreeMap<String, NoiseParameters>,
-    ) -> Result<BTreeMap<String, MaterialRule>> {
+    ) -> Result<BTreeMap<String, MaterialRule<usize>>> {
         REPLACEABLE_RULES
             .iter()
             .filter(|&&id| self.rules.contains_key(id))
             .map(
                 |&id| match self.compile(&Value::String(id.into()), parameters)?.0 {
-                    CompiledMaterial::Custom(rule) => Ok((id.to_owned(), rule)),
+                    CompiledMaterial::Custom(rule) => Ok((
+                        id.to_owned(),
+                        rule.map_densities(&mut |_| {
+                            Err(
+                                format!("{id}: la sustitución requiere un grafo de densidad")
+                                    .into(),
+                            )
+                        })?,
+                    )),
                     CompiledMaterial::Builtin(_) => unreachable!("the rule exists in the registry"),
                 },
             )
@@ -276,11 +363,14 @@ impl MaterialCompiler<'_> {
             if !self.visiting.insert(id.clone()) {
                 return Err(format!("ciclo en la regla de material {id}").into());
             }
-            let rule = self
-                .material
-                .rules
-                .get(&id)
-                .ok_or_else(|| format!("regla de material desconocida {id}"))?;
+            let builtin;
+            let rule = if let Some(rule) = self.material.rules.get(&id) {
+                rule
+            } else {
+                builtin = builtin_ore_vein(&id)
+                    .ok_or_else(|| format!("regla de material desconocida {id}"))?;
+                &builtin
+            };
             let compiled = self
                 .rule(rule, depth + 1)
                 .map_err(|error| format!("{id}: {error}"))?;
@@ -312,6 +402,15 @@ impl MaterialCompiler<'_> {
                     self.noise.insert(noise.clone());
                 }
                 MaterialRule::Condition(condition, Box::new(self.rule(&then_run, depth + 1)?))
+            }
+            RuleInput::OreVein(rule) => {
+                for block in [&rule.ore_block, &rule.raw_ore_block, &rule.filler_block] {
+                    resource_id(block.name())?;
+                }
+                if !(0.0..=1.0).contains(&rule.raw_ore_chance) {
+                    return Err("raw_ore_chance fuera del rango 0..=1".into());
+                }
+                MaterialRule::OreVein(rule)
             }
         })
     }

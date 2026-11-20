@@ -80,6 +80,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-dimension-origi
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-jigsaw-liquid-overrides.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-bed-rules.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-flat-structures.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-ore-vein-material.patch"
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item structures dimension >&2
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"

@@ -3,9 +3,9 @@ use pumpkin_data::{
     chunk::DoublePerlinNoiseParameters,
     material_rule::{
         AboveYMaterialCondition, BiomeMaterialCondition, BlockMaterialRule, ConditionMaterialRule,
-        HoleMaterialCondition, MaterialCondition, MaterialRule, NoiseThresholdMaterialCondition,
-        NotMaterialCondition, SequenceMaterialRule, StoneDepthMaterialCondition,
-        VerticalGradientMaterialCondition,
+        DynamicOreVeinMaterialRule, HoleMaterialCondition, MaterialCondition, MaterialRule,
+        NoiseThresholdMaterialCondition, NotMaterialCondition, SequenceMaterialRule,
+        StoneDepthMaterialCondition, VerticalGradientMaterialCondition,
     },
 };
 use pumpkin_hybrid_compat::{
@@ -23,7 +23,7 @@ use pumpkin_world::generation::generator::SurfaceRules;
 use std::collections::BTreeMap;
 
 pub(super) fn lower(
-    material: CompiledMaterial,
+    material: CompiledMaterial<usize>,
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
     overrides: &BTreeMap<&str, SurfaceRules<'static>>,
 ) -> Result<SurfaceRules<'static>> {
@@ -40,7 +40,7 @@ pub(super) fn lower(
 }
 
 pub(super) fn lower_replacements(
-    replacements: BTreeMap<String, Rule>,
+    replacements: BTreeMap<String, Rule<usize>>,
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
 ) -> Result<BTreeMap<&'static str, SurfaceRules<'static>>> {
     let mut atoms = Vec::new();
@@ -116,7 +116,7 @@ fn same_gradient(
 }
 
 fn lower_rule(
-    rule: Rule,
+    rule: Rule<usize>,
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
 ) -> Result<MaterialRule> {
     Ok(match rule {
@@ -133,6 +133,15 @@ fn lower_rule(
         Rule::Condition(condition, then_run) => MaterialRule::Condition(ConditionMaterialRule {
             if_true: lower_condition(condition, parameters)?,
             then_run: Box::leak(Box::new(lower_rule(*then_run, parameters)?)),
+        }),
+        Rule::OreVein(rule) => MaterialRule::DynamicOreVein(DynamicOreVeinMaterialRule {
+            ore_block: block_state(rule.ore_block)?,
+            raw_ore_block: block_state(rule.raw_ore_block)?,
+            filler_block: block_state(rule.filler_block)?,
+            raw_ore_chance: rule.raw_ore_chance,
+            density: rule.density,
+            richness: rule.richness,
+            filler_gap: rule.filler_gap,
         }),
     })
 }

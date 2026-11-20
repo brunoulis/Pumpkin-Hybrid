@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod vanilla_veins;
+
 pub(super) fn resource_id(id: &str) -> Result<String> {
     if !valid_resource_id(id) {
         return Err(format!("identificador de generación inválido {id:?}").into());
@@ -348,11 +350,15 @@ impl NoiseSettings {
         let (material, material_parameters) = registry
             .materials
             .compile(&self.material_rule, &registry.parameters)?;
+        let mut material_density = DensityCompiler::new(registry);
+        let compiled_material =
+            material.map_densities(&mut |source| material_density.compile(source, 0))?;
         let dependencies = [
             &terrain.resolved,
             &surface.resolved,
             &climate.resolved,
             &aquifer_surface.resolved,
+            &material_density.resolved,
         ]
         .into_iter()
         .flat_map(BTreeMap::keys)
@@ -363,36 +369,13 @@ impl NoiseSettings {
             &surface.parameters,
             &climate.parameters,
             &aquifer_surface.parameters,
+            &material_density.parameters,
         ]
         .into_iter()
         .flatten()
         .chain(&material_parameters)
         .map(|id| (id, &registry.parameters[id]))
         .collect::<BTreeMap<_, _>>();
-        if self.legacy_random_source
-            && (!parameters.is_empty()
-                || [
-                    terrain.nodes.as_slice(),
-                    surface.nodes.as_slice(),
-                    climate.nodes.as_slice(),
-                    aquifer
-                        .as_ref()
-                        .and_then(|aquifer| aquifer.surface.as_deref())
-                        .unwrap_or_default(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|node| {
-                    matches!(
-                        node,
-                        DensityNode::ShiftX | DensityNode::ShiftZ | DensityNode::Noise { .. }
-                    )
-                }))
-        {
-            return Err(
-                "los muestreadores de este grafo requieren legacy_random_source: false".into(),
-            );
-        }
         let bytes = match &material {
             CompiledMaterial::Custom(rule) => {
                 serde_json::to_vec(&(self, dependencies, parameters, rule))?
@@ -405,7 +388,8 @@ impl NoiseSettings {
         let fingerprint = digest(bytes.as_slice())?;
         Ok(CompiledNoiseRouter {
             fingerprint,
-            material,
+            material: compiled_material,
+            material_density: material_density.nodes,
             terrain: terrain.nodes,
             erosion,
             depth,
@@ -420,7 +404,8 @@ impl NoiseSettings {
 
 pub struct CompiledNoiseRouter {
     pub fingerprint: String,
-    pub material: CompiledMaterial,
+    pub material: CompiledMaterial<usize>,
+    pub material_density: Vec<DensityNode>,
     pub terrain: Vec<DensityNode>,
     pub erosion: usize,
     pub depth: usize,
@@ -469,6 +454,7 @@ pub enum Binary {
 #[derive(Clone, Copy)]
 pub enum Unary {
     Abs,
+    Negate,
     Square,
     Cube,
     HalfNegative,
@@ -661,7 +647,7 @@ impl<'a> DensityCompiler<'a> {
         let expression = match self.registry.functions.get(&id) {
             Some(expression) => Some(expression),
             None => {
-                builtin = builtin_climate_density(&id);
+                builtin = builtin_climate_density(&id).or_else(|| vanilla_veins::density(&id));
                 builtin.as_ref()
             }
         };
@@ -746,6 +732,7 @@ impl<'a> DensityCompiler<'a> {
         }
         let unary = match kind {
             "abs" => Some(Unary::Abs),
+            "negate" => Some(Unary::Negate),
             "square" => Some(Unary::Square),
             "cube" => Some(Unary::Cube),
             "half_negative" => Some(Unary::HalfNegative),
@@ -1016,6 +1003,34 @@ enum SpecialOperator {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fingerprints_the_density_graph_used_by_ore_vein_rules() {
+        let settings: NoiseSettings = serde_json::from_value(json!({
+            "sea_level":0, "default_block":"minecraft:stone", "default_fluid":"minecraft:air",
+            "noise":{"min_y":0,"height":128},
+            "material_rule":{"type":"minecraft:ore_vein","ore_block":"minecraft:copper_ore",
+                "raw_ore_block":"minecraft:raw_copper_block","filler_block":"minecraft:granite",
+                "raw_ore_chance":0.02,"density":"example:ore_density","richness":0.5,
+                "filler_gap":-1.0},
+            "noise_router":{"final_density":0,"chunk_surface_level":0,"temperature":0,
+                "vegetation":0,"continents":0,"erosion":0,"depth":0,"ridges":0},
+            "spawn_target":[]
+        }))
+        .unwrap();
+        let mut registry = NoiseRegistry::default();
+        registry
+            .functions
+            .insert("example:ore_density".into(), json!(1.0));
+        let initial = settings.compile(&registry).unwrap().fingerprint;
+        registry
+            .functions
+            .insert("example:ore_density".into(), json!(0.0));
+        assert_ne!(settings.compile(&registry).unwrap().fingerprint, initial);
+        registry.functions.clear();
+        let error = settings.compile(&registry).err().unwrap();
+        assert!(error.to_string().contains("example:ore_density"));
+    }
 
     #[test]
     fn resolves_vanilla_climate_functions_without_a_datapack_override() {

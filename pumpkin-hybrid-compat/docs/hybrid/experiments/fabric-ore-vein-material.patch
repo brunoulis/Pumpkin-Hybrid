@@ -1,0 +1,274 @@
+diff --git a/crates/pumpkin-data/src/generated/material_rule.rs b/crates/pumpkin-data/src/generated/material_rule.rs
+--- a/crates/pumpkin-data/src/generated/material_rule.rs
++++ b/crates/pumpkin-data/src/generated/material_rule.rs
+@@ -25,12 +25,23 @@
+     pub max_y: i32,
+     pub is_iron: bool,
+ }
++pub struct DynamicOreVeinMaterialRule {
++    pub ore_block: &'static BlockState,
++    pub raw_ore_block: &'static BlockState,
++    pub filler_block: &'static BlockState,
++    pub raw_ore_chance: f32,
++    pub density: usize,
++    pub richness: usize,
++    pub filler_gap: usize,
++}
++
+ pub enum MaterialRule {
+     Block(BlockMaterialRule),
+     Sequence(SequenceMaterialRule),
+     Condition(ConditionMaterialRule),
+     Badlands(BadLandsMaterialRule),
+     OreVein(OreVeinMaterialRule),
++    DynamicOreVein(DynamicOreVeinMaterialRule),
+ }
+ impl MaterialRule {
+     #[must_use]
+diff --git a/crates/pumpkin-world/src/generation/carver/mod.rs b/crates/pumpkin-world/src/generation/carver/mod.rs
+--- a/crates/pumpkin-world/src/generation/carver/mod.rs
++++ b/crates/pumpkin-world/src/generation/carver/mod.rs
+@@ -67,6 +67,8 @@
+     pub default_block: &'static BlockState,
+     pub default_fluid: &'static BlockState,
+     pub surface_rule: SurfaceRules<'a>,
++    pub(crate) material_density:
++        &'a [crate::generation::noise::router::proto_noise_router::ProtoNoiseFunctionComponent],
+     pub surface_height_sampler: SurfaceHeightEstimateSampler<'a>,
+     pub carver_aquifer: Option<CarverAquiferSampler<'a>>,
+ }
+@@ -98,6 +100,7 @@
+             self.secondary_noise,
+             self.sea_level,
+         );
++        context.material_density = self.material_density;
+         context.init_horizontal(x, z);
+         context.set_steep_material_condition(steep);
+         context.init_vertical(1, 1, y, if under_fluid { y + 1 } else { i32::MIN });
+@@ -323,6 +326,7 @@
+             default_block: generator.settings.default_block,
+             default_fluid: generator.settings.default_fluid,
+             surface_rule: generator.surface_rule,
++            material_density: &generator.material_density,
+             surface_height_sampler,
+             carver_aquifer,
+         };
+@@ -534,6 +538,7 @@
+         default_block: generator.settings.default_block,
+         default_fluid: generator.settings.default_fluid,
+         surface_rule: surface_rule.map_or(generator.surface_rule, SurfaceRules::Single),
++        material_density: &generator.material_density,
+         surface_height_sampler,
+         carver_aquifer,
+     };
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -17,6 +17,7 @@
+     pub surface_rule: SurfaceRules<'static>,
+     pub router: BaseNoiseRouters,
+     pub aquifer: Option<CustomAquiferSettings>,
++    pub material_density: &'static [pumpkin_data::noise_router::BaseNoiseFunctionComponent],
+ }
+ 
+ pub struct CustomAquiferSettings {
+@@ -195,6 +196,8 @@
+     pub dimension: Dimension,
+     pub settings: &'static NoiseSettings,
+     pub surface_rule: SurfaceRules<'static>,
++    pub(crate) material_density:
++        Box<[super::noise::router::proto_noise_router::ProtoNoiseFunctionComponent]>,
+     pub biome_supplier: crate::biome::ActiveBiomeSupplier,
+     pub biome_mixer_seed: i64,
+ 
+@@ -348,6 +351,9 @@
+                         ),
+                     });
+         }
++        let material_density = custom.map_or_else(Box::default, |custom| {
++            ProtoNoiseRouters::generate_proto_stack(custom.material_density, &random_config)
++        });
+         let biome_mixer_seed = crate::biome::hash_seed(seed.0);
+ 
+         let mut structure_allowed_biomes = FxHashMap::default();
+@@ -476,6 +482,7 @@
+             dimension,
+             settings,
+             surface_rule,
++            material_density,
+             biome_supplier,
+             biome_mixer_seed,
+             terrain_cache,
+diff --git a/crates/pumpkin-world/src/generation/noise/router/chunk_noise_router.rs b/crates/pumpkin-world/src/generation/noise/router/chunk_noise_router.rs
+--- a/crates/pumpkin-world/src/generation/noise/router/chunk_noise_router.rs
++++ b/crates/pumpkin-world/src/generation/noise/router/chunk_noise_router.rs
+@@ -219,7 +219,7 @@
+     sample_function!(vein_gap, vein_gap_volume);
+ }
+ 
+-fn generate_chunk_stack<'a>(
++pub(crate) fn generate_chunk_stack<'a>(
+     base_stack: &'a [ProtoNoiseFunctionComponent],
+     build_options: Option<&ChunkNoiseFunctionBuilderOptions>,
+ ) -> Box<[ChunkNoiseFunctionComponent<'a>]> {
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -1280,6 +1280,7 @@
+             settings.sea_level,
+         );
+         context.surface_biomes = Some(surface_biomes);
++        context.material_density = &generator.material_density;
+         let mut vein_context = settings.ore_veins_enabled.then(|| {
+             let chunk_min_y = i32::from(min_y);
+             let chunk_max_y = chunk_min_y + i32::from(self.height());
+diff --git a/crates/pumpkin-world/src/generation/surface/mod.rs b/crates/pumpkin-world/src/generation/surface/mod.rs
+--- a/crates/pumpkin-world/src/generation/surface/mod.rs
++++ b/crates/pumpkin-world/src/generation/surface/mod.rs
+@@ -1,14 +1,17 @@
+ use pumpkin_data::{
+     chunk::Biome,
+     material_rule::{
+-        AboveYMaterialCondition, MaterialCondition, NoiseThresholdMaterialCondition,
+-        NotMaterialCondition, StoneDepthMaterialCondition, VerticalGradientMaterialCondition,
+-        WaterMaterialCondition,
++        AboveYMaterialCondition, DynamicOreVeinMaterialRule, MaterialCondition,
++        NoiseThresholdMaterialCondition, NotMaterialCondition, StoneDepthMaterialCondition,
++        VerticalGradientMaterialCondition, WaterMaterialCondition,
+     },
+ };
+ use pumpkin_util::{
+-    math::{lerp2, vertical_surface_type::VerticalSurfaceType},
+-    random::{RandomImpl, xoroshiro128::XoroshiroSplitter},
++    math::{lerp2, vector3::Vector3, vertical_surface_type::VerticalSurfaceType},
++    random::{
++        RandomDeriver, RandomDeriverImpl, RandomImpl, legacy_rand::LegacyRand,
++        xoroshiro128::XoroshiroSplitter,
++    },
+ };
+ 
+ use terrain::SurfaceTerrainBuilder;
+@@ -21,9 +24,9 @@
+ use super::{
+     noise::perlin::DoublePerlinNoiseSampler,
+     noise::router::{
+-        chunk_noise_router::ChunkVeinRouter,
++        chunk_noise_router::{ChunkNoiseFunctionComponent, ChunkVeinRouter, generate_chunk_stack},
+         density_volume::{DensityBuffer, DensityVolume},
+-        proto_noise_router::DoublePerlinNoiseBuilder,
++        proto_noise_router::{DoublePerlinNoiseBuilder, ProtoNoiseFunctionComponent},
+         surface_height_sampler::SurfaceHeightEstimateSampler,
+     },
+ };
+@@ -69,6 +72,19 @@
+     /// distinct noises, so a linear scan beats hashing here.
+     noise_threshold_samplers: Vec<(usize, DoublePerlinNoiseSampler)>,
+     pub vein_context: Option<&'a mut VeinContext<'a>>,
++    pub(crate) material_density: &'a [ProtoNoiseFunctionComponent],
++    dynamic_veins: Option<DynamicVeinContext<'a>>,
++}
++
++struct DynamicVeinContext<'a> {
++    samplers: Box<[ChunkNoiseFunctionComponent<'a>]>,
++    random: RandomDeriver,
++}
++
++impl DynamicVeinContext<'_> {
++    fn sample(&mut self, index: usize, pos: &Vector3<i32>) -> f32 {
++        ChunkNoiseFunctionComponent::sample_from_stack(&mut self.samplers[..=index], pos)
++    }
+ }
+ 
+ pub struct VeinContext<'a> {
+@@ -172,6 +188,53 @@
+             steep_material_condition: None,
+             noise_threshold_samplers: Vec::new(),
+             vein_context: None,
++            material_density: &[],
++            dynamic_veins: None,
++        }
++    }
++
++    pub fn try_apply_dynamic_ore_vein(
++        &mut self,
++        rule: &DynamicOreVeinMaterialRule,
++    ) -> Option<&'static pumpkin_data::BlockState> {
++        let pos = Vector3::new(self.block_pos_x, self.block_pos_y, self.block_pos_z);
++        let veins = self.dynamic_veins.get_or_insert_with(|| {
++            let random = if self.legacy_random_source {
++                LegacyRand::from_seed(self.world_seed)
++                    .next_splitter()
++                    .split_string("minecraft:ore")
++                    .next_splitter()
++            } else {
++                RandomDeriver::Xoroshiro(
++                    self.random_deriver
++                        .split_string("minecraft:ore")
++                        .next_splitter(),
++                )
++            };
++            DynamicVeinContext {
++                samplers: generate_chunk_stack(self.material_density, None),
++                random,
++            }
++        });
++
++        let density = veins.sample(rule.density, &pos);
++        if density <= 0.0 || density.is_nan() {
++            return None;
++        }
++        let mut random = veins.random.split_pos(pos.x, pos.y, pos.z);
++        if random.next_f32() > density {
++            return None;
++        }
++        if random.next_f32() < veins.sample(rule.richness, &pos)
++            && veins.sample(rule.filler_gap, &pos) < 0.0
++        {
++            Some(if random.next_f32() < rule.raw_ore_chance {
++                rule.raw_ore_block
++            } else {
++                rule.ore_block
++            })
++        } else {
++            Some(rule.filler_block)
+         }
+     }
+ 
+diff --git a/crates/pumpkin-world/src/generation/surface/rule.rs b/crates/pumpkin-world/src/generation/surface/rule.rs
+--- a/crates/pumpkin-world/src/generation/surface/rule.rs
++++ b/crates/pumpkin-world/src/generation/surface/rule.rs
+@@ -50,6 +50,7 @@
+             try_apply_condition(condition, chunk, context, surface_height_estimate_sampler)
+         }
+         MaterialRule::OreVein(ore_vein) => context.try_apply_ore_vein(ore_vein),
++        MaterialRule::DynamicOreVein(ore_vein) => context.try_apply_dynamic_ore_vein(ore_vein),
+     }
+ }
+ 
+diff --git a/tools/pumpkin-codegen/src/material_rule.rs b/tools/pumpkin-codegen/src/material_rule.rs
+--- a/tools/pumpkin-codegen/src/material_rule.rs
++++ b/tools/pumpkin-codegen/src/material_rule.rs
+@@ -657,12 +657,23 @@
+             pub is_iron: bool,
+         }
+ 
++        pub struct DynamicOreVeinMaterialRule {
++            pub ore_block: &'static BlockState,
++            pub raw_ore_block: &'static BlockState,
++            pub filler_block: &'static BlockState,
++            pub raw_ore_chance: f32,
++            pub density: usize,
++            pub richness: usize,
++            pub filler_gap: usize,
++        }
++
+         pub enum MaterialRule {
+             Block(BlockMaterialRule),
+             Sequence(SequenceMaterialRule),
+             Condition(ConditionMaterialRule),
+             Badlands(BadLandsMaterialRule),
+             OreVein(OreVeinMaterialRule),
++            DynamicOreVein(DynamicOreVeinMaterialRule),
+         }
+ 
+         impl MaterialRule {
