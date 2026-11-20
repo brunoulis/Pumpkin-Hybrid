@@ -945,7 +945,22 @@ Cada cuerpo tiene su propio estado de retorno. `return <entero>` finaliza ese cu
 
 La prueba diferencial en Fabric Loader 0.20.1 con Fabric API 0.166.2+26.3 y en el host nativo de Pumpkin 26.3 ejercitó funciones anidadas, condiciones, valores negativos y etiquetas. La función anidada devolvió −7, el llamador continuó y devolvió 29, y la etiqueta que ejecutó la función anidada y otra que devolvió 5 dio −2. Una función sin retorno conservó ambas puntuaciones de control en 113. El host nativo reutilizó el ELF de FreshGreeting con `PATH` vacío y sin `libjvm` en los mapas del proceso. La prueba Java usó Temurin 25.0.5.
 
-También se ejecutó `nullscape:link_rift/place_other_side` desde el JAR publicado de Nullscape 2.0.1 (SHA-256 `ecdcb447d8c9d0e2febb56c259949414a809054b9b37d9171b537faf1f079600`). En un chunk cargado del End, se colocó lapislázuli en el origen `(4041, 242, -583)` y encima, y roca madre un bloque al este. Con `#loaded nullscape.temp` en 1, ambos servidores guardaron cero en el marcador de éxito y conservaron la roca madre. El host anterior guardaba uno y borraba ese bloque al ejecutar el `fill` posterior. Queda implementar la forma `return run` y la continuación cuando una función solicita terreno todavía descargado.
+También se ejecutó `nullscape:link_rift/place_other_side` desde el JAR publicado de Nullscape 2.0.1 (SHA-256 `ecdcb447d8c9d0e2febb56c259949414a809054b9b37d9171b537faf1f079600`). En un chunk cargado del End, se colocó lapislázuli en el origen `(4041, 242, -583)` y encima, y roca madre un bloque al este. Con `#loaded nullscape.temp` en 1, ambos servidores guardaron cero en el marcador de éxito y conservaron la roca madre. El host anterior guardaba uno y borraba ese bloque al ejecutar el `fill` posterior. Queda la continuación cuando una función solicita terreno todavía descargado.
+
+### Retorno del resultado de otro comando
+
+`return run` propaga el éxito y el valor del comando. Si una condición posterior descarta todas las fuentes o el comando llamado termina sin devolver un valor, la función devuelve un fallo. Si una condición anterior impide alcanzar `return run`, la función sigue ejecutando sus líneas. Con varios ejecutores se usa el primero que llega a la ejecución del comando, y una etiqueta de funciones visita sus miembros hasta el primer retorno explícito, incluido `return fail`. [Parche del host aislado](experiments/fabric-function-return-run.patch)
+
+Fabric 26.3 y Pumpkin Hybrid coincidieron en 19 casos, con `execute store result` y `execute store success` en cada uno. Se compararon puntuaciones, trazas de comandos y el ejecutor elegido por el selector. La prueba cargó Nullscape 2.0.1 en ambos servidores y FreshGreeting desde la caché nativa en Pumpkin. El fixture tiene SHA-256 `0a4ac6713094565fa52ae970f377b09539fbb094b0e11f8e953709b1667a4974`.
+
+El [comparador](../../benchmarks/function_returns.py) crea dos mundos de prueba. Usa una plantilla Fabric 26.3 con el servidor, sus bibliotecas, la EULA aceptada, Fabric API 0.166.2+26.3 y el JAR original de Nullscape. La plantilla Pumpkin aporta `pumpkin.toml`, `plugins/` y la caché AOT. El script verifica los JAR de la referencia y comprueba que el servidor nativo carga un módulo desde la caché sin JVM.
+
+```sh
+python3 -B benchmarks/function_returns.py \
+  --java /ruta/java25/bin/java --fabric-template /ruta/fabric-263 \
+  --launcher target/debug/pumpkin-hybrid-compat --host "$content_host" \
+  --native-template /ruta/instancia-pumpkin --work .local/return-run
+```
 
 ## Plantillas de estructuras en JARs Fabric
 

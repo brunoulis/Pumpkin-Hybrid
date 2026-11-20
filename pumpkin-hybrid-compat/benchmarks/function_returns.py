@@ -1,0 +1,178 @@
+"""Compare return-run behavior in a disposable Fabric and Pumpkin world."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import time
+from zipfile import ZipFile, ZipInfo
+
+from dimension_mods import FABRIC_LAUNCHER_SHA256, WORKSPACE, checksum, instance, server_ready
+from idle import send
+from tin_networks import copy_entries, fabric_command, free_port, launch, response, wait_for
+
+
+def trace(label):
+    return f'data modify storage flow:trace steps append value "{label}"'
+
+
+def make_fixture(path):
+    get_value = "scoreboard players get #value flowproof"
+    skipped = "execute if score #missing flowproof matches 1 run"
+    select = "execute as @e[type=minecraft:marker,tag=return_probe,sort=nearest] run"
+    get_entity = "data get entity @s data.value"
+    furthest = select.replace("sort=nearest", "sort=furthest")
+    cases = {
+        "run": f"return run {get_value}",
+        "run_zero": "return run scoreboard players get #zero flowproof",
+        "run_failure": "return run scoreboard players get #missing flowproof",
+        "run_skip": f"return run {skipped} {get_value}",
+        "skip_before_run": f"{skipped} return run {get_value}",
+        "run_function": "return run function flow:leaf",
+        "run_no_return": "return run function flow:no_return",
+        "run_tag": "return run function #flow:pair",
+        "run_tag_failed": "return run function #flow:failed",
+        "run_tag_after_fallthrough": "return run function #flow:fallthrough",
+        "as_return": f"return run {select} {get_entity}",
+        "as_before_return": f"{select} return run {get_entity}",
+        "as_literal_return": f"{select} return 11",
+        "as_fallthrough": f"return run {furthest} function flow:conditional",
+        "as_nested_return": f"return run {select} function flow:nested",
+        "as_function_before_return": f"{select} return run function flow:nested",
+        "as_function_all": f"return run {select} function flow:branch",
+        "as_function_all_prefix": f"{select} return run function flow:branch",
+        "store_inside": f"return run execute store result score #inside flowproof run {get_value}",
+    }
+    bodies = {
+        "leaf": [trace("leaf"), "return -7"],
+        "tail": [trace("tail"), "return 5"],
+        "no_return": [trace("no_return")],
+        "fail": [trace("fail"), "return fail"],
+        "nested": ["execute if data entity @s data.skip run return 0", f"return run {get_entity}"],
+        "branch": [trace("branch"), f"return run {get_entity}"],
+        "conditional": [trace("branch"), f"execute unless data entity @s data.skip run return run {get_entity}"],
+        **{name: [command, trace("after")] for name, command in cases.items()},
+    }
+    tags = {"pair": ["leaf", "tail"], "failed": ["fail", "tail"],
+            "fallthrough": ["no_return", "tail"]}
+    with ZipFile(path, "x") as jar:
+        jar.writestr(ZipInfo("fabric.mod.json"), json.dumps({
+            "schemaVersion": 1, "id": "flow_fixture", "version": "1.0.0",
+        }))
+        jar.writestr(ZipInfo("pack.mcmeta"), json.dumps({
+            "pack": {"id": "flow_fixture", "min_format": 121, "max_format": 121,
+                     "description": "Function flow fixture"},
+        }))
+        for name, lines in bodies.items():
+            jar.writestr(ZipInfo(f"data/flow/function/{name}.mcfunction"), "\n".join(lines) + "\n")
+        for name, values in tags.items():
+            jar.writestr(ZipInfo(f"data/flow/tags/function/{name}.json"),
+                         json.dumps({"values": [f"flow:{value}" for value in values]}))
+    return cases
+
+
+def pinned_jar(template, lock, role):
+    entry = next(line.split() for line in (WORKSPACE / lock).read_text().splitlines()
+                 if line.startswith(f"{role} "))
+    jar = template / "mods" / Path(entry[1]).name
+    checksum(jar, entry[2])
+    return jar
+
+
+def exercise(engine, log, cases):
+    def command(line, pattern):
+        return response(engine, log, line, pattern)[1]
+
+    def set_score(name, value):
+        response(engine, log, f"scoreboard players set #{name} flowproof {value}", rf"Set .* to {value}")
+
+    def score(name):
+        return int(command(f"scoreboard players get #{name} flowproof", rf"#{name} has (-?\d+)"))
+
+    response(engine, log, "scoreboard objectives add flowproof dummy", r"Created new objective")
+    set_score("value", -17)
+    set_score("zero", 0)
+    response(engine, log, "forceload add 1 1", r"Marked chunk")
+    deadline = time.monotonic() + 30
+    while command("execute if loaded 1 100 1", r"Test (passed|failed)") != "passed":
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Overworld test chunk never loaded. Log: {log}")
+        time.sleep(.2)
+    for x, data in ((1, "value:11"), (3, "value:22,skip:1b")):
+        response(engine, log, f'summon minecraft:marker {x} 100 1 {{Tags:["return_probe"],data:{{{data}}}}}',
+                 r"Summoned new Marker")
+
+    results = {}
+    for name in cases:
+        outcomes = []
+        for kind in ("result", "success"):
+            set_score(kind, 113)
+            set_score("inside", 113)
+            send(engine, "data remove storage flow:trace steps")
+            response(engine, log, "data modify storage flow:trace steps set value []", r"Modified storage")
+            send(engine, f"execute positioned 1 100 1 store {kind} score #{kind} flowproof run function flow:{name}")
+            value = score(kind)
+            steps = command("data get storage flow:trace steps",
+                            r"has the following (?:contents|storage data): (\[[^\]]*\])")
+            inside = score("inside") if name == "store_inside" else None
+            outcomes.append((value, json.loads(steps), inside))
+        results[name] = outcomes
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for option in ("java", "fabric-template", "launcher", "host", "native-template", "work"):
+        parser.add_argument(f"--{option}", required=True, type=lambda path: Path(path).resolve())
+    args = parser.parse_args()
+    args.work.mkdir()
+    fixture = args.work / "flow-fixture.jar"
+    cases = make_fixture(fixture)
+    with fixture.open("rb") as stream:
+        print("Fixture SHA-256", hashlib.file_digest(stream, "sha256").hexdigest(), flush=True)
+
+    fabric = args.work / "fabric"
+    checksum(args.fabric_template / "fabric-server.jar", FABRIC_LAUNCHER_SHA256)
+    api = pinned_jar(args.fabric_template, "content-artifacts.lock", "fabric-api")
+    nullscape = pinned_jar(args.fabric_template, "worldgen-artifacts.lock", "nullscape")
+    instance(args.fabric_template, fabric, [api, nullscape, fixture])
+    properties = fabric / "server.properties"
+    with properties.open("a") as stream:
+        stream.write("initial-enabled-packs=vanilla\n")
+    fabric_log = fabric / "server.log"
+    with launch(fabric_command(args.java), fabric, fabric_log) as engine:
+        server_ready(engine, fabric_log)
+        expected = exercise(engine, fabric_log, cases)
+    if expected["run"] != [(-17, [], None), (1, [], None)]:
+        raise RuntimeError(f"Unexpected reference result. Log: {fabric_log}")
+
+    native = args.work / "native"
+    paths = ("pumpkin.toml", "plugins", ".aot-cache")
+    copy_entries(args.native_template, native, paths)
+    (native / "mods").mkdir()
+    shutil.copy2(nullscape, native / "mods")
+    shutil.copy2(fixture, native / "mods")
+    native_log = native / "server.log"
+    command = ["/usr/bin/env", "PATH=", args.launcher, "run-content-aot",
+               native, args.host, str(free_port())]
+    with launch(command, native, native_log) as engine:
+        wait_for(engine, native_log, lambda report: "FABRIC_EXPERIMENT_READY" in report, 60)
+        maps = Path(f"/proc/{engine.pid}/maps").read_text()
+        if "libjvm" in maps or "libjli" in maps or "/module.so" not in maps:
+            raise RuntimeError(f"Expected an AOT extension and no JVM. Log: {native_log}")
+        if "Módulo AOT reutilizado" not in native_log.read_text():
+            raise RuntimeError(f"Expected a warm native plugin cache. Log: {native_log}")
+        actual = exercise(engine, native_log, cases)
+
+    mismatches = []
+    for case in cases:
+        if actual[case] != expected[case]:
+            mismatches.append(f"{case}: Fabric {expected[case]}, Pumpkin {actual[case]}")
+    if mismatches:
+        raise SystemExit("\n".join(mismatches))
+    print(f"Both servers matched across {len(cases)} cases and two stores per case.")
+
+
+if __name__ == "__main__":
+    main()

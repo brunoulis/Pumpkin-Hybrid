@@ -1,0 +1,376 @@
+diff --git a/crates/pumpkin-command/src/context/command_context.rs b/crates/pumpkin-command/src/context/command_context.rs
+--- a/crates/pumpkin-command/src/context/command_context.rs
++++ b/crates/pumpkin-command/src/context/command_context.rs
+@@ -84,6 +84,9 @@
+     /// Whether this context forks or not.
+     pub forks: bool,
+ 
++    /// Whether the command was reached through a `return run` redirect.
++    pub returning: bool,
++
+     /// The command stored in this context which
+     /// is run to get a command result.
+     pub command: Option<Command<S>>,
+@@ -111,6 +114,7 @@
+             modifier: self.modifier.clone(),
+             forks: self.forks,
+             command: self.command.clone(),
++            returning: self.returning,
+             tree: self.tree,
+             root: self.root,
+         }
+@@ -263,7 +267,18 @@
+         result_consumer: &dyn ResultConsumer<S>,
+         forked_mode: bool,
+     ) -> Result<i32, CommandSyntaxError> {
+-        let context_to_use = executable.with_source(source.clone());
++        Self::run_terminal(executable, source, result_consumer, forked_mode, false)
++    }
++
++    fn run_terminal(
++        executable: &CommandContext<'a, S>,
++        source: &Arc<S>,
++        result_consumer: &dyn ResultConsumer<S>,
++        forked_mode: bool,
++        returning: bool,
++    ) -> Result<i32, CommandSyntaxError> {
++        let mut context_to_use = executable.with_source(source.clone());
++        context_to_use.returning = returning;
+ 
+         let result = executable
+             .command
+@@ -271,6 +286,13 @@
+             .expect("Expected `executable` to be executable")
+             .execute_with_result(&context_to_use);
+ 
++        if returning {
++            source.finish_function(match result {
++                Ok(Some(result)) => result,
++                _ => ReturnValue::Failure,
++            });
++        }
++
+         match result {
+             Ok(Some(result)) => {
+                 result_consumer.on_command_completion(&context_to_use, result)?;
+@@ -299,24 +321,54 @@
+         }
+ 
+         let mut forked_mode = false;
++        let mut returning = false;
+         let mut current_sources: Vec<Arc<S>> = vec![source.clone()];
+ 
+         for modifier in &self.modifiers {
++            if matches!(modifier.modifier, RedirectModifier::Return) {
++                returning = true;
++                continue;
++            }
+             forked_mode |= modifier.forks;
+ 
+             let mut next_sources = Vec::new();
+             for source in current_sources {
+                 // Vanilla's BuildContexts only reports results for executed commands.
+-                let mut to_add =
+-                    Self::run_modifier(modifier, &source, &EmptyResultConsumer, forked_mode)?;
++                let mut to_add = match Self::run_modifier(
++                    modifier,
++                    &source,
++                    &EmptyResultConsumer,
++                    forked_mode,
++                ) {
++                    Ok(sources) => sources,
++                    Err(error) => {
++                        if returning {
++                            source.finish_function(ReturnValue::Failure);
++                        }
++                        return Err(error);
++                    }
++                };
+                 next_sources.append(&mut to_add);
+             }
+             if next_sources.is_empty() {
++                if returning {
++                    source.finish_function(ReturnValue::Failure);
++                }
+                 return Ok(0);
+             }
+             current_sources = next_sources;
+         }
+ 
++        if returning {
++            return Self::run_terminal(
++                &self.execute,
++                &current_sources[0],
++                result_consumer,
++                false,
++                true,
++            );
++        }
++
+         let mut result = 0;
+         for execution_source in current_sources {
+             result += Self::run_executable(
+@@ -455,6 +507,7 @@
+             modifier: self.modifier,
+             forks: self.forks,
+             command: self.command,
++            returning: false,
+         }
+     }
+ 
+diff --git a/crates/pumpkin-command/src/node/mod.rs b/crates/pumpkin-command/src/node/mod.rs
+--- a/crates/pumpkin-command/src/node/mod.rs
++++ b/crates/pumpkin-command/src/node/mod.rs
+@@ -69,6 +69,9 @@
+     /// Always returns only the source from the given context.
+     KeepSource,
+ 
++    /// Returns the result of the redirected command from the current function.
++    Return,
++
+     /// Returns multiple [`CommandSource`]s from one context via
+     /// custom behavior.
+     Custom(Arc<RedirectModifierExecutor<S>>),
+@@ -79,7 +82,7 @@
+     /// given [`CommandContext`].
+     pub fn sources(&self, command_context: &CommandContext<S>) -> RedirectModifierResult<S> {
+         match self {
+-            Self::KeepSource => Ok(vec![command_context.source.clone()]),
++            Self::KeepSource | Self::Return => Ok(vec![command_context.source.clone()]),
+             Self::Custom(function) => function(command_context),
+         }
+     }
+diff --git a/crates/pumpkin-command/src/source.rs b/crates/pumpkin-command/src/source.rs
+--- a/crates/pumpkin-command/src/source.rs
++++ b/crates/pumpkin-command/src/source.rs
+@@ -86,6 +86,9 @@
+         Ok(())
+     }
+ 
++    /// Completes the current function with the outcome of a redirected command.
++    fn finish_function(&self, _result: ReturnValue) {}
++
+     /// Whether the current function has returned and should discard the remaining branches.
+     fn function_has_returned(&self) -> bool {
+         false
+@@ -172,6 +175,14 @@
+         (**self).send_error(error);
+     }
+ 
++    fn finish_function(&self, result: ReturnValue) {
++        self.as_ref().finish_function(result);
++    }
++
++    fn function_has_returned(&self) -> bool {
++        self.as_ref().function_has_returned()
++    }
++
+     fn has_permission(&self, permission: &str) -> bool {
+         (**self).has_permission(permission)
+     }
+diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpkin-core/src/command/commands/function.rs
+--- a/crates/pumpkin-core/src/command/commands/function.rs
++++ b/crates/pumpkin-core/src/command/commands/function.rs
+@@ -89,7 +89,13 @@
+         };
+         let (executed_count, returned) = server
+             .datapack_manager
+-            .execute_function_with(server, &context.source, name_str, arguments.as_ref())
++            .execute_function_with(
++                server,
++                &context.source,
++                name_str,
++                arguments.as_ref(),
++                context.returning,
++            )
+             .map_err(|error| {
+                 if error.starts_with("Unknown function") {
+                     ERROR_UNKNOWN_FUNCTION
+diff --git a/crates/pumpkin-core/src/command/commands/return.rs b/crates/pumpkin-core/src/command/commands/return.rs
+--- a/crates/pumpkin-core/src/command/commands/return.rs
++++ b/crates/pumpkin-core/src/command/commands/return.rs
+@@ -7,7 +7,7 @@
+ use crate::command::context::command_source::ReturnValue;
+ use crate::command::errors::command_syntax_error::CommandSyntaxError;
+ use crate::command::node::dispatcher::CommandDispatcher;
+-use crate::command::node::{CommandExecutor, CommandExecutorResult, Redirection};
++use crate::command::node::{CommandExecutor, CommandExecutorResult, RedirectModifier, Redirection};
+ 
+ const DESCRIPTION: &str = "Controls execution flow in functions and sets return values.";
+ const PERMISSION: &str = "minecraft:command.return";
+@@ -53,6 +53,8 @@
+             .requires(PERMISSION)
+             .then(argument("value", IntegerArgumentType::any()).executes(ReturnValueExecutor))
+             .then(literal("fail").executes(ReturnFailExecutor))
+-            .then(literal("run").redirect(Redirection::Root)),
++            .then(
++                literal("run").redirect_with_modifier(Redirection::Root, RedirectModifier::Return),
++            ),
+     );
+ }
+diff --git a/crates/pumpkin-core/src/command/context/command_source.rs b/crates/pumpkin-core/src/command/context/command_source.rs
+--- a/crates/pumpkin-core/src/command/context/command_source.rs
++++ b/crates/pumpkin-core/src/command/context/command_source.rs
+@@ -515,6 +515,10 @@
+         self.command_result_taker.call(result)
+     }
+ 
++    fn finish_function(&self, result: ReturnValue) {
++        self.return_from_function(result);
++    }
++
+     fn function_has_returned(&self) -> bool {
+         self.function_return().is_some()
+     }
+@@ -566,7 +570,7 @@
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{CommandSource, ReturnValue};
++    use super::{Arc, CommandSource, ReturnValue};
+     use pumpkin_command::source::CommandSource as _;
+ 
+     #[test]
+@@ -585,4 +589,13 @@
+         outer.return_from_function(ReturnValue::Failure);
+         assert_eq!(outer.function_return(), Some(ReturnValue::Failure));
+     }
++
++    #[test]
++    fn shared_command_sources_forward_function_completion() {
++        let source = Arc::new(CommandSource::dummy().for_function());
++        source.finish_function(ReturnValue::Success(-17));
++
++        assert!(source.function_has_returned());
++        assert_eq!(source.function_return(), Some(ReturnValue::Success(-17)));
++    }
+ }
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -19,6 +19,7 @@
+ use std::cell::Cell;
+ use std::collections::HashMap;
+ use std::fs;
++use std::ops::ControlFlow;
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, RwLock};
+ use tracing::{info, warn};
+@@ -1084,7 +1085,7 @@
+         source: &CommandSource,
+         name: &str,
+     ) -> Result<usize, String> {
+-        self.execute_function_with(server, source, name, None)
++        self.execute_function_with(server, source, name, None, false)
+             .map(|(executed, _)| executed)
+     }
+ 
+@@ -1094,6 +1095,7 @@
+         source: &CommandSource,
+         name: &str,
+         arguments: Option<&NbtCompound>,
++        returning: bool,
+     ) -> Result<(usize, Option<ReturnValue>), String> {
+         let mut returned: Option<ReturnValue> = None;
+         let (executed, bodies) = self.visit_function_lines(
+@@ -1123,6 +1125,10 @@
+                         .handle_command(&source, line);
+                     executed += 1;
+                     if let Some(result) = source.function_return() {
++                        if returning {
++                            returned = Some(result);
++                            return ControlFlow::Break(executed);
++                        }
+                         returned = Some(match returned {
+                             Some(previous) => ReturnValue::Success(
+                                 previous.result_value().wrapping_add(result.result_value()),
+@@ -1132,10 +1138,10 @@
+                         break;
+                     }
+                 }
+-                executed
++                ControlFlow::Continue(executed)
+             },
+         )?;
+-        if bodies > 1 {
++        if bodies > 1 && !returning {
+             returned = returned.map(|result| ReturnValue::Success(result.result_value()));
+         }
+         Ok((executed, returned))
+@@ -1146,7 +1152,7 @@
+         name: &str,
+         arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
+         mut validate: impl FnMut(&str) -> Result<(), String>,
+-        mut visit: impl FnMut(&mut dyn Iterator<Item = &str>) -> usize,
++        mut visit: impl FnMut(&mut dyn Iterator<Item = &str>) -> ControlFlow<usize, usize>,
+     ) -> Result<(usize, usize), String> {
+         let _call = FUNCTION_DEPTH.with(|depth| {
+             if depth.get() == 64 {
+@@ -1209,7 +1215,13 @@
+                     line.as_str()
+                 }
+             });
+-            total_executed += visit(&mut lines);
++            match visit(&mut lines) {
++                ControlFlow::Continue(executed) => total_executed += executed,
++                ControlFlow::Break(executed) => {
++                    total_executed += executed;
++                    break;
++                }
++            }
+         }
+ 
+         Ok((total_executed, bodies))
+@@ -2253,7 +2265,7 @@
+ }
+ #[cfg(test)]
+ mod tests {
+-    use super::DatapackManager;
++    use super::{ControlFlow, DatapackManager};
+ 
+     #[test]
+     fn function_dispatch_releases_the_functions_lock() {
+@@ -2280,7 +2292,7 @@
+                         .expect("function dispatch must not hold the functions read lock");
+                     drop(functions);
+                     visited.extend(lines.map(str::to_owned));
+-                    visited.len()
++                    ControlFlow::Continue(visited.len())
+                 },
+             )
+             .expect("execute function lines");
+@@ -2317,7 +2329,7 @@
+                 |_| Ok(()),
+                 |lines| {
+                     visited.extend(lines.map(str::to_owned));
+-                    visited.len()
++                    ControlFlow::Continue(visited.len())
+                 },
+             )
+             .expect("execute function tag");
+@@ -2326,13 +2338,23 @@
+ 
+         assert_eq!(
+             manager
+-                .visit_function_lines("test:missing", None, |_| Ok(()), |_| 0)
++                .visit_function_lines(
++                    "test:missing",
++                    None,
++                    |_| Ok(()),
++                    |_| ControlFlow::Continue(0)
++                )
+                 .expect_err("unknown function must fail"),
+             "Unknown function: test:missing"
+         );
+         assert_eq!(
+             manager
+-                .visit_function_lines("#test:missing", None, |_| Ok(()), |_| 0)
++                .visit_function_lines(
++                    "#test:missing",
++                    None,
++                    |_| Ok(()),
++                    |_| ControlFlow::Continue(0)
++                )
+                 .expect_err("unknown function tag must fail"),
+             "Unknown function tag: #test:missing"
+         );
