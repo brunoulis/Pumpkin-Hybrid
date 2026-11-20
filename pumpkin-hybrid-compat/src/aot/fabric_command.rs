@@ -37,9 +37,13 @@ use std::{
     sync::Arc,
 };
 
+mod flight;
 mod permission;
 mod statistic;
+mod text_argument;
 mod world;
+use flight::{FlightBody, FlightLayout};
+pub use flight::{FlightEffect, FlightTarget};
 pub use permission::CommandPermission;
 pub use statistic::FabricStatistic;
 use statistic::{StatisticBody, StatisticLayout};
@@ -84,12 +88,13 @@ pub struct IntegerArgument {
 pub enum CommandNode {
     Literal(String),
     Integer(IntegerArgument),
+    Text { name: String, suggest_players: bool },
 }
 
 impl CommandNode {
     pub fn name(&self) -> &str {
         match self {
-            Self::Literal(name) => name,
+            Self::Literal(name) | Self::Text { name, .. } => name,
             Self::Integer(argument) => &argument.name,
         }
     }
@@ -97,7 +102,7 @@ impl CommandNode {
     fn owner(&self) -> &'static str {
         match self {
             Self::Literal(_) => BUILDER,
-            Self::Integer(_) => ARGUMENT_BUILDER,
+            Self::Integer(_) | Self::Text { .. } => ARGUMENT_BUILDER,
         }
     }
 }
@@ -119,6 +124,7 @@ pub struct FabricCommand {
     pub block: Option<String>,
     pub expected_block: Option<String>,
     pub statistic: Option<FabricStatistic>,
+    pub flight: Option<FlightTarget>,
 }
 
 struct Translation {
@@ -129,6 +135,7 @@ struct Translation {
 enum Body {
     Message(CommandBody),
     Statistic(StatisticBody),
+    Flight(FlightBody),
     SetBlock(PositionExpression),
     CheckBlock {
         position: PositionExpression,
@@ -177,6 +184,7 @@ impl From<&CommandBody> for MessageLayout {
 enum Output {
     Message(MessageLayout),
     Statistic(StatisticLayout),
+    Flight(FlightLayout),
     SetBlock,
     CheckBlock {
         matched: MessageLayout,
@@ -195,6 +203,9 @@ impl PreparedFabricCommand {
         if self.identity.statistic.is_some() {
             return Err("El comando Fabric requiere una estadística del jugador".into());
         }
+        if self.identity.flight.is_some() {
+            return Err("El comando Fabric requiere las capacidades del jugador".into());
+        }
         let output = self.invoke(arguments, START, None)?;
         match &self.output {
             Output::Message(layout) => self.message(layout, output),
@@ -205,6 +216,7 @@ impl PreparedFabricCommand {
                 output.values.map(|value| value as i32),
             )),
             Output::Statistic(_) => Err("Falta la estadística del jugador".into()),
+            Output::Flight(_) => Err("Faltan las capacidades del jugador".into()),
         }
     }
 
@@ -224,6 +236,28 @@ impl PreparedFabricCommand {
         matches!(&self.output, Output::Statistic(layout) if layout.broadcast)
     }
 
+    pub fn run_flight(&self, target: Option<(&str, bool)>) -> Result<FlightEffect<'_>> {
+        let Output::Flight(layout) = &self.output else {
+            return Err("El comando Fabric no modifica el vuelo".into());
+        };
+        match target {
+            Some((name, current)) => {
+                let output = self.invoke(&[], START, Some(i32::from(current)))?;
+                let allow_flying = output.values[0] != 0;
+                let label = self.text(layout.label_len(allow_flying), output.text)?;
+                Ok(layout.change(name, label, allow_flying, output.result))
+            }
+            None => {
+                let len = layout.missing_len()?;
+                let output = self.invoke(&[], START, Some(-1))?;
+                Ok(FlightEffect::Missing {
+                    message: self.text(len, output.text)?,
+                    result: output.result,
+                })
+            }
+        }
+    }
+
     pub fn finish_block_check(&self, arguments: &[i32], matches: bool) -> Result<FabricEffect<'_>> {
         let Output::CheckBlock { matched, unmatched } = &self.output else {
             return Err("El comando Fabric no consulta bloques".into());
@@ -236,12 +270,7 @@ impl PreparedFabricCommand {
         self.message(layout, self.invoke(arguments, phase, None)?)
     }
 
-    fn invoke(
-        &self,
-        arguments: &[i32],
-        phase: i32,
-        statistic: Option<i32>,
-    ) -> Result<CallbackResult> {
+    fn invoke(&self, arguments: &[i32], phase: i32, scalar: Option<i32>) -> Result<CallbackResult> {
         let specs = &self.identity.arguments;
         if arguments.len() != specs.len()
             || arguments.len() > MAX_INTEGER_ARGUMENTS
@@ -254,7 +283,7 @@ impl PreparedFabricCommand {
         }
         let mut input = [0; MAX_INTEGER_ARGUMENTS];
         input[..arguments.len()].copy_from_slice(arguments);
-        if let Some(value) = statistic {
+        if let Some(value) = scalar {
             input[0] = value;
         }
         let mut text = std::ptr::null();
@@ -338,7 +367,9 @@ fn prepare_commands(jar: &Path, cache: &Path, single: bool) -> Result<Vec<Prepar
         cache,
         concat!(
             include_str!("fabric_command.rs"),
+            include_str!("fabric_command/flight.rs"),
             include_str!("fabric_command/permission.rs"),
+            include_str!("fabric_command/text_argument.rs"),
             include_str!("fabric_command/world.rs"),
             include_str!("fabric_command/statistic.rs"),
             include_str!("integer.rs")
@@ -376,6 +407,7 @@ fn prepare_commands(jar: &Path, cache: &Path, single: bool) -> Result<Vec<Prepar
             let output = match &translation.body {
                 Body::Message(body) => Output::Message(body.into()),
                 Body::Statistic(body) => Output::Statistic(body.layout()),
+                Body::Flight(body) => Output::Flight(body.layout()),
                 Body::SetBlock(_) => Output::SetBlock,
                 Body::CheckBlock {
                     matched, unmatched, ..
@@ -885,19 +917,26 @@ fn translate_command(
         .iter()
         .filter_map(|step| match &step.node {
             CommandNode::Integer(argument) => Some(argument.clone()),
-            CommandNode::Literal(_) => None,
+            CommandNode::Literal(_) | CommandNode::Text { .. } => None,
         })
         .collect();
     let callback = target.body(class, RUN_SIGNATURE, 2, 1)?;
+    let flight = if target.bound && arguments.is_empty() {
+        flight::translate(class, execute, callback, &path)?
+    } else {
+        None
+    };
     let normalized;
-    let callback = if target.bound {
+    let callback = if target.bound && flight.is_none() {
         normalized = without_receiver(class, execute, callback)?;
         &normalized
     } else {
         callback
     };
     let code = opcodes(callback);
-    let (body, block, expected_block) = if statistic::starts_with_player_read(callback) {
+    let (body, block, expected_block) = if let Some(flight) = flight {
+        (Body::Flight(flight), None, None)
+    } else if statistic::starts_with_player_read(callback) {
         if !arguments.is_empty() {
             return Err(format!(
                 "{}.{execute}: la consulta de estadística requiere un literal sin argumentos",
@@ -928,6 +967,10 @@ fn translate_command(
         Body::Statistic(body) => Some(body.statistic),
         _ => None,
     };
+    let flight = match &body {
+        Body::Flight(body) => Some(body.target.clone()),
+        _ => None,
+    };
     Ok(Translation {
         identity: FabricCommand {
             id: id.to_owned(),
@@ -939,6 +982,7 @@ fn translate_command(
             block,
             expected_block,
             statistic,
+            flight,
         },
         body,
     })
@@ -1208,11 +1252,11 @@ fn command_declaration<'a>(
                     .into());
                 }
                 // Brigadier and Pumpkin use different iteration order for argument siblings.
-                if matches!(child.step.node, CommandNode::Integer(_))
+                if !matches!(child.step.node, CommandNode::Literal(_))
                     && parent
                         .children
                         .iter()
-                        .any(|sibling| matches!(sibling.step.node, CommandNode::Integer(_)))
+                        .any(|sibling| !matches!(sibling.step.node, CommandNode::Literal(_)))
                 {
                     return Err(format!(
                         "{}.{name}: bytecode @{offset}: argumentos hermanos fuera del contrato",
@@ -1245,8 +1289,8 @@ fn command_declaration<'a>(
                         return Err(bad().into());
                     }
                     let arguments = stack.iter().filter_map(|builder| match &builder.step.node {
-                        CommandNode::Integer(argument) => Some(argument),
                         CommandNode::Literal(_) => None,
+                        node => Some(node.name()),
                     });
                     if arguments.clone().count() == MAX_INTEGER_ARGUMENTS {
                         return Err(format!(
@@ -1255,16 +1299,22 @@ fn command_declaration<'a>(
                         )
                         .into());
                     }
-                    if arguments.clone().any(|argument| argument.name == label) {
+                    if arguments.clone().any(|argument| argument == label) {
                         return Err(format!(
                             "{}.{name}: argumento {label:?} duplicado",
                             class.this_class
                         )
                         .into());
                     }
-                    let (argument, rest) =
-                        integer_argument(label, tail, capacity, depth - 1).ok_or_else(bad)?;
-                    stack.push(Builder::new(CommandNode::Integer(argument)));
+                    let (node, rest) = if let Some((argument, rest)) =
+                        integer_argument(label, tail, capacity, depth - 1)
+                    {
+                        (CommandNode::Integer(argument), rest)
+                    } else {
+                        text_argument::declaration(class, label, tail, capacity, depth)
+                            .ok_or_else(bad)?
+                    };
+                    stack.push(Builder::new(node));
                     rest
                 }
             }
@@ -1431,6 +1481,15 @@ fn concat_template<'a>(
     site: &InvokeDynamic<'_>,
     descriptor: &str,
 ) -> Option<(&'a str, &'a str)> {
+    let (prefix, suffix) = concat_recipe(class, site, descriptor)?.split_once('\u{1}')?;
+    (!suffix.contains('\u{1}')).then_some((prefix, suffix))
+}
+
+fn concat_recipe<'a>(
+    class: &'a ClassFile<'_>,
+    site: &InvokeDynamic<'_>,
+    descriptor: &str,
+) -> Option<&'a str> {
     const NAME: &str = "makeConcatWithConstants";
     const DESCRIPTOR: &str = concat!(
         "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;",
@@ -1452,9 +1511,7 @@ fn concat_template<'a>(
     else {
         return None;
     };
-    let (prefix, suffix) = recipe.split_once('\u{1}')?;
-    (recipe.len() <= 4096 && !recipe.contains('\u{2}') && !suffix.contains('\u{1}'))
-        .then_some((prefix, suffix))
+    (recipe.len() <= 4096 && !recipe.contains('\u{2}')).then_some(recipe.as_ref())
 }
 
 enum MethodKind {
@@ -1762,6 +1819,7 @@ fn emit_command(object: &mut ObjectModule, body: &Body, index: usize) -> Result<
             )?;
             body.emit(&mut builder, argument, payload);
         }
+        Body::Flight(body) => body.emit(object, &mut builder, index, args)?,
         Body::SetBlock(position) => {
             position.emit(&mut builder, argument, payload);
             let result = builder.ins().iconst(types::I32, 0);

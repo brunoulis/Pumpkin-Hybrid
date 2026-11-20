@@ -2229,6 +2229,104 @@ fn forge_random_item_draws_match_java_random() {
     }
 }
 #[test]
+#[ignore = "set PUMPKIN_FABRIC_FLIGHT_JAR to Saro's Easy Fly Fabric 26.3 1.0.2"]
+fn compiles_published_fabric_flight_commands() {
+    use super::fabric_command::{CommandNode, CommandPermission, FlightEffect, FlightTarget};
+    let jar = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_FLIGHT_JAR").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let modules = super::fabric_command::prepare_fabric_commands(&jar, cache.path()).unwrap();
+    let [root, target] = modules.as_slice() else {
+        panic!("expected the self and named-player flight paths");
+    };
+    assert_eq!(root.identity.command, "fly");
+    assert!(root.identity.path.is_empty());
+    assert_eq!(root.identity.flight, Some(FlightTarget::Source));
+    assert_eq!(
+        root.identity.permission,
+        CommandPermission::Operator {
+            allow_non_player: true
+        }
+    );
+    assert_eq!(
+        target.identity.flight,
+        Some(FlightTarget::Named("target".into()))
+    );
+    assert!(
+        matches!(&target.identity.path[0].node, CommandNode::Text { name, suggest_players: true } if name == "target")
+    );
+    assert_eq!(root.module, target.module);
+    assert!(!root.cache_hit);
+    let warm = super::fabric_command::prepare_fabric_commands(&jar, cache.path()).unwrap();
+    assert!(warm.iter().all(|command| command.cache_hit));
+    for commands in [&modules, &warm] {
+        for command in commands {
+            for (before, label) in [(false, "enabled"), (true, "disabled")] {
+                assert_eq!(
+                    command.run_flight(Some(("Second_Player", before))).unwrap(),
+                    FlightEffect::Change {
+                        allow_flying: !before,
+                        message: format!("Flight {label} for Second_Player"),
+                        result: 1,
+                        broadcast: true,
+                    }
+                );
+            }
+        }
+        assert!(commands[0].run_flight(None).is_err());
+        assert_eq!(
+            commands[1].run_flight(None).unwrap(),
+            FlightEffect::Missing {
+                message: "Player not found",
+                result: 0
+            }
+        );
+    }
+
+    const CLASS: &str = "de/sarocesch/SarosEasyFly.class";
+    let mut archive = zip::ZipArchive::new(fs::File::open(jar).unwrap()).unwrap();
+    let metadata = read_zip_file(&mut archive, "fabric.mod.json");
+    let mut class = read_zip_file(&mut archive, CLASS);
+    let recipe = b"Flight \x01 for \x01";
+    let offset = class
+        .windows(recipe.len())
+        .position(|bytes| bytes == recipe)
+        .unwrap();
+    class[offset..offset + recipe.len()].copy_from_slice(b"Airway \x01 for \x01");
+    let changed = cache.path().join("changed-flight.jar");
+    write_plugin(&changed, &[("fabric.mod.json", &metadata), (CLASS, &class)]);
+    let changed = super::fabric_command::prepare_fabric_commands(&changed, cache.path()).unwrap();
+    assert!(!changed[0].cache_hit);
+    assert_eq!(
+        changed[0].run_flight(Some(("Pilot", false))).unwrap(),
+        FlightEffect::Change {
+            allow_flying: true,
+            message: "Airway enabled for Pilot".into(),
+            result: 1,
+            broadcast: true,
+        }
+    );
+    let permission = b"\0\x06mayfly";
+    let offset = class
+        .windows(permission.len())
+        .position(|bytes| bytes == permission)
+        .unwrap();
+    class[offset..offset + permission.len()].copy_from_slice(b"\0\x06mayrun");
+    let invalid = cache.path().join("unsupported-ability.jar");
+    write_plugin(&invalid, &[("fabric.mod.json", &metadata), (CLASS, &class)]);
+    let rejected = tempfile::tempdir().unwrap();
+    let error = super::fabric_command::prepare_fabric_commands(&invalid, rejected.path())
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("capacidades de vuelo fuera del contrato"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(rejected.path()).unwrap().count(), 0);
+}
+
+#[test]
 #[ignore = "set PUMPKIN_FABRIC_PLAYTIME_JAR to Simple Playtime Command 1.1.0+mc26.3"]
 fn compiles_published_fabric_statistic_command() {
     use super::fabric_command::{FabricEffect, FabricStatistic, prepare_fabric_command};

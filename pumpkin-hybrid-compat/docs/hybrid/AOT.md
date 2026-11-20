@@ -638,7 +638,13 @@ Un cliente Fabric 26.3 recibió el mismo árbol en Fabric y Pumpkin con operador
 
 Con `/execute as` desde la consola, Brigadier evalúa el permiso sobre el origen inicial. El callback usa la entidad seleccionada para entregar `sendSystemMessage`. En ambos servidores, el comando devolvió 11 y el jugador seleccionado recibió el mensaje.
 
-El inventario reconoce ese predicado en el JAR publicado de Saro’s Easy Fly. El diagnóstico avanza al constructor de argumentos de Brigadier en el offset 29 de `registerCommands`. Quedan los argumentos de texto y las operaciones sobre las capacidades de vuelo. [JAR publicado](https://modrinth.com/mod/saros-easy-fly/version/KpvwJ6cn)
+### Comandos de vuelo desde un JAR Fabric
+
+Saro’s Easy Fly 1.0.2 se descubre desde `mods/` por su descriptor y bytecode. El compilador verifica el argumento de texto de Brigadier, el proveedor de nombres de jugadores en línea y las firmas de lectura y escritura de las capacidades de vuelo. Un ELF ejecuta la transición y devuelve el resultado de ambos comandos. Pumpkin resuelve al jugador seleccionado, actualiza sus capacidades y envía el paquete al cliente. Los mensajes se extraen del bytecode. Cambiar la plantilla del JAR cambió el texto producido y generó otro módulo. Un cambio al campo de capacidades se rechazó antes de publicar el ELF. [JAR publicado y SHA-256](../../fabric-command-artifacts.lock)
+
+Se compararon dos clientes en Fabric 26.3 y Pumpkin. En Pumpkin se renombró el JAR original antes de copiarlo a `mods/`. El comando se ocultó para el jugador sin permisos, mostró la sugerencia `Peer_Flyer` al escribir `fly fly`, activó el vuelo propio, interrumpió el vuelo activo y aceptó un nombre entre comillas con mayúsculas distintas. Un nombre ausente devolvió 0 y el mensaje del JAR. SimpleJoinMessages se ejecutó junto al mod en Pumpkin sin JVM.
+
+Tras reiniciar con el mismo mundo, ambos servidores restablecieron las capacidades de supervivencia del jugador que había quedado con vuelo habilitado. El operador repitió las dos rutas y `/deop` retiró el comando del cliente. Pumpkin reutilizó los dos ELF con `PATH` vacío y sin JVM. El [parche de carga de capacidades](experiments/java-player-abilities-load.patch) aplica el modo de juego tras leer el NBT en la copia aislada del motor.
 
 ### Comandos y generación en un mismo JAR Fabric
 

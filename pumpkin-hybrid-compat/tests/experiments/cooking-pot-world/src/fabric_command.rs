@@ -3,11 +3,15 @@ use pumpkin_command::{errors::error_types::LiteralCommandErrorType, node::Comman
 use pumpkin_core::{
     command::{
         argument_builder::{ArgumentBuilder, argument, command, literal},
-        argument_types::core::integer::IntegerArgumentType,
+        argument_types::core::{integer::IntegerArgumentType, string::StringArgumentType},
         context::{command_context::CommandContext, command_source::CommandSource},
         node::{
             CommandExecutor, Requirement,
             detached::{CommandDetachedNode, DetachedNode},
+        },
+        suggestion::{
+            provider::{SuggestionProvider, SuggestionProviderResult},
+            suggestions::SuggestionsBuilder,
         },
     },
     plugin::api::{Context, Plugin, PluginFuture},
@@ -17,8 +21,8 @@ use pumpkin_data::{Block, statistic::CustomStatistic};
 use pumpkin_hybrid_compat::{
     Result,
     aot::fabric_command::{
-        CommandNode, CommandPermission, FabricEffect, FabricStatistic, MAX_INTEGER_ARGUMENTS,
-        PreparedFabricCommand, prepare_fabric_commands,
+        CommandNode, CommandPermission, FabricEffect, FabricStatistic, FlightEffect, FlightTarget,
+        MAX_INTEGER_ARGUMENTS, PreparedFabricCommand, prepare_fabric_commands,
     },
 };
 use pumpkin_util::{
@@ -232,10 +236,54 @@ fn configure<B: ArgumentBuilder>(
                 permissions,
             )
             .into(),
+            CommandNode::Text {
+                name,
+                suggest_players,
+            } => {
+                let argument = argument(name.clone(), StringArgumentType::QuotablePhrase);
+                let argument = if *suggest_players {
+                    argument.suggests(OnlinePlayerNames)
+                } else {
+                    argument
+                };
+                configure(
+                    argument,
+                    children,
+                    depth + 1,
+                    &permission,
+                    step.permission,
+                    permissions,
+                )
+                .into()
+            }
         };
         builder = builder.then(child);
     }
     builder
+}
+
+struct OnlinePlayerNames;
+
+impl SuggestionProvider for OnlinePlayerNames {
+    fn suggest(
+        &self,
+        context: &CommandContext,
+        mut builder: SuggestionsBuilder,
+    ) -> SuggestionProviderResult {
+        let prefix = builder.remaining().to_lowercase();
+        for player in context.server().get_all_players() {
+            let name = &player.gameprofile.name;
+            let lower = name.to_lowercase();
+            if lower.starts_with(&prefix)
+                || lower
+                    .match_indices('_')
+                    .any(|(index, _)| lower[index + 1..].starts_with(&prefix))
+            {
+                builder = builder.suggest(name.clone());
+            }
+        }
+        builder.build()
+    }
 }
 
 impl CommandExecutor for FabricCommand {
@@ -252,6 +300,58 @@ impl CommandExecutor for FabricCommand {
             tracing::error!("{}: {error}", self.module.identity.command);
             FAILED.create_without_context()
         };
+        if let Some(target) = &self.module.identity.flight {
+            let named;
+            let player = match target {
+                FlightTarget::Source => Some(context.source.player_or_err()?),
+                FlightTarget::Named(argument) => {
+                    named = context
+                        .server()
+                        .get_player_by_name(StringArgumentType::get(context, argument)?);
+                    named.as_deref()
+                }
+            };
+            let effect = if let Some(player) = player {
+                let mut abilities = player
+                    .abilities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let effect = self
+                    .module
+                    .run_flight(Some((&player.gameprofile.name, abilities.allow_flying)))
+                    .map_err(failed)?;
+                if let FlightEffect::Change { allow_flying, .. } = &effect {
+                    abilities.allow_flying = *allow_flying;
+                    if !allow_flying {
+                        abilities.flying = false;
+                    }
+                    drop(abilities);
+                    player.send_abilities_update();
+                }
+                effect
+            } else {
+                self.module.run_flight(None).map_err(failed)?
+            };
+            return match effect {
+                FlightEffect::Change {
+                    message,
+                    result,
+                    broadcast,
+                    ..
+                } => {
+                    context
+                        .source
+                        .send_feedback(TextComponent::text(message), broadcast);
+                    Ok(result)
+                }
+                FlightEffect::Missing { message, result } => {
+                    context
+                        .source
+                        .send_error(TextComponent::text(message.to_owned()));
+                    Ok(result)
+                }
+            };
+        }
         let statistic = self.module.identity.statistic;
         let mut effect = if let Some(statistic) = statistic {
             let player = context.source.player_or_err()?;

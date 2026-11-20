@@ -193,7 +193,11 @@ impl ContentProfile {
             .find(|line| line.starts_with("amplified-nether "))
             .ok_or("Falta Amplified Nether en worldgen-artifacts.lock")?;
         let mut amplified = Artifact::parse(amplified_entry)?;
-        let mut playtime = Artifact::parse(include_str!("../fabric-command-artifacts.lock"))?;
+        let playtime_entry = include_str!("../fabric-command-artifacts.lock")
+            .lines()
+            .find(|line| line.starts_with("playtime "))
+            .ok_or("Falta Simple Playtime Command en fabric-command-artifacts.lock")?;
+        let mut playtime = Artifact::parse(playtime_entry)?;
         let amplified_path = format!("mods/{}", amplified.path);
         let playtime_path = format!("mods/{}", playtime.path);
         amplified.path = &amplified_path;

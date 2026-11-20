@@ -92,11 +92,16 @@ jobs:
           export PUMPKIN_FABRIC_COMMAND_FIXTURES="$RUNNER_TEMP/pumpkin-fabric-command-fixtures"
           python3 tests/fixtures/fabric_commands.py "$bundle" "$loader" "$PUMPKIN_AOT_FABRIC_API_JAR" \
             "$PUMPKIN_FABRIC_COMMAND_FIXTURES"
-          read -r role path checksum url < <(awk '$1 == "playtime"' fabric-command-artifacts.lock)
-          export PUMPKIN_FABRIC_PLAYTIME_JAR="$RUNNER_TEMP/$path"
-          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
-            --proto '=https' --proto-redir '=https' --output "$PUMPKIN_FABRIC_PLAYTIME_JAR" "$url"
-          printf '%s  %s\n' "$checksum" "$PUMPKIN_FABRIC_PLAYTIME_JAR" | sha256sum --check --strict
+          while read -r role path checksum url; do
+            case "$role" in
+              playtime) export PUMPKIN_FABRIC_PLAYTIME_JAR="$RUNNER_TEMP/$path" ;;
+              flight) export PUMPKIN_FABRIC_FLIGHT_JAR="$RUNNER_TEMP/$path" ;;
+              *) exit 1 ;;
+            esac
+            curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+              --proto '=https' --proto-redir '=https' --output "$RUNNER_TEMP/$path" "$url"
+            printf '%s  %s\n' "$checksum" "$RUNNER_TEMP/$path" | sha256sum --check --strict
+          done < fabric-command-artifacts.lock
           read -r role path checksum url < <(awk '$1 == "fields"' worldgen-artifacts.lock)
           export PUMPKIN_FABRIC_FIELDS_JAR="$RUNNER_TEMP/$path"
           curl --fail --silent --show-error --location --retry 2 --max-time 180 \

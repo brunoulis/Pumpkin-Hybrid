@@ -115,7 +115,8 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 - Añadir despacho virtual, inicialización de clases, memoria gestionada, excepciones y bibliotecas Java según el corpus. Incorporar reflexión, monitores y carga dinámica con pruebas diferenciales propias.
 - El compilador admite referencias a métodos de instancia en el registro y la ejecución de comandos cuando puede eliminar el receptor tras validar sus usos. Se verificó un JAR de prueba frente a Fabric 26.3 con SimpleJoinMessages en la instancia nativa. [Callbacks ligados a una instancia](AOT.md#callbacks-fabric-ligados-a-una-instancia)
 - El compilador sigue los métodos de registro que reenvían el dispatcher original. [Registro delegado](AOT.md#registro-de-comandos-fabric-mediante-métodos-auxiliares)
-- Los predicados de Brigadier que consultan la lista de operadores actualizan el árbol de comandos con `/op` y `/deop`. Se verificó el ciclo con un cliente Fabric y tras reiniciar. El JAR de Saro’s Easy Fly supera ese predicado y se detiene en sus argumentos de texto. [Prueba de permisos](AOT.md#permisos-por-lista-de-operadores-en-comandos-fabric)
+- Los predicados de Brigadier que consultan la lista de operadores actualizan el árbol de comandos con `/op` y `/deop`. Se verificó el ciclo con un cliente Fabric y tras reiniciar. [Prueba de permisos](AOT.md#permisos-por-lista-de-operadores-en-comandos-fabric)
+- El JAR publicado de Saro’s Easy Fly compila `/fly` y `/fly <jugador>` con autocompletado de jugadores en línea. Dos clientes comprobaron el cambio de capacidades, la revocación del vuelo activo y el restablecimiento del vuelo de supervivencia tras reiniciar con caché caliente. [Prueba de vuelo](AOT.md#comandos-de-vuelo-desde-un-jar-fabric)
 - Revisar extensiones sin soporte y emitir motivos accionables. Si se estudia un fallback JVM, documentar su coste y sus resultados por separado.
 
 ## 4. Consumo, rendimiento y publicación
