@@ -83,6 +83,14 @@ pub enum MaterialCondition {
         min_threshold: f64,
         max_threshold: f64,
     },
+    #[serde(rename = "minecraft:y_above", alias = "y_above")]
+    YAbove {
+        anchor: VerticalAnchor,
+        surface_depth_multiplier: i32,
+        add_stone_depth: bool,
+    },
+    #[serde(rename = "minecraft:hole", alias = "hole")]
+    Hole {},
     #[serde(rename = "minecraft:stone_depth", alias = "stone_depth")]
     StoneDepth {
         offset: i16,
@@ -218,15 +226,16 @@ impl MaterialRegistry {
                 max_threshold,
             } => {
                 *noise = resource_id(noise)?;
-                parameters
-                    .get(noise)
-                    .ok_or_else(|| {
-                        format!(
-                            "parámetros de ruido desconocidos {noise} en la condición de material"
-                        )
-                    })?
-                    .validate()
-                    .map_err(|error| format!("{noise}: {error}"))?;
+                if let Some(parameters) = parameters.get(noise) {
+                    parameters
+                        .validate()
+                        .map_err(|error| format!("{noise}: {error}"))?;
+                } else if !noise.starts_with("minecraft:") {
+                    return Err(format!(
+                        "parámetros de ruido desconocidos {noise} en la condición de material"
+                    )
+                    .into());
+                }
                 if !min_threshold.is_finite()
                     || !max_threshold.is_finite()
                     || min_threshold > max_threshold
@@ -234,7 +243,15 @@ impl MaterialRegistry {
                     return Err("umbrales de ruido de material inválidos".into());
                 }
             }
-            MaterialCondition::StoneDepth { .. } => {}
+            MaterialCondition::YAbove {
+                surface_depth_multiplier,
+                ..
+            } => {
+                if !(-20..=20).contains(surface_depth_multiplier) {
+                    return Err("surface_depth_multiplier fuera de -20..=20".into());
+                }
+            }
+            MaterialCondition::Hole {} | MaterialCondition::StoneDepth { .. } => {}
         }
         Ok(())
     }
@@ -289,7 +306,9 @@ impl MaterialCompiler<'_> {
                 while let MaterialCondition::Not { invert } = leaf {
                     leaf = invert;
                 }
-                if let MaterialCondition::NoiseThreshold { noise, .. } = leaf {
+                if let MaterialCondition::NoiseThreshold { noise, .. } = leaf
+                    && self.parameters.contains_key(noise)
+                {
                     self.noise.insert(noise.clone());
                 }
                 MaterialRule::Condition(condition, Box::new(self.rule(&then_run, depth + 1)?))
@@ -302,6 +321,31 @@ impl MaterialCompiler<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compiles_nether_surface_conditions_with_builtin_noise_and_bounded_depth() {
+        let materials = MaterialRegistry::default();
+        let mut rule = json!({
+            "type":"minecraft:condition",
+            "if_true":{"type":"minecraft:y_above","anchor":{"below_top":5},
+                "surface_depth_multiplier":-20,"add_stone_depth":true},
+            "then_run":{"type":"minecraft:condition","if_true":{"type":"minecraft:hole"},
+                "then_run":{"type":"minecraft:condition","if_true":{"type":"minecraft:noise_threshold",
+                    "noise":"minecraft:netherrack","min_threshold":-1.0,"max_threshold":1.0},
+                    "then_run":{"type":"minecraft:block","result_state":"minecraft:netherrack"}}}
+        });
+        let (_, parameters) = materials.compile(&rule, &BTreeMap::new()).unwrap();
+        assert!(parameters.is_empty());
+        rule["if_true"]["surface_depth_multiplier"] = json!(-21);
+        assert!(
+            materials
+                .compile(&rule, &BTreeMap::new())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("surface_depth_multiplier")
+        );
+    }
 
     #[test]
     fn prefers_registered_vanilla_rule_and_tracks_noise_inside_negation() {

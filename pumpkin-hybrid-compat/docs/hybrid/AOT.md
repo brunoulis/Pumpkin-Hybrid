@@ -896,7 +896,21 @@ Un JAR de prueba incluía una spline de puntos fuera de orden y el recurso intac
 
 Durante la primera solicitud de ambos chunks, el proceso Fabric registró 722 MiB de RSS y 11,65 s de CPU. El host Pumpkin de desarrollo registró 174 MiB y 53,83 s de CPU. El ensayo usó cuatro workers Rayon y Java con `ActiveProcessorCount=4`. Cada medición corresponde a una ejecución.
 
-El inventario del JAR completo supera `amplified_nether:math/sloped_cheese` y `amplified_nether:math/base_3d_noise`. En el siguiente paso, los ajustes del Nether requieren la condición de material `minecraft:y_above`.
+El inventario del JAR completo supera `amplified_nether:math/sloped_cheese` y `amplified_nether:math/base_3d_noise`.
+
+## Amplified Nether desde el JAR publicado
+
+El host acepta las condiciones de material `y_above` y `hole`, y resuelve los parámetros de ruido vanilla de `noise_threshold` con el registro de Pumpkin. Esto completa la carga del JAR publicado de Amplified Nether 1.3.0 para Minecraft 26.3. La prueba usó el SHA-256 fijado en [worldgen-artifacts.lock](../../worldgen-artifacts.lock).
+
+Fabric 26.3 y Pumpkin generaron tres chunks del Nether con semilla 20261119. Se compararon los nombres de bloque guardados entre Y=0 e Y=255 con un control de cada servidor. Tras reiniciar se observaron dos cambios de nylium a netherrack en la muestra de Pumpkin. Fabric también registró dos cambios después de reabrir su mundo.
+
+| Chunk del Nether | Coincidencias de tipo de bloque | Cambios frente al control en Fabric | Cambios frente al control en Pumpkin |
+| --- | ---: | ---: | ---: |
+| (1, 1) | 65.395 de 65.536 | 34.959 | 35.042 |
+| (25, −14) | 65.536 de 65.536 | 27.805 | 27.752 |
+| (−30, 32) | 64.351 de 65.536 | 22.402 | 22.358 |
+
+Un cliente Fabric 26.3 con el JAR publicado entró en una copia del mundo reabierto de Pumpkin, recibió el saludo de FreshGreeting y visitó el Nether. El servidor confirmó la dimensión y ejecutó la despedida. En el servidor se reutilizó la caché nativa de FreshGreeting y se comprobó que el proceso no había cargado `libjvm` ni `libjli`.
 
 ## Metadatos de visores de mapas en JARs Fabric
 

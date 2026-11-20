@@ -201,7 +201,7 @@ fn lower_router(
     Ok((router, material, aquifer))
 }
 
-fn noise_parameters(
+pub(super) fn noise_parameters(
     id: &str,
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
 ) -> Option<DoublePerlinNoiseParameters> {
