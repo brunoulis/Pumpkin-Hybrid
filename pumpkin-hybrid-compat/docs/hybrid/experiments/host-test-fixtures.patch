@@ -1,0 +1,20 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -2444,2 +2444,3 @@
+             tags: &mut tags,
++            item_tags: &mut std::collections::HashMap::new(),
+         };
+@@ -2524,2 +2525,3 @@
+                 tags: &mut tags,
++                item_tags: &mut std::collections::HashMap::new(),
+             };
+diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
+--- a/crates/pumpkin-core/src/command/commands/locate.rs
++++ b/crates/pumpkin-core/src/command/commands/locate.rs
+@@ -504,3 +504,4 @@
+             assert!(
+-                structure_set_containing(key).is_some(),
++                structure_sets::all()
++                    .any(|set| set.structures.iter().any(|entry| entry.structure == key)),
+                 "{name} is in no structure set"

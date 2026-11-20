@@ -1,0 +1,69 @@
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -112,2 +112,3 @@
+     pub worlds: ArcSwap<Vec<Arc<World>>>,
++    pub(crate) scoreboard: Arc<std::sync::Mutex<crate::world::scoreboard::Scoreboard>>,
+     /// All the dimensions that exist on the server.
+@@ -399,2 +400,3 @@
+             worlds: ArcSwap::from_pointee(vec![]),
++            scoreboard: Arc::default(),
+             dimensions,
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -251,4 +251,4 @@
+     entity_snapshot: std::sync::Mutex<()>,
+-    /// The world's scoreboard, used for tracking scores, objectives, and display information.
+-    pub scoreboard: std::sync::Mutex<Scoreboard>,
++    /// The scoreboard shared by the server and its dimensions.
++    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
+@@ -408,5 +408,6 @@
+
+-        if let Some(server_arc) = server.upgrade() {
+-            let _ = level.rt_handle.set(server_arc.runtime.clone());
+-        }
++        let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
++            let _ = level.rt_handle.set(server.runtime.clone());
++            server.scoreboard.clone()
++        });
+
+@@ -421,3 +422,3 @@
+             entity_snapshot: std::sync::Mutex::new(()),
+-            scoreboard: std::sync::Mutex::new(Scoreboard::default()),
++            scoreboard,
+             worldborder: std::sync::Mutex::new(Worldborder::new(
+diff --git a/crates/pumpkin-core/src/world/scoreboard.rs b/crates/pumpkin-core/src/world/scoreboard.rs
+--- a/crates/pumpkin-core/src/world/scoreboard.rs
++++ b/crates/pumpkin-core/src/world/scoreboard.rs
+@@ -37,3 +37,9 @@
+     ) {
+-        self.broadcast_editioned(je_packet, be_packet);
++        if let Some(server) = self.server.upgrade() {
++            for world in server.worlds.load().iter() {
++                world.broadcast_editioned(je_packet, be_packet);
++            }
++        } else {
++            self.broadcast_editioned(je_packet, be_packet);
++        }
+     }
+@@ -41,3 +47,7 @@
+     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
+-        self.broadcast_packet_all(je_packet);
++        if let Some(server) = self.server.upgrade() {
++            server.broadcast_packet_all(je_packet);
++        } else {
++            self.broadcast_packet_all(je_packet);
++        }
+     }
+@@ -65,3 +75,3 @@
+     ) {
+-        self.broadcast_editioned(je_packet, be_packet);
++        self.as_ref().send_editioned(je_packet, be_packet);
+     }
+@@ -69,3 +79,3 @@
+     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
+-        self.broadcast_packet_all(je_packet);
++        self.as_ref().send_je(je_packet);
+     }

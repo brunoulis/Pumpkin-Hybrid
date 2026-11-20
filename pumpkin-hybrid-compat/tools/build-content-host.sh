@@ -36,6 +36,9 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-jigsaw-resource
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-jigsaw-structures.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-place-template-rotation.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-data-command-sources.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-execute-store-score.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-shared-scoreboard.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/host-test-fixtures.patch"
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 printf '%s\n' "$target/debug/cooking-pot-world-test"

@@ -1,0 +1,723 @@
+diff --git a/crates/pumpkin-command/src/context/command_context.rs b/crates/pumpkin-command/src/context/command_context.rs
+--- a/crates/pumpkin-command/src/context/command_context.rs
++++ b/crates/pumpkin-command/src/context/command_context.rs
+@@ -4,3 +4,3 @@
+ use crate::node::attached::NodeId;
+-use crate::node::dispatcher::{CommandDispatcher, ResultConsumer};
++use crate::node::dispatcher::{CommandDispatcher, EmptyResultConsumer, ResultConsumer};
+ use crate::node::tree::Tree;
+@@ -245,3 +245,3 @@
+         if result.is_err() {
+-            result_consumer.on_command_completion(&context_to_use, ReturnValue::Failure);
++            result_consumer.on_command_completion(&context_to_use, ReturnValue::Failure)?;
+             if forked_mode {
+@@ -273,6 +273,6 @@
+         if let Ok(result) = result {
+-            result_consumer.on_command_completion(&context_to_use, ReturnValue::Success(result));
++            result_consumer.on_command_completion(&context_to_use, ReturnValue::Success(result))?;
+             Ok(if forked_mode { 1 } else { result })
+         } else {
+-            result_consumer.on_command_completion(&context_to_use, ReturnValue::Failure);
++            result_consumer.on_command_completion(&context_to_use, ReturnValue::Failure)?;
+             if forked_mode {
+@@ -302,4 +302,5 @@
+             for source in current_sources {
++                // Vanilla's BuildContexts only reports results for executed commands.
+                 let mut to_add =
+-                    Self::run_modifier(modifier, &source, result_consumer, forked_mode)?;
++                    Self::run_modifier(modifier, &source, &EmptyResultConsumer, forked_mode)?;
+                 next_sources.append(&mut to_add);
+@@ -630,2 +631,140 @@
+     }
++
++    #[test]
++    fn result_callbacks_only_observe_executed_commands() {
++        use crate::argument_builder::command;
++        use crate::errors::error_types::DISPATCHER_UNKNOWN_ARGUMENT;
++        use crate::source::{ResultValueTaker, ReturnValue, ReturnValueCallable};
++        use std::sync::Mutex;
++
++        #[derive(Default)]
++        struct Results(Mutex<Vec<ReturnValue>>);
++        impl ReturnValueCallable for Results {
++            fn call(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
++                self.0
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner)
++                    .push(result);
++                Ok(())
++            }
++        }
++
++        let mut dispatcher = CommandDispatcher::new();
++        dispatcher.register(command("finish", "").executes(|_: &CommandContext| Ok(0)));
++        dispatcher.register(command("value", "").executes(|_: &CommandContext| Ok(7)));
++        dispatcher.register(command("fail", "").executes(|_: &CommandContext| {
++            Err(DISPATCHER_UNKNOWN_ARGUMENT.create_without_context())
++        }));
++        for forked in [false, true] {
++            let name = if forked { "fork" } else { "redirect" };
++            let modifier = RedirectModifier::Custom(Arc::new(|_: &CommandContext| {
++                Err(DISPATCHER_UNKNOWN_ARGUMENT.create_without_context())
++            }));
++            let builder = command(name, "");
++            dispatcher.register(if forked {
++                builder.fork(Redirection::Root, modifier)
++            } else {
++                builder.redirect_with_modifier(Redirection::Root, modifier)
++            });
++        }
++        dispatcher.register(command("fork-success", "").fork(
++            Redirection::Root,
++            RedirectModifier::Custom(Arc::new(|context: &CommandContext| {
++                Ok(vec![context.source.clone()])
++            })),
++        ));
++        let results = Arc::new(Results::default());
++        let source = DummySource {
++            command_result_taker: ResultValueTaker(vec![results.clone()]),
++            ..DummySource::dummy()
++        };
++        assert!(
++            dispatcher
++                .execute_input("redirect finish", &source)
++                .is_err()
++        );
++        assert_eq!(dispatcher.execute_input("fork finish", &source), Ok(0));
++        assert!(
++            results
++                .0
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .is_empty()
++        );
++        assert_eq!(dispatcher.execute_input("finish", &source), Ok(0));
++        assert!(dispatcher.execute_input("fail", &source).is_err());
++        assert_eq!(
++            dispatcher.execute_input("fork-success value", &source),
++            Ok(1)
++        );
++        assert_eq!(
++            *results
++                .0
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner),
++            vec![
++                ReturnValue::Success(0),
++                ReturnValue::Failure,
++                ReturnValue::Success(7)
++            ]
++        );
++    }
++
++    #[test]
++    fn callback_error_stops_callbacks_without_reexecuting_command() {
++        use crate::argument_builder::command;
++        use crate::errors::error_types::DISPATCHER_UNKNOWN_ARGUMENT;
++        use crate::source::{ResultValueTaker, ReturnValue, ReturnValueCallable};
++        use std::sync::atomic::{AtomicUsize, Ordering};
++
++        struct CounterCallback {
++            calls: Arc<AtomicUsize>,
++            fail: bool,
++        }
++        impl ReturnValueCallable for CounterCallback {
++            fn call(&self, _result: ReturnValue) -> Result<(), CommandSyntaxError> {
++                self.calls.fetch_add(1, Ordering::SeqCst);
++                if self.fail {
++                    Err(DISPATCHER_UNKNOWN_ARGUMENT.create_without_context())
++                } else {
++                    Ok(())
++                }
++            }
++        }
++
++        let executor_calls = Arc::new(AtomicUsize::new(0));
++        let executor_calls_clone = executor_calls.clone();
++        let mut dispatcher = CommandDispatcher::new();
++        dispatcher.register(command("run", "").executes(move |_: &CommandContext| {
++            executor_calls_clone.fetch_add(1, Ordering::SeqCst);
++            Ok(0)
++        }));
++        dispatcher.register(command("fork-run", "").fork(
++            Redirection::Root,
++            RedirectModifier::Custom(Arc::new(|context: &CommandContext| {
++                Ok(vec![context.source.clone(), context.source.clone()])
++            })),
++        ));
++
++        let failing_calls = Arc::new(AtomicUsize::new(0));
++        let later_calls = Arc::new(AtomicUsize::new(0));
++        let source = DummySource {
++            command_result_taker: ResultValueTaker(vec![
++                Arc::new(CounterCallback {
++                    calls: failing_calls.clone(),
++                    fail: true,
++                }),
++                Arc::new(CounterCallback {
++                    calls: later_calls.clone(),
++                    fail: false,
++                }),
++            ]),
++            ..DummySource::dummy()
++        };
++
++        assert!(dispatcher.execute_input("fork-run run", &source).is_err());
++        assert_eq!(executor_calls.load(Ordering::SeqCst), 1);
++        assert_eq!(failing_calls.load(Ordering::SeqCst), 1);
++        assert_eq!(later_calls.load(Ordering::SeqCst), 0);
++    }
+
+diff --git a/crates/pumpkin-command/src/node/dispatcher.rs b/crates/pumpkin-command/src/node/dispatcher.rs
+--- a/crates/pumpkin-command/src/node/dispatcher.rs
++++ b/crates/pumpkin-command/src/node/dispatcher.rs
+@@ -46,3 +46,12 @@
+ pub trait ResultConsumer<S: CommandSource = DummySource>: Sync + Send {
+-    fn on_command_completion(&self, context: &CommandContext<S>, result: ReturnValue);
++    /// Reports a finished command.
++    ///
++    /// # Errors
++    ///
++    /// A callback can fail the command after it has already run.
++    fn on_command_completion(
++        &self,
++        context: &CommandContext<S>,
++        result: ReturnValue,
++    ) -> Result<(), CommandSyntaxError>;
+ }
+@@ -53,3 +62,9 @@
+ impl<S: CommandSource> ResultConsumer<S> for EmptyResultConsumer {
+-    fn on_command_completion(&self, _context: &CommandContext<S>, _result: ReturnValue) {}
++    fn on_command_completion(
++        &self,
++        _context: &CommandContext<S>,
++        _result: ReturnValue,
++    ) -> Result<(), CommandSyntaxError> {
++        Ok(())
++    }
+ }
+@@ -60,4 +75,8 @@
+ impl<S: CommandSource> ResultConsumer<S> for ResultDeferrer {
+-    fn on_command_completion(&self, context: &CommandContext<S>, result: ReturnValue) {
+-        context.source.call_result(result);
++    fn on_command_completion(
++        &self,
++        context: &CommandContext<S>,
++        result: ReturnValue,
++    ) -> Result<(), CommandSyntaxError> {
++        context.source.call_result(result)
+     }
+@@ -395,3 +414,3 @@
+                 self.consumer
+-                    .on_command_completion(&original_context, ReturnValue::Failure);
++                    .on_command_completion(&original_context, ReturnValue::Failure)?;
+                 Err(Self::unknown_command_error(&parsed.reader))
+diff --git a/crates/pumpkin-command/src/source.rs b/crates/pumpkin-command/src/source.rs
+--- a/crates/pumpkin-command/src/source.rs
++++ b/crates/pumpkin-command/src/source.rs
+@@ -10,3 +10,6 @@
+ pub trait ReturnValueCallable: Send + Sync {
+-    fn call(&self, value: ReturnValue);
++    /// Handles one command result.
++    ///
++    /// An error stops later callbacks and fails the command.
++    fn call(&self, value: ReturnValue) -> Result<(), CommandSyntaxError>;
+ }
+@@ -36,6 +39,7 @@
+
+-    pub fn call(&self, return_value: ReturnValue) {
++    pub fn call(&self, return_value: ReturnValue) -> Result<(), CommandSyntaxError> {
+         for callback in &self.0 {
+-            callback.call(return_value);
++            callback.call(return_value)?;
+         }
++        Ok(())
+     }
+@@ -78,3 +82,7 @@
+     /// Invokes callbacks for the command's return value.
+-    fn call_result(&self, _result: ReturnValue) {}
++    ///
++    /// An error from a callback fails the command.
++    fn call_result(&self, _result: ReturnValue) -> Result<(), CommandSyntaxError> {
++        Ok(())
++    }
+
+@@ -143,4 +151,4 @@
+     }
+-    fn call_result(&self, result: ReturnValue) {
+-        self.command_result_taker.call(result);
++    fn call_result(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
++        self.command_result_taker.call(result)
+     }
+@@ -181,4 +189,4 @@
+
+-    fn call_result(&self, result: ReturnValue) {
+-        (**self).call_result(result);
++    fn call_result(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
++        (**self).call_result(result)
+     }
+diff --git a/crates/pumpkin-core/src/command/argument_types/objective.rs b/crates/pumpkin-core/src/command/argument_types/objective.rs
+--- a/crates/pumpkin-core/src/command/argument_types/objective.rs
++++ b/crates/pumpkin-core/src/command/argument_types/objective.rs
+@@ -23,2 +23,9 @@
+
++pub(crate) fn criterion_is_read_only(criterion: &str) -> bool {
++    matches!(
++        criterion,
++        "health" | "food" | "air" | "armor" | "xp" | "level"
++    )
++}
++
+ /// Represents an argument type parsing a scoreboard objective name.
+@@ -85,7 +92,3 @@
+         // These are the six criteria registered as read-only by vanilla ObjectiveCriteria.
+-        let read_only = matches!(
+-            objective.criterion.as_str(),
+-            "health" | "food" | "air" | "armor" | "xp" | "level"
+-        );
+-        if read_only {
++        if criterion_is_read_only(&objective.criterion) {
+             return Err(OBJECTIVE_READ_ONLY_ERROR
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -16,3 +16,3 @@
+ use crate::command::argument_builder::{
+-    ArgumentBuilder, RequiredArgumentBuilder, argument, command, literal,
++    ArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder, argument, command, literal,
+ };
+@@ -30,3 +30,3 @@
+ use crate::command::argument_types::nbt_path::{NbtPath, NbtPathArgumentType};
+-use crate::command::argument_types::objective::ObjectiveArgumentType;
++use crate::command::argument_types::objective::{ObjectiveArgumentType, criterion_is_read_only};
+ use crate::command::argument_types::range::{FloatRangeArgumentType, IntRangeArgumentType};
+@@ -37,3 +37,3 @@
+ use crate::command::argument_types::resource_or_tag::{ResourceOrTag, ResourceOrTagArgument};
+-use crate::command::argument_types::score_holder::ScoreHolderArgumentType;
++use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
+ use crate::command::commands::data::{
+@@ -42,2 +42,5 @@
+ use crate::command::context::command_context::CommandContext;
++use crate::command::context::command_source::{
++    ResultValueTaker, ReturnValue, ReturnValueCallable, ReturnValueCallback,
++};
+ use crate::command::errors::command_syntax_error::CommandSyntaxError;
+@@ -52,3 +55,4 @@
+ use crate::entity::r#type::from_type;
+-use crate::world::scoreboard::Scoreboard;
++use crate::world::World;
++use crate::world::scoreboard::{NoTarget, Scoreboard, ScoreboardObjective, ScoreboardTarget};
+ use crate::world::stopwatches::Stopwatches;
+@@ -62,2 +66,3 @@
+ use pumpkin_util::text::TextComponent;
++use pumpkin_util::text::hover::HoverEvent;
+ use std::sync::Arc;
+@@ -446,2 +451,119 @@
+
++const READ_ONLY_SCORE: &str = "Cannot modify read-only score";
++
++const READ_ONLY_STORE_ERROR: CommandErrorType<0> = CommandErrorType::new(
++    translation::java::COMMAND_FAILED,
++    translation::java::COMMAND_FAILED,
++);
++
++struct StoreScore {
++    world: Arc<World>,
++    targets: Vec<ResolvedScoreHolder>,
++    objective: ScoreboardObjective,
++    store_result: bool,
++}
++
++impl ReturnValueCallable for StoreScore {
++    fn call(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
++        let value = stored_amount(result, self.store_result);
++        let mut scoreboard = self
++            .world
++            .scoreboard
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        write_stored_score(
++            &mut scoreboard,
++            self.world.as_ref(),
++            &self.targets,
++            &self.objective,
++            value,
++        )
++    }
++}
++
++fn stored_amount(result: ReturnValue, store_result: bool) -> i32 {
++    if store_result {
++        result.result_value()
++    } else {
++        i32::from(result.success_value())
++    }
++}
++
++fn write_stored_score(
++    scoreboard: &mut Scoreboard,
++    target: &impl ScoreboardTarget,
++    targets: &[ResolvedScoreHolder],
++    objective: &ScoreboardObjective,
++    value: i32,
++) -> Result<(), CommandSyntaxError> {
++    let is_active = scoreboard
++        .get_objective(&objective.name)
++        .is_some_and(|active| objective.is_same(active));
++    if criterion_is_read_only(&objective.criterion) {
++        if is_active
++            && let Some(holder) = targets.first()
++            && scoreboard
++                .get_score(&holder.name, &objective.name)
++                .is_none()
++        {
++            scoreboard.set_score_value(&NoTarget, &holder.name, &objective.name, 0);
++        }
++        return Err(read_only_store_error());
++    }
++    if !is_active {
++        // This scoreboard cannot retain vanilla's orphan scores, so ignore a same-name replacement.
++        return Ok(());
++    }
++
++    for holder in targets {
++        scoreboard.set_score_value(target, &holder.name, &objective.name, value);
++    }
++    Ok(())
++}
++
++fn read_only_store_error() -> CommandSyntaxError {
++    #[expect(
++        deprecated,
++        reason = "vanilla reports command.failed and puts this text on the hover"
++    )]
++    let message = TextComponent::translate(translation::java::COMMAND_FAILED, Vec::new())
++        .hover_event(HoverEvent::show_text(TextComponent::text(READ_ONLY_SCORE)));
++    CommandSyntaxError::create_without_context(&READ_ONLY_STORE_ERROR, message)
++}
++
++fn store_score(context: &CommandContext, store_result: bool) -> RedirectModifierResult {
++    let targets = ScoreHolderArgumentType::get_score_holders(context, "targets")?;
++    let objective_name = ObjectiveArgumentType::get(context, "objective")?;
++    let world = context.source.world().clone();
++    let objective = {
++        let scoreboard = world
++            .scoreboard
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        ObjectiveArgumentType::objective_or_error(&scoreboard, objective_name)?.clone()
++    };
++
++    let callback: ReturnValueCallback = Arc::new(StoreScore {
++        world,
++        targets,
++        objective,
++        store_result,
++    });
++    let source = context
++        .source
++        .as_ref()
++        .clone()
++        .merge_command_result_taker(&ResultValueTaker(vec![callback]));
++    Ok(vec![Arc::new(source)])
++}
++
++fn score_store(store_result: bool) -> LiteralArgumentBuilder {
++    literal("score").then(argument("targets", ScoreHolderArgumentType::Multiple).then(
++        argument("objective", ObjectiveArgumentType).redirect_with_modifier(
++            Redirection::Root,
++            RedirectModifier::Custom(Arc::new(move |context| store_score(context, store_result))),
++        ),
++    ))
++}
++
+ struct ConditionalExecutor(fn(&CommandContext) -> RedirectModifierResult);
+@@ -1680,2 +1802,7 @@
+                 ),
++        )
++        .then(
++            literal("store")
++                .then(literal("result").then(score_store(true)))
++                .then(literal("success").then(score_store(false))),
+         );
+@@ -1707,4 +1834,205 @@
+     use crate::command::CommandSource;
+-    use crate::world::scoreboard::{NoTarget, ScoreboardObjective};
+     use pumpkin_protocol::java::client::play::RenderType;
++    use pumpkin_protocol::{BClientPacket, ClientPacket};
++    use std::sync::atomic::{AtomicUsize, Ordering};
++
++    struct CountingTarget(AtomicUsize);
++
++    impl ScoreboardTarget for CountingTarget {
++        fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
++            &self,
++            _je_packet: &J,
++            _be_packet: &B,
++        ) {
++            self.0.fetch_add(1, Ordering::Relaxed);
++        }
++
++        fn send_je<J: ClientPacket + Sync>(&self, _je_packet: &J) {
++            self.0.fetch_add(1, Ordering::Relaxed);
++        }
++    }
++
++    fn objective(name: &str, criterion: &str) -> ScoreboardObjective {
++        ScoreboardObjective::new(
++            name,
++            TextComponent::text(name.to_string()),
++            RenderType::Integer,
++            None,
++            criterion,
++        )
++    }
++
++    fn resolved_holder(name: &str) -> ResolvedScoreHolder {
++        ResolvedScoreHolder {
++            name: name.to_string(),
++            display_name: TextComponent::text(name.to_string()),
++        }
++    }
++
++    #[test]
++    fn store_modes_keep_command_result_separate_from_success() {
++        for (result, expected_result, expected_success) in [
++            (ReturnValue::Success(42), 42, 1),
++            (ReturnValue::Success(0), 0, 1),
++            (ReturnValue::Success(-7), -7, 1),
++            (ReturnValue::Failure, 0, 0),
++        ] {
++            assert_eq!(stored_amount(result, true), expected_result);
++            assert_eq!(stored_amount(result, false), expected_success);
++        }
++    }
++
++    #[test]
++    fn store_score_registers_result_and_success_syntax() {
++        let mut dispatcher = CommandDispatcher::new();
++        let registry = PermissionRegistry::default();
++        register(&mut dispatcher, &registry);
++        crate::command::commands::time::register(&mut dispatcher, &registry);
++        let source = Arc::new(CommandSource::dummy());
++
++        for mode in ["result", "success"] {
++            let input =
++                format!("execute store {mode} score holder objective run time query daytime");
++            let parsed = dispatcher.parse_input(&input, &source);
++            assert!(parsed.errors.is_empty(), "{input}: {:?}", parsed.errors);
++            assert_eq!(parsed.reader.remaining_length(), 0, "{input}");
++            assert!(
++                parsed
++                    .context
++                    .build(&input)
++                    .get_last_child()
++                    .command
++                    .is_some(),
++                "{input}"
++            );
++        }
++    }
++
++    #[test]
++    fn score_store_writes_result_values_to_every_resolved_holder() {
++        let mut scoreboard = Scoreboard::new();
++        scoreboard.add_objective(&NoTarget, objective("dummy", "dummy"));
++        let holders = [resolved_holder("first"), resolved_holder("second")];
++        let objective = scoreboard.get_objective("dummy").unwrap().clone();
++
++        for value in [42, 0, -7] {
++            write_stored_score(&mut scoreboard, &NoTarget, &holders, &objective, value).unwrap();
++            for holder in &holders {
++                assert_eq!(
++                    scoreboard
++                        .get_score(&holder.name, "dummy")
++                        .map(|score| score.value.0),
++                    Some(value)
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn readonly_score_store_inserts_only_the_first_missing_zero_and_fails() {
++        let mut scoreboard = Scoreboard::new();
++        scoreboard.add_objective(&NoTarget, objective("health", "health"));
++        scoreboard.add_objective(&NoTarget, objective("dummy", "dummy"));
++        let holders = [resolved_holder("missing"), resolved_holder("later")];
++        let target = CountingTarget(AtomicUsize::new(0));
++        let health = scoreboard.get_objective("health").unwrap().clone();
++
++        let error =
++            write_stored_score(&mut scoreboard, &target, &holders, &health, 42).unwrap_err();
++        assert!(error.is(&READ_ONLY_STORE_ERROR));
++        assert_eq!(
++            scoreboard.get_score("missing", "health").map(|s| s.value.0),
++            Some(0)
++        );
++        assert_eq!(scoreboard.get_score("later", "health"), None);
++        assert_eq!(target.0.load(Ordering::Relaxed), 0);
++
++        scoreboard.set_score_value(&NoTarget, "existing", "health", 7);
++        let error = write_stored_score(
++            &mut scoreboard,
++            &target,
++            &[resolved_holder("existing"), resolved_holder("later")],
++            &health,
++            42,
++        )
++        .unwrap_err();
++        assert!(error.is(&READ_ONLY_STORE_ERROR));
++        assert_eq!(
++            scoreboard
++                .get_score("existing", "health")
++                .map(|s| s.value.0),
++            Some(7)
++        );
++        assert_eq!(scoreboard.get_score("later", "health"), None);
++        assert_eq!(target.0.load(Ordering::Relaxed), 0);
++    }
++
++    #[test]
++    fn score_store_ignores_removed_and_recreated_objective() {
++        let mut scoreboard = Scoreboard::new();
++        scoreboard.add_objective(&NoTarget, objective("dummy", "dummy"));
++        let captured = scoreboard.get_objective("dummy").unwrap().clone();
++        let holders = [resolved_holder("holder")];
++
++        scoreboard.remove_objective(&NoTarget, "dummy");
++        scoreboard.add_objective(&NoTarget, objective("dummy", "dummy"));
++        let replacement = scoreboard.get_objective("dummy").unwrap();
++        assert!(!captured.is_same(replacement));
++
++        write_stored_score(&mut scoreboard, &NoTarget, &holders, &captured, 42).unwrap();
++        assert_eq!(scoreboard.get_score("holder", "dummy"), None);
++    }
++
++    #[test]
++    fn objective_update_preserves_identity_for_pending_score_store() {
++        let mut scoreboard = Scoreboard::new();
++        scoreboard.add_objective(&NoTarget, objective("dummy", "dummy"));
++        let captured = scoreboard.get_objective("dummy").unwrap().clone();
++        let updated = ScoreboardObjective::new(
++            "dummy",
++            TextComponent::text("updated"),
++            RenderType::Integer,
++            None,
++            "dummy",
++        );
++
++        scoreboard.update_objective(&NoTarget, updated);
++
++        assert!(captured.is_same(scoreboard.get_objective("dummy").unwrap()));
++        write_stored_score(
++            &mut scoreboard,
++            &NoTarget,
++            &[resolved_holder("holder")],
++            &captured,
++            42,
++        )
++        .unwrap();
++        assert_eq!(
++            scoreboard.get_score("holder", "dummy").map(|s| s.value.0),
++            Some(42)
++        );
++    }
++
++    #[test]
++    fn removed_readonly_objective_still_fails_without_touching_replacement() {
++        let mut scoreboard = Scoreboard::new();
++        scoreboard.add_objective(&NoTarget, objective("health", "health"));
++        let captured = scoreboard.get_objective("health").unwrap().clone();
++        scoreboard.remove_objective(&NoTarget, "health");
++        scoreboard.add_objective(&NoTarget, objective("health", "dummy"));
++        let target = CountingTarget(AtomicUsize::new(0));
++
++        let error = write_stored_score(
++            &mut scoreboard,
++            &target,
++            &[resolved_holder("missing")],
++            &captured,
++            42,
++        )
++        .unwrap_err();
++
++        assert!(error.is(&READ_ONLY_STORE_ERROR));
++        assert_eq!(scoreboard.get_score("missing", "health"), None);
++        assert_eq!(target.0.load(Ordering::Relaxed), 0);
++    }
+
+diff --git a/crates/pumpkin-core/src/command/context/command_source.rs b/crates/pumpkin-core/src/command/context/command_source.rs
+--- a/crates/pumpkin-core/src/command/context/command_source.rs
++++ b/crates/pumpkin-core/src/command/context/command_source.rs
+@@ -474,3 +474,3 @@
+
+-    fn call_result(&self, result: ReturnValue) {
++    fn call_result(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
+         if result.success_value()
+@@ -482,3 +482,3 @@
+         }
+-        self.command_result_taker.call(result);
++        self.command_result_taker.call(result)
+     }
+diff --git a/crates/pumpkin-core/src/plugin/mod.rs b/crates/pumpkin-core/src/plugin/mod.rs
+--- a/crates/pumpkin-core/src/plugin/mod.rs
++++ b/crates/pumpkin-core/src/plugin/mod.rs
+@@ -40,3 +40,3 @@
+ /// that makes old binary plugins incompatible.
+-pub const PLUGIN_API_VERSION: u32 = 6;
++pub const PLUGIN_API_VERSION: u32 = 7;
+
+diff --git a/crates/pumpkin-core/src/world/scoreboard.rs b/crates/pumpkin-core/src/world/scoreboard.rs
+--- a/crates/pumpkin-core/src/world/scoreboard.rs
++++ b/crates/pumpkin-core/src/world/scoreboard.rs
+@@ -245,5 +245,9 @@
+         target: &impl ScoreboardTarget,
+-        objective: ScoreboardObjective,
++        mut objective: ScoreboardObjective,
+     ) {
+-        if !self.objectives.contains_key(&objective.name) {
++        let Some(identity) = self
++            .objectives
++            .get(&objective.name)
++            .map(|existing| existing.identity.clone())
++        else {
+             warn!(
+@@ -253,3 +257,4 @@
+             return;
+-        }
++        };
++        objective.identity = identity;
+
+@@ -724,2 +729,4 @@
+     pub criterion: String,
++    // Clones retain identity; recreating an objective with the same name gets a new token.
++    identity: std::sync::Arc<()>,
+ }
+@@ -741,4 +748,10 @@
+             criterion: criterion.into(),
++            identity: std::sync::Arc::new(()),
+         }
+     }
++
++    /// Returns whether both values refer to the same objective instance.
++    pub(crate) fn is_same(&self, other: &Self) -> bool {
++        std::sync::Arc::ptr_eq(&self.identity, &other.identity)
++    }
+ }
+diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs
+--- a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs
++++ b/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs
+@@ -16,2 +16,3 @@
+         context::command_source::{ResultValueTaker, ReturnValue, ReturnValueCallable},
++        errors::command_syntax_error::CommandSyntaxError,
+     },
+@@ -26,3 +27,3 @@
+ impl ReturnValueCallable for SuccessCounter {
+-    fn call(&self, value: ReturnValue) {
++    fn call(&self, value: ReturnValue) -> Result<(), CommandSyntaxError> {
+         if value.success_value() {
+@@ -30,2 +31,3 @@
+         }
++        Ok(())
+     }
