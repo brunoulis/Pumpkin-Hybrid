@@ -165,6 +165,38 @@ def wait_for_forced_block(engine, log, position):
     return force_test(engine, log, "block {pos} minecraft:gold_block", position)
 
 
+def exercise_loaded_predicate(engine, log, coordinates):
+    x, y, z = coordinates
+    adjacent = f"{x + 16} {y} {z}"
+    target = f"{x} {y} {z}"
+
+    # A neighboring chunk can be written because its terrain is loaded.
+    response(engine, log, f"{COLD_CHUNK_CONTEXT} run setblock {adjacent} minecraft:emerald_block",
+             r"Changed the block")
+    if not force_test(engine, log, "block {pos} minecraft:emerald_block", adjacent):
+        raise RuntimeError(f"Expected the neighboring terrain to be writable. Log: {log}")
+    results = {
+        "center": force_test(engine, log, "loaded {pos}", target),
+        "above_build_limit": force_test(engine, log, "loaded {pos}", f"{x} 4096 {z}"),
+        "neighbor": force_test(engine, log, "loaded {pos}", adjacent),
+        "unless_neighbor": response(
+            engine, log, f"{COLD_CHUNK_CONTEXT} unless loaded {adjacent}", TEST_RESULT,
+        )[1] == "passed",
+    }
+
+    # Stop the original rift function at its guard after it reads the predicate.
+    response(engine, log, f"{COLD_CHUNK_CONTEXT} run setblock {x + 16} {y + 1} {z} minecraft:emerald_block",
+             r"Changed the block")
+    response(engine, log, "scoreboard players set #loaded nullscape.temp 113", r"Set .* to 113")
+    rift = "nullscape:link_rift/place_other_side"
+    response(engine, log, f"{COLD_CHUNK_CONTEXT} positioned {adjacent} run function {rift}",
+             rf"(?:Running function|Executed .* command\(s\) from function).*{rift}")
+    result = response(engine, log, "scoreboard players get #loaded nullscape.temp",
+                      r"#loaded has (-?\d+)")
+    results["nullscape_loaded"] = int(result[1])
+    return results
+
+
 def exercise_forceload(engine, log):
     def score(name):
         return int(response(engine, log, f"scoreboard players get #{name} flowproof",
@@ -193,6 +225,7 @@ def exercise_forceload(engine, log):
                          r"has the following (?:contents|storage data): (\[[^\]]*\])")[1]
         results[mode] = dict(trace=json.loads(steps), child=score("inner"), caller=score("outer"),
                              placed_gold=wait_for_forced_block(engine, log, position))
+    results["loaded_predicate"] = exercise_loaded_predicate(engine, log, FORCELOAD_CASES["console"])
     return results
 
 
@@ -238,7 +271,8 @@ def main():
             name: dict(trace=["outer-before", "inner-before", "outer-after"],
                        child=-7, caller=29, placed_gold=True)
             for name in FORCELOAD_CASES
-        } if args.forceload else expected["run"] == [(-17, [], None), (1, [], None)]
+        } | {"loaded_predicate": dict(center=True, above_build_limit=True, neighbor=False,
+                                    unless_neighbor=True, nullscape_loaded=0)} if args.forceload else expected["run"] == [(-17, [], None), (1, [], None)]
     )
     if not reference:
         raise RuntimeError(f"Unexpected reference result. Log: {fabric_log}")
@@ -277,7 +311,8 @@ def main():
             with launch(launch_command, directory, reload_log) as engine:
                 ready(engine, reload_log)
                 verify_forceload_restart(engine, reload_log)
-        print("Console and scheduled functions agreed with Fabric. Both blocks survived restart.")
+        print("Function results, block writes and loaded predicates agreed with Fabric.")
+        print("Both blocks survived restart.")
     else:
         print(f"Both servers matched across {len(cases)} cases and two stores per case.")
 

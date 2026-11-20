@@ -1,0 +1,114 @@
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -325,7 +325,7 @@
+     let pos = BlockPosArgumentType::get_block_pos(context, "pos")?;
+ 
+     if let Some(ref world) = context.source.world
+-        && world.is_loaded(&pos)
++        && world.is_chunk_ready_for_entities(pos.chunk_position())
+     {
+         return Ok(vec![context.source.clone()]);
+     }
+@@ -338,7 +338,7 @@
+     let pos = BlockPosArgumentType::get_block_pos(context, "pos")?;
+ 
+     if let Some(ref world) = context.source.world {
+-        if !world.is_loaded(&pos) {
++        if !world.is_chunk_ready_for_entities(pos.chunk_position()) {
+             return Ok(vec![context.source.clone()]);
+         }
+     } else {
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -5111,7 +5111,6 @@
+             return false;
+         }
+         let entity_nbts = std::mem::take(&mut *records);
+-        chunk.live.store(true, Relaxed);
+         drop(records);
+ 
+         for entity_nbt in &entity_nbts {
+@@ -5130,6 +5129,7 @@
+                 }
+             }
+         }
++        chunk.live.store(true, Ordering::Release);
+         true
+     }
+ 
+@@ -5992,7 +5992,7 @@
+             .await;
+         for pos in &chunks_set {
+             if let Some(chunk) = self.level.get_entity_chunk_sync(pos) {
+-                chunk.live.store(false, Relaxed);
++                chunk.live.store(false, Ordering::Release);
+             }
+         }
+ 
+@@ -7064,6 +7064,22 @@
+         self.get_block_state_id_if_loaded(position).is_some()
+     }
+ 
++    /// A terrain chunk can be accessible before its entities join the simulation.
++    #[must_use]
++    pub(crate) fn is_chunk_ready_for_entities(&self, pos: Vector2<i32>) -> bool {
++        let active = self
++            .active_chunks
++            .read()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .contains(&pos);
++        active
++            && self.level.is_chunk_loaded(&pos)
++            && self
++                .level
++                .read_entity_chunk_sync(&pos, |chunk| chunk.live.load(Ordering::Acquire))
++                == Some(true)
++    }
++
+     /// Whether every chunk touching the block rectangle is loaded.
+     #[must_use]
+     pub fn has_chunks_at(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> bool {
+@@ -8987,6 +9003,41 @@
+     }
+ 
+     #[tokio::test]
++    async fn forced_chunk_ready_only_with_terrain_and_active_entities()
++    -> Result<(), Box<dyn std::error::Error>> {
++        use crate::entity::ai::test_support::world;
++        use pumpkin_world::chunk::ChunkData;
++
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        let center = Vector2::new(0, 0);
++        let neighbor = Vector2::new(1, 0);
++        world.set_chunk_force_loaded(center, true)?;
++        let center_entities = world.level.get_entity_chunk(center).await;
++
++        assert!(!world.is_chunk_ready_for_entities(center));
++        world
++            .level
++            .loaded_chunks
++            .insert(center, ChunkData::empty_sync(0, 0));
++        world
++            .level
++            .loaded_chunks
++            .insert(neighbor, ChunkData::empty_sync(1, 0));
++        assert!(!world.is_chunk_ready_for_entities(center));
++
++        assert!(world.activate_chunk_entities(&center_entities, None));
++        assert!(world.is_chunk_ready_for_entities(center));
++        assert!(!world.is_chunk_ready_for_entities(neighbor));
++
++        world.set_chunk_force_loaded(center, false)?;
++        assert!(world.level.is_chunk_loaded(&center));
++        assert!(!world.is_chunk_ready_for_entities(center));
++        world.level.shutdown().await;
++        Ok(())
++    }
++
++    #[tokio::test]
+     async fn force_load_keeps_entity_across_last_player_unwatch()
+     -> Result<(), Box<dyn std::error::Error>> {
+         use crate::entity::{Entity, EntityBase, ai::test_support::world, marker::MarkerEntity};
