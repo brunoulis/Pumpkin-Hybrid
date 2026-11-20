@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use pumpkin_util::text::TextComponent;
+use pumpkin_util::{
+    math::bounds::{Bounds, DoubleBounds},
+    text::TextComponent,
+};
 use serde::Deserialize;
 
 use super::tags::valid_resource_id;
@@ -195,6 +198,53 @@ pub struct Location {
     pub biomes: Option<String>,
     pub dimension: Option<String>,
     pub structures: Option<String>,
+    pub position: Option<LocationPosition>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocationPosition {
+    x: Option<Coordinate>,
+    y: Option<Coordinate>,
+    z: Option<Coordinate>,
+}
+
+impl LocationPosition {
+    pub fn bounds(self) -> [Option<DoubleBounds>; 3] {
+        [self.x, self.y, self.z]
+            .map(|axis| axis.map(|axis| DoubleBounds::from_bounds(axis.bounds())))
+    }
+
+    fn valid(&self) -> bool {
+        [&self.x, &self.y, &self.z]
+            .into_iter()
+            .flatten()
+            .all(|axis| !axis.bounds().are_swapped())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Coordinate {
+    Exact(f64),
+    Range(CoordinateRange),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoordinateRange {
+    min: Option<f64>,
+    max: Option<f64>,
+}
+
+impl Coordinate {
+    fn bounds(&self) -> Bounds<f64> {
+        let (min, max) = match self {
+            Self::Exact(value) => (Some(*value), Some(*value)),
+            Self::Range(range) => (range.min, range.max),
+        };
+        Bounds::<f64>::new(min, max)
+    }
 }
 
 impl FabricAdvancement {
@@ -247,6 +297,13 @@ impl FabricAdvancement {
                     }) {
                         return Err(format!("criteria.{name}: estructura inválida").into());
                     }
+                    if predicate
+                        .position
+                        .as_ref()
+                        .is_some_and(|position| !position.valid())
+                    {
+                        return Err(format!("criteria.{name}: rango de posición invertido").into());
+                    }
                 }
                 Criterion::InventoryChanged { conditions }
                     if conditions.items.is_empty()
@@ -274,6 +331,32 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_exact_and_ranged_advancement_coordinates() {
+        let fixture = r#"{
+            "criteria": {"inside": {"trigger": "minecraft:location", "conditions": {
+                "player": {"type": "minecraft:location_check", "predicate": {
+                    "position": {"x": 3.5, "y": {"min": 21}, "z": {"max": -2.5}}
+                }}
+            }}}
+        }"#;
+        let advancement: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        advancement.validate().unwrap();
+
+        let reversed = fixture.replace(r#"{"min": 21}"#, r#"{"min": 21, "max": 20}"#);
+        let advancement: FabricAdvancement = serde_json::from_str(&reversed).unwrap();
+        assert!(
+            advancement
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("criteria.inside")
+        );
+
+        let unknown_axis = fixture.replace(r#""x": 3.5"#, r#""w": 3.5"#);
+        assert!(serde_json::from_str::<FabricAdvancement>(&unknown_axis).is_err());
+    }
 
     #[test]
     fn validates_structure_location_criteria() {

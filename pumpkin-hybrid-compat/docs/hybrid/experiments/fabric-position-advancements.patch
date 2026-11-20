@@ -1,0 +1,86 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1491,27 +1491,39 @@
+                 Self::ThrownItemPickedUpByPlayer(from_entity_condition(&e))
+             }
+             AC::ItemUsedOnBlock(c) => Self::ItemUsedOnBlock(from_item_used_on_block_condition(c)),
+-            AC::Location(l) => Self::Location(LocationPredicate {
+-                x: None,
+-                y: None,
+-                z: None,
+-                biome: l.biome.map(|b| TagOrIdMatcher {
+-                    patterns: vec![b.to_string()],
+-                }),
+-                dimension: l.dimension.map(ToString::to_string),
+-                block: l.block.map(|b| TagOrIdMatcher {
+-                    patterns: vec![b.to_string()],
+-                }),
+-                can_see_sky: l.can_see_sky,
+-                smokey: l.smokey,
+-                structure: l.structure.map(ToString::to_string),
+-                stepping_on: l.stepping_on.map(|b| TagOrIdMatcher {
+-                    patterns: vec![b.to_string()],
+-                }),
+-                feet_item: l.feet_item.map(|f| TagOrIdMatcher {
+-                    patterns: vec![f.to_string()],
+-                }),
+-            }),
++            AC::Location(l) | AC::LocationWithPosition { location: l, .. } => {
++                let [x, y, z] = if let AC::LocationWithPosition { axes, .. } = cond {
++                    axes.map(|bounds| {
++                        bounds.map(|bounds| FloatBounds {
++                            min: bounds.min(),
++                            max: bounds.max(),
++                        })
++                    })
++                } else {
++                    [None, None, None]
++                };
++                Self::Location(LocationPredicate {
++                    x,
++                    y,
++                    z,
++                    biome: l.biome.map(|b| TagOrIdMatcher {
++                        patterns: vec![b.to_string()],
++                    }),
++                    dimension: l.dimension.map(ToString::to_string),
++                    block: l.block.map(|b| TagOrIdMatcher {
++                        patterns: vec![b.to_string()],
++                    }),
++                    can_see_sky: l.can_see_sky,
++                    smokey: l.smokey,
++                    structure: l.structure.map(ToString::to_string),
++                    stepping_on: l.stepping_on.map(|b| TagOrIdMatcher {
++                        patterns: vec![b.to_string()],
++                    }),
++                    feet_item: l.feet_item.map(|f| TagOrIdMatcher {
++                        patterns: vec![f.to_string()],
++                    }),
++                })
++            }
+             AC::KilledByArrow => Self::KilledByArrow,
+             AC::SleptInBed => Self::SleptInBed,
+             AC::EntityKilledPlayer => Self::EntityKilledPlayer,
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -4,6 +4,7 @@
+ };
+ use crate::{ADVANCEMENT_TREE, Advancement};
+ use pumpkin_util::identifier::Identifier;
++use pumpkin_util::math::bounds::DoubleBounds;
+ use pumpkin_util::text::TextComponent;
+ use pumpkin_util::text::color::NamedColor;
+ use serde::{Deserialize, Serialize};
+@@ -266,6 +267,10 @@
+     ThrownItemPickedUpByPlayer(EntityCondition),
+     ItemUsedOnBlock(&'static ItemUsedOnBlockCondition),
+     Location(&'static LocationCondition),
++    LocationWithPosition {
++        location: &'static LocationCondition,
++        axes: &'static [Option<DoubleBounds>; 3],
++    },
+     KilledByArrow,
+     SleptInBed,
+     EntityKilledPlayer,

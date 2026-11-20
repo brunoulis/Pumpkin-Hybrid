@@ -164,15 +164,20 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                         .into());
                     }
                 }
-                (
-                    "minecraft:location",
-                    AdvancementCondition::Location(Box::leak(Box::new(LocationCondition {
-                        biome: predicate.biomes.map(|biome| &*biome.leak()),
-                        dimension: predicate.dimension.map(|dimension| &*dimension.leak()),
-                        structure: predicate.structures.map(|structure| &*structure.leak()),
-                        ..LocationCondition::default()
-                    }))),
-                )
+                let location = Box::leak(Box::new(LocationCondition {
+                    biome: predicate.biomes.map(|biome| &*biome.leak()),
+                    dimension: predicate.dimension.map(|dimension| &*dimension.leak()),
+                    structure: predicate.structures.map(|structure| &*structure.leak()),
+                    ..LocationCondition::default()
+                }));
+                let condition = match predicate.position {
+                    Some(position) => AdvancementCondition::LocationWithPosition {
+                        location,
+                        axes: Box::leak(Box::new(position.bounds())),
+                    },
+                    None => AdvancementCondition::Location(location),
+                };
+                ("minecraft:location", condition)
             }
         };
         criteria.push(AdvancementCriterion {

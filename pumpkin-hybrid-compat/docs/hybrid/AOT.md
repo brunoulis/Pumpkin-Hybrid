@@ -1301,7 +1301,17 @@ El criterio `minecraft:location` admite `structures` con un ID de estructura o u
 
 Un cliente 26.3 visitó una pieza jigsaw de prueba en una dimensión plana y en otra de ruido. En Fabric y Pumpkin, el avance siguió pendiente a ocho bloques y se concedió al entrar en la pieza. Los dos avances se conservaron tras reiniciar. Pumpkin ejecutó SimpleJoinMessages en la misma instancia y reutilizó su módulo nativo con `PATH` vacío y sin JVM.
 
-El inventario de Aria Backrooms 1.1.0 cargó el criterio original de `hippocrates_1` y llegó al campo `position` de `data/backrooms/advancement/colonies/meg/outpost_1.json`, que sigue pendiente. También quedan las listas de estructuras y las etiquetas personalizadas para este criterio. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario de Aria Backrooms 1.1.0 cargó el criterio original de `hippocrates_1` y llegó al siguiente avance. Quedan las listas de estructuras y las etiquetas personalizadas para este criterio. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Avances por coordenadas en JARs Fabric
+
+`minecraft:location_check` admite `position` con los ejes `x`, `y` y `z`. Cada eje puede exigir un valor exacto o un rango inclusivo con uno o ambos límites. Pumpkin evalúa la posición decimal del jugador junto con los filtros de dimensión, bioma y estructura que declare el avance. El cargador identifica el criterio al rechazar un rango invertido. [Parche del host aislado](experiments/fabric-position-advancements.patch)
+
+Un cliente 26.3 recorrió dos dimensiones de prueba en Fabric y Pumpkin. Los avances siguieron pendientes con una coordenada fuera de rango y en la dimensión equivocada. Los dos servidores concedieron un avance en `(3.5, 21, -2.5)` y el otro en `(3.5, 22.5, -2.5)`. Ambos avances se conservaron tras reiniciar. Pumpkin ejecutó SimpleJoinMessages desde su caché nativa con `PATH` vacío y sin JVM.
+
+El inventario del JAR original de Aria Backrooms supera `position` en `data/backrooms/advancement/colonies/meg/outpost_1.json`. La carga del JAR completo sigue pendiente en el campo hermano `minecraft:stepping_on` de ese criterio. [JAR y hash](../../worldgen-artifacts.lock)
+
+En Fabric 26.3, una variante del JAR de prueba añadió `minecraft:stepping_on` junto a `predicate` y pidió un bloque de diamante bajo el jugador. Fabric concedió el avance en las coordenadas esperadas aunque allí no había ese bloque. El resultado cubre esa ubicación del campo en `minecraft:location_check`.
 
 ## Avances que desbloquean recetas desde JARs Fabric
 
