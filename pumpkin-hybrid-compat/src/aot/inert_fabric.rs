@@ -120,7 +120,7 @@ fn verify_method(
             [(_, Opcode::Aload(0)), (_, Opcode::Invokespecial(member)), (_, Opcode::Return)]
                 if member.class_name == "java/lang/Object"
                     && member.name_and_type.name == "<init>"
-                    && member.name_and_type.descriptor.to_string() == EMPTY_SIGNATURE
+                    && member.name_and_type.descriptor == EMPTY_SIGNATURE
         ) {
             return Err(format!(
                 "{name}.<init>{EMPTY_SIGNATURE}: se requiere un constructor vacío"
@@ -139,7 +139,7 @@ fn verify_method(
     }
     for (offset, opcode) in calls {
         if let Opcode::Invokestatic(member) = opcode
-            && member.name_and_type.descriptor.to_string() == EMPTY_SIGNATURE
+            && member.name_and_type.descriptor == EMPTY_SIGNATURE
             && !member.name_and_type.name.starts_with('<')
         {
             verify_method(

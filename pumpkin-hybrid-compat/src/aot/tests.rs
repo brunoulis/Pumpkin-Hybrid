@@ -1896,3 +1896,86 @@ fn forge_random_item_draws_match_java_random() {
         assert!(module.draw(&mut random, &limits, 1, 0).is_err());
     }
 }
+#[test]
+#[ignore = "set PUMPKIN_FABRIC_PLAYTIME_JAR to Simple Playtime Command 1.1.0+mc26.3"]
+fn compiles_published_fabric_statistic_command() {
+    use super::fabric_command::{FabricEffect, FabricStatistic, prepare_fabric_command};
+    use std::borrow::Cow;
+
+    let jar = std::env::var_os("PUMPKIN_FABRIC_PLAYTIME_JAR").unwrap();
+    let jar = Path::new(&jar);
+    let cache = tempfile::tempdir().unwrap();
+    let cold = prepare_fabric_command(jar, cache.path()).unwrap();
+    let warm = prepare_fabric_command(jar, cache.path()).unwrap();
+    assert!(!cold.cache_hit && warm.cache_hit);
+    for module in [cold, warm] {
+        assert_eq!(module.identity.command, "playtime");
+        assert_eq!(module.identity.statistic, Some(FabricStatistic::PlayTime));
+        assert!(!module.broadcasts_statistic_feedback());
+        assert!(module.run(&[]).is_err());
+        for (ticks, time) in [
+            (0, "00:00"),
+            (1199, "00:00"),
+            (1200, "00:01"),
+            (71_999, "00:59"),
+            (72_000, "01:00"),
+            (-1200, "00:-1"),
+            (i32::MAX, "29826:09"),
+        ] {
+            assert_eq!(
+                module.run_statistic(ticks).unwrap(),
+                FabricEffect::Message {
+                    message: Cow::Owned(format!("Playtime: {time}")),
+                    result: 1,
+                }
+            );
+        }
+    }
+    const CLASS: &str = "net/tsche/playtime/PlaytimeMod.class";
+    let rebuild = |name: &str, divisor: i64| {
+        let path = cache.path().join(name);
+        let mut original = zip::ZipArchive::new(fs::File::open(jar).unwrap()).unwrap();
+        let metadata = bytecode::read_entry(&mut original, "fabric.mod.json", 128 * 1024).unwrap();
+        let mut class = bytecode::read_entry(&mut original, CLASS, 64 * 1024).unwrap();
+        let old = [5]
+            .into_iter()
+            .chain(3600_i64.to_be_bytes())
+            .collect::<Vec<_>>();
+        let positions = class
+            .windows(old.len())
+            .enumerate()
+            .filter_map(|(index, value)| (value == old).then_some(index))
+            .collect::<Vec<_>>();
+        let [offset] = positions[..] else {
+            panic!("expected one CONSTANT_Long for 3600")
+        };
+        class[offset + 1..offset + 9].copy_from_slice(&divisor.to_be_bytes());
+        let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (name, bytes) in [("fabric.mod.json", metadata), (CLASS, class)] {
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        path
+    };
+    let changed = rebuild("changed.jar", 1800);
+    let module = prepare_fabric_command(&changed, cache.path()).unwrap();
+    assert!(!module.cache_hit);
+    assert_eq!(
+        module.run_statistic(36_000).unwrap(),
+        FabricEffect::Message {
+            message: Cow::Borrowed("Playtime: 01:00"),
+            result: 1,
+        }
+    );
+    let invalid = rebuild("invalid.jar", 0);
+    let error = prepare_fabric_command(&invalid, cache.path())
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("bytecode @39")
+            && error.to_string().contains("divisor positivo")
+    );
+}

@@ -580,6 +580,14 @@ El JAR de prueba de `/gildstone <height>` solo convierte piedra en oro. Fabric s
 
 El JAR de prueba de `/gildcolumn <height> <column>` declara la altura primero y el callback lee la columna primero. Fabric 26.3 sobre Java 25 y Pumpkin 26.3 con un cliente instrumentado convirtieron piedra en oro en `(8, 150, 8)` y `(10, 153, 8)`, y conservaron la tierra en `(10, 150, 8)`. En Pumpkin se comprobó el rechazo sin permiso de operador, con cualquiera de los dos valores fuera de rango o con un argumento ausente. FreshGreeting siguió activo en la misma instancia. Al reabrir el mundo se recuperaron los tres bloques y se reutilizaron los tres módulos ELF. El proceso servidor funcionó sin JVM en ambos arranques.
 
+### Simple Playtime Command desde el JAR publicado
+
+El compilador reconoce la lectura de una estadística personalizada del jugador a partir de las referencias JVM de la clase. Valida las firmas, los locales, la pila, los divisores y el cierre que genera la respuesta de Brigadier. Cranelift compila la aritmética `long` en un ELF. Pumpkin aporta el valor de su registro de estadísticas y aplica el formato decimal con relleno y las reglas de respuesta al emisor. El comando se descubre por descriptor y bytecode. [JAR publicado y SHA-256](../../fabric-command-artifacts.lock)
+
+La prueba con Simple Playtime Command 1.1.0+mc26.3 comprobó los límites de minuto y hora, valores enteros extremos y la reutilización de caché. También cambió el divisor de horas en una copia del JAR y comprobó que el nuevo ELF cambió la respuesta. Un divisor cero se rechazó con el offset del bytecode.
+
+Fabric 26.3 y Pumpkin ejecutaron el comando desde un cliente real y mediante `execute as`. Consultar desde la consola sin jugador devolvió el error de Minecraft. Ambos mostraron `00:00`, avanzaron a `00:01` y conservaron `00:01` al reabrir el mundo. El resultado almacenado en el marcador fue 1. El host nativo cargó Amplified Nether y FreshGreeting, y se comprobó la ausencia de JVM. En el segundo arranque reutilizó los dos módulos nativos con `PATH` vacío.
+
 ### Random Items Command Forge con plugins Bukkit
 
 `prepare-content-aot <instancia> --forge --command-blocker` instala el [JAR original fijado](../../forge-artifacts.lock) de Random Items Command 1.1 para Minecraft 26.3, HNoJoinMessage y CommandBlocker. El lanzador conserva los archivos ya verificados aunque se hayan renombrado y rechaza la mezcla de Forge con Fabric o NeoForge.

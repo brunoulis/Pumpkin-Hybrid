@@ -67,6 +67,8 @@ Conecta un cliente Minecraft Java 26.3 a `127.0.0.1:25595`. El mod añade un com
 
 Copia a `mods/` un JAR Fabric compatible que registre su comando con `CommandRegistrationCallback`. `check-content-aot` comprueba el descriptor y el bytecode. `run-content-aot` prepara la caché y activa el comando junto con los plugins de la instancia. El perfil admite una cadena de hasta 16 argumentos enteros, permisos de nivel de Minecraft y comandos que consultan, colocan o sustituyen condicionalmente un bloque vanilla en un chunk cargado. Puedes usar el cliente estándar de Minecraft Java 26.3. [Patrón de bytecode y pruebas](docs/hybrid/AOT.md#comandos-fabric-reconocidos-por-bytecode)
 
+Simple Playtime Command 1.1.0 se instala copiando su JAR Fabric 26.3 a `mods/`. El comando `/playtime` está disponible para los jugadores desde el arranque y lee su tiempo de juego guardado. [JAR publicado](https://modrinth.com/mod/simple-playtime-command/version/PxrVrsA8) · [Prueba comparativa](docs/hybrid/AOT.md#simple-playtime-command-desde-el-jar-publicado)
+
 ## Cambios en la generación del mundo
 
 Para usar Nullscape 2.0.1 en Minecraft 26.3, copia el JAR Fabric publicado a `mods/` de una instancia nueva, comprueba la selección con `check-content-aot` y arranca con `run-content-aot`. El End genera su terreno, biomas y estructuras. Desde el End puedes usar `/locate structure nullscape:crashed_ship`, `nullscape:dragon_skeleton` o `nullscape:rift`. Conserva el JAR para volver a abrir el mundo. Se verificó la ida y vuelta desde una grieta sin enlazar cuando el destino aún estaba descargado. [Resultados y alcance](docs/hybrid/AOT.md#primer-cruce-completo-desde-una-grieta-sin-enlazar)

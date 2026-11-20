@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{Result, jar_reader::JarReader};
 use cafebabe::{
-    ClassAccessFlags, ClassFile, MethodAccessFlags,
+    ClassAccessFlags, ClassFile, FieldAccessFlags, MethodAccessFlags,
     attributes::{AttributeData, CodeData},
     bytecode::Opcode,
     constant_pool::{
@@ -33,7 +33,10 @@ use std::{
     sync::Arc,
 };
 
+mod statistic;
 mod world;
+pub use statistic::FabricStatistic;
+use statistic::{StatisticBody, StatisticLayout};
 use world::{PositionExpression, WorldCommand};
 
 const FABRIC_EVENT: &str = "net/fabricmc/fabric/api/event/Event";
@@ -58,7 +61,7 @@ const SYMBOL: &str = "pumpkin_fabric_run_command";
 const START: i32 = 0;
 const MATCHED: i32 = 1;
 const UNMATCHED: i32 = 2;
-type Callback = unsafe extern "C" fn(*const i32, i32, *mut *const u8, *mut [i32; 3]) -> i32;
+type Callback = unsafe extern "C" fn(*const i32, i32, *mut *const u8, *mut [i64; 3]) -> i32;
 pub const MAX_INTEGER_ARGUMENTS: usize = 16;
 
 pub struct IntegerArgument {
@@ -75,6 +78,7 @@ pub struct FabricCommand {
     pub permission_level: u8,
     pub block: Option<String>,
     pub expected_block: Option<String>,
+    pub statistic: Option<FabricStatistic>,
 }
 
 struct Translation {
@@ -84,6 +88,7 @@ struct Translation {
 
 enum Body {
     Message(CommandBody),
+    Statistic(StatisticBody),
     SetBlock(PositionExpression),
     CheckBlock {
         position: PositionExpression,
@@ -131,6 +136,7 @@ impl From<&CommandBody> for MessageLayout {
 
 enum Output {
     Message(MessageLayout),
+    Statistic(StatisticLayout),
     SetBlock,
     CheckBlock {
         matched: MessageLayout,
@@ -140,18 +146,42 @@ enum Output {
 
 struct CallbackResult {
     text: *const u8,
-    values: [i32; 3],
+    values: [i64; 3],
     result: i32,
 }
 
 impl PreparedFabricCommand {
     pub fn run(&self, arguments: &[i32]) -> Result<FabricEffect<'_>> {
-        let output = self.invoke(arguments, START)?;
+        if self.identity.statistic.is_some() {
+            return Err("El comando Fabric requiere una estadística del jugador".into());
+        }
+        let output = self.invoke(arguments, START, None)?;
         match &self.output {
             Output::Message(layout) => self.message(layout, output),
-            Output::SetBlock => Ok(FabricEffect::SetBlock(output.values)),
-            Output::CheckBlock { .. } => Ok(FabricEffect::CheckBlock(output.values)),
+            Output::SetBlock => Ok(FabricEffect::SetBlock(
+                output.values.map(|value| value as i32),
+            )),
+            Output::CheckBlock { .. } => Ok(FabricEffect::CheckBlock(
+                output.values.map(|value| value as i32),
+            )),
+            Output::Statistic(_) => Err("Falta la estadística del jugador".into()),
         }
+    }
+
+    pub fn run_statistic(&self, value: i32) -> Result<FabricEffect<'_>> {
+        let Output::Statistic(layout) = &self.output else {
+            return Err("El comando Fabric no consulta estadísticas".into());
+        };
+        let output = self.invoke(&[], START, Some(value))?;
+        let text = self.text(layout.len, output.text)?;
+        Ok(FabricEffect::Message {
+            message: Cow::Owned(layout.format(text, output.values)?),
+            result: output.result,
+        })
+    }
+
+    pub fn broadcasts_statistic_feedback(&self) -> bool {
+        matches!(&self.output, Output::Statistic(layout) if layout.broadcast)
     }
 
     pub fn finish_block_check(&self, arguments: &[i32], matches: bool) -> Result<FabricEffect<'_>> {
@@ -163,10 +193,15 @@ impl PreparedFabricCommand {
         } else {
             (UNMATCHED, unmatched)
         };
-        self.message(layout, self.invoke(arguments, phase)?)
+        self.message(layout, self.invoke(arguments, phase, None)?)
     }
 
-    fn invoke(&self, arguments: &[i32], phase: i32) -> Result<CallbackResult> {
+    fn invoke(
+        &self,
+        arguments: &[i32],
+        phase: i32,
+        statistic: Option<i32>,
+    ) -> Result<CallbackResult> {
         let specs = &self.identity.arguments;
         if arguments.len() != specs.len()
             || arguments.len() > MAX_INTEGER_ARGUMENTS
@@ -179,9 +214,12 @@ impl PreparedFabricCommand {
         }
         let mut input = [0; MAX_INTEGER_ARGUMENTS];
         input[..arguments.len()].copy_from_slice(arguments);
+        if let Some(value) = statistic {
+            input[0] = value;
+        }
         let mut text = std::ptr::null();
         let mut values = [0; 3];
-        // SAFETY: the compiler indexes within the fixed input array and writes up to three ints and a pointer.
+        // SAFETY: verified code indexes the fixed input array and writes up to three longs and a pointer.
         let result = unsafe { (self.callback)(input.as_ptr(), phase, &mut text, &mut values) };
         Ok(CallbackResult {
             text,
@@ -190,13 +228,17 @@ impl PreparedFabricCommand {
         })
     }
 
-    fn message(&self, layout: &MessageLayout, output: CallbackResult) -> Result<FabricEffect<'_>> {
-        if output.text.is_null() {
+    fn text(&self, len: usize, text: *const u8) -> Result<&str> {
+        if text.is_null() {
             return Err("El callback Fabric no devolvió el texto".into());
         }
         // SAFETY: the live library owns the literal with the verified length.
-        let bytes = unsafe { std::slice::from_raw_parts(output.text, layout.len) };
-        let text = std::str::from_utf8(bytes)?;
+        let bytes = unsafe { std::slice::from_raw_parts(text, len) };
+        Ok(std::str::from_utf8(bytes)?)
+    }
+
+    fn message(&self, layout: &MessageLayout, output: CallbackResult) -> Result<FabricEffect<'_>> {
+        let text = self.text(layout.len, output.text)?;
         let message = match layout.prefix_len {
             None => Cow::Borrowed(text),
             Some(split) => {
@@ -225,6 +267,7 @@ pub fn prepare_fabric_command(jar: &Path, cache: &Path) -> Result<PreparedFabric
         concat!(
             include_str!("fabric_command.rs"),
             include_str!("fabric_command/world.rs"),
+            include_str!("fabric_command/statistic.rs"),
             include_str!("integer.rs")
         )
         .as_bytes(),
@@ -246,6 +289,7 @@ pub fn prepare_fabric_command(jar: &Path, cache: &Path) -> Result<PreparedFabric
     let translation = verified.into_inner().expect("verified command");
     let output = match &translation.body {
         Body::Message(body) => Output::Message(body.into()),
+        Body::Statistic(body) => Output::Statistic(body.layout()),
         Body::SetBlock(_) => Output::SetBlock,
         Body::CheckBlock {
             matched, unmatched, ..
@@ -366,8 +410,16 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
     if *class.this_class != name
         || class.super_class.as_deref() != Some("java/lang/Object")
         || !matches!(class.interfaces.as_slice(), [only] if &**only == interface)
-        || !class.fields.is_empty()
-        || class.methods.len() != 4
+        || !class.fields.iter().all(|field| {
+            field
+                .access_flags
+                .contains(FieldAccessFlags::STATIC | FieldAccessFlags::FINAL)
+                && field
+                    .attributes
+                    .iter()
+                    .any(|attribute| matches!(&attribute.data, AttributeData::ConstantValue(_)))
+        })
+        || !matches!(class.methods.len(), 4 | 5)
         || !class.access_flags.contains(ClassAccessFlags::PUBLIC)
         || class
             .access_flags
@@ -392,7 +444,13 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
     } = command_declaration(&class, register)?;
     let callback = method(&class, execute, RUN_SIGNATURE, true, 2, 1)?;
     let code = opcodes(callback);
-    let (body, block, expected_block) =
+    let (body, block, expected_block) = if class.methods.len() == 5 && arguments.is_empty() {
+        (
+            Body::Statistic(statistic::translate(&class, execute, callback)?),
+            None,
+            None,
+        )
+    } else if class.methods.len() == 4 {
         match world::translate(&class, execute, &arguments, callback)? {
             Some(WorldCommand {
                 body,
@@ -404,7 +462,14 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
                 None,
                 None,
             ),
-        };
+        }
+    } else {
+        return Err(format!("{name}: métodos fuera del contrato del comando Fabric").into());
+    };
+    let statistic = match &body {
+        Body::Statistic(body) => Some(body.statistic),
+        _ => None,
+    };
     Ok(Some(Translation {
         identity: FabricCommand {
             id,
@@ -414,6 +479,7 @@ fn read(file: impl Read + Seek) -> Result<Option<Translation>> {
             permission_level,
             block,
             expected_block,
+            statistic,
         },
         body,
     }))
@@ -719,7 +785,8 @@ fn command_body(
             None,
         ),
         [expression @ .., (_, Opcode::Invokedynamic(site))] => {
-            let (prefix, suffix) = decimal_template(class, site).ok_or_else(invalid)?;
+            let (prefix, suffix) =
+                concat_template(class, site, "(I)Ljava/lang/String;").ok_or_else(invalid)?;
             let values = program
                 .translate(expression, parsed.max_stack - 1, read)
                 .map_err(translate_error)?;
@@ -747,9 +814,10 @@ fn command_body(
     })
 }
 
-fn decimal_template<'a>(
+fn concat_template<'a>(
     class: &'a ClassFile<'_>,
     site: &InvokeDynamic<'_>,
+    descriptor: &str,
 ) -> Option<(&'a str, &'a str)> {
     const NAME: &str = "makeConcatWithConstants";
     const DESCRIPTOR: &str = concat!(
@@ -759,7 +827,7 @@ fn decimal_template<'a>(
     let bootstrap = bootstrap(class, site)?;
     let handle = &bootstrap.method;
     if site.name_and_type.name != NAME
-        || site.name_and_type.descriptor != "(I)Ljava/lang/String;"
+        || site.name_and_type.descriptor != descriptor
         || !matches!(handle.kind, ReferenceKind::InvokeStatic)
         || handle.class_name != "java/lang/invoke/StringConcatFactory"
         || handle.member_ref.name != NAME
@@ -847,6 +915,16 @@ fn lambda<'a>(
     descriptor: &str,
     method: &str,
 ) -> Option<&'a str> {
+    lambda_contract(class, site, name, descriptor, [method; 3])
+}
+
+fn lambda_contract<'a>(
+    class: &'a ClassFile<'_>,
+    site: &InvokeDynamic<'_>,
+    name: &str,
+    descriptor: &str,
+    [erased, method, concrete]: [&str; 3],
+) -> Option<&'a str> {
     let bootstrap = bootstrap(class, site)?;
     let [
         BootstrapArgument::MethodType(sam),
@@ -866,8 +944,8 @@ fn lambda<'a>(
         && matches!(target.kind, ReferenceKind::InvokeStatic)
         && *target.class_name == *class.this_class
         && target.member_ref.descriptor == method
-        && sam == method
-        && instance == method)
+        && sam == erased
+        && instance == concrete)
         .then_some(&target.member_ref.name)
 }
 
@@ -905,6 +983,16 @@ fn emit(command: &Translation, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>> {
     let args = [argument, output, payload];
     match &command.body {
         Body::Message(body) => emit_message(&mut object, &mut builder, "command_text", body, args)?,
+        Body::Statistic(body) => {
+            emit_text(
+                &mut object,
+                &mut builder,
+                "statistic_text",
+                &body.text,
+                output,
+            )?;
+            body.emit(&mut builder, argument, payload);
+        }
         Body::SetBlock(position) => {
             position.emit(&mut builder, argument, payload);
             let result = builder.ins().iconst(types::I32, 0);
@@ -954,9 +1042,26 @@ fn emit_message(
     body: &CommandBody,
     [argument, output, payload]: [IrValue; 3],
 ) -> Result<()> {
+    emit_text(object, builder, name, &body.message, output)?;
+    let values = body.program.emit(builder, argument);
+    if let Some((id, _)) = body.number {
+        let value = builder.ins().sextend(types::I64, values[id]);
+        builder.ins().store(MemFlagsData::new(), value, payload, 0);
+    }
+    builder.ins().return_(&[values[body.result]]);
+    Ok(())
+}
+
+fn emit_text(
+    object: &mut ObjectModule,
+    builder: &mut FunctionBuilder<'_>,
+    name: &str,
+    text: &str,
+    output: IrValue,
+) -> Result<()> {
     let data = object.declare_data(name, Linkage::Local, false, false)?;
     let mut description = DataDescription::new();
-    let mut message = body.message.as_bytes().to_vec();
+    let mut message = text.as_bytes().to_vec();
     message.push(0);
     description.define(message.into_boxed_slice());
     object.define_data(data, &description)?;
@@ -965,12 +1070,5 @@ fn emit_message(
         .ins()
         .symbol_value(object.target_config().pointer_type(), address);
     builder.ins().store(MemFlagsData::new(), text, output, 0);
-    let values = body.program.emit(builder, argument);
-    if let Some((id, _)) = body.number {
-        builder
-            .ins()
-            .store(MemFlagsData::new(), values[id], payload, 0);
-    }
-    builder.ins().return_(&[values[body.result]]);
     Ok(())
 }

@@ -165,19 +165,19 @@ impl IntProgram {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Operand {
-    Long(Value),
-    PositiveLong(Value),
-    WidenedInt(Value),
-    WidenedPositiveInt(Value),
+pub(super) enum Operand<T = Value> {
+    Long(T),
+    PositiveLong(T),
+    WidenedInt(T),
+    WidenedPositiveInt(T),
 }
 
-impl Operand {
+impl<T: Copy> Operand<T> {
     fn is_long(self) -> bool {
         matches!(self, Self::Long(_) | Self::PositiveLong(_))
     }
 
-    fn long(self) -> Option<Value> {
+    fn long(self) -> Option<T> {
         match self {
             Self::Long(value) | Self::PositiveLong(value) => Some(value),
             _ => None,
@@ -185,15 +185,52 @@ impl Operand {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum LongOperation<T> {
+    Constant(i64),
+    Add(T, T),
+    Subtract(T, T),
+    Divide(T, T),
+    Remainder(T, T),
+    Minimum(T, T),
+}
+
+impl<T> LongOperation<T> {
+    pub(super) fn emit(
+        self,
+        builder: &mut FunctionBuilder<'_>,
+        value: impl Fn(T) -> Value,
+    ) -> Value {
+        match self {
+            Self::Constant(number) => builder.ins().iconst(types::I64, number),
+            Self::Add(left, right) => builder.ins().iadd(value(left), value(right)),
+            Self::Subtract(left, right) => builder.ins().isub(value(left), value(right)),
+            Self::Divide(left, right) => builder.ins().sdiv(value(left), value(right)),
+            Self::Remainder(left, right) => builder.ins().srem(value(left), value(right)),
+            Self::Minimum(left, right) => builder.ins().smin(value(left), value(right)),
+        }
+    }
+}
+
 /// A straight-line expression with longs and int inputs already widened by
 /// the host ABI. Int inputs must pass through Java's i2l before use as longs.
-pub(super) struct LongExpression {
-    locals: [Option<Operand>; 16],
-    stack: Vec<Operand>,
+pub(super) struct LongExpression<T = Value> {
+    locals: [Option<Operand<T>>; 16],
+    stack: Vec<Operand<T>>,
 }
 
 impl LongExpression {
-    pub(super) fn new(locals: &[(usize, Operand)]) -> Self {
+    pub(super) fn lower(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        code: &[Instruction<'_>],
+    ) -> Result<()> {
+        self.lower_with(code, |operation| operation.emit(builder, |value| value))
+    }
+}
+
+impl<T: Copy> LongExpression<T> {
+    pub(super) fn new(locals: &[(usize, Operand<T>)]) -> Self {
         let mut expression = Self {
             locals: [None; 16],
             stack: Vec::new(),
@@ -204,14 +241,14 @@ impl LongExpression {
         expression
     }
 
-    pub(super) fn push(&mut self, operand: Operand) {
+    pub(super) fn push(&mut self, operand: Operand<T>) {
         self.stack.push(operand);
     }
 
-    pub(super) fn lower(
+    pub(super) fn lower_with(
         &mut self,
-        builder: &mut FunctionBuilder<'_>,
         code: &[Instruction<'_>],
+        mut emit: impl FnMut(LongOperation<T>) -> T,
     ) -> Result<()> {
         use Opcode::*;
 
@@ -252,7 +289,21 @@ impl LongExpression {
                     };
                     self.push(operand);
                 }
-                Ladd | Lsub | Ldiv | Invokestatic(_) => {
+                Lconst0 | Lconst1 | Ldc2W(Loadable::LiteralConstant(LiteralConstant::Long(_))) => {
+                    let number = match opcode {
+                        Lconst0 => 0,
+                        Lconst1 => 1,
+                        Ldc2W(Loadable::LiteralConstant(LiteralConstant::Long(number))) => *number,
+                        _ => unreachable!(),
+                    };
+                    let value = emit(LongOperation::Constant(number));
+                    self.push(if number > 0 {
+                        Operand::PositiveLong(value)
+                    } else {
+                        Operand::Long(value)
+                    });
+                }
+                Ladd | Lsub | Ldiv | Lrem | Invokestatic(_) => {
                     let rhs = self.stack.pop().ok_or_else(invalid)?;
                     let right = rhs.long().ok_or_else(invalid)?;
                     let left = self
@@ -260,17 +311,20 @@ impl LongExpression {
                         .pop()
                         .and_then(Operand::long)
                         .ok_or_else(invalid)?;
-                    let value = match opcode {
-                        Ladd => builder.ins().iadd(left, right),
-                        Lsub => builder.ins().isub(left, right),
+                    let operation = match opcode {
+                        Ladd => LongOperation::Add(left, right),
+                        Lsub => LongOperation::Subtract(left, right),
                         // A positive divisor excludes both Java's divide-by-zero
                         // exception and the native MIN / -1 overflow trap.
                         Ldiv if matches!(rhs, Operand::PositiveLong(_)) => {
-                            builder.ins().sdiv(left, right)
+                            LongOperation::Divide(left, right)
                         }
-                        Ldiv => {
+                        Lrem if matches!(rhs, Operand::PositiveLong(_)) => {
+                            LongOperation::Remainder(left, right)
+                        }
+                        Ldiv | Lrem => {
                             return Err(format!(
-                                "bytecode @{offset}: ldiv requiere divisor positivo comprobado"
+                                "bytecode @{offset}: división o resto requiere divisor positivo comprobado"
                             )
                             .into());
                         }
@@ -278,7 +332,7 @@ impl LongExpression {
                             if bytecode::matches_member(member, "java/lang/Math", "(JJ)J")
                                 && member.name_and_type.name == "min" =>
                         {
-                            builder.ins().smin(left, right)
+                            LongOperation::Minimum(left, right)
                         }
                         _ => {
                             return Err(format!(
@@ -287,7 +341,7 @@ impl LongExpression {
                             .into());
                         }
                     };
-                    self.push(Operand::Long(value));
+                    self.push(Operand::Long(emit(operation)));
                 }
                 _ => {
                     return Err(
@@ -299,7 +353,22 @@ impl LongExpression {
         Ok(())
     }
 
-    pub(super) fn result(self, offset: usize) -> Result<Value> {
+    pub(super) fn local_long(&self, slot: u16) -> Option<T> {
+        self.locals.get(usize::from(slot))?.and_then(Operand::long)
+    }
+
+    pub(super) fn stack_is_empty(&self) -> bool {
+        self.stack.is_empty()
+    }
+
+    pub(super) fn stack_slots(&self) -> usize {
+        self.stack
+            .iter()
+            .map(|operand| if operand.is_long() { 2 } else { 1 })
+            .sum()
+    }
+
+    pub(super) fn result(self, offset: usize) -> Result<T> {
         if let [operand] = self.stack.as_slice()
             && let Some(value) = operand.long()
         {

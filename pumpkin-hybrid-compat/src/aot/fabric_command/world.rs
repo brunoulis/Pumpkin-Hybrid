@@ -12,7 +12,7 @@ use cafebabe::{
     bytecode::Opcode,
     constant_pool::{MemberRef, ObjectArrayType},
 };
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value};
+use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::FunctionBuilder;
 
 const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
@@ -28,10 +28,11 @@ pub(super) struct PositionExpression {
 impl PositionExpression {
     pub(super) fn emit(&self, builder: &mut FunctionBuilder<'_>, input: Value, output: Value) {
         let values = self.program.emit(builder, input);
-        for (id, offset) in self.coordinates.iter().zip([0, 4, 8]) {
+        for (id, offset) in self.coordinates.iter().zip([0, 8, 16]) {
+            let value = builder.ins().sextend(types::I64, values[*id]);
             builder
                 .ins()
-                .store(MemFlagsData::new(), values[*id], output, offset);
+                .store(MemFlagsData::new(), value, output, offset);
         }
     }
 }

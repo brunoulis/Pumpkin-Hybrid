@@ -10,11 +10,12 @@ use pumpkin_core::{
     plugin::api::{Context, Plugin, PluginFuture},
     world::BlockFlags,
 };
-use pumpkin_data::Block;
+use pumpkin_data::{Block, statistic::CustomStatistic};
 use pumpkin_hybrid_compat::{
     Result,
     aot::fabric_command::{
-        FabricEffect, MAX_INTEGER_ARGUMENTS, PreparedFabricCommand, prepare_fabric_command,
+        FabricEffect, FabricStatistic, MAX_INTEGER_ARGUMENTS, PreparedFabricCommand,
+        prepare_fabric_command,
     },
 };
 use pumpkin_util::{
@@ -127,7 +128,22 @@ impl CommandExecutor for FabricCommand {
             tracing::error!("{}: {error}", self.module.identity.command);
             FAILED.create_without_context()
         };
-        let mut effect = self.module.run(arguments).map_err(failed)?;
+        let statistic = self.module.identity.statistic;
+        let mut effect = if let Some(statistic) = statistic {
+            let player = context.source.player_or_err()?;
+            let statistic = match statistic {
+                FabricStatistic::PlayTime => CustomStatistic::PlayTime,
+                FabricStatistic::TotalWorldTime => CustomStatistic::TotalWorldTime,
+                FabricStatistic::Deaths => CustomStatistic::Deaths,
+                FabricStatistic::PlayerKills => CustomStatistic::PlayerKills,
+                FabricStatistic::MobKills => CustomStatistic::MobKills,
+            };
+            self.module
+                .run_statistic(player.get_custom_stat(statistic))
+                .map_err(failed)?
+        } else {
+            self.module.run(arguments).map_err(failed)?
+        };
         if let FabricEffect::CheckBlock([x, y, z]) = effect {
             let position = BlockPos::new(x, y, z);
             let Some(state) = context
@@ -147,9 +163,14 @@ impl CommandExecutor for FabricCommand {
         }
         match effect {
             FabricEffect::Message { message, result } => {
-                context
-                    .source
-                    .send_message(TextComponent::text(message.into_owned()));
+                let text = TextComponent::text(message.into_owned());
+                if statistic.is_some() {
+                    context
+                        .source
+                        .send_feedback(text, self.module.broadcasts_statistic_feedback());
+                } else {
+                    context.source.send_message(text);
+                }
                 Ok(result)
             }
             FabricEffect::SetBlock([x, y, z]) => {
