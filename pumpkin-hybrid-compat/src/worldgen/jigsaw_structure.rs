@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{density::resource_id, fabric::VerticalAnchor};
 use crate::Result;
@@ -48,7 +48,7 @@ enum SurfaceStructures {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum BiomeSelection {
     Id(String),

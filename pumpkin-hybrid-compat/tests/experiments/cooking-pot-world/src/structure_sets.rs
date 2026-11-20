@@ -3,15 +3,15 @@ use std::{collections::BTreeMap, path::PathBuf};
 use pumpkin_data::{
     structure_sets,
     structures::{
-        ExclusionZone, FrequencyReductionMethod, RandomSpreadStructurePlacement,
-        SpreadType as EngineSpread, StructureKeys, StructurePlacement, StructurePlacementType,
-        StructureSet, WeightedEntry,
+        ConcentricRingsStructurePlacement, ExclusionZone, FrequencyReductionMethod,
+        RandomSpreadStructurePlacement, SpreadType as EngineSpread, StructureKeys,
+        StructurePlacement, StructurePlacementType, StructureSet, WeightedEntry,
     },
 };
 use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
-    worldgen::{FabricStructureSet, FrequencyReduction, SpreadType},
+    worldgen::{FabricStructureSet, FrequencyReduction, PlacementKind, SpreadType},
 };
 
 pub(super) fn install(
@@ -63,6 +63,35 @@ pub(super) fn install(
                 })
                 .collect::<std::result::Result<Vec<_>, String>>()?;
             let placement = set.placement;
+            let placement_type = match placement.kind {
+                PlacementKind::RandomSpread => {
+                    StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
+                        spacing: placement.spacing.ok_or("random_spread: falta spacing")?,
+                        separation: placement
+                            .separation
+                            .ok_or("random_spread: falta separation")?,
+                        spread_type: placement.spread_type.map(|spread| match spread {
+                            SpreadType::Linear => EngineSpread::Linear,
+                            SpreadType::Triangular => EngineSpread::Triangular,
+                        }),
+                    })
+                }
+                PlacementKind::ConcentricRings => {
+                    StructurePlacementType::ConcentricRings(ConcentricRingsStructurePlacement {
+                        distance: placement
+                            .distance
+                            .ok_or("concentric_rings: falta distance")?,
+                        spread: placement.spread.ok_or("concentric_rings: falta spread")?,
+                        count: placement.count.ok_or("concentric_rings: falta count")?,
+                        preferred_biomes: "",
+                    })
+                }
+            };
+            let preferred_ring_biomes = placement
+                .preferred_biomes
+                .map(super::jigsaw_structures::resolve_biomes)
+                .transpose()
+                .map_err(|error| format!("{}: conjunto {}: {error}", jar.display(), set.name))?;
             let set_data = StructureSet {
                 structures: structures.leak(),
                 placement: StructurePlacement {
@@ -86,19 +115,16 @@ pub(super) fn install(
                         other_set: zone.other_set.leak(),
                         chunk_count: zone.chunk_count,
                     }),
-                    placement_type: StructurePlacementType::RandomSpread(
-                        RandomSpreadStructurePlacement {
-                            spacing: placement.spacing,
-                            separation: placement.separation,
-                            spread_type: placement.spread_type.map(|spread| match spread {
-                                SpreadType::Linear => EngineSpread::Linear,
-                                SpreadType::Triangular => EngineSpread::Triangular,
-                            }),
-                        },
-                    ),
+                    placement_type,
                 },
             };
-            sets.push((set.name, set_data));
+            sets.push((
+                set.name,
+                structure_sets::Registration {
+                    set: set_data,
+                    preferred_ring_biomes,
+                },
+            ));
         }
     }
     if !sets.is_empty() {

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::tags::valid_resource_id;
+use super::{jigsaw_structure::BiomeSelection, tags::valid_resource_id};
 use crate::Result;
 
 #[derive(Deserialize, Serialize)]
@@ -23,20 +23,32 @@ pub struct WeightedStructure {
 #[serde(deny_unknown_fields)]
 pub struct Placement {
     #[serde(rename = "type")]
-    kind: PlacementKind,
+    pub kind: PlacementKind,
     pub salt: i64,
-    pub spacing: i32,
-    pub separation: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub separation: Option<i32>,
     pub spread_type: Option<SpreadType>,
     pub frequency: Option<f32>,
     pub frequency_reduction_method: Option<FrequencyReduction>,
     pub exclusion_zone: Option<Exclusion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distance: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spread: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_biomes: Option<BiomeSelection>,
 }
 
 #[derive(Deserialize, Serialize)]
-enum PlacementKind {
+pub enum PlacementKind {
     #[serde(rename = "minecraft:random_spread", alias = "random_spread")]
     RandomSpread,
+    #[serde(rename = "minecraft:concentric_rings", alias = "concentric_rings")]
+    ConcentricRings,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,11 +80,53 @@ pub struct Exclusion {
 impl FabricStructureSet {
     pub(super) fn validate(&self) -> Result<()> {
         let placement = &self.placement;
-        if !(1..=4096).contains(&placement.spacing)
-            || placement.separation < 0
-            || placement.separation >= placement.spacing
-        {
-            return Err("se requiere 0 <= separation < spacing <= 4096".into());
+        match placement.kind {
+            PlacementKind::RandomSpread => {
+                let (Some(spacing), Some(separation)) = (placement.spacing, placement.separation)
+                else {
+                    return Err("random_spread requiere spacing y separation".into());
+                };
+                if !(1..=4096).contains(&spacing) || separation < 0 || separation >= spacing {
+                    return Err("se requiere 0 <= separation < spacing <= 4096".into());
+                }
+                if placement.distance.is_some()
+                    || placement.spread.is_some()
+                    || placement.count.is_some()
+                    || placement.preferred_biomes.is_some()
+                {
+                    return Err("campos de concentric_rings en random_spread".into());
+                }
+            }
+            PlacementKind::ConcentricRings => {
+                if !placement
+                    .distance
+                    .is_some_and(|value| (0..=1023).contains(&value))
+                    || !placement
+                        .spread
+                        .is_some_and(|value| (0..=1023).contains(&value))
+                    || !placement
+                        .count
+                        .is_some_and(|value| (1..=4095).contains(&value))
+                {
+                    return Err("concentric_rings requiere distance y spread en 0..=1023 y count en 1..=4095".into());
+                }
+                let allowed = match &placement.preferred_biomes {
+                    Some(BiomeSelection::Id(id)) => {
+                        valid_resource_id(id.strip_prefix('#').unwrap_or(id))
+                    }
+                    Some(BiomeSelection::List(ids)) => ids.iter().all(|id| valid_resource_id(id)),
+                    None => false,
+                };
+                if !allowed {
+                    return Err("concentric_rings requiere preferred_biomes válido".into());
+                }
+                if placement.spacing.is_some()
+                    || placement.separation.is_some()
+                    || placement.spread_type.is_some()
+                {
+                    return Err("campos de random_spread en concentric_rings".into());
+                }
+            }
         }
         if (placement.salt as i32) < 0
             || placement
@@ -102,5 +156,45 @@ impl FabricStructureSet {
             return Err("structures requiere identificadores válidos y pesos positivos".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_concentric_rings_with_biome_lists_and_keeps_random_spread_serialization() {
+        let parse = |placement| {
+            serde_json::from_value::<FabricStructureSet>(json!({
+                "structures":[{"structure":"example:island","weight":1}],
+                "placement": placement
+            }))
+        };
+        let mut rings = json!({
+            "type":"minecraft:concentric_rings","salt":10,"distance":2,"spread":300,"count":1,
+            "preferred_biomes":["example:orchard","minecraft:plains"]
+        });
+        parse(rings.clone()).unwrap().validate().unwrap();
+        rings["count"] = json!(4096);
+        assert!(
+            parse(rings)
+                .unwrap()
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("count")
+        );
+
+        let random = parse(json!({
+            "type":"minecraft:random_spread","salt":10,"spacing":8,"separation":3
+        }))
+        .unwrap();
+        random.validate().unwrap();
+        assert_eq!(
+            serde_json::to_string(&random.placement).unwrap(),
+            r#"{"type":"minecraft:random_spread","salt":10,"spacing":8,"separation":3,"spread_type":null,"frequency":null,"frequency_reduction_method":null,"exclusion_zone":null}"#
+        );
     }
 }

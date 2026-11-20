@@ -46,7 +46,7 @@ pub use features::{
 pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};
 pub use spawns::{MobSpawns, SpawnCategory};
-pub use structure_sets::{FabricStructureSet, FrequencyReduction, SpreadType};
+pub use structure_sets::{FabricStructureSet, FrequencyReduction, PlacementKind, SpreadType};
 pub use tags::{TagDefinition, TagEntry};
 
 const NAMESPACE: &str = "everyminingdimension";

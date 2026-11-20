@@ -75,6 +75,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-enchant-randomly-
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-crafting-recipes.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-timeline-registries.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-mushroom-trees.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-concentric-rings.patch"
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"

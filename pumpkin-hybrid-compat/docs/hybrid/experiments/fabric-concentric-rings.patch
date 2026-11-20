@@ -1,0 +1,622 @@
+diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
+--- a/crates/pumpkin-core/src/command/commands/locate.rs
++++ b/crates/pumpkin-core/src/command/commands/locate.rs
+@@ -223,7 +223,9 @@
+                 // Strongholds come out of the pre-computed ring cache, which
+                 // already holds positions they really occupy. A concentric-ring
+                 // set holds exactly one structure, so the hit is unambiguous.
+-                StructurePlacementType::ConcentricRings(_) => {
++                StructurePlacementType::ConcentricRings(_)
++                    if structure_sets::preferred_ring_biomes(set_index).is_none() =>
++                {
+                     let search = world_gen.global_structure_cache().map(|global_cache| {
+                         find_nearest_structure(
+                             origin,
+@@ -245,7 +247,7 @@
+                 // are only *possible* sites: the biome at a candidate can still
+                 // reject every structure in the set. Resolving the start makes
+                 // sure the reported position actually holds one, and says which.
+-                StructurePlacementType::RandomSpread(_) => find_nearest_structure_start(
++                _ => find_nearest_structure_start(
+                     origin,
+                     set,
+                     &keys,
+diff --git a/crates/pumpkin-data/src/structure_sets.rs b/crates/pumpkin-data/src/structure_sets.rs
+--- a/crates/pumpkin-data/src/structure_sets.rs
++++ b/crates/pumpkin-data/src/structure_sets.rs
+@@ -1,10 +1,19 @@
+-use std::{collections::BTreeSet, sync::OnceLock};
++use std::{
++    collections::{BTreeMap, BTreeSet},
++    sync::OnceLock,
++};
+
+ use crate::structures::{StructurePlacementType, StructureSet};
+
+ struct Registry {
+     names: Vec<&'static str>,
+     entries: Vec<&'static StructureSet>,
++    preferred_ring_biomes: BTreeMap<usize, Vec<u16>>,
++}
++
++pub struct Registration {
++    pub set: StructureSet,
++    pub preferred_ring_biomes: Option<Vec<u16>>,
+ }
+
+ static REGISTRY: OnceLock<Registry> = OnceLock::new();
+@@ -13,15 +22,23 @@
+     name.strip_prefix("minecraft:").unwrap_or(name)
+ }
+
+-pub fn install(entries: Vec<(String, StructureSet)>) -> Result<(), String> {
++pub fn install(entries: Vec<(String, Registration)>) -> Result<(), String> {
+     let mut names = StructureSet::NAMES.to_vec();
+     let mut sets: Vec<_> = StructureSet::ALL.iter().collect();
+     let mut installed = BTreeSet::new();
+-    for (name, set) in entries {
++    let mut preferred_ring_biomes = BTreeMap::new();
++    for (
++        name,
++        Registration {
++            set,
++            preferred_ring_biomes: biomes,
++        },
++    ) in entries
++    {
+         if !installed.insert(name.clone()) {
+             return Err(format!("duplicate structure set {name}"));
+         }
+-        if let Some(index) = names.iter().position(|&key| key == unqualified(&name)) {
++        let index = if let Some(index) = names.iter().position(|&key| key == unqualified(&name)) {
+             if matches!(
+                 sets[index].placement.placement_type,
+                 StructurePlacementType::ConcentricRings(_)
+@@ -29,10 +46,16 @@
+                 return Err(format!("cannot replace concentric rings for {name}"));
+             }
+             sets[index] = Box::leak(Box::new(set));
++            index
+         } else {
+             let name: &'static str = name.leak();
+             names.push(unqualified(name));
++            let index = sets.len();
+             sets.push(Box::leak(Box::new(set)));
++            index
++        };
++        if let Some(biomes) = biomes {
++            preferred_ring_biomes.insert(index, biomes);
+         }
+     }
+     for (start, first) in names.iter().zip(&sets) {
+@@ -54,8 +77,18 @@
+         .set(Registry {
+             names,
+             entries: sets,
++            preferred_ring_biomes,
+         })
+         .map_err(|_| "structure sets already installed".into())
++}
++
++#[must_use]
++pub fn preferred_ring_biomes(index: usize) -> Option<&'static [u16]> {
++    REGISTRY
++        .get()?
++        .preferred_ring_biomes
++        .get(&index)
++        .map(Vec::as_slice)
+ }
+
+ #[must_use]
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -57,7 +57,9 @@
+ }
+
+ use pumpkin_data::structure_sets;
+-use pumpkin_data::structures::{StructureKeys, StructurePlacementCalculator, StructureSet};
++use pumpkin_data::structures::{
++    StructureKeys, StructurePlacementCalculator, StructurePlacementType, StructureSet,
++};
+ use rustc_hash::{FxHashMap, FxHashSet};
+
+ use std::sync::Arc;
+@@ -408,7 +410,7 @@
+                 .then_some(first)
+             })
+         };
+-        let enabled_structure_sets = structure_sets::names()
++        let enabled_structure_sets: FxHashSet<_> = structure_sets::names()
+             .iter()
+             .enumerate()
+             .filter_map(|(index, &name)| {
+@@ -424,7 +426,7 @@
+             })
+             .collect();
+
+-        let global_structure_cache = if dimension == Dimension::OVERWORLD {
++        let mut global_structure_cache = if dimension == Dimension::OVERWORLD {
+             let pumpkin_data::structures::StructurePlacementType::ConcentricRings(rings) =
+                 &StructureSet::STRONGHOLDS.placement.placement_type
+             else {
+@@ -438,6 +440,20 @@
+         } else {
+             crate::generation::structure::placement::GlobalStructureCache::new()
+         };
++        for (index, set) in structure_sets::all().enumerate() {
++            if let Some(preferred) = structure_sets::preferred_ring_biomes(index)
++                && let StructurePlacementType::ConcentricRings(placement) =
++                    &set.placement.placement_type
++            {
++                global_structure_cache.add_ring_layout(
++                    seed.0 as i64,
++                    placement,
++                    enabled_structure_sets.contains(&index).then_some(preferred),
++                    &biome_supplier,
++                    &base_router.multi_noise,
++                );
++            }
++        }
+
+         Self {
+             random_config,
+diff --git a/crates/pumpkin-world/src/generation/generator/structure_finder.rs b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+--- a/crates/pumpkin-world/src/generation/generator/structure_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+@@ -8,7 +8,7 @@
+     GlobalStructureCache, StrongholdLayout, get_structure_chunk_in_region,
+ };
+
+-use super::WorldGenerator;
++use super::{VanillaGenerator, WorldGenerator};
+
+ /// Block-level position of a found structure plus squared distance from the
+ /// search origin, used internally to track the running nearest candidate.
+@@ -153,18 +153,6 @@
+     generator: &WorldGenerator,
+     first_in_each_placement: bool,
+ ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+-    use crate::generation::{
+-        noise::router::multi_noise_sampler::MultiNoiseSampler,
+-        proto_chunk::ProtoChunk,
+-        structure::{
+-            height_sampler::NoiseHeightSampler,
+-            lazily_generate_structure,
+-            placement::should_generate_structure,
+-            structures::{StructureGeneratorContext, create_chunk_random},
+-        },
+-    };
+-    use pumpkin_data::structures::Structure;
+-
+     let WorldGenerator::Noise(noise_generator) = generator else {
+         return None;
+     };
+@@ -173,8 +161,33 @@
+     let world_seed = noise_generator.random_config.seed as i64;
+     let global_cache = &noise_generator.global_structure_cache;
+
++    let mut nearest_ring: Option<(FoundStructure, pumpkin_data::structures::StructureKeys)> = None;
++    for &(set, keys) in searches {
++        if let StructurePlacementType::ConcentricRings(rings) = &set.placement.placement_type
++            && let Some(chunks) = global_cache.dynamic_ring_chunks(rings)
++        {
++            for &(x, z) in chunks {
++                if let Some(candidate) = locate_in_chunk(origin, set, keys, noise_generator, x, z)
++                    && nearest_ring
++                        .as_ref()
++                        .is_none_or(|(best, _)| candidate.0.distance_sq < best.distance_sq)
++                {
++                    nearest_ring = Some(candidate);
++                }
++            }
++        }
++    }
++    if !searches.iter().any(|(set, _)| {
++        matches!(
++            set.placement.placement_type,
++            StructurePlacementType::RandomSpread(_)
++        )
++    }) {
++        return nearest_ring.map(|(found, key)| (found.pos, key));
++    }
++
+     for radius in 0..=max_search_radius {
+-        let mut nearest: Option<(FoundStructure, pumpkin_data::structures::StructureKeys)> = None;
++        let mut nearest = None;
+         'placement: for &(structure_set, target_structures) in searches {
+             let StructurePlacementType::RandomSpread(placement) =
+                 &structure_set.placement.placement_type
+@@ -195,112 +208,134 @@
+                         region_origin_z + region_z_offset,
+                         structure_set.placement.salt,
+                     );
+-                    if !should_generate_structure(
+-                        &structure_set.placement,
+-                        &noise_generator.structure_calculator,
++                    if let Some(candidate) = locate_in_chunk(
++                        origin,
++                        structure_set,
++                        target_structures,
++                        noise_generator,
+                         chunk_x,
+                         chunk_z,
+-                        global_cache,
+                     ) {
+-                        continue;
+-                    }
+-
+-                    let ordered;
+-                    let entries = if structure_set.structures.len() == 1 {
+-                        structure_set.structures
+-                    } else {
+-                        ordered = ProtoChunk::weighted_structure_order(
+-                            structure_set.structures,
+-                            world_seed as u64,
+-                            chunk_x,
+-                            chunk_z,
+-                        );
+-                        &ordered
+-                    };
+-                    for entry in entries {
+-                        let key = entry.structure;
+-                        let start = global_cache.get_or_compute_structure_start(
+-                            key,
+-                            chunk_x,
+-                            chunk_z,
+-                            || {
+-                                let settings = noise_generator.settings;
+-                                let mut height_sampler = NoiseHeightSampler::new(noise_generator);
+-                                let mut biome_sampler = MultiNoiseSampler::generate(
+-                                    &noise_generator.base_router.multi_noise,
+-                                );
+-                                let context = StructureGeneratorContext {
+-                                    seed: world_seed,
+-                                    chunk_x,
+-                                    chunk_z,
+-                                    random: create_chunk_random(world_seed, chunk_x, chunk_z),
+-                                    sea_level: settings.sea_level,
+-                                    min_y: (settings.shape.min_y as i32)
+-                                        .max(noise_generator.dimension.min_y),
+-                                    height: settings
+-                                        .shape
+-                                        .height
+-                                        .min(noise_generator.dimension.height as u16),
+-                                    height_sampler: Some(&mut height_sampler),
+-                                    structure_key: Some(key),
+-                                };
+-                                lazily_generate_structure(
+-                                    &key,
+-                                    Structure::get(&key),
+-                                    context,
+-                                    &noise_generator.biome_supplier,
+-                                    &mut biome_sampler,
+-                                )
+-                            },
+-                        );
+-                        let Some(_start) = start else {
+-                            continue;
+-                        };
+-                        if !target_structures.contains(&key) {
+-                            break;
+-                        }
+-                        // Vanilla getLocatePos: chunkPos.getMinBlockX(), 0, chunkPos.getMinBlockZ()
+-                        let locate_x = chunk_x << 4;
+-                        let locate_z = chunk_z << 4;
+-                        let position = BlockPos::new(locate_x, 0, locate_z);
+-                        let dx = f64::from(position.0.x - origin.0.x);
+-                        let dz = f64::from(position.0.z - origin.0.z);
+-                        let found = FoundStructure {
+-                            pos: position,
+-                            distance_sq: dx * dx + dz * dz,
+-                        };
+                         if nearest
+                             .as_ref()
+-                            .is_none_or(|(current, _)| found.distance_sq < current.distance_sq)
++                            .is_none_or(|(best, _): &(FoundStructure, _)| {
++                                candidate.0.distance_sq < best.distance_sq
++                            })
+                         {
+-                            nearest = Some((found, key));
++                            nearest = Some(candidate);
+                         }
+                         if first_in_each_placement {
+                             continue 'placement;
+                         }
+-                        break;
+                     }
+                 }
+             }
+         }
+-        if let Some((found, key)) = nearest {
+-            return Some((found.pos, key));
+-        }
+-    }
+-    None
++        if let Some(random) = nearest {
++            let (best, key) = nearest_ring
++                .filter(|ring| ring.0.distance_sq < random.0.distance_sq)
++                .unwrap_or(random);
++            return Some((best.pos, key));
++        }
++    }
++    nearest_ring.map(|(found, key)| (found.pos, key))
++}
++
++fn locate_in_chunk(
++    origin: BlockPos,
++    set: &StructureSet,
++    targets: &[pumpkin_data::structures::StructureKeys],
++    generator: &VanillaGenerator,
++    chunk_x: i32,
++    chunk_z: i32,
++) -> Option<(FoundStructure, pumpkin_data::structures::StructureKeys)> {
++    use crate::generation::{
++        noise::router::multi_noise_sampler::MultiNoiseSampler,
++        proto_chunk::ProtoChunk,
++        structure::{
++            height_sampler::NoiseHeightSampler,
++            lazily_generate_structure,
++            placement::should_generate_structure,
++            structures::{StructureGeneratorContext, create_chunk_random},
++        },
++    };
++    use pumpkin_data::structures::Structure;
++
++    let cache = &generator.global_structure_cache;
++    if !should_generate_structure(
++        &set.placement,
++        &generator.structure_calculator,
++        chunk_x,
++        chunk_z,
++        cache,
++    ) {
++        return None;
++    }
++    let seed = generator.random_config.seed;
++    let ordered;
++    let entries = if set.structures.len() == 1 {
++        set.structures
++    } else {
++        ordered = ProtoChunk::weighted_structure_order(set.structures, seed, chunk_x, chunk_z);
++        &ordered
++    };
++    let key = entries.iter().find_map(|entry| {
++        let key = entry.structure;
++        cache
++            .get_or_compute_structure_start(key, chunk_x, chunk_z, || {
++                let settings = generator.settings;
++                let mut height_sampler = NoiseHeightSampler::new(generator);
++                let mut biome_sampler =
++                    MultiNoiseSampler::generate(&generator.base_router.multi_noise);
++                let context = StructureGeneratorContext {
++                    seed: seed as i64,
++                    chunk_x,
++                    chunk_z,
++                    random: create_chunk_random(seed as i64, chunk_x, chunk_z),
++                    sea_level: settings.sea_level,
++                    min_y: (settings.shape.min_y as i32).max(generator.dimension.min_y),
++                    height: settings.shape.height.min(generator.dimension.height as u16),
++                    height_sampler: Some(&mut height_sampler),
++                    structure_key: Some(key),
++                };
++                lazily_generate_structure(
++                    &key,
++                    Structure::get(&key),
++                    context,
++                    &generator.biome_supplier,
++                    &mut biome_sampler,
++                )
++            })
++            .map(|_| key)
++    })?;
++    if !targets.contains(&key) {
++        return None;
++    }
++    let pos = BlockPos::new(chunk_x << 4, 0, chunk_z << 4);
++    let dx = f64::from(pos.0.x - origin.0.x);
++    let dz = f64::from(pos.0.z - origin.0.z);
++    Some((
++        FoundStructure {
++            pos,
++            distance_sq: dx * dx + dz * dz,
++        },
++        key,
++    ))
+ }
+
+ fn find_nearest_concentric(
+     origin: BlockPos,
+-    // Kept for potential future bounds / distance validation.
+-    _rings: &ConcentricRingsStructurePlacement,
++    rings: &ConcentricRingsStructurePlacement,
+     global_cache: &GlobalStructureCache,
+ ) -> ConcentricSearch {
+     // No block, callers run in server tasks and the tick, which shutdown waits on
+-    let strongholds = match global_cache.try_get_stronghold_chunks() {
+-        StrongholdLayout::Ready(strongholds) => strongholds,
+-        StrongholdLayout::Pending => return ConcentricSearch::Pending,
+-        StrongholdLayout::Failed => return ConcentricSearch::Done(None),
++    let strongholds = match global_cache.dynamic_ring_chunks(rings) {
++        Some(chunks) => chunks,
++        None => match global_cache.try_get_stronghold_chunks() {
++            StrongholdLayout::Ready(strongholds) => strongholds,
++            StrongholdLayout::Pending => return ConcentricSearch::Pending,
++            StrongholdLayout::Failed => return ConcentricSearch::Done(None),
++        },
+     };
+
+     let ox = origin.0.x as f64;
+diff --git a/crates/pumpkin-world/src/generation/structure/placement.rs b/crates/pumpkin-world/src/generation/structure/placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/placement.rs
+@@ -10,10 +10,11 @@
+     },
+ };
+ use rayon::prelude::*;
++use rustc_hash::FxHashMap;
+ use std::f64::consts::PI;
+ use std::sync::{Arc, Once, OnceLock};
+
+-use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier};
++use crate::biome::{ActiveBiomeSupplier, BiomeSupplier, MultiNoiseBiomeSupplier};
+ use crate::generation::noise::router::{
+     multi_noise_sampler::MultiNoiseSampler, proto_noise_router::ProtoMultiNoiseRouter,
+ };
+@@ -46,6 +47,7 @@
+     stronghold_job: Option<StrongholdJob>,
+     stronghold_job_started: Once,
+     stronghold_bounds: OnceLock<StrongholdRingBounds>,
++    dynamic_rings: FxHashMap<usize, Vec<(i32, i32)>>,
+     /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z).
+     ///
+     /// A jigsaw structure's placement is fully determined by its start chunk and the
+@@ -85,6 +87,7 @@
+             stronghold_job: None,
+             stronghold_job_started: Once::new(),
+             stronghold_bounds: OnceLock::new(),
++            dynamic_rings: FxHashMap::default(),
+             structure_starts: OnceLock::new(),
+         }
+     }
+@@ -180,6 +183,54 @@
+         }
+     }
+
++    pub(crate) fn add_ring_layout(
++        &mut self,
++        seed: i64,
++        placement: &'static ConcentricRingsStructurePlacement,
++        preferred_biomes: Option<&[u16]>,
++        supplier: &ActiveBiomeSupplier,
++        multi_noise: &ProtoMultiNoiseRouter,
++    ) {
++        let key = std::ptr::from_ref(placement) as usize;
++        let Some(preferred_biomes) = preferred_biomes else {
++            self.dynamic_rings.insert(key, Vec::new());
++            return;
++        };
++        // Build the layout before chunk work so no chunk can join a ring computation.
++        let (tasks, _) = Self::ring_tasks(seed, placement);
++        let chunks = if let ActiveBiomeSupplier::Fixed(fixed) = supplier {
++            let preferred = preferred_biomes.contains(&u16::from(fixed.biome.id));
++            tasks
++                .into_iter()
++                .map(|task| {
++                    if preferred {
++                        let mut random = LegacyRand::from_seed(task.fork_seed);
++                        let x = (task.initial_x << 4) + 8 - 112 + random.next_bounded_i32(225);
++                        let z = (task.initial_z << 4) + 8 - 112 + random.next_bounded_i32(225);
++                        (x >> 4, z >> 4)
++                    } else {
++                        (task.initial_x, task.initial_z)
++                    }
++                })
++                .collect()
++        } else {
++            tasks
++                .into_par_iter()
++                .map(|task| Self::search_ring(task, multi_noise, preferred_biomes, supplier))
++                .collect()
++        };
++        self.dynamic_rings.insert(key, chunks);
++    }
++
++    pub(crate) fn dynamic_ring_chunks(
++        &self,
++        placement: &ConcentricRingsStructurePlacement,
++    ) -> Option<&[(i32, i32)]> {
++        self.dynamic_rings
++            .get(&(std::ptr::from_ref(placement) as usize))
++            .map(Vec::as_slice)
++    }
++
+     #[expect(
+         clippy::panic,
+         reason = "chunk generation catches the panic and reports a generation failure"
+@@ -225,7 +276,14 @@
+         tasks
+             .into_par_iter()
+             .panic_fuse()
+-            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes))
++            .map(|task| {
++                Self::search_ring(
++                    task,
++                    multi_noise,
++                    preferred_biomes,
++                    &MultiNoiseBiomeSupplier::OVERWORLD,
++                )
++            })
+             .collect()
+     }
+
+@@ -238,7 +296,14 @@
+         let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
+         tasks
+             .into_iter()
+-            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes))
++            .map(|task| {
++                Self::search_ring(
++                    task,
++                    multi_noise,
++                    preferred_biomes,
++                    &MultiNoiseBiomeSupplier::OVERWORLD,
++                )
++            })
+             .collect()
+     }
+
+@@ -302,7 +367,11 @@
+         task: RingTask,
+         multi_noise: &ProtoMultiNoiseRouter,
+         preferred_biomes: &[u16],
++        supplier: &impl BiomeSupplier,
+     ) -> (i32, i32) {
++        if preferred_biomes.is_empty() {
++            return (task.initial_x, task.initial_z);
++        }
+         let mut search_rng = LegacyRand::from_seed(task.fork_seed);
+         let mut sampler = MultiNoiseSampler::generate(multi_noise);
+         let noise_center_x = (task.initial_x << 2) + 2;
+@@ -315,8 +384,7 @@
+             for x in -28..=28 {
+                 let noise_x = noise_center_x + x;
+                 let noise_z = noise_center_z + z;
+-                let biome =
+-                    MultiNoiseBiomeSupplier::OVERWORLD.biome(noise_x, 0, noise_z, &mut sampler);
++                let biome = supplier.biome(noise_x, 0, noise_z, &mut sampler);
+                 if preferred_biomes.contains(&(biome.id as u16)) {
+                     if result.is_none() || search_rng.next_bounded_i32(found + 1) == 0 {
+                         result = Some((noise_x >> 2, noise_z >> 2));
+@@ -389,7 +457,7 @@
+                 },
+                 |job| &job.multi_noise,
+             );
+-            Self::search_ring(bounds.tasks[index], multi_noise, bounds.preferred_biomes)
++            Self::search_ring(bounds.tasks[index], multi_noise, bounds.preferred_biomes, &MultiNoiseBiomeSupplier::OVERWORLD)
+         })
+     }
+
+@@ -402,6 +470,9 @@
+         chunk_x: i32,
+         chunk_z: i32,
+     ) -> bool {
++        if let Some(chunks) = self.dynamic_ring_chunks(placement) {
++            return chunks.contains(&(chunk_x, chunk_z));
++        }
+         if let Some(Some(chunks)) = self.stronghold_chunks.get() {
+             return chunks.contains(&(chunk_x, chunk_z));
+         }
+@@ -435,6 +506,12 @@
+         range: i32,
+         out: &mut Vec<(i32, i32)>,
+     ) {
++        if let Some(chunks) = self.dynamic_ring_chunks(placement) {
++            out.extend(chunks.iter().copied().filter(|&(cx, cz)| {
++                (cx - chunk_x).abs() <= range && (cz - chunk_z).abs() <= range
++            }));
++            return;
++        }
+         if let Some(Some(chunks)) = self.stronghold_chunks.get() {
+             for &(cx, cz) in chunks {
+                 if (cx - chunk_x).abs() <= range && (cz - chunk_z).abs() <= range {

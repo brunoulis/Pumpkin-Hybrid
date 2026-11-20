@@ -1129,7 +1129,7 @@ Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR 
 
 El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots`, los registros temporales, los atributos de los biomas y las tres configuraciones de árboles probadas. El lector admite los 16.457 bytes de `data/dream_shelter/worldgen/material_rule/dreaming/surface.json` con un límite de 64 KiB por regla descomprimida.
 
-Los ajustes de ruido admiten el campo opcional `debug_functions` como metadatos. Fabric lo utiliza para mostrar muestras de densidad en la pantalla de depuración. Pumpkin conserva la misma huella de generación al cambiar esos metadatos y su pantalla de depuración aún carece de esas muestras. El inventario del JAR publicado supera los ajustes de las islas flotantes, los filtros de colocación probados y `liquid_settings` en las estructuras jigsaw. El siguiente rechazo es `minecraft:concentric_rings` en `worldgen/structure_set/island_hint1.json`. La evaluación de la regla y el arranque de la dimensión completa siguen pendientes.
+Los ajustes de ruido admiten el campo opcional `debug_functions` como metadatos. Fabric lo utiliza para mostrar muestras de densidad en la pantalla de depuración. Pumpkin conserva la misma huella de generación al cambiar esos metadatos y su pantalla de depuración aún carece de esas muestras. El inventario del JAR publicado supera los ajustes de las islas flotantes, los filtros de colocación probados, el anegado de las estructuras jigsaw y los anillos concéntricos. El siguiente rechazo es `minecraft:dimension_origin` en `worldgen/structure_set/main_island.json`. La evaluación de la regla y el arranque de la dimensión completa siguen pendientes.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
@@ -1387,6 +1387,12 @@ Se usó la colocación intacta `data/dream_shelter/worldgen/placed_feature/trees
 El adaptador transmite `apply_waterlogging` e `ignore_waterlogging` al generador de estructuras de Pumpkin. Cuando se omite `liquid_settings`, el generador aplica el anegado.
 
 En la prueba con semilla 881, un JAR instaló una plantilla con una losa de roble en tres dimensiones inundadas. Fabric 26.3 y Pumpkin colocaron seis losas en las mismas coordenadas de cada dimensión. Las losas con `apply_waterlogging` y las del perfil por defecto conservaron `waterlogged=true`. Las de `ignore_waterlogging` conservaron `waterlogged=false`. Se compararon 108 chunks al arrancar y tras reiniciar con SimpleJoinMessages en caché y sin JVM en Pumpkin.
+
+### Anillos concéntricos de estructuras Fabric
+
+El [parche del host aislado](experiments/fabric-concentric-rings.patch) conserva las posiciones por conjunto y dimensión. La búsqueda usa los biomas preferidos declarados en el JAR y el muestreador de la dimensión. Para los conjuntos añadidos, `/locate structure` comprueba si la estructura se puede generar en cada posición candidata.
+
+Con semilla 881 se cargaron juntos los JSON intactos de `island_hint1` y `island_hint2` de The Dreaming Realm 1.4.1. El JAR de prueba usó una losa de roble anegada como plantilla para aislar la colocación de los conjuntos. Con un bioma fijo, Fabric 26.3 y Pumpkin localizaron y generaron las dos losas en `(32, 89, -128)` y `(0, 89, -240)`. Con una fuente climática explícita de un bioma, las coordenadas coincidieron en `(32, 89, -160)` y `(0, 89, -272)`. Los resultados se conservaron tras reiniciar. Pumpkin reutilizó SimpleJoinMessages sin JVM. Queda comparar la selección de biomas en terreno con varios biomas y probar las estructuras completas del mod.
 
 ## Vetas y reemplazos en JARs Fabric
 

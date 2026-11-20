@@ -41,17 +41,13 @@ pub(super) fn install(
     Ok(())
 }
 
-fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Result<Registration> {
-    if !has_pool(&definition.start_pool) && TemplatePool::discover(&definition.start_pool).is_none()
-    {
-        return Err(format!("template_pool {} desconocido", definition.start_pool).into());
-    }
+pub(super) fn resolve_biomes(selection: BiomeSelection) -> Result<Vec<u16>> {
     let biome_id = |name: &str| {
         biome_registry::by_name(name)
             .map(|biome| u16::from(biome.id))
             .ok_or_else(|| format!("bioma {name} desconocido"))
     };
-    let biomes = match definition.biomes {
+    Ok(match selection {
         BiomeSelection::Id(id) => {
             if let Some(tag) = id.strip_prefix('#') {
                 get_tag_ids(RegistryKey::WorldgenBiome, tag)
@@ -65,7 +61,15 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
             .iter()
             .map(|id| biome_id(id))
             .collect::<std::result::Result<Vec<_>, _>>()?,
-    };
+    })
+}
+
+fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Result<Registration> {
+    if !has_pool(&definition.start_pool) && TemplatePool::discover(&definition.start_pool).is_none()
+    {
+        return Err(format!("template_pool {} desconocido", definition.start_pool).into());
+    }
+    let biomes = resolve_biomes(definition.biomes)?;
     let offset = |anchor| match anchor {
         VerticalAnchor::Absolute { absolute } => YOffset::Absolute(Absolute { absolute }),
         VerticalAnchor::AboveBottom { above_bottom } => {
