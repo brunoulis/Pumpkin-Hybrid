@@ -1,0 +1,53 @@
+diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+--- a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
++++ b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+@@ -7,6 +7,7 @@
+ use crate::command::context::command_source::CommandSource;
+ use crate::command::errors::command_syntax_error::CommandSyntaxError;
+ use crate::entity::EntityBase;
++use crate::entity::living::LivingEntity;
+ use crate::entity::player::Player;
+ use crate::world::World;
+ use pumpkin_data::entity::EntityType;
+@@ -472,7 +473,9 @@
+     #[allow(clippy::too_many_lines)]
+     pub fn test(&self, entity: &dyn EntityBase) -> bool {
+         match self {
+-            Self::IsAlive => entity.get_entity().is_alive(),
++            Self::IsAlive => entity
++                .get_living_entity()
++                .map_or_else(|| entity.get_entity().is_alive(), LivingEntity::is_alive),
+             Self::GameMode(mode, invert) => entity
+                 .get_player()
+                 .is_some_and(|p| (p.gamemode.load() == *mode) ^ invert),
+@@ -577,3 +580,30 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{EntitySelectorPredicate, EntityType, Uuid, Vector3};
++    use crate::entity::{ai::test_support::world, r#type::from_type};
++
++    #[tokio::test]
++    async fn alive_selector_excludes_dying_mobs_before_removal()
++    -> Result<(), Box<dyn std::error::Error>> {
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        let at = Vector3::new(0.5, 64.0, 0.5);
++        let zombie = from_type(&EntityType::ZOMBIE, at, &world, Uuid::new_v4());
++        let marker = from_type(&EntityType::MARKER, at, &world, Uuid::new_v4());
++        let selector = EntitySelectorPredicate::IsAlive;
++        assert!(selector.test(zombie.as_ref()));
++        assert!(selector.test(marker.as_ref()));
++
++        zombie.get_living_entity().unwrap().set_health(0.0);
++        assert!(!zombie.get_entity().is_removed());
++        assert!(!selector.test(zombie.as_ref()));
++        assert!(selector.test(marker.as_ref()));
++
++        world.level.shutdown().await;
++        Ok(())
++    }
++}

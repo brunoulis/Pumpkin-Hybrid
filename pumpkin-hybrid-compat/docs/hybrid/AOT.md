@@ -1157,9 +1157,15 @@ El almacenamiento de comandos conserva cada namespace en `world/data/<namespace>
 
 ### Aparición de espíritus en Dreaming
 
-Después de reabrir Dreaming con el mismo jugador, se fijó el contador en 399 para acortar la espera de la primera aparición. La función de tick del JAR intacto creó tres allays con la etiqueta `spirit` a menos de 64 bloques del jugador tanto en Fabric 26.3 como en Pumpkin. El allay más cercano tenía el efecto de invisibilidad según la consulta NBT durante ambas sesiones. El proceso Pumpkin reutilizó SimpleJoinMessages sin JVM. El drenaje de tiempo se comprobó con un segundo ensayo. Quedan por verificar los demás encuentros y las recompensas.
+Después de reabrir Dreaming con el mismo jugador, se fijó el contador en 399 para acortar la espera de la primera aparición. La función de tick del JAR intacto creó tres allays con la etiqueta `spirit` a menos de 64 bloques del jugador tanto en Fabric 26.3 como en Pumpkin. El allay más cercano tenía el efecto de invisibilidad según la consulta NBT durante ambas sesiones. El proceso Pumpkin reutilizó SimpleJoinMessages sin JVM. El drenaje de tiempo se comprobó con un segundo ensayo. La [recompensa de experiencia de Purgatorio](#experiencia-del-espíritu-de-purgatorio) tiene su propia comparación.
 
 Con las tres entidades del JAR, se estabilizó la posición del jugador con una plataforma y se inmovilizó a los allays con `NoAI` y `NoGravity`. Cada servidor avanzó cinco ticks con `/tick step 5`. Se midió `dreaming_time` respecto de un objetivo de control con el mismo criterio `minecraft.custom:minecraft.play_time`. A 12 bloques, los espíritus no añadieron puntos. A un bloque, añadieron 150 en ambos servidores, 10 por espíritu y tick. El JAR se mantuvo intacto y la instancia Pumpkin volvió a usar SimpleJoinMessages sin JVM.
+
+### Experiencia del espíritu de Purgatorio
+
+Un cliente entró en Purgatorio con el JAR publicado. El ensayo invocó al espíritu mediante su función original, fijó la salud en ocho puntos y avanzó dos ticks para probar el umbral de derrota. Fabric 26.3 y Pumpkin excluyeron al husk de los selectores y guardaron exactamente 3.000 puntos de experiencia añadidos. Antes del cambio, Pumpkin todavía seleccionaba al husk durante la animación de muerte y ejecutaba la recompensa dos veces. Con la corrección, `@e` y `@n` consultan la salud de los seres vivos y respetan la retirada de las demás entidades. La regresión con un zombi de salud cero y un marcador comprueba ambos casos. [Parche del host aislado](experiments/java-live-entity-selectors.patch)
+
+La prueba nativa reabrió con SimpleJoinMessages en caché, `PATH` vacío y sin JVM. En el NBT de Fabric, la recompensa también registró `dream_shelter:hover_boots` en `recipeBook.recipes`. El archivo del jugador de Pumpkin aún carece de ese desbloqueo persistente. Quedan pendientes ese comportamiento del recetario y la verificación de los ataques y la entrada natural al encuentro.
 
 ### Vetas de mineral en JARs Fabric
 
