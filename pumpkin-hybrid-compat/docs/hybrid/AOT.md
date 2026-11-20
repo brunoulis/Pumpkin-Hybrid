@@ -1295,7 +1295,13 @@ El JAR original de Craftable Coral Blocks 1.0 para Minecraft 26.3 cargó diez av
 
 Se repitieron ambos desbloqueos y el reinicio en una instancia Pumpkin con los JAR originales de Craftable Coral Blocks, The Dreaming Realm y SimpleJoinMessages. Las dos dimensiones de Dreaming estuvieron disponibles y el cliente recibió el saludo del plugin en ambas conexiones. El proceso nativo conservó los dos avances al reabrir sin JVM.
 
-Better Craftables 8.0.0 supera el inventario del lanzador con la dependencia declarativa de Fabric Resource Loader v1, versión 3.1.0+5af7744b5d. El host resolvió sus 21 etiquetas de ítems y rechazó la receta `smelting:black_stained_glass` durante la validación previa al arranque. La fundición desde el JAR queda pendiente. [JAR publicado](https://modrinth.com/datapack/better-craftables/version/2UkGDTXL)
+### Recetas de horno desde JARs Fabric
+
+El host valida `smelting`, `blasting` y `smoking` por su tipo de receta, con ingredientes por ítem o etiqueta y resultados con cantidad y componentes persistentes. El catálogo de Pumpkin sirve al tick, a Mayús + clic y al recetario. Al encender el combustible, los hornos ajustan la duración con su multiplicador y guardan el progreso y los usos por ID de receta. El parche se aplica sobre el checkout aislado. El soporte de hogueras y la selección de recetas solapadas con distintos IDs requieren verificaciones propias. [Parche](experiments/fabric-furnace-recipes.patch)
+
+Better Craftables 8.0.0 se cargó desde su JAR publicado con Fabric Resource Loader v1. Pumpkin leyó 21 etiquetas de ítems, 358 recetas y 139 avances. Tanto Fabric 26.3 como Pumpkin conservaron 41 ticks de progreso al guardar con el horno y el alto horno activos. Un brote de roble produjo un arbusto seco con una duración de 80 ticks. Un bloque de oro en bruto produjo un bloque de oro a los 800 ticks con carbón en el alto horno. Ambos guardados conservaron los IDs y un uso de cada receta. Pumpkin reabrió con SimpleJoinMessages en caché, `PATH` vacío y sin `libjvm` ni `libjli`. [Comparador](../../benchmarks/furnace_recipes.py) · [JAR publicado](https://modrinth.com/datapack/better-craftables/version/2UkGDTXL)
+
+Tras reiniciar, un cliente Fabric 26.3 recogió el arbusto seco con Mayús + clic y recibió un punto de experiencia. Seleccionó después la receta de cuero en el recetario del horno. El cliente recibió una duración de 200 ticks y 1 punto de experiencia para la receta y colocó la carne podrida en el hueco de entrada en los dos servidores. El cliente conectado a Pumpkin también recibió el saludo de SimpleJoinMessages.
 
 ## Macros de funciones con NBT
 

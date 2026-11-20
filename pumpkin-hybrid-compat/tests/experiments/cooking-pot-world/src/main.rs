@@ -36,7 +36,8 @@ use pumpkin_core::block::entities::{
 };
 use pumpkin_core::data::VanillaData;
 use pumpkin_core::data::datapack::{
-    BuiltinDatapack, DatapackManager, recipe_loader::parse_builtin_crafting_recipe,
+    BuiltinDatapack, DatapackManager,
+    recipe_loader::{parse_builtin_crafting_recipe, parse_builtin_furnace_recipe},
 };
 use pumpkin_core::server::Server;
 use pumpkin_core::world::{BlockFlags, World};
@@ -732,19 +733,21 @@ async fn run() -> Result<()> {
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
     registry_tags::install_items(item_tag_jars)?;
-    let crafting_recipes = recipes
+    let builtin_recipes = recipes
         .into_iter()
         .map(|(id, (jar, definition))| {
-            parse_builtin_crafting_recipe(id.clone(), &definition).ok_or_else(|| {
-                format!(
-                    "{}: recipe {id} fuera del contrato de fabricación",
-                    jar.display()
-                )
-            })
+            parse_builtin_crafting_recipe(id.clone(), &definition)
+                .or_else(|| parse_builtin_furnace_recipe(id.clone(), &definition))
+                .ok_or_else(|| {
+                    format!(
+                        "{}: recipe {id} fuera del contrato de fabricación y cocción",
+                        jar.display()
+                    )
+                })
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    if !crafting_recipes.is_empty() {
-        println!("Recetas Fabric: {}", crafting_recipes.len());
+    if !builtin_recipes.is_empty() {
+        println!("Recetas Fabric: {}", builtin_recipes.len());
     }
     let processor_lists = jigsaw::processors(processor_jars)?;
     let template_pools = jigsaw::pools(pool_jars, &structure_templates, &processor_lists)?;
@@ -807,7 +810,7 @@ async fn run() -> Result<()> {
                 saved_biomes,
                 saved_structure_sets,
                 datapacks: DatapackManager::with_builtin(BuiltinDatapack {
-                    crafting_recipes,
+                    crafting_recipes: builtin_recipes,
                     dynamic_registries: time_registries,
                     timeline_tags,
                     functions: functions
