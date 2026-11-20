@@ -1,0 +1,465 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+--- a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
++++ b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+@@ -36,7 +36,9 @@
+             parse_decorated_pot(recipe_id, &value).map(DynamicRecipe::Crafting)
+         }
+         "crafting_imbue" => parse_imbue(recipe_id, &value).map(DynamicRecipe::Crafting),
+-        "stonecutting" => parse_stonecutting(recipe_id, &value).map(DynamicRecipe::Stonecutting),
++        "stonecutting" => {
++            parse_stonecutting(recipe_id, &value, parse_result).map(DynamicRecipe::Stonecutting)
++        }
+         "smithing_transform" => {
+             parse_smithing_transform(recipe_id, &value).map(DynamicRecipe::SmithingTransform)
+         }
+@@ -518,13 +520,45 @@
+     })
+ }
+
+-fn parse_stonecutting(recipe_id: String, value: &Value) -> Option<OwnedStonecutterRecipe> {
++pub fn parse_builtin_stonecutting_recipe(id: String, value: &Value) -> Option<DynamicRecipe> {
++    let raw_type = value.get("type")?.as_str()?;
++    if raw_type.strip_prefix("minecraft:").unwrap_or(raw_type) != "stonecutting" {
++        return None;
++    }
++    let result = value.get("result")?;
++    if let Some(count) = result.get("count")
++        && !(1..=99).contains(&count.as_u64()?)
++    {
++        return None;
++    }
++    let recipe = parse_stonecutting(id, value, parse_crafting_result)?;
++    if let (Some(entries), OwnedRecipeIngredient::OneOf(ids)) =
++        (value.get("ingredient")?.as_array(), &recipe.ingredient)
++        && entries.len() != ids.len()
++    {
++        return None;
++    }
++    if !is_active_recipe_ingredient(&recipe.ingredient)
++        || !is_active_recipe_item(&recipe.result.item_id)
++    {
++        return None;
++    }
++    let stack = recipe.result.to_item_stack()?;
++    (stack.item_count > 0 && stack.item_count <= stack.get_max_stack_size())
++        .then_some(DynamicRecipe::Stonecutting(recipe))
++}
++
++fn parse_stonecutting(
++    recipe_id: String,
++    value: &Value,
++    parse_output: fn(&Value) -> Option<OwnedRecipeResult>,
++) -> Option<OwnedStonecutterRecipe> {
+     let group = value
+         .get("group")
+         .and_then(Value::as_str)
+         .map(ToString::to_string);
+     let ingredient = parse_ingredient(value.get("ingredient")?)?;
+-    let result = parse_result(value.get("result")?)?;
++    let result = parse_output(value.get("result")?)?;
+     Some(OwnedStonecutterRecipe {
+         recipe_id,
+         group,
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -236,7 +236,9 @@
+
+         let world_path = basic_config.get_world_path();
+         let scoreboard = crate::world::scoreboard::Scoreboard::load_from_world(&world_path)?;
+-        let command_storage = Arc::new(crate::data::command_storage::CommandStorage::load(&world_path)?);
++        let command_storage = Arc::new(crate::data::command_storage::CommandStorage::load(
++            &world_path,
++        )?);
+
+         let block_registry = super::block::registry::default_registry();
+
+@@ -679,11 +681,23 @@
+
+         server.run_datapack_function("#minecraft:load".to_string(), false);
+
+-        if self.advanced_config.recipe.send_recipes {
+-            let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
+-            for player in self.get_all_players() {
+-                if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
+-                    && let Some(data) = player.encode_recipe_book(java_client, &dynamic_recipes)
++        let catalog = pumpkin_inventory::crafting::recipe_provider::RecipeProvider::recipe_catalog(
++            self.recipe_manager.as_ref(),
++        );
++        let dynamic_recipes = catalog.dynamic_recipes();
++        for player in self.get_all_players() {
++            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
++                if java_client.version.load() == pumpkin_util::version::JavaMinecraftVersion::V_26_3
++                    && let Ok(data) = java_client.serialize_packet(
++                        &pumpkin_protocol::java::client::play::CStonecutterRecipes {
++                            recipes: dynamic_recipes,
++                        },
++                    )
++                {
++                    java_client.try_enqueue_packet(data);
++                }
++                if self.advanced_config.recipe.send_recipes
++                    && let Some(data) = player.encode_recipe_book(java_client, dynamic_recipes)
+                 {
+                     java_client.try_enqueue_packet(data);
+                 }
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -107,7 +107,7 @@
+     PlayerSpawnData,
+ };
+ use pumpkin_protocol::java::client::play::{
+-    CPlayerSpawnPosition, CRecipeBookSettings, CSystemChatMessage,
++    CPlayerSpawnPosition, CRecipeBookSettings, CStonecutterRecipes, CSystemChatMessage,
+ };
+ use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
+ use pumpkin_protocol::{
+@@ -4461,6 +4461,18 @@
+             .send_current_equipment_attribute_modifiers();
+
+         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
++            && java_client.version.load() == JavaMinecraftVersion::V_26_3
++        {
++            let catalog = server.recipe_manager.recipe_catalog();
++            let packet = CStonecutterRecipes {
++                recipes: catalog.dynamic_recipes(),
++            };
++            if let Ok(data) = java_client.serialize_packet(&packet) {
++                java_client.send_packet_now(data).await;
++            }
++        }
++
++        if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
+             && server.advanced_config.recipe.send_recipes
+             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
+         {
+diff --git a/crates/pumpkin-inventory/src/stonecutter_screen_handler.rs b/crates/pumpkin-inventory/src/stonecutter_screen_handler.rs
+--- a/crates/pumpkin-inventory/src/stonecutter_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/stonecutter_screen_handler.rs
+@@ -12,38 +12,22 @@
+ use crate::slot::{NormalSlot, Slot};
+ use crate::window_property::PropertyDelegate;
+
+-use pumpkin_data::data_component::DataComponent;
+-use pumpkin_data::data_component_impl::DataComponentImpl;
+-use pumpkin_data::item::Item;
+ use pumpkin_data::item_stack::ItemStack;
+-use pumpkin_data::recipes::RECIPES_STONECUTTING;
+ use pumpkin_data::screen::WindowType;
+ use pumpkin_data::sound::Sound;
+ use pumpkin_data::statistic::StatisticCategory;
+-use pumpkin_protocol::codec::recipe::DynamicRecipe;
++use pumpkin_protocol::java::client::play::ordered_stonecutter_recipes;
+ use pumpkin_protocol::java::server::play::SlotActionType;
+
+ pub struct StonecutterRecipeChoice {
+     pub result_id: String,
+-    pub count: u8,
+-    pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
++    stack: ItemStack,
+ }
+
+ impl StonecutterRecipeChoice {
+     #[must_use]
+     pub fn assemble(&self) -> ItemStack {
+-        let key = self
+-            .result_id
+-            .strip_prefix("minecraft:")
+-            .unwrap_or(&self.result_id);
+-        let Some(item) = Item::from_registry_key(key) else {
+-            return ItemStack::EMPTY.clone();
+-        };
+-        let mut stack = ItemStack::new(self.count, item);
+-        for (component, value) in self.components {
+-            stack.patch.push((*component, Some(value.clone_dyn())));
+-        }
+-        stack
++        self.stack.clone()
+     }
+ }
+
+@@ -55,31 +39,21 @@
+     if input.is_empty() {
+         return Vec::new();
+     }
+-    let item = input.item;
+-    let mut results = Vec::new();
+-    for r in RECIPES_STONECUTTING {
+-        if r.ingredient.match_item(item) {
+-            results.push(StonecutterRecipeChoice {
+-                result_id: r.result.id.to_string(),
+-                count: r.result.count,
+-                components: r.result.components,
+-            });
+-        }
+-    }
+-    if let Some(provider) = provider {
+-        for dynamic in provider.get_dynamic_recipes() {
+-            if let DynamicRecipe::Stonecutting(r) = dynamic
+-                && r.ingredient.match_item(item)
+-            {
+-                results.push(StonecutterRecipeChoice {
+-                    result_id: r.result.item_id,
+-                    count: r.result.count,
+-                    components: &[],
+-                });
+-            }
+-        }
+-    }
+-    results
++    let catalog = provider.map(RecipeProvider::recipe_catalog);
++    let recipes = catalog
++        .as_ref()
++        .map_or(&[][..], |catalog| catalog.dynamic_recipes());
++    ordered_stonecutter_recipes(recipes)
++        .into_iter()
++        .filter(|recipe| recipe.matches(input.item))
++        .filter_map(|recipe| {
++            let stack = recipe.assemble()?;
++            Some(StonecutterRecipeChoice {
++                result_id: stack.item.registry_key.to_owned(),
++                stack,
++            })
++        })
++        .collect()
+ }
+
+ pub struct StonecutterState {
+diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+@@ -181,7 +181,7 @@
+     write_stack_slot_display(write, ItemStack::new(count, static_item), version)
+ }
+
+-fn write_stack_slot_display(
++pub(super) fn write_stack_slot_display(
+     write: &mut impl Write,
+     stack: ItemStack,
+     version: JavaMinecraftVersion,
+@@ -302,7 +302,7 @@
+ /// Vanilla wire format for `ByteBufCodecs.holderSet(Registries.ITEM)`:
+ ///   VarInt(0)     -> named tag reference (followed by `ResourceLocation`)
+ ///   VarInt(n + 1) -> direct list of n item IDs
+-fn write_ingredient_holderset(
++pub(super) fn write_ingredient_holderset(
+     write: &mut impl Write,
+     ingredient: &RecipeIngredientTypes,
+     version: JavaMinecraftVersion,
+@@ -907,7 +907,7 @@
+     Ok(())
+ }
+
+-fn write_dynamic_ingredient_holderset(
++pub(super) fn write_dynamic_ingredient_holderset(
+     write: &mut impl Write,
+     ingredient: &crate::codec::recipe::OwnedRecipeIngredient,
+     version: JavaMinecraftVersion,
+diff --git a/crates/pumpkin-protocol/src/java/client/play/update_recipes.rs b/crates/pumpkin-protocol/src/java/client/play/update_recipes.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/update_recipes.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/update_recipes.rs
+@@ -35,3 +35,162 @@
+         Ok(Self { raw_data })
+     }
+ }
++
++use std::collections::BTreeMap;
++use std::io::Write;
++
++use pumpkin_data::{
++    item::Item,
++    item_stack::ItemStack,
++    recipes::{RECIPES_STONECUTTING, StonecutterRecipe},
++};
++
++use super::recipe_book_add::{
++    write_dynamic_ingredient_holderset, write_ingredient_holderset, write_stack_slot_display,
++};
++use crate::VarInt;
++use crate::codec::recipe::{DynamicRecipe, OwnedStonecutterRecipe};
++
++#[derive(Clone, Copy)]
++pub enum StonecutterRecipeRef<'a> {
++    Vanilla(&'static StonecutterRecipe),
++    Dynamic(&'a OwnedStonecutterRecipe),
++}
++
++impl StonecutterRecipeRef<'_> {
++    pub fn matches(self, item: &Item) -> bool {
++        match self {
++            Self::Vanilla(recipe) => recipe.ingredient.match_item(item),
++            Self::Dynamic(recipe) => recipe.ingredient.match_item(item),
++        }
++    }
++
++    pub fn assemble(self) -> Option<ItemStack> {
++        match self {
++            Self::Vanilla(recipe) => {
++                let item = Item::from_registry_key(recipe.result.id)?;
++                let mut stack = ItemStack::new(recipe.result.count, item);
++                for (component, value) in recipe.result.components {
++                    stack.patch.push((*component, Some(value.clone_dyn())));
++                }
++                Some(stack)
++            }
++            Self::Dynamic(recipe) => recipe.result.to_item_stack(),
++        }
++    }
++}
++
++/// Java orders recipes by identifier path, then namespace. Both the packet and the menu
++/// must filter the same list in that order since the client only sends a button index.
++pub fn ordered_stonecutter_recipes(recipes: &[DynamicRecipe]) -> Vec<StonecutterRecipeRef<'_>> {
++    fn key(id: &str) -> (&str, &str) {
++        let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
++        (path, namespace)
++    }
++
++    let mut ordered: BTreeMap<_, _> = RECIPES_STONECUTTING
++        .iter()
++        .map(|recipe| (key(recipe.recipe_id), StonecutterRecipeRef::Vanilla(recipe)))
++        .collect();
++    for recipe in recipes.iter().rev() {
++        if let DynamicRecipe::Stonecutting(recipe) = recipe {
++            ordered.insert(
++                key(&recipe.recipe_id),
++                StonecutterRecipeRef::Dynamic(recipe),
++            );
++        }
++    }
++    ordered.into_values().collect()
++}
++
++#[java_packet(UPDATE_RECIPES)]
++pub struct CStonecutterRecipes<'a> {
++    pub recipes: &'a [DynamicRecipe],
++}
++
++impl ClientPacket for CStonecutterRecipes<'_> {
++    fn write_packet_data(
++        &self,
++        mut write: impl Write,
++        version: &JavaMinecraftVersion,
++    ) -> Result<(), WritingError> {
++        let recipes: Vec<_> = ordered_stonecutter_recipes(self.recipes)
++            .into_iter()
++            .filter_map(|recipe| Some((recipe, recipe.assemble()?)))
++            .collect();
++        // Recipe property sets are independent of the selectable stonecutter recipes.
++        write.write_var_int(&VarInt(0))?;
++        write.write_var_int(&VarInt(recipes.len() as i32))?;
++        for (recipe, result) in recipes {
++            match recipe {
++                StonecutterRecipeRef::Vanilla(recipe) => {
++                    write_ingredient_holderset(&mut write, &recipe.ingredient, *version)?;
++                }
++                StonecutterRecipeRef::Dynamic(recipe) => {
++                    write_dynamic_ingredient_holderset(&mut write, &recipe.ingredient, *version)?;
++                }
++            }
++            write_stack_slot_display(&mut write, result, *version)?;
++        }
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
++
++    #[test]
++    fn stonecutter_order_keeps_vanilla_choices_and_replaces_duplicate_ids() {
++        let recipe = |id: &str, input: &str, count| {
++            DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
++                recipe_id: id.into(),
++                group: None,
++                ingredient: OwnedRecipeIngredient::Simple(input.into()),
++                result: OwnedRecipeResult {
++                    item_id: "minecraft:smooth_stone".into(),
++                    count,
++                    stack: None,
++                },
++            })
++        };
++        let recipes = [
++            recipe(
++                "minecraft:cobblestone_slab_from_cobblestone_stonecutting",
++                "minecraft:stone",
++                4,
++            ),
++            recipe("a_mod:smooth_last", "minecraft:cobblestone", 2),
++            recipe("z_mod:a_smooth_first", "minecraft:cobblestone", 3),
++        ];
++        let ordered = ordered_stonecutter_recipes(&recipes);
++        let cobble: Vec<_> = ordered
++            .iter()
++            .copied()
++            .filter(|r| r.matches(&Item::COBBLESTONE))
++            .map(|r| {
++                let result = r.assemble().unwrap();
++                (result.item.registry_key, result.item_count)
++            })
++            .collect();
++        assert_eq!(
++            cobble,
++            [
++                ("smooth_stone", 3),
++                ("cobblestone_stairs", 1),
++                ("cobblestone_wall", 1),
++                ("smooth_stone", 2),
++            ]
++        );
++        assert!(
++            ordered
++                .into_iter()
++                .filter(|r| r.matches(&Item::STONE))
++                .any(|r| {
++                    let result = r.assemble().unwrap();
++                    result.item == &Item::SMOOTH_STONE && result.item_count == 4
++                })
++        );
++    }
++}
+diff --git a/tools/pumpkin-codegen/src/recipes.rs b/tools/pumpkin-codegen/src/recipes.rs
+--- a/tools/pumpkin-codegen/src/recipes.rs
++++ b/tools/pumpkin-codegen/src/recipes.rs
+@@ -247,8 +247,8 @@
+     result: RecipeResultStruct,
+ }
+
+-impl ToTokens for StonecuttingRecipeStruct {
+-    fn to_tokens(&self, tokens: &mut TokenStream) {
++impl StonecuttingRecipeStruct {
++    fn to_tokens_with_id(&self, tokens: &mut TokenStream, recipe_id: &str) {
+         let group = if let Some(group) = &self.group {
+             quote! { Some(#group) }
+         } else {
+@@ -259,6 +259,7 @@
+
+         tokens.extend(quote! {
+             StonecutterRecipe {
++                recipe_id: #recipe_id,
+                 group: #group,
+                 ingredient: #ingredient,
+                 result: #result,
+@@ -822,7 +823,9 @@
+                 cooking_recipes.push(smoking_token);
+             }
+             RecipeTypes::Stonecutting(recipe) => {
+-                stonecutting_recipes.push(recipe.to_token_stream());
++                let mut token = TokenStream::new();
++                recipe.to_tokens_with_id(&mut token, &recipe_id);
++                stonecutting_recipes.push(token);
+             }
+             RecipeTypes::CraftingDye(r) => {
+                 let target = r.target.to_token_stream();
+@@ -1115,6 +1118,7 @@
+
+         #[derive(Clone, Debug, Serialize)]
+         pub struct StonecutterRecipe {
++            pub recipe_id: &'static str,
+             pub group: Option<&'static str>,
+             pub ingredient: RecipeIngredientTypes,
+             pub result: RecipeResultStruct,

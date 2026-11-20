@@ -1317,6 +1317,12 @@ Martini’s Cooking and Smelting para 26.3 y 26.4 cargó el JAR original con 109
 
 El catálogo combina las recetas incorporadas y las de los JAR al cargar. Para recetas de cocción que comparten ingrediente, compara la ruta del identificador y después su namespace, igual que el registro de Minecraft Java 26.3. Un reemplazo por ID ocupa la entrada original. Martini’s añadió alternativas para la carne de res. Ambos servidores eligieron su receta de 50 ticks en la hoguera y la receta de Minecraft de 100 ticks con carbón en el ahumador. El guardado del ahumador registró el ID vanilla una sola vez. [Parche del catálogo](experiments/java-cooking-recipe-order.patch)
 
+### Cortapiedras desde JARs Fabric
+
+El host incorpora las recetas `minecraft:stonecutting` que declara el JAR y valida ingredientes, cantidades y componentes del resultado. El menú y su paquete Java 26.3 usan el mismo catálogo. Ordenan por ruta y namespace, aplican los reemplazos por ID y filtran por el ítem de entrada. El botón del cliente selecciona así la receta que muestra el menú. [Parche del host aislado](experiments/fabric-stonecutting-recipes.patch)
+
+Stonecuttable Smooth Stone 1.12 y Crafting Refinements Stonecutter Solutions 5.0 cargaron juntos 240 recetas y 236 avances desde sus JAR publicados. El cliente vio las mismas cinco opciones para adoquín, siete para tronco de roble sin corteza y una para piedra lisa en Fabric 26.3 y Pumpkin. Seleccionó y retiró una piedra lisa, cuatro tablones de roble y dos losas de piedra lisa. Los tablones y las losas siguieron en el inventario al volver a entrar. Pumpkin mostró el saludo de SimpleJoinMessages antes y después de reiniciar y reutilizó el módulo en caché con `PATH` vacío y sin JVM. [Comparador](../../benchmarks/stonecutter_recipes.py) · [Artefactos fijados](../../worldgen-artifacts.lock)
+
 ## Macros de funciones con NBT
 
 El lector acepta líneas de macro con parámetros `$(nombre)` y valida la sintaxis al descubrir el JAR. El host admite un compuesto directo o un compuesto leído de una entidad, un bloque o el almacenamiento de comandos. Una macro puede sustituir cadenas, números NBT finitos y matrices tipadas de bytes, enteros y long. El host verifica los argumentos y analiza los comandos expandidos antes de ejecutar el cuerpo de la función. Las listas y los compuestos como valores de sustitución quedan pendientes. [Parche del host aislado](experiments/fabric-function-macros.patch)

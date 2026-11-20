@@ -37,7 +37,10 @@ use pumpkin_core::block::entities::{
 use pumpkin_core::data::VanillaData;
 use pumpkin_core::data::datapack::{
     BuiltinDatapack, DatapackManager,
-    recipe_loader::{parse_builtin_cooking_recipe, parse_builtin_crafting_recipe},
+    recipe_loader::{
+        parse_builtin_cooking_recipe, parse_builtin_crafting_recipe,
+        parse_builtin_stonecutting_recipe,
+    },
 };
 use pumpkin_core::server::Server;
 use pumpkin_core::world::{BlockFlags, World};
@@ -738,9 +741,10 @@ async fn run() -> Result<()> {
         .map(|(id, (jar, definition))| {
             parse_builtin_crafting_recipe(id.clone(), &definition)
                 .or_else(|| parse_builtin_cooking_recipe(id.clone(), &definition))
+                .or_else(|| parse_builtin_stonecutting_recipe(id.clone(), &definition))
                 .ok_or_else(|| {
                     format!(
-                        "{}: recipe {id} fuera del contrato de fabricación y cocción",
+                        "{}: recipe {id} tipo de receta o datos fuera del contrato",
                         jar.display()
                     )
                 })
