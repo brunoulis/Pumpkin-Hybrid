@@ -99,10 +99,22 @@ pub struct NoiseSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aquifers: Option<AquiferDefinition>,
     pub spawn_target: Vec<BTreeMap<String, SpawnRange>>,
+    // The debug screen samples these separately from the terrain router.
+    #[serde(default, rename = "debug_functions", skip_serializing)]
+    _debug_functions: Vec<DebugFunction>,
     #[serde(default)]
     pub legacy_random_source: bool,
     #[serde(default)]
     pub disable_mob_generation: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DebugFunction {
+    #[serde(rename = "label")]
+    _label: String,
+    #[serde(rename = "function")]
+    _function: serde::de::IgnoredAny,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -992,6 +1004,29 @@ mod tests {
                     .contains(field)
             );
         }
+    }
+
+    #[test]
+    fn noise_debug_functions_do_not_change_the_world_fingerprint() {
+        let mut source = json!({
+            "sea_level":32, "default_block":"minecraft:netherrack", "default_fluid":"minecraft:lava",
+            "noise":{"min_y":0,"height":128}, "material_rule":"minecraft:nether",
+            "noise_router":{
+                "final_density":0, "chunk_surface_level":0, "temperature":0, "vegetation":0,
+                "continents":0, "erosion":0, "depth":0, "ridges":0
+            },
+            "spawn_target":[]
+        });
+        let registry = NoiseRegistry::default();
+        let base: NoiseSettings = serde_json::from_value(source.clone()).unwrap();
+        source["debug_functions"] = json!([{"label":"diagnostic", "function":0}]);
+        let debug: NoiseSettings = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(
+            base.compile(&registry).unwrap().fingerprint,
+            debug.compile(&registry).unwrap().fingerprint
+        );
+        source["debug_functions"][0]["label"] = json!(42);
+        assert!(serde_json::from_value::<NoiseSettings>(source).is_err());
     }
 
     #[test]
