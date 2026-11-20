@@ -77,6 +77,8 @@ Flat Bedrock 26.3.0.1 se instala copiando su JAR Fabric a `mods/`. El mismo lanz
 
 Cleaner Caves 1.1 se instala del mismo modo. Se verificó junto con Flat Bedrock y el plugin Bukkit FreshGreeting en un servidor nativo. [JAR publicado](https://modrinth.com/datapack/cleaner-caves/version/k6g0Zoxo) · [Prueba combinada](docs/hybrid/AOT.md#cleaner-caves-y-flat-bedrock-juntos)
 
+Para Amplified Nether 1.3.0, copia el JAR publicado a `mods/` de una instancia Fabric 26.3 y habilita el Nether con `allow_nether = true` en `pumpkin.toml`. `run-content-aot` aplica los ajustes al generar chunks nuevos del Nether. Conserva el JAR y la configuración al reabrir el mundo. La prueba usó FreshGreeting en `plugins/` y un cliente Fabric con el mismo JAR. [JAR publicado](https://modrinth.com/mod/amplified-nether/version/IYaFP7y8) · [Prueba y alcance](docs/hybrid/AOT.md#amplified-nether-desde-el-jar-publicado)
+
 El mismo contrato admite JAR Fabric que cambian la distribución de elementos vanilla en chunks nuevos mediante cadenas de cantidad, dispersión horizontal, rareza, altura y bioma. Comprueba el inventario con `check-content-aot`. [Formato admitido](docs/hybrid/AOT.md#reemplazo-de-generación-vanilla-desde-jars-fabric)
 
 El mismo arranque descubre JAR Fabric de datos con un tipo propio por dimensión y generación plana o basada en ajustes de ruido vanilla. Usa `execute in <namespace:dimensión> run tp <jugador> <x> <y> <z>` desde la consola para acceder a ellas. El cliente estándar recibe el registro de dimensiones del servidor. Para reabrir el mundo, conserva las definiciones de sus dimensiones. [Dimensiones planas](docs/hybrid/AOT.md#dimensiones-planas-desde-jars-fabric) · [Dimensiones por ruido](docs/hybrid/AOT.md#dimensiones-por-ruido-desde-jars-fabric)

@@ -912,6 +912,17 @@ Fabric 26.3 y Pumpkin generaron tres chunks del Nether con semilla 20261119. Se 
 
 Un cliente Fabric 26.3 con el JAR publicado entró en una copia del mundo reabierto de Pumpkin, recibió el saludo de FreshGreeting y visitó el Nether. El servidor confirmó la dimensión y ejecutó la despedida. En el servidor se reutilizó la caché nativa de FreshGreeting y se comprobó que el proceso no había cargado `libjvm` ni `libjli`.
 
+Otra instancia cargó juntos los JAR publicados de Amplified Nether 1.3.0 y Cleaner Caves 1.1 con FreshGreeting. En la muestra del Overworld, Cleaner Caves retiró 1.050 bloques de andesita, 917 de granito y 917 de diorita respecto a la ejecución con Amplified Nether solo. Se generaron también los tres chunks del Nether. Al reabrir la instancia con la caché de FreshGreeting y sin JVM, se conservó la muestra del Overworld y cambió un tipo de bloque en el Nether.
+
+### CPU y memoria durante la generación
+
+Se hicieron dos arranques desde mundos nuevos por motor, por turnos, con afinidad a las mismas cuatro CPU lógicas y sin clientes. La medición empezó cuando el servidor aceptó comandos y terminó al cargar los tres chunks del Nether y el control del Overworld. Fabric usó Java 25 con `-Xms384m -Xmx1200m -XX:ActiveProcessorCount=4`. El host de Pumpkin usó `opt-level=2` en `pumpkin-world` y `pumpkin-util` y la caché de FreshGreeting. El perfil de compilación del host incluye esas optimizaciones. La tabla presenta el promedio de las dos ejecuciones.
+
+| Motor | Tiempo transcurrido | Tiempo de CPU del proceso | RSS al terminar la carga |
+| --- | ---: | ---: | ---: |
+| Fabric 26.3 | 8,38 s | 29,24 s | 750,5 MiB |
+| Pumpkin Hybrid | 5,91 s | 15,58 s | 229,3 MiB |
+
 ## Metadatos de visores de mapas en JARs Fabric
 
 El lector acepta `data/c/worldgen/biome_colors.json` y `data/c/worldgen/structure_icons.json` junto a recursos de generación admitidos. Son metadatos de visores de mapas. El host deja ambos recursos en el JAR original y los omite al construir los registros del servidor. La prueba de descubrimiento comprueba ambas rutas y conserva el rechazo de recursos desconocidos y bytecode Java. [Convención de Minecraft Datapack Map](https://github.com/jacobsjo/mc-datapack-map/wiki/Biome-and-Structure-Metadata)
