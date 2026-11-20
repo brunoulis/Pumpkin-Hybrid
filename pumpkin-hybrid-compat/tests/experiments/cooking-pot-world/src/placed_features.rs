@@ -69,7 +69,7 @@ use pumpkin_world::{
                 HeightmapPlacementModifier, NoiseBasedCountPlacementModifier,
                 OffsetPlacementModifier, PlacedFeature, PlacedFeatureWrapper, PlacementModifier,
                 RarityFilterPlacementModifier, SquarePlacementModifier,
-                install_placed_feature_overrides,
+                SurfaceWaterDepthFilterPlacementModifier, install_placed_feature_overrides,
             },
         },
         height_provider::{
@@ -114,6 +114,11 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
         Placement::Biome {} => PlacementModifier::Biome(BiomePlacementModifier),
         Placement::Heightmap { heightmap } => {
             PlacementModifier::Heightmap(HeightmapPlacementModifier { heightmap })
+        }
+        Placement::SurfaceWaterDepthFilter { max_water_depth } => {
+            PlacementModifier::SurfaceWaterDepthFilter(SurfaceWaterDepthFilterPlacementModifier {
+                max_water_depth,
+            })
         }
         Placement::RarityFilter { chance } => {
             PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance })

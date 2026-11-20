@@ -243,6 +243,26 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_java_integer_range_for_surface_water_depth() {
+        for (kind, depth) in [
+            ("minecraft:surface_water_depth_filter", 0),
+            ("surface_water_depth_filter", i32::MIN),
+            ("surface_water_depth_filter", i32::MAX),
+        ] {
+            let modifier = serde_json::from_value(serde_json::json!({
+                "type": kind, "max_water_depth": depth
+            }))
+            .unwrap();
+            let mut placement = [modifier];
+            validate_placement(&mut placement).unwrap();
+            assert!(matches!(
+                placement[0],
+                Placement::SurfaceWaterDepthFilter { max_water_depth } if max_water_depth == depth
+            ));
+        }
+    }
+
+    #[test]
     fn reads_noise_settings_with_explicit_block_properties_above_the_metadata_limit() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("terrain.jar");
@@ -577,6 +597,11 @@ pub enum Placement {
     HeightRange { height: HeightRange },
     #[serde(rename = "minecraft:heightmap", alias = "heightmap")]
     Heightmap { heightmap: HeightMap },
+    #[serde(
+        rename = "minecraft:surface_water_depth_filter",
+        alias = "surface_water_depth_filter"
+    )]
+    SurfaceWaterDepthFilter { max_water_depth: i32 },
     #[serde(
         rename = "minecraft:block_predicate_filter",
         alias = "block_predicate_filter"
