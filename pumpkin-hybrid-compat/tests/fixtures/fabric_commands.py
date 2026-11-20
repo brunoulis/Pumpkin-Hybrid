@@ -359,9 +359,37 @@ public final class Client implements ClientModInitializer {
                 }))
 
 
-        for module, body in [
-            ("bound_commands", 'ctx.getSource().sendSystemMessage(Component.literal("Bound=" + (value * 2)));'),
-            ("receiver_command", 'ctx.getSource().sendSystemMessage(Component.literal(this.message()));'),
+        companion = root / "Companion.java"
+        companion.write_text("""
+package bound;
+import com.mojang.brigadier.CommandDispatcher;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+public final class Companion {
+    public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("forwardinfo").executes(ctx -> {
+            ctx.getSource().sendSystemMessage(Component.literal("Forwarded"));
+            return 7;
+        }));
+    }
+}
+""", encoding="utf-8")
+        subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
+                        "-classpath", classpath, "-d", root, companion], check=True)
+        direct = """
+        dispatcher.register(Commands.literal("boundvalue")
+            .then(Commands.argument("value", IntegerArgumentType.integer(-20, 20))
+                .executes(this::run)));
+"""
+        feedback = 'ctx.getSource().sendSystemMessage(Component.literal("Bound=" + (value * 2)));'
+        for module, registration, relay, body in [
+            ("bound_commands", direct, direct, feedback),
+            ("receiver_command", direct, direct,
+             'ctx.getSource().sendSystemMessage(Component.literal(this.message()));'),
+            ("forwarded_commands", "forward(dispatcher, registry, side);", direct, feedback),
+            ("foreign_dispatcher", "relay(new CommandDispatcher<>());", direct, feedback),
+            ("forward_cycle", "relay(dispatcher);", "relay(dispatcher);", feedback),
         ]:
             source = root / "Bound.java"
             source.write_text(f"""
@@ -383,9 +411,17 @@ public final class Bound implements DedicatedServerModInitializer {{
 
     private void register(CommandDispatcher<CommandSourceStack> dispatcher,
                           CommandBuildContext registry, Commands.CommandSelection side) {{
-        dispatcher.register(Commands.literal("boundvalue")
-            .then(Commands.argument("value", IntegerArgumentType.integer(-20, 20))
-                .executes(this::run)));
+        {registration}
+    }}
+
+    private void forward(CommandDispatcher<CommandSourceStack> dispatcher,
+                         CommandBuildContext registry, Commands.CommandSelection side) {{
+        Companion.register(dispatcher);
+        relay(dispatcher);
+    }}
+
+    private void relay(CommandDispatcher<CommandSourceStack> dispatcher) {{
+        {relay}
     }}
 
     private int run(CommandContext<CommandSourceStack> ctx) {{
@@ -400,9 +436,11 @@ public final class Bound implements DedicatedServerModInitializer {{
 }}
 """, encoding="utf-8")
             subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
-                            "-classpath", classpath, "-d", root, source], check=True)
+                            "-classpath", classpath + os.pathsep + str(root),
+                            "-d", root, source], check=True)
             with ZipFile(output / f"{module}.jar", "w") as jar:
                 jar.write(root / "bound/Bound.class", "bound/Bound.class")
+                jar.write(root / "bound/Companion.class", "bound/Companion.class")
                 jar.writestr("fabric.mod.json", json.dumps({
                     "schemaVersion": 1, "id": module, "version": "1.0",
                     "entrypoints": {"server": ["bound.Bound"]},

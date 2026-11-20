@@ -2035,6 +2035,49 @@ fn compiles_bound_callbacks_without_reading_the_receiver() {
 
 #[test]
 #[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+fn follows_registration_helpers_with_the_original_dispatcher() {
+    use super::fabric_command::{FabricEffect, prepare_fabric_commands};
+
+    let root = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    for warm in [false, true] {
+        let prepared =
+            prepare_fabric_commands(&root.join("forwarded_commands.jar"), cache.path()).unwrap();
+        let [info, bound] = prepared.as_slice() else {
+            panic!("expected one command per helper");
+        };
+        assert!(prepared.iter().all(|command| command.cache_hit == warm));
+        assert_eq!(info.identity.command, "forwardinfo");
+        assert_eq!(bound.identity.command, "boundvalue");
+        assert_eq!(info.module, bound.module);
+        assert_eq!(
+            info.run(&[]).unwrap(),
+            FabricEffect::Message {
+                message: "Forwarded".into(),
+                result: 7
+            }
+        );
+        let FabricEffect::Message { message, result } = bound.run(&[-6]).unwrap() else {
+            panic!("expected command feedback");
+        };
+        assert_eq!((&*message, result), ("Bound=-12", -2));
+    }
+    let rejected = tempfile::tempdir().unwrap();
+    for (jar, expected) in [
+        ("foreign_dispatcher", "bytecode @0"),
+        ("forward_cycle", "límite de llamadas de inicialización"),
+    ] {
+        let error = prepare_fabric_commands(&root.join(format!("{jar}.jar")), rejected.path())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(expected), "{jar}: {error}");
+        assert_eq!(fs::read_dir(rejected.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+#[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
 fn compiles_command_registration_from_static_jar_helpers() {
     use super::fabric_command::{FabricEffect, prepare_fabric_command};
     use std::borrow::Cow;

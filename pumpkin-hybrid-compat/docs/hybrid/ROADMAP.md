@@ -114,6 +114,7 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 - Ampliar Forge y NeoForge a más contratos y mods. Los Mixins, transformaciones de bytecode y mappings se validan por perfil. Ampliar Bukkit, Spigot y Paper por contratos observados.
 - Añadir despacho virtual, inicialización de clases, memoria gestionada, excepciones y bibliotecas Java según el corpus. Incorporar reflexión, monitores y carga dinámica con pruebas diferenciales propias.
 - El compilador admite referencias a métodos de instancia en el registro y la ejecución de comandos cuando puede eliminar el receptor tras validar sus usos. Se verificó un JAR de prueba frente a Fabric 26.3 con SimpleJoinMessages en la instancia nativa. [Callbacks ligados a una instancia](AOT.md#callbacks-fabric-ligados-a-una-instancia)
+- El compilador sigue los métodos de registro que reenvían el dispatcher original. El JAR de Saro’s Easy Fly llega a la construcción de `/fly` y se detiene en el predicado de permisos. [Registro delegado](AOT.md#registro-de-comandos-fabric-mediante-métodos-auxiliares)
 - Revisar extensiones sin soporte y emitir motivos accionables. Si se estudia un fallback JVM, documentar su coste y sus resultados por separado.
 
 ## 4. Consumo, rendimiento y publicación

@@ -49,6 +49,7 @@ const REGISTER_SIGNATURE: &str = concat!(
     "(Lcom/mojang/brigadier/CommandDispatcher;Lnet/minecraft/commands/CommandBuildContext;",
     "Lnet/minecraft/commands/Commands$CommandSelection;)V"
 );
+const DISPATCHER_SIGNATURE: &str = "(Lcom/mojang/brigadier/CommandDispatcher;)V";
 const BRIGADIER_CONTEXT: &str = "com/mojang/brigadier/context/CommandContext";
 const RUN_SIGNATURE: &str = "(Lcom/mojang/brigadier/context/CommandContext;)I";
 const BUILDER: &str = "com/mojang/brigadier/builder/LiteralArgumentBuilder";
@@ -627,18 +628,23 @@ impl<R: Read + Seek> RegistrationCompiler<'_, R> {
             .map_err(|error| format!("{path}: {error}").into())
     }
 
-    fn initializer(
-        &mut self,
-        class: &ClassFile<'_>,
-        name: &str,
-        static_method: bool,
-    ) -> Result<()> {
+    fn count_call(&mut self, class: &ClassFile<'_>, name: &str) -> Result<()> {
         self.remaining = self.remaining.checked_sub(1).ok_or_else(|| {
             format!(
                 "{}.{name}: límite de llamadas de inicialización excedido",
                 class.this_class
             )
         })?;
+        Ok(())
+    }
+
+    fn initializer(
+        &mut self,
+        class: &ClassFile<'_>,
+        name: &str,
+        static_method: bool,
+    ) -> Result<()> {
+        self.count_call(class, name)?;
         let body = method(
             class,
             name,
@@ -670,7 +676,7 @@ impl<R: Read + Seek> RegistrationCompiler<'_, R> {
                     "{}.{name}: bytecode @{offset}: se esperaba CommandRegistrationCallback.EVENT.register o un inicializador estático del JAR",
                     class.this_class
                 ))?;
-            self.register(class, register)?;
+            self.register(class, register, RegisterArguments::Callback)?;
             code = rest;
         }
         Ok(())
@@ -700,10 +706,16 @@ impl<R: Read + Seek> RegistrationCompiler<'_, R> {
         self.initializer(&class, target, true)
     }
 
-    fn register(&mut self, class: &ClassFile<'_>, target: CallbackTarget<'_>) -> Result<()> {
+    fn register(
+        &mut self,
+        class: &ClassFile<'_>,
+        target: CallbackTarget<'_>,
+        arguments: RegisterArguments,
+    ) -> Result<()> {
         let register = target.name;
         let name = &class.this_class;
-        let body = target.body(class, REGISTER_SIGNATURE, 3, 3)?;
+        self.count_call(class, register)?;
+        let body = target.body(class, arguments.descriptor(), 0, arguments.locals())?;
         let Some(((_, Opcode::Return), mut commands)) = opcodes(body).split_last() else {
             return Err(format!(
                 "{name}.{register}: se esperaba retorno del registro de Brigadier"
@@ -714,11 +726,18 @@ impl<R: Read + Seek> RegistrationCompiler<'_, R> {
             return Err(format!("{name}.{register}: no hay comandos de Brigadier").into());
         }
         while let Some((offset, _)) = commands.first() {
+            if let Some((call, rest)) =
+                registration_helper(class, target, arguments, body, commands)
+            {
+                self.register_helper(class, call)?;
+                commands = rest;
+                continue;
+            }
             let end = commands
                 .iter()
                 .position(|(_, op)| matches!(op, Opcode::Pop))
                 .ok_or_else(|| {
-                    format!("{name}.{register}: bytecode @{offset}: falta registro de Brigadier")
+                    format!("{name}.{register}: bytecode @{offset}: falta registro de Brigadier o delegación con el dispatcher original")
                 })?
                 + 1;
             let (command, tree) =
@@ -746,6 +765,107 @@ impl<R: Read + Seek> RegistrationCompiler<'_, R> {
         }
         Ok(())
     }
+
+    fn register_helper(&mut self, caller: &ClassFile<'_>, call: RegisterCall<'_>) -> Result<()> {
+        if call.owner == &*caller.this_class {
+            return self.register(caller, call.target, call.arguments);
+        }
+        let bytes = self.class_bytes(call.owner)?;
+        let class =
+            cafebabe::parse_class(&bytes).map_err(|error| format!("{}: {error}", call.owner))?;
+        verify_command_class(&class, call.owner, None)?;
+        if !class.methods.iter().any(|method| {
+            method.name == call.target.name
+                && method.descriptor.to_string() == call.arguments.descriptor()
+                && method
+                    .access_flags
+                    .contains(MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC)
+        }) {
+            return Err(format!(
+                "{}.{}: se requiere un método de registro estático público",
+                call.owner, call.target.name
+            )
+            .into());
+        }
+        self.register(&class, call.target, call.arguments)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RegisterArguments {
+    Callback,
+    Dispatcher,
+}
+
+impl RegisterArguments {
+    fn descriptor(self) -> &'static str {
+        match self {
+            Self::Callback => REGISTER_SIGNATURE,
+            Self::Dispatcher => DISPATCHER_SIGNATURE,
+        }
+    }
+
+    fn locals(self) -> u16 {
+        match self {
+            Self::Callback => 3,
+            Self::Dispatcher => 1,
+        }
+    }
+}
+
+struct RegisterCall<'a> {
+    owner: &'a str,
+    target: CallbackTarget<'a>,
+    arguments: RegisterArguments,
+}
+
+fn registration_helper<'a, 'bytes>(
+    class: &ClassFile<'_>,
+    caller: CallbackTarget<'_>,
+    available: RegisterArguments,
+    body: &CodeData<'_>,
+    code: &'a [Instruction<'bytes>],
+) -> Option<(RegisterCall<'a>, &'a [Instruction<'bytes>])> {
+    for arguments in [RegisterArguments::Dispatcher, RegisterArguments::Callback] {
+        if arguments.locals() > available.locals() {
+            continue;
+        }
+        for bound in [false, true] {
+            if bound && !caller.bound {
+                continue;
+            }
+            let first = u16::from(caller.bound && !bound);
+            let total = arguments.locals() + u16::from(bound);
+            if total > body.max_stack {
+                continue;
+            }
+            let Some(((_, opcode), rest)) = code
+                .get(usize::from(total)..)
+                .and_then(|code| code.split_first())
+            else {
+                continue;
+            };
+            let member = match opcode {
+                Opcode::Invokestatic(member) if !bound => member,
+                Opcode::Invokevirtual(member) | Opcode::Invokespecial(member)
+                    if bound && *member.class_name == *class.this_class =>
+                {
+                    member
+                }
+                _ => continue,
+            };
+            if member.name_and_type.descriptor == arguments.descriptor()
+                && !member.name_and_type.name.starts_with('<')
+                && valid_class_name(&member.class_name, '/')
+                && code[..usize::from(total)].iter().zip(first..first + total)
+                    .all(|((_, opcode), slot)| matches!(opcode, Opcode::Aload(actual) if *actual == slot))
+            {
+                let target = CallbackTarget { name: &member.name_and_type.name, bound };
+                return Some((RegisterCall { owner: &member.class_name, target, arguments }, rest));
+            }
+        }
+    }
+    None
 }
 
 fn translate_command(
@@ -927,7 +1047,8 @@ fn command_declaration<'a>(
         return Err(invalid(commands.first().map_or(0, |(offset, _)| *offset)).into());
     };
     let start = commands[0].0;
-    if *dispatcher != u16::from(target.bound)
+    if max_stack < 3
+        || *dispatcher != u16::from(target.bound)
         || !call(builder, COMMANDS, "literal", LITERAL_SIGNATURE)
         || !call(
             register,

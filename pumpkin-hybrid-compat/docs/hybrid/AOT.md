@@ -622,13 +622,15 @@ El compilador reconoce el receptor de una referencia de método en el registro d
 
 El JAR de prueba registra `/boundvalue` con referencias `this::register` y `this::run`. En Fabric 26.3 y Pumpkin, un cliente recibió `Bound=-12` y `Bound=36` para `-6` y `18`. Los retornos fueron `-2` y `22` en frío y tras reabrir. Pumpkin coexistió con SimpleJoinMessages y reutilizó ambos módulos nativos con `PATH` vacío y sin JVM. Una variante cuyo callback llama a un método del receptor se rechazó sin generar caché. [Generación de los JAR de prueba](../../tests/fixtures/fabric_commands.py)
 
-El JAR publicado de Saro’s Easy Fly supera la detección de la lambda de registro. Su callback delega en otro método de instancia pasando el dispatcher. Quedan esa delegación, los argumentos de texto y las operaciones sobre las capacidades de vuelo. [JAR publicado](https://modrinth.com/mod/saros-easy-fly/version/KpvwJ6cn)
-
 ### Registro de comandos Fabric mediante métodos auxiliares
 
-El compilador sigue llamadas estáticas `()V` desde los inicializadores y resuelve las clases en el mismo JAR. Las llamadas entre clases requieren un método público y las clases auxiliares deben carecer de `<clinit>`. El análisis admite 64 invocaciones por JAR contando los puntos de entrada. Las pruebas cubren el rechazo de recursión, efectos fuera del registro y clases ausentes.
+El compilador sigue llamadas estáticas `()V` desde los inicializadores y resuelve las clases en el mismo JAR. Desde el callback de registro también sigue llamadas que reenvían el dispatcher original. Pueden reenviar además el contexto de construcción y el entorno en su orden original. Las llamadas de instancia requieren el receptor del inicializador y un método de su misma clase. Las llamadas entre clases requieren un método estático público y las clases auxiliares deben carecer de `<clinit>`. El análisis admite 64 invocaciones por JAR contando los puntos de entrada y los callbacks de registro. Las pruebas cubren el rechazo de recursión, otro dispatcher, efectos fuera del registro y clases ausentes.
 
 Un JAR generado con `tests/fixtures/fabric_commands.py` delegó el registro a tres métodos estáticos en dos paquetes. `/delegatedinfo` devolvió 29 y mostró `Helper ready` en Fabric 26.3 y Pumpkin antes y después de reiniciar. Un cliente Fabric ejecutó el comando y `/playtime` en la instancia con Amplified Nether y FreshGreeting. El servidor nativo reutilizó los ELF con `PATH` vacío y sin `libjvm` ni `libjli`. Descargar el JAR de prueba retiró `/delegatedinfo` y conservó `/playtime`.
+
+Otro JAR de prueba reenvió el dispatcher a un método de instancia y a uno estático de otra clase. En Fabric 26.3 y Pumpkin, el cliente recibió `Forwarded` de `/forwardinfo` y los mensajes `Bound=-12` y `Bound=36` de `/boundvalue`. Los retornos coincidieron en 7, -2 y 22. Al reiniciar, Pumpkin reutilizó el ELF de los comandos y el de SimpleJoinMessages con `PATH` vacío y sin JVM. [Generación de los JAR de prueba](../../tests/fixtures/fabric_commands.py)
+
+El inventario leyó el JAR publicado de Saro’s Easy Fly, siguió la lambda y su llamada a `registerCommands` y rechazó el predicado de permisos en el offset 6. Quedan traducir ese predicado, los argumentos de texto y las operaciones sobre las capacidades de vuelo. [JAR publicado](https://modrinth.com/mod/saros-easy-fly/version/KpvwJ6cn)
 
 ### Comandos y generación en un mismo JAR Fabric
 
