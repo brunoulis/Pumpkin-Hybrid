@@ -410,13 +410,7 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
     {
         return Ok(None);
     }
-    for field in [
-        "mixins",
-        "jars",
-        "languageAdapters",
-        "accessWidener",
-        "classTweaker",
-    ] {
+    for field in ["jars", "languageAdapters", "accessWidener", "classTweaker"] {
         if metadata.get(field).is_some_and(|value| {
             !value.as_array().is_some_and(Vec::is_empty)
                 && !value.as_object().is_some_and(serde_json::Map::is_empty)
@@ -424,47 +418,52 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
             return Err(format!("fabric.mod.json: {field} fuera del contrato de comandos").into());
         }
     }
+    if let Some(mixins) = metadata.get("mixins") {
+        for mixin in mixins
+            .as_array()
+            .ok_or("fabric.mod.json: mixins debe ser una lista")?
+        {
+            if !mixin.as_object().is_some_and(|entry| entry.len() == 2)
+                || mixin["environment"] != "client"
+                || !mixin["config"]
+                    .as_str()
+                    .is_some_and(|path| !path.is_empty())
+            {
+                return Err(format!(
+                    "fabric.mod.json: mixin {} fuera del contrato de comandos",
+                    mixin["config"]
+                        .as_str()
+                        .or(mixin.as_str())
+                        .unwrap_or("<inválido>")
+                )
+                .into());
+            }
+        }
+    }
     if metadata["schemaVersion"] != 1
-        || !matches!(
-            metadata["environment"].as_str().unwrap_or("*"),
-            "*" | "server"
-        )
-        || points.len() != 1
+        || !metadata
+            .get("environment")
+            .is_none_or(|side| matches!(side.as_str(), Some("*" | "server")))
     {
-        return Err("fabric.mod.json: se requiere un único punto de entrada de servidor".into());
+        return Err("fabric.mod.json: se requiere un mod de servidor con schemaVersion 1".into());
     }
-    let (interface, initializer, entries) = if let Some(main) = points.get("main") {
-        ("net/fabricmc/api/ModInitializer", "onInitialize", main)
-    } else if let Some(server) = points.get("server") {
-        (
-            "net/fabricmc/api/DedicatedServerModInitializer",
-            "onInitializeServer",
-            server,
-        )
-    } else {
-        return Err("fabric.mod.json: se requiere entrypoints.main o entrypoints.server".into());
-    };
-    let Some([name]) = entries.as_array().map(Vec::as_slice) else {
-        return Err("fabric.mod.json: se requiere exactamente una clase de entrada".into());
-    };
-    let name = name
-        .as_str()
-        .ok_or("fabric.mod.json: entrypoint sin nombre de clase")?;
-    if !name.split('.').all(|segment| {
-        !segment.is_empty()
-            && segment
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
-    }) {
-        return Err(format!("fabric.mod.json: clase de entrada inválida {name:?}").into());
+    for phase in points.keys() {
+        if !matches!(phase.as_str(), "main" | "server" | "client") {
+            return Err(format!(
+                "fabric.mod.json: entrypoints.{phase} fuera del contrato de comandos"
+            )
+            .into());
+        }
     }
-    let name = name.replace('.', "/");
-    let entry = format!("{name}.class");
     if let Some(other) = archive.file_names().find(|path| {
         !path.ends_with('/')
-            && ((path.ends_with(".class") && *path != entry)
-                || path.ends_with(".jar")
-                || path.starts_with("data/"))
+            && (path.ends_with(".jar")
+                || path.starts_with("META-INF/versions/")
+                || path.starts_with("META-INF/services/")
+                || path.starts_with("data/")
+                || path
+                    .split_once('/')
+                    .is_some_and(|(_, tail)| tail.starts_with("data/")))
     }) {
         return Err(format!("{other}: recurso fuera del contrato de comandos Fabric").into());
     }
@@ -486,9 +485,59 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
         .filter(|value| !value.is_empty())
         .ok_or("fabric.mod.json: falta version")?
         .to_owned();
-    let bytes = bytecode::read_entry(&mut archive, &entry, 64 * 1024)?;
-    let class = cafebabe::parse_class(&bytes)?;
-    if *class.this_class != name
+    let mut translated = Vec::new();
+    let mut names = BTreeSet::new();
+    let mut entrypoints = BTreeSet::new();
+    for (phase, interface, initializer) in [
+        ("main", "net/fabricmc/api/ModInitializer", "onInitialize"),
+        (
+            "server",
+            "net/fabricmc/api/DedicatedServerModInitializer",
+            "onInitializeServer",
+        ),
+    ] {
+        let Some(entries) = points.get(phase) else {
+            continue;
+        };
+        let entries = entries
+            .as_array()
+            .ok_or_else(|| format!("fabric.mod.json: entrypoints.{phase} debe ser una lista"))?;
+        for entry in entries {
+            let binary_name = entry.as_str().filter(|name| {
+                name.split('.').all(|segment| {
+                    let mut chars = segment.bytes();
+                    let first = |ch: u8| ch.is_ascii_alphabetic() || matches!(ch, b'_' | b'$');
+                    chars.next().is_some_and(first)
+                        && chars.all(|ch| first(ch) || ch.is_ascii_digit())
+                })
+            }).ok_or_else(|| format!("fabric.mod.json: entrypoints.{phase} requiere un nombre de clase sin adaptador"))?;
+            if entrypoints.len() >= 32 || !entrypoints.insert(binary_name) {
+                return Err(format!("fabric.mod.json: entrypoint {binary_name} duplicado o límite de 32 clases excedido").into());
+            }
+            let name = binary_name.replace('.', "/");
+            let bytes = bytecode::read_entry(&mut archive, &format!("{name}.class"), 64 * 1024)
+                .map_err(|error| format!("{name}: {error}"))?;
+            let class =
+                cafebabe::parse_class(&bytes).map_err(|error| format!("{name}: {error}"))?;
+            verify_entrypoint(&class, &name, interface)?;
+            translate_entrypoint(
+                &class,
+                initializer,
+                &id,
+                &version,
+                &mut names,
+                &mut translated,
+            )?;
+        }
+    }
+    if entrypoints.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(translated))
+}
+
+fn verify_entrypoint(class: &ClassFile<'_>, name: &str, interface: &str) -> Result<()> {
+    if &*class.this_class != name
         || class.super_class.as_deref() != Some("java/lang/Object")
         || !matches!(class.interfaces.as_slice(), [only] if &**only == interface)
         || !class.fields.iter().all(|field| {
@@ -510,16 +559,26 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
     {
         return Err(format!("{name}: clase de entrada fuera del contrato de comandos").into());
     }
-    let code = opcodes(method(&class, "<init>", "()V", false, 1, 1)?);
+    let code = opcodes(method(class, "<init>", "()V", false, 1, 1)?);
     if !matches!(code, [(_, Opcode::Aload(0)), (_, Opcode::Invokespecial(member)), (_, Opcode::Return)]
         if call(member, "java/lang/Object", "<init>", "()V"))
     {
         return Err(format!("{name}.<init>: constructor fuera del contrato").into());
     }
-    let mut translated = Vec::new();
-    let mut names = BTreeSet::new();
-    for register in registrations(&class, initializer)? {
-        let body = method(&class, register, REGISTER_SIGNATURE, true, 3, 3)?;
+    Ok(())
+}
+
+fn translate_entrypoint(
+    class: &ClassFile<'_>,
+    initializer: &str,
+    id: &str,
+    version: &str,
+    names: &mut BTreeSet<String>,
+    translated: &mut Vec<Translation>,
+) -> Result<()> {
+    let name = &class.this_class;
+    for register in registrations(class, initializer)? {
+        let body = method(class, register, REGISTER_SIGNATURE, true, 3, 3)?;
         let Some(((_, Opcode::Return), mut commands)) = opcodes(body).split_last() else {
             return Err(format!(
                 "{name}.{register}: se esperaba retorno del registro de Brigadier"
@@ -538,8 +597,8 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
                 })?
                 + 1;
             let (command, tree) =
-                command_declaration(&class, register, &commands[..end], body.max_stack)?;
-            if !names.insert(command) {
+                command_declaration(class, register, &commands[..end], body.max_stack)?;
+            if !names.insert(command.to_owned()) {
                 return Err(format!(
                     "{name}.{register}: bytecode @{offset}: comando /{command} duplicado",
                 )
@@ -549,9 +608,9 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
             tree.collect_callbacks(&mut Vec::new(), &mut callbacks);
             for (path, execute) in callbacks {
                 translated.push(translate_command(
-                    &class,
-                    &id,
-                    &version,
+                    class,
+                    id,
+                    version,
                     command,
                     tree.step.permission_level.unwrap_or(0),
                     path,
@@ -561,7 +620,7 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
             commands = &commands[end..];
         }
     }
-    Ok(Some(translated))
+    Ok(())
 }
 
 fn translate_command(

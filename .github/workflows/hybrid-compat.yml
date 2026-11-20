@@ -97,6 +97,11 @@ jobs:
           curl --fail --silent --show-error --location --retry 2 --max-time 180 \
             --proto '=https' --proto-redir '=https' --output "$PUMPKIN_FABRIC_PLAYTIME_JAR" "$url"
           printf '%s  %s\n' "$checksum" "$PUMPKIN_FABRIC_PLAYTIME_JAR" | sha256sum --check --strict
+          read -r role path checksum url < <(awk '$1 == "fields"' worldgen-artifacts.lock)
+          export PUMPKIN_FABRIC_FIELDS_JAR="$RUNNER_TEMP/$path"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+            --proto '=https' --proto-redir '=https' --output "$PUMPKIN_FABRIC_FIELDS_JAR" "$url"
+          printf '%s  %s\n' "$checksum" "$PUMPKIN_FABRIC_FIELDS_JAR" | sha256sum --check --strict
           export PUMPKIN_AOT_TEST_JAR="$(artifact_path mod aot-artifacts.lock)"
           export PUMPKIN_AOT_BUKKIT_JAR="$(artifact_path plugin aot-artifacts.lock)"
           export PUMPKIN_AOT_DISCOVERED_BUKKIT_JAR="$RUNNER_TEMP/$(basename "$(artifact_path announcements content-artifacts.lock)")"

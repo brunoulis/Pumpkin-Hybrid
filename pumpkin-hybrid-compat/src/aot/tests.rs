@@ -1961,6 +1961,50 @@ fn compiles_brigadier_tree_callbacks_from_one_jar() {
 }
 
 #[test]
+#[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+fn compiles_common_and_dedicated_entrypoints_in_one_module() {
+    use super::fabric_command::{FabricEffect, prepare_fabric_commands};
+    use std::borrow::Cow;
+
+    let root = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    for (jar, diagnostic) in [
+        ("split_duplicate", "comando /commonentry duplicado"),
+        ("split_bad_class", "split/Client: clase de entrada"),
+        ("split_unknown", "entrypoints.custom"),
+        ("split_server_mixin", "server.mixins.json"),
+    ] {
+        let error = prepare_fabric_commands(&root.join(format!("{jar}.jar")), cache.path())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(diagnostic), "{jar}: {error}");
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+    for warm in [false, true] {
+        let commands =
+            prepare_fabric_commands(&root.join("split_entries.jar"), cache.path()).unwrap();
+        assert_eq!(commands.len(), 3);
+        for (command, (name, message, result)) in commands.iter().zip([
+            ("commonentry", "Entry:Common", 21),
+            ("extraentry", "Entry:CommonExtra", 22),
+            ("dedicatedentry", "Entry:Dedicated", 23),
+        ]) {
+            assert_eq!(command.identity.command, name);
+            assert_eq!(command.module, commands[0].module);
+            assert_eq!(command.cache_hit, warm);
+            assert_eq!(
+                command.run(&[]).unwrap(),
+                FabricEffect::Message {
+                    message: Cow::Borrowed(message),
+                    result,
+                }
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR to the original Random Items Command Forge 1.1 JAR"]
 fn forge_random_item_draws_match_java_random() {
     use super::random_item::{JavaRandom, prepare_random_item};

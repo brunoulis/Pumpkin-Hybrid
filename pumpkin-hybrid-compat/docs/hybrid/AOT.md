@@ -558,7 +558,7 @@ En Pumpkin, un cliente estándar Minecraft 26.3 entró en un mundo nuevo con Clu
 
 ### Comandos Fabric reconocidos por bytecode
 
-El lanzador descubre el punto de entrada de un JAR Fabric de servidor a partir de `fabric.mod.json` y valida sus dependencias. El compilador sigue la llamada a `CommandRegistrationCallback.EVENT.register`, resuelve las referencias de `LambdaMetafactory` y lee el comando Brigadier y su callback. Admite registros de comandos literales en una sola clase. Cada ruta puede declarar hasta 16 argumentos enteros con límites validados, niveles de permiso de Minecraft y un callback estático sin capturas.
+El lanzador descubre los puntos de entrada de un JAR Fabric de servidor a partir de `fabric.mod.json` y valida sus dependencias. El compilador sigue la llamada a `CommandRegistrationCallback.EVENT.register`, resuelve las referencias de `LambdaMetafactory` y lee el comando Brigadier y su callback. Admite registros de comandos literales en las clases de entrada de `main` y `server`. Cada ruta puede declarar hasta 16 argumentos enteros con límites validados, niveles de permiso de Minecraft y un callback estático sin capturas.
 
 Cranelift emite el callback y sus datos en un ELF. El callback puede traducir expresiones lineales que usan locales, constantes, sumas, restas, multiplicaciones, negación y operaciones bit a bit de enteros de 32 bits. El host usa su resultado entero y envía al emisor un mensaje literal o un texto con un entero interpolado. La CI compila las clases de prueba contra Minecraft Java 26.3, Fabric Loader 0.20.1 y Fabric API 0.166.2+26.3. Comprueba el descubrimiento con nombres de archivo distintos, el retorno y la caché. Las variantes con una llamada adicional a `System.out.println` o con una lectura de un argumento que el comando no declaró se rechazan durante el análisis del bytecode. [Generador de pruebas](../../tests/fixtures/fabric_commands.py) · [Compilador](../../src/aot/fabric_command.rs)
 
@@ -599,6 +599,14 @@ El JAR de prueba `command_tree` registró una raíz ejecutable y tres ramas. Fab
 Un cliente Fabric 26.3 ejecutó `info` y `calc -2 3` sin permisos de operador. La rama `place` dejó el bloque intacto antes de conceder esos permisos y colocó la esmeralda al repetirla. En la misma sesión, Amplified Nether y Simple Playtime Command se cargaron desde sus JAR publicados y FreshGreeting emitió sus saludos de entrada y salida.
 
 La prueba del compilador cubre ramas y callbacks duplicados, ramas sin callback, acceso a argumentos de otra ruta y más de un argumento hermano. El perfil cuenta cada raíz una sola vez y rechaza colisiones entre JAR. El contrato actual admite un argumento hijo por nodo, literales hermanos y los niveles de permiso de Minecraft. La prioridad entre argumentos hermanos y otros tipos de argumentos quedan pendientes.
+
+### Varios puntos de entrada Fabric
+
+El lector verifica los inicializadores de `main` y `server` en el orden de Fabric Loader. Admite hasta 32 clases de servidor y comprueba la interfaz de cada una. Los puntos de entrada `client` y los Mixins declarados explícitamente para ese lado quedan fuera del arranque dedicado. Cada callback válido se traduce a una función del mismo ELF del JAR. El lanzador rechaza fases personalizadas, Mixins activos en servidor y comandos duplicados entre clases antes de instalar el módulo.
+
+El JAR de prueba declaró dos inicializadores comunes, uno dedicado y uno de cliente. Fabric 26.3 y Pumpkin devolvieron 21, 22 y 23 para `/commonentry`, `/extraentry` y `/dedicatedentry`, antes y después de reiniciar. El inicializador de cliente emitía un mensaje que no apareció en los registros de ninguno de los servidores. En Pumpkin, descargar el JAR retiró los tres comandos y dejó activo `/playtime`. El servidor reutilizó un ELF por extensión con bytecode, con `PATH` vacío y sin JVM. En esa instancia se cargaron Amplified Nether, Simple Playtime Command y FreshGreeting junto al JAR de prueba.
+
+Tras reabrir el mundo de Pumpkin, un cliente Fabric ejecutó los tres comandos y `/playtime`, y FreshGreeting emitió el saludo y la despedida.
 
 ### Simple Playtime Command desde el JAR publicado
 

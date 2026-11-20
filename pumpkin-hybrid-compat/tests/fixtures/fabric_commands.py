@@ -295,5 +295,69 @@ public final class Tree implements ModInitializer {{
                 }))
 
 
+        classes = {}
+        for cls, base, callback, command, result in [
+            ("Common", "ModInitializer", "onInitialize", "commonentry", 21),
+            ("CommonExtra", "ModInitializer", "onInitialize", "extraentry", 22),
+            ("Dedicated", "DedicatedServerModInitializer", "onInitializeServer", "dedicatedentry", 23),
+            ("Duplicate", "DedicatedServerModInitializer", "onInitializeServer", "commonentry", 24),
+        ]:
+            source = root / f"{cls}.java"
+            source.write_text(f"""
+package split;
+import net.fabricmc.api.{base};
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+
+public final class {cls} implements {base} {{
+    public void {callback}() {{
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
+            dispatcher.register(Commands.literal("{command}").executes(ctx -> {{
+                ctx.getSource().sendSystemMessage(Component.literal("Entry:{cls}"));
+                return {result};
+            }})));
+    }}
+}}
+""", encoding="utf-8")
+            subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
+                            "-classpath", classpath, "-d", root, source], check=True)
+            classes[cls] = root / f"split/{cls}.class"
+        source = root / "Client.java"
+        source.write_text("""
+package split;
+import net.fabricmc.api.ClientModInitializer;
+public final class Client implements ClientModInitializer {
+    public void onInitializeClient() {
+        System.out.println("Client entrypoint invoked");
+    }
+}
+""", encoding="utf-8")
+        subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
+                        "-classpath", classpath, "-d", root, source], check=True)
+        classes["Client"] = root / "split/Client.class"
+        for module, dedicated, extra_phase, mixins in [
+            ("split_entries", "Dedicated", {}, [{"config": "client.mixins.json", "environment": "client"}]),
+            ("split_duplicate", "Duplicate", {}, []),
+            ("split_bad_class", "Client", {}, []),
+            ("split_unknown", "Dedicated", {"custom": ["split.Client"]}, []),
+            ("split_server_mixin", "Dedicated", {}, [{"config": "server.mixins.json", "environment": "server"}]),
+        ]:
+            with ZipFile(output / f"{module}.jar", "w") as jar:
+                for cls, path in classes.items():
+                    jar.write(path, f"split/{cls}.class")
+                jar.writestr("client.mixins.json", '{"required":true,"package":"split","client":[]}')
+                jar.writestr("server.mixins.json", '{"required":true,"package":"split","server":["Plugin"]}')
+                jar.writestr("fabric.mod.json", json.dumps({
+                    "schemaVersion": 1, "id": module, "version": "1.0",
+                    "entrypoints": {"main": ["split.Common", "split.CommonExtra"],
+                                    "client": ["split.Client"], "server": [f"split.{dedicated}"],
+                                    **extra_phase},
+                    "mixins": mixins,
+                    "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
+                                "fabric-command-api-v2": "*"},
+                }))
+
+
 if __name__ == "__main__":
     main(*map(Path, sys.argv[1:]))
