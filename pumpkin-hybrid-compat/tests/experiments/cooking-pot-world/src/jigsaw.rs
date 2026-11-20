@@ -7,14 +7,18 @@ use std::{
 use pumpkin_data::{Block, processor_list::StaticProcessorList};
 use pumpkin_hybrid_compat::{
     Result,
-    worldgen::jigsaw_resources::{
-        FabricProcessor, FabricProcessorList, FabricTemplatePool, PoolElement as Definition,
-        ProcessorPredicate, Projection, TemplateElement,
+    worldgen::{
+        jigsaw_resources::{
+            FabricProcessor, FabricProcessorList, FabricTemplatePool, PoolElement as Definition,
+            ProcessorPredicate, Projection, TemplateElement,
+        },
+        jigsaw_structure::LiquidSettings,
     },
 };
 use pumpkin_world::generation::structure::{
-    structures::jigsaw::{
-        JigsawProjection, PoolElement, PoolElementKind, ProcessorListRef, TemplatePool,
+    structures::{
+        jigsaw::{JigsawProjection, PoolElement, PoolElementKind, ProcessorListRef, TemplatePool},
+        jigsaw_placement::LiquidSettings as EngineLiquidSettings,
     },
     template::{
         StructureProcessor, all_template_names,
@@ -147,6 +151,12 @@ fn single(
             resolved_template: None,
             processors: ProcessorListRef::Named(element.processors),
             legacy,
+            liquid_override: element
+                .override_liquid_settings
+                .map(|settings| match settings {
+                    LiquidSettings::ApplyWaterlogging => EngineLiquidSettings::ApplyWaterlog,
+                    LiquidSettings::IgnoreWaterlogging => EngineLiquidSettings::IgnoreWaterlogDone,
+                }),
         },
         match element.projection {
             Projection::Rigid => JigsawProjection::Rigid,

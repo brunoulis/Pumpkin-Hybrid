@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use super::{MaterialBlock, density::resource_id};
+use super::{MaterialBlock, density::resource_id, jigsaw_structure::LiquidSettings};
 use crate::Result;
 
 #[derive(Deserialize)]
@@ -112,6 +112,7 @@ pub struct TemplateElement {
     pub projection: Projection,
     pub location: String,
     pub processors: String,
+    pub override_liquid_settings: Option<LiquidSettings>,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +153,38 @@ impl FabricTemplatePool {
                 visit("structure_template", &element.location);
                 visit("processor_list", &element.processors);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_liquid_overrides_for_both_single_pool_elements() {
+        for kind in [
+            "minecraft:single_pool_element",
+            "minecraft:legacy_single_pool_element",
+        ] {
+            let mut pool = json!({
+                "fallback": "minecraft:empty",
+                "elements": [{"weight": 1, "element": {
+                    "element_type": kind,
+                    "location": "example:slab",
+                    "projection": "rigid",
+                    "processors": "minecraft:empty"
+                }}]
+            });
+            let element = &mut pool["elements"][0]["element"];
+            for setting in ["apply_waterlogging", "ignore_waterlogging"] {
+                let mut with_setting = element.clone();
+                with_setting["override_liquid_settings"] = json!(setting);
+                let _ = serde_json::from_value::<PoolElement>(with_setting).unwrap();
+            }
+            element["override_liquid_settings"] = json!("unknown");
+            assert!(serde_json::from_value::<FabricTemplatePool>(pool).is_err());
         }
     }
 }

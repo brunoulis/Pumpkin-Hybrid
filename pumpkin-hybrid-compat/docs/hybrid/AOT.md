@@ -1129,7 +1129,7 @@ Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR 
 
 El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots`, los registros temporales, los atributos de los biomas y las tres configuraciones de árboles probadas. El lector admite los 16.457 bytes de `data/dream_shelter/worldgen/material_rule/dreaming/surface.json` con un límite de 64 KiB por regla descomprimida.
 
-Los ajustes de ruido admiten el campo opcional `debug_functions` como metadatos. Fabric lo utiliza para mostrar muestras de densidad en la pantalla de depuración. Pumpkin conserva la misma huella de generación al cambiar esos metadatos y su pantalla de depuración aún carece de esas muestras. El inventario del JAR publicado supera los ajustes de las islas flotantes y las reglas de colocación probadas, entre ellas `dimension_origin`. El siguiente rechazo es `override_liquid_settings` en `worldgen/template_pool/cloud.json`. La evaluación de la regla de superficie y el arranque de la dimensión completa siguen pendientes.
+Los ajustes de ruido admiten el campo opcional `debug_functions` como metadatos. Fabric lo utiliza para mostrar muestras de densidad en la pantalla de depuración. Pumpkin conserva la misma huella de generación al cambiar esos metadatos y su pantalla de depuración aún carece de esas muestras. El inventario del JAR publicado supera los ajustes de las islas flotantes, las reglas de colocación probadas y el anegado de los elementos jigsaw. El siguiente rechazo es `error_message` en la regla de camas del tipo de dimensión `dreaming.json`. La evaluación de la regla de superficie y el arranque de la dimensión completa siguen pendientes.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
@@ -1388,6 +1388,8 @@ El adaptador transmite `apply_waterlogging` e `ignore_waterlogging` al generador
 
 En la prueba con semilla 881, un JAR instaló una plantilla con una losa de roble en tres dimensiones inundadas. Fabric 26.3 y Pumpkin colocaron seis losas en las mismas coordenadas de cada dimensión. Las losas con `apply_waterlogging` y las del perfil por defecto conservaron `waterlogged=true`. Las de `ignore_waterlogging` conservaron `waterlogged=false`. Se compararon 108 chunks al arrancar y tras reiniciar con SimpleJoinMessages en caché y sin JVM en Pumpkin.
 
+El [parche del host aislado](experiments/fabric-jigsaw-liquid-overrides.patch) permite que un elemento individual, incluido el formato antiguo, sustituya el ajuste de su estructura con `override_liquid_settings`. El ensayo usó el pool intacto `dream_shelter:cloud` de The Dreaming Realm 1.4.1, con SHA-256 `b726bb815db148e74d2c974b8c74c37235d8213162165430b24da60ab6f3db4f`, y una plantilla de prueba con losas. Los 18 bloques de los tres casos coincidieron en posición y estado con Fabric 26.3 antes y después de reiniciar. Se comprobó la precedencia en ambos sentidos y el valor heredado cuando el elemento omite el campo.
+
 ### Anillos concéntricos de estructuras Fabric
 
 El [parche del host aislado](experiments/fabric-concentric-rings.patch) conserva las posiciones por conjunto y dimensión. La búsqueda usa los biomas preferidos declarados en el JAR y el muestreador de la dimensión. Para los conjuntos añadidos, `/locate structure` comprueba si la estructura se puede generar en cada posición candidata.
@@ -1398,7 +1400,9 @@ Con semilla 881 se cargaron juntos los JSON intactos de `island_hint1` y `island
 
 El cargador admite `dimension_origin` como tipo de colocación. El [parche del host aislado](experiments/fabric-dimension-origin.patch) conecta esa variante al generador de ruido. Usa el chunk inicial que obtiene del muestreador de aparición de Pumpkin cuando los ajustes nativos definen objetivos de aparición. Con la lista vacía, el origen es el chunk `(0, 0)`.
 
-Se probó el conjunto intacto `data/dream_shelter/worldgen/structure_set/main_island.json` de The Dreaming Realm, con SHA-256 `51eb0ad255283a1be2c022aa6dfe104ced50e664f10ac2736bd920c0c7593413`. El JAR de prueba empleó una losa anegada para aislar la colocación. Fabric 26.3 y Pumpkin generaron la losa en `(0, 89, 0)` y los dos controles con biomas distintos quedaron vacíos. Se compararon 108 chunks al arrancar y al reabrir con SimpleJoinMessages en caché y sin JVM en Pumpkin. Quedan las estructuras originales, la generación en la dimensión plana de Purgatorio y la comparación de objetivos de aparición no vacíos.
+Se probó el conjunto intacto `data/dream_shelter/worldgen/structure_set/main_island.json` de The Dreaming Realm, con SHA-256 `51eb0ad255283a1be2c022aa6dfe104ced50e664f10ac2736bd920c0c7593413`. El JAR de prueba empleó una losa anegada para aislar la colocación. Fabric 26.3 y Pumpkin generaron la losa en `(0, 89, 0)` y los dos controles con biomas distintos quedaron vacíos. Se compararon 108 chunks al arrancar y al reabrir con SimpleJoinMessages en caché y sin JVM en Pumpkin.
+
+Después se cargaron el conjunto, la estructura, el pool y la plantilla NBT originales de la isla principal dentro de una dimensión de prueba. En los 36 chunks examinados se compararon posiciones y estados de losas de toba, bloques de hierro y barreras. Los 108 bloques de la muestra coincidieron con el límite en Y=127. Al ampliar la altura de la dimensión aparecieron 109 bloques coincidentes, incluida la barrera adicional en Y=128. Cada muestra conservó las posiciones y estados tras reiniciar. Quedan la comprobación de todos los bloques y entidades de la isla, la generación en la dimensión plana de Purgatorio y la comparación con objetivos de aparición no vacíos.
 
 ## Vetas y reemplazos en JARs Fabric
 

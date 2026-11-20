@@ -1,0 +1,200 @@
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -95,6 +95,7 @@
+         resolved_template: Option<Arc<StructureTemplate>>,
+         processors: ProcessorListRef,
+         legacy: bool,
++        liquid_override: Option<LiquidSettings>,
+     },
+     List(Vec<Self>),
+     Feature(pumpkin_data::placed_feature::PlacedFeature),
+@@ -129,12 +130,14 @@
+         location: String,
+         processors: RawProcessorList,
+         projection: RawProjection,
++        override_liquid_settings: Option<LiquidSettings>,
+     },
+     #[serde(rename = "minecraft:legacy_single_pool_element")]
+     LegacySingle {
+         location: String,
+         processors: RawProcessorList,
+         projection: RawProjection,
++        override_liquid_settings: Option<LiquidSettings>,
+     },
+     #[serde(rename = "minecraft:list_pool_element")]
+     List {
+@@ -177,6 +180,7 @@
+         processors: RawProcessorList,
+         projection: RawProjection,
+         legacy: bool,
++        liquid_override: Option<LiquidSettings>,
+     ) -> (PoolElementKind, JigsawProjection) {
+         let processors = match processors {
+             RawProcessorList::Named(name) => ProcessorListRef::Named(name),
+@@ -192,6 +196,7 @@
+                 resolved_template,
+                 processors,
+                 legacy,
++                liquid_override,
+             },
+             projection.into(),
+         )
+@@ -204,12 +209,26 @@
+                 location,
+                 processors,
+                 projection,
+-            } => Some(Self::single(location, processors, projection, false)),
++                override_liquid_settings,
++            } => Some(Self::single(
++                location,
++                processors,
++                projection,
++                false,
++                override_liquid_settings,
++            )),
+             Self::LegacySingle {
+                 location,
+                 processors,
+                 projection,
+-            } => Some(Self::single(location, processors, projection, true)),
++                override_liquid_settings,
++            } => Some(Self::single(
++                location,
++                processors,
++                projection,
++                true,
++                override_liquid_settings,
++            )),
+             Self::List {
+                 elements,
+                 projection,
+@@ -260,11 +279,23 @@
+
+     pub fn for_each_template(
+         &self,
+-        mut consumer: impl FnMut(&str, &ProcessorListRef, bool, Arc<StructureTemplate>),
++        mut consumer: impl FnMut(
++            &str,
++            &ProcessorListRef,
++            bool,
++            Option<LiquidSettings>,
++            Arc<StructureTemplate>,
++        ),
+     ) {
+         fn visit(
+             kind: &PoolElementKind,
+-            consumer: &mut impl FnMut(&str, &ProcessorListRef, bool, Arc<StructureTemplate>),
++            consumer: &mut impl FnMut(
++                &str,
++                &ProcessorListRef,
++                bool,
++                Option<LiquidSettings>,
++                Arc<StructureTemplate>,
++            ),
+         ) {
+             match kind {
+                 PoolElementKind::Single {
+@@ -272,13 +303,20 @@
+                     resolved_template,
+                     processors,
+                     legacy,
++                    liquid_override,
+                 } => {
+                     let st = resolved_template.as_ref().map_or_else(
+                         || crate::generation::structure::template::get_template(template),
+                         |structure_template| Some(Arc::clone(structure_template)),
+                     );
+                     if let Some(structure_template) = st {
+-                        consumer(template, processors, *legacy, structure_template);
++                        consumer(
++                            template,
++                            processors,
++                            *legacy,
++                            *liquid_override,
++                            structure_template,
++                        );
+                     }
+                 }
+                 PoolElementKind::List(elements) => {
+@@ -567,6 +605,7 @@
+                     resolved_template: None,
+                     processors: proc_ref,
+                     legacy: *legacy,
++                    liquid_override: None,
+                 }
+             }
+             pumpkin_data::template_pool::StaticPoolElementKind::List(elements) => {
+@@ -823,8 +862,8 @@
+         let origin =
+             pumpkin_util::math::vector3::Vector3::new(self.pos.0.x, self.pos.0.y, self.pos.0.z);
+
+-        self.element
+-            .for_each_template(|_name, processor_list, legacy, template| {
++        self.element.for_each_template(
++            |_name, processor_list, legacy, liquid_override, template| {
+                 let corner = self.rotation.rotate_offset(
+                     template.size.x.saturating_sub(1),
+                     template.size.z.saturating_sub(1),
+@@ -847,7 +886,8 @@
+                     (0, 0),
+                     self.rotation,
+                     legacy,
+-                    self.liquid_settings == LiquidSettings::ApplyWaterlog,
++                    liquid_override.unwrap_or(self.liquid_settings)
++                        == LiquidSettings::ApplyWaterlog,
+                     processors.as_ref(),
+                     Some(chunk_box),
+                 );
+@@ -858,7 +898,8 @@
+                     self.rotation,
+                     chunk_box,
+                 );
+-            });
++            },
++        );
+
+         if let Some(feature) = self.element.feature()
+             && let Some(placed_feature) =
+@@ -885,7 +926,7 @@
+
+     piece
+         .element
+-        .for_each_template(|_name, processor_list, legacy, template| {
++        .for_each_template(|_name, processor_list, legacy, liquid_override, template| {
+             let corner = piece.rotation.rotate_offset(
+                 template.size.x.saturating_sub(1),
+                 template.size.z.saturating_sub(1),
+@@ -908,7 +949,7 @@
+                 (0, 0),
+                 piece.rotation,
+                 legacy,
+-                piece.liquid_settings == LiquidSettings::ApplyWaterlog,
++                liquid_override.unwrap_or(piece.liquid_settings) == LiquidSettings::ApplyWaterlog,
+                 processors.as_ref(),
+                 chunk_box,
+                 keep_jigsaws,
+@@ -1312,7 +1353,7 @@
+                     .as_any()
+                     .downcast_ref::<PoolElementStructurePiece>()
+                     .unwrap();
+-                piece.element.for_each_template(|name, _, _, _| {
++                piece.element.for_each_template(|name, _, _, _, _| {
+                     feature_plates += usize::from(name.ends_with("/feature_plate"));
+                     allay_cages += usize::from(name.ends_with("/feature_cage_with_allays"));
+                 });
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+@@ -30,8 +30,10 @@
+     pub const ZERO: Self = Self { top: 0, bottom: 0 };
+ }
+
+-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
+ pub enum LiquidSettings {
++    #[serde(rename = "ignore_waterlogging")]
+     IgnoreWaterlogDone,
++    #[serde(rename = "apply_waterlogging")]
+     ApplyWaterlog,
+ }

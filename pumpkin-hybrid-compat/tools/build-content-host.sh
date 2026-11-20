@@ -77,6 +77,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-timeline-regist
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-mushroom-trees.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-concentric-rings.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-dimension-origin.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-jigsaw-liquid-overrides.patch"
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item structures >&2
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
