@@ -1127,7 +1127,7 @@ El lector admite hasta 128 KiB descomprimidos por archivo `.mcfunction`. Las pru
 
 Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR publicado de The Dreaming Realm 1.4.1 a un JAR de prueba. Sus cuerpos ocupan 32.419 y 97.214 bytes. Fabric 26.3 y Pumpkin ejecutaron ambas funciones y crearon 19 entidades `block_display` y 145 `item_display`. Las dos raíces conservaron uno y cuatro pasajeros directos, respectivamente. Ambos servidores recuperaron los recuentos y las monturas tras reiniciar. Pumpkin reutilizó el módulo de SimpleJoinMessages con `PATH` vacío y sin JVM. [JAR publicado](https://modrinth.com/datapack/the-dreaming-realm/version/E84jRMEZ)
 
-El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots`, los registros temporales, los atributos de los biomas y la seta gigante `big_mushroom`. El siguiente recurso que requiere soporte es el decorador `trunk_vine` en `data/dream_shelter/worldgen/feature/huge_red_mushroom.json`. El arranque de la dimensión completa sigue pendiente.
+El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots`, los registros temporales, los atributos de los biomas y ambas configuraciones de seta gigante probadas. El siguiente recurso que requiere soporte es el follaje `fancy_foliage_placer` de `data/dream_shelter/worldgen/feature/very_fancy_oak.json`. El arranque de la dimensión completa sigue pendiente.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
@@ -1359,6 +1359,8 @@ El cargador registra raíces de mangle y los decoradores `shelf_mushroom` y `att
 Se empaquetó sin editar `data/dream_shelter/worldgen/feature/big_mushroom.json` del JAR publicado de The Dreaming Realm 1.4.1. El recurso tiene SHA-256 `85dcb39107a6b26080f2e0786697b20d2f0162b87e306ebe0e67a5923307b7aa`. Con semilla 881 y una colocación de prueba en el centro de cada chunk, Fabric 26.3 y Pumpkin coincidieron en los estados de bloque entre Y=80 e Y=112 de 36 chunks decorados y 36 de control. Coincidieron los 690 tallos, 1.448 bloques de follaje luminoso, 197 bloques de musgo colgante y 43 setas de repisa, incluidas la edad y orientación de estas últimas. Los estados se conservaron al reiniciar con SimpleJoinMessages desde la caché AOT, sin JVM en el servidor Pumpkin. Una variante que pedía raíces anegadas sobre terreno seco generó y conservó 32 raíces secas en los cuatro chunks revisados.
 
 La colocación dispersa de dos intentos por chunk produjo setas en ambos servidores y cada uno conservó su guardado. La paridad de esa distribución y de los casos que cruzan bordes de chunk sigue pendiente.
+
+El cargador también conecta `trunk_vine` al decorador existente de Pumpkin. Se empaquetó sin editar `data/dream_shelter/worldgen/feature/huge_red_mushroom.json` con SHA-256 `959937aaa8c9ee9b67811fd5f5ff7381784eee4b1fe2b1d908e3a2cab3ac00eb`. Con semilla 881, colocación centrada y ticks aleatorios desactivados, coincidieron los estados de 36 chunks decorados y 36 de control entre Y=80 e Y=112. Se contaron 438 tallos, 1.260 bloques de seta roja y 484 enredaderas con la misma orientación. Los estados se mantuvieron al reiniciar junto a SimpleJoinMessages en caché y sin JVM en el servidor Pumpkin.
 
 ## Vetas y reemplazos en JARs Fabric
 

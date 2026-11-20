@@ -138,6 +138,8 @@ fn one<T: From<u8>>() -> T {
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Decorator {
+    #[serde(rename = "minecraft:trunk_vine", alias = "trunk_vine")]
+    TrunkVine {},
     #[serde(rename = "minecraft:pale_moss", alias = "pale_moss")]
     PaleMoss {
         ground_probability: f32,
@@ -264,6 +266,7 @@ impl TreeDefinition {
         }
         for decorator in &mut self.decorators {
             match decorator {
+                Decorator::TrunkVine {} => {}
                 Decorator::PaleMoss {
                     ground_probability,
                     trunk_probability,
@@ -338,6 +341,22 @@ impl TreeDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_trunk_vine_decorator() {
+        for name in ["minecraft:trunk_vine", "trunk_vine"] {
+            assert!(matches!(
+                serde_json::from_value::<Decorator>(json!({"type":name})).unwrap(),
+                Decorator::TrunkVine {}
+            ));
+        }
+        assert!(
+            serde_json::from_value::<Decorator>(
+                json!({"type":"minecraft:trunk_vine","probability":0.5})
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn accepts_trees_with_shelf_mushrooms_hanging_foliage_and_mangrove_roots() {

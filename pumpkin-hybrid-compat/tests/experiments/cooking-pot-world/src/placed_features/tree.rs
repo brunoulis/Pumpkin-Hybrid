@@ -12,6 +12,7 @@ use pumpkin_world::generation::feature::{
         decorator::{
             TreeDecorator, attached_to_leaves::AttachedToLeavesTreeDecorator,
             pale_moss::PaleMossTreeDecorator, shelf_mushroom::ShelfMushroomTreeDecorator,
+            trunk_vine::TrunkVineTreeDecorator,
         },
         foliage::{
             FoliagePlacer, FoliageType, acacia::AcaciaFoliagePlacer, bush::BushFoliagePlacer,
@@ -44,6 +45,7 @@ fn attach_direction(direction: AttachmentDirection) -> BlockDirection {
 
 fn compile_decorator(decorator: &Decorator, sources: &mut String) -> Result<TreeDecorator> {
     Ok(match decorator {
+        Decorator::TrunkVine {} => TreeDecorator::TrunkVine(TrunkVineTreeDecorator),
         Decorator::PaleMoss {
             ground_probability,
             trunk_probability,
