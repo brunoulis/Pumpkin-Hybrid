@@ -1827,8 +1827,11 @@ mod tests {
         let plan = profile.resolve(root.path(), None, false).unwrap();
         assert_eq!(plan.terrain, [Path::new("mods/travel.jar")]);
         write(serde_json::json!({"biomes":"#travel:where","structures":"minecraft:end_city"}));
+        let plan = profile.resolve(root.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/travel.jar")]);
+        write(serde_json::json!({"structures":"minecraft:Invalid"}));
         let error = profile.resolve(root.path(), None, false).err().unwrap();
-        assert!(error.to_string().contains("structures"), "{error}");
+        assert!(error.to_string().contains("estructura inválida"), "{error}");
         assert!(
             error
                 .to_string()

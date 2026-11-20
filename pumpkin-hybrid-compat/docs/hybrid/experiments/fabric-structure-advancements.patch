@@ -1,0 +1,212 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -363,6 +363,7 @@
+         smokey: Option<bool>,
+         stepping_block: Option<&str>,
+         feet_item: Option<&str>,
++        in_structure: impl FnOnce(&str) -> bool,
+     ) -> bool {
+         if let Some(x) = &self.x
+             && !x.matches(pos.0)
+@@ -429,7 +430,7 @@
+         {
+             return false;
+         }
+-        self.structure.is_none()
++        self.structure.as_deref().is_none_or(in_structure)
+     }
+
+     #[must_use]
+@@ -2140,6 +2141,7 @@
+         None,
+         step_block,
+         feet_item,
++        |_| false,
+     )
+ }
+
+@@ -2362,6 +2364,7 @@
+                 None,
+                 None,
+                 None,
++                |_| false,
+             ));
+         }
+     }
+@@ -2457,7 +2460,8 @@
+                     None,
+                     None,
+                     Some("powder_snow"),
+-                    Some("leather_boots")
++                    Some("leather_boots"),
++                    |_| panic!("no structure was requested"),
+                 ));
+                 assert!(!pred.matches(
+                     (0.0, 64.0, 0.0),
+@@ -2467,7 +2471,8 @@
+                     None,
+                     None,
+                     Some("stone"),
+-                    Some("leather_boots")
++                    Some("leather_boots"),
++                    |_| panic!("no structure was requested"),
+                 ));
+                 assert!(!pred.matches(
+                     (0.0, 64.0, 0.0),
+@@ -2477,7 +2482,8 @@
+                     None,
+                     None,
+                     Some("powder_snow"),
+-                    Some("diamond_boots")
++                    Some("diamond_boots"),
++                    |_| panic!("no structure was requested"),
+                 ));
+             }
+             _ => panic!("Expected Location variant"),
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -313,6 +313,7 @@
+                         None,
+                         stepping_block,
+                         feet_item.as_deref(),
++                        |selector| world.matches_structure_at(block_pos, selector),
+                     ),
+                     CriterionConditions::Custom { .. } => true,
+                     _ => false,
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -7143,6 +7143,37 @@
+             .has_structure_piece_at(pos, &wanted)
+     }
+
++    /// Tests a structure ID or tag at a position in a loaded chunk.
++    pub(crate) fn matches_structure_at(&self, pos: BlockPos, selector: &str) -> bool {
++        use pumpkin_data::{
++            structures::StructureKeys,
++            tag::{RegistryKey, get_tag_values},
++        };
++
++        if !self.has_chunks_at(pos.0.x, pos.0.z, pos.0.x, pos.0.z) {
++            return false;
++        }
++        let generator = self.level.world_gen.load();
++        if let Some(tag) = selector.strip_prefix('#') {
++            let tag = if tag.contains(':') {
++                std::borrow::Cow::Borrowed(tag)
++            } else {
++                format!("minecraft:{tag}").into()
++            };
++            let Some(names) = get_tag_values(RegistryKey::WorldgenStructure, &tag) else {
++                return false;
++            };
++            let keys: Vec<_> = names
++                .iter()
++                .filter_map(|name| StructureKeys::from_name(name))
++                .collect();
++            generator.has_structure_piece_at(pos, &keys)
++        } else {
++            StructureKeys::from_name(selector)
++                .is_some_and(|key| generator.has_structure_piece_at(pos, &[key]))
++        }
++    }
++
+     /// A random living player in this world.
+     #[must_use]
+     pub fn get_random_player(&self) -> Option<Arc<Player>> {
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -70,6 +70,23 @@
+
+ pub mod flat;
+
++fn references_contain_piece(
++    references: Vec<(
++        StructureKeys,
++        Arc<std::sync::Mutex<super::structure::structures::StructurePiecesCollector>>,
++    )>,
++    pos: pumpkin_util::math::position::BlockPos,
++) -> bool {
++    references.iter().any(|(_, collector)| {
++        collector
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .pieces
++            .iter()
++            .any(|piece| piece.bounding_box().contains_pos(&pos.0))
++    })
++}
++
+ #[derive(Clone, Debug)]
+ pub struct FlatLayer {
+     pub block: String,
+@@ -156,17 +173,29 @@
+         }
+     }
+
+-    /// Whether a piece of one of the `wanted` structures covers `pos`. Only noise worlds
+-    /// generate structures.
++    /// Whether a piece of one of the `wanted` structures covers `pos`.
+     #[must_use]
+     pub fn has_structure_piece_at(
+         &self,
+         pos: pumpkin_util::math::position::BlockPos,
+         wanted: &[StructureKeys],
+     ) -> bool {
++        if wanted.is_empty() {
++            return false;
++        }
+         match self {
+             Self::Noise(noise_gen) => noise_gen.has_structure_piece_at(pos, wanted),
+-            Self::Flat(_) | Self::Custom(_) => false,
++            Self::Flat(flat_gen) => references_contain_piece(
++                ProtoChunk::structure_references_with(
++                    flat_gen.structure_generation(),
++                    pos.0.x >> 4,
++                    pos.0.z >> 4,
++                    |key| wanted.contains(&key),
++                    |key, x, z| flat_gen.structure_start(key, x, z),
++                ),
++                pos,
++            ),
++            Self::Custom(_) => false,
+         }
+     }
+
+@@ -249,23 +278,17 @@
+             .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+         let min_y = i32::from(shape.min_y.max(bottom_y));
+         let height = shape.height.min(dimension.height as u16);
+-        ProtoChunk::structure_references_in_chunk(
+-            self,
+-            pos.0.x >> 4,
+-            pos.0.z >> 4,
+-            min_y,
+-            height,
+-            |key| wanted.contains(&key),
++        references_contain_piece(
++            ProtoChunk::structure_references_in_chunk(
++                self,
++                pos.0.x >> 4,
++                pos.0.z >> 4,
++                min_y,
++                height,
++                |key| wanted.contains(&key),
++            ),
++            pos,
+         )
+-        .iter()
+-        .any(|(_, collector)| {
+-            collector
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                .pieces
+-                .iter()
+-                .any(|piece| piece.bounding_box().contains_pos(&pos.0))
+-        })
+     }
+
+     #[must_use]

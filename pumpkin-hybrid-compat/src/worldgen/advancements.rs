@@ -194,6 +194,7 @@ pub enum PlayerCondition {
 pub struct Location {
     pub biomes: Option<String>,
     pub dimension: Option<String>,
+    pub structures: Option<String>,
 }
 
 impl FabricAdvancement {
@@ -241,6 +242,11 @@ impl FabricAdvancement {
                     {
                         return Err(format!("criteria.{name}: bioma o dimensión inválidos").into());
                     }
+                    if predicate.structures.as_deref().is_some_and(|structure| {
+                        !valid_resource_id(structure.strip_prefix('#').unwrap_or(structure))
+                    }) {
+                        return Err(format!("criteria.{name}: estructura inválida").into());
+                    }
                 }
                 Criterion::InventoryChanged { conditions }
                     if conditions.items.is_empty()
@@ -268,6 +274,28 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_structure_location_criteria() {
+        let fixture = r#"{
+            "criteria": {"inside": {"trigger": "minecraft:location", "conditions": {
+                "player": {"type": "minecraft:location_check", "predicate": {
+                    "dimension": "example:world", "structures": "example:hall"
+                }}
+            }}}
+        }"#;
+        let valid: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        valid.validate().unwrap();
+
+        for selector in ["#minecraft:village", "example:Invalid", "#"] {
+            let replaced = fixture.replace("example:hall", selector);
+            let advancement: FabricAdvancement = serde_json::from_str(&replaced).unwrap();
+            assert_eq!(
+                advancement.validate().is_ok(),
+                selector == "#minecraft:village"
+            );
+        }
+    }
 
     #[test]
     fn accepts_styled_display_components_and_unconditional_ticks() {

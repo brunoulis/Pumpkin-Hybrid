@@ -9,6 +9,7 @@ use pumpkin_data::{
     },
     item::Item,
     item_stack::ItemStack,
+    structures::StructureKeys,
     tag::{RegistryKey, get_tag_values},
 };
 use pumpkin_hybrid_compat::{
@@ -145,11 +146,30 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                         .into());
                     }
                 }
+                if let Some(structure) = &predicate.structures {
+                    let known = if let Some(tag) = structure.strip_prefix('#') {
+                        get_tag_values(RegistryKey::WorldgenStructure, tag).is_some()
+                            || get_tag_values(
+                                RegistryKey::WorldgenStructure,
+                                &format!("minecraft:{tag}"),
+                            )
+                            .is_some()
+                    } else {
+                        StructureKeys::from_name(structure).is_some()
+                    };
+                    if !known {
+                        return Err(format!(
+                            "criteria.{name}: estructura o etiqueta desconocida {structure}"
+                        )
+                        .into());
+                    }
+                }
                 (
                     "minecraft:location",
                     AdvancementCondition::Location(Box::leak(Box::new(LocationCondition {
                         biome: predicate.biomes.map(|biome| &*biome.leak()),
                         dimension: predicate.dimension.map(|dimension| &*dimension.leak()),
+                        structure: predicate.structures.map(|structure| &*structure.leak()),
                         ..LocationCondition::default()
                     }))),
                 )

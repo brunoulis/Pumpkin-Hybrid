@@ -1295,6 +1295,14 @@ En el ensayo se conservó intacto `data/nullscape/advancement/root.json` del JAR
 
 En ese ensayo, el inventario del JAR completo de Nullscape llegó a la macro de `data/nullscape/function/link_rift/position_other_side.mcfunction`.
 
+### Avances al entrar en estructuras
+
+El criterio `minecraft:location` admite `structures` con un ID de estructura o una etiqueta incorporada. Se puede combinar con una dimensión o un bioma. Pumpkin consulta las piezas de la estructura en el chunk cargado, incluidos los mundos planos. [Parche del host aislado](experiments/fabric-structure-advancements.patch)
+
+Un cliente 26.3 visitó una pieza jigsaw de prueba en una dimensión plana y en otra de ruido. En Fabric y Pumpkin, el avance siguió pendiente a ocho bloques y se concedió al entrar en la pieza. Los dos avances se conservaron tras reiniciar. Pumpkin ejecutó SimpleJoinMessages en la misma instancia y reutilizó su módulo nativo con `PATH` vacío y sin JVM.
+
+El inventario de Aria Backrooms 1.1.0 cargó el criterio original de `hippocrates_1` y llegó al campo `position` de `data/backrooms/advancement/colonies/meg/outpost_1.json`, que sigue pendiente. También quedan las listas de estructuras y las etiquetas personalizadas para este criterio. [JAR y hash](../../worldgen-artifacts.lock)
+
 ## Avances que desbloquean recetas desde JARs Fabric
 
 El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)
