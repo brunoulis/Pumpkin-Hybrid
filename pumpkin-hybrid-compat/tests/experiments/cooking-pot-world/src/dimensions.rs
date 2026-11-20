@@ -67,12 +67,10 @@ fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<
                     })
                 })
                 .ok_or_else(|| format!("ajustes de ruido {name} no implementados por el motor"))?;
-            if i32::from(settings.shape.min_y) != min_y || i32::from(settings.shape.height) > height
-            {
-                return Err(format!(
-                    "la dimensión no contiene el rango vertical de {name} con el mismo min_y"
-                )
-                .into());
+            let noise_min_y = i32::from(settings.shape.min_y);
+            let noise_top = noise_min_y + i32::from(settings.shape.height);
+            if noise_min_y < min_y || noise_top > min_y + height {
+                return Err(format!("la dimensión no contiene el rango vertical de {name}").into());
             }
             if let Some(BiomeSource::Fixed { biome, .. }) = &generator.biome_source {
                 let biome = biome_registry::by_name(biome)
@@ -552,6 +550,21 @@ mod tests {
     use super::*;
     use pumpkin_world::world_info::{WorldGenSettings, data_files};
     use serde_json::json;
+
+    #[test]
+    fn noise_can_start_above_the_world_bottom() {
+        let generator: Generator = serde_json::from_value(json!({
+            "type":"minecraft:noise",
+            "settings":"minecraft:end"
+        }))
+        .unwrap();
+        let shape = NoiseSettings::from_name("minecraft:end").unwrap().shape;
+        let bottom = i32::from(shape.min_y) - 64;
+        let height = i32::from(shape.height);
+        assert!(validate_generator(&generator, bottom, height + 64).is_ok());
+        assert!(validate_generator(&generator, bottom, height).is_err());
+        assert!(validate_generator(&generator, i32::from(shape.min_y) + 16, height).is_err());
+    }
 
     #[test]
     fn keeps_world_identity_separate_from_a_shared_java_type() {

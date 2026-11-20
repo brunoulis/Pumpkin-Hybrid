@@ -2,10 +2,11 @@ use pumpkin_data::{
     Block, BlockState, Property, biome_registry,
     chunk::DoublePerlinNoiseParameters,
     material_rule::{
-        AboveYMaterialCondition, BiomeMaterialCondition, BlockMaterialRule, ConditionMaterialRule,
-        DynamicOreVeinMaterialRule, HoleMaterialCondition, MaterialCondition, MaterialRule,
-        NoiseThresholdMaterialCondition, NotMaterialCondition, SequenceMaterialRule,
-        StoneDepthMaterialCondition, VerticalGradientMaterialCondition,
+        AboveYMaterialCondition, BadLandsMaterialRule, BiomeMaterialCondition, BlockMaterialRule,
+        ConditionMaterialRule, DynamicOreVeinMaterialRule, HoleMaterialCondition,
+        MaterialCondition, MaterialRule, NoiseThresholdMaterialCondition, NotMaterialCondition,
+        SequenceMaterialRule, StoneDepthMaterialCondition, VerticalGradientMaterialCondition,
+        WaterMaterialCondition,
     },
 };
 use pumpkin_hybrid_compat::{
@@ -120,6 +121,7 @@ fn lower_rule(
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
 ) -> Result<MaterialRule> {
     Ok(match rule {
+        Rule::Badlands => MaterialRule::Badlands(BadLandsMaterialRule),
         Rule::Block(block) => MaterialRule::Block(BlockMaterialRule {
             result_state: block_state(block)?,
         }),
@@ -181,13 +183,21 @@ fn lower_condition(
             noise,
             min_threshold,
             max_threshold,
-        } => MaterialCondition::NoiseThreshold(NoiseThresholdMaterialCondition {
-            noise: super::density::noise_parameters(&noise, parameters).ok_or_else(|| {
-                format!("parámetros de ruido desconocidos {noise} en la condición de material")
-            })?,
-            min_threshold,
-            max_threshold,
-        }),
+            is_3d,
+        } => {
+            let threshold = NoiseThresholdMaterialCondition {
+                noise: super::density::noise_parameters(&noise, parameters).ok_or_else(|| {
+                    format!("parámetros de ruido desconocidos {noise} en la condición de material")
+                })?,
+                min_threshold,
+                max_threshold,
+            };
+            if is_3d {
+                MaterialCondition::NoiseThreshold3d(threshold)
+            } else {
+                MaterialCondition::NoiseThreshold(threshold)
+            }
+        }
         Condition::YAbove {
             anchor,
             surface_depth_multiplier,
@@ -198,6 +208,15 @@ fn lower_condition(
             add_stone_depth,
         }),
         Condition::Hole {} => MaterialCondition::Hole(HoleMaterialCondition),
+        Condition::Water {
+            offset,
+            surface_depth_multiplier,
+            add_stone_depth,
+        } => MaterialCondition::Water(WaterMaterialCondition {
+            offset,
+            surface_depth_multiplier,
+            add_stone_depth,
+        }),
         Condition::StoneDepth {
             offset,
             add_surface_depth,

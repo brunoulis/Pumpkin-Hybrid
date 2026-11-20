@@ -1,0 +1,75 @@
+diff --git a/crates/pumpkin-data/src/generated/material_rule.rs b/crates/pumpkin-data/src/generated/material_rule.rs
+--- a/crates/pumpkin-data/src/generated/material_rule.rs
++++ b/crates/pumpkin-data/src/generated/material_rule.rs
+@@ -107,6 +107,7 @@
+ pub enum MaterialCondition {
+     Biome(BiomeMaterialCondition),
+     NoiseThreshold(NoiseThresholdMaterialCondition),
++    NoiseThreshold3d(NoiseThresholdMaterialCondition),
+     VerticalGradient(VerticalGradientMaterialCondition),
+     YAbove(AboveYMaterialCondition),
+     Water(WaterMaterialCondition),
+diff --git a/crates/pumpkin-world/src/generation/surface/mod.rs b/crates/pumpkin-world/src/generation/surface/mod.rs
+--- a/crates/pumpkin-world/src/generation/surface/mod.rs
++++ b/crates/pumpkin-world/src/generation/surface/mod.rs
+@@ -373,7 +373,10 @@
+             BiomeMaterialCondition::test(biome.biome_is, chunk, context)
+         }
+         MaterialCondition::NoiseThreshold(noise_threshold) => {
+-            test_noise_threshold(noise_threshold, context)
++            test_noise_threshold(noise_threshold, context, 0.0)
++        }
++        MaterialCondition::NoiseThreshold3d(noise_threshold) => {
++            test_noise_threshold(noise_threshold, context, f64::from(context.block_pos_y))
+         }
+         MaterialCondition::VerticalGradient(vertical_gradient) => {
+             test_vertical_gradient(vertical_gradient, context)
+@@ -539,6 +542,7 @@
+ pub fn test_noise_threshold(
+     condition: &NoiseThresholdMaterialCondition,
+     context: &mut MaterialRuleContext,
++    y: f64,
+ ) -> bool {
+     let cached = context
+         .noise_threshold_samplers
+@@ -558,7 +562,7 @@
+     });
+     let value = f64::from(context.noise_threshold_samplers[index].1.sample(
+         context.block_pos_x as f64,
+-        0.0,
++        y,
+         context.block_pos_z as f64,
+     ));
+     value >= condition.min_threshold && value <= condition.max_threshold
+@@ -591,15 +595,15 @@
+     context: &MaterialRuleContext,
+ ) -> bool {
+     context.fluid_height == i32::MIN
+-        || context.block_pos_y
++        || context.block_pos_y as i64
+             + (if condition.add_stone_depth {
+-                context.stone_depth_above
++                context.stone_depth_above as i64
+             } else {
+                 0
+             })
+-            >= context.fluid_height
+-                + condition.offset
+-                + context.run_depth * condition.surface_depth_multiplier
++            >= context.fluid_height as i64
++                + condition.offset as i64
++                + context.run_depth as i64 * condition.surface_depth_multiplier as i64
+ }
+ 
+ // random_deriver: ThreadLocal<RefCell<LruCache<usize, RandomDeriver>>>,
+diff --git a/tools/pumpkin-codegen/src/material_rule.rs b/tools/pumpkin-codegen/src/material_rule.rs
+--- a/tools/pumpkin-codegen/src/material_rule.rs
++++ b/tools/pumpkin-codegen/src/material_rule.rs
+@@ -751,6 +751,7 @@
+         pub enum MaterialCondition {
+             Biome(BiomeMaterialCondition),
+             NoiseThreshold(NoiseThresholdMaterialCondition),
++            NoiseThreshold3d(NoiseThresholdMaterialCondition),
+             VerticalGradient(VerticalGradientMaterialCondition),
+             YAbove(AboveYMaterialCondition),
+             Water(WaterMaterialCondition),

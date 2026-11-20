@@ -39,6 +39,85 @@ fn builtin_ore_vein(id: &str) -> Option<Value> {
     }))
 }
 
+fn builtin_material_rule(id: &str) -> Option<Value> {
+    let sequence = match id {
+        "minecraft:overworld/gravel_or_stone_if_ceiling" => vec![
+            serde_json::json!({"type":"minecraft:condition","if_true":"minecraft:on_ceiling",
+                "then_run":{"type":"minecraft:block","result_state":"minecraft:stone"}}),
+            serde_json::json!({"type":"minecraft:block","result_state":"minecraft:gravel"}),
+        ],
+        "minecraft:overworld/sulfur_cave_bands" => [
+            (
+                f64::from(-0.4_f32),
+                f64::from(-0.1_f32),
+                "minecraft:cinnabar",
+            ),
+            (0.0, f64::from(0.4_f32), "minecraft:sulfur"),
+            (f64::from(0.4_f32), f64::MAX, "minecraft:cinnabar"),
+        ]
+        .into_iter()
+        .map(|(min, max, block)| {
+            serde_json::json!({"type":"minecraft:condition",
+            "if_true":{"type":"minecraft:noise_threshold","noise":"minecraft:sulfur_cave_gradient",
+                "min_threshold":min,"max_threshold":max,"is_3d":true},
+            "then_run":{"type":"minecraft:block","result_state":block}})
+        })
+        .collect(),
+        _ => return builtin_ore_vein(id),
+    };
+    Some(serde_json::json!({"type":"minecraft:sequence","sequence":sequence}))
+}
+
+fn builtin_material_condition(id: &str) -> Option<MaterialCondition> {
+    use MaterialCondition::{StoneDepth, Water};
+    use SurfaceType::{Ceiling, Floor};
+
+    let (surface_type, add_surface_depth, secondary_depth_range) = match id {
+        "minecraft:on_floor" => (Floor, false, 0),
+        "minecraft:on_ceiling" => (Ceiling, false, 0),
+        "minecraft:under_floor" => (Floor, true, 0),
+        "minecraft:under_ceiling" => (Ceiling, true, 0),
+        "minecraft:deep_under_floor" => (Floor, true, 6),
+        "minecraft:very_deep_under_floor" => (Floor, true, 30),
+        "minecraft:not_underwater" => {
+            return Some(Water {
+                offset: -1,
+                surface_depth_multiplier: 0,
+                add_stone_depth: false,
+            });
+        }
+        "minecraft:not_under_deep_water" => {
+            return Some(Water {
+                offset: -6,
+                surface_depth_multiplier: -1,
+                add_stone_depth: true,
+            });
+        }
+        _ => return None,
+    };
+    Some(StoneDepth {
+        offset: 0,
+        add_surface_depth,
+        secondary_depth_range,
+        surface_type,
+    })
+}
+
+fn biome_names<'de, D: serde::Deserializer<'de>>(
+    source: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Names {
+        One(String),
+        List(Vec<String>),
+    }
+    Ok(match Names::deserialize(source)? {
+        Names::One(biome) => vec![biome],
+        Names::List(biomes) => biomes,
+    })
+}
+
 #[derive(Default)]
 pub struct MaterialRegistry {
     pub rules: BTreeMap<String, Value>,
@@ -68,6 +147,7 @@ pub enum MaterialRule<D = Value> {
     Sequence(Vec<MaterialRule<D>>),
     Condition(MaterialCondition, Box<MaterialRule<D>>),
     OreVein(OreVein<D>),
+    Badlands,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -89,6 +169,7 @@ impl MaterialRule {
     ) -> Result<MaterialRule<usize>> {
         Ok(match self {
             Self::Block(block) => MaterialRule::Block(block.clone()),
+            Self::Badlands => MaterialRule::Badlands,
             Self::Sequence(rules) => MaterialRule::Sequence(
                 rules
                     .iter()
@@ -141,6 +222,8 @@ enum RuleInput {
     Condition { if_true: Value, then_run: Value },
     #[serde(rename = "minecraft:ore_vein", alias = "ore_vein")]
     OreVein(OreVein<Value>),
+    #[serde(rename = "minecraft:bandlands", alias = "minecraft:badlands")]
+    Badlands,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -155,12 +238,17 @@ pub enum MaterialCondition {
         false_at_and_above: VerticalAnchor,
     },
     #[serde(rename = "minecraft:biome", alias = "biome")]
-    Biome { biome_is: Vec<String> },
+    Biome {
+        #[serde(deserialize_with = "biome_names")]
+        biome_is: Vec<String>,
+    },
     #[serde(rename = "minecraft:noise_threshold", alias = "noise_threshold")]
     NoiseThreshold {
         noise: String,
         min_threshold: f64,
         max_threshold: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_3d: bool,
     },
     #[serde(rename = "minecraft:y_above", alias = "y_above")]
     YAbove {
@@ -176,6 +264,12 @@ pub enum MaterialCondition {
         add_surface_depth: bool,
         secondary_depth_range: u16,
         surface_type: SurfaceType,
+    },
+    #[serde(rename = "minecraft:water", alias = "water")]
+    Water {
+        offset: i32,
+        surface_depth_multiplier: i32,
+        add_stone_depth: bool,
     },
 }
 
@@ -273,10 +367,12 @@ impl MaterialRegistry {
             if !visited.insert(id.clone()) {
                 return Err(format!("ciclo en la condición de material {id}").into());
             }
-            source = self
-                .conditions
-                .get(&id)
-                .ok_or_else(|| format!("condición de material desconocida {id}"))?;
+            if let Some(condition) = self.conditions.get(&id) {
+                source = condition;
+            } else {
+                return builtin_material_condition(&id)
+                    .ok_or_else(|| format!("condición de material desconocida {id}").into());
+            }
         }
         let mut condition: MaterialCondition = serde_json::from_value(source.clone())
             .map_err(|error| format!("condición de material {visited:?}: {error}"))?;
@@ -311,6 +407,7 @@ impl MaterialRegistry {
                 noise,
                 min_threshold,
                 max_threshold,
+                ..
             } => {
                 *noise = resource_id(noise)?;
                 if let Some(parameters) = parameters.get(noise) {
@@ -331,6 +428,10 @@ impl MaterialRegistry {
                 }
             }
             MaterialCondition::YAbove {
+                surface_depth_multiplier,
+                ..
+            }
+            | MaterialCondition::Water {
                 surface_depth_multiplier,
                 ..
             } => {
@@ -367,7 +468,7 @@ impl MaterialCompiler<'_> {
             let rule = if let Some(rule) = self.material.rules.get(&id) {
                 rule
             } else {
-                builtin = builtin_ore_vein(&id)
+                builtin = builtin_material_rule(&id)
                     .ok_or_else(|| format!("regla de material desconocida {id}"))?;
                 &builtin
             };
@@ -378,6 +479,7 @@ impl MaterialCompiler<'_> {
             return Ok(compiled);
         }
         Ok(match serde_json::from_value(source.clone())? {
+            RuleInput::Badlands => MaterialRule::Badlands,
             RuleInput::Block { result_state } => {
                 resource_id(match &result_state {
                     MaterialBlock::Name(id) | MaterialBlock::State { id, .. } => id,
@@ -420,6 +522,35 @@ impl MaterialCompiler<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn resolves_vanilla_material_conditions_and_nested_rules() {
+        let catalog = MaterialRegistry::default();
+        let parameters = BTreeMap::new();
+        assert!(matches!(
+            catalog
+                .condition(&json!("minecraft:on_floor"), &parameters)
+                .unwrap(),
+            MaterialCondition::StoneDepth {
+                add_surface_depth: false,
+                ..
+            }
+        ));
+        catalog
+            .condition(&json!("minecraft:not_under_deep_water"), &parameters)
+            .unwrap();
+        let (rule, _) = catalog
+            .compile(&json!("minecraft:overworld/sulfur_cave_bands"), &parameters)
+            .unwrap();
+        let CompiledMaterial::Custom(MaterialRule::Sequence(rules)) = rule else {
+            panic!("sulfur bands should expand to a sequence");
+        };
+        assert_eq!(rules.len(), 3);
+        assert!(matches!(
+            catalog.condition(&json!({"type":"minecraft:biome","biome_is":"plains"}), &parameters).unwrap(),
+            MaterialCondition::Biome { biome_is } if biome_is == ["minecraft:plains"]
+        ));
+    }
 
     #[test]
     fn compiles_nether_surface_conditions_with_builtin_noise_and_bounded_depth() {
