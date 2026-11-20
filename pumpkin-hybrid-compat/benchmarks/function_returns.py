@@ -16,6 +16,8 @@ from tin_networks import copy_entries, fabric_command, free_port, launch, respon
 FORCELOAD_CASES = {
     "console": (4057, 242, -647),
     "scheduled": (-4473, 242, 1305),
+    "command_block": (7225, 242, 713),
+    "chain_block": (-6199, 242, -1623),
 }
 COLD_CHUNK_CONTEXT = "execute in minecraft:the_end"
 TEST_RESULT = r"Test (passed|failed)"
@@ -86,6 +88,11 @@ def make_fixture(path, forceload=False):
         bodies["scheduled/start"] = [
             "execute store result score #outer flowproof run function flow:scheduled/outer",
         ]
+        for mode in ("command_block", "chain_block"):
+            bodies[f"{mode}/start"] = [
+                f"execute store result score #{mode} flowproof run function flow:{mode}/outer",
+                "return 1",
+            ]
     with ZipFile(path, "x") as jar:
         jar.writestr(ZipInfo("fabric.mod.json"), json.dumps({
             "schemaVersion": 1, "id": "flow_fixture", "version": "1.0.0",
@@ -197,6 +204,55 @@ def exercise_loaded_predicate(engine, log, coordinates):
     return results
 
 
+def exercise_command_blocks(engine, log):
+    root, chain, tail = ("9 100 9", "10 100 9", "11 100 9")
+
+    def cmd(line, pattern):
+        return response(engine, log, line, pattern)
+
+    def data(position):
+        return int(cmd(f"data get block {position} SuccessCount",
+                       r"block (?:data|contents): (-?\d+)")[1])
+
+    def score(name):
+        return int(cmd(f"scoreboard players get #{name} flowproof", rf"#{name} has (-?\d+)")[1])
+
+    cmd("forceload add 9 9", r"Marked chunk")
+    deadline = time.monotonic() + 30
+    while cmd(f"execute if loaded {root}", TEST_RESULT)[1] != "passed":
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Command block chunk never became ready. Log: {log}")
+        time.sleep(.2)
+    for mode in ("command_block", "chain_block"):
+        position = " ".join(map(str, FORCELOAD_CASES[mode]))
+        if force_test(engine, log, "loaded {pos}", position):
+            raise RuntimeError(f"Expected a cold destination for {mode}. Log: {log}")
+    for name in ("command_block", "chain_block", "chain_tail"):
+        cmd(f"scoreboard players set #{name} flowproof 0", r"Set .* to 0")
+    send(engine, "data remove storage flow:trace steps")
+    cmd("data modify storage flow:trace steps set value []", r"Modified storage")
+    cmd(f'setblock {tail} minecraft:chain_command_block[conditional=true,facing=east]{{auto:1b,Command:"scoreboard players add #chain_tail flowproof 1"}}',
+        r"Changed the block")
+    cmd(f'setblock {chain} minecraft:chain_command_block[conditional=true,facing=east]{{auto:1b,Command:"function flow:chain_block/start"}}',
+        r"Changed the block")
+    cmd(f'setblock {root} minecraft:command_block[facing=east]{{Command:"function flow:command_block/start"}}',
+        r"Changed the block")
+    cmd("setblock 8 100 9 minecraft:redstone_block", r"Changed the block")
+
+    deadline = time.monotonic() + 15
+    while score("chain_tail") == 0 and time.monotonic() < deadline:
+        time.sleep(.2)
+    steps = cmd("data get storage flow:trace steps",
+                r"has the following (?:contents|storage data): (\[[^\]]*\])")[1]
+    return dict(
+        trace=json.loads(steps), scores=[score(name) for name in ("command_block", "chain_block", "chain_tail")],
+        success=[data(pos) for pos in (root, chain, tail)],
+        gold=[force_test(engine, log, "block {pos} minecraft:gold_block",
+                         " ".join(map(str, FORCELOAD_CASES[mode])))
+              for mode in ("command_block", "chain_block")],
+    )
+
+
 def exercise_forceload(engine, log):
     def score(name):
         return int(response(engine, log, f"scoreboard players get #{name} flowproof",
@@ -204,7 +260,8 @@ def exercise_forceload(engine, log):
 
     response(engine, log, "scoreboard objectives add flowproof dummy", r"Created new objective")
     results = {}
-    for mode, coordinates in FORCELOAD_CASES.items():
+    for mode in ("console", "scheduled"):
+        coordinates = FORCELOAD_CASES[mode]
         position = " ".join(str(count) for count in coordinates)
         if force_test(engine, log, "loaded {pos}", position):
             raise RuntimeError(f"Expected a cold chunk in the End. Log: {log}")
@@ -225,6 +282,7 @@ def exercise_forceload(engine, log):
                          r"has the following (?:contents|storage data): (\[[^\]]*\])")[1]
         results[mode] = dict(trace=json.loads(steps), child=score("inner"), caller=score("outer"),
                              placed_gold=wait_for_forced_block(engine, log, position))
+    results["command_blocks"] = exercise_command_blocks(engine, log)
     results["loaded_predicate"] = exercise_loaded_predicate(engine, log, FORCELOAD_CASES["console"])
     return results
 
@@ -241,7 +299,7 @@ def main():
     for option in ("java", "fabric-template", "launcher", "host", "native-template", "work"):
         parser.add_argument(f"--{option}", required=True, type=lambda path: Path(path).resolve())
     parser.add_argument("--forceload", action="store_true",
-                        help="Compare a nested function that force-loads a chunk before writing.")
+                        help="Compare forced chunk writes from nested, scheduled and command-block functions.")
     args = parser.parse_args()
     args.work.mkdir()
     fixture = args.work / "flow-fixture.jar"
@@ -270,9 +328,13 @@ def main():
         expected == {
             name: dict(trace=["outer-before", "inner-before", "outer-after"],
                        child=-7, caller=29, placed_gold=True)
-            for name in FORCELOAD_CASES
+            for name in ("console", "scheduled")
         } | {"loaded_predicate": dict(center=True, above_build_limit=True, neighbor=False,
-                                    unless_neighbor=True, nullscape_loaded=0)} if args.forceload else expected["run"] == [(-17, [], None), (1, [], None)]
+                                    unless_neighbor=True, nullscape_loaded=0),
+             "command_blocks": dict(
+                 trace=["outer-before", "inner-before", "outer-after"] * 2,
+                 scores=[29, 29, 1], success=[1, 1, 1], gold=[True, True],
+             )} if args.forceload else expected["run"] == [(-17, [], None), (1, [], None)]
     )
     if not reference:
         raise RuntimeError(f"Unexpected reference result. Log: {fabric_log}")
@@ -312,7 +374,7 @@ def main():
                 ready(engine, reload_log)
                 verify_forceload_restart(engine, reload_log)
         print("Function results, block writes and loaded predicates agreed with Fabric.")
-        print("Both blocks survived restart.")
+        print("All four gold blocks survived restart.")
     else:
         print(f"Both servers matched across {len(cases)} cases and two stores per case.")
 

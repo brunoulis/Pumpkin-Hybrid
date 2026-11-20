@@ -47,6 +47,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-function-return
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-function-cursor.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-function-chunk-wait.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-execute-loaded.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-command-block-resume.patch"
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 printf '%s\n' "$target/debug/cooking-pot-world-test"

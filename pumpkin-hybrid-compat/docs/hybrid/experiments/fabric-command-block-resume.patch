@@ -1,0 +1,313 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/command.rs b/crates/pumpkin-core/src/block/blocks/command.rs
+--- a/crates/pumpkin-core/src/block/blocks/command.rs
++++ b/crates/pumpkin-core/src/block/blocks/command.rs
+@@ -1,7 +1,9 @@
++use std::future::{Future, poll_fn};
+ use std::sync::{Arc, atomic::Ordering};
++use std::task::Poll;
+ 
+ use super::redstone::block_receives_redstone_power;
+-use crate::block::entities::{BlockEntity, command_block::CommandBlockEntity};
++use crate::block::entities::command_block::CommandBlockEntity;
+ use crate::command::CommandSender;
+ use crate::entity::EntityBase;
+ use crate::{
+@@ -22,6 +24,26 @@
+ 
+ pub struct CommandBlock;
+ 
++// A repeating block can receive another tick while its previous command is waiting. The guard
++// also releases the block when shutdown drops a suspended command.
++struct CommandExecution(Arc<CommandBlockEntity>);
++
++impl CommandExecution {
++    fn begin(block: Arc<CommandBlockEntity>) -> Option<Self> {
++        block
++            .executing
++            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
++            .ok()?;
++        Some(Self(block))
++    }
++}
++
++impl Drop for CommandExecution {
++    fn drop(&mut self) {
++        self.0.executing.store(false, Ordering::Release);
++    }
++}
++
+ impl CommandBlock {
+     fn get_relative_facing(
+         world: &World,
+@@ -135,40 +157,53 @@
+         world.schedule_block_tick(block, *pos, 1, TickPriority::Normal);
+     }
+ 
+-    fn execute(
++    async fn execute(
+         server: &Arc<Server>,
+-        world: Arc<World>,
+-        block_entity: Arc<dyn BlockEntity>,
+-        command: &str,
+-    ) {
+-        let command_blocks_work = { world.level_info.load().game_rules.command_blocks_work };
+-        if !command_blocks_work {
+-            return;
+-        }
+-
+-        let Ok(command_entity) = Arc::downcast::<CommandBlockEntity>(block_entity) else {
+-            warn!("Failed to downcast block entity to CommandBlockEntity");
+-            return;
+-        };
+-
++        world: &Arc<World>,
++        execution: &CommandExecution,
++    ) -> bool {
++        let command_entity = &execution.0;
+         command_entity.success_count.store(0, Ordering::Release);
+-        if !command.is_empty() {
+-            let source = CommandSender::CommandBlock(command_entity, world).into_source(server);
+-
+-            server
+-                .command_dispatcher
+-                .load()
+-                .handle_command(&source, command);
++        let command = command_entity
++            .command
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .clone();
++        if command.is_empty() {
++            return true;
+         }
++        let source =
++            CommandSender::CommandBlock(command_entity.clone(), world.clone()).into_source(server);
++        let dispatcher = server.command_dispatcher.load_full();
++        let mut command = std::pin::pin!(dispatcher.handle_resumable_command(&source, &command));
++        let mut suspended = false;
++        poll_fn(|cx| {
++            if suspended
++                && (world.level.cancel_token.is_cancelled()
++                    || !world
++                        .level
++                        .is_chunk_loaded(&command_entity.position.chunk_position())
++                    || !world
++                        .get_block_entity(&command_entity.position)
++                        .and_then(|block| Arc::downcast::<CommandBlockEntity>(block).ok())
++                        .is_some_and(|current| Arc::ptr_eq(&current, command_entity)))
++            {
++                return Poll::Ready(false);
++            }
++            let result = command.as_mut().poll(cx);
++            suspended = result.is_pending();
++            result.map(|()| true)
++        })
++        .await
+     }
+ 
+-    fn chain_execute(server: &Arc<Server>, world: &Arc<World>, start: BlockPos) {
++    async fn chain_execute(server: &Arc<Server>, world: &Arc<World>, start: BlockPos) {
+         let mut i = u16::MAX;
+         let mut pos = start;
+ 
+         while i > 0 {
+             let command_blocks_work = { world.level_info.load().game_rules.command_blocks_work };
+-            if !command_blocks_work {
++            if !command_blocks_work || world.level.cancel_token.is_cancelled() {
+                 return;
+             }
+             let (block, state_id) = world.get_block_and_state_id(&pos);
+@@ -181,28 +216,26 @@
+                 break;
+             };
+ 
+-            let Some(command_entity) = block_entity.as_any().downcast_ref::<CommandBlockEntity>()
+-            else {
++            let Ok(command_entity) = Arc::downcast::<CommandBlockEntity>(block_entity) else {
+                 warn!("Block entity at {} is not a command block", pos);
+                 break;
+             };
++            if command_entity.executing.load(Ordering::Acquire) {
++                break;
++            }
+             let powered = command_entity.powered.load(Ordering::Relaxed);
+             let auto = command_entity.auto.load(Ordering::Relaxed);
+             let props = CommandBlockLikeProperties::from_state_id(state_id);
+ 
+             if powered || auto {
+-                let condition_met = Self::mark_condition_met(world, command_entity, &pos);
+-                if condition_met {
+-                    let command = command_entity
+-                        .command
+-                        .lock()
+-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                        .clone();
+-                    let Some(entity) = world.get_block_entity(&pos) else {
+-                        warn!("Command block entity disappeared during execution");
++                if Self::mark_condition_met(world, &command_entity, &pos) {
++                    let Some(execution) = CommandExecution::begin(command_entity) else {
+                         break;
+                     };
+-                    Self::execute(server, world.clone(), entity, &command);
++                    if !Self::execute(server, world, &execution).await {
++                        break;
++                    }
++                    world.update_neighbour_for_output_signal(&pos, block);
+                 } else if props.conditional {
+                     command_entity.success_count.store(0, Ordering::Release);
+                 }
+@@ -294,8 +327,7 @@
+             return;
+         }
+ 
+-        let Some(command_entity) = block_entity.as_any().downcast_ref::<CommandBlockEntity>()
+-        else {
++        let Ok(command_entity) = Arc::downcast::<CommandBlockEntity>(block_entity) else {
+             warn!("Block entity at {} is not a command block", args.position);
+             return;
+         };
+@@ -311,7 +343,7 @@
+         let should_execute = if block == &Block::REPEATING_COMMAND_BLOCK {
+             // Vanilla computes the next condition before using the condition captured
+             // for this tick.
+-            Self::mark_condition_met(args.world, command_entity, args.position);
++            Self::mark_condition_met(args.world, &command_entity, args.position);
+             was_condition_met
+         } else if block == &Block::COMMAND_BLOCK {
+             was_condition_met
+@@ -321,22 +353,25 @@
+         };
+ 
+         if should_execute {
+-            let command = command_entity
+-                .command
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                .clone();
+-            let world = args.world.clone();
+-            let position = *args.position;
+-            let facing = props.facing;
+-            Self::execute(&server, world.clone(), block_entity.clone(), &command);
+-            Self::chain_execute(
+-                &server,
+-                &world,
+-                position.offset(facing.to_block_direction().to_offset()),
+-            );
+-        } else if props.conditional {
+-            command_entity.success_count.store(0, Ordering::Release);
++            if let Some(execution) = CommandExecution::begin(command_entity.clone()) {
++                let world = args.world.clone();
++                let position = *args.position;
++                let next = position.offset(props.facing.to_block_direction().to_offset());
++                let command_server = server.clone();
++                server.run_command_task(async move {
++                    if !Self::execute(&command_server, &world, &execution).await {
++                        return;
++                    }
++                    Self::chain_execute(&command_server, &world, next).await;
++                    world.update_neighbour_for_output_signal(&position, block);
++                });
++            }
++        } else if !command_entity.executing.load(Ordering::Acquire) {
++            if props.conditional {
++                command_entity.success_count.store(0, Ordering::Release);
++            }
++            args.world
++                .update_neighbour_for_output_signal(args.position, block);
+         }
+ 
+         let is_auto = command_entity.auto.load(Ordering::Relaxed);
+@@ -345,9 +380,6 @@
+             args.world
+                 .schedule_block_tick(block, *args.position, 1, TickPriority::Normal);
+         }
+-
+-        args.world
+-            .update_neighbour_for_output_signal(args.position, block);
+     }
+ 
+     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
+@@ -430,3 +462,21 @@
+         BlockState::from_id(props.to_state_id(block))
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn drops_execution_guard_on_cancellation() {
++        let block = Arc::new(CommandBlockEntity::new(
++            BlockPos::new(1, 2, 3),
++            false,
++            false,
++        ));
++        let executing = CommandExecution::begin(block.clone()).expect("block is idle");
++        assert!(CommandExecution::begin(block.clone()).is_none());
++        drop(executing);
++        assert!(CommandExecution::begin(block).is_some());
++    }
++}
+diff --git a/crates/pumpkin-core/src/block/entities/command_block.rs b/crates/pumpkin-core/src/block/entities/command_block.rs
+--- a/crates/pumpkin-core/src/block/entities/command_block.rs
++++ b/crates/pumpkin-core/src/block/entities/command_block.rs
+@@ -19,6 +19,7 @@
+     pub last_output: StdMutex<String>,
+     pub track_output: AtomicBool,
+     pub success_count: AtomicU32,
++    pub(crate) executing: AtomicBool,
+ }
+ 
+ impl CommandBlockEntity {
+@@ -35,6 +36,7 @@
+             last_output: StdMutex::new(String::new()),
+             track_output: AtomicBool::new(track_output),
+             success_count: AtomicU32::new(0),
++            executing: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -101,6 +103,7 @@
+             last_output,
+             track_output,
+             success_count,
++            executing: AtomicBool::new(false),
+             dirty: AtomicBool::new(false),
+         }
+     }
+diff --git a/crates/pumpkin-core/src/net/java/play/set_command_block.rs b/crates/pumpkin-core/src/net/java/play/set_command_block.rs
+--- a/crates/pumpkin-core/src/net/java/play/set_command_block.rs
++++ b/crates/pumpkin-core/src/net/java/play/set_command_block.rs
+@@ -71,6 +71,7 @@
+                 ),
+                 track_output: command.track_output().into(),
+                 success_count: AtomicU32::new(0),
++                executing: false.into(),
+             };
+             player.world().add_block_entity(Arc::new(command_block));
+ 
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -946,13 +946,16 @@
+             .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+     }
+ 
++    pub(crate) fn run_command_task(&self, task: impl Future<Output = ()> + Send + 'static) {
++        self.pending_commands.start(task, &self.stop_token);
++    }
++
+     /// Starts a command in the caller's phase and resumes it on the server tick if it waits.
+     pub(crate) fn run_command(&self, source: CommandSource, command: String) {
+         let dispatcher = self.command_dispatcher.load_full();
+-        self.pending_commands.start(
+-            async move { dispatcher.handle_resumable_command(&source, &command).await },
+-            &self.stop_token,
+-        );
++        self.run_command_task(async move {
++            dispatcher.handle_resumable_command(&source, &command).await;
++        });
+     }
+ 
+     pub(crate) fn run_datapack_function(self: &Arc<Self>, name: String, every_tick: bool) {
