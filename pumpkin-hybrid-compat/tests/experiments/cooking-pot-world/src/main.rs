@@ -654,11 +654,11 @@ async fn run() -> Result<()> {
             function_tags.len()
         );
     }
-    noise.validate_dimensions(custom_dimensions.iter().filter_map(|dimension| {
-        dimension
-            .noise_settings()
-            .map(|settings| (dimension.name.as_str(), settings))
-    }))?;
+    noise.validate_dimensions(
+        custom_dimensions
+            .iter()
+            .map(|dimension| (dimension.name.as_str(), dimension.noise_settings())),
+    )?;
     let mut config = PumpkinConfig::load(&std::env::current_dir()?);
     if !play {
         config.basic.default_level_name = "cooking-pot-test-world".into();

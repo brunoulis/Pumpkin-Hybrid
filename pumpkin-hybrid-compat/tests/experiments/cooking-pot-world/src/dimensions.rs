@@ -16,10 +16,11 @@ use pumpkin_hybrid_compat::{
     worldgen::{BedRuleChoice, DimensionDefinition, DimensionProperties, mining_dimensions},
 };
 use pumpkin_nbt::{Nbt, NbtCompound};
-use pumpkin_util::math::int_provider::IntProvider;
+use pumpkin_util::{math::int_provider::IntProvider, world_seed::Seed};
 use pumpkin_world::generation::generator::custom_noise_settings;
 use pumpkin_world::world_info::{
-    BiomeSource, Dimension as GeneratorDefinition, FlatPresetSettings, Generator, GeneratorSettings,
+    BiomeSource, Dimension as GeneratorDefinition, FlatPresetSettings, Generator,
+    GeneratorSettings, WorldGenSettings,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -102,6 +103,21 @@ pub(super) fn load(
         .iter()
         .map(|dim| dim.type_name.clone())
         .collect();
+    if !noise.is_empty() {
+        for (name, vanilla) in WorldGenSettings::new(Seed(0)).dimensions {
+            if let Some(GeneratorSettings::Reference(settings)) = &vanilla.generator.settings
+                && noise.contains_key(settings)
+                && !custom.iter().any(|dimension| dimension.name == name)
+            {
+                custom.push(DimensionDefinition {
+                    name,
+                    type_name: vanilla.dimension_type,
+                    generator: serde_json::to_value(vanilla.generator)?,
+                    properties: None,
+                });
+            }
+        }
+    }
     let mut saved = BTreeMap::new();
     custom.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     for definition in &custom {

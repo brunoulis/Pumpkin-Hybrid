@@ -878,7 +878,15 @@ El host compila las seis funciones de `aquifers` y resuelve las referencias de r
 
 Un JAR de prueba con SHA-256 `2d88d1e6251a14b0b437914790f4ee916f90775813717e99bbac99ce46fba57c` añadió tres dimensiones de ruido. Con semilla 20261119 se comparó el agua guardada del chunk (1, 1) entre Y=−32 e Y=47. Fabric 26.3 y Pumpkin coincidieron en posición y estado de 14.848 bloques con superficie del acuífero en 44,75 y exclusión cero. Fijar la exclusión a uno dejó el chunk seco. Bajar la superficie a 10,75 con la exclusión activa produjo 5.835 bloques. La primera ejecución de Pumpkin produjo dos bloques de agua adicionales en ese caso. El orden de desempate de los centros corrigió las dos posiciones. Ambos motores conservaron sus resultados al reiniciar y Pumpkin reutilizó FreshGreeting desde caché con `PATH` vacío y sin JVM.
 
-El inventario del JAR publicado de Amplified Nether 1.3.0 acepta el campo `aquifers` y sus colocaciones que usan `count` sin prefijo. El siguiente rechazo es el reemplazo de `minecraft:nether` sin una declaración explícita de la dimensión que lo selecciona.
+El inventario del JAR publicado de Amplified Nether 1.3.0 acepta el campo `aquifers` y sus colocaciones que usan `count` sin prefijo.
+
+## Selección automática de ajustes vanilla
+
+El host toma del preset normal la referencia de ruido de cada dimensión vanilla. Cuando un JAR reemplaza los ajustes de esa referencia, el host registra el generador y la huella de los ajustes en el guardado. Una declaración explícita de dimensión conserva la selección de su generador.
+
+Un JAR de prueba reemplazó `minecraft:nether` con densidad sólida y una regla de oro. El JAR aportó los ajustes y la regla de material. Fabric 26.3 y Pumpkin generaron y conservaron al reiniciar los 4.096 bloques de oro de la sección Y=64 a Y=79 del chunk (1, 1). Pumpkin ejecutó FreshGreeting desde caché sin JVM. En una copia del mundo, cambiar el nivel del mar impidió reabrir el guardado y conservó los SHA-256 de sus 20 archivos.
+
+El JAR completo de Amplified Nether supera la selección automática de `minecraft:nether`. El compilador aún rechaza las ubicaciones descendentes de las splines en `amplified_nether:math/sloped_cheese`.
 
 ## Metadatos de visores de mapas en JARs Fabric
 

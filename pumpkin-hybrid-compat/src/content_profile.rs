@@ -412,10 +412,11 @@ impl ContentProfile {
                     noise
                         .extend(worldgen.noise)
                         .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
-                    noise_dimensions.extend(worldgen.dimensions.iter().filter_map(|dimension| {
-                        dimension
-                            .noise_settings()
-                            .map(|settings| (dimension.name.clone(), settings.to_owned()))
+                    noise_dimensions.extend(worldgen.dimensions.iter().map(|dimension| {
+                        (
+                            dimension.name.clone(),
+                            dimension.noise_settings().map(str::to_owned),
+                        )
                     }));
                     biome_carvers.extend(
                         worldgen
@@ -613,7 +614,7 @@ impl ContentProfile {
             .validate_dimensions(
                 noise_dimensions
                     .iter()
-                    .map(|(name, settings)| (name.as_str(), settings.as_str())),
+                    .map(|(name, settings)| (name.as_str(), settings.as_deref())),
             )
             .and_then(|()| noise.validate())
             .map_err(|error| format!("{PROFILE}: {error}"))?;
@@ -1477,18 +1478,21 @@ mod tests {
             ]
         );
         let worldgen = fabric_worldgen(&mods.join("terrain.jar")).unwrap().unwrap();
-        let error = worldgen.noise.validate_dimensions([]).unwrap_err();
+        worldgen.noise.validate_dimensions([]).unwrap();
+        let error = worldgen
+            .noise
+            .validate_dimensions([("minecraft:the_end", None)])
+            .unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains("definición explícita de minecraft:the_end"),
-            "{error}"
+                .contains("definición explícita de minecraft:the_end")
         );
         let error = worldgen
             .noise
             .validate_dimensions([
-                ("minecraft:the_end", "end"),
-                ("minecraft:overworld", "minecraft:end"),
+                ("minecraft:the_end", Some("end")),
+                ("minecraft:overworld", Some("minecraft:end")),
             ])
             .unwrap_err();
         assert!(

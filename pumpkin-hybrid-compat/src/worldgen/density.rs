@@ -166,10 +166,15 @@ pub fn is_builtin_noise_settings(name: &str) -> bool {
 impl NoiseRegistry {
     pub fn validate_dimensions<'a>(
         &self,
-        dimensions: impl IntoIterator<Item = (&'a str, &'a str)>,
+        dimensions: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
     ) -> Result<()> {
         let mut replacements = BTreeSet::new();
+        let mut declared = BTreeSet::new();
         for (dimension, settings) in dimensions {
+            declared.insert(dimension);
+            let Some(settings) = settings else {
+                continue;
+            };
             let id = resource_id(settings)?;
             if !self.settings.contains_key(&id) && !is_builtin_noise_settings(&id) {
                 return Err(format!("{dimension}: ajustes de ruido desconocidos {id}").into());
@@ -186,10 +191,23 @@ impl NoiseRegistry {
                 }
             }
         }
-        for id in self.settings.keys() {
+        for (id, settings) in &self.settings {
             if let Some(dimension) = vanilla_dimension_for_settings(id)
                 && !replacements.contains(id)
             {
+                if matches!(
+                    id.as_str(),
+                    "minecraft:overworld" | "minecraft:nether" | "minecraft:end"
+                ) && !declared.contains(dimension)
+                {
+                    if dimension == "minecraft:overworld" && !settings.spawn_target.is_empty() {
+                        return Err(format!(
+                            "{dimension}: {id} usa spawn_target en la búsqueda del punto de aparición"
+                        )
+                        .into());
+                    }
+                    continue;
+                }
                 return Err(format!(
                     "{id}: se requiere una definición explícita de {dimension} que seleccione estos ajustes"
                 ).into());
