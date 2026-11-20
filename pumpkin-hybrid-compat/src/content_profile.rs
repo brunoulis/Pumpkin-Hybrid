@@ -1025,6 +1025,31 @@ mod tests {
             plan.terrain,
             [Path::new("mods/shared.jar"), Path::new("mods/terrain.jar")]
         );
+        let replacement = "data/minecraft/worldgen/carver/nether_cave.json";
+        write("replacement", replacement, canyon);
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(
+            plan.terrain,
+            [
+                Path::new("mods/replacement.jar"),
+                Path::new("mods/shared.jar"),
+                Path::new("mods/terrain.jar"),
+            ]
+        );
+        write("duplicate", replacement, canyon);
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("carver minecraft:nether_cave se repite"),
+            "{error}"
+        );
+        fs::remove_file(mods.join("duplicate.jar")).unwrap();
+        let unknown = "data/minecraft/worldgen/carver/unknown.json";
+        write("replacement", unknown, canyon);
+        let error = profile.resolve(scratch.path(), None, false).err().unwrap();
+        assert!(error.to_string().contains(unknown), "{error}");
+        fs::remove_file(mods.join("replacement.jar")).unwrap();
         write(
             "shared",
             path,

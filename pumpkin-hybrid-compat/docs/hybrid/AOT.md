@@ -1002,6 +1002,24 @@ El ensayo copió los nueve JSON originales de Nullscape 2.0.1 a un JAR de datos 
 
 Los biomas del JAR publicado de Nullscape declaran listas de carvers vacías.
 
+### Reemplazo de excavadores vanilla
+
+El cargador reconoce los identificadores vanilla de los excavadores además de los recursos con namespace propio. El host resuelve las referencias de los biomas y prepara sus listas en el arranque, conservando el orden y los identificadores. Los biomas declarados por un JAR conservan su lista explícita. [Parche del host aislado](experiments/fabric-vanilla-carvers.patch)
+
+Se aisló `data/minecraft/worldgen/carver/nether_cave.json` sin modificar su contenido del JAR publicado de Amplified Nether 1.3.0 para Minecraft 26.3. El recurso reemplaza el excavador del Nether por un cañón con probabilidad cero. En mundos con semilla 20261119, los dos motores generaron más netherrack y menos aire en las tres muestras del Nether. La muestra del Overworld conservó sus recuentos en cada motor. Se contabilizaron las capas Y=16 a Y=111 en los chunks del Nether guardados en Anvil. Pumpkin arrancó y reabrió el mundo con FreshGreeting desde la caché, con `PATH` vacío y sin JVM. [JAR y hash fijados](../../worldgen-artifacts.lock)
+
+El JAR de prueba contiene el recurso original y los descriptores mínimos `fabric.mod.json` y `pack.mcmeta` para el formato de datos 121.0. Su SHA-256 es `f7ccfcfbec2dbee16654cba6a42b5f0c6e30b5246ebeede4fb6b045ea7fcba2e`.
+
+| Chunk del Nether | Netherrack en Fabric, control → reemplazo | Netherrack en Pumpkin, control → reemplazo |
+| --- | ---: | ---: |
+| (1, 1) | 11.421 → 11.536 | 11.423 → 11.538 |
+| (25, −14) | 19.562 → 19.675 | 19.564 → 19.675 |
+| (−30, 32) | 20.256 → 20.286 | 20.258 → 20.285 |
+
+Los tres recuentos de netherrack de Pumpkin se conservaron al reabrir ese guardado. En otra generación desde cero, los recuentos de Pumpkin variaron hasta tres bloques por muestra y se mantuvo el aumento con el reemplazo.
+
+El JAR completo arrancó en Fabric Loader 0.20.1. La validación de Pumpkin llega a `data/minecraft/worldgen/feature/basalt_pillar_base.json`, donde todavía requiere un feature con namespace propio.
+
 ## Decoraciones de bioma en JARs Fabric
 
 El inventario registra decoraciones configuradas de tipo `minecraft:chorus_plant` y decoraciones colocadas con namespace propio. Resuelve el identificador de la decoración configurada y las listas de los biomas entre JAR. Pumpkin usa el orden del generador de la dimensión, conserva la semilla por paso y ejecuta `count_on_every_layer` con su filtro de bioma. El cargador omite `worldgen/configured_surface_builder` porque Minecraft 26.3 carece de ese registro.

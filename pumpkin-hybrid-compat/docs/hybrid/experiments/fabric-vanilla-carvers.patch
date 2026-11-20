@@ -1,0 +1,193 @@
+--- a/tools/pumpkin-codegen/src/carver.rs
++++ b/tools/pumpkin-codegen/src/carver.rs
+@@ -99,5 +99,5 @@
+
+         carver_instances.push(quote! {
+-            pub const #variant_name: CarverConfig = CarverConfig {
++            pub static #variant_name: CarverConfig = CarverConfig {
+                 probability: #prob,
+                 y: #y,
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -5,4 +5,5 @@
+ use crate::{
+     biome::{Biome, SpawnCosts, Spawner},
++    carver::CarverConfig,
+     placed_feature::PlacedFeature,
+ };
+@@ -13,5 +14,5 @@
+     pub weather: Weather,
+     pub features: Vec<Vec<PlacedFeature>>,
+-    pub carvers: Vec<&'static crate::carver::CarverConfig>,
++    pub carvers: Vec<&'static CarverConfig>,
+     pub network_data: Box<[u8]>,
+     pub spawn_rules: Option<SpawnRules>,
+@@ -69,4 +70,5 @@
+ struct BiomeRegistry {
+     replacements: BTreeMap<u8, Biome>,
++    carver_overrides: Option<Box<[Option<Carvers>; FIRST_CUSTOM]>>,
+     custom: Vec<Biome>,
+     ids: BTreeMap<&'static str, u8>,
+@@ -80,5 +82,14 @@
+ static CUSTOM: OnceLock<BiomeRegistry> = OnceLock::new();
+
++type Carvers = &'static [&'static CarverConfig];
++
+ pub fn install(registrations: Vec<Registration>) -> Result<(), &'static str> {
++    install_with_carver_overrides(registrations, &[])
++}
++
++pub fn install_with_carver_overrides(
++    registrations: Vec<Registration>,
++    builtin_carvers: &[(&'static CarverConfig, &'static CarverConfig)],
++) -> Result<(), &'static str> {
+     let custom_count = registrations
+         .iter()
+@@ -149,7 +160,10 @@
+         network.push((entry.name, entry.network_data));
+     }
++    let carver_overrides = (!builtin_carvers.is_empty() || !replacements.is_empty())
++        .then(|| builtin_carver_lists(&replacements, builtin_carvers));
+     CUSTOM
+         .set(BiomeRegistry {
+             replacements,
++            carver_overrides,
+             custom,
+             ids,
+@@ -160,4 +174,43 @@
+ }
+
++fn builtin_carver_lists(
++    biomes: &BTreeMap<u8, Biome>,
++    overrides: &[(&'static CarverConfig, &'static CarverConfig)],
++) -> Box<[Option<Carvers>; FIRST_CUSTOM]> {
++    let mut lists = Box::new([None; FIRST_CUSTOM]);
++    let replacement = |carver| {
++        overrides
++            .iter()
++            .find_map(|&(base, replacement)| std::ptr::eq(carver, base).then_some(replacement))
++    };
++    for biome in Biome::ALL {
++        let list = &mut lists[usize::from(biome.id)];
++        if let Some(explicit) = biomes.get(&biome.id) {
++            *list = Some(explicit.carvers);
++        } else if biome
++            .carvers
++            .iter()
++            .any(|&carver| replacement(carver).is_some())
++        {
++            let carvers: Vec<_> = biome
++                .carvers
++                .iter()
++                .map(|&carver| replacement(carver).unwrap_or(carver))
++                .collect();
++            *list = Some(&*carvers.leak());
++        }
++    }
++    lists
++}
++
++#[must_use]
++pub fn carvers(biome: &Biome) -> Carvers {
++    CUSTOM
++        .get()
++        .and_then(|registry| registry.carver_overrides.as_deref())
++        .and_then(|lists| lists.get(usize::from(biome.id)).copied().flatten())
++        .unwrap_or(biome.carvers)
++}
++
+ #[must_use]
+ pub fn spawn_roster(biome_id: u8, category: usize) -> Option<&'static SpawnRoster> {
+@@ -229,2 +282,27 @@
+         .map_or(&[], |registry| registry.network.as_slice())
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::carver;
++
++    #[test]
++    fn replaces_carvers_by_identity_and_keeps_explicit_biome_lists() {
++        let explicit = Biome {
++            carvers: &[],
++            ..Biome::NETHER_WASTES
++        };
++        let lists = builtin_carver_lists(
++            &BTreeMap::from([(explicit.id, explicit)]),
++            &[(&carver::NETHER_CAVE, &carver::CANYON)],
++        );
++        assert!(lists[Biome::NETHER_WASTES.id as usize].unwrap().is_empty());
++        assert!(std::ptr::eq(
++            lists[Biome::CRIMSON_FOREST.id as usize].unwrap()[0],
++            &carver::CANYON,
++        ));
++        assert!(lists[Biome::PLAINS.id as usize].is_none());
++        assert!(lists[Biome::THE_END.id as usize].is_none());
++    }
++}
+--- a/crates/pumpkin-data/src/generated/carver.rs
++++ b/crates/pumpkin-data/src/generated/carver.rs
+@@ -91,5 +91,5 @@
+ }
+ use super::*;
+-pub const CANYON: CarverConfig = CarverConfig {
++pub static CANYON: CarverConfig = CarverConfig {
+     probability: 0.01f32,
+     y: HeightProvider::Uniform(UniformHeightProvider {
+@@ -118,5 +118,5 @@
+     }),
+ };
+-pub const CAVE: CarverConfig = CarverConfig {
++pub static CAVE: CarverConfig = CarverConfig {
+     probability: 0.15f32,
+     y: HeightProvider::Uniform(UniformHeightProvider {
+@@ -147,5 +147,5 @@
+     }),
+ };
+-pub const CAVE_EXTRA_UNDERGROUND: CarverConfig = CarverConfig {
++pub static CAVE_EXTRA_UNDERGROUND: CarverConfig = CarverConfig {
+     probability: 0.07f32,
+     y: HeightProvider::Uniform(UniformHeightProvider {
+@@ -176,5 +176,5 @@
+     }),
+ };
+-pub const NETHER_CAVE: CarverConfig = CarverConfig {
++pub static NETHER_CAVE: CarverConfig = CarverConfig {
+     probability: 0.2f32,
+     y: HeightProvider::Uniform(UniformHeightProvider {
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -378,7 +378,8 @@
+         };
+         let uniform_carvers = {
+-            let mut iter = possible_biomes
+-                .iter()
+-                .filter_map(|&id| pumpkin_data::biome_registry::by_id(id as u8).map(|b| b.carvers));
++            let mut iter = possible_biomes.iter().filter_map(|&id| {
++                pumpkin_data::biome_registry::by_id(id as u8)
++                    .map(pumpkin_data::biome_registry::carvers)
++            });
+             iter.next().map_or(Some(&[][..]), |first| {
+                 iter.all(|carvers| {
+--- a/crates/pumpkin-world/src/generation/carver/mod.rs
++++ b/crates/pumpkin-world/src/generation/carver/mod.rs
+@@ -241,12 +241,10 @@
+             let carvers = generator.uniform_carvers.unwrap_or_else(|| {
+                 multi_noise_sampler.as_mut().map_or(&[][..], |sampler| {
+-                    supplier
+-                        .biome(
+-                            biome_coords::from_block(section_coords::section_to_block(carver_x)),
+-                            0,
+-                            biome_coords::from_block(section_coords::section_to_block(carver_z)),
+-                            sampler,
+-                        )
+-                        .carvers
++                    pumpkin_data::biome_registry::carvers(supplier.biome(
++                        biome_coords::from_block(section_coords::section_to_block(carver_x)),
++                        0,
++                        biome_coords::from_block(section_coords::section_to_block(carver_z)),
++                        sampler,
++                    ))
+                 })
+             });

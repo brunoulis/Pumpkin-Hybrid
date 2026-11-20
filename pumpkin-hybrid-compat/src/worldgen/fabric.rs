@@ -1,5 +1,5 @@
 use super::biomes::FabricBiome;
-use super::carvers::FabricCarver;
+use super::carvers::{BuiltinCarver, FabricCarver};
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
 use super::features::{
     FabricConfiguredFeature, FeatureDefinition, FeaturePredicate, PlacedDefinition, bounds,
@@ -678,14 +678,13 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/carver/") {
-            if namespace == "minecraft" {
-                return Err(
-                    format!("{physical}: se requiere un carver con namespace propio").into(),
-                );
+            let id = format!("{namespace}:{key}");
+            if namespace == "minecraft" && BuiltinCarver::from_id(&id).is_none() {
+                return Err(format!("{physical}: carver vanilla desconocido {id}").into());
             }
             let config = FabricCarver::parse(read_json(&mut archive, &physical)?)
                 .map_err(|error| format!("{physical}: {error}"))?;
-            result.carvers.insert(format!("{namespace}:{key}"), config);
+            result.carvers.insert(id, config);
             continue;
         }
         if let Some((namespace, key)) = resource_name(&name, "function/", ".mcfunction") {

@@ -23,6 +23,15 @@ use pumpkin_hybrid_compat::{
 use pumpkin_util::biome::{TemperatureModifier as EngineModifier, Weather};
 use pumpkin_world::generation::feature::placed_features::PLACED_FEATURES;
 
+fn builtin_carver(id: &str) -> Option<&'static CarverConfig> {
+    Some(match BuiltinCarver::from_id(id)? {
+        BuiltinCarver::Cave => &carver::CAVE,
+        BuiltinCarver::CaveExtraUnderground => &carver::CAVE_EXTRA_UNDERGROUND,
+        BuiltinCarver::Canyon => &carver::CANYON,
+        BuiltinCarver::NetherCave => &carver::NETHER_CAVE,
+    })
+}
+
 fn prepare_spawns(data: MobSpawns) -> Result<SpawnRules> {
     let entity_type = |id: &str| {
         EntityType::from_name(id.strip_prefix("minecraft:").unwrap_or(id))
@@ -212,19 +221,13 @@ pub(super) fn install(
                         sources.extend_from_slice(fingerprint.as_bytes());
                         return Ok(*config);
                     }
-                    match BuiltinCarver::from_id(id) {
-                        Some(BuiltinCarver::Cave) => Ok(&carver::CAVE),
-                        Some(BuiltinCarver::CaveExtraUnderground) => {
-                            Ok(&carver::CAVE_EXTRA_UNDERGROUND)
-                        }
-                        Some(BuiltinCarver::Canyon) => Ok(&carver::CANYON),
-                        Some(BuiltinCarver::NetherCave) => Ok(&carver::NETHER_CAVE),
-                        None => Err(format!(
+                    builtin_carver(id).ok_or_else(|| {
+                        format!(
                             "{}: bioma {} requiere el carver {id}",
                             jar.display(),
                             biome.name
-                        )),
-                    }
+                        )
+                    })
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             let features = biome
@@ -280,15 +283,24 @@ pub(super) fn install(
             });
         }
     }
-    if !registrations.is_empty() {
-        let has_replacements = registrations
-            .iter()
-            .any(|biome| biome.name.starts_with("minecraft:"));
+    let builtin_carvers: Vec<_> = carvers
+        .iter()
+        .filter_map(|(id, (config, _))| builtin_carver(id).map(|base| (base, *config)))
+        .collect();
+    let has_replacements = registrations
+        .iter()
+        .any(|biome| biome.name.starts_with("minecraft:"));
+    if !registrations.is_empty() || !builtin_carvers.is_empty() {
         registrations.sort_unstable_by(|left, right| left.name.cmp(&right.name));
-        pumpkin_data::biome_registry::install(registrations)?;
-        if has_replacements {
-            pumpkin_world::generation::validate_feature_order()?;
-        }
+        pumpkin_data::biome_registry::install_with_carver_overrides(
+            registrations,
+            &builtin_carvers,
+        )?;
+    }
+    if has_replacements {
+        pumpkin_world::generation::validate_feature_order()?;
+    }
+    if !saved.is_empty() {
         println!("Generación Fabric: {} biomas", saved.len());
     }
     Ok(saved)
