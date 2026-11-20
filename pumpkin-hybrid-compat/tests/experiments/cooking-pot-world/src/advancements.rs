@@ -7,7 +7,7 @@ use pumpkin_data::{
         AdvancementCondition, AdvancementCriterion, AdvancementDisplay, AdvancementProgressCheck,
         AdvancementReward, AttackCondition, CombatLocationCondition, FrameType,
         InventoryChangedCondition, ItemCondition, KillCondition, LocationCondition,
-        install_advancements,
+        LocationFilters, install_advancements,
     },
     item::Item,
     item_stack::ItemStack,
@@ -239,18 +239,13 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                 )),
             ),
             FabricCriterion::Location { conditions } => match conditions.player {
-                AdvancementPlayerCondition::EntityProperties(player) => {
-                    let selectors = player.into_blocks();
-                    for id in &selectors {
-                        if !id.starts_with('#') && Block::from_name(id).is_none() {
-                            return Err(format!("criteria.{name}: bloque desconocido {id}").into());
-                        }
-                    }
-                    (
-                        "minecraft:location",
-                        AdvancementCondition::LocationSteppingOn(leak_resource_ids(selectors)),
-                    )
-                }
+                AdvancementPlayerCondition::EntityProperties(player) => (
+                    "minecraft:location",
+                    AdvancementCondition::LocationSteppingOn(block_selectors(
+                        &name,
+                        player.into_blocks(),
+                    )?),
+                ),
                 AdvancementPlayerCondition::LocationCheck { predicate, .. } => {
                     if let Some(biome) = &predicate.biomes {
                         let known = if let Some(tag) = biome.strip_prefix('#') {
@@ -289,12 +284,24 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                         structure: predicate.structures.map(|structure| &*structure.leak()),
                         ..LocationCondition::default()
                     }));
-                    let condition = match predicate.position {
-                        Some(position) => AdvancementCondition::LocationWithPosition {
-                            location,
-                            axes: Box::leak(Box::new(position.bounds())),
-                        },
-                        None => AdvancementCondition::Location(location),
+                    let condition = if predicate.position.is_some()
+                        || predicate.block.is_some()
+                        || predicate.light.is_some()
+                    {
+                        let blocks = predicate
+                            .block
+                            .map(|block| block_selectors(&name, block.into_blocks()))
+                            .transpose()?;
+                        AdvancementCondition::LocationFiltered(Box::leak(Box::new(
+                            LocationFilters {
+                                location,
+                                axes: predicate.position.map_or([None; 3], |p| p.bounds()),
+                                blocks,
+                                light: predicate.light.map(|light| light.bounds()),
+                            },
+                        )))
+                    } else {
+                        AdvancementCondition::Location(location)
                     };
                     ("minecraft:location", condition)
                 }
@@ -352,6 +359,15 @@ fn leak_resource_ids(ids: Vec<String>) -> &'static [&'static str] {
         .map(|id| &*id.leak())
         .collect::<Vec<_>>()
         .leak()
+}
+
+fn block_selectors(name: &str, selectors: Vec<String>) -> Result<&'static [&'static str]> {
+    for id in &selectors {
+        if !id.starts_with('#') && Block::from_name(id).is_none() {
+            return Err(format!("criteria.{name}: bloque desconocido {id}").into());
+        }
+    }
+    Ok(leak_resource_ids(selectors))
 }
 
 fn combat_location(location: Option<CombatLocation>) -> CombatLocationCondition {

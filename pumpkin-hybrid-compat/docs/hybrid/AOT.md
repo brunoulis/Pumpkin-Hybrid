@@ -1391,6 +1391,14 @@ En el JAR de ensayo, ambos servidores rechazaron al jugador suspendido sobre el 
 
 Con el JAR íntegro en la referencia Fabric, pisar hormigón negro dejó pendiente `backrooms:objects/void_stone` y pisar el bloque original concedió el avance. El análisis del JAR en Pumpkin ya supera ese criterio y se detiene en el filtro de bloque en la posición del jugador de `phenomena/unnumbered/black_sludge.json`. El avance original de `void_stone` requiere además registrar el bloque de Filament en Pumpkin. [Versiones y hashes](../../worldgen-artifacts.lock)
 
+### Avances de ubicación por bloque y luz
+
+Un criterio `minecraft:location` con `location_check` puede filtrar el bloque que ocupa el jugador por ID, lista o etiqueta. La luz admite un nivel exacto o un rango de luminosidad combinada. El host verifica estos filtros en un chunk cargado y usa el cálculo de Pumpkin del máximo entre la luz de bloque y la luz del cielo tras aplicar el oscurecimiento. El bloque de apoyo se comprueba por separado con `stepping_on`. [Parche del host aislado](experiments/fabric-block-light-advancements.patch)
+
+En un JAR de ensayo, Fabric 26.3 y Pumpkin dejaron pendiente el avance cuando el agua estaba en otro bioma o por debajo de la posición del jugador. Lo concedieron por ID, lista y etiqueta cuando el jugador ocupó el agua en el bioma permitido. También distinguieron la luz de la antorcha, la oscuridad tras retirarla y las diferencias entre mediodía y medianoche en el Overworld. Los siete avances y una sola ejecución de la recompensa persistieron al reiniciar. Pumpkin ejecutó SimpleJoinMessages sin JVM en ambos arranques.
+
+El análisis del JAR íntegro de Aria Backrooms admite ahora los criterios de `black_sludge.json` y `paranoia_hotspot.json`. Se detiene en `data/backrooms/advancement/reset_repair_cost.json`, cuyo criterio de inventario solo especifica el filtro de bioma. [Versiones y hashes](../../worldgen-artifacts.lock)
+
 ## Avances que desbloquean recetas desde JARs Fabric
 
 El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)

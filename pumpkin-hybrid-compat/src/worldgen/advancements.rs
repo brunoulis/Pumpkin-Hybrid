@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pumpkin_util::{
-    math::bounds::{Bounds, DoubleBounds},
+    math::bounds::{Bounds, DoubleBounds, IntBounds},
     text::TextComponent,
 };
 use serde::Deserialize;
@@ -436,14 +436,7 @@ pub struct SteppingPlayer {
 
 impl SteppingPlayer {
     pub fn into_blocks(self) -> Vec<String> {
-        self.predicate.stepping_on.block.blocks.into_names()
-    }
-
-    fn valid(&self) -> bool {
-        match &self.predicate.stepping_on.block.blocks {
-            ResourceIds::One(id) => valid_resource_id(id.strip_prefix('#').unwrap_or(id)),
-            ResourceIds::Many(ids) => ids.iter().all(|id| valid_resource_id(id)),
-        }
+        self.predicate.stepping_on.block.into_blocks()
     }
 }
 
@@ -457,13 +450,26 @@ struct SteppingEntityPredicate {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SteppingLocation {
-    block: SteppingBlocks,
+    block: BlockSelector,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SteppingBlocks {
+pub struct BlockSelector {
     blocks: ResourceIds,
+}
+
+impl BlockSelector {
+    pub fn into_blocks(self) -> Vec<String> {
+        self.blocks.into_names()
+    }
+
+    fn valid(&self) -> bool {
+        match &self.blocks {
+            ResourceIds::One(id) => valid_resource_id(id.strip_prefix('#').unwrap_or(id)),
+            ResourceIds::Many(ids) => ids.iter().all(|id| valid_resource_id(id)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -473,6 +479,43 @@ pub struct Location {
     pub dimension: Option<String>,
     pub structures: Option<String>,
     pub position: Option<LocationPosition>,
+    pub block: Option<BlockSelector>,
+    pub light: Option<LightPredicate>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightPredicate {
+    light: Option<LightLevel>,
+}
+
+impl LightPredicate {
+    fn range(&self) -> Bounds<i32> {
+        let (min, max) = match &self.light {
+            None => (None, None),
+            Some(LightLevel::Exact(level)) => (Some(*level), Some(*level)),
+            Some(LightLevel::Range(range)) => (range.min, range.max),
+        };
+        Bounds::<i32>::new(min, max)
+    }
+
+    pub fn bounds(&self) -> IntBounds {
+        IntBounds::from_bounds(self.range())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LightLevel {
+    Exact(i32),
+    Range(LightRange),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LightRange {
+    min: Option<i32>,
+    max: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -567,7 +610,7 @@ impl FabricAdvancement {
                     let predicate = match &conditions.player {
                         PlayerCondition::LocationCheck { predicate, .. } => predicate,
                         PlayerCondition::EntityProperties(player) => {
-                            if !player.valid() {
+                            if !player.predicate.stepping_on.block.valid() {
                                 return Err(format!(
                                     "criteria.{name}: selector de bloque inválido"
                                 )
@@ -576,6 +619,16 @@ impl FabricAdvancement {
                             continue;
                         }
                     };
+                    if predicate.block.as_ref().is_some_and(|block| !block.valid()) {
+                        return Err(format!("criteria.{name}: selector de bloque inválido").into());
+                    }
+                    if predicate
+                        .light
+                        .as_ref()
+                        .is_some_and(|light| light.range().are_swapped())
+                    {
+                        return Err(format!("criteria.{name}: rango de luz invertido").into());
+                    }
                     if predicate.biomes.as_deref().is_some_and(|biome| {
                         !valid_resource_id(biome.strip_prefix('#').unwrap_or(biome))
                     }) || predicate
@@ -845,6 +898,29 @@ mod tests {
             let input = fixture.replace(r#""example:stone""#, selector);
             let advancement: FabricAdvancement = serde_json::from_str(&input).unwrap();
             assert_eq!(advancement.validate().is_ok(), valid, "{selector}");
+        }
+    }
+
+    #[test]
+    fn location_check_validates_block_and_light_filters() {
+        let fixture = r##"{
+            "criteria": {"phase": {"trigger":"minecraft:location","conditions":{
+                "player":{"type":"minecraft:location_check","predicate":{
+                    "biomes":"example:sewers",
+                    "block":{"blocks":"#example:sludge"},
+                    "light":{"light":{"min":0,"max":3}}
+                }}
+            }}}
+        }"##;
+        let parsed: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        parsed.validate().unwrap();
+        for (source, replacement) in [
+            ("#example:sludge", "#example:Invalid"),
+            (r#""max":3"#, r#""max":-1"#),
+        ] {
+            let parsed: FabricAdvancement =
+                serde_json::from_str(&fixture.replace(source, replacement)).unwrap();
+            assert!(parsed.validate().is_err());
         }
     }
 

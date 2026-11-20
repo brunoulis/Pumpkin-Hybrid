@@ -1,0 +1,172 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1,4 +1,4 @@
+ use pumpkin_data::{
+-    advancement_data::{AdvancementProgressCheck, CombatLocationCondition},
++    advancement_data::{AdvancementProgressCheck, CombatLocationCondition, LocationFilters},
+     data_component_impl::CustomDataImpl,
+     item::Item,
+@@ -8,4 +8,5 @@
+ use pumpkin_nbt::NbtCompound;
+ use pumpkin_util::identifier::Identifier;
++use pumpkin_util::math::bounds::IntBounds as MinecraftIntBounds;
+ use serde_json::Value;
+
+@@ -369,4 +370,6 @@
+     pub dimension: Option<String>,
+     pub block: Option<TagOrIdMatcher>,
++    pub position_block: Option<&'static [&'static str]>,
++    pub light: Option<MinecraftIntBounds>,
+     pub can_see_sky: Option<bool>,
+     pub smokey: Option<bool>,
+@@ -536,4 +539,6 @@
+             dimension,
+             block,
++            position_block: None,
++            light: None,
+             can_see_sky,
+             smokey,
+@@ -1542,15 +1547,16 @@
+             AC::ItemUsedOnBlock(c) => Self::ItemUsedOnBlock(from_item_used_on_block_condition(c)),
+             AC::LocationSteppingOn(blocks) => Self::LocationSteppingOn(blocks),
+-            AC::Location(l) | AC::LocationWithPosition { location: l, .. } => {
+-                let [x, y, z] = if let AC::LocationWithPosition { axes, .. } = cond {
+-                    axes.map(|bounds| {
+-                        bounds.map(|bounds| FloatBounds {
+-                            min: bounds.min(),
+-                            max: bounds.max(),
+-                        })
++            AC::Location(l) | AC::LocationFiltered(&LocationFilters { location: l, .. }) => {
++                let (axes, position_block, light) = if let AC::LocationFiltered(filters) = cond {
++                    (filters.axes, filters.blocks, filters.light)
++                } else {
++                    ([None; 3], None, None)
++                };
++                let [x, y, z] = axes.map(|bounds| {
++                    bounds.map(|bounds| FloatBounds {
++                        min: bounds.min(),
++                        max: bounds.max(),
+                     })
+-                } else {
+-                    [None, None, None]
+-                };
++                });
+                 Self::Location(LocationPredicate {
+                     x,
+@@ -1564,4 +1570,6 @@
+                         patterns: vec![b.to_string()],
+                     }),
++                    position_block,
++                    light,
+                     can_see_sky: l.can_see_sky,
+                     smokey: l.smokey,
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -4,5 +4,5 @@
+ };
+ use crate::entity::{EntityBase, player::Player};
+-use pumpkin_data::Advancement;
++use pumpkin_data::{Advancement, Block};
+ use pumpkin_data::{
+     advancement_data::{AdvancementProgressCheck, CombatLocationCondition, advancement_tree},
+@@ -14,4 +14,13 @@
+
+ type CompletedAward = (Arc<Player>, &'static Advancement, AdvancementAward);
++
++fn matches_block_selectors(block: &Block, selectors: &[&str]) -> bool {
++    selectors.iter().any(|selector| {
++        selector.strip_prefix('#').map_or_else(
++            || predicate::matches_id(selector, block.name),
++            |tag| block.is_tagged_with(tag) == Some(true),
++        )
++    })
++}
+
+ fn matches_advancement_progress(
+@@ -423,23 +432,35 @@
+                             return false;
+                         }
+-                        let block = world.get_block(&support);
+-                        selectors.iter().any(|selector| {
+-                            selector.strip_prefix('#').map_or_else(
+-                                || predicate::matches_id(selector, block.name),
+-                                |tag| block.is_tagged_with(tag) == Some(true),
+-                            )
++                        matches_block_selectors(world.get_block(&support), selectors)
++                    }
++                    CriterionConditions::Location(pred) => {
++                        if !pred.matches(
++                            (pos.x, pos.y, pos.z),
++                            Some(biome),
++                            Some(dimension),
++                            step_block,
++                            None,
++                            None,
++                            stepping_block,
++                            feet_item.as_deref(),
++                            |selector| world.matches_structure_at(block_pos, selector),
++                        ) {
++                            return false;
++                        }
++                        if pred.position_block.is_none() && pred.light.is_none() {
++                            return true;
++                        }
++                        world.has_chunks_at(
++                            block_pos.0.x,
++                            block_pos.0.z,
++                            block_pos.0.x,
++                            block_pos.0.z,
++                        ) && pred.position_block.is_none_or(|selectors| {
++                            matches_block_selectors(world.get_block(&block_pos), selectors)
++                        }) && pred.light.is_none_or(|bounds| {
++                            bounds
++                                .matches(i32::from(world.get_max_local_raw_brightness(&block_pos)))
+                         })
+                     }
+-                    CriterionConditions::Location(pred) => pred.matches(
+-                        (pos.x, pos.y, pos.z),
+-                        Some(biome),
+-                        Some(dimension),
+-                        step_block,
+-                        None,
+-                        None,
+-                        stepping_block,
+-                        feet_item.as_deref(),
+-                        |selector| world.matches_structure_at(block_pos, selector),
+-                    ),
+                     CriterionConditions::Custom { .. } => true,
+                     _ => false,
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -6,5 +6,5 @@
+ use pumpkin_nbt::NbtCompound;
+ use pumpkin_util::identifier::Identifier;
+-use pumpkin_util::math::bounds::DoubleBounds;
++use pumpkin_util::math::bounds::{DoubleBounds, IntBounds};
+ use pumpkin_util::text::TextComponent;
+ use pumpkin_util::text::color::NamedColor;
+@@ -284,8 +284,5 @@
+     Location(&'static LocationCondition),
+     LocationSteppingOn(&'static [&'static str]),
+-    LocationWithPosition {
+-        location: &'static LocationCondition,
+-        axes: &'static [Option<DoubleBounds>; 3],
+-    },
++    LocationFiltered(&'static LocationFilters),
+     KilledByArrow,
+     SleptInBed,
+@@ -416,3 +413,11 @@
+     pub stepping_on: Option<&'static str>,
+     pub feet_item: Option<&'static str>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct LocationFilters {
++    pub location: &'static LocationCondition,
++    pub axes: [Option<DoubleBounds>; 3],
++    pub blocks: Option<&'static [&'static str]>,
++    pub light: Option<IntBounds>,
+ }
