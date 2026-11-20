@@ -1,24 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 ]]; then
-    printf 'Uso: bash tools/build-content-host.sh <directorio nuevo>\n' >&2
+if [[ $# != 1 && ( $# != 2 || $2 != --bundle ) ]]; then
+    printf 'Uso: bash tools/build-content-host.sh <directorio nuevo> [--bundle]\n' >&2
     exit 2
 fi
 
 tool_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(git -C "$tool_dir" rev-parse --show-toplevel)
+source_revision=$(git -C "$repo" rev-parse HEAD)
 checkout=$(realpath -m -- "$1")
 upstream=f38758a8654f891d66e15b30423951f1398da06e
 compat="$checkout/pumpkin-hybrid-compat"
 fixture="$compat/tests/experiments/cooking-pot-world"
 target=$(realpath -m -- "${CARGO_TARGET_DIR:-$fixture/target}")
+build_options=()
+if [[ $# == 2 ]]; then
+    build_options+=(--release)
+fi
 
 if ! git -C "$repo" cat-file -e "$upstream^{commit}" 2>/dev/null; then
     git -C "$repo" fetch --no-tags --no-write-fetch-head https://github.com/Pumpkin-MC/Pumpkin.git "$upstream" >&2
 fi
 git -C "$repo" worktree add --detach "$checkout" "$upstream" >&2
-git -C "$repo" archive HEAD pumpkin-hybrid-compat | tar -x -C "$checkout"
+git -C "$repo" archive "$source_revision" pumpkin-hybrid-compat | tar -x -C "$checkout"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/upstream-f38758a86.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-advancements.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-function-macros.patch"
@@ -57,5 +62,25 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-spring-features
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-aquifers.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-spline-order.patch"
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
-cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
-printf '%s\n' "$target/debug/cooking-pot-world-test"
+cargo +1.100.0 build "${build_options[@]}" --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
+if [[ $# == 1 ]]; then
+    printf '%s\n' "$target/debug/cooking-pot-world-test"
+    exit 0
+fi
+
+# Cargo reconciles the local crate dependencies with the patched engine.
+cargo +1.100.0 build --release -p pumpkin-hybrid-compat \
+    --manifest-path "$compat/Cargo.toml" --target-dir "$target" >&2
+name="pumpkin-hybrid-linux-$(uname -m)"
+stage=$(mktemp -d "$checkout/.bundle.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+bundle="$stage/$name"
+mkdir -- "$bundle"
+install -s -m 755 -- "$target/release/cooking-pot-world-test" "$bundle/pumpkin-hybrid-content-host"
+install -s -m 755 -- "$target/release/pumpkin-hybrid-compat" "$bundle/pumpkin-hybrid-compat"
+install -m 644 -- "$tool_dir/../docs/hybrid/BUNDLE.md" "$bundle/README.md"
+git -C "$repo" show "$source_revision:LICENSE" > "$bundle/LICENSE"
+printf 'Pumpkin Hybrid %s\nPumpkin %s\n' "$source_revision" "$upstream" > "$bundle/BUILD-INFO"
+tar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
+mv -- "$stage/$name.tar.gz" "$checkout/$name.tar.gz"
+printf '%s\n' "$checkout/$name.tar.gz"

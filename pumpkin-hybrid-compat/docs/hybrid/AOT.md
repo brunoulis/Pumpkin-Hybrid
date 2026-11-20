@@ -964,6 +964,12 @@ El comando se ejecutó desde una carpeta vacía. Después de renombrar los JAR d
 
 El host creó el mundo y ejecutó `/playtime` con un jugador conectado. El cliente Fabric 26.3 cruzó las tres dimensiones mineras y volvió del End minero al reabrir. El techo del Nether permaneció en Y=255. Se verificó el aviso de despedida tras descargar HNoJoinMessage y se reabrió el mundo con los cinco ELF en caché, `PATH` vacío y sin JVM en el servidor. [Comandos de instalación](../../README.md#preparar-una-partida-con-dimensiones-generación-y-plugins)
 
+### Instalación desde el paquete Linux
+
+`bash tools/build-content-host.sh <checkout-nuevo> --bundle` construye el lanzador y el host de la misma revisión del workspace, aplica los parches en el checkout fijado y empaqueta ambos binarios de release con la guía, la licencia y las revisiones de origen. [Guía de instalación](BUNDLE.md)
+
+En Linux x86-64 se extrajo el paquete de 32,3 MiB en un directorio temporal fuera del repositorio. Los binarios resultantes requieren glibc 2.39. El lanzador descargó y verificó los seis JAR del perfil de generación y preparó el directorio de un cliente Fabric 26.3. El cliente cruzó a las tres dimensiones mineras. Se comprobó `/playtime` con el jugador conectado y el aviso de despedida de Bukkit al descargar HNoJoinMessage. Al reabrir el mundo se conservó la posición en el End minero y el portal devolvió al jugador al Overworld. El techo de Amplified Nether se verificó en Y=255 en ambos arranques. El servidor generó cinco módulos nativos en frío y los reutilizó con `PATH` vacío. En ambos procesos se comprobó la ausencia de `libjvm` y `libjli`.
+
 ## Altura de dimensiones vanilla desde JARs Fabric
 
 Un archivo independiente `data/minecraft/dimension_type/<dimensión>.json` puede cambiar `height` y `logical_height` del Overworld, Nether o End. El inventario rechaza duplicados. El host verifica los demás campos contra el tipo vanilla del registro Java, conserva su ID y actualiza las alturas del servidor y del cliente. El generador predeterminado se conserva. La definición se guarda en el manifiesto del mundo, que impide abrirlo si se quita el JAR o cambian las alturas.

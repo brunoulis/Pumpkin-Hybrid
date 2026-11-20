@@ -2,6 +2,10 @@
 
 Workspace independiente de Pumpkin Hybrid. Su objetivo es compilar los JAR originales de mods y plugins a módulos nativos que ejecute Pumpkin sin JVM. El perfil de Minecraft Java 26.3 ya arranca cuatro mods Fabric y dos plugins Bukkit en el mismo servidor y reabre el mundo con los once módulos en caché. [Matriz de compatibilidad](docs/hybrid/COMPATIBILITY.md) · [Evidencia AOT](docs/hybrid/AOT.md)
 
+## Paquete Linux
+
+Desde este workspace, `bash tools/build-content-host.sh .local/build-paquete --bundle` construye los dos binarios de la revisión Git actual y devuelve la ruta a `pumpkin-hybrid-linux-<arquitectura>.tar.gz`. La compilación requiere Rust 1.100.0, un compilador C y las herramientas habituales de Linux. En el equipo de juego basta con extraer el paquete y seguir la guía incluida. Usa un equipo Linux con la arquitectura y las bibliotecas de sistema compatibles con las de compilación. [Guía del paquete](docs/hybrid/BUNDLE.md)
+
 ## Ensayo nativo con tres mods y un plugin
 
 En Linux, con Rust 1.100.0, `curl` para descargar los JAR y `cc` para el primer enlace, ejecuta desde este workspace:
