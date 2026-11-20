@@ -1127,7 +1127,7 @@ El lector admite hasta 128 KiB descomprimidos por archivo `.mcfunction`. Las pru
 
 Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR publicado de The Dreaming Realm 1.4.1 a un JAR de prueba. Sus cuerpos ocupan 32.419 y 97.214 bytes. Fabric 26.3 y Pumpkin ejecutaron ambas funciones y crearon 19 entidades `block_display` y 145 `item_display`. Las dos raíces conservaron uno y cuatro pasajeros directos, respectivamente. Ambos servidores recuperaron los recuentos y las monturas tras reiniciar. Pumpkin reutilizó el módulo de SimpleJoinMessages con `PATH` vacío y sin JVM. [JAR publicado](https://modrinth.com/datapack/the-dreaming-realm/version/E84jRMEZ)
 
-El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots`, los registros temporales, los atributos de los biomas y las tres configuraciones de árboles probadas. Se detiene en `data/dream_shelter/worldgen/material_rule/dreaming/surface.json`, que ocupa 16.457 bytes frente al límite de 16.384 bytes del lector. El arranque de la dimensión completa sigue pendiente.
+El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots`, los registros temporales, los atributos de los biomas y las tres configuraciones de árboles probadas. El lector admite los 16.457 bytes de `data/dream_shelter/worldgen/material_rule/dreaming/surface.json` con un límite de 64 KiB por regla descomprimida. La comprobación del JAR llega ahora al campo `debug_functions` de `worldgen/noise_settings/floating_islands.json`. La evaluación de la regla y el arranque de la dimensión completa siguen pendientes.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
@@ -1365,6 +1365,8 @@ El cargador también conecta `trunk_vine` al decorador existente de Pumpkin. Se 
 ### Ramas y follaje de The Dreaming Realm
 
 El cargador traduce `cherry_trunk_placer` y `fancy_foliage_placer` a los generadores existentes de Pumpkin. Se probó el recurso intacto `data/dream_shelter/worldgen/feature/very_fancy_oak.json`, con SHA-256 `10b8b98a69324678ebad9db2dcfdb314c727d0a9e1d99454153f9e94816c4579`. Con semilla 881, colocación centrada y ticks aleatorios desactivados, Fabric 26.3 y Pumpkin coincidieron en 910 bloques de tronco, 144 de madera, 1.700 enredaderas y 62 repisas, incluidas sus posiciones y estados. Coincidieron las posiciones de 6.400 hojas, pero 1.435 tenían un valor distinto de `distance`. El musgo difería en 15 posiciones. Los 36 chunks de control coincidieron y cada servidor conservó todos los estados comparados en los 72 chunks tras reiniciar. Pumpkin reutilizó el módulo de SimpleJoinMessages sin JVM.
+
+Al repetir la prueba con `tick freeze` en Fabric antes de generar los chunks, las diferencias frente a Pumpkin bajaron a 67 estados de hoja. Se mantuvieron las 15 diferencias de musgo. La comparación de hojas depende de los ticks programados además del cálculo inicial del generador.
 
 ## Vetas y reemplazos en JARs Fabric
 

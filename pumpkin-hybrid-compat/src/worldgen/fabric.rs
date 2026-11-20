@@ -37,6 +37,7 @@ const FUNCTION_LIMIT: u64 = 128 * 1024;
 const STRUCTURE_TEMPLATE_LIMIT: u64 = 16 * 1024 * 1024;
 const FEATURE_LIMIT: u64 = 64 * 1024;
 const NOISE_SETTINGS_LIMIT: u64 = 64 * 1024;
+const MATERIAL_RULE_LIMIT: u64 = 64 * 1024;
 
 fn read_feature_json(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
@@ -155,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_large_function_but_bounds_decompressed_resources() {
+    fn bounds_decompressed_functions_and_material_rules_independently() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("functions.jar");
         let function = "data/example/function/large.mcfunction";
@@ -190,6 +191,17 @@ mod tests {
         let error = fabric_worldgen(&path).err().unwrap().to_string();
         assert!(
             error.contains(function) && error.contains("131072 bytes"),
+            "{error}"
+        );
+
+        let material = "data/example/worldgen/material_rule/surface.json";
+        write(material, 64 * 1024);
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        assert!(pack.noise.materials.rules["example:surface"].is_object());
+        write(material, 64 * 1024 + 1);
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(
+            error.contains(material) && error.contains("65536 bytes"),
             "{error}"
         );
 
@@ -977,7 +989,14 @@ pub(crate) fn read_fabric_worldgen(
                     )
                     .into());
                 }
-                registry.insert(id, read_json(archive, &physical)?);
+                let value = if prefix == "worldgen/material_rule/" {
+                    let bytes = read_resource_with_limit(archive, &physical, MATERIAL_RULE_LIMIT)?;
+                    serde_json::from_slice(&bytes)
+                        .map_err(|error| format!("{physical}: {error}"))?
+                } else {
+                    read_json(archive, &physical)?
+                };
+                registry.insert(id, value);
                 continue 'entries;
             }
         }
