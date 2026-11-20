@@ -803,6 +803,30 @@ Fabric Loader 0.20.1 sobre Java 25 y Pumpkin coincidieron en 286.716 estados de 
 
 El JAR publicado todavía se rechaza en `data/c/worldgen/biome_colors.json`. Sus definiciones del End, biomas y elementos de generación siguen pendientes de integrar en el perfil.
 
+## Flat Bedrock en el Overworld y el Nether
+
+El perfil admite reemplazos declarativos de `minecraft:bedrock_floor` y `minecraft:bedrock_roof`. Comprueba el descriptor Fabric y sigue las llamadas estáticas sin argumentos del inicializador. Los constructores y métodos alcanzables deben ser vacíos, salvo esas llamadas y la construcción base. Rechaza Mixins activos y complementos de configuración. El JAR publicado de Flat Bedrock 26.3.0.1 pasa estas comprobaciones. El arranque usa las reglas del JAR por identificador y prepara las secuencias de superficie antes de generar chunks. [JAR y SHA-256 fijados](../../worldgen-artifacts.lock) · [Parche del host aislado](experiments/fabric-surface-rule-overrides.patch)
+
+La prueba usa Minecraft Java 26.3, Fabric Loader 0.20.1, Fabric API 0.166.2+26.3 y semilla 20261119. En cada motor genera los chunks (1, 1) del Overworld y del Nether con y sin el JAR original. Cuenta la roca madre de las capas de 16 × 16 bloques, restaura cada capa y repite la comprobación tras reiniciar. El host nativo ejecuta la prueba con el plugin Bukkit FreshGreeting desde la caché, con `PATH` vacío y sin JVM. Las sustituciones se aplican al generar chunks nuevos. [Comparador](../../benchmarks/bedrock_rules.py)
+
+Fabric y Pumpkin obtuvieron los mismos recuentos en las seis capas. Los recuentos con el mod se conservaron tras reiniciar.
+
+| Dimensión | Y | Control | Con Flat Bedrock |
+| --- | ---: | ---: | ---: |
+| Overworld | −64 | 256 | 256 |
+| Overworld | −63 | 207 | 0 |
+| Nether | 0 | 256 | 256 |
+| Nether | 1 | 200 | 0 |
+| Nether | 126 | 212 | 0 |
+| Nether | 127 | 256 | 256 |
+
+```bash
+python3 -B benchmarks/bedrock_rules.py \
+  --java /ruta/java25/bin/java --launcher /ruta/lanzador --host /ruta/host \
+  --fabric-template /ruta/plantilla-fabric --native-template /ruta/plantilla-pumpkin \
+  --work /ruta/nueva/flat-bedrock
+```
+
 ## Tipos de dimensión vanilla en JARs Fabric
 
 Un JAR que sustituye una dimensión vanilla puede aportar su tipo con el mismo identificador. El host conserva la ruta del mundo y reemplaza los datos del registro Java en su posición original. La definición forma parte de la huella que el host comprueba al reabrir el guardado. El contrato incluye tamaño, luz, atributos de color, reglas de camas y anclas, audio ambiental y referencias a relojes y líneas de tiempo vanilla admitidas.

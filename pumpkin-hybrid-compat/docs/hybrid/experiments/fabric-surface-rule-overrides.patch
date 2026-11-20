@@ -1,0 +1,152 @@
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -6,4 +6,5 @@
+
+ use super::noise::router::proto_noise_router::ProtoNoiseRouters;
++pub use super::surface::rule::SurfaceRules;
+ use crate::generation::proto_chunk::TerrainCache;
+ use crate::generation::{GlobalRandomConfig, Seed};
+@@ -14,5 +15,5 @@
+ pub struct CustomNoiseSettings {
+     pub settings: NoiseSettings,
+-    pub surface_rule: &'static MaterialRule,
++    pub surface_rule: SurfaceRules<'static>,
+     pub router: BaseNoiseRouters,
+ }
+@@ -21,4 +22,16 @@
+     std::sync::OnceLock::new();
+
++static SURFACE_OVERRIDES: std::sync::OnceLock<
++    std::collections::BTreeMap<&'static str, SurfaceRules<'static>>,
++> = std::sync::OnceLock::new();
++
++pub fn install_surface_overrides(
++    rules: std::collections::BTreeMap<&'static str, SurfaceRules<'static>>,
++) -> Result<(), &'static str> {
++    SURFACE_OVERRIDES
++        .set(rules)
++        .map_err(|_| "surface overrides already installed")
++}
++
+ pub fn install_custom_noise(
+     settings: std::collections::BTreeMap<String, CustomNoiseSettings>,
+@@ -173,5 +186,5 @@
+     pub dimension: Dimension,
+     pub settings: &'static NoiseSettings,
+-    pub surface_rule: &'static MaterialRule,
++    pub surface_rule: SurfaceRules<'static>,
+     pub biome_supplier: crate::biome::ActiveBiomeSupplier,
+     pub biome_mixer_seed: i64,
+@@ -279,7 +292,22 @@
+         let surface_rule = custom.map_or_else(
+             || {
+-                settings_name
+-                    .and_then(MaterialRule::from_name)
+-                    .unwrap_or_else(|| MaterialRule::from_dimension(&dimension))
++                let default_name = if dimension == Dimension::OVERWORLD {
++                    "overworld"
++                } else if dimension == Dimension::THE_NETHER {
++                    "nether"
++                } else {
++                    "end"
++                };
++                let name = settings_name.unwrap_or(default_name);
++                let name = name.strip_prefix("minecraft:").unwrap_or(name);
++                let overrides = SURFACE_OVERRIDES.get();
++                let lookup = |name| {
++                    overrides
++                        .and_then(|rules| rules.get(name).copied())
++                        .or_else(|| MaterialRule::from_name(name).map(SurfaceRules::Single))
++                };
++                lookup(name)
++                    .or_else(|| lookup(default_name))
++                    .expect("every vanilla dimension has a surface rule")
+             },
+             |custom| custom.surface_rule,
+--- a/crates/pumpkin-world/src/generation/surface/rule.rs
++++ b/crates/pumpkin-world/src/generation/surface/rule.rs
+@@ -13,4 +13,26 @@
+ };
+
++#[derive(Clone, Copy)]
++pub enum SurfaceRules<'a> {
++    Single(&'a MaterialRule),
++    Sequence(&'static [&'static MaterialRule]),
++}
++
++impl SurfaceRules<'_> {
++    pub fn apply(
++        self,
++        chunk: &mut ProtoChunk,
++        context: &mut MaterialRuleContext,
++        sampler: &mut SurfaceHeightEstimateSampler,
++    ) -> Option<&'static BlockState> {
++        match self {
++            Self::Single(rule) => try_apply_material_rule(rule, chunk, context, sampler),
++            Self::Sequence(rules) => rules
++                .iter()
++                .find_map(|rule| try_apply_material_rule(rule, chunk, context, sampler)),
++        }
++    }
++}
++
+ pub fn try_apply_material_rule(
+     rule: &MaterialRule,
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -55,5 +55,4 @@
+     StructureGeneratorContext, StructureInstance, StructurePiecesCollector, create_chunk_random,
+ };
+-use crate::generation::surface::rule::try_apply_material_rule;
+ use crate::{
+     chunk::CHUNK_AREA,
+@@ -1370,6 +1369,5 @@
+                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
+
+-                    let new_state = try_apply_material_rule(
+-                        generator.surface_rule,
++                    let new_state = generator.surface_rule.apply(
+                         self,
+                         &mut context,
+--- a/crates/pumpkin-world/src/generation/carver/mod.rs
++++ b/crates/pumpkin-world/src/generation/carver/mod.rs
+@@ -13,5 +13,5 @@
+     SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
+ };
+-use crate::generation::surface::rule::try_apply_material_rule;
++use crate::generation::surface::rule::SurfaceRules;
+ use crate::generation::surface::terrain::SurfaceTerrainBuilder;
+ use crate::generation::surface::{MaterialRuleContext, steep_material_condition};
+@@ -22,4 +22,5 @@
+ use pumpkin_data::dimension::Dimension;
+ use pumpkin_data::fluid::Fluid;
++#[cfg(test)]
+ use pumpkin_data::material_rule::MaterialRule;
+ use pumpkin_util::math::vector2::Vector2;
+@@ -66,5 +67,5 @@
+     pub default_block: &'static BlockState,
+     pub default_fluid: &'static BlockState,
+-    pub surface_rule: &'a MaterialRule,
++    pub surface_rule: SurfaceRules<'a>,
+     pub surface_height_sampler: SurfaceHeightEstimateSampler<'a>,
+     pub carver_aquifer: Option<CarverAquiferSampler<'a>>,
+@@ -102,10 +103,6 @@
+         context.init_vertical(1, 1, y, if under_fluid { y + 1 } else { i32::MIN });
+
+-        try_apply_material_rule(
+-            self.surface_rule,
+-            chunk,
+-            &mut context,
+-            &mut self.surface_height_sampler,
+-        )
++        self.surface_rule
++            .apply(chunk, &mut context, &mut self.surface_height_sampler)
+     }
+ }
+@@ -539,5 +536,5 @@
+         default_block: generator.settings.default_block,
+         default_fluid: generator.settings.default_fluid,
+-        surface_rule: surface_rule.unwrap_or(generator.surface_rule),
++        surface_rule: surface_rule.map_or(generator.surface_rule, SurfaceRules::Single),
+         surface_height_sampler,
+         carver_aquifer,

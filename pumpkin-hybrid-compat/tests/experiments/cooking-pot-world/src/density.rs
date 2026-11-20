@@ -1,7 +1,6 @@
 use pumpkin_data::{
     Block,
     chunk::DoublePerlinNoiseParameters,
-    material_rule::MaterialRule,
     noise_router::{
         Axis, BaseMultiNoiseRouter, BaseNoiseFunctionComponent as Component, BaseNoiseRouter,
         BaseNoiseRouters, BaseSurfaceEstimator, BaseVeinRouter, BinaryData, BinaryOperation,
@@ -22,7 +21,9 @@ use pumpkin_util::{
     math::java_string_hash,
     noise::perlin::{NoiseNormalization, NormalNoiseOptions},
 };
-use pumpkin_world::generation::generator::{CustomNoiseSettings, install_custom_noise};
+use pumpkin_world::generation::generator::{
+    CustomNoiseSettings, SurfaceRules, install_custom_noise, install_surface_overrides,
+};
 use std::collections::BTreeMap;
 
 pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String>> {
@@ -57,6 +58,14 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
             (name.as_str(), noise)
         })
         .collect();
+    let replacements = registry
+        .materials
+        .compile_replacements(&registry.parameters)?;
+    let surface_overrides = if replacements.is_empty() {
+        BTreeMap::new()
+    } else {
+        super::material::lower_replacements(replacements, &parameters)?
+    };
     for (id, definition) in &registry.settings {
         let result = (|| -> Result<_> {
             let mut router = definition.compile(&registry)?;
@@ -78,7 +87,7 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
                         definition.default_fluid.name()
                     )
                 })?;
-            let (router, surface_rule) = lower_router(router, &parameters)?;
+            let (router, surface_rule) = lower_router(router, &parameters, &surface_overrides)?;
             Ok((
                 CustomNoiseSettings {
                     settings: NoiseSettings {
@@ -110,14 +119,18 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
     if !settings.is_empty() {
         install_custom_noise(settings)?;
     }
+    if !surface_overrides.is_empty() {
+        install_surface_overrides(surface_overrides)?;
+    }
     Ok(fingerprints)
 }
 
 fn lower_router(
     mut router: CompiledNoiseRouter,
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
-) -> Result<(BaseNoiseRouters, &'static MaterialRule)> {
-    let material = super::material::lower(router.material, parameters)?;
+    overrides: &BTreeMap<&str, SurfaceRules<'static>>,
+) -> Result<(BaseNoiseRouters, SurfaceRules<'static>)> {
+    let material = super::material::lower(router.material, parameters, overrides)?;
     let zero = router.terrain.len();
     router.terrain.push(DensityNode::Constant(0.0));
     let [temperature, vegetation, continents, erosion, depth, ridges] = router.climate_outputs;

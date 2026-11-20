@@ -3,29 +3,115 @@ use pumpkin_data::{
     chunk::DoublePerlinNoiseParameters,
     material_rule::{
         BiomeMaterialCondition, BlockMaterialRule, ConditionMaterialRule, MaterialCondition,
-        MaterialRule, NoiseThresholdMaterialCondition, SequenceMaterialRule,
-        StoneDepthMaterialCondition,
+        MaterialRule, NoiseThresholdMaterialCondition, NotMaterialCondition, SequenceMaterialRule,
+        StoneDepthMaterialCondition, VerticalGradientMaterialCondition,
     },
 };
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
         CompiledMaterial, MaterialBlock, MaterialCondition as Condition, MaterialRule as Rule,
-        SurfaceType,
+        SurfaceType, VerticalAnchor,
     },
 };
-use pumpkin_util::math::vertical_surface_type::VerticalSurfaceType;
+use pumpkin_util::{
+    math::vertical_surface_type::VerticalSurfaceType,
+    y_offset::{AboveBottom, Absolute, BelowTop, YOffset},
+};
+use pumpkin_world::generation::generator::SurfaceRules;
 use std::collections::BTreeMap;
 
 pub(super) fn lower(
     material: CompiledMaterial,
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
-) -> Result<&'static MaterialRule> {
+    overrides: &BTreeMap<&str, SurfaceRules<'static>>,
+) -> Result<SurfaceRules<'static>> {
     match material {
-        CompiledMaterial::Builtin(name) => MaterialRule::from_name(&name)
+        CompiledMaterial::Builtin(name) => overrides
+            .get(name.strip_prefix("minecraft:").unwrap_or(&name))
+            .copied()
+            .or_else(|| MaterialRule::from_name(&name).map(SurfaceRules::Single))
             .ok_or_else(|| format!("regla de material desconocida {name}").into()),
-        CompiledMaterial::Custom(rule) => Ok(Box::leak(Box::new(lower_rule(rule, parameters)?))),
+        CompiledMaterial::Custom(rule) => Ok(SurfaceRules::Single(Box::leak(Box::new(
+            lower_rule(rule, parameters)?,
+        )))),
     }
+}
+
+pub(super) fn lower_replacements(
+    replacements: BTreeMap<String, Rule>,
+    parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
+) -> Result<BTreeMap<&'static str, SurfaceRules<'static>>> {
+    let mut atoms = Vec::new();
+    for (id, replacement) in replacements {
+        let original = MaterialRule::from_name(&id)
+            .and_then(bedrock_gradient)
+            .ok_or_else(|| format!("{id}: no se reconoce la regla de material del motor"))?;
+        let replacement: &'static MaterialRule =
+            Box::leak(Box::new(lower_rule(replacement, parameters)?));
+        atoms.push((original, replacement));
+    }
+    let mut rules = BTreeMap::new();
+    for name in [
+        "overworld",
+        "amplified",
+        "large_biomes",
+        "nether",
+        "overworld_caves",
+    ] {
+        let Some(MaterialRule::Sequence(base)) = MaterialRule::from_name(name) else {
+            return Err(format!("{name}: se requiere una secuencia de material vanilla").into());
+        };
+        let mut changed = false;
+        let sequence: Vec<_> = base
+            .sequence
+            .iter()
+            .map(|rule| {
+                if let Some(gradient) = bedrock_gradient(rule)
+                    && let Some((_, replacement)) = atoms
+                        .iter()
+                        .find(|(original, _)| same_gradient(*original, gradient))
+                {
+                    changed = true;
+                    return *replacement;
+                }
+                rule
+            })
+            .collect();
+        if changed {
+            rules.insert(name, SurfaceRules::Sequence(sequence.leak()));
+        }
+    }
+    Ok(rules)
+}
+
+fn bedrock_gradient(rule: &MaterialRule) -> Option<(&VerticalGradientMaterialCondition, bool)> {
+    let MaterialRule::Condition(rule) = rule else {
+        return None;
+    };
+    if !matches!(rule.then_run, MaterialRule::Block(block) if block.result_state.id == Block::BEDROCK.default_state.id)
+    {
+        return None;
+    }
+    match &rule.if_true {
+        MaterialCondition::VerticalGradient(gradient) => Some((gradient, false)),
+        MaterialCondition::Not(not) => match not.invert {
+            MaterialCondition::VerticalGradient(gradient) => Some((gradient, true)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn same_gradient(
+    (left, negate_left): (&VerticalGradientMaterialCondition, bool),
+    (right, negate_right): (&VerticalGradientMaterialCondition, bool),
+) -> bool {
+    negate_left == negate_right
+        && left.random_lo == right.random_lo
+        && left.random_hi == right.random_hi
+        && left.true_at_and_below == right.true_at_and_below
+        && left.false_at_and_above == right.false_at_and_above
 }
 
 fn lower_rule(
@@ -55,6 +141,22 @@ fn lower_condition(
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
 ) -> Result<MaterialCondition> {
     Ok(match condition {
+        Condition::Not { invert } => MaterialCondition::Not(NotMaterialCondition {
+            invert: Box::leak(Box::new(lower_condition(*invert, parameters)?)),
+        }),
+        Condition::VerticalGradient {
+            random_name,
+            true_at_and_below,
+            false_at_and_above,
+        } => {
+            let hash = md5::compute(random_name.as_bytes());
+            MaterialCondition::VerticalGradient(VerticalGradientMaterialCondition {
+                random_lo: u64::from_be_bytes(hash[0..8].try_into().expect("MD5 first half")),
+                random_hi: u64::from_be_bytes(hash[8..16].try_into().expect("MD5 second half")),
+                true_at_and_below: vertical_anchor(true_at_and_below),
+                false_at_and_above: vertical_anchor(false_at_and_above),
+            })
+        }
         Condition::Biome { biome_is } => MaterialCondition::Biome(BiomeMaterialCondition {
             biome_is: biome_is
                 .iter()
@@ -89,6 +191,16 @@ fn lower_condition(
             },
         }),
     })
+}
+
+fn vertical_anchor(anchor: VerticalAnchor) -> YOffset {
+    match anchor {
+        VerticalAnchor::Absolute { absolute } => YOffset::Absolute(Absolute { absolute }),
+        VerticalAnchor::AboveBottom { above_bottom } => {
+            YOffset::AboveBottom(AboveBottom { above_bottom })
+        }
+        VerticalAnchor::BelowTop { below_top } => YOffset::BelowTop(BelowTop { below_top }),
+    }
 }
 
 pub(super) fn block_state(source: MaterialBlock) -> Result<&'static BlockState> {

@@ -1,4 +1,4 @@
-use super::{NoiseParameters, density::resource_id};
+use super::{NoiseParameters, VerticalAnchor, density::resource_id};
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,6 +59,14 @@ enum RuleInput {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum MaterialCondition {
+    #[serde(rename = "minecraft:not", alias = "not")]
+    Not { invert: Box<MaterialCondition> },
+    #[serde(rename = "minecraft:vertical_gradient", alias = "vertical_gradient")]
+    VerticalGradient {
+        random_name: String,
+        true_at_and_below: VerticalAnchor,
+        false_at_and_above: VerticalAnchor,
+    },
     #[serde(rename = "minecraft:biome", alias = "biome")]
     Biome { biome_is: Vec<String> },
     #[serde(rename = "minecraft:noise_threshold", alias = "noise_threshold")]
@@ -75,6 +83,9 @@ pub enum MaterialCondition {
         surface_type: SurfaceType,
     },
 }
+
+// These atoms are inlined into Pumpkin's generated vanilla rules.
+pub const REPLACEABLE_RULES: &[&str] = &["minecraft:bedrock_floor", "minecraft:bedrock_roof"];
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,7 +128,7 @@ impl MaterialRegistry {
     ) -> Result<(CompiledMaterial, BTreeSet<String>)> {
         if let Some(id) = source.as_str() {
             let id = resource_id(id)?;
-            if NATIVE_RULES.contains(&id.as_str()) {
+            if NATIVE_RULES.contains(&id.as_str()) && !self.rules.contains_key(&id) {
                 return Ok((CompiledMaterial::Builtin(id), BTreeSet::new()));
             }
         }
@@ -130,6 +141,22 @@ impl MaterialRegistry {
         };
         let rule = compiler.rule(source, 0)?;
         Ok((CompiledMaterial::Custom(rule), compiler.noise))
+    }
+
+    pub fn compile_replacements(
+        &self,
+        parameters: &BTreeMap<String, NoiseParameters>,
+    ) -> Result<BTreeMap<String, MaterialRule>> {
+        REPLACEABLE_RULES
+            .iter()
+            .filter(|&&id| self.rules.contains_key(id))
+            .map(
+                |&id| match self.compile(&Value::String(id.into()), parameters)?.0 {
+                    CompiledMaterial::Custom(rule) => Ok((id.to_owned(), rule)),
+                    CompiledMaterial::Builtin(_) => unreachable!("the rule exists in the registry"),
+                },
+            )
+            .collect()
     }
 
     fn condition<'a>(
@@ -150,7 +177,28 @@ impl MaterialRegistry {
         }
         let mut condition: MaterialCondition = serde_json::from_value(source.clone())
             .map_err(|error| format!("condición de material {visited:?}: {error}"))?;
-        match &mut condition {
+        Self::validate_condition(&mut condition, parameters)?;
+        Ok(condition)
+    }
+
+    fn validate_condition(
+        condition: &mut MaterialCondition,
+        parameters: &BTreeMap<String, NoiseParameters>,
+    ) -> Result<()> {
+        match condition {
+            MaterialCondition::Not { invert } => Self::validate_condition(invert, parameters)?,
+            MaterialCondition::VerticalGradient { random_name, .. } => {
+                *random_name = resource_id(random_name)?;
+                // The legacy generator resolves these three random names from their MD5 halves.
+                if !REPLACEABLE_RULES.contains(&random_name.as_str())
+                    && random_name != "minecraft:deepslate"
+                {
+                    return Err(format!(
+                        "semilla de gradiente vertical fuera del perfil {random_name}"
+                    )
+                    .into());
+                }
+            }
             MaterialCondition::Biome { biome_is } => {
                 for id in biome_is {
                     *id = resource_id(id)?;
@@ -180,7 +228,7 @@ impl MaterialRegistry {
             }
             MaterialCondition::StoneDepth { .. } => {}
         }
-        Ok(condition)
+        Ok(())
     }
 }
 
@@ -229,11 +277,56 @@ impl MaterialCompiler<'_> {
             ),
             RuleInput::Condition { if_true, then_run } => {
                 let condition = self.material.condition(&if_true, self.parameters)?;
-                if let MaterialCondition::NoiseThreshold { noise, .. } = &condition {
+                let mut leaf = &condition;
+                while let MaterialCondition::Not { invert } = leaf {
+                    leaf = invert;
+                }
+                if let MaterialCondition::NoiseThreshold { noise, .. } = leaf {
                     self.noise.insert(noise.clone());
                 }
                 MaterialRule::Condition(condition, Box::new(self.rule(&then_run, depth + 1)?))
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn prefers_registered_vanilla_rule_and_tracks_noise_inside_negation() {
+        let mut materials = MaterialRegistry::default();
+        let noise = serde_json::from_value(json!({"base_octave": -4})).unwrap();
+        let parameters = BTreeMap::from([("fixture:noise".into(), noise)]);
+        let id = json!("minecraft:bedrock_roof");
+        assert!(matches!(
+            materials.compile(&id, &parameters).unwrap().0,
+            CompiledMaterial::Builtin(_)
+        ));
+        materials.rules.insert(
+            id.as_str().unwrap().into(),
+            json!({
+                "type": "minecraft:condition",
+                "if_true": {"type": "minecraft:not", "invert": {
+                    "type": "minecraft:noise_threshold", "noise": "fixture:noise",
+                    "min_threshold": 0.0, "max_threshold": 1.0
+                }},
+                "then_run": {"type": "minecraft:block", "result_state": "minecraft:bedrock"}
+            }),
+        );
+        let (rule, dependencies) = materials.compile(&id, &parameters).unwrap();
+        assert!(matches!(
+            rule,
+            CompiledMaterial::Custom(MaterialRule::Condition(MaterialCondition::Not { .. }, _))
+        ));
+        assert_eq!(dependencies, BTreeSet::from(["fixture:noise".to_owned()]));
+        assert!(
+            materials
+                .compile_replacements(&parameters)
+                .unwrap()
+                .contains_key("minecraft:bedrock_roof")
+        );
     }
 }

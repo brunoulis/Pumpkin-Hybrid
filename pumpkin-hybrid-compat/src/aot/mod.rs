@@ -7,6 +7,7 @@ mod energy;
 pub mod fabric_command;
 mod flow;
 mod homes;
+pub(crate) mod inert_fabric;
 mod integer;
 pub mod mining_portal;
 mod mixins;

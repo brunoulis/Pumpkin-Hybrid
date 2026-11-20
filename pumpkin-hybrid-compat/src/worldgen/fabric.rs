@@ -283,7 +283,7 @@ pub enum HeightRange {
     },
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum VerticalAnchor {
     Absolute { absolute: i16 },
@@ -496,14 +496,7 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     }
 
     let metadata: Value = read_json(&mut archive, "fabric.mod.json")?;
-    for field in [
-        "entrypoints",
-        "mixins",
-        "jars",
-        "languageAdapters",
-        "accessWidener",
-        "classTweaker",
-    ] {
+    for field in ["jars", "languageAdapters", "accessWidener", "classTweaker"] {
         if metadata.get(field).is_some_and(|value| {
             !value.as_array().is_some_and(Vec::is_empty)
                 && !value.as_object().is_some_and(serde_json::Map::is_empty)
@@ -521,10 +514,13 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             return Err(format!("pack.mcmeta: {field} fuera del contrato").into());
         }
     }
-    if let Some(name) = archive
-        .file_names()
-        .find(|name| name.ends_with(".class") || name.ends_with(".jar"))
-    {
+    let has_initializer = crate::aot::inert_fabric::verify(&mut archive, &metadata)?;
+    if let Some(name) = archive.file_names().find(|name| {
+        name.ends_with(".jar")
+            || name.ends_with(".class")
+                && (!has_initializer || name.starts_with("META-INF/versions/"))
+            || has_initializer && name.starts_with("META-INF/services/") && !name.ends_with('/')
+    }) {
         return Err(format!("{name}: código Java fuera del contrato de generación").into());
     }
     let mut result = FabricWorldgen::default();
@@ -559,16 +555,17 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             ),
         ] {
             if let Some((namespace, key)) = worldgen_resource_name(&name, prefix) {
-                if namespace == "minecraft" {
+                let id = format!("{namespace}:{key}");
+                if namespace == "minecraft"
+                    && (prefix != "worldgen/material_rule/"
+                        || !super::material::REPLACEABLE_RULES.contains(&id.as_str()))
+                {
                     return Err(format!(
                         "{physical}: se requieren recursos de material con namespace propio"
                     )
                     .into());
                 }
-                registry.insert(
-                    format!("{namespace}:{key}"),
-                    read_json(&mut archive, &physical)?,
-                );
+                registry.insert(id, read_json(&mut archive, &physical)?);
                 continue 'entries;
             }
         }
