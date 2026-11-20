@@ -1,0 +1,377 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1,11 +1,19 @@
+ use pumpkin_data::{
++    data_component_impl::CustomDataImpl,
+     item::Item,
++    item_stack::ItemStack,
+     tag::{RegistryKey, Taggable, get_tag_values},
+ };
++use pumpkin_nbt::NbtCompound;
+ use serde_json::Value;
+
+ pub type ItemEnchantment<'a> = (&'a str, u32);
+-pub type InventoryItemSnapshot<'a> = (&'a str, u32, &'a [ItemEnchantment<'a>]);
++pub type InventoryItemSnapshot<'a> = (
++    &'a str,
++    u32,
++    &'a [ItemEnchantment<'a>],
++    Option<&'a ItemStack>,
++);
+
+ /// Checks if an expected identifier equals the actual identifier, ignoring "minecraft:" prefix.
+ #[must_use]
+@@ -264,10 +272,11 @@
+ }
+
+ /// Strongly-typed condition for `minecraft:inventory_changed`.
+-#[derive(Clone, Debug, PartialEq, Eq, Default)]
++#[derive(Clone, Debug, PartialEq, Default)]
+ pub struct InventoryChangedPredicate {
+     pub items: Vec<ItemPredicate>,
+     pub slots: Option<InventorySlotsPredicate>,
++    custom_data: &'static [Option<NbtCompound>],
+ }
+
+ impl InventoryChangedPredicate {
+@@ -297,10 +306,18 @@
+             }
+         }
+
+-        for item_pred in &self.items {
+-            let matched = inventory
+-                .iter()
+-                .any(|(key, count, enchants)| item_pred.matches(key, *count, enchants));
++        for (index, item_pred) in self.items.iter().enumerate() {
++            let expected_data = self.custom_data.get(index).and_then(Option::as_ref);
++            let matched = inventory.iter().any(|(key, count, enchants, stack)| {
++                item_pred.matches(key, *count, enchants)
++                    && expected_data.is_none_or(|expected| {
++                        stack
++                            .and_then(ItemStack::get_data_component::<CustomDataImpl>)
++                            .is_some_and(|actual| {
++                                crate::world::loot::matches_nbt_compound(expected, &actual.data)
++                            })
++                    })
++            });
+             if !matched {
+                 return false;
+             }
+@@ -330,7 +347,11 @@
+             }
+         }
+
+-        Self { items, slots }
++        Self {
++            items,
++            slots,
++            custom_data: &[],
++        }
+     }
+ }
+
+@@ -1289,7 +1310,11 @@
+     fn from(cond: pumpkin_data::advancement_data::AdvancementCondition) -> Self {
+         use pumpkin_data::advancement_data::AdvancementCondition as AC;
+         match cond {
+-            AC::InventoryChanged(ic) => {
++            AC::InventoryChanged(ic) | AC::InventoryChangedWithCustomData { condition: ic, .. } => {
++                let custom_data = match cond {
++                    AC::InventoryChangedWithCustomData { custom_data, .. } => custom_data,
++                    _ => &[],
++                };
+                 let items =
+                     ic.items
+                         .iter()
+@@ -1338,7 +1363,11 @@
+                         },
+                     ),
+                 });
+-                Self::InventoryChanged(InventoryChangedPredicate { items, slots })
++                Self::InventoryChanged(InventoryChangedPredicate {
++                    items,
++                    slots,
++                    custom_data,
++                })
+             }
+             AC::RecipeUnlocked(r) => Self::RecipeUnlocked(RecipePredicate {
+                 recipes: vec![r.to_string()],
+@@ -2276,7 +2305,7 @@
+                 {"items": "minecraft:crafting_table"}
+             ]
+         });
+-        let inv = [("crafting_table", 1, &[][..])];
++        let inv = [("crafting_table", 1, &[][..], None)];
+         assert!(matches_inventory_condition(&cond, &inv, 0, 35, 1));
+
+         let empty_inv = [];
+@@ -2389,9 +2418,9 @@
+         );
+         match &cond {
+             CriterionConditions::InventoryChanged(pred) => {
+-                let inv = [("diamond", 2, &[][..])];
++                let inv = [("diamond", 2, &[][..], None)];
+                 assert!(pred.matches(&inv, 0, 35, 1));
+-                let inv_wood = [("oak_planks", 2, &[][..])];
++                let inv_wood = [("oak_planks", 2, &[][..], None)];
+                 assert!(!pred.matches(&inv_wood, 0, 35, 1));
+             }
+             _ => panic!("Expected InventoryChanged variant"),
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -1,7 +1,11 @@
+ use crate::entity::player::Player;
+-use crate::entity::player::advancement::PlayerAdvancement;
+ use crate::entity::player::advancement::predicate::{self, CriterionConditions};
++use crate::entity::player::advancement::{AdvancementAward, PlayerAdvancement};
++use pumpkin_data::Advancement;
+ use pumpkin_util::math::position::BlockPos;
++use std::sync::Arc;
++
++type CompletedAward = (Arc<Player>, &'static Advancement, AdvancementAward);
+
+ #[derive(Debug, Clone)]
+ pub enum AdvancementTrigger {
+@@ -175,49 +179,104 @@
+         trigger_type: &str,
+         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
+     ) {
+-        let to_finish = {
+-            let Ok(mut adv) = self.advancements.try_lock() else {
+-                return;
+-            };
+-
+-            let Some(listeners) = adv.active_listeners.get(trigger_type) else {
+-                return;
+-            };
++        Self::finish_criterion_awards(
++            self.collect_criterion_awards(trigger_type, predicate_matcher),
++        );
++    }
+
+-            if listeners.is_empty() {
+-                return;
+-            }
++    fn collect_criterion_awards(
++        &self,
++        trigger_type: &str,
++        predicate_matcher: impl Fn(&CriterionConditions) -> bool,
++    ) -> Vec<CompletedAward> {
++        let Ok(mut adv) = self.advancements.try_lock() else {
++            return Vec::new();
++        };
+
+-            let mut matched = Vec::new();
+-            for listener in listeners {
+-                if predicate_matcher(&listener.conditions) {
+-                    matched.push((listener.advancement, listener.criterion));
+-                }
+-            }
++        let Some(listeners) = adv.active_listeners.get(trigger_type) else {
++            return Vec::new();
++        };
+
+-            if matched.is_empty() {
+-                return;
+-            }
++        if listeners.is_empty() {
++            return Vec::new();
++        }
+
+-            let Some(player) = adv.player.upgrade() else {
+-                return;
+-            };
+-
+-            let mut awards = Vec::with_capacity(matched.len());
+-            for (advancement, criterion) in matched {
+-                let award = adv.award(advancement, criterion);
+-                if award.completed {
+-                    awards.push((player.clone(), advancement, award));
+-                }
++        let mut matched = Vec::new();
++        for listener in listeners {
++            if predicate_matcher(&listener.conditions) {
++                matched.push((listener.advancement, listener.criterion));
+             }
+-            awards
++        }
++
++        if matched.is_empty() {
++            return Vec::new();
++        }
++
++        let Some(player) = adv.player.upgrade() else {
++            return Vec::new();
+         };
+
+-        for (player, advancement, award) in to_finish {
++        let mut awards = Vec::with_capacity(matched.len());
++        for (advancement, criterion) in matched {
++            let award = adv.award(advancement, criterion);
++            if award.completed {
++                awards.push((player.clone(), advancement, award));
++            }
++        }
++        awards
++    }
++
++    fn finish_criterion_awards(awards: Vec<CompletedAward>) {
++        for (player, advancement, award) in awards {
+             PlayerAdvancement::finish_award(&player, advancement, award);
+         }
+     }
+
++    fn collect_inventory_awards(&self) -> Vec<CompletedAward> {
++        let main_inventory = self.inventory.main_inventory.try_read().ok();
++        let equipment = self.inventory.entity_equipment.try_lock().ok();
++        let mut items: Vec<predicate::InventoryItemSnapshot<'_>> = Vec::new();
++        let mut slots_full = 0;
++        let mut slots_empty = 0;
++        let mut slots_occupied = 0;
++        for stack in main_inventory.iter().flat_map(|inventory| inventory.iter()) {
++            if stack.is_empty() {
++                slots_empty += 1;
++            } else {
++                slots_occupied += 1;
++                if stack.item_count >= 64 {
++                    slots_full += 1;
++                }
++                items.push((
++                    stack.item.registry_key,
++                    u32::from(stack.item_count),
++                    &[],
++                    Some(stack),
++                ));
++            }
++        }
++        for stack in equipment
++            .iter()
++            .flat_map(|equipment| equipment.equipment.values())
++        {
++            if !stack.is_empty() {
++                items.push((
++                    stack.item.registry_key,
++                    u32::from(stack.item_count),
++                    &[],
++                    Some(stack),
++                ));
++            }
++        }
++        self.collect_criterion_awards("minecraft:inventory_changed", |cond| match cond {
++            CriterionConditions::InventoryChanged(pred) => {
++                pred.matches(&items, slots_full, slots_empty, slots_occupied)
++            }
++            CriterionConditions::Custom { .. } => true,
++            _ => false,
++        })
++    }
++
+     /// Evaluates data-driven advancement triggers for the player.
+     #[expect(
+         clippy::too_many_lines,
+@@ -226,47 +285,7 @@
+     pub fn trigger_advancement(&self, trigger: AdvancementTrigger) {
+         match trigger {
+             AdvancementTrigger::InventoryChanged => {
+-                let mut inventory_items: Vec<predicate::InventoryItemSnapshot<'_>> = Vec::new();
+-                let mut slots_full = 0;
+-                let mut slots_empty = 0;
+-                let mut slots_occupied = 0;
+-
+-                if let Ok(main_inv) = self.inventory.main_inventory.try_read() {
+-                    for stack in main_inv.iter() {
+-                        if stack.is_empty() {
+-                            slots_empty += 1;
+-                        } else {
+-                            slots_occupied += 1;
+-                            if stack.item_count >= 64 {
+-                                slots_full += 1;
+-                            }
+-                            inventory_items.push((
+-                                stack.item.registry_key,
+-                                u32::from(stack.item_count),
+-                                &[],
+-                            ));
+-                        }
+-                    }
+-                }
+-                if let Ok(equipment) = self.inventory.entity_equipment.try_lock() {
+-                    for stack in equipment.equipment.values() {
+-                        if !stack.is_empty() {
+-                            inventory_items.push((
+-                                stack.item.registry_key,
+-                                u32::from(stack.item_count),
+-                                &[],
+-                            ));
+-                        }
+-                    }
+-                }
+-
+-                self.trigger_criterion_event("minecraft:inventory_changed", |cond| match cond {
+-                    CriterionConditions::InventoryChanged(pred) => {
+-                        pred.matches(&inventory_items, slots_full, slots_empty, slots_occupied)
+-                    }
+-                    CriterionConditions::Custom { .. } => true,
+-                    _ => false,
+-                });
++                Self::finish_criterion_awards(self.collect_inventory_awards());
+             }
+
+             AdvancementTrigger::Location => {
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -410,6 +410,9 @@
+             matches_nbt_compound(expected_comp, actual_comp)
+         }
+         (NbtTag::List(expected_list), NbtTag::List(actual_list)) => {
++            if expected_list.is_empty() {
++                return actual_list.is_empty();
++            }
+             for expected_val in expected_list {
+                 if !actual_list
+                     .iter()
+@@ -424,7 +427,7 @@
+     }
+ }
+
+-pub(super) fn matches_nbt_compound(expected: &NbtCompound, actual: &NbtCompound) -> bool {
++pub(crate) fn matches_nbt_compound(expected: &NbtCompound, actual: &NbtCompound) -> bool {
+     for (key, expected_val) in &expected.child_tags {
+         if let Some(actual_val) = actual.child_tags.get(key) {
+             if !matches_nbt(expected_val, actual_val) {
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -16,6 +16,7 @@
+
+ mod generation;
+ mod predicates;
++pub(crate) use predicates::matches_nbt_compound;
+
+ #[derive(Default, Clone)]
+ pub struct LootContextParameters<'a> {
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -3,6 +3,7 @@
+     CHAT_TYPE_ADVANCEMENT_CHALLENGE, CHAT_TYPE_ADVANCEMENT_GOAL, CHAT_TYPE_ADVANCEMENT_TASK,
+ };
+ use crate::{ADVANCEMENT_TREE, Advancement};
++use pumpkin_nbt::NbtCompound;
+ use pumpkin_util::identifier::Identifier;
+ use pumpkin_util::math::bounds::DoubleBounds;
+ use pumpkin_util::text::TextComponent;
+@@ -234,6 +235,10 @@
+     #[default]
+     Empty,
+     InventoryChanged(&'static InventoryChangedCondition),
++    InventoryChangedWithCustomData {
++        condition: &'static InventoryChangedCondition,
++        custom_data: &'static [Option<NbtCompound>],
++    },
+     RecipeUnlocked(&'static str),
+     RecipeUnlockedAny(&'static [&'static str]),
+     RecipeCrafted(&'static str),

@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
+use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
 use pumpkin_data::{
     Advancement,
     advancement_data::{
@@ -16,10 +17,12 @@ use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
         AdvancementCriterion as FabricCriterion, AdvancementFrame, AdvancementPlayerCondition,
-        FabricAdvancement,
+        CustomDataPredicate, FabricAdvancement,
     },
 };
+use pumpkin_nbt::{NbtCompound, tag::NbtTag};
 use pumpkin_util::identifier::Identifier;
+use serde_json::{Number, Value};
 
 pub(super) fn install(jars: Vec<(PathBuf, BTreeMap<String, FabricAdvancement>)>) -> Result<()> {
     let mut additions = BTreeMap::new();
@@ -79,10 +82,11 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
             FabricCriterion::Impossible {} => ("minecraft:impossible", AdvancementCondition::Empty),
             FabricCriterion::Tick {} => ("minecraft:tick", AdvancementCondition::Tick),
             FabricCriterion::InventoryChanged { conditions } => {
+                let mut custom_data = Vec::new();
                 let items: Vec<_> = conditions
                     .items
                     .into_iter()
-                    .map(|item| {
+                    .map(|item| -> Result<ItemCondition> {
                         let tag: Option<&'static str> =
                             item.item_tag().map(|tag| &*tag.to_owned().leak());
                         let keys = if tag.is_some() {
@@ -100,24 +104,35 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                             .count
                             .as_ref()
                             .map_or((None, None), |count| count.bounds());
-                        ItemCondition {
+                        custom_data.push(
+                            item.predicates
+                                .custom_data
+                                .map(parse_custom_data)
+                                .transpose()
+                                .map_err(|error| format!("criteria.{name}: {error}"))?,
+                        );
+                        Ok(ItemCondition {
                             items: keys,
                             tag,
                             count_min: min.map(i64::from),
                             count_max: max.map(i64::from),
                             ..ItemCondition::default()
-                        }
+                        })
                     })
-                    .collect();
-                (
-                    "minecraft:inventory_changed",
-                    AdvancementCondition::InventoryChanged(Box::leak(Box::new(
-                        InventoryChangedCondition {
-                            items: items.leak(),
-                            slots: None,
-                        },
-                    ))),
-                )
+                    .collect::<Result<_>>()?;
+                let condition = Box::leak(Box::new(InventoryChangedCondition {
+                    items: items.leak(),
+                    slots: None,
+                }));
+                let condition = if custom_data.iter().any(Option::is_some) {
+                    AdvancementCondition::InventoryChangedWithCustomData {
+                        condition,
+                        custom_data: custom_data.leak(),
+                    }
+                } else {
+                    AdvancementCondition::InventoryChanged(condition)
+                };
+                ("minecraft:inventory_changed", condition)
             }
             FabricCriterion::RecipeUnlocked { conditions } => {
                 let recipes: Vec<&'static str> = conditions
@@ -224,5 +239,71 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
         requirements: requirements.leak(),
         criteria: names.leak(),
         criteria_definitions: criteria.leak(),
+    })
+}
+
+fn parse_custom_data(predicate: CustomDataPredicate) -> Result<NbtCompound> {
+    let tag = match predicate {
+        CustomDataPredicate::Compound(map) => json_nbt(Value::Object(map))
+            .ok_or("custom_data: el JSON contiene un valor NBT inválido")?,
+        CustomDataPredicate::Snbt(text) => {
+            let mut reader = StringReader::new(text);
+            let tag = SnbtParser::parse_for_commands(&mut reader)
+                .map_err(|_| format!("custom_data: SNBT inválido en byte {}", reader.cursor()))?;
+            reader.skip_whitespace();
+            if reader.can_read_byte() {
+                return Err("custom_data: contenido después del compuesto SNBT".into());
+            }
+            tag
+        }
+    };
+    match tag {
+        NbtTag::Compound(compound) => Ok(compound),
+        _ => Err("custom_data requiere un compuesto NBT".into()),
+    }
+}
+
+fn json_nbt(value: Value) -> Option<NbtTag> {
+    Some(match value {
+        Value::Null => return None,
+        Value::Bool(value) => NbtTag::Byte(i8::from(value)),
+        Value::Number(value) => json_number_nbt(&value)?,
+        Value::String(value) => NbtTag::String(value.into()),
+        Value::Array(values) => {
+            NbtTag::List(values.into_iter().map(json_nbt).collect::<Option<_>>()?)
+        }
+        Value::Object(values) => {
+            let mut compound = NbtCompound::new();
+            for (key, value) in values {
+                compound.put(&key, json_nbt(value)?);
+            }
+            NbtTag::Compound(compound)
+        }
+    })
+}
+
+fn json_number_nbt(number: &Number) -> Option<NbtTag> {
+    let decimal = number.as_f64()?;
+    let integral = number.as_i64().or_else(|| {
+        (number.is_f64()
+            && decimal.fract() == 0.0
+            && decimal >= i64::MIN as f64
+            && decimal < i64::MAX as f64)
+            .then_some(decimal as i64)
+    });
+    Some(if let Some(integer) = integral {
+        if let Ok(value) = i8::try_from(integer) {
+            NbtTag::Byte(value)
+        } else if let Ok(value) = i16::try_from(integer) {
+            NbtTag::Short(value)
+        } else if let Ok(value) = i32::try_from(integer) {
+            NbtTag::Int(value)
+        } else {
+            NbtTag::Long(integer)
+        }
+    } else if f64::from(decimal as f32) == decimal {
+        NbtTag::Float(decimal as f32)
+    } else {
+        NbtTag::Double(decimal)
     })
 }

@@ -1311,7 +1311,15 @@ Un cliente 26.3 recorrió dos dimensiones de prueba en Fabric y Pumpkin. Los ava
 
 Una variante del JAR de prueba añadió `minecraft:stepping_on` junto a `predicate` en `minecraft:location_check` y pidió un bloque de diamante bajo el jugador. Fabric 26.3 y Pumpkin concedieron el avance en las coordenadas esperadas aunque allí no había ese bloque. El lector de Pumpkin admite ese campo en la misma ubicación y conserva la validación de los filtros dentro de `predicate`.
 
-El inventario del JAR original de Aria Backrooms pasa `outpost_1.json` y se detiene en `data/backrooms/advancement/colony_map.json`. Ese avance usa `predicates.minecraft:custom_data` para distinguir el mapa de la colonia de otros mapas. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario del JAR original de Aria Backrooms pasa `outpost_1.json`. El siguiente avance, `colony_map.json`, combina un [filtro de datos personalizados](#avances-de-inventario-con-datos-personalizados) y una recompensa mediante función. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Avances de inventario con datos personalizados
+
+`minecraft:inventory_changed` admite `predicates.minecraft:custom_data` como compuesto JSON o SNBT. El host prepara el compuesto al cargar el JAR. Pumpkin comprueba el ID, la cantidad y los campos NBT solicitados en la misma pila. La coincidencia admite campos extra y distingue los tipos NBT. Las recompensas y los callbacks se ejecutan después de liberar los bloqueos del inventario. [Parche del host aislado](experiments/fabric-custom-data-advancements.patch)
+
+Un JAR de prueba reutilizó el criterio intacto de `colony_map.json` de Aria Backrooms y prescindió de su recompensa de función. Con un cliente 26.3, Fabric y Pumpkin dejaron el avance pendiente al recibir un mapa normal, papel con la marca o un mapa con una marca de valor o tipo distinto. Ambos concedieron el avance al recibir `filled_map[custom_data={colony_map:true,other_key:9}]`. El caso SNBT comprobó un compuesto anidado y una lista vacía. Los tres avances comprobados en el ensayo de reinicio se conservaron. Pumpkin ejecutó SimpleJoinMessages y reutilizó su módulo nativo con `PATH` vacío y sin JVM.
+
+El inventario del JAR publicado supera `predicates.minecraft:custom_data` y se detiene en `rewards.function` del mismo avance. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Avances que desbloquean recetas desde JARs Fabric
 

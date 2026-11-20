@@ -94,6 +94,22 @@ pub struct InventoryItem {
     pub items: Option<ResourceIds>,
     pub tag: Option<String>,
     pub count: Option<Count>,
+    #[serde(default)]
+    pub predicates: InventoryItemPredicates,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryItemPredicates {
+    #[serde(rename = "minecraft:custom_data", alias = "custom_data")]
+    pub custom_data: Option<CustomDataPredicate>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum CustomDataPredicate {
+    Compound(serde_json::Map<String, serde_json::Value>),
+    Snbt(String),
 }
 
 #[derive(Deserialize)]
@@ -336,6 +352,20 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_custom_data_inventory_predicates() {
+        let json = r#"{"criteria":{"map":{"trigger":"minecraft:inventory_changed",
+            "conditions":{"items":[{"items":"minecraft:filled_map",
+                "predicates":{"minecraft:custom_data":{"colony_map":true}}}]}}}}"#;
+        let advancement: FabricAdvancement = serde_json::from_str(json).unwrap();
+        advancement.validate().unwrap();
+
+        let unknown = json.replace("minecraft:custom_data", "minecraft:unknown");
+        assert!(serde_json::from_str::<FabricAdvancement>(&unknown).is_err());
+        let invalid = json.replace(r#"{"colony_map":true}"#, "true");
+        assert!(serde_json::from_str::<FabricAdvancement>(&invalid).is_err());
+    }
 
     #[test]
     fn accepts_stepping_on_next_to_a_location_check_predicate() {
