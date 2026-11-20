@@ -198,6 +198,19 @@ taskset -c 0,1,2,3 python3 benchmarks/content_start.py /ruta/instancia /ruta/res
 
 Con el mismo banco, equipo, afinidad y perfil de 11 ELF, comparamos `ab8c822e6` con la validación del contrato del host. En nueve pares con caché caliente y `PATH` vacío, la mediana subió de 345,3 ms a 367,4 ms. La mediana de las diferencias por par fue de 21,3 ms. La medición incluye la consulta al ejecutable en un directorio temporal. Las comprobaciones se realizan al arrancar el proceso.
 
+### Saltos dentro del búfer ZIP
+
+`JarReader` conserva la lectura anticipada al avanzar o retroceder dentro del búfer. Se comparó con `41e9f9500` usando `content_start.py`, Rust 1.100.0 en modo de depuración, un Intel Core i7-9750H y afinidad en las CPU lógicas 0 a 3. Cada perfil arrancó desde dos copias del mismo mundo y se midieron once pares alternados en caliente, con `PATH` vacío y sin jugadores. Los 13 ELF de los dos perfiles resultaron idénticos byte a byte a los del lector anterior.
+
+| Perfil | Lector | Arranque (ms) | CPU (ms) | RSS (MiB) | Llamadas de lectura | MB devueltos por lecturas |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Cuatro mods, dos plugins y 11 ELF | Anterior | 354,6 | 410 | 123,5 | 2.417 | 45,64 |
+| Cuatro mods, dos plugins y 11 ELF | Nuevo | 356,6 | 400 | 123,7 | 2.299 | 44,88 |
+| Dimensión y comando en un JAR, Amplified Nether y SimpleJoinMessages | Anterior | 128,7 | 160 | 125,7 | 950 | 4,27 |
+| Dimensión y comando en un JAR, Amplified Nether y SimpleJoinMessages | Nuevo | 126,2 | 160 | 126,3 | 538 | 1,24 |
+
+Las medianas muestran un 43 % menos de llamadas de lectura en el segundo perfil y un 5 % menos en el primero. Los tiempos se solaparon en ambos perfiles. El contador `rchar` registra los bytes devueltos al proceso, incluidos los que ya estaban en la caché del sistema. Cada perfil hizo un arranque en frío por versión para preparar la caché. Un cliente Fabric comprobó el comando, la amatista y la esmeralda de la dimensión reabierta con SimpleJoinMessages y sin JVM.
+
 ## Dos comandos Fabric en reposo
 
 Se midieron tres arranques por servidor en Linux 7.3.4-1-cachyos con un Intel Core i7-9750H. Ambos cargaron los mismos dos JAR de prueba, sin jugadores ni plugins, con semilla 881 y las tres dimensiones vanilla habilitadas. Se reabrió el guardado de cada motor en cada ronda. Pumpkin se compiló en depuración con Rust 1.100.0 y reutilizó ambos ELF con `RAYON_NUM_THREADS=4`. Fabric Loader 0.20.1 usó Temurin 25.0.5, Fabric API 0.166.2+26.3, `-Xms384m -Xmx1200m` y `-XX:ActiveProcessorCount=4`. [Prueba de comandos](AOT.md#comandos-fabric-reconocidos-por-bytecode)
