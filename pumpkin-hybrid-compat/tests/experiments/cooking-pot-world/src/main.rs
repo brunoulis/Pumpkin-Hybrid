@@ -782,7 +782,7 @@ async fn run() -> Result<()> {
         Vec::new(),
     )
     .await?;
-    let world = load_test_chunk(&server).await;
+    let world = load_test_chunk(&server).await?;
     if reload {
         let hot = BlockPos::new(1, 150, 1);
         let cold = BlockPos::new(3, 150, 1);
@@ -897,16 +897,10 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
-async fn load_test_chunk(server: &Server) -> Arc<World> {
+async fn load_test_chunk(server: &Server) -> Result<Arc<World>> {
     let world = server.worlds.load()[0].clone();
     let chunk = Vector2::new(0, 0);
-    // The fetch releases its own ticket before the fixture writes any blocks.
-    {
-        let mut loading = world.level.chunk_loading.lock().unwrap();
-        loading.add_force_ticket(chunk);
-        loading.send_change();
-    }
+    world.set_chunk_force_loaded(chunk, true)?;
     world.level.get_or_fetch_chunk(chunk, |_| ()).await;
-    world.forced_chunks.lock().unwrap().insert(chunk);
-    world
+    Ok(world)
 }

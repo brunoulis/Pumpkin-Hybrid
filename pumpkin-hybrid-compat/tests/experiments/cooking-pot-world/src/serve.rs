@@ -472,7 +472,7 @@ pub async fn run(
         loader.activate(&app).await?;
     }
     if let Some(demo) = demo {
-        let world = load_test_chunk(&app.server).await;
+        let world = load_test_chunk(&app.server).await?;
         if !demo.reload {
             seed_demo(&world, demo);
         }

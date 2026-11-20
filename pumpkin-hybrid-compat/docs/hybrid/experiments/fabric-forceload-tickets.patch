@@ -1,0 +1,1242 @@
+diff --git a/crates/pumpkin-core/src/command/commands/forceload.rs b/crates/pumpkin-core/src/command/commands/forceload.rs
+--- a/crates/pumpkin-core/src/command/commands/forceload.rs
++++ b/crates/pumpkin-core/src/command/commands/forceload.rs
+@@ -2,10 +2,15 @@
+ use crate::command::argument_types::coordinates::Coordinates;
++use crate::command::argument_types::coordinates::block_pos::OUT_OF_WORLD_ERROR_TYPE;
+ use crate::command::argument_types::coordinates::column_pos::ColumnPosArgumentType;
+ use crate::command::context::command_context::CommandContext;
+-use crate::command::errors::error_types::CommandErrorType;
++use crate::command::errors::{
++    command_syntax_error::CommandSyntaxError,
++    error_types::{CommandErrorType, LiteralCommandErrorType},
++};
+ use crate::command::node::dispatcher::CommandDispatcher;
+ use crate::command::node::{CommandExecutor, CommandExecutorResult};
++use crate::world::World;
+ use pumpkin_data::translation;
+ use pumpkin_util::PermissionLvl;
+-use pumpkin_util::math::vector2::Vector2;
++use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
+@@ -15,2 +20,3 @@
+ const PERMISSION: &str = "minecraft:command.forceload";
++const MAX_CHUNKS: i64 = 256;
+
+@@ -18,3 +24,3 @@
+     translation::java::COMMANDS_FORCELOAD_ADDED_FAILURE,
+-    "No world in source",
++    translation::java::COMMANDS_FORCELOAD_ADDED_FAILURE,
+ );
+@@ -22,7 +28,7 @@
+     translation::java::COMMANDS_FORCELOAD_REMOVED_FAILURE,
+-    "No world in source",
++    translation::java::COMMANDS_FORCELOAD_REMOVED_FAILURE,
+ );
+-static ERROR_FAILED_QUERY: CommandErrorType<0> = CommandErrorType::new(
++static ERROR_FAILED_QUERY: CommandErrorType<2> = CommandErrorType::new(
++    translation::java::COMMANDS_FORCELOAD_QUERY_FAILURE,
+     translation::java::COMMANDS_FORCELOAD_QUERY_FAILURE,
+-    "No world in source",
+ );
+@@ -30,125 +36,52 @@
+     translation::java::COMMANDS_FORCELOAD_TOOBIG,
+-    "Too many chunks",
++    translation::java::COMMANDS_FORCELOAD_TOOBIG,
+ );
+
+-struct ForceloadAddExecutor;
+-
+-impl CommandExecutor for ForceloadAddExecutor {
+-    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+-        let from_pos = ColumnPosArgumentType::get_column_pos(context, "from")?;
+-
+-        let to_pos = if context.get_argument::<Coordinates>("to").is_ok() {
+-            ColumnPosArgumentType::get_column_pos(context, "to")?
+-        } else {
+-            from_pos
+-        };
+-
+-        let world = context
+-            .source
+-            .world
+-            .as_ref()
+-            .ok_or_else(|| ERROR_FAILED_ADD.create_without_context())?;
+-
+-        let chunk_x_start = from_pos.0.x >> 4;
+-        let chunk_z_start = from_pos.0.y >> 4;
+-
+-        let chunk_x_end = to_pos.0.x >> 4;
+-        let chunk_z_end = to_pos.0.y >> 4;
+-
+-        let min_x = chunk_x_start.min(chunk_x_end);
+-        let max_x = chunk_x_start.max(chunk_x_end);
+-        let min_z = chunk_z_start.min(chunk_z_end);
+-        let max_z = chunk_z_start.max(chunk_z_end);
+-
+-        let count_x = max_x - min_x + 1;
+-        let count_z = max_z - min_z + 1;
+-        let total_chunks = count_x * count_z;
+-
+-        if total_chunks > 256 {
+-            return Err(ERROR_TOO_MANY.create_without_context(
+-                TextComponent::text("256"),
+-                TextComponent::text(total_chunks.to_string()),
+-            ));
+-        }
+-
+-        {
+-            let mut forced = world
+-                .forced_chunks
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+-            for x in min_x..=max_x {
+-                for z in min_z..=max_z {
+-                    forced.insert(Vector2::new(x, z));
+-                }
+-            }
+-        }
+-
+-        world.update_active_chunks();
+-
+-        let dimension_name = world.dimension.minecraft_name.to_string();
+-
+-        let text = if total_chunks == 1 {
+-            TextComponent::translate_cross(
+-                translation::java::COMMANDS_FORCELOAD_ADDED_SINGLE,
+-                translation::java::COMMANDS_FORCELOAD_ADDED_SINGLE,
+-                [
+-                    TextComponent::text(format!("[{min_x}, {min_z}]")),
+-                    TextComponent::text(dimension_name),
+-                ],
+-            )
+-        } else {
+-            TextComponent::translate_cross(
+-                translation::java::COMMANDS_FORCELOAD_ADDED_MULTIPLE,
+-                translation::java::COMMANDS_FORCELOAD_ADDED_MULTIPLE,
+-                [
+-                    TextComponent::text(total_chunks.to_string()),
+-                    TextComponent::text(dimension_name),
+-                    TextComponent::text(format!("[{min_x}, {min_z}]")),
+-                    TextComponent::text(format!("[{max_x}, {max_z}]")),
+-                ],
+-            )
+-        };
+-        context.source.send_feedback(text, true);
+-
+-        Ok(total_chunks)
++static ERROR_NO_WORLD: LiteralCommandErrorType =
++    LiteralCommandErrorType::new("A world is required to force-load chunks");
++static ERROR_TICKETS_UNAVAILABLE: LiteralCommandErrorType =
++    LiteralCommandErrorType::new("Cannot read this dimension's saved chunk tickets");
++
++fn force_load_world<'a>(context: &'a CommandContext<'_>) -> Result<&'a World, CommandSyntaxError> {
++    let world = context
++        .source
++        .world
++        .as_deref()
++        .ok_or_else(|| ERROR_NO_WORLD.create_without_context())?;
++    if !world.forced_chunks_available() {
++        return Err(ERROR_TICKETS_UNAVAILABLE.create_without_context());
+     }
++    Ok(world)
+ }
+
+-struct ForceloadRemoveExecutor;
+-
+-impl CommandExecutor for ForceloadRemoveExecutor {
+-    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+-        let from_pos = ColumnPosArgumentType::get_column_pos(context, "from")?;
++fn chunk_name(pos: Vector2<i32>) -> String {
++    format!("[{}, {}]", pos.x, pos.y)
++}
+
+-        let to_pos = if context.get_argument::<Coordinates>("to").is_ok() {
+-            ColumnPosArgumentType::get_column_pos(context, "to")?
+-        } else {
+-            from_pos
+-        };
++struct ForceloadChangeExecutor {
++    force: bool,
++}
+
+-        let world = context
+-            .source
+-            .world
+-            .as_ref()
+-            .ok_or_else(|| ERROR_FAILED_REMOVE.create_without_context())?;
+-
+-        let chunk_x_start = from_pos.0.x >> 4;
+-        let chunk_z_start = from_pos.0.y >> 4;
+-
+-        let chunk_x_end = to_pos.0.x >> 4;
+-        let chunk_z_end = to_pos.0.y >> 4;
+-
+-        let min_x = chunk_x_start.min(chunk_x_end);
+-        let max_x = chunk_x_start.max(chunk_x_end);
+-        let min_z = chunk_z_start.min(chunk_z_end);
+-        let max_z = chunk_z_start.max(chunk_z_end);
+-
+-        let count_x = max_x - min_x + 1;
+-        let count_z = max_z - min_z + 1;
+-        let total_chunks = count_x * count_z;
++impl CommandExecutor for ForceloadChangeExecutor {
++    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
++        let from = ColumnPosArgumentType::get_column_pos(context, "from")?.0;
++        let to = if context.get_argument::<Coordinates>("to").is_ok() {
++            ColumnPosArgumentType::get_column_pos(context, "to")?.0
++        } else {
++            from
++        };
++        if [from, to]
++            .into_iter()
++            .any(|pos| !World::is_valid_horizontally(BlockPos::new(pos.x, 0, pos.y)))
++        {
++            return Err(OUT_OF_WORLD_ERROR_TYPE.create_without_context());
++        }
+
+-        if total_chunks > 256 {
++        let min = Vector2::new(from.x.min(to.x) >> 4, from.y.min(to.y) >> 4);
++        let max = Vector2::new(from.x.max(to.x) >> 4, from.y.max(to.y) >> 4);
++        let size = i64::from(max.x - min.x + 1) * i64::from(max.y - min.y + 1);
++        if size > MAX_CHUNKS {
+             return Err(ERROR_TOO_MANY.create_without_context(
+-                TextComponent::text("256"),
+-                TextComponent::text(total_chunks.to_string()),
++                TextComponent::text(MAX_CHUNKS.to_string()),
++                TextComponent::text(size.to_string()),
+             ));
+@@ -156,36 +89,41 @@
+
+-        {
+-            let mut forced = world
+-                .forced_chunks
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+-            for x in min_x..=max_x {
+-                for z in min_z..=max_z {
+-                    forced.remove(&Vector2::new(x, z));
+-                }
+-            }
+-        }
+-
+-        world.update_active_chunks();
+-
+-        let dimension_name = world.dimension.minecraft_name.to_string();
+-
+-        let text = if total_chunks == 1 {
++        let error = if self.force {
++            &ERROR_FAILED_ADD
++        } else {
++            &ERROR_FAILED_REMOVE
++        };
++        let world = force_load_world(context)?;
++        let positions =
++            (min.x..=max.x).flat_map(|x| (min.y..=max.y).map(move |z| Vector2::new(x, z)));
++        let (changed, first) = world.change_forced_chunks(positions, self.force);
++        let Some(first) = first else {
++            return Err(error.create_without_context());
++        };
++
++        let dimension = TextComponent::text(world.dimension.minecraft_name.to_string());
++        let text = if changed == 1 {
++            let key = if self.force {
++                translation::java::COMMANDS_FORCELOAD_ADDED_SINGLE
++            } else {
++                translation::java::COMMANDS_FORCELOAD_REMOVED_SINGLE
++            };
+             TextComponent::translate_cross(
+-                translation::java::COMMANDS_FORCELOAD_REMOVED_SINGLE,
+-                translation::java::COMMANDS_FORCELOAD_REMOVED_SINGLE,
+-                [
+-                    TextComponent::text(format!("[{min_x}, {min_z}]")),
+-                    TextComponent::text(dimension_name),
+-                ],
++                key,
++                key,
++                [TextComponent::text(chunk_name(first)), dimension],
+             )
+         } else {
++            let key = if self.force {
++                translation::java::COMMANDS_FORCELOAD_ADDED_MULTIPLE
++            } else {
++                translation::java::COMMANDS_FORCELOAD_REMOVED_MULTIPLE
++            };
+             TextComponent::translate_cross(
+-                translation::java::COMMANDS_FORCELOAD_REMOVED_MULTIPLE,
+-                translation::java::COMMANDS_FORCELOAD_REMOVED_MULTIPLE,
++                key,
++                key,
+                 [
+-                    TextComponent::text(total_chunks.to_string()),
+-                    TextComponent::text(dimension_name),
+-                    TextComponent::text(format!("[{min_x}, {min_z}]")),
+-                    TextComponent::text(format!("[{max_x}, {max_z}]")),
++                    TextComponent::text(changed.to_string()),
++                    dimension,
++                    TextComponent::text(chunk_name(min)),
++                    TextComponent::text(chunk_name(max)),
+                 ],
+@@ -194,4 +132,3 @@
+         context.source.send_feedback(text, true);
+-
+-        Ok(total_chunks)
++        Ok(changed)
+     }
+@@ -203,30 +140,16 @@
+     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+-        let world = context
+-            .source
+-            .world
+-            .as_ref()
+-            .ok_or_else(|| ERROR_FAILED_REMOVE.create_without_context())?;
+-
+-        let removed_count = {
+-            let mut forced = world
+-                .forced_chunks
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+-            let count = forced.len();
+-            forced.clear();
+-            count
+-        };
+-
+-        world.update_active_chunks();
+-
+-        let dimension_name = world.dimension.minecraft_name.to_string();
+-
+-        let text = TextComponent::translate_cross(
+-            translation::java::COMMANDS_FORCELOAD_REMOVED_ALL,
+-            translation::java::COMMANDS_FORCELOAD_REMOVED_ALL,
+-            [TextComponent::text(dimension_name)],
++        let world = force_load_world(context)?;
++        world.clear_forced_chunks();
++        let key = translation::java::COMMANDS_FORCELOAD_REMOVED_ALL;
++        context.source.send_feedback(
++            TextComponent::translate_cross(
++                key,
++                key,
++                [TextComponent::text(
++                    world.dimension.minecraft_name.to_string(),
++                )],
++            ),
++            true,
+         );
+-        context.source.send_feedback(text, true);
+-
+-        Ok(removed_count as i32)
++        Ok(0)
+     }
+@@ -238,95 +161,55 @@
+     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+-        let world = context
+-            .source
+-            .world
+-            .as_ref()
+-            .ok_or_else(|| ERROR_FAILED_QUERY.create_without_context())?;
+-
+-        let chunk_pos = if context.get_argument::<Coordinates>("pos").is_ok() {
+-            let pos = ColumnPosArgumentType::get_column_pos(context, "pos")?;
+-            Vector2::new(pos.0.x >> 4, pos.0.y >> 4)
+-        } else {
+-            let block_x = context.source.position.x.floor() as i32;
+-            let block_z = context.source.position.z.floor() as i32;
+-            Vector2::new(block_x >> 4, block_z >> 4)
+-        };
+-
+-        let is_forced = {
+-            let forced = world
+-                .forced_chunks
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+-            forced.contains(&chunk_pos)
+-        };
+-
+-        let dimension_name = world.dimension.minecraft_name.to_string();
++        let pos = ColumnPosArgumentType::get_column_pos(context, "pos")?.0;
++        let chunk_pos = Vector2::new(pos.x >> 4, pos.y >> 4);
++        let chunk = TextComponent::text(chunk_name(chunk_pos));
++        let world = force_load_world(context)?;
++        let dimension = TextComponent::text(world.dimension.minecraft_name.to_string());
++        if !world.is_chunk_force_loaded(&chunk_pos) {
++            return Err(ERROR_FAILED_QUERY.create_without_context(chunk, dimension));
++        }
++        let key = translation::java::COMMANDS_FORCELOAD_QUERY_SUCCESS;
++        context.source.send_feedback(
++            TextComponent::translate_cross(key, key, [chunk, dimension]),
++            false,
++        );
++        Ok(1)
++    }
++}
+
+-        if is_forced {
+-            let text = TextComponent::translate_cross(
+-                translation::java::COMMANDS_FORCELOAD_QUERY_SUCCESS,
+-                translation::java::COMMANDS_FORCELOAD_QUERY_SUCCESS,
+-                [
+-                    TextComponent::text(format!("[{}, {}]", chunk_pos.x, chunk_pos.y)),
+-                    TextComponent::text(dimension_name),
+-                ],
+-            );
+-            context.source.send_feedback(text, false);
+-        } else {
+-            let text = TextComponent::translate_cross(
+-                translation::java::COMMANDS_FORCELOAD_QUERY_FAILURE,
+-                translation::java::COMMANDS_FORCELOAD_QUERY_FAILURE,
+-                [
+-                    TextComponent::text(format!("[{}, {}]", chunk_pos.x, chunk_pos.y)),
+-                    TextComponent::text(dimension_name),
+-                ],
+-            );
+-            context.source.send_error(text);
+-        }
++struct ForceloadListExecutor;
+
+-        let all_forced = {
+-            let forced = world
+-                .forced_chunks
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
++impl CommandExecutor for ForceloadListExecutor {
++    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
++        let world = force_load_world(context)?;
++        let dimension = TextComponent::text(world.dimension.minecraft_name.to_string());
++        let mut forced = world.force_loaded_chunks();
++        if forced.is_empty() {
++            let key = translation::java::COMMANDS_FORCELOAD_ADDED_NONE;
++            context
++                .source
++                .send_error(TextComponent::translate_cross(key, key, [dimension]));
++            return Ok(0);
++        }
++        forced.sort_unstable_by_key(|pos| (pos.y, pos.x.cast_unsigned()));
++        let count = forced.len();
++        let list = TextComponent::text(
+             forced
+-                .iter()
+-                .map(|pos| format!("[{}, {}]", pos.x, pos.y))
++                .into_iter()
++                .map(chunk_name)
+                 .collect::<Vec<_>>()
+-        };
+-
+-        if all_forced.is_empty() {
+-            let text = TextComponent::translate_cross(
+-                translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
+-                translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
+-                [TextComponent::text(
+-                    world.dimension.minecraft_name.to_string(),
+-                )],
+-            );
+-            context.source.send_error(text);
++                .join(", "),
++        );
++        let text = if count == 1 {
++            let key = translation::java::COMMANDS_FORCELOAD_LIST_SINGLE;
++            TextComponent::translate_cross(key, key, [dimension, list])
+         } else {
+-            let list_str = all_forced.join(", ");
+-            let text = if all_forced.len() == 1 {
+-                TextComponent::translate_cross(
+-                    translation::java::COMMANDS_FORCELOAD_LIST_SINGLE,
+-                    translation::java::COMMANDS_FORCELOAD_LIST_SINGLE,
+-                    [
+-                        TextComponent::text(world.dimension.minecraft_name.to_string()),
+-                        TextComponent::text(list_str),
+-                    ],
+-                )
+-            } else {
+-                TextComponent::translate_cross(
+-                    translation::java::COMMANDS_FORCELOAD_LIST_MULTIPLE,
+-                    translation::java::COMMANDS_FORCELOAD_LIST_MULTIPLE,
+-                    [
+-                        TextComponent::text(all_forced.len().to_string()),
+-                        TextComponent::text(world.dimension.minecraft_name.to_string()),
+-                        TextComponent::text(list_str),
+-                    ],
+-                )
+-            };
+-            context.source.send_feedback(text, false);
+-        }
+-
+-        Ok(i32::from(is_forced))
++            let key = translation::java::COMMANDS_FORCELOAD_LIST_MULTIPLE;
++            TextComponent::translate_cross(
++                key,
++                key,
++                [TextComponent::text(count.to_string()), dimension, list],
++            )
++        };
++        context.source.send_feedback(text, false);
++        Ok(i32::try_from(count).unwrap_or(i32::MAX))
+     }
+@@ -346,4 +229,7 @@
+                 argument("from", ColumnPosArgumentType)
+-                    .executes(ForceloadAddExecutor)
+-                    .then(argument("to", ColumnPosArgumentType).executes(ForceloadAddExecutor)),
++                    .executes(ForceloadChangeExecutor { force: true })
++                    .then(
++                        argument("to", ColumnPosArgumentType)
++                            .executes(ForceloadChangeExecutor { force: true }),
++                    ),
+             ),
+@@ -355,5 +241,6 @@
+                     argument("from", ColumnPosArgumentType)
+-                        .executes(ForceloadRemoveExecutor)
++                        .executes(ForceloadChangeExecutor { force: false })
+                         .then(
+-                            argument("to", ColumnPosArgumentType).executes(ForceloadRemoveExecutor),
++                            argument("to", ColumnPosArgumentType)
++                                .executes(ForceloadChangeExecutor { force: false }),
+                         ),
+@@ -363,3 +250,3 @@
+             literal("query")
+-                .executes(ForceloadQueryExecutor)
++                .executes(ForceloadListExecutor)
+                 .then(argument("pos", ColumnPosArgumentType).executes(ForceloadQueryExecutor)),
+diff --git a/crates/pumpkin-core/src/plugin/mod.rs b/crates/pumpkin-core/src/plugin/mod.rs
+--- a/crates/pumpkin-core/src/plugin/mod.rs
++++ b/crates/pumpkin-core/src/plugin/mod.rs
+@@ -40,3 +40,3 @@
+ /// that makes old binary plugins incompatible.
+-pub const PLUGIN_API_VERSION: u32 = 8;
++pub const PLUGIN_API_VERSION: u32 = 9;
+
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -732,4 +732,15 @@
+
++        let mut save_error = None;
+         for world in self.worlds.load().iter() {
+-            world.save().await;
++            if let Err(error) = world.save().await {
++                let message = format!(
++                    "Failed to save forced chunks in {}: {error}",
++                    world.dimension.minecraft_name
++                );
++                error!("{message}");
++                save_error.get_or_insert(message);
++            }
++        }
++        if let Some(error) = save_error {
++            return Err(error);
+         }
+diff --git a/crates/pumpkin-core/src/server/server_test_manager.rs b/crates/pumpkin-core/src/server/server_test_manager.rs
+--- a/crates/pumpkin-core/src/server/server_test_manager.rs
++++ b/crates/pumpkin-core/src/server/server_test_manager.rs
+@@ -37,12 +37,3 @@
+
+-#[derive(Clone, Copy)]
+-struct ForcedGameTestChunk {
+-    users: usize,
+-    was_forced: bool,
+-}
+-
+-/// `GameTest` structures must keep their chunks loaded and ticking just like vanilla's
+-/// `TestInstanceBlockEntity::forceLoadChunks`. Keep a small reference count so
+-/// overlapping tests share the same force-load lease and pre-existing `/forceload`
+-/// chunks are never released by the `GameTest` runtime.
++/// Overlapping GameTests share a lease separate from operator force-loaded chunks.
+ /// Key uniquely identifying a force-loaded chunk requested by a `GameTest`.
+@@ -51,3 +42,3 @@
+ /// Reference-counted map of chunks force-loaded by active `GameTest`s.
+-type ForcedGameTestChunkMap = StdMutex<HashMap<ForcedGameTestChunkKey, ForcedGameTestChunk>>;
++type ForcedGameTestChunkMap = StdMutex<HashMap<ForcedGameTestChunkKey, usize>>;
+
+@@ -366,16 +357,11 @@
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+-    if let Some(lease) = leases.get_mut(&key) {
+-        lease.users = lease.users.saturating_add(1);
++    if let Some(users) = leases.get_mut(&key) {
++        *users = users.saturating_add(1);
+         return;
+     }
+-
+-    let was_forced = {
+-        let mut forced_chunks = world
+-            .forced_chunks
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        let was_forced = forced_chunks.contains(&chunk);
+-        forced_chunks.insert(chunk);
+-        was_forced
+-    };
++    world
++        .game_test_forced_chunks
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++        .insert(chunk);
+     let mut chunk_loading = world
+@@ -387,10 +373,3 @@
+     chunk_loading.send_change();
+-    drop(chunk_loading);
+-    leases.insert(
+-        key,
+-        ForcedGameTestChunk {
+-            users: 1,
+-            was_forced,
+-        },
+-    );
++    leases.insert(key, 1);
+ }
+@@ -402,13 +381,15 @@
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+-    let release_world_chunk = match leases.get_mut(&key) {
+-        Some(lease) if lease.users > 1 => {
+-            lease.users -= 1;
+-            return;
+-        }
+-        Some(lease) => !lease.was_forced,
+-        None => return,
++    let Some(users) = leases.get_mut(&key) else {
++        return;
+     };
++    if *users > 1 {
++        *users -= 1;
++        return;
++    }
+     leases.remove(&key);
+-    drop(leases);
+-
++    world
++        .game_test_forced_chunks
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++        .remove(&chunk);
+     let mut chunk_loading = world
+@@ -420,11 +401,2 @@
+     chunk_loading.send_change();
+-    drop(chunk_loading);
+-
+-    if release_world_chunk {
+-        world
+-            .forced_chunks
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .remove(&chunk);
+-    }
+ }
+@@ -926,2 +898,56 @@
+     }
++}
++
++#[cfg(test)]
++mod forced_chunk_tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn game_tests_and_operators_hold_independent_tickets()
++    -> Result<(), Box<dyn std::error::Error>> {
++        let folder = tempfile::tempdir()?;
++        let world = crate::entity::ai::test_support::world(&folder);
++        let pos = Vector2::new(3, -5);
++        let other = Vector2::new(4, -5);
++        let count = |chunk| {
++            world
++                .level
++                .chunk_loading
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .ticket
++                .get(&chunk)
++                .map_or(0, Vec::len)
++        };
++
++        assert_eq!(
++            world.change_forced_chunks([pos, other].into_iter(), true).0,
++            2
++        );
++        acquire_forced_game_test_chunk(&world, pos);
++        acquire_forced_game_test_chunk(&world, pos);
++        assert_eq!(world.change_forced_chunks([pos].into_iter(), true).0, 0);
++        assert_eq!(count(pos), 2);
++        assert_eq!(count(other), 1);
++        assert_eq!(world.change_forced_chunks([pos].into_iter(), false).0, 1);
++        assert_eq!(world.change_forced_chunks([pos].into_iter(), false).0, 0);
++        assert_eq!(count(pos), 1);
++        assert!(
++            world
++                .active_chunks
++                .read()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .contains(&pos)
++        );
++
++        release_forced_game_test_chunk(&world, pos);
++        assert_eq!(count(pos), 1);
++        release_forced_game_test_chunk(&world, pos);
++        assert_eq!(count(pos), 0);
++        assert_eq!(count(other), 1);
++        world.clear_forced_chunks();
++        assert_eq!(count(other), 0);
++        world.level.shutdown().await;
++        Ok(())
++    }
+ }
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -162,2 +162,3 @@
+ use pumpkin_world::world::{GetBlockError, WorldPortalExt};
++use pumpkin_world::world_info::forced_chunks::{ChunkTicketFile, FORCED_LOAD_RADIUS};
+ use pumpkin_world::{
+@@ -166,3 +167,7 @@
+ };
+-use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
++use pumpkin_world::{
++    chunk::ChunkData,
++    chunk_system::{ChunkLoading, ChunkPos},
++    world::BlockAccessor,
++};
+ use pumpkin_world::{
+@@ -288,3 +293,5 @@
+     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
+-    pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
++    forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
++    pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
++    chunk_ticket_file: Option<Arc<tokio::sync::Mutex<ChunkTicketFile>>>,
+     /// Block entities indexed by chunk, so ticking only visits the currently
+@@ -416,2 +423,36 @@
+
++        let chunk_ticket_file = match ChunkTicketFile::load(&level.level_folder.dim_folder) {
++            Ok(file) if file.forced().iter().copied().all(Self::valid_forced_chunk) => Some(file),
++            Ok(_) => {
++                warn!(
++                    "Invalid forced chunk coordinates in {}",
++                    level.level_folder.dim_folder.display()
++                );
++                None
++            }
++            Err(error) => {
++                warn!(
++                    "Cannot read chunk tickets in {}: {error}",
++                    level.level_folder.dim_folder.display()
++                );
++                None
++            }
++        };
++        let forced_chunks = chunk_ticket_file
++            .as_ref()
++            .map_or_else(FxHashSet::default, |file| file.forced().clone());
++        if !forced_chunks.is_empty() {
++            let mut loading = level
++                .chunk_loading
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            for &chunk in &forced_chunks {
++                loading.add_ticket(
++                    chunk,
++                    ChunkLoading::get_level_from_simulation_distance(FORCED_LOAD_RADIUS),
++                );
++            }
++            loading.send_change();
++        }
++
+         Self {
+@@ -456,3 +497,6 @@
+             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
+-            forced_chunks: std::sync::Mutex::new(FxHashSet::default()),
++            forced_chunks: std::sync::Mutex::new(forced_chunks),
++            game_test_forced_chunks: std::sync::Mutex::default(),
++            chunk_ticket_file: chunk_ticket_file
++                .map(|file| Arc::new(tokio::sync::Mutex::new(file))),
+             server,
+@@ -469,2 +513,141 @@
+
++    fn valid_forced_chunk(chunk: Vector2<i32>) -> bool {
++        let (Some(x), Some(z)) = (chunk.x.checked_mul(16), chunk.y.checked_mul(16)) else {
++            return false;
++        };
++        Self::is_valid_horizontally(BlockPos::new(x, 0, z))
++    }
++
++    pub(crate) fn forced_chunks_available(&self) -> bool {
++        self.chunk_ticket_file.is_some()
++    }
++
++    pub fn is_chunk_force_loaded(&self, chunk: &Vector2<i32>) -> bool {
++        self.forced_chunks
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .contains(chunk)
++    }
++
++    pub fn force_loaded_chunks(&self) -> Vec<Vector2<i32>> {
++        self.forced_chunks
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .iter()
++            .copied()
++            .collect()
++    }
++
++    pub fn set_chunk_force_loaded(
++        &self,
++        chunk: Vector2<i32>,
++        force: bool,
++    ) -> std::io::Result<bool> {
++        if !Self::valid_forced_chunk(chunk) {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::InvalidInput,
++                "Chunk is outside the world",
++            ));
++        }
++        if !self.forced_chunks_available() {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::InvalidData,
++                "Cannot read this dimension's saved chunk tickets",
++            ));
++        }
++        Ok(self.change_forced_chunks(std::iter::once(chunk), force).0 != 0)
++    }
++
++    pub(crate) fn change_forced_chunks(
++        &self,
++        chunks: impl Iterator<Item = Vector2<i32>>,
++        force: bool,
++    ) -> (i32, Option<Vector2<i32>>) {
++        let (count, first) = {
++            let mut forced = self
++                .forced_chunks
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            let mut loading = self
++                .level
++                .chunk_loading
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            let ticket_level = ChunkLoading::get_level_from_simulation_distance(FORCED_LOAD_RADIUS);
++            let mut count = 0;
++            let mut first = None;
++            for chunk in chunks {
++                if force {
++                    if !forced.insert(chunk) {
++                        continue;
++                    }
++                    loading.add_ticket(chunk, ticket_level);
++                } else {
++                    if !forced.remove(&chunk) {
++                        continue;
++                    }
++                    loading.remove_ticket(chunk, ticket_level);
++                }
++                count += 1;
++                first.get_or_insert(chunk);
++            }
++            if count != 0 {
++                loading.send_change();
++            }
++            (count, first)
++        };
++        if count != 0 {
++            self.update_active_chunks();
++        }
++        (count, first)
++    }
++
++    pub(crate) fn clear_forced_chunks(&self) {
++        {
++            let mut forced = self
++                .forced_chunks
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            if forced.is_empty() {
++                return;
++            }
++            let mut loading = self
++                .level
++                .chunk_loading
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            let ticket_level = ChunkLoading::get_level_from_simulation_distance(FORCED_LOAD_RADIUS);
++            for chunk in forced.drain() {
++                loading.remove_ticket(chunk, ticket_level);
++            }
++            loading.send_change();
++        }
++        self.update_active_chunks();
++    }
++
++    async fn save_forced_chunks(&self) -> std::io::Result<()> {
++        let Some(file) = &self.chunk_ticket_file else {
++            return Ok(());
++        };
++        let mut saved = file.clone().lock_owned().await;
++        let forced = {
++            let forced = self
++                .forced_chunks
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            if saved.forced() == &*forced {
++                return Ok(());
++            }
++            forced.clone()
++        };
++        let dir = self.level.level_folder.dim_folder.clone();
++        let file = saved.clone();
++        // Keep the lock with the write, even if the save caller is cancelled.
++        tokio::task::spawn_blocking(move || {
++            *saved = file.save(&dir, forced)?;
++            Ok(())
++        })
++        .await?
++    }
++
+     pub fn update_active_chunks(&self) {
+@@ -474,7 +657,2 @@
+         let players = self.players.load();
+-        let forced_chunks = self
+-            .forced_chunks
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .clone();
+         let mut tracker = self
+@@ -483,2 +661,14 @@
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let mut forced_chunks = self
++            .forced_chunks
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .clone();
++        forced_chunks.extend(
++            self.game_test_forced_chunks
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .iter()
++                .copied(),
++        );
+         let mut active_chunks = self
+@@ -659,2 +849,8 @@
+     pub async fn shutdown(&self) {
++        if let Err(error) = self.save_forced_chunks().await {
++            error!(
++                "Failed to save forced chunks in {}: {error}",
++                self.dimension.minecraft_name
++            );
++        }
+         let entities = self.entities.load_full();
+@@ -2159,2 +2355,13 @@
+                     self.level.level_channel.notify();
++                    if let Some(server) = self.server.upgrade() {
++                        let world = self.clone();
++                        server.spawn_task(async move {
++                            if let Err(error) = world.save_forced_chunks().await {
++                                error!(
++                                    "Failed to autosave forced chunks in {}: {error}",
++                                    world.dimension.minecraft_name
++                                );
++                            }
++                        });
++                    }
+                 }
+@@ -8052,3 +8259,4 @@
+
+-    pub async fn save(&self) {
++    pub async fn save(&self) -> std::io::Result<()> {
++        let forced_chunks_save = self.save_forced_chunks().await;
+         let entities = self.entities.load_full();
+@@ -8097,2 +8305,3 @@
+         }
++        forced_chunks_save
+     }
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/world.rs b/crates/pumpkin-wasm-host-v0_1/src/world.rs
+--- a/crates/pumpkin-wasm-host-v0_1/src/world.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/world.rs
+@@ -1243,7 +1243,7 @@
+         let (world, plugin) = world_and_plugin(host.get(), &world)?;
+-        plugin
++        Ok(plugin
+             .store
+             .pump_reentry(&mut host, async move { world.save().await })
+-            .await?;
+-        Ok(Ok(()))
++            .await?
++            .map_err(|error| error.to_string()))
+     }
+diff --git a/crates/pumpkin-wasm-host-v0_2/src/world.rs b/crates/pumpkin-wasm-host-v0_2/src/world.rs
+--- a/crates/pumpkin-wasm-host-v0_2/src/world.rs
++++ b/crates/pumpkin-wasm-host-v0_2/src/world.rs
+@@ -757,3 +757,3 @@
+         let pos = pumpkin_util::math::vector2::Vector2::new(x, z);
+-        Ok(world_ref.forced_chunks.lock_ignore_poison().contains(&pos))
++        Ok(world_ref.is_chunk_force_loaded(&pos))
+     }
+@@ -769,21 +769,3 @@
+         let pos = pumpkin_util::math::vector2::Vector2::new(x, z);
+-        let changed = {
+-            let mut forced_chunks = world_ref.forced_chunks.lock_ignore_poison();
+-            if forced {
+-                forced_chunks.insert(pos)
+-            } else {
+-                forced_chunks.remove(&pos)
+-            }
+-        };
+-        if changed {
+-            let mut loading = world_ref.level.chunk_loading.lock_ignore_poison();
+-            if forced {
+-                loading.add_force_ticket(pos);
+-            } else {
+-                loading.remove_force_ticket(pos);
+-            }
+-            loading.send_change();
+-            drop(loading);
+-            world_ref.update_active_chunks();
+-        }
++        world_ref.set_chunk_force_loaded(pos, forced)?;
+         Ok(())
+@@ -796,4 +778,7 @@
+         let world_ref = self.get(&world)?;
+-        let forced = world_ref.forced_chunks.lock_ignore_poison();
+-        Ok(forced.iter().map(|pos| (pos.x, pos.y)).collect())
++        Ok(world_ref
++            .force_loaded_chunks()
++            .into_iter()
++            .map(|pos| (pos.x, pos.y))
++            .collect())
+     }
+@@ -1590,4 +1575,5 @@
+         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+-        in_active_context(accessor, world.save()).await?;
+-        Ok(Ok(()))
++        Ok(in_active_context(accessor, world.save())
++            .await?
++            .map_err(|error| error.to_string()))
+     }
+@@ -1934,3 +1920,3 @@
+         let pos = pumpkin_util::math::vector2::Vector2::new(chunk_data.x, chunk_data.z);
+-        Ok(world.forced_chunks.lock_ignore_poison().contains(&pos))
++        Ok(world.is_chunk_force_loaded(&pos))
+     }
+@@ -1947,21 +1933,3 @@
+         let pos = pumpkin_util::math::vector2::Vector2::new(chunk_data.x, chunk_data.z);
+-        let changed = {
+-            let mut forced_chunks = world.forced_chunks.lock_ignore_poison();
+-            if forced {
+-                forced_chunks.insert(pos)
+-            } else {
+-                forced_chunks.remove(&pos)
+-            }
+-        };
+-        if changed {
+-            let mut loading = world.level.chunk_loading.lock_ignore_poison();
+-            if forced {
+-                loading.add_force_ticket(pos);
+-            } else {
+-                loading.remove_force_ticket(pos);
+-            }
+-            loading.send_change();
+-            drop(loading);
+-            world.update_active_chunks();
+-        }
++        world.set_chunk_force_loaded(pos, forced)?;
+         Ok(())
+diff --git a/crates/pumpkin-world/src/world_info/mod.rs b/crates/pumpkin-world/src/world_info/mod.rs
+--- a/crates/pumpkin-world/src/world_info/mod.rs
++++ b/crates/pumpkin-world/src/world_info/mod.rs
+@@ -12,2 +12,3 @@
+ pub mod data_files;
++pub mod forced_chunks;
+
+diff --git a/crates/pumpkin-world/src/world_info/forced_chunks.rs b/crates/pumpkin-world/src/world_info/forced_chunks.rs
+new file mode 100644
+index 000000000..15620281c
+--- /dev/null
++++ b/crates/pumpkin-world/src/world_info/forced_chunks.rs
+@@ -0,0 +1,195 @@
++use std::{
++    fs::File,
++    io::{self, ErrorKind},
++    path::{Path, PathBuf},
++};
++
++use pumpkin_nbt::{
++    compound::NbtCompound,
++    nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag_to_bytes},
++    tag::NbtTag,
++};
++use pumpkin_util::math::vector2::Vector2;
++use rustc_hash::FxHashSet;
++
++use crate::chunk::io::write_file_atomically;
++
++use super::MAXIMUM_SUPPORTED_WORLD_DATA_VERSION;
++
++const FORCED_TICKET: &str = "minecraft:forced";
++// Java 26.3 uses level 31 for FORCED and level 33 for a full chunk.
++pub const FORCED_LOAD_RADIUS: u8 = 2;
++const JAVA_FORCED_TICKET_LEVEL: i32 = 33 - FORCED_LOAD_RADIUS as i32;
++
++#[derive(Clone)]
++pub struct ChunkTicketFile {
++    root: NbtCompound,
++    forced: FxHashSet<Vector2<i32>>,
++}
++
++impl ChunkTicketFile {
++    fn path(dimension_folder: &Path) -> PathBuf {
++        dimension_folder.join("data/minecraft/chunk_tickets.dat")
++    }
++
++    pub fn load(dimension_folder: &Path) -> io::Result<Self> {
++        let root = match File::open(Self::path(dimension_folder)) {
++            Ok(file) => read_gzip_compound_tag(file)
++                .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?,
++            Err(error) if error.kind() == ErrorKind::NotFound => {
++                let mut root = NbtCompound::new();
++                root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
++                root.put("data", NbtTag::Compound(NbtCompound::new()));
++                root
++            }
++            Err(error) => return Err(error),
++        };
++        let data = root
++            .get_compound("data")
++            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "missing chunk ticket data"))?;
++        let tickets = match data.get("tickets") {
++            Some(NbtTag::List(tickets)) => tickets.as_slice(),
++            None => &[],
++            Some(_) => {
++                return Err(io::Error::new(
++                    ErrorKind::InvalidData,
++                    "invalid chunk ticket list",
++                ));
++            }
++        };
++        let mut forced = FxHashSet::default();
++        for ticket in tickets {
++            let ticket = ticket.extract_compound().ok_or_else(|| {
++                io::Error::new(ErrorKind::InvalidData, "chunk ticket must be a compound")
++            })?;
++            if Self::is_forced(ticket) {
++                let Some([x, z]) = ticket.get_int_array("chunk_pos") else {
++                    return Err(io::Error::new(
++                        ErrorKind::InvalidData,
++                        "invalid forced chunk position",
++                    ));
++                };
++                forced.insert(Vector2::new(*x, *z));
++            }
++        }
++        Ok(Self { root, forced })
++    }
++
++    pub fn forced(&self) -> &FxHashSet<Vector2<i32>> {
++        &self.forced
++    }
++
++    pub fn save(
++        mut self,
++        dimension_folder: &Path,
++        forced: FxHashSet<Vector2<i32>>,
++    ) -> io::Result<Self> {
++        let Some(NbtTag::Compound(data)) = self.root.child_tags.get_mut("data") else {
++            return Err(io::Error::new(
++                ErrorKind::InvalidData,
++                "missing chunk ticket data",
++            ));
++        };
++        let mut tickets = match data.child_tags.remove("tickets") {
++            Some(NbtTag::List(tickets)) => tickets,
++            None => Vec::new(),
++            Some(_) => {
++                return Err(io::Error::new(
++                    ErrorKind::InvalidData,
++                    "invalid chunk ticket list",
++                ));
++            }
++        };
++        tickets.retain(|ticket| !ticket.extract_compound().is_some_and(Self::is_forced));
++        let mut positions: Vec<_> = forced.iter().copied().collect();
++        positions.sort_unstable_by_key(|pos| (pos.y, pos.x.cast_unsigned()));
++        for pos in positions {
++            let mut ticket = NbtCompound::new();
++            ticket.put_string("type", FORCED_TICKET.to_string());
++            ticket.put_int("level", JAVA_FORCED_TICKET_LEVEL);
++            ticket.put("chunk_pos", NbtTag::IntArray(vec![pos.x, pos.y]));
++            tickets.push(NbtTag::Compound(ticket));
++        }
++        if !tickets.is_empty() {
++            data.put_list("tickets", tickets);
++        }
++        let bytes =
++            write_gzip_compound_tag_to_bytes(self.root.clone()).map_err(io::Error::other)?;
++        write_file_atomically(&Self::path(dimension_folder), &bytes, true)?;
++        self.forced = forced;
++        Ok(self)
++    }
++
++    fn is_forced(ticket: &NbtCompound) -> bool {
++        matches!(
++            ticket.get_string("type"),
++            Some("minecraft:forced" | "forced")
++        )
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn vanilla_empty_ticket_data_accepts_new_marks() -> io::Result<()> {
++        let folder = tempfile::tempdir()?;
++        let dir = folder.path();
++        let path = ChunkTicketFile::path(dir);
++        let mut empty = NbtCompound::new();
++        empty.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
++        empty.put("data", NbtTag::Compound(NbtCompound::new()));
++        let bytes = write_gzip_compound_tag_to_bytes(empty.clone()).map_err(io::Error::other)?;
++        write_file_atomically(&path, &bytes, false)?;
++
++        let pos = Vector2::new(4, 7);
++        let file = ChunkTicketFile::load(dir)?;
++        assert!(file.forced().is_empty());
++        file.save(dir, [pos].into_iter().collect())?;
++        let reopened = ChunkTicketFile::load(dir)?;
++        assert_eq!(reopened.forced(), &[pos].into_iter().collect());
++        reopened.save(dir, FxHashSet::default())?;
++        assert_eq!(
++            read_gzip_compound_tag(File::open(path)?).map_err(io::Error::other)?,
++            empty
++        );
++        Ok(())
++    }
++
++    #[test]
++    fn saves_forced_chunk_deltas_and_preserves_other_tickets() -> io::Result<()> {
++        let folder = tempfile::tempdir()?;
++        let dir = folder.path();
++        let mut file = ChunkTicketFile::load(dir)?;
++        let path = ChunkTicketFile::path(dir);
++        assert!(!path.exists());
++        assert!(file.forced().is_empty());
++
++        let mut other_ticket = NbtCompound::new();
++        other_ticket.put_string("type", "minecraft:start".into());
++        other_ticket.put_int("level", 20);
++        other_ticket.put("chunk_pos", NbtTag::IntArray(vec![0, 0]));
++        let unrelated = NbtTag::Compound(other_ticket);
++        let mut data = NbtCompound::new();
++        data.put_list("tickets", vec![unrelated.clone()]);
++        data.put_string("fixture", "kept".into());
++        file.root.put("data", NbtTag::Compound(data));
++
++        let forced = Vector2::new(-18, 3);
++        file.save(dir, [forced].into_iter().collect())?;
++        let reopened = ChunkTicketFile::load(dir)?;
++        assert_eq!(reopened.forced(), &[forced].into_iter().collect());
++        reopened.save(dir, FxHashSet::default())?;
++
++        let reopened = ChunkTicketFile::load(dir)?;
++        assert!(reopened.forced().is_empty());
++        let data = reopened
++            .root
++            .get_compound("data")
++            .ok_or_else(|| io::Error::other("missing data"))?;
++        assert_eq!(data.get_string("fixture"), Some("kept"));
++        assert_eq!(data.get_list("tickets"), Some([unrelated].as_slice()));
++        Ok(())
++    }
++}
