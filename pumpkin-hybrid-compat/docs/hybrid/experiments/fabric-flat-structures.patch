@@ -1,0 +1,1013 @@
+diff --git a/crates/pumpkin-world/src/chunk_system/generation_cache.rs b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+--- a/crates/pumpkin-world/src/chunk_system/generation_cache.rs
++++ b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+@@ -564,7 +564,9 @@
+                         .get_proto_chunk_mut()
+                         .set_structure_starts(noise_gen);
+                 }
+-                generator::WorldGenerator::Flat(_) => {}
++                generator::WorldGenerator::Flat(flat_gen) => {
++                    flat_gen.set_structure_starts(self.chunks[index].get_proto_chunk_mut());
++                }
+                 generator::WorldGenerator::Custom(custom_gen) => {
+                     custom_gen.set_structure_starts(self.chunks[index].get_proto_chunk_mut());
+                 }
+@@ -575,7 +577,9 @@
+                         .get_proto_chunk_mut()
+                         .set_structure_references(noise_gen);
+                 }
+-                generator::WorldGenerator::Flat(_) => {}
++                generator::WorldGenerator::Flat(flat_gen) => {
++                    flat_gen.set_structure_references(self.chunks[index].get_proto_chunk_mut());
++                }
+                 generator::WorldGenerator::Custom(custom_gen) => {
+                     custom_gen.set_structure_references(self.chunks[index].get_proto_chunk_mut());
+                 }
+@@ -657,8 +661,8 @@
+                         .get_proto_chunk_mut()
+                         .set_structure_starts(noise_gen);
+                 }
+-                generator::WorldGenerator::Flat(_) => {
+-                    self.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::StructureStart;
++                generator::WorldGenerator::Flat(flat_gen) => {
++                    flat_gen.set_structure_starts(self.chunks[mid].get_proto_chunk_mut());
+                 }
+                 generator::WorldGenerator::Custom(custom_gen) => {
+                     custom_gen.set_structure_starts(self.chunks[mid].get_proto_chunk_mut());
+@@ -671,9 +675,8 @@
+                         .get_proto_chunk_mut()
+                         .set_structure_references(noise_gen);
+                 }
+-                generator::WorldGenerator::Flat(_) => {
+-                    self.chunks[mid].get_proto_chunk_mut().stage =
+-                        StagedChunkEnum::StructureReferences;
++                generator::WorldGenerator::Flat(flat_gen) => {
++                    flat_gen.set_structure_references(self.chunks[mid].get_proto_chunk_mut());
+                 }
+                 generator::WorldGenerator::Custom(custom_gen) => {
+                     custom_gen.set_structure_references(self.chunks[mid].get_proto_chunk_mut());
+@@ -741,8 +744,8 @@
+                 generator::WorldGenerator::Noise(noise_gen) => {
+                     ProtoChunk::generate_features_and_structure(self, block_registry, noise_gen);
+                 }
+-                generator::WorldGenerator::Flat(_) => {
+-                    self.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::Features;
++                generator::WorldGenerator::Flat(flat_gen) => {
++                    flat_gen.step_to_features(self, block_registry);
+                 }
+                 generator::WorldGenerator::Custom(custom_gen) => {
+                     custom_gen.step_to_features(self, block_registry);
+diff --git a/crates/pumpkin-world/src/generation/generator/flat.rs b/crates/pumpkin-world/src/generation/generator/flat.rs
+--- a/crates/pumpkin-world/src/generation/generator/flat.rs
++++ b/crates/pumpkin-world/src/generation/generator/flat.rs
+@@ -2,57 +2,209 @@
+ use crate::chunk_system::StagedChunkEnum;
+ use crate::generation::Seed;
+ use crate::generation::positions::chunk_pos::{start_block_x, start_block_z};
+-use crate::generation::proto_chunk::ProtoChunk;
+-use pumpkin_data::Block;
++use crate::generation::proto_chunk::{GenerationCache, ProtoChunk, StructureGeneration};
++use crate::generation::structure::generate_structure_position;
++use crate::generation::structure::placement::GlobalStructureCache;
++use crate::generation::structure::structures::{
++    HeightSampler, StructureGeneratorContext, StructurePosition, create_chunk_random,
++};
++use crate::world::WorldPortalExt;
++use pumpkin_data::block_properties::blocks_movement;
+ use pumpkin_data::dimension::Dimension;
++use pumpkin_data::structures::{
++    Structure, StructureKeys, StructurePlacementCalculator, StructurePlacementType,
++};
++use pumpkin_data::tag::{RegistryKey, get_tag_ids};
++use pumpkin_data::{Block, BlockId, BlockState, structure_sets};
++use pumpkin_util::math::vector3::Vector3;
++use pumpkin_util::random::worldgen_random::WorldgenRandom;
++use rustc_hash::FxHashSet;
++
++const FLAT_SEA_LEVEL: i32 = -63;
++const FLAT_GENERATION_DEPTH: u16 = 384;
+ 
+ pub struct FlatGenerator {
+     pub seed: u64,
+     pub dimension: Dimension,
+-    pub layers: Vec<FlatLayer>,
+     pub biome: String,
++    biome_id: u8,
++    terrain: Vec<&'static BlockState>,
++    deferred_layers: Vec<(i32, &'static BlockState)>,
++    surface_height: i32,
++    ocean_floor_height: i32,
++    enabled_sets: FxHashSet<usize>,
++    calculator: StructurePlacementCalculator,
++    pub(super) structure_cache: GlobalStructureCache,
+ }
+ 
+ impl FlatGenerator {
+     #[must_use]
+-    pub const fn new(
++    pub fn new(seed: Seed, dimension: Dimension, layers: Vec<FlatLayer>, biome: String) -> Self {
++        Self::new_with_structure_overrides(seed, dimension, layers, biome, None)
++    }
++
++    #[must_use]
++    pub fn new_with_structure_overrides(
+         seed: Seed,
+         dimension: Dimension,
+         layers: Vec<FlatLayer>,
+         biome: String,
++        overrides: Option<&[String]>,
+     ) -> Self {
++        let biome_id = pumpkin_data::biome_registry::by_name(
++            biome.strip_prefix("minecraft:").unwrap_or(&biome),
++        )
++        .map_or(pumpkin_data::chunk::Biome::PLAINS.id, |biome| biome.id);
++        let allowed_biome = u16::from(biome_id);
++        let mut structure_cache = GlobalStructureCache::new();
++        let mut enabled_sets = FxHashSet::default();
++        for (index, (name, set)) in structure_sets::names()
++            .iter()
++            .zip(structure_sets::all())
++            .enumerate()
++        {
++            let selected = overrides.is_none_or(|overrides| {
++                overrides
++                    .iter()
++                    .any(|id| id.strip_prefix("minecraft:").unwrap_or(id) == *name)
++            });
++            let enabled = selected
++                && set.structures.iter().any(|entry| {
++                    ProtoChunk::structure_biomes(entry.structure).contains(&allowed_biome)
++                });
++            if enabled {
++                enabled_sets.insert(index);
++            }
++
++            if let StructurePlacementType::ConcentricRings(rings) = &set.placement.placement_type {
++                let preferred = structure_sets::preferred_ring_biomes(index).unwrap_or_else(|| {
++                    get_tag_ids(
++                        RegistryKey::WorldgenBiome,
++                        rings
++                            .preferred_biomes
++                            .strip_prefix('#')
++                            .unwrap_or(rings.preferred_biomes),
++                    )
++                    .unwrap_or_default()
++                });
++                structure_cache.add_flat_ring_layout(
++                    rings,
++                    enabled,
++                    preferred.contains(&allowed_biome),
++                );
++            }
++        }
++
++        let mut terrain = Vec::new();
++        let mut deferred_layers = Vec::new();
++        let mut surface_height = dimension.min_y;
++        let mut ocean_floor_height = dimension.min_y - 1;
++        for layer in layers {
++            let state = Block::from_name(&layer.block)
++                .map_or(Block::AIR.default_state, |block| block.default_state);
++            let remaining = dimension.height as usize - terrain.len();
++            let count = (layer.height.max(0) as usize).min(remaining);
++            let solid = blocks_movement(state, BlockId::from_state_id(state.id));
++            for _ in 0..count {
++                let y = dimension.min_y + terrain.len() as i32;
++                if solid {
++                    ocean_floor_height = y;
++                }
++                if solid || state.is_liquid() {
++                    surface_height = y + 1;
++                    terrain.push(state);
++                } else {
++                    if !state.is_air() {
++                        deferred_layers.push((y, state));
++                    }
++                    terrain.push(Block::AIR.default_state);
++                }
++            }
++        }
++
+         Self {
+             seed: seed.0,
+             dimension,
+-            layers,
+             biome,
+-        }
++            biome_id,
++            terrain,
++            deferred_layers,
++            surface_height,
++            ocean_floor_height,
++            enabled_sets,
++            calculator: StructurePlacementCalculator::new(seed.0 as i64),
++            structure_cache,
++        }
++    }
++
++    pub(crate) fn can_locate_structure(&self, set_index: usize, key: StructureKeys) -> bool {
++        self.enabled_sets.contains(&set_index)
++            && ProtoChunk::structure_biomes(key).contains(&u16::from(self.biome_id))
++    }
++
++    pub(crate) fn structure_generation(&self) -> StructureGeneration<'_> {
++        StructureGeneration {
++            enabled_sets: &self.enabled_sets,
++            calculator: &self.calculator,
++            cache: &self.structure_cache,
++        }
++    }
++
++    pub(crate) fn structure_start(
++        &self,
++        key: StructureKeys,
++        chunk_x: i32,
++        chunk_z: i32,
++    ) -> Option<StructurePosition> {
++        if !ProtoChunk::structure_biomes(key).contains(&u16::from(self.biome_id)) {
++            return None;
++        }
++        let seed = self.seed as i64;
++        let mut sampler = FlatHeightSampler(self);
++        let context = StructureGeneratorContext {
++            seed,
++            chunk_x,
++            chunk_z,
++            random: create_chunk_random(seed, chunk_x, chunk_z),
++            sea_level: FLAT_SEA_LEVEL,
++            min_y: self.dimension.min_y.max(0),
++            height: (self.dimension.height as u16).min(FLAT_GENERATION_DEPTH),
++            height_sampler: Some(&mut sampler),
++            structure_key: Some(key),
++        };
++        generate_structure_position(&key, Structure::get(&key), context)
++    }
++
++    pub fn set_structure_starts(&self, chunk: &mut ProtoChunk) {
++        chunk.set_structure_starts_with(self.structure_generation(), |key, x, z| {
++            self.structure_start(key, x, z)
++        });
++    }
++
++    pub fn set_structure_references(&self, chunk: &mut ProtoChunk) {
++        if self.enabled_sets.is_empty() {
++            chunk.stage = StagedChunkEnum::StructureReferences;
++            return;
++        }
++        chunk.set_structure_references_with(self.structure_generation(), |key, x, z| {
++            self.structure_start(key, x, z)
++        });
+     }
+ 
+     pub fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
+-        let clean_biome = self.biome.strip_prefix("minecraft:").unwrap_or(&self.biome);
+-        let biome_id = pumpkin_data::biome_registry::by_name(clean_biome)
+-            .map_or(pumpkin_data::chunk::Biome::PLAINS.id, |b| b.id);
+-        chunk.flat_biome_map.fill(biome_id);
++        chunk.flat_biome_map.fill(self.biome_id);
+         chunk.stage = StagedChunkEnum::Biomes;
+     }
+ 
+     pub fn step_to_noise(&self, chunk: &mut ProtoChunk) {
+         let start_x = start_block_x(chunk.x);
+         let start_z = start_block_z(chunk.z);
+-        for x in 0..16 {
+-            for z in 0..16 {
+-                let mut current_y = chunk.bottom_y() as i32;
+-                for layer in &self.layers {
+-                    let block = Block::from_name(&layer.block);
+-                    let state = block.map_or(Block::AIR.default_state, |b| b.default_state);
+-                    for _ in 0..layer.height {
+-                        if current_y < chunk.bottom_y() as i32 + chunk.height() as i32 {
+-                            chunk.set_block_state(start_x + x, current_y, start_z + z, state);
+-                            current_y += 1;
+-                        } else {
+-                            break;
+-                        }
++        for (offset, state) in self.terrain.iter().enumerate() {
++            if !state.is_air() {
++                let y = self.dimension.min_y + offset as i32;
++                for x in start_x..start_x + 16 {
++                    for z in start_z..start_z + 16 {
++                        chunk.set_block_state(x, y, z, state);
+                     }
+                 }
+             }
+@@ -68,4 +220,80 @@
+         chunk.snapshot_wg_heightmaps();
+         chunk.stage = StagedChunkEnum::Carvers;
+     }
++
++    pub fn step_to_features(
++        &self,
++        cache: &mut impl GenerationCache,
++        block_registry: &dyn WorldPortalExt,
++    ) {
++        let center = cache.get_center_chunk();
++        if !center.structure_starts.is_empty() {
++            let population_seed = WorldgenRandom::get_population_seed(
++                self.seed,
++                start_block_x(center.x),
++                start_block_z(center.z),
++            );
++            for step in 0..11 {
++                ProtoChunk::generate_structure_step(
++                    cache,
++                    block_registry,
++                    step,
++                    population_seed,
++                    self.seed as i64,
++                );
++            }
++        }
++
++        let chunk = cache.get_center_chunk_mut();
++        let start_x = start_block_x(chunk.x);
++        let start_z = start_block_z(chunk.z);
++        // FlatLevelGeneratorSettings defers non-motion-blocking layers to decoration.
++        for &(y, state) in &self.deferred_layers {
++            for x in start_x..start_x + 16 {
++                for z in start_z..start_z + 16 {
++                    if chunk
++                        .get_block_state(&Vector3::new(x, y, z))
++                        .to_state()
++                        .is_air()
++                    {
++                        chunk.set_block_state(x, y, z, state);
++                    }
++                }
++            }
++        }
++        chunk.stage = StagedChunkEnum::Features;
++    }
+ }
++
++struct FlatHeightSampler<'a>(&'a FlatGenerator);
++
++impl HeightSampler for FlatHeightSampler<'_> {
++    fn world_height_limits(&self) -> Option<(i32, i32)> {
++        let dimension = &self.0.dimension;
++        Some((dimension.min_y, dimension.min_y + dimension.height - 1))
++    }
++
++    fn estimate_height(&mut self, _block_x: i32, _block_z: i32) -> i32 {
++        self.0.surface_height
++    }
++
++    fn estimate_ocean_floor_height(&mut self, _block_x: i32, _block_z: i32) -> i32 {
++        self.0.ocean_floor_height
++    }
++
++    fn sample_column_block(
++        &mut self,
++        _block_x: i32,
++        _block_z: i32,
++        y: i32,
++    ) -> Option<&'static BlockState> {
++        let index = (y - self.0.dimension.min_y) as usize;
++        Some(
++            self.0
++                .terrain
++                .get(index)
++                .copied()
++                .unwrap_or(Block::AIR.default_state),
++        )
++    }
++}
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -145,12 +145,13 @@
+         }
+     }
+ 
+-    /// See [`VanillaGenerator::can_locate_structure`]. Other generators keep every structure.
++    /// Whether the generator enables this set and can produce one of the structure’s biomes.
+     #[must_use]
+     pub fn can_locate_structure(&self, set_index: usize, key: StructureKeys) -> bool {
+         match self {
+             Self::Noise(noise_gen) => noise_gen.can_locate_structure(set_index, key),
+-            Self::Flat(_) | Self::Custom(_) => true,
++            Self::Flat(flat_gen) => flat_gen.can_locate_structure(set_index, key),
++            Self::Custom(_) => true,
+         }
+     }
+ 
+@@ -174,7 +175,7 @@
+     ) -> Option<&crate::generation::structure::placement::GlobalStructureCache> {
+         match self {
+             Self::Noise(noise_gen) => Some(&noise_gen.global_structure_cache),
+-            Self::Flat(_) => None,
++            Self::Flat(flat_gen) => Some(&flat_gen.structure_cache),
+             Self::Custom(custom_gen) => custom_gen.global_structure_cache(),
+         }
+     }
+@@ -211,6 +212,14 @@
+ }
+ 
+ impl VanillaGenerator {
++    pub(crate) fn structure_generation(&self) -> super::proto_chunk::StructureGeneration<'_> {
++        super::proto_chunk::StructureGeneration {
++            enabled_sets: &self.enabled_structure_sets,
++            calculator: &self.structure_calculator,
++            cache: &self.global_structure_cache,
++        }
++    }
++
+     /// Whether `/locate` may look for `key` through the set at `set_index`, like vanilla
+     /// `ChunkGeneratorStructureState.getPlacementsForStructure`: the set has to generate in
+     /// this dimension and one of the structure's own biomes has to be possible here.
+diff --git a/crates/pumpkin-world/src/generation/mod.rs b/crates/pumpkin-world/src/generation/mod.rs
+--- a/crates/pumpkin-world/src/generation/mod.rs
++++ b/crates/pumpkin-world/src/generation/mod.rs
+@@ -72,7 +72,13 @@
+ ) -> Box<generator::WorldGenerator> {
+     if is_flat {
+         Box::new(generator::WorldGenerator::Flat(Box::new(
+-            generator::flat::FlatGenerator::new(seed, dimension, flat_layers, flat_biome),
++            generator::flat::FlatGenerator::new_with_structure_overrides(
++                seed,
++                dimension,
++                flat_layers,
++                flat_biome,
++                structure_overrides,
++            ),
+         )))
+     } else {
+         Box::new(generator::WorldGenerator::Noise(Box::new(
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -5,7 +5,8 @@
+ use pumpkin_data::chunk::DoublePerlinNoiseParameters;
+ use pumpkin_data::fluid::{Fluid, FluidState};
+ use pumpkin_data::structures::{
+-    Structure, StructureKeys, StructurePlacementType, StructureSet, WeightedEntry,
++    Structure, StructureKeys, StructurePlacementCalculator, StructurePlacementType, StructureSet,
++    WeightedEntry,
+ };
+ use pumpkin_data::tag::RegistryKey;
+ use pumpkin_data::{Block, BlockState, block_properties::blocks_movement, chunk::Biome};
+@@ -17,11 +18,10 @@
+     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
+     random::{RandomGenerator, get_decorator_seed, worldgen_random::WorldgenRandom},
+ };
+-use rustc_hash::FxHashMap;
++use rustc_hash::{FxHashMap, FxHashSet};
+ 
+ use super::{
+     GlobalRandomConfig, VanillaGenerator, biome_coords,
+-    blender::{Blender, BlenderImpl},
+     feature::placed_features::PLACED_FEATURES,
+     feature_order::{select_features, select_ordered_features},
+     noise::router::{
+@@ -49,10 +49,12 @@
+ };
+ use crate::generation::noise::{CHUNK_DIM, ChunkNoiseGenerator, LAVA_BLOCK, WATER_BLOCK};
+ use crate::generation::section_coords::section_to_block;
++use crate::generation::structure::height_sampler::NoiseHeightSampler;
+ use crate::generation::structure::lazily_generate_structure;
+ use crate::generation::structure::placement::should_generate_structure;
+ use crate::generation::structure::structures::{
+-    StructureGeneratorContext, StructureInstance, StructurePiecesCollector, create_chunk_random,
++    StructureGeneratorContext, StructureInstance, StructurePiecesCollector, StructurePosition,
++    create_chunk_random,
+ };
+ use crate::{
+     chunk::CHUNK_AREA,
+@@ -437,16 +439,23 @@
+ 
+         let saved_stage = StagedChunkEnum::from(chunk_data.status);
+         proto_chunk.stage = saved_stage;
+-        if let super::generator::WorldGenerator::Noise(generator) = generator
+-            && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage)
+-        {
+-            // Structure starts and references are currently transient proto-chunk data.
+-            // Rebuild them when resuming a partially generated chunk so structures that
+-            // cross chunk boundaries are not truncated at the unload boundary.
++        if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
++            // Starts and references are transient until decoration. Rebuild them on resume.
+             proto_chunk.stage = StagedChunkEnum::Biomes;
+-            proto_chunk.set_structure_starts(generator);
+-            if saved_stage >= StagedChunkEnum::StructureReferences {
+-                proto_chunk.set_structure_references(generator);
++            match generator {
++                super::generator::WorldGenerator::Noise(generator) => {
++                    proto_chunk.set_structure_starts(generator);
++                    if saved_stage >= StagedChunkEnum::StructureReferences {
++                        proto_chunk.set_structure_references(generator);
++                    }
++                }
++                super::generator::WorldGenerator::Flat(generator) => {
++                    generator.set_structure_starts(&mut proto_chunk);
++                    if saved_stage >= StagedChunkEnum::StructureReferences {
++                        generator.set_structure_references(&mut proto_chunk);
++                    }
++                }
++                super::generator::WorldGenerator::Custom(_) => {}
+             }
+             proto_chunk.stage = saved_stage;
+         }
+@@ -1501,7 +1510,7 @@
+         cache.get_center_chunk_mut().stage = StagedChunkEnum::Features;
+     }
+ 
+-    fn generate_structure_step<T: GenerationCache>(
++    pub(crate) fn generate_structure_step<T: GenerationCache>(
+         cache: &mut T,
+         block_registry: &dyn WorldPortalExt,
+         step: usize,
+@@ -1663,152 +1672,86 @@
+     }
+ 
+     /// Creates the structure starts owned by this chunk.
+-    pub fn set_structure_starts(&mut self, generator: &super::generator::VanillaGenerator) {
++    pub fn set_structure_starts(&mut self, generator: &VanillaGenerator) {
+         debug_assert_eq!(self.stage, StagedChunkEnum::Biomes);
+-        let random_config = &generator.random_config;
+-        let settings = generator.settings;
+-        let global_cache = &generator.global_structure_cache;
+-        let calculator = &generator.structure_calculator;
+-
+-        let seed = random_config.seed;
+-
+-        let mut height_sampler: Option<
+-            crate::generation::structure::height_sampler::NoiseHeightSampler,
+-        > = None;
+-        let mut multi_noise_sampler: Option<MultiNoiseSampler<'_>> = None;
+-
+-        for (i, set) in pumpkin_data::structure_sets::all().enumerate() {
+-            if !generator.enabled_structure_sets.contains(&i) {
+-                continue;
+-            }
+-
+-            if !should_generate_structure(&set.placement, calculator, self.x, self.z, global_cache)
++        let (min_y, height) = self.structure_generation_limits();
++        self.set_structure_starts_with(
++            generator.structure_generation(),
++            noise_structure_start(generator, min_y, height),
++        );
++    }
++
++    pub(crate) fn set_structure_starts_with(
++        &mut self,
++        generation: StructureGeneration<'_>,
++        mut generate: impl FnMut(StructureKeys, i32, i32) -> Option<StructurePosition>,
++    ) {
++        let seed = generation.calculator.seed as u64;
++        for (index, set) in pumpkin_data::structure_sets::all().enumerate() {
++            if !generation.enabled_sets.contains(&index)
++                || !generation.should_start(set, self.x, self.z)
+             {
+                 continue;
+             }
+ 
+-            if set.structures.len() == 1 {
+-                if let Some(entry) = set.structures.first() {
+-                    self.try_set_structure_start(
+-                        global_cache,
+-                        settings.sea_level,
+-                        entry,
+-                        generator,
+-                        &mut height_sampler,
+-                        &mut multi_noise_sampler,
+-                    );
+-                }
+-                continue;
+-            }
+-
+-            for entry in Self::weighted_structure_order(set.structures, seed, self.x, self.z) {
+-                if self.try_set_structure_start(
+-                    global_cache,
+-                    settings.sea_level,
+-                    &entry,
+-                    generator,
+-                    &mut height_sampler,
+-                    &mut multi_noise_sampler,
+-                ) {
++            let ordered;
++            let entries = if set.structures.len() <= 1 {
++                set.structures
++            } else {
++                ordered = Self::weighted_structure_order(set.structures, seed, self.x, self.z);
++                &ordered
++            };
++            for entry in entries {
++                if let Some(start) =
++                    generation.get_start(entry.structure, self.x, self.z, &mut generate)
++                {
++                    self.structure_starts
++                        .insert(entry.structure, StructureInstance::Start(start));
+                     break;
+                 }
+             }
+         }
+         self.stage = StagedChunkEnum::StructureStart;
+-    }
+-
+-    /// Attempts to create and store the selected structure start in this chunk.
+-    fn try_set_structure_start<'a>(
+-        &mut self,
+-        global_cache: &GlobalStructureCache,
+-        sea_level: i32,
+-        entry: &WeightedEntry,
+-        generator: &'a super::generator::VanillaGenerator,
+-        height_sampler: &mut Option<
+-            crate::generation::structure::height_sampler::NoiseHeightSampler<'a>,
+-        >,
+-        multi_noise_sampler: &mut Option<MultiNoiseSampler<'a>>,
+-    ) -> bool {
+-        let chunk_x = self.x;
+-        let chunk_z = self.z;
+-        let min_y = (self.generation_bottom_y() as i32).max(self.bottom_y() as i32);
+-        let height = self.generation_height().min(self.height());
+-        let position =
+-            global_cache.get_or_compute_structure_start(entry.structure, chunk_x, chunk_z, || {
+-                let hs = height_sampler.get_or_insert_with(|| {
+-                    crate::generation::structure::height_sampler::NoiseHeightSampler::new(generator)
+-                });
+-                let mns = multi_noise_sampler.get_or_insert_with(|| {
+-                    MultiNoiseSampler::generate(&generator.base_router.multi_noise)
+-                });
+-                let structure = Structure::get(&entry.structure);
+-                let context = StructureGeneratorContext {
+-                    seed: generator.random_config.seed as i64,
+-                    chunk_x,
+-                    chunk_z,
+-                    random: create_chunk_random(
+-                        generator.random_config.seed as i64,
+-                        chunk_x,
+-                        chunk_z,
+-                    ),
+-                    sea_level,
+-                    min_y,
+-                    height,
+-                    height_sampler: Some(hs),
+-                    structure_key: Some(entry.structure),
+-                };
+-                lazily_generate_structure(
+-                    &entry.structure,
+-                    structure,
+-                    context,
+-                    &generator.biome_supplier,
+-                    mns,
+-                )
+-            });
+-
+-        if let Some(pos) = position {
+-            self.structure_starts
+-                .insert(entry.structure, StructureInstance::Start(pos));
+-            return true;
+-        }
+-        false
+     }
+ 
+     /// Every `wanted` structure start, from this chunk or up to 8 chunks away, that reaches
+     /// into the chunk at `chunk_x`, `chunk_z`.
+-    #[expect(clippy::too_many_lines)]
+     pub(crate) fn structure_references_in_chunk(
+-        generator: &super::generator::VanillaGenerator,
++        generator: &VanillaGenerator,
+         chunk_x: i32,
+         chunk_z: i32,
+         chunk_min_y: i32,
+         chunk_height: u16,
+         wanted: impl Fn(StructureKeys) -> bool,
+     ) -> Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)> {
+-        let random_config = &generator.random_config;
+-        let settings = generator.settings;
+-        let noise_router = &generator.base_router;
+-        let global_cache = &generator.global_structure_cache;
+-        let calculator = &generator.structure_calculator;
+-
++        Self::structure_references_with(
++            generator.structure_generation(),
++            chunk_x,
++            chunk_z,
++            wanted,
++            noise_structure_start(generator, chunk_min_y, chunk_height),
++        )
++    }
++
++    pub(crate) fn structure_references_with(
++        generation: StructureGeneration<'_>,
++        chunk_x: i32,
++        chunk_z: i32,
++        wanted: impl Fn(StructureKeys) -> bool,
++        mut generate: impl FnMut(StructureKeys, i32, i32) -> Option<StructurePosition>,
++    ) -> Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)> {
++        let seed = generation.calculator.seed;
++        let global_cache = generation.cache;
+         let start_x = chunk_pos::start_block_x(chunk_x);
+         let start_z = chunk_pos::start_block_z(chunk_z);
+         let end_x = start_x + 15;
+         let end_z = start_z + 15;
+ 
+-        let seed = random_config.seed as i64;
+-
+-        let base_supplier: &dyn BiomeSupplier = &generator.biome_supplier;
+-        let blender = Blender::empty();
+-        let biome_supplier = blender.get_biome_supplier(base_supplier);
+-        let mut multi_noise_sampler = None;
+-        let mut height_sampler = None;
+-
+         let mut references = Vec::new();
+         let mut candidate_chunks = Vec::with_capacity(4);
+ 
+         for (set_index, set) in pumpkin_data::structure_sets::all().enumerate() {
+-            if !generator.enabled_structure_sets.contains(&set_index)
++            if !generation.enabled_sets.contains(&set_index)
+                 || !set.structures.iter().any(|entry| wanted(entry.structure))
+             {
+                 continue;
+@@ -1858,72 +1801,30 @@
+             }
+ 
+             for &(candidate_chunk_x, candidate_chunk_z) in &candidate_chunks {
+-                if !should_generate_structure(
+-                    &set.placement,
+-                    calculator,
+-                    candidate_chunk_x,
+-                    candidate_chunk_z,
+-                    global_cache,
+-                ) {
++                if !generation.should_start(set, candidate_chunk_x, candidate_chunk_z) {
+                     continue;
+                 }
+ 
+-                let entries = if set.structures.len() == 1 {
+-                    set.structures.to_vec()
++                let ordered;
++                let entries = if set.structures.len() <= 1 {
++                    set.structures
+                 } else {
+-                    Self::weighted_structure_order(
++                    ordered = Self::weighted_structure_order(
+                         set.structures,
+-                        random_config.seed,
++                        seed as u64,
+                         candidate_chunk_x,
+                         candidate_chunk_z,
+-                    )
++                    );
++                    &ordered
+                 };
+ 
+                 for entry in entries {
+-                    let structure = Structure::get(&entry.structure);
+-
+-                    // A structure's placement depends only on its start chunk and the
+-                    // world seed, so cache it: otherwise every surrounding chunk whose
+-                    // references overlap it would re-run the (expensive) jigsaw
+-                    // expansion. `context` is only built on a cache miss.
+-                    let start_data = global_cache.get_or_compute_structure_start(
++                    let start_data = generation.get_start(
+                         entry.structure,
+                         candidate_chunk_x,
+                         candidate_chunk_z,
+-                        || {
+-                            let hs = height_sampler.get_or_insert_with(|| {
+-                                crate::generation::structure::height_sampler::NoiseHeightSampler::new(
+-                                    generator,
+-                                )
+-                            });
+-                            let mns = multi_noise_sampler.get_or_insert_with(|| {
+-                                MultiNoiseSampler::generate(&noise_router.multi_noise)
+-                            });
+-                            let context = StructureGeneratorContext {
+-                                seed,
+-                                chunk_x: candidate_chunk_x,
+-                                chunk_z: candidate_chunk_z,
+-                                random: create_chunk_random(
+-                                    seed,
+-                                    candidate_chunk_x,
+-                                    candidate_chunk_z,
+-                                ),
+-                                sea_level: settings.sea_level,
+-                                min_y: chunk_min_y,
+-                                height: chunk_height,
+-                                height_sampler: Some(hs),
+-                                structure_key: Some(entry.structure),
+-                            };
+-                            lazily_generate_structure(
+-                                &entry.structure,
+-                                structure,
+-                                context,
+-                                &biome_supplier,
+-                                mns,
+-                            )
+-                        },
++                        &mut generate,
+                     );
+-
+                     if let Some(start_data) = start_data {
+                         if wanted(entry.structure)
+                             && start_data
+@@ -1943,21 +1844,28 @@
+ 
+     /// Adds references to nearby structure starts that intersect this chunk.
+     pub fn set_structure_references(&mut self, generator: &super::generator::VanillaGenerator) {
++        let (min_y, height) = self.structure_generation_limits();
++        self.set_structure_references_with(
++            generator.structure_generation(),
++            noise_structure_start(generator, min_y, height),
++        );
++    }
++
++    fn structure_generation_limits(&self) -> (i32, u16) {
++        (
++            i32::from(self.generation_bottom_y().max(self.bottom_y())),
++            self.generation_height().min(self.height()),
++        )
++    }
++
++    pub(crate) fn set_structure_references_with(
++        &mut self,
++        generation: StructureGeneration<'_>,
++        generate: impl FnMut(StructureKeys, i32, i32) -> Option<StructurePosition>,
++    ) {
+         debug_assert_eq!(self.stage, StagedChunkEnum::StructureStart);
+-        // Matches vanilla WorldGenerationContext:
+-        // minY = Math.max(heightAccessor.getMinY(), generator.getMinY())
+-        // height = Math.min(heightAccessor.getHeight(), generator.getGenDepth())
+-        let chunk_min_y = (self.generation_bottom_y() as i32).max(self.bottom_y() as i32);
+-        let chunk_height = self.generation_height().min(self.height());
+-        let references = Self::structure_references_in_chunk(
+-            generator,
+-            self.x,
+-            self.z,
+-            chunk_min_y,
+-            chunk_height,
+-            |_| true,
+-        );
+-
++        let references =
++            Self::structure_references_with(generation, self.x, self.z, |_| true, generate);
+         for (key, pos) in references {
+             self.structure_starts
+                 .entry(key)
+@@ -1982,6 +1890,63 @@
+ 
+     const fn start_block_z(&self) -> i32 {
+         start_block_z(self.z)
++    }
++}
++
++pub(crate) struct StructureGeneration<'a> {
++    pub enabled_sets: &'a FxHashSet<usize>,
++    pub calculator: &'a StructurePlacementCalculator,
++    pub cache: &'a GlobalStructureCache,
++}
++
++impl StructureGeneration<'_> {
++    fn should_start(&self, set: &StructureSet, x: i32, z: i32) -> bool {
++        should_generate_structure(&set.placement, self.calculator, x, z, self.cache)
++    }
++
++    fn get_start(
++        &self,
++        key: StructureKeys,
++        x: i32,
++        z: i32,
++        generate: &mut impl FnMut(StructureKeys, i32, i32) -> Option<StructurePosition>,
++    ) -> Option<StructurePosition> {
++        self.cache
++            .get_or_compute_structure_start(key, x, z, || generate(key, x, z))
++    }
++}
++
++fn noise_structure_start(
++    generator: &VanillaGenerator,
++    min_y: i32,
++    height: u16,
++) -> impl FnMut(StructureKeys, i32, i32) -> Option<StructurePosition> + '_ {
++    let seed = generator.random_config.seed as i64;
++    let mut heights = None;
++    let mut biomes = None;
++    move |key, chunk_x, chunk_z| {
++        let sampler = heights.get_or_insert_with(|| NoiseHeightSampler::new(generator));
++        let biomes = biomes.get_or_insert_with(|| {
++            MultiNoiseSampler::generate(&generator.base_router.multi_noise)
++        });
++        let context = StructureGeneratorContext {
++            seed,
++            chunk_x,
++            chunk_z,
++            random: create_chunk_random(seed, chunk_x, chunk_z),
++            sea_level: generator.settings.sea_level,
++            min_y,
++            height,
++            height_sampler: Some(sampler),
++            structure_key: Some(key),
++        };
++        lazily_generate_structure(
++            &key,
++            Structure::get(&key),
++            context,
++            &generator.biome_supplier,
++            biomes,
++        )
+     }
+ }
+ 
+diff --git a/crates/pumpkin-world/src/generation/structure/placement.rs b/crates/pumpkin-world/src/generation/structure/placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/placement.rs
+@@ -204,16 +204,7 @@
+             let preferred = preferred_biomes.contains(&u16::from(fixed.biome.id));
+             tasks
+                 .into_iter()
+-                .map(|task| {
+-                    if preferred {
+-                        let mut random = LegacyRand::from_seed(task.fork_seed);
+-                        let x = (task.initial_x << 4) + 8 - 112 + random.next_bounded_i32(225);
+-                        let z = (task.initial_z << 4) + 8 - 112 + random.next_bounded_i32(225);
+-                        (x >> 4, z >> 4)
+-                    } else {
+-                        (task.initial_x, task.initial_z)
+-                    }
+-                })
++                .map(|task| Self::fixed_ring_chunk(task, preferred))
+                 .collect()
+         } else {
+             tasks
+@@ -222,6 +213,35 @@
+                 .collect()
+         };
+         self.dynamic_rings.insert(key, chunks);
++    }
++
++    pub(crate) fn add_flat_ring_layout(
++        &mut self,
++        placement: &'static ConcentricRingsStructurePlacement,
++        enabled: bool,
++        preferred: bool,
++    ) {
++        let chunks = if enabled {
++            // ChunkGeneratorStructureState.createForFlat uses a fixed ring seed.
++            Self::ring_tasks(0, placement)
++                .0
++                .into_iter()
++                .map(|task| Self::fixed_ring_chunk(task, preferred))
++                .collect()
++        } else {
++            Vec::new()
++        };
++        self.dynamic_rings.insert(std::ptr::from_ref(placement) as usize, chunks);
++    }
++
++    fn fixed_ring_chunk(task: RingTask, preferred: bool) -> (i32, i32) {
++        if !preferred {
++            return (task.initial_x, task.initial_z);
++        }
++        let mut random = LegacyRand::from_seed(task.fork_seed);
++        let x = (task.initial_x << 4) + 8 - 112 + random.next_bounded_i32(225);
++        let z = (task.initial_z << 4) + 8 - 112 + random.next_bounded_i32(225);
++        (x >> 4, z >> 4)
+     }
+ 
+     pub(crate) fn dynamic_ring_chunks(
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+@@ -652,9 +652,13 @@
+         box_.move_pos(0, y_offset, 0);
+         let piece_pos = adjusted_position.add(0, y_offset, 0);
+ 
+-        let max_y = context.min_y + context.height as i32 - 1;
+-        if is_start_too_close_to_world_height_limits(context.min_y, max_y, dimension_padding, &box_)
+-        {
++        // WorldGenerationContext clips height providers. Jigsaw geometry uses the world limits.
++        let (min_y, max_y) = context
++            .height_sampler
++            .as_deref()
++            .and_then(HeightSampler::world_height_limits)
++            .unwrap_or((context.min_y, context.min_y + i32::from(context.height) - 1));
++        if is_start_too_close_to_world_height_limits(min_y, max_y, dimension_padding, &box_) {
+             tracing::debug!(
+                 "Center piece with bounding box {:?} does not fit dimension padding {:?}",
+                 box_,
+@@ -672,7 +676,7 @@
+         let global_bounding_box = BlockBox::new(
+             center_x - max_distance_from_center.horizontal,
+             (center_y - max_distance_from_center.vertical)
+-                .max(context.min_y + dimension_padding.bottom),
++                .max(min_y + dimension_padding.bottom),
+             center_z - max_distance_from_center.horizontal,
+             center_x + max_distance_from_center.horizontal,
+             (center_y + max_distance_from_center.vertical).min(max_y - dimension_padding.top),
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/mod.rs b/crates/pumpkin-world/src/generation/structure/structures/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/mod.rs
+@@ -858,6 +858,11 @@
+ }
+ 
+ pub trait HeightSampler {
++    /// Inclusive vertical bounds of the world when they differ from height-provider limits.
++    fn world_height_limits(&self) -> Option<(i32, i32)> {
++        None
++    }
++
+     fn estimate_height(&mut self, block_x: i32, block_z: i32) -> i32;
+ 
+     fn estimate_ocean_floor_height(&mut self, block_x: i32, block_z: i32) -> i32 {

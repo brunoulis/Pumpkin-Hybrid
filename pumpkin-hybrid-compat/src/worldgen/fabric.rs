@@ -53,6 +53,36 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn flat_generation_accepts_default_and_explicit_structure_sets() {
+        let mut generator = serde_json::json!({
+            "type": "minecraft:flat",
+            "settings": {
+                "biome": "example:lowlands",
+                "layers": [{"height": 1, "block": "minecraft:stone"}]
+            }
+        });
+
+        validate_flat_generator(&generator).unwrap();
+        assert!(generator["settings"].get("structure_overrides").is_none());
+        for value in [
+            serde_json::json!([]),
+            serde_json::json!(["example:ruins"]),
+            serde_json::json!("example:ruins"),
+        ] {
+            generator["settings"]["structure_overrides"] = value;
+            validate_flat_generator(&generator).unwrap();
+        }
+        for value in [
+            serde_json::json!(null),
+            serde_json::json!(["bad id"]),
+            serde_json::json!([1]),
+        ] {
+            generator["settings"]["structure_overrides"] = value;
+            assert!(validate_flat_generator(&generator).is_err());
+        }
+    }
+
+    #[test]
     fn recognizes_timeline_registry_resources() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("renamed.jar");
@@ -1308,20 +1338,18 @@ fn validate_flat_generator(generator: &Value) -> Result<()> {
                 })
             }),
             "features" | "lakes" => value == false,
-            "structure_overrides" => value.as_array().is_some_and(Vec::is_empty),
+            "structure_overrides" => {
+                let is_id = |value: &Value| value.as_str().is_some_and(valid_resource_id);
+                is_id(value) || value.as_array().is_some_and(|sets| sets.iter().all(is_id))
+            }
             _ => false,
         };
         if !supported {
             return Err(format!("ajuste plano {key} fuera del contrato").into());
         }
     }
-    if !settings
-        .get("structure_overrides")
-        .is_some_and(Value::is_array)
-        || !settings.contains_key("layers")
-        || !settings.contains_key("biome")
-    {
-        return Err("se requieren layers, biome y structure_overrides vacío".into());
+    if !settings.contains_key("layers") || !settings.contains_key("biome") {
+        return Err("se requieren layers y biome".into());
     }
     Ok(())
 }
