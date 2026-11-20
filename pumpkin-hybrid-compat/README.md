@@ -79,6 +79,8 @@ Flat Bedrock 26.3.0.1 se instala copiando su JAR Fabric a `mods/`. El mismo lanz
 
 Cleaner Caves 1.1 se instala del mismo modo. Se verificó junto con Flat Bedrock y el plugin Bukkit FreshGreeting en un servidor nativo. [JAR publicado](https://modrinth.com/datapack/cleaner-caves/version/k6g0Zoxo) · [Prueba combinada](docs/hybrid/AOT.md#cleaner-caves-y-flat-bedrock-juntos)
 
+Para añadir campos de cultivo al Overworld, copia el JAR original de Fields 1.1.0 a `mods/`. Pumpkin lee sus ocho plantillas NBT y las genera en llanuras. Se comprobó junto con Every Mining Dimension, Amplified Nether, Simple Playtime Command y tres plugins Bukkit. [JAR publicado](https://modrinth.com/mod/fields/version/sl8ihvfa) · [Prueba de generación y guardado](docs/hybrid/AOT.md#fields-desde-el-jar-publicado)
+
 Para Amplified Nether 1.3.0, copia el JAR publicado a `mods/` de una instancia Fabric 26.3 y habilita el Nether con `allow_nether = true` en `pumpkin.toml`. `run-content-aot` aplica los ajustes al generar chunks nuevos del Nether. Conserva el JAR y la configuración al reabrir el mundo. La prueba usó FreshGreeting en `plugins/` y un cliente Fabric con el mismo JAR. [JAR publicado](https://modrinth.com/mod/amplified-nether/version/IYaFP7y8) · [Prueba y alcance](docs/hybrid/AOT.md#amplified-nether-desde-el-jar-publicado)
 
 Amplified Nether Height 1.5 amplía los límites de construcción del Nether desde su propio JAR. Copia el archivo a `mods/` de una instancia nueva y arranca con `run-content-aot`. El límite de construcción pasa a Y=383. El generador mantiene su techo de roca madre en Y=127. [JAR publicado](https://modrinth.com/mod/amplified-nether-height/version/xSWjR6bW) · [Prueba comparativa](docs/hybrid/AOT.md#altura-de-dimensiones-vanilla-desde-jars-fabric)

@@ -1902,6 +1902,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set PUMPKIN_FABRIC_FIELDS_JAR to the published Fields 1.1.0 JAR"]
+    fn discovers_the_published_fields_structures() {
+        let source = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_FIELDS_JAR").unwrap());
+        let entry = include_str!("../worldgen-artifacts.lock")
+            .lines()
+            .find(|line| line.starts_with("fields "))
+            .unwrap();
+        verify(&source, Artifact::parse(entry).unwrap().hash).unwrap();
+        let instance = tempfile::tempdir().unwrap();
+        let jar = instance.path().join("mods/renamed.jar");
+        fs::create_dir(jar.parent().unwrap()).unwrap();
+        fs::copy(source, &jar).unwrap();
+
+        let profile = ContentProfile::load().unwrap();
+        let plan = profile.resolve(instance.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
+        assert_eq!(plan.fabric_mods[0].id, "fields");
+        let data = fabric_worldgen(&jar).unwrap().unwrap();
+        assert!(data.structures.contains_key("fields:field"));
+        assert!(data.template_pools.contains_key("fields:field/start"));
+        assert_eq!(data.structure_sets[0].name, "fields:fields");
+        assert_eq!(data.structure_templates.len(), 8);
+        for letter in 'a'..='h' {
+            assert!(
+                data.structure_templates
+                    .contains_key(&format!("fields:field_{letter}"))
+            );
+        }
+    }
+
+    #[test]
     fn discovers_fabric_structure_set_placement() {
         let root = tempfile::tempdir().unwrap();
         let mods = root.path().join("mods");

@@ -954,6 +954,16 @@ Un cliente Fabric 26.3 recibió el tipo del Nether con mínimo Y=0, altura 384 y
 
 Un JAR de prueba modificó solo las alturas de Overworld y End y ambos tipos se cargaron juntos. Las pruebas negativas rechazaron cambiar `water_evaporates` en el tipo independiente, retirar el JAR requerido por un guardado y cambiar su altura lógica. Se admite una altura física entre 16 y 384 en múltiplos de 16.
 
+## Fields desde el JAR publicado
+
+Fields 1.1.0 para Minecraft 26.3 aporta una estructura jigsaw, un conjunto de colocación, un pool con ocho plantillas y una etiqueta de biomas. El lanzador descubre esos recursos por contenido. El JAR original arrancó en Pumpkin con SimpleJoinMessages en `plugins/`. Con la semilla 20261119, Fabric Loader 0.20.1 y Pumpkin localizaron campos en `(800, -400)`, `(-912, -864)`, `(-480, 1312)` y `(-320, -880)`. Los dos servidores devolvieron las mismas coordenadas al reabrir el mundo. [JAR y hash](../../worldgen-artifacts.lock)
+
+La edición publicada marca sus NBT con `DataVersion=5023` y usa `Name` y `Properties` en las paletas. Pumpkin admite esas claves. Fabric 26.3 localizó la estructura, pero dejó aire al colocar `fields:field_e` con `/place template`. En una copia de referencia se sustituyeron solo esas claves por `id` y `properties`. Fabric colocó los bloques con esa copia. En la colocación de `field_e` a Y=160 coincidieron los tipos en 16.326 de 16.335 posiciones. Fabric conservó 157 remolachas y Pumpkin 163. Los dos guardaron 180 bloques de tierra de cultivo. Se observaron diferencias en atributos como la edad del cultivo.
+
+En los nueve chunks muestreados por campo, los tipos y las posiciones coincidieron para 661 bloques de cultivo, tierra de cultivo y heno entre la referencia con las claves actualizadas y Pumpkin. Pumpkin conservó nueve plantas de patata adicionales en el cuarto campo. El cliente Fabric recibió remolachas maduras sobre tierra de cultivo en `(-470, 64, 1325)` al visitar el mundo reabierto. SimpleJoinMessages ejecutó los avisos de entrada y salida con su ELF en caché, `PATH` vacío y sin JVM en el servidor.
+
+En una instancia nueva creada con `prepare-content-aot --worldgen --command-blocker`, se añadió el JAR original de Fields. Pumpkin conservó los cultivos del Overworld y el techo de Amplified Nether en Y=255 al reiniciar. Every Mining Dimension, Simple Playtime Command y los tres plugins Bukkit cargaron en el mismo proceso. Las pruebas optativas `discovers_the_published_fields_structures` y `preserves_block_states_in_the_published_field_template` usan `PUMPKIN_FABRIC_FIELDS_JAR` para comprobar el inventario y la paleta.
+
 ## Amplified Nether desde el JAR publicado
 
 El host acepta las condiciones de material `y_above` y `hole`, y resuelve los parámetros de ruido vanilla de `noise_threshold` con el registro de Pumpkin. Esto completa la carga del JAR publicado de Amplified Nether 1.3.0 para Minecraft 26.3. La prueba usó el SHA-256 fijado en [worldgen-artifacts.lock](../../worldgen-artifacts.lock).

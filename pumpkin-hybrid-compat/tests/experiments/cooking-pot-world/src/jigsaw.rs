@@ -154,3 +154,41 @@ fn single(
         },
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_hybrid_compat::worldgen::fabric_worldgen;
+    use pumpkin_world::generation::structure::template::StructureTemplate;
+    use std::path::PathBuf;
+
+    #[test]
+    #[ignore = "set PUMPKIN_FABRIC_FIELDS_JAR to the published Fields 1.1.0 JAR"]
+    fn preserves_block_states_in_the_published_field_template() {
+        let jar = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_FIELDS_JAR").unwrap());
+        let data = fabric_worldgen(&jar).unwrap().unwrap();
+        let template =
+            StructureTemplate::from_nbt_bytes(&data.structure_templates["fields:field_e"]).unwrap();
+        assert_eq!(
+            (template.size.x, template.size.y, template.size.z),
+            (45, 11, 33)
+        );
+        let palette = template.palettes()[0].blocks();
+        for (name, expected) in [("minecraft:beetroots", 163), ("minecraft:farmland", 180)] {
+            assert_eq!(
+                palette
+                    .iter()
+                    .filter(|block| block.state.name == name)
+                    .count(),
+                expected
+            );
+        }
+        assert!(palette.iter().any(|block| {
+            block.state.name == "minecraft:farmland"
+                && block
+                    .state
+                    .properties
+                    .iter()
+                    .any(|property| property.key_str() == "moisture" && property.value_str() == "7")
+        }));
+    }
+}
