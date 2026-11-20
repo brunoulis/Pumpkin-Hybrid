@@ -696,7 +696,7 @@ Un cliente Minecraft 26.3 estándar entró al mundo modificado de Pumpkin, recor
 
 ### Dimensiones planas desde JARs Fabric
 
-El lanzador descubre `data/<namespace>/dimension/<nombre>.json` y `data/<namespace>/dimension_type/<tipo>.json` en los JAR Fabric de datos de `mods/`. Cada dimensión requiere su propio tipo en el mismo archivo. El perfil admite `minecraft:flat` con capas de bloques vanilla y un bioma vanilla, lista vacía de estructuras y generación de lagos y decoraciones desactivada. El tipo usa alturas alineadas a secciones de 16 bloques, iluminación de aparición constante y un máximo de 384 bloques de altura. Los conflictos de claves y los recursos fuera de este perfil producen un diagnóstico. [Preparación](../../README.md#cambios-en-la-generación-del-mundo)
+El lanzador descubre `data/<namespace>/dimension/<nombre>.json` y `data/<namespace>/dimension_type/<tipo>.json` en los JAR Fabric de datos de `mods/`. Cada dimensión referencia un tipo vanilla o uno declarado en el mismo JAR. El perfil admite `minecraft:flat` con capas de bloques vanilla y un bioma vanilla, lista vacía de estructuras y generación de lagos y decoraciones desactivada. El tipo usa alturas alineadas a secciones de 16 bloques, iluminación de aparición constante y un máximo de 384 bloques de altura. Los conflictos de claves y los recursos fuera de este perfil producen un diagnóstico. [Preparación](../../README.md#cambios-en-la-generación-del-mundo)
 
 El host reutiliza el registro y el generador plano de Pumpkin y envía los tipos al cliente durante la configuración Java. Guarda la huella de cada definición por clave de dimensión. Si falta una definición o cambian sus datos, rechaza la reapertura antes de cargar el mundo. Renombrar el JAR conserva la huella. [Host](../../tests/experiments/cooking-pot-world/src/dimensions.rs)
 
@@ -712,9 +712,15 @@ La prueba empaquetó el archivo original `data/desertdimension/dimension/overwor
 
 El JAR publicado de Desert Dimension 0.0.2 arrancó en Fabric 26.3 con WorldPortal 0.0.13 y DimensionFixer 0.0.11. Se generó `desertdimension:overworld` y se comprobó su roca madre en Y=-64. Queda ejecutar el JAR completo, sus portales y sus dependencias Java en Pumpkin. [JARs publicados y SHA-256](../../worldgen-artifacts.lock)
 
+### Dimensiones con un tipo personalizado compartido
+
+Varias dimensiones del mismo JAR pueden referenciar un único `dimension_type` personalizado. El host asigna un ID interno a cada mundo, publica el tipo una vez en el registro Java y guarda huellas separadas que incluyen el tipo y el generador de cada dimensión. Queda resolver tipos personalizados declarados en otro JAR. [Lector de datos Fabric](../../src/worldgen/fabric.rs) · [Host](../../tests/experiments/cooking-pot-world/src/dimensions.rs)
+
+Un JAR de prueba añadió `worlds:north` y `worlds:shared`, con capas de piedra y granito respectivamente. Fabric Loader 0.20.1 y Pumpkin 26.3 anunciaron cinco tipos al cliente, con una única entrada para `worlds:shared`, de Y=0 a Y=127. Su ID de red fue 2 en Fabric y 4 en Pumpkin. En ambos motores, cada mundo conservó un bloque distinto en las mismas coordenadas y el cliente volvió a `worlds:shared` tras reiniciar. Pumpkin reutilizó el módulo nativo de SimpleJoinMessages con `PATH` vacío y sin JVM. En una copia del guardado, cambiar la altura a 144 bloqueó la apertura y conservó los SHA-256 de los 42 archivos del mundo.
+
 ### Dimensiones por ruido desde JARs Fabric
 
-El lector de dimensiones admite `minecraft:noise` cuando `settings` referencia un ajuste de ruido incorporado en Pumpkin. Se admiten `minecraft:overworld`, `minecraft:amplified`, `minecraft:large_biomes`, `minecraft:nether` y `minecraft:end`. `biome_source` puede elegir un bioma vanilla fijo, la fuente de biomas del End o uno de los presets `multi_noise` de Overworld y Nether. Cada dimensión sigue requiriendo un tipo propio en el mismo JAR.
+El lector de dimensiones admite `minecraft:noise` cuando `settings` referencia un ajuste de ruido incorporado en Pumpkin. Se admiten `minecraft:overworld`, `minecraft:amplified`, `minecraft:large_biomes`, `minecraft:nether` y `minecraft:end`. `biome_source` puede elegir un bioma vanilla fijo, la fuente de biomas del End o uno de los presets `multi_noise` de Overworld y Nether.
 
 El tipo de dimensión debe contener todo el rango vertical del ajuste de ruido. El rango puede empezar por encima del fondo de la dimensión. Se admiten las etiquetas `infiniburn` vanilla de Overworld, Nether y End. El host rechaza ajustes no implementados, biomas fijos desconocidos y alturas incompatibles antes de abrir el mundo. La huella del guardado incluye la configuración del generador y la fuente de biomas. [Lector de datos Fabric](../../src/worldgen/fabric.rs) · [Host](../../tests/experiments/cooking-pot-world/src/dimensions.rs)
 

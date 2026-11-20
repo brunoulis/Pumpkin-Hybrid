@@ -124,9 +124,19 @@ pub(super) fn load(
     }
     let mut saved = BTreeMap::new();
     custom.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    let declared_types: BTreeMap<_, _> = custom
+        .iter()
+        .filter(|definition| !definition.type_name.starts_with("minecraft:"))
+        .filter_map(|definition| {
+            Some((
+                definition.type_name.as_str(),
+                definition.properties.as_ref()?,
+            ))
+        })
+        .collect();
     for definition in &custom {
         if !names.insert(definition.name.clone())
-            || (!uses_vanilla_type(definition) && !types.insert(definition.type_name.clone()))
+            || (!reuses_type(definition) && !types.insert(definition.type_name.clone()))
         {
             return Err(format!(
                 "{}: dimensión o tipo de dimensión duplicado",
@@ -143,6 +153,9 @@ pub(super) fn load(
                 }
             })
         });
+        let shared_properties = declared_types
+            .get(definition.type_name.as_str())
+            .filter(|_| definition.properties.is_none());
         let bytes = if let Some(height) = heights.get(&definition.type_name) {
             serde_json::to_vec(&(
                 definition,
@@ -150,6 +163,8 @@ pub(super) fn load(
                 height.height,
                 height.logical_height,
             ))?
+        } else if let Some(properties) = shared_properties {
+            serde_json::to_vec(&(definition, properties, noise_fingerprint))?
         } else if let Some(fingerprint) = noise_fingerprint {
             serde_json::to_vec(&(definition, fingerprint))?
         } else {
@@ -171,9 +186,7 @@ pub(super) fn load(
         .ok_or("Falta el registro Java de tipos de dimensión")?
         .registry_entries;
     let mut next_id = registry.len();
-    let (borrowed, definitions) = definitions
-        .into_iter()
-        .partition::<Vec<_>, _>(uses_vanilla_type);
+    let (borrowed, definitions) = definitions.into_iter().partition::<Vec<_>, _>(reuses_type);
     let mut entries = definitions
         .into_iter()
         .map(|definition| {
@@ -320,27 +333,27 @@ pub(super) fn load(
         })
         .collect::<Result<Vec<_>>>()?;
     for definition in borrowed {
+        let vanilla = Dimension::from_name(&definition.type_name).filter(|dimension| {
+            registry
+                .get(usize::from(dimension.java_type_id))
+                .is_some_and(|entry| entry.entry_id == definition.type_name)
+        });
         let template = entries
             .iter()
-            .find(|entry| entry.dimension.minecraft_name == definition.type_name)
+            .find(|entry| {
+                entry
+                    .registry_entry
+                    .as_ref()
+                    .is_some_and(|registered| registered.entry_id == definition.type_name)
+            })
             .map(|entry| &entry.dimension)
-            .or_else(|| Dimension::from_name(&definition.type_name))
+            .or(vanilla)
             .ok_or_else(|| {
                 format!(
-                    "{}: tipo vanilla desconocido {}",
+                    "{}: tipo de dimensión desconocido {}",
                     definition.name, definition.type_name
                 )
             })?;
-        if registry
-            .get(usize::from(template.java_type_id))
-            .is_none_or(|entry| entry.entry_id != definition.type_name)
-        {
-            return Err(format!(
-                "{}: ID de tipo inválido en el registro Java para {}",
-                definition.name, definition.type_name
-            )
-            .into());
-        }
         let generator = serde_json::from_value(definition.generator)?;
         validate_generator(&generator, template.min_y, template.height)
             .map_err(|error| format!("{}: {error}", definition.name))?;
@@ -366,8 +379,9 @@ pub(super) fn load(
     })
 }
 
-fn uses_vanilla_type(definition: &DimensionDefinition) -> bool {
-    definition.properties.is_none() && definition.name != definition.type_name
+fn reuses_type(definition: &DimensionDefinition) -> bool {
+    definition.properties.is_none()
+        && (definition.name != definition.type_name || !definition.name.starts_with("minecraft:"))
 }
 
 fn height_override(
@@ -599,6 +613,54 @@ mod tests {
             assert!(entry.registry_entry.is_none());
             assert!(loaded.saved.contains_key(entry.dimension.minecraft_name));
         }
+    }
+
+    #[test]
+    fn loads_two_worlds_with_one_custom_java_type() {
+        let load_with_height = |height| {
+            let definitions = [("worlds:north", "stone"), ("worlds:shared", "granite")]
+                .into_iter()
+                .map(|(name, block)| DimensionDefinition {
+                    name: name.into(),
+                    type_name: "worlds:shared".into(),
+                    generator: json!({
+                        "type": "minecraft:flat",
+                        "settings": {
+                            "biome": "minecraft:plains",
+                            "layers": [{"block": format!("minecraft:{block}"), "height": 1}]
+                        }
+                    }),
+                    properties: (name == "worlds:north").then(|| {
+                        serde_json::from_value(json!({
+                            "min_y": 0, "height": height, "logical_height": height,
+                            "coordinate_scale": 1.0, "has_skylight": true, "has_ceiling": false,
+                            "ambient_light": 0.0, "infiniburn": "#minecraft:infiniburn_overworld",
+                            "monster_spawn_light_level": 0, "monster_spawn_block_light_limit": 0
+                        }))
+                        .unwrap()
+                    }),
+                })
+                .collect();
+            load(None, definitions, BTreeMap::new(), &BTreeMap::new()).unwrap()
+        };
+        let loaded = load_with_height(128);
+        let [north, south] = loaded.entries.as_slice() else {
+            panic!("expected both worlds");
+        };
+        assert_ne!(north.dimension.id, south.dimension.id);
+        assert_eq!(south.dimension.minecraft_name, "worlds:shared");
+        assert_eq!(north.dimension.java_type_id, south.dimension.java_type_id);
+        assert_eq!(south.dimension.height, 128);
+        assert_eq!(
+            north.registry_entry.as_ref().unwrap().entry_id,
+            "worlds:shared"
+        );
+        assert!(south.registry_entry.is_none());
+        assert_ne!(north.generator, south.generator);
+        assert_ne!(
+            loaded.saved["worlds:shared"],
+            load_with_height(144).saved["worlds:shared"]
+        );
     }
 
     #[test]

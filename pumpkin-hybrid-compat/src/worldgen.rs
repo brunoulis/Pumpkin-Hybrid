@@ -67,6 +67,7 @@ pub struct DimensionDefinition {
     pub name: String,
     pub type_name: String,
     pub generator: Value,
+    /// Properties are attached to one dimension per declared type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub properties: Option<DimensionProperties>,
 }

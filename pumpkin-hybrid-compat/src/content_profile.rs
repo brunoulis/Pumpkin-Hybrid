@@ -2224,6 +2224,52 @@ mod tests {
     }
 
     #[test]
+    fn discovers_dimensions_sharing_a_custom_type_in_one_jar() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let mut jar = zip::ZipWriter::new(File::create(mods.join("renamed.jar")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (path, data) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"worlds","version":"1"}"#,
+            ),
+            (
+                "data/worlds/dimension/north.json",
+                r#"{"type":"worlds:shared","generator":{"type":"minecraft:flat","settings":{"biome":"minecraft:plains","layers":[{"block":"minecraft:stone","height":1}]}}}"#,
+            ),
+            (
+                "data/worlds/dimension/shared.json",
+                r#"{"type":"worlds:shared","generator":{"type":"minecraft:flat","settings":{"biome":"minecraft:plains","layers":[{"block":"minecraft:granite","height":1}]}}}"#,
+            ),
+            (
+                "data/worlds/dimension_type/shared.json",
+                r##"{"min_y":0,"height":128,"logical_height":128,"coordinate_scale":1,"has_skylight":true,"has_ceiling":false,"ambient_light":0,"infiniburn":"#minecraft:infiniburn_overworld","monster_spawn_light_level":0,"monster_spawn_block_light_limit":0}"##,
+            ),
+        ] {
+            jar.start_file(path, options).unwrap();
+            jar.write_all(data.as_bytes()).unwrap();
+        }
+        jar.finish().unwrap();
+
+        let plan = ContentProfile::load()
+            .unwrap()
+            .resolve(scratch.path(), None, false)
+            .unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
+        let pack = fabric_worldgen(&mods.join("renamed.jar")).unwrap().unwrap();
+        let [first, second] = pack.dimensions.as_slice() else {
+            panic!("expected two dimensions");
+        };
+        assert_eq!(first.name, "worlds:north");
+        assert_eq!(second.name, "worlds:shared");
+        assert_eq!(first.type_name, second.type_name);
+        assert_eq!(first.properties.as_ref().unwrap().height, 128);
+        assert!(second.properties.is_none());
+    }
+
+    #[test]
     fn discovers_flat_and_noise_dimensions_from_unlisted_fabric_jars() {
         let scratch = tempfile::tempdir().unwrap();
         let mods = scratch.path().join("mods");

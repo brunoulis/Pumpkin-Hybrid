@@ -1265,7 +1265,7 @@ pub(crate) fn read_fabric_worldgen(
         if let Some((namespace, kind, key)) = dimension_entry(&name) {
             let id = format!("{namespace}:{key}");
             if kind == "dimension_type" {
-                types.insert(id, physical);
+                types.insert(id, Some(physical));
             } else {
                 definitions.push((id, physical));
             }
@@ -1328,13 +1328,16 @@ pub(crate) fn read_fabric_worldgen(
                     | "minecraft:the_end"
             ) {
             None
-        } else if let Some(type_path) = types.remove(&type_name) {
-            Some(read_json(archive, &type_path)?)
+        } else if let Some(type_path) = types.get_mut(&type_name) {
+            type_path
+                .take()
+                .map(|path| read_json(archive, &path))
+                .transpose()?
         } else if vanilla {
             None
         } else {
             return Err(format!(
-                "{entry}: se requiere un tipo vanilla conocido o un tipo propio y exclusivo en el mismo JAR ({type_name})"
+                "{entry}: se requiere un tipo vanilla conocido o un tipo propio en el mismo JAR ({type_name})"
             ).into());
         };
         result.dimensions.push(DimensionDefinition {
@@ -1345,6 +1348,7 @@ pub(crate) fn read_fabric_worldgen(
         });
     }
     for (name, path) in types {
+        let Some(path) = path else { continue };
         if !name.starts_with("minecraft:") {
             return Err(format!("{path}: tipo de dimensión sin referencia").into());
         }
