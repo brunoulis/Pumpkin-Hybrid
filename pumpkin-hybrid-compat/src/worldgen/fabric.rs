@@ -188,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_chest_loot_tables_and_checks_their_context() {
+    fn discovers_loot_tables_by_resource_id_and_checks_the_context() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("loot.jar");
         let chest = "data/example/loot_table/chests/room/treasure.json";
@@ -204,6 +204,10 @@ mod tests {
                     "data/example/loot_table/blocks/untouched.json",
                     serde_json::json!({"type":"minecraft:block","pools":[]}),
                 ),
+                (
+                    "data/example/loot_table/uncategorized.json",
+                    serde_json::json!({"pools":[]}),
+                ),
                 (chest, chest_table),
             ] {
                 jar.start_file(name, options).unwrap();
@@ -213,7 +217,8 @@ mod tests {
         };
         write(serde_json::json!({"type":"minecraft:chest","pools":[]}));
         let pack = fabric_worldgen(&path).unwrap().unwrap();
-        assert_eq!(pack.loot_tables.len(), 2);
+        assert_eq!(pack.loot_tables.len(), 3);
+        assert!(pack.loot_tables.contains_key("example:uncategorized"));
         assert_eq!(
             pack.loot_tables["example:chests/room/treasure"]["type"],
             "minecraft:chest"
@@ -229,11 +234,16 @@ mod tests {
                 .get("type")
                 .is_none()
         );
-        for invalid_type in [serde_json::json!("minecraft:block"), Value::Null] {
+        write(serde_json::json!({"type":"minecraft:entity","pools":[]}));
+        assert_eq!(
+            fabric_worldgen(&path).unwrap().unwrap().loot_tables["example:chests/room/treasure"]["type"],
+            "minecraft:entity"
+        );
+        for invalid_type in [serde_json::json!("minecraft:unknown_context"), Value::Null] {
             write(serde_json::json!({"type":invalid_type,"pools":[]}));
             let error = fabric_worldgen(&path).err().unwrap().to_string();
             assert!(
-                error.contains(chest) && error.contains("tipo minecraft:chest"),
+                error.contains(chest) && error.contains("tipo de tabla de botín"),
                 "{error}"
             );
         }
@@ -889,17 +899,6 @@ fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
     })
 }
 
-fn loot_table_name(path: &str) -> Option<(&str, &str, &str)> {
-    let (namespace, key) = worldgen_resource_name(path, LOOT_PREFIX)?;
-    let (directory, _) = key.split_once('/')?;
-    let context = match directory {
-        "blocks" => "block",
-        "chests" => "chest",
-        _ => return None,
-    };
-    Some((namespace, key, context))
-}
-
 fn worldgen_entry(name: &str) -> bool {
     worldgen_resource_name(name, PLACED_FEATURE_PREFIX).is_some()
         || worldgen_resource_name(name, FEATURE_PREFIX).is_some()
@@ -915,7 +914,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "worldgen/template_pool/").is_some()
         || resource_name(name, "structure/", ".nbt").is_some()
         || worldgen_resource_name(name, "advancement/").is_some()
-        || loot_table_name(name).is_some()
+        || worldgen_resource_name(name, LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "recipe/").is_some()
         || worldgen_resource_name(name, "world_clock/").is_some()
         || worldgen_resource_name(name, "timeline/").is_some()
@@ -1045,21 +1044,22 @@ pub(crate) fn read_fabric_worldgen(
         {
             continue;
         }
-        if let Some((namespace, key, expected)) = loot_table_name(&name) {
+        if let Some((namespace, key)) = worldgen_resource_name(&name, LOOT_PREFIX) {
             let table: Value = read_json(archive, &physical)?;
             let Some(fields) = table.as_object() else {
                 return Err(format!("{physical}: se requiere un objeto de tabla de botín").into());
             };
             if fields.get("type").is_some_and(|context| {
-                context
-                    .as_str()
-                    .map(|context| context.strip_prefix("minecraft:").unwrap_or(context))
-                    != Some(expected)
+                !context.as_str().is_some_and(|context| {
+                    matches!(
+                        context.strip_prefix("minecraft:").unwrap_or(context),
+                        "block" | "chest" | "entity"
+                    )
+                })
             }) {
-                return Err(format!(
-                    "{physical}: se requiere una tabla de tipo minecraft:{expected}"
-                )
-                .into());
+                return Err(
+                    format!("{physical}: tipo de tabla de botín fuera del contrato").into(),
+                );
             }
             result
                 .loot_tables

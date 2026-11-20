@@ -1353,7 +1353,17 @@ El lector admite `minecraft:player_killed_entity` con filtros por tipo de vícti
 
 Un cliente 26.3 recorrió dos dimensiones planas de prueba. En Fabric y Pumpkin, una oveja muerta por daño sin jugador no concedió el avance, y una araña de cueva en la dimensión equivocada dejó pendientes los filtros de ubicación. Dañar a un cerdo no concedió el avance hasta que el animal murió por daño ambiental con el crédito aún asignado al jugador. En la segunda dimensión, los filtros coincidieron con la araña de cueva en la etiqueta de bioma del JAR y con el husk en `#minecraft:undead`. Tras reiniciar, se conservaron los cinco avances y el marcador acreditó una sola ejecución de la recompensa. Pumpkin reutilizó SimpleJoinMessages con `PATH` vacío y sin JVM.
 
-Tras leer los criterios de muerte del JAR íntegro de Aria Backrooms, el inventario se detiene en `minecraft:player_generates_container_loot` dentro de `data/backrooms/advancement/entities/cannibal_vending_machine.json`. Siguen pendientes las entidades de Filament y las etiquetas personalizadas de entidades. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario del JAR íntegro de Aria Backrooms lee los criterios de muerte y los [avances de botín de contenedores](#avances-al-generar-botín-de-contenedores). Siguen pendientes las entidades de Filament y las etiquetas personalizadas de entidades. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Avances al generar botín de contenedores
+
+El criterio `minecraft:player_generates_container_loot` compara el ID de la tabla que genera el contenedor con uno o varios IDs declarados en `loot_tables`. Reutiliza el disparador de Pumpkin al desempacar el botín, por lo que volver a abrir el mismo cofre conserva su inventario. El cargador descubre las tablas mediante `data/<namespace>/loot_table/<ruta>.json`, con o sin carpetas. Admite `block`, `chest` y `entity` como tipos explícitos y también tablas sin `type`. [Parche del host aislado](experiments/fabric-container-loot-advancements.patch)
+
+Un cliente de Minecraft 26.3 abrió dos cofres en Fabric y en Pumpkin. El JAR de ensayo incluía la tabla original `backrooms:chest/cannibal_vending_machine`, su criterio de avance y una recompensa de marcador para contar las ejecuciones. La tabla original llenó las 27 ranuras con carne podrida en ambos servidores. Una tabla de control en la raíz del registro entregó una esmeralda y activó el criterio con lista, mientras el avance de la máquina seguía pendiente. Al reabrir el cofre y al reiniciar se conservaron el inventario, el avance y una sola ejecución de la recompensa.
+
+En el arranque inicial y tras el reinicio, el proceso de Pumpkin tenía el módulo nativo de SimpleJoinMessages cargado y carecía de `libjvm` y `libjli`. El registro confirmó la compilación en el primer arranque y la reutilización en el segundo.
+
+El inventario del JAR original de Aria Backrooms supera el disparador de los tres avances de botín. El siguiente rechazo se produce en `conditions` de un avance `minecraft:tick`, en `data/backrooms/advancement/entities/window.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Avances que desbloquean recetas desde JARs Fabric
 
@@ -1379,7 +1389,7 @@ Los JAR íntegros de Rotten to Leather 4.0.1 y SmeltingOverload 1.0 cargaron jun
 
 ### Avances con estilo, botín y recetas solapadas
 
-El lector de avances admite los componentes de texto de Minecraft para el título y la descripción. El host usa los mismos componentes al enviar los avances y sus mensajes, con traducciones, color y fuente. Los avances que solo requieren un tick usan el listener de Pumpkin. Las tablas de botín sin `type` usan el contexto de su recurso. Si el JAR declara un tipo explícito, el lector valida que sea compatible con la ruta. [Parche de avances](experiments/fabric-styled-advancements.patch)
+El lector de avances admite los componentes de texto de Minecraft para el título y la descripción. El host usa los mismos componentes al enviar los avances y sus mensajes, con traducciones, color y fuente. Los avances que solo requieren un tick usan el listener de Pumpkin. Las tablas de botín sin `type` usan el contexto de la operación que solicita el botín. [Parche de avances](experiments/fabric-styled-advancements.patch)
 
 Martini’s Cooking and Smelting para 26.3 y 26.4 cargó el JAR original con 109 recetas, cinco avances y tres tablas de botín. En Fabric 26.3 y Pumpkin, un cliente completó el avance inicial al entrar y el de cobre al desbloquear su receta. El cliente recibió el mismo texto verde y la misma fuente en títulos y descripciones. Conservó los dos avances y los 50 puntos de experiencia tras reiniciar. Al evaluar el botín del cofre de Ender con un pico de hierro, recibió ocho bloques de obsidiana y un cofre. Pumpkin ejecutó también SimpleJoinMessages en ambos arranques y reabrió con el módulo en caché, `PATH` vacío y sin JVM. [Comparador](../../benchmarks/advancement_cooking.py) · [JAR publicado](https://modrinth.com/datapack/martinis-cooking-and-smelting/version/Qzn5HSHL)
 

@@ -103,7 +103,7 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                     "minecraft:player_hurt_entity",
                     AdvancementCondition::PlayerHurtEntityFiltered(Box::leak(Box::new(
                         AttackCondition {
-                            entity_types: named_types(types),
+                            entity_types: leak_resource_ids(types),
                             blocked,
                             dealt,
                             taken,
@@ -120,7 +120,7 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                     "minecraft:player_killed_entity",
                     AdvancementCondition::PlayerKilledEntityFiltered(Box::leak(Box::new(
                         KillCondition {
-                            entity_types: named_types(types),
+                            entity_types: leak_resource_ids(types),
                             victim: combat_location(victim),
                             player: combat_location(
                                 conditions.player.map(|player| player.into_location()),
@@ -194,6 +194,12 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                     AdvancementCondition::RecipeUnlockedAny(recipes.leak()),
                 )
             }
+            FabricCriterion::PlayerGeneratesContainerLoot { conditions } => (
+                "minecraft:player_generates_container_loot",
+                AdvancementCondition::PlayerGeneratesContainerLootAny(leak_resource_ids(
+                    conditions.loot_tables.into_names(),
+                )),
+            ),
             FabricCriterion::Location { conditions } => {
                 let AdvancementPlayerCondition::LocationCheck { predicate, .. } = conditions.player;
                 if let Some(biome) = &predicate.biomes {
@@ -290,7 +296,7 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
     })
 }
 
-fn named_types(ids: Vec<String>) -> &'static [&'static str] {
+fn leak_resource_ids(ids: Vec<String>) -> &'static [&'static str] {
     ids.into_iter()
         .map(|id| &*id.leak())
         .collect::<Vec<_>>()

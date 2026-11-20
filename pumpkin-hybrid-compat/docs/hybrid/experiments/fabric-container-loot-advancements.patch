@@ -1,0 +1,63 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1237,7 +1237,7 @@
+     ConstructBeacon(BeaconPredicate),
+     RecipeCrafted(RecipePredicate),
+     RecipeUnlocked(RecipePredicate),
+-    PlayerGeneratesContainerLoot(String),
++    PlayerGeneratesContainerLoot(Vec<String>),
+     EnchantedItem,
+     BrewedPotion,
+     ItemDurabilityChanged {
+@@ -1381,7 +1381,10 @@
+                 recipes: vec![r.to_string()],
+             }),
+             AC::PlayerGeneratesContainerLoot(lt) => {
+-                Self::PlayerGeneratesContainerLoot(lt.to_string())
++                Self::PlayerGeneratesContainerLoot(vec![lt.to_string()])
++            }
++            AC::PlayerGeneratesContainerLootAny(tables) => {
++                Self::PlayerGeneratesContainerLoot(tables.iter().map(ToString::to_string).collect())
+             }
+             AC::ChangedDimension { from, to } => Self::ChangedDimension(DimensionPredicate {
+                 from: from.map(ToString::to_string),
+@@ -1925,9 +1928,8 @@
+             "minecraft:recipe_unlocked" => Self::RecipeUnlocked(RecipePredicate::from_value(&val)),
+             "minecraft:player_generates_container_loot" => Self::PlayerGeneratesContainerLoot(
+                 val.get("loot_tables")
+-                    .and_then(|v| v.as_str())
+-                    .unwrap_or("")
+-                    .to_string(),
++                    .and_then(TagOrIdMatcher::from_value)
++                    .map_or_else(Vec::new, |matcher| matcher.patterns),
+             ),
+             "minecraft:enchanted_item" => Self::EnchantedItem,
+             "minecraft:brewed_potion" => Self::BrewedPotion,
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -680,9 +680,9 @@
+             AdvancementTrigger::PlayerGeneratesContainerLoot { loot_table_id } => {
+                 self.trigger_criterion_event("minecraft:player_generates_container_loot", |cond| {
+                     match cond {
+-                        CriterionConditions::PlayerGeneratesContainerLoot(lt) => {
+-                            predicate::matches_id(lt, &loot_table_id)
+-                        }
++                        CriterionConditions::PlayerGeneratesContainerLoot(tables) => tables
++                            .iter()
++                            .any(|table| predicate::matches_id(table, &loot_table_id)),
+                         CriterionConditions::Custom { .. } => true,
+                         _ => false,
+                     }
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -243,6 +243,7 @@
+     RecipeUnlockedAny(&'static [&'static str]),
+     RecipeCrafted(&'static str),
+     PlayerGeneratesContainerLoot(&'static str),
++    PlayerGeneratesContainerLootAny(&'static [&'static str]),
+     ChangedDimension {
+         from: Option<&'static str>,
+         to: Option<&'static str>,

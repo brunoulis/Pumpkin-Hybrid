@@ -99,6 +99,11 @@ pub enum Criterion {
     InventoryChanged { conditions: InventoryConditions },
     #[serde(rename = "minecraft:recipe_unlocked", alias = "recipe_unlocked")]
     RecipeUnlocked { conditions: RecipeConditions },
+    #[serde(
+        rename = "minecraft:player_generates_container_loot",
+        alias = "player_generates_container_loot"
+    )]
+    PlayerGeneratesContainerLoot { conditions: ContainerLootConditions },
 }
 
 #[derive(Deserialize)]
@@ -159,6 +164,12 @@ impl Count {
 pub struct RecipeConditions {
     #[serde(alias = "recipe")]
     pub recipes: ResourceIds,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerLootConditions {
+    pub loot_tables: ResourceIds,
 }
 
 #[derive(Default, Deserialize)]
@@ -527,6 +538,19 @@ impl FabricAdvancement {
                 {
                     return Err(format!("criteria.{name}: identificador de receta inválido").into());
                 }
+                Criterion::PlayerGeneratesContainerLoot { conditions }
+                    if conditions.loot_tables.names().is_empty()
+                        || !conditions
+                            .loot_tables
+                            .names()
+                            .iter()
+                            .all(|id| valid_resource_id(id)) =>
+                {
+                    return Err(format!(
+                        "criteria.{name}: identificador de tabla de botín inválido"
+                    )
+                    .into());
+                }
                 _ => {}
             }
         }
@@ -537,6 +561,27 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_container_loot_advancement() {
+        let fixture = r#"{"criteria":{"open":{"trigger":"minecraft:player_generates_container_loot",
+          "conditions":{"loot_tables":"backrooms:chest/cannibal_vending_machine"}}}}"#;
+        let advancement: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        advancement.validate().unwrap();
+
+        let invalid = fixture.replace(
+            "backrooms:chest/cannibal_vending_machine",
+            "backrooms:../escape",
+        );
+        let advancement: FabricAdvancement = serde_json::from_str(&invalid).unwrap();
+        assert!(
+            advancement
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("criteria.open")
+        );
+    }
 
     #[test]
     fn validates_kill_criteria_with_victim_and_player_locations() {
