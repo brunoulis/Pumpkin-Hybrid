@@ -51,12 +51,30 @@ pub enum TemperatureModifier {
 }
 
 fn is_color(value: &Value) -> bool {
-    value.as_u64().is_some_and(|color| color <= 0xff_ffff)
-        || value.as_str().is_some_and(|color| {
-            color.len() == 7
-                && color.starts_with('#')
-                && color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+    value.as_u64().is_some_and(|color| color <= 0xff_ffff) || is_hex_color(value, 6)
+}
+
+fn is_hex_color(value: &Value, digits: usize) -> bool {
+    value
+        .as_str()
+        .and_then(|color| color.strip_prefix('#'))
+        .is_some_and(|hex| hex.len() == digits && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn float_attribute(value: &Value) -> bool {
+    let value = match value.as_object() {
+        Some(layer)
+            if layer.len() == 2
+                && layer.get("modifier").and_then(Value::as_str) == Some("override") =>
+        {
+            layer.get("argument")
+        }
+        Some(_) => return false,
+        None => Some(value),
+    };
+    value
+        .and_then(Value::as_f64)
+        .is_some_and(|number| (number as f32).is_finite())
 }
 
 impl FabricBiome {
@@ -99,10 +117,20 @@ impl FabricBiome {
                 "minecraft:visual/sky_color"
                 | "minecraft:visual/fog_color"
                 | "minecraft:visual/water_fog_color"
+                | "minecraft:visual/ambient_light_color"
                     if is_color(&value) =>
                 {
                     Ok(())
                 }
+                "minecraft:visual/cloud_color" if is_hex_color(&value, 8) => Ok(()),
+                "minecraft:visual/cloud_height"
+                | "minecraft:visual/fog_start_distance"
+                | "minecraft:visual/fog_end_distance"
+                    if float_attribute(&value) =>
+                {
+                    Ok(())
+                }
+                "minecraft:audio/background_music" => ambient.register_music(value),
                 "minecraft:audio/ambient_sounds" => ambient.register_sounds(value),
                 "minecraft:visual/ambient_particles" => ambient.register_particles(value),
                 "minecraft:gameplay/natural_mob_spawns" => {
@@ -128,6 +156,49 @@ impl FabricBiome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preserves_music_and_visual_attributes_without_rewriting_the_biome() {
+        let mut definition = json!({
+            "temperature": 0.5, "downfall": 0.5, "has_precipitation": false,
+            "effects": {"water_color": 9995221}, "features": [], "carvers": [],
+            "attributes": {
+                "minecraft:audio/background_music": {
+                    "default": {"sound":"minecraft:music.overworld.cherry_grove","min_delay":12000,"max_delay":24000},
+                    "underwater": {"sound":"minecraft:music.under_water","min_delay":0,"max_delay":20,"replace_current_music":true}
+                },
+                "minecraft:visual/ambient_light_color": "#54a68d",
+                "minecraft:visual/cloud_color": "#ccffffff",
+                "minecraft:visual/cloud_height": 232.33,
+                "minecraft:visual/fog_start_distance": {"modifier":"override","argument":0},
+                "minecraft:visual/fog_end_distance": {"modifier":"override","argument":200}
+            },
+        });
+        let biome = FabricBiome::parse("example:basin".into(), definition.clone()).unwrap();
+        assert_eq!(biome.definition, definition);
+        assert_eq!(
+            biome.ambient.sounds,
+            [
+                "minecraft:music.overworld.cherry_grove",
+                "minecraft:music.under_water"
+            ]
+        );
+
+        let music = "minecraft:audio/background_music";
+        let mut invalid = definition.clone();
+        invalid["attributes"][music]["default"]["min_delay"] = json!(24001);
+        let error = FabricBiome::parse("example:basin".into(), invalid)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("min_delay"), "{error}");
+
+        let fog = "minecraft:visual/fog_end_distance";
+        definition["attributes"][fog]["modifier"] = json!("multiply");
+        let error = FabricBiome::parse("example:basin".into(), definition)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(fog), "{error}");
+    }
 
     #[test]
     fn reads_weighted_natural_spawns_and_rejects_invalid_groups() {

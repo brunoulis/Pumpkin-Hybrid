@@ -1103,7 +1103,7 @@ El lector incorpora `world_clock`, `timeline` y `tags/timeline` con identificado
 
 Se empaquetaron sin editar los dos relojes, las dos líneas temporales y la etiqueta de The Dreaming Realm 1.4.1 en un JAR de ensayo con dos dimensiones planas. El SHA-256 del JAR publicado es `fb395d3bb845aab1471089b5014e4163e91a17e1d6ec19b025ae7dbe19e7caff`. El cliente se trasladó a ambas dimensiones en Fabric Loader 0.20.1 sobre Java 25 y en Pumpkin. Coincidieron los relojes asociados, el periodo de 20.000 ticks, el orden de la etiqueta y el color del cielo calculado por el cliente en cuatro instantes, incluido el inicio del siguiente periodo. La comparación se repitió tras reiniciar el mundo. En Pumpkin convivió SimpleJoinMessages y el servidor reabrió con la caché nativa, sin JVM.
 
-El host rechazó un reloj ausente, un miembro de etiqueta desconocido y un color inválido antes de crear el mundo. La prueba fija los instantes en el cliente. Quedan el avance de los relojes personalizados por el servidor y su persistencia, el uso por comandos y las pistas de simulación. El inventario del JAR completo llega ahora a la música ambiental de `cinnabar_plains`.
+El host rechazó un reloj ausente, un miembro de etiqueta desconocido y un color inválido antes de crear el mundo. La prueba fija los instantes en el cliente. Quedan el avance de los relojes personalizados por el servidor y su persistencia, el uso por comandos y las pistas de simulación.
 
 ## Etiquetas de bloques desde JARs Fabric
 
@@ -1127,7 +1127,7 @@ El lector admite hasta 128 KiB descomprimidos por archivo `.mcfunction`. Las pru
 
 Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR publicado de The Dreaming Realm 1.4.1 a un JAR de prueba. Sus cuerpos ocupan 32.419 y 97.214 bytes. Fabric 26.3 y Pumpkin ejecutaron ambas funciones y crearon 19 entidades `block_display` y 145 `item_display`. Las dos raíces conservaron uno y cuatro pasajeros directos, respectivamente. Ambos servidores recuperaron los recuentos y las monturas tras reiniciar. Pumpkin reutilizó el módulo de SimpleJoinMessages con `PATH` vacío y sin JVM. [JAR publicado](https://modrinth.com/datapack/the-dreaming-realm/version/E84jRMEZ)
 
-El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots` y los registros temporales. El siguiente recurso que requiere soporte es el atributo de música ambiental de `data/dream_shelter/worldgen/biome/cinnabar_plains.json`. El arranque de la dimensión completa sigue pendiente.
+El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots`, los registros temporales y los atributos de los biomas. El siguiente recurso que requiere soporte es el decorador `shelf_mushroom` en `data/dream_shelter/worldgen/feature/big_mushroom.json`. El arranque de la dimensión completa sigue pendiente.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
@@ -1144,6 +1144,12 @@ El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `mine
 Un JAR de prueba conservó los atributos de audio y partículas del bioma `nullscape:shadowlands` publicado. En un chunk del End con ese bioma, el cliente Fabric 26.3 confirmó el bucle `minecraft:ambient.warped_forest.loop`, el sonido ambiental ocasional `minecraft:ambient.soul_sand_valley.mood`, su sonido adicional con probabilidad `0.0111` y la partícula `minecraft:ash` con probabilidad `0.08`. El host funcionó junto a FreshGreeting con `PATH` vacío y sin JVM.
 
 La prueba aisló los efectos ambientales de la aparición de criaturas y la decoración. Un sonido desconocido y una partícula que requiere parámetros rechazaron el arranque antes de modificar el guardado.
+
+### Música y entorno visual de The Dreaming Realm
+
+El lector conserva las pistas normal, creativa y submarina con sus intervalos y la opción de sustituir la música en curso. Reutiliza la validación de sonidos del host. Los atributos visuales admiten luz ambiental RGB, color de nubes ARGB y valores numéricos directos o con `override` para la altura de nubes y las distancias de niebla.
+
+Se conservaron sin editar los atributos de audio y visuales de `cinnabar_plains` y `forsaken_grounds` de The Dreaming Realm 1.4.1. El JAR de ensayo colocó cada bioma en una dimensión plana y omitió su generación y reglas de aparición de criaturas. Al visitar ambos biomas en Fabric y Pumpkin, Minecraft Java 26.3 seleccionó `minecraft:music.overworld.cherry_grove` y `minecraft:music.overworld.deep_dark`, respectivamente. Coincidieron los intervalos de 12.000 a 24.000 ticks, los colores de las nubes y la luz ambiental, la altura de nubes de 232,33 y la niebla entre 0 y 200. La comparación se repitió después de reiniciar junto a SimpleJoinMessages, con caché nativa y sin JVM en el servidor Pumpkin. Un sonido inexistente rechazó el arranque antes de crear el mundo.
 
 ## Aparición de criaturas en biomas Fabric
 

@@ -20,6 +20,27 @@ struct AmbientSounds {
     additions: Option<Additions>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackgroundMusic {
+    #[serde(default, deserialize_with = "present")]
+    default: Option<MusicTrack>,
+    #[serde(default, deserialize_with = "present")]
+    creative: Option<MusicTrack>,
+    #[serde(default, deserialize_with = "present")]
+    underwater: Option<MusicTrack>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MusicTrack {
+    sound: String,
+    min_delay: i32,
+    max_delay: i32,
+    #[serde(rename = "replace_current_music", default)]
+    _replace_current_music: bool,
+}
+
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<T>, D::Error> {
@@ -84,6 +105,22 @@ struct SimpleParticle {
 }
 
 impl AmbientReferences {
+    pub(super) fn register_music(&mut self, value: serde_json::Value) -> Result<()> {
+        let music: BackgroundMusic = serde_json::from_value(value)?;
+        let tracks = [music.default, music.creative, music.underwater];
+        for track in tracks.iter().flatten() {
+            if !(0..=track.max_delay).contains(&track.min_delay) {
+                return Err("se requiere 0 <= min_delay <= max_delay".into());
+            }
+            if !valid_resource_id(&track.sound) {
+                return Err(format!("identificador de sonido inválido {:?}", track.sound).into());
+            }
+        }
+        self.sounds
+            .extend(tracks.into_iter().flatten().map(|track| track.sound));
+        Ok(())
+    }
+
     pub(super) fn register_sounds(&mut self, value: serde_json::Value) -> Result<()> {
         let sounds: AmbientSounds = serde_json::from_value(value)?;
         if let Some(mood) = sounds.mood {
