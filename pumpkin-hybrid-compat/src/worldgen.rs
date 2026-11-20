@@ -141,6 +141,16 @@ pub struct DimensionAttributes {
     )]
     pub bed_rule: Option<DimensionBedRule>,
     #[serde(
+        rename = "minecraft:gameplay/straw_bed_rule",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub straw_bed_rule: Option<DimensionBedRule>,
+    #[serde(
+        rename = "minecraft:gameplay/nether_portal_spawns_piglin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub nether_portal_spawns_piglin: Option<bool>,
+    #[serde(
         rename = "minecraft:gameplay/respawn_anchor_works",
         skip_serializing_if = "Option::is_none"
     )]
@@ -162,7 +172,28 @@ pub struct DimensionAttributes {
 pub struct DimensionBedRule {
     pub can_sleep: BedRuleChoice,
     pub can_set_spawn: BedRuleChoice,
-    pub explodes: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explodes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destroy_on_use: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destroy_on_leave: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_bed_message",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub error_message: Option<serde_json::Value>,
+}
+
+fn deserialize_bed_message<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<serde_json::Value>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    if let Some(text) = &value {
+        pumpkin_util::text::TextComponent::deserialize(text).map_err(serde::de::Error::custom)?;
+    }
+    Ok(value)
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -292,6 +323,37 @@ fn read_resource_with_limit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_dimension_bed_messages_and_preserves_legacy_rules() {
+        let source = serde_json::json!({
+            "minecraft:gameplay/bed_rule": {
+                "can_sleep": "never",
+                "can_set_spawn": "never",
+                "error_message": "Sleeping is disabled"
+            },
+            "minecraft:gameplay/straw_bed_rule": {
+                "can_sleep": "when_dark",
+                "can_set_spawn": "never",
+                "destroy_on_leave": false,
+                "error_message": {"translate": "block.minecraft.bed.no_sleep"}
+            },
+            "minecraft:gameplay/nether_portal_spawns_piglin": true
+        });
+        let attributes: DimensionAttributes = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(serde_json::to_value(attributes).unwrap(), source);
+        let legacy = serde_json::json!({
+            "minecraft:gameplay/bed_rule": {
+                "can_sleep": "never", "can_set_spawn": "never", "explodes": true
+            }
+        });
+        let attributes: DimensionAttributes = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(attributes).unwrap(), legacy);
+
+        let mut invalid = source;
+        invalid["minecraft:gameplay/bed_rule"]["error_message"] = serde_json::json!(42);
+        assert!(serde_json::from_value::<DimensionAttributes>(invalid).is_err());
+    }
 
     #[test]
     #[ignore = "set PUMPKIN_WORLDGEN_MINING_JAR to the published Every Mining Dimension 3.0.0 JAR"]

@@ -1,0 +1,225 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/bed.rs b/crates/pumpkin-core/src/block/blocks/bed.rs
+--- a/crates/pumpkin-core/src/block/blocks/bed.rs
++++ b/crates/pumpkin-core/src/block/blocks/bed.rs
+@@ -4,6 +4,7 @@
+ use crate::world::{Explosion, ExplosionInteraction};
+ use pumpkin_data::block_properties::BedPart;
+ use pumpkin_data::damage::DamageType;
++use pumpkin_data::dimension::BedRule;
+ use pumpkin_data::entity::EntityType;
+ use pumpkin_data::tag::{Block as BlockTag, Taggable};
+ use pumpkin_data::translation;
+@@ -12,6 +13,7 @@
+ use pumpkin_util::GameMode;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::vector3::Vector3;
++use pumpkin_util::text::TextComponent;
+ use pumpkin_world::world::BlockFlags;
+
+ use crate::block::registry::BlockActionResult;
+@@ -25,6 +27,19 @@
+ use pumpkin_data::HorizontalFacingExt;
+
+ type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
++
++pub(super) fn declared_bed_message(rule: BedRule) -> Option<TextComponent> {
++    serde_json::from_str(rule.error_message?).ok()
++}
++
++pub(super) fn sleep_denied_message(rule: BedRule) -> TextComponent {
++    declared_bed_message(rule).unwrap_or_else(|| {
++        pumpkin_macros::translate_cross!(
++            translation::java::BLOCK_MINECRAFT_BED_NO_SLEEP,
++            translation::bedrock::TILE_BED_NOSLEEP
++        )
++    })
++}
+
+ const NO_SLEEP_IDS: &[u16] = &[
+     EntityType::BLAZE.id,
+@@ -220,7 +235,11 @@
+         };
+
+         // Explode if bed rule explodes (EnvironmentAttributes.BED_RULE)
+-        if world.dimension.bed_rule.explodes {
++        let rule = world.dimension.bed_rule;
++        if rule.explodes {
++            if let Some(message) = declared_bed_message(rule) {
++                player.send_system_message_raw(&message, true);
++            }
+             world.break_block(&bed_head_pos, None, BlockFlags::SKIP_DROPS);
+             world.break_block(&bed_foot_pos, None, BlockFlags::SKIP_DROPS);
+
+@@ -236,17 +255,11 @@
+         }
+
+         let is_dark = world.is_dark_outside();
+-        let can_sleep = world.dimension.bed_rule.can_sleep(is_dark);
+-        let can_set_spawn = world.dimension.bed_rule.can_set_spawn(is_dark);
++        let can_sleep = rule.can_sleep(is_dark);
++        let can_set_spawn = rule.can_set_spawn(is_dark);
+
+         if !can_set_spawn && !can_sleep {
+-            player.send_system_message_raw(
+-                &pumpkin_macros::translate_cross!(
+-                    translation::java::BLOCK_MINECRAFT_BED_NO_SLEEP,
+-                    translation::bedrock::TILE_BED_NOSLEEP
+-                ),
+-                true,
+-            );
++            player.send_system_message_raw(&sleep_denied_message(rule), true);
+             return BlockActionResult::SuccessServer;
+         }
+
+@@ -314,12 +327,6 @@
+
+         // Make sure the time and weather allows sleep
+         if !can_sleep {
+-            player.send_system_message_raw(
+-                &pumpkin_macros::translate_cross!(
+-                    translation::java::BLOCK_MINECRAFT_BED_NO_SLEEP,
+-                    translation::bedrock::TILE_BED_NOSLEEP
+-                ),
+-                true,
+-            );
++            player.send_system_message_raw(&sleep_denied_message(rule), true);
+             return BlockActionResult::SuccessServer;
+         }
+diff --git a/crates/pumpkin-core/src/block/blocks/straw_bed.rs b/crates/pumpkin-core/src/block/blocks/straw_bed.rs
+--- a/crates/pumpkin-core/src/block/blocks/straw_bed.rs
++++ b/crates/pumpkin-core/src/block/blocks/straw_bed.rs
+@@ -2,6 +2,7 @@
+
+ use crate::block::entities::bed::BedBlockEntity;
+ use pumpkin_data::block_properties::BedPart;
++use pumpkin_data::dimension::{BedRule, BedRuleOption};
+ use pumpkin_data::sound::{Sound, SoundCategory};
+ use pumpkin_data::translation;
+ use pumpkin_data::{Block, BlockState, BlockStateId};
+@@ -10,6 +11,8 @@
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::text::TextComponent;
+ use pumpkin_world::world::BlockFlags;
++
++use super::bed::{declared_bed_message, sleep_denied_message};
+
+ use crate::block::registry::BlockActionResult;
+ use crate::block::{
+@@ -233,13 +236,6 @@
+         bed_head_pos: BlockPos,
+         bed_foot_pos: BlockPos,
+     ) -> Option<TextComponent> {
+-        if !world.dimension.bed_rule.can_sleep(world.is_dark_outside()) {
+-            return Some(pumpkin_macros::translate_cross!(
+-                translation::java::BLOCK_MINECRAFT_BED_NO_SLEEP,
+-                translation::bedrock::TILE_BED_NOSLEEP
+-            ));
+-        }
+-
+         if world.get_block_state(&bed_head_pos.up()).is_solid()
+             || world.get_block_state(&bed_foot_pos.up()).is_solid()
+         {
+@@ -305,6 +301,27 @@
+             (position.offset(bed_props.facing.to_offset()), *position)
+         };
+
++        let rule = world.dimension.straw_bed_rule.unwrap_or(BedRule {
++            can_set_spawn: BedRuleOption::Never,
++            explodes: false,
++            error_message: None,
++            ..world.dimension.bed_rule
++        });
++        if rule.explodes {
++            if let Some(message) = declared_bed_message(rule) {
++                player.send_system_message_raw(&message, true);
++            }
++            Self::destroy_after_use(world, bed_head_pos);
++            return BlockActionResult::SuccessServer;
++        }
++        let dark = world.is_dark_outside();
++        let can_sleep = rule.can_sleep(dark);
++        let can_set_spawn = rule.can_set_spawn(dark);
++        if !can_sleep && !can_set_spawn {
++            player.send_system_message_raw(&sleep_denied_message(rule), true);
++            return BlockActionResult::SuccessServer;
++        }
++
+         if let Some(message) = Self::sleep_refusal(
+             world,
+             player,
+@@ -316,6 +333,25 @@
+             return BlockActionResult::SuccessServer;
+         }
+
++        if can_set_spawn
++            && player.set_respawn_point(
++                world.dimension.clone(),
++                bed_head_pos,
++                player.get_entity().yaw.load(),
++                player.get_entity().pitch.load(),
++                false,
++            )
++        {
++            player.send_system_message(&pumpkin_macros::translate_cross!(
++                translation::java::BLOCK_MINECRAFT_SET_SPAWN,
++                translation::bedrock::TILE_BED_RESPAWNSET
++            ));
++        }
++        if !can_sleep {
++            player.send_system_message_raw(&sleep_denied_message(rule), true);
++            return BlockActionResult::SuccessServer;
++        }
++
+         if let Some(server) = world.server.upgrade() {
+             let mut event =
+                 crate::plugin::api::events::player::player_bed::PlayerBedEnterEvent::new(
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -2771,9 +2771,14 @@
+         }
+
+         let (bed, bed_state) = world.get_block_and_state_id(&bed_pos);
+-        if bed == &Block::STRAW_BED {
++        if bed == &Block::STRAW_BED
++            && world
++                .dimension
++                .straw_bed_rule
++                .is_none_or(|rule| rule.destroy_on_leave)
++        {
+             StrawBedBlock::destroy_after_use(&world, bed_pos);
+-        } else if bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
++        } else if bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
+             crate::block::blocks::bed::BedBlock::set_occupied(
+                 false, &world, bed, &bed_pos, bed_state,
+             );
+diff --git a/tools/pumpkin-codegen/src/dimension.rs b/tools/pumpkin-codegen/src/dimension.rs
+--- a/tools/pumpkin-codegen/src/dimension.rs
++++ b/tools/pumpkin-codegen/src/dimension.rs
+@@ -327,7 +327,10 @@
+                     can_sleep: #can_sleep_token,
+                     can_set_spawn: #can_set_spawn_token,
+                     explodes: #explodes,
++                    destroy_on_leave: false,
++                    error_message: None,
+                 },
++                straw_bed_rule: None,
+                 timelines: #timelines_literal,
+             };
+         });
+@@ -356,6 +359,8 @@
+             pub can_sleep: BedRuleOption,
+             pub can_set_spawn: BedRuleOption,
+             pub explodes: bool,
++            pub destroy_on_leave: bool,
++            pub error_message: Option<&'static str>,
+         }
+
+         impl BedRule {
+@@ -415,5 +420,6 @@
+             pub can_start_raid: bool,
+             pub nether_portal_spawns_piglin: bool,
+             pub bed_rule: BedRule,
++            pub straw_bed_rule: Option<BedRule>,
+             pub timelines: Option<&'static str>,
+         }

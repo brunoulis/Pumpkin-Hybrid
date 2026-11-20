@@ -14,8 +14,8 @@ use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
     worldgen::{
-        BedRuleChoice, DimensionDefinition, DimensionProperties, VanillaDimensionHeight,
-        mining_dimensions,
+        BedRuleChoice, DimensionBedRule, DimensionDefinition, DimensionProperties,
+        VanillaDimensionHeight, mining_dimensions,
     },
 };
 use pumpkin_nbt::{Nbt, NbtCompound, deserializer::NbtReadHelperJava, tag::NbtTag};
@@ -511,24 +511,43 @@ fn write_dimension_metadata(
         if let Some(anchor) = attributes.respawn_anchor_works {
             dimension.respawn_anchor_works = anchor;
         }
-        if let Some(rule) = &attributes.bed_rule {
-            let option = |choice| match choice {
-                BedRuleChoice::Always => BedRuleOption::Always,
-                BedRuleChoice::WhenDark => BedRuleOption::WhenDark,
-                BedRuleChoice::Never => BedRuleOption::Never,
-            };
-            dimension.bed_rule = BedRule {
-                can_sleep: option(rule.can_sleep),
-                can_set_spawn: option(rule.can_set_spawn),
-                explodes: rule.explodes,
-            };
+        if let Some(spawns_piglin) = attributes.nether_portal_spawns_piglin {
+            dimension.nether_portal_spawns_piglin = spawns_piglin;
         }
+        if let Some(rule) = &attributes.bed_rule {
+            dimension.bed_rule = compile_bed_rule(rule)?;
+        }
+        dimension.straw_bed_rule = attributes
+            .straw_bed_rule
+            .as_ref()
+            .map(compile_bed_rule)
+            .transpose()?;
         tag.put(
             "attributes",
             json_to_nbt_tag(&serde_json::to_value(attributes)?),
         );
     }
     Ok(())
+}
+
+fn compile_bed_rule(rule: &DimensionBedRule) -> Result<BedRule> {
+    let option = |choice| match choice {
+        BedRuleChoice::Always => BedRuleOption::Always,
+        BedRuleChoice::WhenDark => BedRuleOption::WhenDark,
+        BedRuleChoice::Never => BedRuleOption::Never,
+    };
+    Ok(BedRule {
+        can_sleep: option(rule.can_sleep),
+        can_set_spawn: option(rule.can_set_spawn),
+        explodes: rule.destroy_on_use.or(rule.explodes).unwrap_or_default(),
+        destroy_on_leave: rule.destroy_on_leave.unwrap_or_default(),
+        error_message: rule
+            .error_message
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?
+            .map(|message| &*message.leak()),
+    })
 }
 
 #[cfg(test)]
