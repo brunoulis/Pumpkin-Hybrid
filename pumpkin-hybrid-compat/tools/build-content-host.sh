@@ -69,6 +69,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-shared-dimensio
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-player-death-scoreboard.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-operator-command-guards.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-player-abilities-load.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-entity-item-commands.patch"
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build "${build_options[@]}" --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 if [[ $# == 1 ]]; then

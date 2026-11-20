@@ -1454,6 +1454,14 @@ Se preparó un destino en una zona cargada del End y se escribió esa coordenada
 
 Fabric construyó tres bloques de portal con el destino de vuelta en esa ejecución. Pumpkin conservó el único bloque de destino que preparaba la prueba. El host de ese ensayo rechazaba `execute store result score #random nullscape.temp run random value 1..12`, que la función de retorno usa para seleccionar la plantilla. El viaje espontáneo por la grieta queda sin verificar.
 
+## Hat Datapack desde el JAR publicado
+
+El host carga las funciones de Hat Datapack 1.0 desde `mods/` y ejecuta sus etiquetas `load` y `tick`. El [parche de comandos de inventario](experiments/java-entity-item-commands.patch) incorpora la copia desde una ranura de entidad y el recuento de objetos en ranuras de entidades con `execute if items` y `execute unless items`. La copia conserva la cantidad y los componentes. El host reutiliza el inventario y la sincronización del motor para actualizar al jugador. [JAR publicado y SHA-256](../../worldgen-artifacts.lock)
+
+Un cliente Fabric 26.3 ejecutó `/trigger hat` en Fabric y Pumpkin. Los siete diamantes de la mano aparecieron en la cabeza con el nombre `Test Hat`. Con la cabeza ocupada, el mismo comando mostró el mensaje del JAR y conservó tres esmeraldas en la mano. Después de reiniciar, el cliente recuperó ambas pilas y pudo ponerse las esmeraldas al liberar la ranura. El JAR se descubrió en Pumpkin aunque se renombró a `renamed.jar`. SimpleJoinMessages coexistió con el datapack y reutilizó su módulo nativo en el reinicio con `PATH` vacío y sin JVM.
+
+El recuento admite nombres o rangos de ranuras y predicados por ítem, etiqueta o comodín. Cada copia toma una ranura de una entidad como origen. Quedan los selectores compuestos de ranuras, los inventarios de bloques y los predicados por componentes.
+
 ## Marcadores de estadísticas de JARs Fabric
 
 El host actualiza los objetivos con criterio `minecraft.custom` cuando Pumpkin incrementa una estadística del jugador. Los objetivos se indexan por ID de estadística y se actualizan junto a los demás marcadores. El selector `scores` consulta el valor del jugador por objetivo y exige que existan todas las puntuaciones de la consulta, aunque el rango incluya cero. [Parche del host aislado](experiments/fabric-custom-stat-scoreboard.patch)
