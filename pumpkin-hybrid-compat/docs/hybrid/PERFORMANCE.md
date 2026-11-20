@@ -253,3 +253,38 @@ taskset -c 0-3 python3 -B benchmarks/function_load.py \
 ```
 
 El banco escribe una muestra JSON por pasada y conserva el JAR generado, los mundos y los registros en el directorio de trabajo. El JAR de prueba tiene SHA-256 `1dbc3cde62ab77fba108de3a2705fc3b6d84552c3633c2e243e863aa3afed025`. [Comprobación de cadencia y cargas](AOT.md#cadencia-de-los-bloques-repetidores)
+
+## 256 hornos con Better Craftables
+
+El banco prepara 128 hornos y 128 altos hornos en un chunk forzado con semilla `20261119`. Las copias de control contienen los mismos bloques vacíos. En las copias activas todos funden oro en bruto con la receta original de Better Craftables 8.0.0. Antes y después de cada ventana se congela el mundo y se comprueba que los 256 contadores avanzaron exactamente lo mismo que el reloj del mundo. Las mediciones usan cero jugadores y se toman después del arranque y la estabilización.
+
+Cada motor genera su propio mundo inicial. Fabric usa terreno plano y su Fabric API. Pumpkin usa el generador de su plantilla y mantiene SimpleJoinMessages en caché sin JVM. La comparación activa frente a control dentro de cada motor mide el incremento para ese entorno. Los niveles absolutos incluyen diferencias del mundo de fondo, la JVM y el plugin. Los percentiles proceden de los últimos 100 ticks informados por el motor. El pico RSS incluye el arranque de esa pasada. [Banco de pruebas](../../benchmarks/cooking_load.py) · [Artefactos](../../worldgen-artifacts.lock)
+
+```bash
+python3 -B benchmarks/cooking_load.py \
+  --java /ruta/java25/bin/java \
+  --fabric-template /ruta/plantilla-fabric \
+  --pumpkin-template /ruta/plantilla-pumpkin \
+  --launcher /ruta/release/pumpkin-hybrid-compat \
+  --host /ruta/release/cooking-pot-world-test \
+  --mod-directory /ruta/jar-original \
+  --cpus 0,1,2,3 --rounds 3 --settle 6 --seconds 10 \
+  --work /ruta/nueva/hornos > cooking-load.jsonl
+```
+
+La plantilla Fabric incluye el servidor 26.3, Fabric Loader, Fabric API y la EULA aceptada para el ensayo. La plantilla Pumpkin aporta `pumpkin.toml` y el JAR original de SimpleJoinMessages en `plugins/`. El banco prepara la caché en un primer arranque. El directorio de trabajo guarda los mundos, los logs y las copias de los JAR usados. La primera línea del JSON indica la afinidad, la ventana y los SHA-256 del lanzador y el host.
+
+### Resultados del 20 de noviembre de 2026
+
+Tres rondas alternadas en Linux 7.3.4-1-cachyos, con cuatro núcleos físicos de un Intel Core i7-9750H, seis segundos de estabilización y diez de muestreo. Pumpkin se compiló en `release` con Rust 1.100.0. Fabric Loader 0.20.1 se ejecutó con Temurin 25.0.5+8, 384 MiB de heap inicial y 1.200 MiB de máximo. Cada horno activo avanzó 204 ticks entre las dos lecturas, incluidos los comandos de cierre de la ventana. Cada pasada activa verificó 52.224 ticks de cocción. Las celdas muestran las medianas de las tres rondas.
+
+| Motor | Hornos activos | Arranque (s) | RSS (MiB) | Pico RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fabric | 0 | 8,811 | 689,9 | 689,9 | 1,4 | 0,20 | 0,10 | 0,20 | 0,30 |
+| Fabric | 256 | 8,511 | 681,0 | 681,0 | 1,8 | 0,20 | 0,20 | 0,30 | 0,30 |
+| Pumpkin Hybrid | 0 | 0,101 | 130,1 | 130,1 | 0,7 | 0,17 | 0,17 | 0,22 | 0,24 |
+| Pumpkin Hybrid | 256 | 0,101 | 125,2 | 125,2 | 3,5 | 0,57 | 0,55 | 0,78 | 0,86 |
+
+Con 256 hornos activos, Pumpkin usó un 81,6 % menos de memoria residente y cerca del doble de CPU. La mediana del incremento de CPU en las parejas control y carga fue de 2,8 puntos porcentuales de un núcleo en Pumpkin y 0,3 en Fabric. Los dos servidores se mantuvieron en el ritmo de 20 TPS durante este escenario. El banco mide el proceso completo. El coste de cada etapa del tick y la carga con jugadores quedan por aislar.
+
+SHA-256 del host `fe77c8c864f0a1b124ba9cedf9c17595f5476d079da170fc2d441a6d0d64a695` y del lanzador `d6441ee6d59016d1d313027a37acfd09182610f89850e495b9ec4e774f6ed483`.
