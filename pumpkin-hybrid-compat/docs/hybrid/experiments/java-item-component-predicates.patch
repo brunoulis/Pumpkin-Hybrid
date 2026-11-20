@@ -1,0 +1,484 @@
+diff --git a/crates/pumpkin-command/src/argument_types/item.rs b/crates/pumpkin-command/src/argument_types/item.rs
+--- a/crates/pumpkin-command/src/argument_types/item.rs
++++ b/crates/pumpkin-command/src/argument_types/item.rs
+@@ -58,17 +58,7 @@
+             reader.skip_whitespace();
+             reader.expect('=')?;
+             reader.skip_whitespace();
+-            let start = reader.cursor();
+-            let tag = SnbtParser::parse_for_commands(reader)?;
+-            let end = reader.cursor();
+-            let value = read_data(component, &tag).ok_or_else(|| {
+-                reader.set_cursor(start);
+-                ERROR_MALFORMED_COMPONENT.create(
+-                    reader,
+-                    TextComponent::text(component.to_name()),
+-                    TextComponent::text(reader.string()[start..end].to_string()),
+-                )
+-            })?;
++            let value = read_component_value(reader, component)?;
+             patch.push((component, Some(value)));
+         }
+         reader.skip_whitespace();
+@@ -85,7 +75,9 @@
+     Ok(patch)
+ }
+ 
+-fn read_component_type(reader: &mut StringReader) -> Result<DataComponent, CommandSyntaxError> {
++pub(super) fn read_component_type(
++    reader: &mut StringReader,
++) -> Result<DataComponent, CommandSyntaxError> {
+     if !reader.can_read_char() {
+         return Err(ERROR_EXPECTED_COMPONENT.create(reader));
+     }
+@@ -94,6 +86,23 @@
+     DataComponent::try_from_name(&id.to_string()).ok_or_else(|| {
+         reader.set_cursor(start);
+         ERROR_UNKNOWN_COMPONENT.create(reader, TextComponent::text(id.to_string()))
++    })
++}
++
++pub(super) fn read_component_value(
++    reader: &mut StringReader,
++    component: DataComponent,
++) -> Result<Box<dyn DataComponentImpl>, CommandSyntaxError> {
++    let start = reader.cursor();
++    let tag = SnbtParser::parse_for_commands(reader)?;
++    let end = reader.cursor();
++    read_data(component, &tag).ok_or_else(|| {
++        reader.set_cursor(start);
++        ERROR_MALFORMED_COMPONENT.create(
++            reader,
++            TextComponent::text(component.to_name()),
++            TextComponent::text(reader.string()[start..end].to_string()),
++        )
+     })
+ }
+ 
+diff --git a/crates/pumpkin-command/src/argument_types/item_predicate.rs b/crates/pumpkin-command/src/argument_types/item_predicate.rs
+--- a/crates/pumpkin-command/src/argument_types/item_predicate.rs
++++ b/crates/pumpkin-command/src/argument_types/item_predicate.rs
+@@ -1,13 +1,19 @@
++use pumpkin_data::data_component::DataComponent;
++use pumpkin_data::data_component_impl::{CustomDataImpl, DataComponentImpl};
+ use pumpkin_data::item::Item;
+ use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::tag::{RegistryKey, get_tag_ids};
+ use pumpkin_data::translation;
++use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+ use pumpkin_util::text::TextComponent;
+ 
+ use crate::argument_types::argument_type::{ArgumentType, JavaClientArgumentType};
++use crate::argument_types::item::{read_component_type, read_component_value};
++use crate::argument_types::nbt_path::compare_nbt_compounds;
+ use crate::context::command_context::CommandContext;
+ use crate::errors::command_syntax_error::CommandSyntaxError;
+ use crate::errors::error_types::CommandErrorType;
++use crate::snbt::SnbtParser;
+ use crate::string_reader::StringReader;
+ use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+ 
+@@ -40,21 +46,87 @@
+ }
+ 
+ pub struct ItemPredicateArgumentType;
+-pub struct PlainItemPredicateArgumentType;
+-
+-impl<S: crate::source::CommandSource> ArgumentType<S> for PlainItemPredicateArgumentType {
+-    type Item = ItemPredicate;
+-
+-    fn parse(&self, reader: &mut StringReader) -> Result<ItemPredicate, CommandSyntaxError> {
+-        let start = reader.cursor();
+-        let parsed = <ItemPredicateArgumentType as ArgumentType<S>>::parse(
+-            &ItemPredicateArgumentType,
+-            reader,
+-        )?;
+-        if reader.string()[start..reader.cursor()].contains(['[', '{']) {
+-            return Err(UNSUPPORTED_ITEM_COMPONENTS.create(reader));
+-        }
+-        Ok(parsed)
++pub struct ComponentItemPredicateArgumentType;
++
++pub struct ComponentItemPredicate {
++    item: ItemPredicate,
++    clauses: Vec<Vec<ComponentTest>>,
++}
++
++struct ComponentTest {
++    negate: bool,
++    check: ComponentCheck,
++}
++
++enum ComponentCheck {
++    Present(DataComponent),
++    Exact(DataComponent, Box<dyn DataComponentImpl>),
++    CustomData(NbtCompound),
++}
++
++impl ComponentItemPredicate {
++    #[must_use]
++    pub fn test(&self, stack: &ItemStack) -> bool {
++        !stack.is_empty()
++            && self.item.test(stack)
++            && self.clauses.iter().all(|clause| {
++                clause
++                    .iter()
++                    .any(|test| test.check.matches(stack) != test.negate)
++            })
++    }
++}
++
++impl ComponentCheck {
++    fn matches(&self, stack: &ItemStack) -> bool {
++        match self {
++            Self::Present(component) => stack.has_data_component(*component),
++            Self::Exact(component, value) => stack
++                .get_data_component_by_id(*component)
++                .is_some_and(|actual| actual.equal(value.as_ref())),
++            Self::CustomData(expected) => stack.get_data_component::<CustomDataImpl>().map_or_else(
++                || expected.child_tags.is_empty(),
++                |data| compare_nbt_compounds(expected, &data.data),
++            ),
++        }
++    }
++}
++
++impl<S: crate::source::CommandSource> ArgumentType<S> for ComponentItemPredicateArgumentType {
++    type Item = ComponentItemPredicate;
++
++    fn parse(
++        &self,
++        reader: &mut StringReader,
++    ) -> Result<ComponentItemPredicate, CommandSyntaxError> {
++        let item = read_item_or_tag(reader)?;
++        let mut clauses = Vec::new();
++        let after_item = reader.cursor();
++        reader.skip_whitespace();
++        if reader.peek() == Some('[') {
++            reader.skip();
++            reader.skip_whitespace();
++            if reader.peek() != Some(']') {
++                let mut alternatives = Vec::new();
++                loop {
++                    alternatives.push(read_component_test(reader)?);
++                    reader.skip_whitespace();
++                    if reader.peek() == Some('|') {
++                        reader.skip();
++                        continue;
++                    }
++                    clauses.push(std::mem::take(&mut alternatives));
++                    if reader.peek() != Some(',') {
++                        break;
++                    }
++                    reader.skip();
++                }
++            }
++            reader.expect(']')?;
++        } else {
++            reader.set_cursor(after_item);
++        }
++        Ok(ComponentItemPredicate { item, clauses })
+     }
+ 
+     fn client_side_parser(&self) -> JavaClientArgumentType {
+@@ -62,84 +134,94 @@
+     }
+ }
+ 
+-static UNSUPPORTED_ITEM_COMPONENTS: crate::errors::error_types::LiteralCommandErrorType =
++static UNSUPPORTED_SUBPREDICATE: crate::errors::error_types::LiteralCommandErrorType =
+     crate::errors::error_types::LiteralCommandErrorType::new(
+-        "Item component predicates are unsupported",
++        "Unsupported item component sub-predicate",
+     );
++
++static EXPECTED_CUSTOM_DATA: crate::errors::error_types::LiteralCommandErrorType =
++    crate::errors::error_types::LiteralCommandErrorType::new(
++        "Expected a compound for minecraft:custom_data",
++    );
++
++fn read_component_test(reader: &mut StringReader) -> Result<ComponentTest, CommandSyntaxError> {
++    reader.skip_whitespace();
++    let negate = reader.peek() == Some('!');
++    if negate {
++        reader.skip();
++        reader.skip_whitespace();
++    }
++    let component = read_component_type(reader)?;
++    reader.skip_whitespace();
++    let check = match reader.peek() {
++        Some('=') => {
++            reader.skip();
++            reader.skip_whitespace();
++            ComponentCheck::Exact(component, read_component_value(reader, component)?)
++        }
++        Some('~') => {
++            if component != DataComponent::CustomData {
++                return Err(UNSUPPORTED_SUBPREDICATE.create(reader));
++            }
++            reader.skip();
++            reader.skip_whitespace();
++            let NbtTag::Compound(data) = SnbtParser::parse_for_commands(reader)? else {
++                return Err(EXPECTED_CUSTOM_DATA.create(reader));
++            };
++            ComponentCheck::CustomData(data)
++        }
++        _ => ComponentCheck::Present(component),
++    };
++    Ok(ComponentTest { negate, check })
++}
++
++fn read_item_or_tag(reader: &mut StringReader) -> Result<ItemPredicate, CommandSyntaxError> {
++    if reader.peek() == Some('*') {
++        reader.skip();
++        return Ok(ItemPredicate::Any);
++    }
++    let is_tag = reader.peek() == Some('#');
++    if is_tag {
++        reader.skip();
++    }
++    let start = reader.cursor();
++    while reader
++        .peek()
++        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '/' | '.' | '-'))
++    {
++        reader.skip();
++    }
++    let id = &reader.string()[start..reader.cursor()];
++    let normalized;
++    let id = if id.contains(':') {
++        id
++    } else {
++        normalized = format!("minecraft:{id}");
++        &normalized
++    };
++    let stripped = id.strip_prefix("minecraft:").unwrap_or(id);
++    if is_tag {
++        get_tag_ids(RegistryKey::Item, id)
++            .or_else(|| get_tag_ids(RegistryKey::Item, stripped))
++            .map(|items| ItemPredicate::Tag(items.to_vec()))
++            .ok_or_else(|| ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(id.to_owned())))
++    } else {
++        Item::from_registry_key(id)
++            .or_else(|| Item::from_registry_key(stripped))
++            .map(ItemPredicate::Item)
++            .ok_or_else(|| ERROR_UNKNOWN_ITEM.create(reader, TextComponent::text(id.to_owned())))
++    }
++}
+ 
+ impl<S: crate::source::CommandSource> ArgumentType<S> for ItemPredicateArgumentType {
+     type Item = ItemPredicate;
+ 
+     fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
+-        if reader.peek() == Some('#') {
+-            reader.skip();
+-            let start = reader.cursor();
+-            while let Some(c) = reader.peek() {
+-                if c.is_alphanumeric() || c == '_' || c == ':' || c == '/' || c == '.' || c == '-' {
+-                    reader.skip();
+-                } else {
+-                    break;
+-                }
+-            }
+-            let tag_str = &reader.string()[start..reader.cursor()];
+-            let normalized = if tag_str.contains(':') {
+-                tag_str.to_string()
+-            } else {
+-                format!("minecraft:{tag_str}")
+-            };
+-            let stripped = normalized.strip_prefix("minecraft:").unwrap_or(&normalized);
+-
+-            let tag_ids = get_tag_ids(RegistryKey::Item, &normalized)
+-                .or_else(|| get_tag_ids(RegistryKey::Item, stripped));
+-
+-            let items = match tag_ids {
+-                Some(ids) => ids.to_vec(),
+-                None => {
+-                    return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
+-                }
+-            };
+-
++        let item = read_item_or_tag(reader)?;
++        if !matches!(item, ItemPredicate::Any) {
+             skip_components_and_nbt(reader);
+-
+-            Ok(ItemPredicate::Tag(items))
+-        } else {
+-            let start = reader.cursor();
+-            while let Some(c) = reader.peek() {
+-                if c.is_alphanumeric()
+-                    || c == '_'
+-                    || c == ':'
+-                    || c == '/'
+-                    || c == '.'
+-                    || c == '-'
+-                    || c == '*'
+-                {
+-                    reader.skip();
+-                } else {
+-                    break;
+-                }
+-            }
+-            let item_str = &reader.string()[start..reader.cursor()];
+-            if item_str == "*" {
+-                return Ok(ItemPredicate::Any);
+-            }
+-
+-            let normalized = if item_str.contains(':') {
+-                item_str.to_string()
+-            } else {
+-                format!("minecraft:{item_str}")
+-            };
+-            let stripped = normalized.strip_prefix("minecraft:").unwrap_or(&normalized);
+-
+-            let item = Item::from_registry_key(&normalized)
+-                .or_else(|| Item::from_registry_key(stripped))
+-                .ok_or_else(|| {
+-                    ERROR_UNKNOWN_ITEM.create(reader, TextComponent::text(normalized))
+-                })?;
+-
+-            skip_components_and_nbt(reader);
+-
+-            Ok(ItemPredicate::Item(item))
+-        }
++        }
++        Ok(item)
+     }
+ 
+     fn client_side_parser(&self) -> JavaClientArgumentType {
+@@ -197,3 +279,58 @@
+         Ok(context.get_argument::<ItemPredicate>(name)?.clone())
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::argument_types::item::ItemStackArgumentType;
++    use crate::source::DummySource;
++
++    fn parse(input: &str) -> Result<ComponentItemPredicate, CommandSyntaxError> {
++        <ComponentItemPredicateArgumentType as ArgumentType<DummySource>>::parse(
++            &ComponentItemPredicateArgumentType,
++            &mut StringReader::new(input),
++        )
++    }
++
++    #[test]
++    fn matches_effective_components_and_nbt_subsets() {
++        let stack = <ItemStackArgumentType as ArgumentType<DummySource>>::parse(
++            &ItemStackArgumentType,
++            &mut StringReader::new(
++                r#"minecraft:diamond[item_name="Gem",custom_data={record:{ids:[1,2],other:"retained"}}]"#,
++            ),
++        ).unwrap();
++
++        let cases = [
++            (
++                r#"diamond [item_name="Other"|custom_data~{record:{ids:[2]}},!unbreakable]"#,
++                true,
++            ),
++            ("diamond[custom_data={record:{ids:[1,2]}}]", false),
++            ("diamond[!custom_data~{record:{ids:[2]}}]", false),
++            ("diamond[max_stack_size]", true),
++            ("stick[custom_data~{}]", false),
++        ];
++        for (input, expected) in cases {
++            assert_eq!(parse(input).unwrap().test(&stack), expected, "{input}");
++        }
++        let plain = ItemStack::new(1, &Item::DIAMOND);
++        assert!(parse("*[custom_data~{}]").unwrap().test(&plain));
++        assert!(!parse("*[custom_data~{id:0}]").unwrap().test(&plain));
++        assert!(!parse("*[!custom_data~{}]").unwrap().test(&plain));
++    }
++
++    #[test]
++    fn rejects_unimplemented_or_malformed_predicates() {
++        for invalid in [
++            "*[damage~{min:1}]",
++            "*[custom_data~7]",
++            "*[custom_data|]",
++            "*[custom_data,]",
++            "*[custom_data~{id:1}",
++        ] {
++            assert!(parse(invalid).is_err(), "{invalid}");
++        }
++    }
++}
+diff --git a/crates/pumpkin-command/src/argument_types/nbt_path.rs b/crates/pumpkin-command/src/argument_types/nbt_path.rs
+--- a/crates/pumpkin-command/src/argument_types/nbt_path.rs
++++ b/crates/pumpkin-command/src/argument_types/nbt_path.rs
+@@ -85,17 +85,7 @@
+     }
+     match (pattern, target) {
+         (NbtTag::Compound(pattern_compound), NbtTag::Compound(target_compound)) => {
+-            for (key, pattern_value) in &pattern_compound.child_tags {
+-                match target_compound.child_tags.get(key) {
+-                    Some(target_value) => {
+-                        if !compare_nbt(pattern_value, target_value) {
+-                            return false;
+-                        }
+-                    }
+-                    None => return false,
+-                }
+-            }
+-            true
++            compare_nbt_compounds(pattern_compound, target_compound)
+         }
+         (NbtTag::List(pattern_list), NbtTag::List(target_list)) => {
+             if pattern_list.is_empty() {
+@@ -120,6 +110,15 @@
+         }
+         _ => pattern == target,
+     }
++}
++
++pub(super) fn compare_nbt_compounds(pattern: &NbtCompound, target: &NbtCompound) -> bool {
++    pattern.child_tags.iter().all(|(key, value)| {
++        target
++            .child_tags
++            .get(key)
++            .is_some_and(|actual| compare_nbt(value, actual))
++    })
+ }
+ 
+ #[derive(Clone, Debug, PartialEq)]
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -28,7 +28,7 @@
+ use crate::command::argument_types::entity_anchor::{EntityAnchorArgumentType, EntityAnchorExt};
+ use crate::command::argument_types::identifier::IdentifierArgumentType;
+ use crate::command::argument_types::item_predicate::{
+-    ItemPredicate, PlainItemPredicateArgumentType,
++    ComponentItemPredicate, ComponentItemPredicateArgumentType,
+ };
+ use crate::command::argument_types::nbt_path::{NbtPath, NbtPathArgumentType};
+ use crate::command::argument_types::objective::{ObjectiveArgumentType, criterion_is_read_only};
+@@ -633,7 +633,7 @@
+ fn count_entity_items(context: &CommandContext) -> Result<Option<i32>, CommandSyntaxError> {
+     let entities = EntityArgumentType::get_optional_entities(context, "entities")?;
+     let slots = SlotsArgumentType::get(context, "slots")?;
+-    let predicate = context.get_argument::<ItemPredicate>("item_predicate")?;
++    let predicate = context.get_argument::<ComponentItemPredicate>("item_predicate")?;
+     let count: i32 = entities
+         .iter()
+         .flat_map(|entity| {
+@@ -641,7 +641,7 @@
+                 .iter()
+                 .filter_map(|&slot| entity_item(entity.as_ref(), slot))
+         })
+-        .filter(|stack| !stack.is_empty() && predicate.test(stack))
++        .filter(|stack| predicate.test(stack))
+         .map(|stack| i32::from(stack.item_count))
+         .sum();
+     Ok((count != 0).then_some(count))
+@@ -656,7 +656,7 @@
+                     ClientParsed::new(SlotsArgumentType, JavaClientArgumentType::SlotSource),
+                 )
+                 .then(
+-                    argument("item_predicate", PlainItemPredicateArgumentType)
++                    argument("item_predicate", ComponentItemPredicateArgumentType)
+                         .fork(
+                             Redirection::Root,
+                             RedirectModifier::Custom(Arc::new(move |context| {

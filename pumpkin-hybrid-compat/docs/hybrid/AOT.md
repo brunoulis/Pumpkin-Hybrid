@@ -1460,7 +1460,15 @@ El host carga las funciones de Hat Datapack 1.0 desde `mods/` y ejecuta sus etiq
 
 Un cliente Fabric 26.3 ejecutó `/trigger hat` en Fabric y Pumpkin. Los siete diamantes de la mano aparecieron en la cabeza con el nombre `Test Hat`. Con la cabeza ocupada, el mismo comando mostró el mensaje del JAR y conservó tres esmeraldas en la mano. Después de reiniciar, el cliente recuperó ambas pilas y pudo ponerse las esmeraldas al liberar la ranura. El JAR se descubrió en Pumpkin aunque se renombró a `renamed.jar`. SimpleJoinMessages coexistió con el datapack y reutilizó su módulo nativo en el reinicio con `PATH` vacío y sin JVM.
 
-El recuento admite nombres o rangos de ranuras y predicados por ítem, etiqueta o comodín. Cada copia toma una ranura de una entidad como origen. Quedan los selectores compuestos de ranuras, los inventarios de bloques y los predicados por componentes.
+El recuento admite nombres o rangos de ranuras y predicados por ítem, etiqueta o comodín. Cada copia toma una ranura de una entidad como origen. Quedan los selectores compuestos de ranuras y los inventarios de bloques.
+
+## Predicados de componentes en comandos de inventario
+
+El [parche del host](experiments/java-item-component-predicates.patch) evalúa presencia, negación, igualdad mediante los códecs de Pumpkin y coincidencia parcial de `custom_data`. Una coma exige ambos grupos y `|` admite cualquiera de las alternativas. El acceso consulta los componentes efectivos de la pila, incluidas las ausencias explícitas y los valores por defecto. La comparación parcial recorre el NBT por referencia y considera vacío el `custom_data` ausente.
+
+La prueba tomó el predicado del casco de The Ruined Dimension 1 y el nombre `Hover Boots` de The Dreaming Realm 1.4.1 directamente de las funciones de sus JAR. Se ejecutaron como comandos en Fabric 26.3 y Pumpkin, con objetos equipados en un cliente Fabric. También se comprobaron NBT anidado, nombres y datos distintos, presencia, ausencia, combinaciones y el recuento de tres objetos en `armor.*`. Tras reiniciar, ambos servidores repitieron el resultado con el inventario guardado. Pumpkin ejecutó Hat Datapack y SimpleJoinMessages en esa instancia y reutilizó el módulo del plugin sin JVM. [The Ruined Dimension](https://modrinth.com/datapack/the-ruined-dimension/version/XLA1ojTA) · [The Dreaming Realm](https://modrinth.com/datapack/the-dreaming-realm/version/E84jRMEZ)
+
+La prueba usa solo los predicados de los dos JAR de dimensiones. Siguen pendientes sus demás recursos. La igualdad de nombres cubre el texto que representa el códec actual de Pumpkin. Quedan los nombres con formato y otros subpredicados `~`.
 
 ## Marcadores de estadísticas de JARs Fabric
 
