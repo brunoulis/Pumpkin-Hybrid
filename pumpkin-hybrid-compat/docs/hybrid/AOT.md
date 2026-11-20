@@ -1399,6 +1399,16 @@ En un JAR de ensayo, Fabric 26.3 y Pumpkin dejaron pendiente el avance cuando el
 
 El análisis del JAR íntegro de Aria Backrooms admite ahora los criterios de `black_sludge.json` y `paranoia_hotspot.json`. Se detiene en `data/backrooms/advancement/reset_repair_cost.json`, cuyo criterio de inventario solo especifica el filtro de bioma. [Versiones y hashes](../../worldgen-artifacts.lock)
 
+### Avances al cambiar el inventario sin filtro de objetos
+
+El lector acepta `minecraft:inventory_changed` sin `conditions`, sin `items` o con una lista vacía. El evento de inventario existente en Pumpkin sigue controlando el momento de la concesión y aplica los demás filtros, como la ubicación del jugador.
+
+Un JAR de ensayo conservó el avance original `backrooms:reset_repair_cost` y usó una función de marcador para observar su ejecución. Fabric 26.3 y Pumpkin completaron los criterios sin filtro al recibir papel. El avance original siguió pendiente al cambiar el inventario fuera del bioma permitido y al entrar en el bioma. Recibir un palo dentro del bioma lo concedió una vez. Un avance de ensayo con el mismo filtro revocó su propia concesión y volvió a dispararse al vaciar el inventario. Tras reiniciar se conservaron el avance original y los contadores de ambas funciones. Pumpkin ejecutó SimpleJoinMessages sin JVM en los dos arranques.
+
+El análisis del JAR íntegro supera `reset_repair_cost.json` y alcanza `data/backrooms/advancement/use_check/bed.json`, cuyo disparador es `minecraft:slept_in_bed`. La función original que modifica el componente de coste de reparación queda pendiente en el host nativo. [Versiones y hashes](../../worldgen-artifacts.lock)
+
+En la referencia Fabric con el JAR íntegro, un pico conservó el coste de reparación de 9 en el Overworld. En `backrooms:level_0`, dos picos con costes iniciales de 9 y 13 quedaron con coste 0. La función original aplica el modificador de ítems y revoca el avance al terminar para que pueda dispararse de nuevo.
+
 ## Avances que desbloquean recetas desde JARs Fabric
 
 El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)

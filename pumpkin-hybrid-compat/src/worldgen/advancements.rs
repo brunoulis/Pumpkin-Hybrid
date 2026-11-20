@@ -99,7 +99,10 @@ pub enum Criterion {
         conditions: TickConditions,
     },
     #[serde(rename = "minecraft:inventory_changed", alias = "inventory_changed")]
-    InventoryChanged { conditions: InventoryConditions },
+    InventoryChanged {
+        #[serde(default)]
+        conditions: InventoryConditions,
+    },
     #[serde(rename = "minecraft:recipe_unlocked", alias = "recipe_unlocked")]
     RecipeUnlocked { conditions: RecipeConditions },
     #[serde(
@@ -109,9 +112,10 @@ pub enum Criterion {
     PlayerGeneratesContainerLoot { conditions: ContainerLootConditions },
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InventoryConditions {
+    #[serde(default)]
     pub items: Vec<InventoryItem>,
     pub player: Option<PlayerLocationCheck>,
 }
@@ -652,8 +656,7 @@ impl FabricAdvancement {
                     }
                 }
                 Criterion::InventoryChanged { conditions }
-                    if conditions.items.is_empty()
-                        || !conditions.items.iter().all(InventoryItem::valid) =>
+                    if !conditions.items.iter().all(InventoryItem::valid) =>
                 {
                     return Err(format!("criteria.{name}: filtro de inventario inválido").into());
                 }
@@ -1025,6 +1028,27 @@ mod tests {
             r#""trigger": "minecraft:tick", "conditions": {"player": {}}"#,
         );
         assert!(serde_json::from_str::<FabricAdvancement>(&filtered_tick).is_err());
+    }
+
+    #[test]
+    fn accepts_inventory_changes_without_item_filters() {
+        for conditions in [
+            "",
+            r#","conditions":{}"#,
+            r#","conditions":{"items":[]}"#,
+            r##","conditions":{"player":{"type":"minecraft:location_check",
+               "predicate":{"biomes":"#example:rooms"}}}"##,
+        ] {
+            let input = format!(
+                r#"{{"criteria":{{"event":{{"trigger":"minecraft:inventory_changed"{conditions}}}}}}}"#
+            );
+            let advancement: FabricAdvancement = serde_json::from_str(&input).unwrap();
+            advancement.validate().unwrap();
+            let Criterion::InventoryChanged { conditions } = &advancement.criteria["event"] else {
+                panic!("expected an inventory criterion");
+            };
+            assert!(conditions.items.is_empty());
+        }
     }
 
     #[test]
