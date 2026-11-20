@@ -34,7 +34,9 @@ use pumpkin_core::block::entities::{
     BlockEntity, DynamicBlockEntityRegistration, register_dynamic_block_entities,
 };
 use pumpkin_core::data::VanillaData;
-use pumpkin_core::data::datapack::{BuiltinDatapack, DatapackManager};
+use pumpkin_core::data::datapack::{
+    BuiltinDatapack, DatapackManager, recipe_loader::parse_builtin_crafting_recipe,
+};
 use pumpkin_core::server::Server;
 use pumpkin_core::world::{BlockFlags, World};
 use pumpkin_data::Block;
@@ -50,7 +52,7 @@ use pumpkin_nbt::{NbtCompound, tag::NbtTag};
 use pumpkin_util::loot_table::{LootEnchantmentOptions, parser::parse_loot_table_checked};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_world::generation::structure::template::StructureTemplate;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -576,6 +578,7 @@ async fn run() -> Result<()> {
     let mut biome_jars = Vec::new();
     let mut carver_jars = Vec::new();
     let mut loot_tables = HashMap::new();
+    let mut recipes = BTreeMap::new();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -636,6 +639,14 @@ async fn run() -> Result<()> {
             })?;
             if loot_tables.insert(id.clone(), Arc::new(table)).is_some() {
                 return Err(format!("{}: loot_table {id} duplicada", jar.display()).into());
+            }
+        }
+        for (id, definition) in worldgen.recipes {
+            if recipes
+                .insert(id.clone(), (jar.clone(), definition))
+                .is_some()
+            {
+                return Err(format!("{}: recipe {id} duplicada", jar.display()).into());
             }
         }
         custom_dimensions.extend(worldgen.dimensions);
@@ -710,6 +721,20 @@ async fn run() -> Result<()> {
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
+    let crafting_recipes = recipes
+        .into_iter()
+        .map(|(id, (jar, definition))| {
+            parse_builtin_crafting_recipe(id.clone(), &definition).ok_or_else(|| {
+                format!(
+                    "{}: recipe {id} fuera del contrato de fabricación",
+                    jar.display()
+                )
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if !crafting_recipes.is_empty() {
+        println!("Recetas Fabric: {}", crafting_recipes.len());
+    }
     let processor_lists = jigsaw::processors(processor_jars)?;
     let template_pools = jigsaw::pools(pool_jars, &structure_templates, &processor_lists)?;
     let placed_features = placed_features::install(feature_overrides, &structure_templates)?;
@@ -770,6 +795,7 @@ async fn run() -> Result<()> {
                 saved_biomes,
                 saved_structure_sets,
                 datapacks: DatapackManager::with_builtin(BuiltinDatapack {
+                    crafting_recipes,
                     functions: functions
                         .bodies
                         .into_iter()

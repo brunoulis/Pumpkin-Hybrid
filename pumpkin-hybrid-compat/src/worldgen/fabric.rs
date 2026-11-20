@@ -52,6 +52,31 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn recognizes_an_archive_with_only_a_crafting_recipe() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("renamed.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        jar.start_file("fabric.mod.json", options).unwrap();
+        jar.write_all(br#"{"schemaVersion":1,"id":"recipe_example","version":"1"}"#)
+            .unwrap();
+        jar.start_file("data/example/recipe/equipment/boots.json", options)
+            .unwrap();
+        jar.write_all(
+            br#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:feather","minecraft:netherite_boots"],"result":{"id":"minecraft:netherite_boots","components":{"minecraft:item_name":"Hover Boots"}}}"#,
+        )
+        .unwrap();
+        jar.finish().unwrap();
+
+        let worldgen = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(worldgen.recipes.len(), 1);
+        assert_eq!(
+            worldgen.recipes["example:equipment/boots"]["result"]["components"]["minecraft:item_name"],
+            "Hover Boots"
+        );
+    }
+
+    #[test]
     fn reads_chest_loot_tables_and_checks_their_context() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("loot.jar");
@@ -423,6 +448,7 @@ pub struct FabricWorldgen {
     pub biomes: Vec<FabricBiome>,
     pub carvers: BTreeMap<String, FabricCarver>,
     pub loot_tables: BTreeMap<String, Value>,
+    pub recipes: BTreeMap<String, Value>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
     pub structures: BTreeMap<String, FabricStructure>,
@@ -724,6 +750,7 @@ fn worldgen_entry(name: &str) -> bool {
         || resource_name(name, "structure/", ".nbt").is_some()
         || worldgen_resource_name(name, "advancement/").is_some()
         || loot_table_name(name).is_some()
+        || worldgen_resource_name(name, "recipe/").is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/carver/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -863,6 +890,17 @@ pub(crate) fn read_fabric_worldgen(
             result
                 .loot_tables
                 .insert(format!("{namespace}:{key}"), table);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "recipe/") {
+            if namespace == "minecraft" {
+                return Err(
+                    format!("{physical}: se requiere una receta con namespace propio").into(),
+                );
+            }
+            result
+                .recipes
+                .insert(format!("{namespace}:{key}"), read_json(archive, &physical)?);
             continue;
         }
         for (prefix, registry) in [

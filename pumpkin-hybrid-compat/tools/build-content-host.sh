@@ -72,6 +72,9 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-player-abilities-
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-entity-item-commands.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-item-component-predicates.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-enchant-randomly-loot.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-crafting-recipes.patch"
+cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
+    -p pumpkin-codegen -- item >&2
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build "${build_options[@]}" --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 if [[ $# == 1 ]]; then

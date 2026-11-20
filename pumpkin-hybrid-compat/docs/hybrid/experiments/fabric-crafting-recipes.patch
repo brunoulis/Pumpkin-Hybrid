@@ -1,0 +1,951 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -85,6 +85,7 @@
+
+ #[derive(Default)]
+ pub struct BuiltinDatapack {
++    pub crafting_recipes: Vec<DynamicRecipe>,
+     pub functions: HashMap<String, Arc<[String]>>,
+     pub function_tags: HashMap<String, Vec<String>>,
+     pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
+@@ -306,6 +307,22 @@
+
+         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
+
++        let disk_recipe_ids: std::collections::HashSet<_> = all_recipes
++            .iter()
++            .filter_map(DynamicRecipe::recipe_id)
++            .collect();
++        let builtin = self
++            .builtin
++            .crafting_recipes
++            .iter()
++            .filter(|recipe| {
++                recipe
++                    .recipe_id()
++                    .is_some_and(|id| !disk_recipe_ids.contains(id))
++            })
++            .cloned()
++            .collect::<Vec<_>>();
++        all_recipes.extend(builtin);
+         recipe_manager.set_recipes(all_recipes);
+         *self
+             .loaded_packs
+diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+--- a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
++++ b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+@@ -1,4 +1,13 @@
++use std::borrow::Cow;
++use std::sync::Arc;
++
++use pumpkin_data::data_component::DataComponent;
++use pumpkin_data::item::Item;
++use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::recipes::RecipeCategoryTypes;
++use pumpkin_data::tag::{RegistryKey, get_tag_ids};
++use pumpkin_nbt::tag::NbtTag;
++use pumpkin_protocol::codec::item_stack_seralizer::ItemStackTemplateSerializer;
+ use pumpkin_protocol::codec::recipe::{
+     DynamicRecipe, OwnedBrewingRecipe, OwnedCookingRecipe, OwnedCookingRecipeType,
+     OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult, OwnedSmithingTransformRecipe,
+@@ -6,6 +15,8 @@
+ };
+ use serde_json::Value;
+
++use super::dynamic_registry_loader::json_to_nbt_tag;
++
+ pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<DynamicRecipe> {
+     let value: Value = serde_json::from_str(json_str).ok()?;
+     let recipe_id = format!("{namespace}:{name}");
+@@ -13,8 +24,12 @@
+     let recipe_type = raw_type.strip_prefix("minecraft:").unwrap_or(raw_type);
+
+     match recipe_type {
+-        "crafting_shaped" => parse_shaped(recipe_id, &value).map(DynamicRecipe::Crafting),
+-        "crafting_shapeless" => parse_shapeless(recipe_id, &value).map(DynamicRecipe::Crafting),
++        "crafting_shaped" => {
++            parse_shaped(recipe_id, &value, parse_result).map(DynamicRecipe::Crafting)
++        }
++        "crafting_shapeless" => {
++            parse_shapeless(recipe_id, &value, parse_result).map(DynamicRecipe::Crafting)
++        }
+         "crafting_transmute" => parse_transmute(recipe_id, &value).map(DynamicRecipe::Crafting),
+         "crafting_dye" => parse_dye(recipe_id, &value).map(DynamicRecipe::Crafting),
+         "crafting_decorated_pot" => {
+@@ -56,7 +71,10 @@
+
+ fn parse_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
+     match value {
+-        Value::String(s) => Some(OwnedRecipeIngredient::Simple(normalize_id(s))),
++        Value::String(s) => Some(match s.strip_prefix('#') {
++            Some(tag) => OwnedRecipeIngredient::Tagged(normalize_id(tag)),
++            None => OwnedRecipeIngredient::Simple(normalize_id(s)),
++        }),
+         Value::Object(map) => map
+             .get("tag")
+             .and_then(Value::as_str)
+@@ -90,6 +108,7 @@
+         Value::String(s) => Some(OwnedRecipeResult {
+             item_id: normalize_id(s),
+             count: 1,
++            stack: None,
+         }),
+         Value::Object(map) => {
+             let id = map
+@@ -104,10 +123,84 @@
+             Some(OwnedRecipeResult {
+                 item_id: normalize_id(id),
+                 count,
++                stack: None,
+             })
+         }
+         _ => None,
+     }
++}
++
++fn parse_crafting_result(value: &Value) -> Option<OwnedRecipeResult> {
++    let mut result = parse_result(value)?;
++    if let Some(components) = value.get("components") {
++        for key in components.as_object()?.keys() {
++            let component = DataComponent::try_from_name(key.strip_prefix('!').unwrap_or(key))?;
++            if !component.is_persistent() {
++                return None;
++            }
++        }
++        let NbtTag::Compound(mut tag) = json_to_nbt_tag(value) else {
++            return None;
++        };
++        tag.put_string("id", result.item_id.clone());
++        let stack = ItemStack::read_item_stack(&tag)?;
++        if stack.is_empty() || stack.item_count != result.count {
++            return None;
++        }
++        ItemStackTemplateSerializer(Cow::Borrowed(&stack))
++            .write(&mut std::io::sink())
++            .ok()?;
++        result.stack = Some(Arc::new(stack));
++    }
++    Some(result)
++}
++
++/// Builds a validated crafting recipe from a mod's data resource without staging it on disk.
++pub fn parse_builtin_crafting_recipe(id: String, value: &Value) -> Option<DynamicRecipe> {
++    let raw_type = value.get("type")?.as_str()?;
++    let crafting = match raw_type.strip_prefix("minecraft:").unwrap_or(raw_type) {
++        "crafting_shaped" => parse_shaped(id, value, parse_crafting_result)?,
++        "crafting_shapeless" => parse_shapeless(id, value, parse_crafting_result)?,
++        _ => return None,
++    };
++    let active_item = |id: &str| Item::from_registry_key(id).is_some_and(|item| item != &Item::AIR);
++    let valid_ingredient = |ingredient: &OwnedRecipeIngredient| match ingredient {
++        OwnedRecipeIngredient::Simple(id) => active_item(id),
++        OwnedRecipeIngredient::Tagged(id) => get_tag_ids(RegistryKey::Item, id).is_some(),
++        OwnedRecipeIngredient::OneOf(ids) => ids.iter().all(|id| active_item(id)),
++    };
++    let result = match &crafting {
++        OwnedCraftingRecipe::Shaped {
++            key,
++            pattern,
++            result,
++            ..
++        } => {
++            if !key
++                .iter()
++                .all(|(symbol, ingredient)| *symbol != ' ' && valid_ingredient(ingredient))
++                || !pattern.iter().flat_map(|row| row.chars()).all(|symbol| {
++                    symbol == ' ' || key.iter().any(|(candidate, _)| *candidate == symbol)
++                })
++            {
++                return None;
++            }
++            result
++        }
++        OwnedCraftingRecipe::Shapeless {
++            ingredients,
++            result,
++            ..
++        } => {
++            if !(1..=MAX_SIZE * MAX_SIZE).contains(&ingredients.len())
++                || !ingredients.iter().all(valid_ingredient)
++            {
++                return None;
++            }
++            result
++        }
++    };
++    (result.count > 0 && active_item(&result.item_id)).then_some(DynamicRecipe::Crafting(crafting))
+ }
+
+ fn parse_category(value: Option<&Value>) -> RecipeCategoryTypes {
+@@ -158,7 +251,11 @@
+     )
+ }
+
+-fn parse_shaped(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
++fn parse_shaped(
++    recipe_id: String,
++    value: &Value,
++    parse_output: fn(&Value) -> Option<OwnedRecipeResult>,
++) -> Option<OwnedCraftingRecipe> {
+     let pattern = value
+         .get("pattern")?
+         .as_array()?
+@@ -175,7 +272,7 @@
+         key.push((ch, ingredient));
+     }
+
+-    let result = parse_result(value.get("result")?)?;
++    let result = parse_output(value.get("result")?)?;
+     let category = parse_category(value.get("category"));
+     let group = value
+         .get("group")
+@@ -197,14 +294,18 @@
+     })
+ }
+
+-fn parse_shapeless(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
++fn parse_shapeless(
++    recipe_id: String,
++    value: &Value,
++    parse_output: fn(&Value) -> Option<OwnedRecipeResult>,
++) -> Option<OwnedCraftingRecipe> {
+     let ingredients_arr = value.get("ingredients")?.as_array()?;
+     let mut ingredients = Vec::new();
+     for ing_val in ingredients_arr {
+         ingredients.push(parse_ingredient(ing_val)?);
+     }
+
+-    let result = parse_result(value.get("result")?)?;
++    let result = parse_output(value.get("result")?)?;
+     let category = parse_category(value.get("category"));
+     let group = value
+         .get("group")
+@@ -293,6 +394,7 @@
+     let result = parse_result(value.get("result")?).unwrap_or(OwnedRecipeResult {
+         item_id: "minecraft:filled_map".to_string(),
+         count: 1,
++        stack: None,
+     });
+     Some(OwnedCraftingRecipe::Shapeless {
+         recipe_id: Some(recipe_id),
+@@ -412,6 +514,52 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn shapeless_result_keeps_item_components() {
++        let json = r##"{
++            "type":"minecraft:crafting_shapeless",
++            "ingredients":["minecraft:feather","minecraft:netherite_boots"],
++            "result":{"id":"minecraft:netherite_boots","components":{
++                "minecraft:item_name":"Hover Boots",
++                "minecraft:lore":["",{"text":"walk","color":"#8452ad"}],
++                "minecraft:attribute_modifiers":[{
++                    "type":"minecraft:safe_fall_distance","id":"848281","amount":5,
++                    "operation":"add_value","slot":"feet","display":{"type":"hidden"}
++                }]
++            }}
++        }"##;
++        use pumpkin_data::data_component_impl::{AttributeModifiersImpl, ItemNameImpl, LoreImpl};
++        let value = serde_json::from_str(json).unwrap();
++        let Some(DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless { result, .. })) =
++            parse_builtin_crafting_recipe("example:boots".to_owned(), &value)
++        else {
++            panic!("expected a shapeless equipment recipe");
++        };
++        let stack = result.to_item_stack().unwrap();
++        let persisted = ItemStack::read_item_stack(&stack.to_nbt().unwrap()).unwrap();
++        assert!(stack.are_items_and_components_equal(&persisted));
++        assert_eq!(
++            persisted.get_data_component::<ItemNameImpl>().unwrap().name,
++            "Hover Boots"
++        );
++        let lines = &persisted.get_data_component::<LoreImpl>().unwrap().lines;
++        assert_eq!(lines.len(), 2);
++        assert_eq!(lines[1].clone().get_text(), "walk");
++        let modifiers = &persisted
++            .get_data_component::<AttributeModifiersImpl>()
++            .unwrap()
++            .attribute_modifiers;
++        assert_eq!(modifiers[0].amount, 5.0);
++
++        let mut invalid_trim = value.clone();
++        invalid_trim["result"]["components"]["minecraft:trim"] =
++            serde_json::json!({"material":"example:unknown","pattern":"minecraft:flow"});
++        assert!(parse_builtin_crafting_recipe("example:boots".to_owned(), &invalid_trim).is_none());
++        let mut unknown = value;
++        unknown["result"]["components"]["example:unknown"] = Value::Bool(true);
++        assert!(parse_builtin_crafting_recipe("example:boots".to_owned(), &unknown).is_none());
++    }
+
+     #[test]
+     fn parse_shaped_recipe() {
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+--- a/crates/pumpkin-core/src/entity/passive/villager/mod.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+@@ -596,7 +596,13 @@
+             let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
+             stack.patch.push((
+                 DataComponent::ItemName,
+-                Some(ItemNameImpl { name: name.into() }.to_dyn()),
++                Some(
++                    ItemNameImpl {
++                        name: name.into(),
++                        component: None,
++                    }
++                    .to_dyn(),
++                ),
+             ));
+             stack
+         } else {
+diff --git a/crates/pumpkin-data/src/data_component_impl/basic.rs b/crates/pumpkin-data/src/data_component_impl/basic.rs
+--- a/crates/pumpkin-data/src/data_component_impl/basic.rs
++++ b/crates/pumpkin-data/src/data_component_impl/basic.rs
+@@ -112,14 +112,15 @@
+ }
+ impl CustomNameImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+-        data.extract_string().map(|name| Self {
+-            name: TextComponent::text(name.to_string()),
++        Some(Self {
++            name: TextComponent::try_from_nbt(data).ok()?,
+         })
+     }
+ }
+ impl DataComponentImpl for CustomNameImpl {
+     fn write_data(&self) -> NbtTag {
+-        NbtTag::String(self.name.clone().get_text().into())
++        self.name
++            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_2)
+     }
+     fn get_hash(&self) -> i32 {
+         get_str_hash(self.name.clone().get_text().as_str()) as i32
+@@ -130,24 +131,32 @@
+ #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+ pub struct ItemNameImpl {
+     pub name: Cow<'static, str>,
++    pub component: Option<TextComponent>,
+ }
+ impl ItemNameImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+-        let name = match data {
+-            NbtTag::String(name) => name.to_string(),
+-            NbtTag::Compound(component) => component
+-                .get_string("translate")
+-                .or_else(|| component.get_string("text"))?
+-                .to_owned(),
+-            _ => return None,
+-        };
++        if let NbtTag::Compound(tag) = data
++            && tag.child_tags.len() == 1
++            && let Some(name) = tag.get_string("translate")
++        {
++            return Some(Self {
++                name: Cow::Owned(name.to_owned()),
++                component: None,
++            });
++        }
++        let component = TextComponent::try_from_nbt(data).ok()?;
+         Some(Self {
+-            name: Cow::Owned(name),
++            name: Cow::Owned(component.clone().get_text()),
++            component: Some(component),
+         })
+     }
+ }
+ impl DataComponentImpl for ItemNameImpl {
+     fn write_data(&self) -> NbtTag {
++        if let Some(component) = &self.component {
++            return component
++                .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_2);
++        }
+         let mut component = NbtCompound::new();
+         component.put_string("translate", self.name.to_string());
+         NbtTag::Compound(component)
+@@ -192,9 +201,9 @@
+         Some(Self {
+             lines: lines
+                 .iter()
+-                .filter_map(NbtTag::extract_string)
+-                .map(|line| TextComponent::text(line.to_owned()))
+-                .collect(),
++                .map(TextComponent::try_from_nbt)
++                .collect::<Result<_, _>>()
++                .ok()?,
+         })
+     }
+ }
+@@ -203,7 +212,11 @@
+         NbtTag::List(
+             self.lines
+                 .iter()
+-                .map(|line| NbtTag::String(line.clone().get_text().into_boxed_str()))
++                .map(|line| {
++                    line.to_nbt_tag_for_version(
++                        &pumpkin_util::version::JavaMinecraftVersion::V_26_2,
++                    )
++                })
+                 .collect(),
+         )
+     }
+diff --git a/crates/pumpkin-data/src/data_component_impl/combat.rs b/crates/pumpkin-data/src/data_component_impl/combat.rs
+--- a/crates/pumpkin-data/src/data_component_impl/combat.rs
++++ b/crates/pumpkin-data/src/data_component_impl/combat.rs
+@@ -184,9 +184,12 @@
+             let type_name = comp.get_string("type")?;
+             let r#type = attribute_from_name(type_name)?;
+             let id = Cow::Owned(comp.get_string("id")?.to_string());
+-            let amount = comp
+-                .get_double("amount")
+-                .or_else(|| comp.get_float("amount").map(f64::from))?;
++            let amount = match comp.get("amount")? {
++                NbtTag::Double(amount) => *amount,
++                NbtTag::Long(amount) => *amount as f64,
++                NbtTag::Int(amount) => f64::from(*amount),
++                tag => f64::from(tag.as_numeric_float()?),
++            };
+             let operation = Operation::from_name(comp.get_string("operation")?)?;
+             let slot = comp
+                 .get_string("slot")
+diff --git a/crates/pumpkin-data/src/item_registry.rs b/crates/pumpkin-data/src/item_registry.rs
+--- a/crates/pumpkin-data/src/item_registry.rs
++++ b/crates/pumpkin-data/src/item_registry.rs
+@@ -267,6 +267,7 @@
+             DataComponent::ItemName,
+             ItemNameImpl {
+                 name: Cow::Owned(format!("item.{namespace}.{}", path.replace('/', "."))),
++                component: None,
+             }
+             .to_dyn(),
+         ));
+diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
+--- a/crates/pumpkin-data/src/item_stack/mod.rs
++++ b/crates/pumpkin-data/src/item_stack/mod.rs
+@@ -1341,6 +1341,7 @@
+             Some(
+                 ItemNameImpl {
+                     name: Cow::Borrowed("filled_map.mansion"),
++                    component: None,
+                 }
+                 .to_dyn(),
+             ),
+diff --git a/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs b/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs
+--- a/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/crafting/crafting_screen_handler.rs
+@@ -46,6 +46,7 @@
+ use pumpkin_data::statistic::StatisticCategory;
+ use pumpkin_data::tag;
+ use pumpkin_data::tag::Taggable;
++use pumpkin_protocol::codec::recipe::OwnedRecipeIngredient;
+ use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe};
+
+ /// The result slot in a crafting screen.
+@@ -89,7 +90,7 @@
+     #[must_use]
+     pub fn from_stack(stack: ItemStack, remaining_items: Option<Vec<Option<ItemStack>>>) -> Self {
+         Self {
+-            item_id: format!("minecraft:{}", stack.item.registry_key),
++            item_id: stack.item.resource_location().into_owned(),
+             count: stack.item_count,
+             pot_decorations: None,
+             components: &[],
+@@ -702,6 +703,37 @@
+         }
+     }
+     true
++}
++
++// Each occupied slot needs a distinct ingredient. Reassign an earlier match when an
++// ingredient accepts more than one of the supplied items.
++fn shapeless_matches(items: &[&Item], ingredients: &[OwnedRecipeIngredient]) -> bool {
++    fn assign(
++        slot: usize,
++        items: &[&Item],
++        ingredients: &[OwnedRecipeIngredient],
++        slots: &mut [Option<usize>; 9],
++        visited: &mut u16,
++    ) -> bool {
++        for (index, ingredient) in ingredients.iter().enumerate() {
++            let bit = 1 << index;
++            if *visited & bit != 0 || !ingredient.match_item(items[slot]) {
++                continue;
++            }
++            *visited |= bit;
++            if slots[index].is_none_or(|other| assign(other, items, ingredients, slots, visited)) {
++                slots[index] = Some(slot);
++                return true;
++            }
++        }
++        false
++    }
++
++    if items.len() != ingredients.len() || ingredients.len() > 9 {
++        return false;
++    }
++    let mut slots = [None; 9];
++    (0..items.len()).all(|slot| assign(slot, items, ingredients, &mut slots, &mut 0))
+ }
+
+ /// Checks if a crafting recipe matches the current inventory state.
+@@ -925,79 +957,54 @@
+             result,
+             ..
+         }) => {
+-            #[allow(clippy::redundant_closure_for_method_calls)]
+             if pattern.len() != input_height
+-                || pattern.first().map_or(0, |f| f.len()) != input_width
++                || pattern.iter().any(|row| row.chars().count() != input_width)
+             {
+                 return None;
+             }
+-            if count
+-                != pattern
+-                    .iter()
+-                    .map(|l| l.chars().filter(|c| *c != ' ').count())
+-                    .sum::<usize>()
+-            {
+-                return None;
+-            }
+-            let x_offset = top_x;
+-            let y_offset = top_y;
+-            let mut matched = true;
+-            'outer: for (y, row_str) in pattern.iter().enumerate() {
+-                for (x, current_key) in row_str.chars().enumerate() {
+-                    let slot = inventory
+-                        .get_stack((y + y_offset) * inventory.get_width() + (x + x_offset));
+-                    if current_key == ' ' {
+-                        if !slot.is_empty() {
+-                            matched = false;
+-                            break 'outer;
++            let matches = |mirrored: bool| {
++                pattern.iter().enumerate().all(|(y, row)| {
++                    row.chars().enumerate().all(|(x, symbol)| {
++                        let x = if mirrored { input_width - x - 1 } else { x };
++                        let slot =
++                            inventory.get_stack((y + top_y) * inventory.get_width() + x + top_x);
++                        if symbol == ' ' {
++                            slot.is_empty()
++                        } else {
++                            !slot.is_empty()
++                                && key
++                                    .iter()
++                                    .find(|(ch, _)| *ch == symbol)
++                                    .is_some_and(|(_, ingredient)| ingredient.match_item(slot.item))
+                         }
+-                        continue;
+-                    }
+-                    let Some(ingredient) =
+-                        key.iter().find(|(k, _)| *k == current_key).map(|(_, v)| v)
+-                    else {
+-                        matched = false;
+-                        break 'outer;
+-                    };
+-                    if !ingredient.match_item(slot.item) {
+-                        matched = false;
+-                        break 'outer;
+-                    }
+-                }
+-            }
+-            matched.then_some(RecipeResult::simple(
+-                result.item_id.clone(),
+-                result.count,
+-                &[],
+-            ))
++                    })
++                })
++            };
++            if !matches(false) && !matches(true) {
++                return None;
++            }
++            Some(RecipeResult::from_stack(result.to_item_stack()?, None))
+         }
+         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shapeless {
+             ingredients,
+             result,
+             ..
+         }) => {
+-            if count != ingredients.len() {
+-                return None;
+-            }
+-            let mut ingredient_used = vec![false; ingredients.len()];
+-            'next_slot: for i in 0..inventory.size() {
+-                let slot = inventory.get_stack(i);
+-                if slot.is_empty() {
+-                    continue 'next_slot;
+-                }
+-                for i in 0..ingredients.len() {
+-                    if !ingredient_used[i] && ingredients[i].match_item(slot.item) {
+-                        ingredient_used[i] = true;
+-                        continue 'next_slot;
+-                    }
+-                }
+-                return None;
+-            }
+-            Some(RecipeResult::simple(
+-                result.item_id.clone(),
+-                result.count,
+-                &[],
+-            ))
++            if count != ingredients.len() || count > 9 {
++                return None;
++            }
++            let mut items = [&Item::AIR; 9];
++            for (target, stack) in items.iter_mut().zip(
++                (0..inventory.size())
++                    .map(|i| inventory.get_stack(i))
++                    .filter(|stack| !stack.is_empty()),
++            ) {
++                *target = stack.item;
++            }
++            if !shapeless_matches(&items[..count], ingredients) {
++                return None;
++            }
++            Some(RecipeResult::from_stack(result.to_item_stack()?, None))
+         }
+     }
+ }
+@@ -1479,6 +1486,62 @@
+             ItemStack::new(1, &Item::BREEZE_ROD),
+         );
+         match_crafting_recipe(&inventory, None).map(|result| result.item_id)
++    }
++
++    #[test]
++    fn shapeless_matches_overlap_independently_of_slot_order() {
++        let ingredients = [
++            OwnedRecipeIngredient::Tagged("minecraft:planks".into()),
++            OwnedRecipeIngredient::Simple("minecraft:oak_planks".into()),
++        ];
++        assert!(shapeless_matches(
++            &[&Item::OAK_PLANKS, &Item::BIRCH_PLANKS],
++            &ingredients
++        ));
++        assert!(shapeless_matches(
++            &[&Item::BIRCH_PLANKS, &Item::OAK_PLANKS],
++            &ingredients
++        ));
++        assert!(!shapeless_matches(
++            &[&Item::BIRCH_PLANKS, &Item::BIRCH_PLANKS],
++            &ingredients
++        ));
++    }
++
++    #[test]
++    fn dynamic_shaped_matches_mirrored_multibyte_symbols() {
++        let recipe = OwnedCraftingRecipe::Shaped {
++            recipe_id: Some("example:mirrored".into()),
++            category: pumpkin_data::recipes::RecipeCategoryTypes::Equipment,
++            group: None,
++            show_notification: true,
++            key: vec![
++                (
++                    'é',
++                    OwnedRecipeIngredient::Simple("minecraft:feather".into()),
++                ),
++                (
++                    'N',
++                    OwnedRecipeIngredient::Simple("minecraft:netherite_boots".into()),
++                ),
++            ],
++            pattern: vec!["éN".into()],
++            result: pumpkin_protocol::codec::recipe::OwnedRecipeResult {
++                item_id: "minecraft:netherite_boots".into(),
++                count: 1,
++                stack: None,
++            },
++        };
++        let inventory = CraftingInventory::new(2, 2);
++        inventory.set_stack(0, ItemStack::new(1, &Item::NETHERITE_BOOTS));
++        inventory.set_stack(1, ItemStack::new(1, &Item::FEATHER));
++        assert!(
++            recipe_matches(GenericRecipe::Dynamic(&recipe), 1, 2, 0, 0, 2, &inventory).is_some()
++        );
++        inventory.set_stack(1, ItemStack::new(0, &Item::FEATHER));
++        assert!(
++            recipe_matches(GenericRecipe::Dynamic(&recipe), 1, 2, 0, 0, 1, &inventory).is_none()
++        );
+     }
+
+     #[test]
+diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -450,10 +450,8 @@
+
+ impl DataComponentCodec<Self> for ItemNameImpl {
+     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+-        let mut name = pumpkin_nbt::compound::NbtCompound::new();
+-        name.put_string("translate", self.name.to_string());
+         let mut bytes = Vec::new();
+-        NbtTag::Compound(name)
++        self.write_data()
+             .serialize(&mut NbtWriteHelperJava::new(&mut bytes))
+             .map_err(|error| WritingError::Message(error.to_string()))?;
+         seq.write_slice(&bytes)
+@@ -461,19 +459,10 @@
+
+     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+         let tag = seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_2)?;
+-        let name = match tag {
+-            Some(NbtTag::Compound(c)) => c
+-                .get_string("translate")
+-                .or_else(|| c.get_string("text"))
+-                .unwrap_or("")
+-                .to_string(),
+-            Some(NbtTag::String(s)) => s.to_string(),
+-            Some(t) => pumpkin_util::text::TextComponent::from_nbt(&t).get_text(),
+-            None => String::new(),
+-        };
+-        Ok(Self {
+-            name: Cow::Owned(name),
+-        })
++        Ok(tag.as_ref().and_then(Self::read_data).unwrap_or(Self {
++            name: Cow::Borrowed(""),
++            component: None,
++        }))
+     }
+ }
+
+diff --git a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
+--- a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
++++ b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
+@@ -187,19 +187,9 @@
+     let mut nbt_reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+     let tag = NbtTag::deserialize(&mut nbt_reader)
+         .map_err(|err| ReadingError::Message(format!("Failed to decode ItemName NBT: {err}")))?;
+-    let name = match tag {
+-        NbtTag::String(name) => name.to_string(),
+-        NbtTag::Compound(compound) => compound
+-            .get_string("translate")
+-            .or_else(|| compound.get_string("text"))
+-            .unwrap_or_default()
+-            .to_owned(),
+-        _ => String::new(),
+-    };
+-    Ok(ItemNameImpl {
+-        name: Cow::Owned(name),
+-    }
+-    .to_dyn())
++    ItemNameImpl::read_data(&tag)
++        .map(DataComponentImpl::to_dyn)
++        .ok_or_else(|| ReadingError::Message("Invalid ItemName text component".to_string()))
+ }
+
+ fn decode_custom_data(component_data: &[u8]) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
+diff --git a/crates/pumpkin-protocol/src/codec/recipe.rs b/crates/pumpkin-protocol/src/codec/recipe.rs
+--- a/crates/pumpkin-protocol/src/codec/recipe.rs
++++ b/crates/pumpkin-protocol/src/codec/recipe.rs
+@@ -1,3 +1,6 @@
++use std::sync::Arc;
++
++use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::recipes::RecipeCategoryTypes;
+
+ use pumpkin_data::item::Item;
+@@ -14,24 +17,43 @@
+     #[must_use]
+     pub fn match_item(&self, item: &Item) -> bool {
+         match self {
+-            Self::Simple(id) => {
+-                let name = format!("minecraft:{}", item.registry_key);
+-                name == *id
+-            }
++            Self::Simple(id) => id.strip_prefix("minecraft:").unwrap_or(id) == item.registry_key,
+             Self::Tagged(tag) => item.is_tagged_with(tag).unwrap_or(false),
+-            Self::OneOf(ids) => {
+-                let name = format!("minecraft:{}", item.registry_key);
+-                ids.contains(&name)
+-            }
++            Self::OneOf(ids) => ids
++                .iter()
++                .any(|id| id.strip_prefix("minecraft:").unwrap_or(id) == item.registry_key),
+         }
+     }
+ }
+
+-#[derive(Clone, Debug)]
++#[derive(Clone)]
+ pub struct OwnedRecipeResult {
+     pub item_id: String,
+     pub count: u8,
+-    // TODO: Add components/enchantments if needed for the display result
++    pub stack: Option<Arc<ItemStack>>,
++}
++
++impl std::fmt::Debug for OwnedRecipeResult {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("OwnedRecipeResult")
++            .field("item_id", &self.item_id)
++            .field("count", &self.count)
++            .field("has_stack", &self.stack.is_some())
++            .finish()
++    }
++}
++
++impl OwnedRecipeResult {
++    #[must_use]
++    pub fn to_item_stack(&self) -> Option<ItemStack> {
++        if let Some(stack) = &self.stack {
++            return Some(stack.as_ref().clone());
++        }
++        Some(ItemStack::new(
++            self.count,
++            Item::from_registry_key(&self.item_id)?,
++        ))
++    }
+ }
+
+ #[derive(Clone, Debug)]
+diff --git a/crates/pumpkin-protocol/src/java/client/play/merchant_offers.rs b/crates/pumpkin-protocol/src/java/client/play/merchant_offers.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/merchant_offers.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/merchant_offers.rs
+@@ -325,6 +325,7 @@
+             Some(
+                 ItemNameImpl {
+                     name: Cow::Borrowed("filled_map.mansion"),
++                    component: None,
+                 }
+                 .to_dyn(),
+             ),
+diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+@@ -79,7 +79,14 @@
+ ) -> Result<(), WritingError> {
+     let static_item = Item::from_id(item.id)
+         .ok_or_else(|| WritingError::Message(format!("item id {} must exist", item.id)))?;
+-    let stack = ItemStack::new(count, static_item);
++    write_stack_slot_display(write, ItemStack::new(count, static_item), version)
++}
++
++fn write_stack_slot_display(
++    write: &mut impl Write,
++    stack: ItemStack,
++    version: JavaMinecraftVersion,
++) -> Result<(), WritingError> {
+     // A result without an `id` lowers to air, which vanilla rejects as an item stack
+     if stack.is_empty() {
+         return write_empty_slot_display(write, version);
+@@ -828,16 +835,10 @@
+     result: &crate::codec::recipe::OwnedRecipeResult,
+     version: JavaMinecraftVersion,
+ ) -> Result<(), WritingError> {
+-    let key = result
+-        .item_id
+-        .strip_prefix("minecraft:")
+-        .unwrap_or(&result.item_id);
+-    if let Some(item) = Item::from_registry_key(key) {
+-        write_item_stack_slot_display(write, item, result.count, version)?;
+-    } else {
+-        write_empty_slot_display(write, version)?;
+-    }
+-    Ok(())
++    match result.to_item_stack() {
++        Some(stack) => write_stack_slot_display(write, stack, version),
++        None => write_empty_slot_display(write, version),
++    }
+ }
+
+ fn write_dynamic_crafting_entry(
+@@ -858,7 +859,7 @@
+             ..
+         } => {
+             let height = pattern.len() as i32;
+-            let width = pattern.first().map_or(0, String::len) as i32;
++            let width = pattern.first().map_or(0, |row| row.chars().count()) as i32;
+
+             write.write_var_int(&VarInt(display_id))?;
+             write.write_var_int(&VarInt(RECIPE_DISPLAY_SHAPED))?;
+diff --git a/crates/pumpkin-wasm-host-v0_1/src/recipe.rs b/crates/pumpkin-wasm-host-v0_1/src/recipe.rs
+--- a/crates/pumpkin-wasm-host-v0_1/src/recipe.rs
++++ b/crates/pumpkin-wasm-host-v0_1/src/recipe.rs
+@@ -40,6 +40,7 @@
+                 .collect(),
+             pattern: recipe.pattern,
+             result: OwnedRecipeResult {
++                stack: None,
+                 item_id: result_stack.item.registry_key.to_string(),
+                 count: result_stack.item_count,
+             },
+@@ -78,6 +79,7 @@
+                 .map(to_owned_ingredient)
+                 .collect(),
+             result: OwnedRecipeResult {
++                stack: None,
+                 item_id: result_stack.item.registry_key.to_string(),
+                 count: result_stack.item_count,
+             },
+@@ -115,6 +117,7 @@
+             cooking_time: recipe.cooking_time as i32,
+             experience: recipe.experience,
+             result: OwnedRecipeResult {
++                stack: None,
+                 item_id: result_stack.item.registry_key.to_string(),
+                 count: result_stack.item_count,
+             },
+diff --git a/crates/pumpkin-wasm-host-v0_2/src/recipe.rs b/crates/pumpkin-wasm-host-v0_2/src/recipe.rs
+--- a/crates/pumpkin-wasm-host-v0_2/src/recipe.rs
++++ b/crates/pumpkin-wasm-host-v0_2/src/recipe.rs
+@@ -49,6 +49,7 @@
+                 .collect(),
+             pattern: recipe.pattern,
+             result: OwnedRecipeResult {
++                stack: None,
+                 item_id: result_stack.item.registry_key.to_string(),
+                 count: result_stack.item_count,
+             },
+@@ -84,6 +85,7 @@
+                 .map(to_owned_ingredient)
+                 .collect(),
+             result: OwnedRecipeResult {
++                stack: None,
+                 item_id: result_stack.item.registry_key.to_string(),
+                 count: result_stack.item_count,
+             },
+@@ -118,6 +120,7 @@
+             cooking_time: recipe.cooking_time as i32,
+             experience: recipe.experience,
+             result: OwnedRecipeResult {
++                stack: None,
+                 item_id: result_stack.item.registry_key.to_string(),
+                 count: result_stack.item_count,
+             },
+diff --git a/tools/pumpkin-codegen/src/item.rs b/tools/pumpkin-codegen/src/item.rs
+--- a/tools/pumpkin-codegen/src/item.rs
++++ b/tools/pumpkin-codegen/src/item.rs
+@@ -381,6 +381,7 @@
+         tokens.extend(quote! {
+             (ItemName, &ItemNameImpl {
+                 name: Cow::Borrowed(#item_name),
++                component: None,
+             }),
+         });
+
+diff --git a/tools/pumpkin-codegen/src/main.rs b/tools/pumpkin-codegen/src/main.rs
+--- a/tools/pumpkin-codegen/src/main.rs
++++ b/tools/pumpkin-codegen/src/main.rs
+@@ -134,7 +134,13 @@
+     std::env::set_current_dir(manifest_dir).expect("Failed to set current dir to manifest dir");
+
+     let mc_data_dir = std::path::Path::new("../../assets/datapack/data/minecraft");
+-    if !mc_data_dir.is_dir() {
++    let filters: Vec<String> = std::env::args().skip(1).collect();
++    // The item registry uses the tracked JSON and Bedrock assets.
++    let only_items = !filters.is_empty()
++        && filters
++            .iter()
++            .all(|name| name == "item" || name == "item.rs");
++    if !only_items && !mc_data_dir.is_dir() {
+         println!(
+             "Vanilla datapack missing. Triggering pumpkin-data build script to download it..."
+         );
+@@ -258,7 +264,6 @@
+
+     // If any arguments are given, treat them as file-stem filters.
+     // e.g. `cargo run -- chest_loot` only regenerates chest_loot.rs.
+-    let filters: Vec<String> = std::env::args().skip(1).collect();
+     if filters.iter().any(|f| f == "wit") {
+         wit::v0_2::main();
+         return;

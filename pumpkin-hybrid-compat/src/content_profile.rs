@@ -598,6 +598,7 @@ impl ContentProfile {
                                 .into_keys()
                                 .map(|key| ("loot_table", key)),
                         )
+                        .chain(worldgen.recipes.into_keys().map(|key| ("recipe", key)))
                         .chain(
                             worldgen
                                 .structure_sets
