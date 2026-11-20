@@ -36,6 +36,7 @@ use pumpkin_world::{
             InsideWorldBoundsBlockPredicate, MatchingBlockTagPredicate,
             MatchingBlocksBlockPredicate, MatchingBlocksWrapper, NotBlockPredicate,
             OffsetBlocksBlockPredicate, ReplaceableBlockPredicate, SolidBlockPredicate,
+            WouldSurviveBlockPredicate,
         },
         block_state_provider::{
             BlockStateProvider, BlockStateRule, DatapackNoiseBlockStateProvider,
@@ -267,6 +268,13 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
                 offset: offset(*relative),
             }))
         }
+        FeaturePredicate::WouldSurvive {
+            offset: relative,
+            state,
+        } => Ok(BlockPredicate::WouldSurvive(WouldSurviveBlockPredicate {
+            offset: offset(*relative),
+            state: block_state_codec(state.clone())?,
+        })),
         FeaturePredicate::InsideWorldBounds { offset: [x, y, z] } => Ok(
             BlockPredicate::InsideWorldBounds(InsideWorldBoundsBlockPredicate {
                 offset: Vector3::new(*x, *y, *z),
@@ -509,23 +517,25 @@ fn block_wrapper(blocks: &BlockSet, sources: &mut String) -> Result<BlockWrapper
     })
 }
 
+fn block_state_codec(value: MaterialBlock) -> Result<BlockStateCodec> {
+    let block = Block::from_state_id(super::material::block_state(value.clone())?.id);
+    let properties = match value {
+        MaterialBlock::Name(_) => None,
+        MaterialBlock::State { properties, .. } => Some(properties.into_iter().collect()),
+    };
+    Ok(BlockStateCodec {
+        name: block,
+        properties,
+    })
+}
+
 fn geode(definition: &GeodeDefinition, sources: &mut String) -> Result<GeodeFeature> {
     let blocks = &definition.blocks;
     let inner_placements = blocks
         .inner_placements
         .iter()
         .cloned()
-        .map(|value| {
-            let block = Block::from_state_id(super::material::block_state(value.clone())?.id);
-            let properties = match value {
-                MaterialBlock::Name(_) => None,
-                MaterialBlock::State { properties, .. } => Some(properties.into_iter().collect()),
-            };
-            Ok(BlockStateCodec {
-                name: block,
-                properties,
-            })
-        })
+        .map(block_state_codec)
         .collect::<Result<_>>()?;
     Ok(GeodeFeature {
         filling_provider: state_provider(&blocks.filling_provider, sources)?,

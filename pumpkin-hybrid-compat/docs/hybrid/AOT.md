@@ -1129,7 +1129,7 @@ Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR 
 
 El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots`, los registros temporales, los atributos de los biomas y las tres configuraciones de árboles probadas. El lector admite los 16.457 bytes de `data/dream_shelter/worldgen/material_rule/dreaming/surface.json` con un límite de 64 KiB por regla descomprimida.
 
-Los ajustes de ruido admiten el campo opcional `debug_functions` como metadatos. Fabric lo utiliza para mostrar muestras de densidad en la pantalla de depuración. Pumpkin conserva la misma huella de generación al cambiar esos metadatos y su pantalla de depuración aún carece de esas muestras. El inventario del JAR publicado supera los ajustes de las islas flotantes y el filtro de profundidad de agua. El siguiente rechazo es `minecraft:would_survive` en `worldgen/placed_feature/trees_decayed.json`. La evaluación de la regla y el arranque de la dimensión completa siguen pendientes.
+Los ajustes de ruido admiten el campo opcional `debug_functions` como metadatos. Fabric lo utiliza para mostrar muestras de densidad en la pantalla de depuración. Pumpkin conserva la misma huella de generación al cambiar esos metadatos y su pantalla de depuración aún carece de esas muestras. El inventario del JAR publicado supera los ajustes de las islas flotantes y los filtros de colocación probados. El siguiente rechazo es `liquid_settings` en `worldgen/structure/cloud.json`. La evaluación de la regla y el arranque de la dimensión completa siguen pendientes.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
@@ -1375,6 +1375,12 @@ Al repetir la prueba con `tick freeze` en Fabric antes de generar los chunks, la
 El adaptador conecta `surface_water_depth_filter` al modificador de Pumpkin que resta la altura del fondo oceánico a la de la superficie y compara el resultado con `max_water_depth`. El lector acepta el rango entero de Java.
 
 Se probó la colocación original `data/dream_shelter/worldgen/placed_feature/huge_red_mushroom.json` de The Dreaming Realm, con SHA-256 `7630a3cf8e8fdf6cda37ebe23594f9aa765075023ffd445aa9cae4992fcb2222`. El JAR de prueba vinculó esa colocación a un bloque de esmeralda para aislar el filtro del crecimiento del árbol. Con semilla 881 se compararon 36 chunks por dimensión en Fabric 26.3 y Pumpkin. Ambas instancias colocaron los mismos 576 bloques de esmeralda en terreno seco y preservaron los 73.728 bloques de agua de la dimensión inundada con el filtro activo. Al retirar el filtro del control inundado aparecieron 576 bloques de esmeralda en las mismas posiciones en ambos servidores. Se verificó el guardado tras reiniciar y la reutilización de SimpleJoinMessages sin JVM en Pumpkin.
+
+### Predicados de supervivencia en JARs Fabric
+
+`would_survive` usa las reglas de colocación del bloque de Pumpkin. El lector admite un ID o un estado con propiedades y un desplazamiento entre −16 y 16 en cada eje.
+
+Se usó la colocación intacta `data/dream_shelter/worldgen/placed_feature/trees_decayed.json` de The Dreaming Realm, con SHA-256 `5d23ea43ef755a7356fa01593e7a63c1826a8fda72a3d4aae22901edd790ea44`. El ensayo conservó el predicado del brote de cerezo y usó un marcador de esmeralda como resultado de la colocación. Sobre tierra coincidieron los 360 marcadores en Fabric 26.3 y Pumpkin. Sobre piedra del End, ambos rechazaron todas las colocaciones. En un control de piedra del End sin el predicado aparecieron 365 marcadores en las mismas posiciones. Se compararon 108 chunks en total con semilla 881. Los resultados persistieron al reiniciar y Pumpkin reutilizó SimpleJoinMessages sin JVM.
 
 ## Vetas y reemplazos en JARs Fabric
 

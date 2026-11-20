@@ -362,6 +362,12 @@ pub enum FeaturePredicate {
         #[serde(default)]
         offset: [i32; 3],
     },
+    #[serde(rename = "minecraft:would_survive", alias = "would_survive")]
+    WouldSurvive {
+        #[serde(default)]
+        offset: [i32; 3],
+        state: MaterialBlock,
+    },
     #[serde(
         rename = "minecraft:inside_world_bounds",
         alias = "inside_world_bounds"
@@ -412,6 +418,10 @@ impl FeaturePredicate {
             Self::Solid { offset }
             | Self::Replaceable { offset }
             | Self::InsideWorldBounds { offset } => offset,
+            Self::WouldSurvive { offset, state } => {
+                resource_id(state.name())?;
+                offset
+            }
             Self::Not { predicate } => return predicate.validate(),
             Self::AllOf { predicates } | Self::AnyOf { predicates } => {
                 for predicate in predicates {
@@ -938,6 +948,36 @@ mod tests {
         input["placement"][1]["y"]["source"]["min_inclusive"] = json!(i32::MIN);
         let mut placed: PlacedDefinition = serde_json::from_value(input).unwrap();
         assert!(placed.validate().unwrap_err().to_string().contains("rango"));
+    }
+
+    #[test]
+    fn validates_survival_states_and_offsets() {
+        for mut predicate in [
+            json!({"type":"minecraft:would_survive","state":"minecraft:cherry_sapling"}),
+            json!({
+                "type":"would_survive","state":{"id":"cherry_sapling","properties":{"stage":"1"}},
+                "offset":[-16,0,16]
+            }),
+        ] {
+            serde_json::from_value::<FeaturePredicate>(predicate.clone())
+                .unwrap()
+                .validate()
+                .unwrap();
+            predicate["offset"] = json!([0, 17, 0]);
+            let error = serde_json::from_value::<FeaturePredicate>(predicate)
+                .unwrap()
+                .validate()
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "offset de bloque fuera del rango -16..=16"
+            );
+        }
+        let mut invalid: FeaturePredicate = serde_json::from_value(json!({
+            "type":"minecraft:would_survive","state":"Minecraft:INVALID"
+        }))
+        .unwrap();
+        assert!(invalid.validate().is_err());
     }
 
     #[test]
