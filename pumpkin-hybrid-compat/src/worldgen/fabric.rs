@@ -971,24 +971,33 @@ pub(crate) fn read_fabric_worldgen(
             _ => Err("se requiere un generador minecraft:flat o minecraft:noise".into()),
         }
         .map_err(|error| format!("{entry}: {error}"))?;
+        let type_name =
+            resource_id(&definition.type_name).map_err(|error| format!("{entry}: {error}"))?;
         let vanilla = name.starts_with("minecraft:");
-        if vanilla && definition.type_name != name {
+        if vanilla && type_name != name {
             return Err(format!("{entry}: se requiere el tipo original {name}").into());
         }
-        let properties = match types.remove(&definition.type_name) {
-            Some(type_path) if vanilla || !definition.type_name.starts_with("minecraft:") => {
-                Some(read_json(archive, &type_path)?)
-            }
-            None if vanilla => None,
-            _ => return Err(format!(
-                "{entry}: se requiere un tipo de dimensión propio y exclusivo en el mismo JAR ({})",
-                definition.type_name
-            )
-            .into()),
+        let properties = if !vanilla
+            && matches!(
+                type_name.as_str(),
+                "minecraft:overworld"
+                    | "minecraft:overworld_caves"
+                    | "minecraft:the_nether"
+                    | "minecraft:the_end"
+            ) {
+            None
+        } else if let Some(type_path) = types.remove(&type_name) {
+            Some(read_json(archive, &type_path)?)
+        } else if vanilla {
+            None
+        } else {
+            return Err(format!(
+                "{entry}: se requiere un tipo vanilla conocido o un tipo propio y exclusivo en el mismo JAR ({type_name})"
+            ).into());
         };
         result.dimensions.push(DimensionDefinition {
             name,
-            type_name: definition.type_name,
+            type_name,
             generator: definition.generator,
             properties,
         });

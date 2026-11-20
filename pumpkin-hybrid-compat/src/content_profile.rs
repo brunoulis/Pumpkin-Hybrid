@@ -2150,6 +2150,57 @@ mod tests {
     }
 
     #[test]
+    fn discovers_unlisted_dimensions_reusing_a_vanilla_type() {
+        let scratch = tempfile::tempdir().unwrap();
+        let jar = scratch.path().join("mods/new-dimensions.jar");
+        fs::create_dir(jar.parent().unwrap()).unwrap();
+        let write = |second_type: &str| {
+            let mut archive = zip::ZipWriter::new(File::create(&jar).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            archive.start_file("fabric.mod.json", options).unwrap();
+            archive
+                .write_all(br#"{"schemaVersion":1,"id":"worlds","version":"1"}"#)
+                .unwrap();
+            for (name, type_name) in [("north", "minecraft:overworld"), ("south", second_type)] {
+                archive
+                    .start_file(format!("data/worlds/dimension/{name}.json"), options)
+                    .unwrap();
+                serde_json::to_writer(
+                    &mut archive,
+                    &serde_json::json!({
+                        "type": type_name,
+                        "generator": {
+                            "type": "minecraft:flat",
+                            "settings": {"layers":[{"block":"minecraft:stone","height":1}],
+                                "biome":"minecraft:plains","structure_overrides":[]}
+                        }
+                    }),
+                )
+                .unwrap();
+            }
+            archive.finish().unwrap();
+        };
+        write("overworld");
+        let plan = ContentProfile::load()
+            .unwrap()
+            .resolve(scratch.path(), None, false)
+            .unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/new-dimensions.jar")]);
+        let pack = fabric_worldgen(&jar).unwrap().unwrap();
+        assert_eq!(pack.dimensions.len(), 2);
+        assert!(pack.dimensions.iter().all(|dimension| {
+            dimension.type_name == "minecraft:overworld" && dimension.properties.is_none()
+        }));
+
+        write("worlds:missing");
+        let error = fabric_worldgen(&jar).err().unwrap().to_string();
+        assert!(
+            error.contains("south.json") && error.contains("worlds:missing"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn discovers_flat_and_noise_dimensions_from_unlisted_fabric_jars() {
         let scratch = tempfile::tempdir().unwrap();
         let mods = scratch.path().join("mods");

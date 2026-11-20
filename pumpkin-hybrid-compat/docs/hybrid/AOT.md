@@ -672,6 +672,14 @@ Dos JAR de prueba independientes añadieron `garnet:field` y `sapphire:field` co
 
 En dos copias del guardado, quitar el JAR de Garnet o cambiar una capa provocó el rechazo al arrancar. Los SHA-256 de los 40 archivos del mundo permanecieron iguales en ambos casos.
 
+### Dimensiones con un tipo vanilla compartido
+
+Una dimensión nueva declarada en el JAR puede referenciar un tipo vanilla que ya existe en el registro de Java. La instancia conserva un identificador interno y una ruta de guardado distintos para cada mundo. Los paquetes de entrada y de cambio de mundo usan el ID del tipo de Java. Las definiciones se descubren por contenido, incluso si cambia el nombre del JAR. [Parche del host aislado](experiments/fabric-shared-dimension-types.patch)
+
+La prueba empaquetó el archivo original `data/desertdimension/dimension/overworld.json` de Desert Dimension con una segunda dimensión plana, `worlds:stone`. Ambas usaron `minecraft:overworld`, una con el generador de ruido y el bioma de desierto originales y la otra con una capa de piedra. Un cliente Fabric 26.3 recibió los dos nombres con el tipo 0, rango de Y=-64 a Y=319 y cuatro entradas en el registro de tipos. Fabric y Pumpkin devolvieron roca madre y piedra en la capa inferior y conservaron bloques distintos en las mismas coordenadas al reabrir. En ambos casos el jugador volvió a entrar en `worlds:stone`. Pumpkin ejecutó SimpleJoinMessages y reutilizó su módulo nativo al reiniciar con `PATH` vacío y sin JVM.
+
+El JAR publicado de Desert Dimension 0.0.2 arrancó en Fabric 26.3 con WorldPortal 0.0.13 y DimensionFixer 0.0.11. Se generó `desertdimension:overworld` y se comprobó su roca madre en Y=-64. Queda ejecutar el JAR completo, sus portales y sus dependencias Java en Pumpkin. [JARs publicados y SHA-256](../../worldgen-artifacts.lock)
+
 ### Dimensiones por ruido desde JARs Fabric
 
 El lector de dimensiones admite `minecraft:noise` cuando `settings` referencia un ajuste de ruido incorporado en Pumpkin. Se admiten `minecraft:overworld`, `minecraft:amplified`, `minecraft:large_biomes`, `minecraft:nether` y `minecraft:end`. `biome_source` puede elegir un bioma vanilla fijo, la fuente de biomas del End o uno de los presets `multi_noise` de Overworld y Nether. Cada dimensión sigue requiriendo un tipo propio en el mismo JAR.

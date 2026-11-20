@@ -304,10 +304,9 @@ fn check_anvil_world(
         };
         check_dimension_regions(world, &dimension, has_level)?;
     }
-    for entry in additional
-        .iter()
-        .filter(|entry| entry.registry_entry.is_some())
-    {
+    for entry in additional.iter().filter(|entry| {
+        entry.registry_entry.is_some() || !entry.dimension.minecraft_name.starts_with("minecraft:")
+    }) {
         let (namespace, name) = entry
             .dimension
             .minecraft_name

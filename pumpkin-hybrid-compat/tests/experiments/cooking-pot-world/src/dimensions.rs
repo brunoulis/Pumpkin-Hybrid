@@ -127,7 +127,9 @@ pub(super) fn load(
     let mut saved = BTreeMap::new();
     custom.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     for definition in &custom {
-        if !names.insert(definition.name.clone()) || !types.insert(definition.type_name.clone()) {
+        if !names.insert(definition.name.clone())
+            || (!uses_vanilla_type(definition) && !types.insert(definition.type_name.clone()))
+        {
             return Err(format!(
                 "{}: dimensión o tipo de dimensión duplicado",
                 definition.name
@@ -170,8 +172,11 @@ pub(super) fn load(
         .find(|registry| registry.registry_id == "minecraft:dimension_type")
         .ok_or("Falta el registro Java de tipos de dimensión")?
         .registry_entries;
-    let mut next_type = registry.len();
-    let entries = definitions
+    let mut next_id = registry.len();
+    let (borrowed, definitions) = definitions
+        .into_iter()
+        .partition::<Vec<_>, _>(uses_vanilla_type);
+    let mut entries = definitions
         .into_iter()
         .map(|definition| {
             let mut generator: Generator = serde_json::from_value(definition.generator)?;
@@ -278,12 +283,13 @@ pub(super) fn load(
                 }
                 vanilla.id
             } else {
-                let id = u8::try_from(next_type)?;
-                next_type += 1;
+                let id = u8::try_from(next_id)?;
+                next_id += 1;
                 id
             };
             let mut dimension = Dimension {
                 id,
+                java_type_id: id,
                 minecraft_name: definition.name.leak(),
                 min_y: properties.min_y,
                 height: properties.height,
@@ -317,12 +323,56 @@ pub(super) fn load(
                 registry_entry: Some(registry_entry),
             })
         })
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<_>>>()?;
+    for definition in borrowed {
+        let template = entries
+            .iter()
+            .find(|entry| entry.dimension.minecraft_name == definition.type_name)
+            .map(|entry| &entry.dimension)
+            .or_else(|| Dimension::from_name(&definition.type_name))
+            .ok_or_else(|| {
+                format!(
+                    "{}: tipo vanilla desconocido {}",
+                    definition.name, definition.type_name
+                )
+            })?;
+        if registry
+            .get(usize::from(template.java_type_id))
+            .is_none_or(|entry| entry.entry_id != definition.type_name)
+        {
+            return Err(format!(
+                "{}: ID de tipo inválido en el registro Java para {}",
+                definition.name, definition.type_name
+            )
+            .into());
+        }
+        let generator = serde_json::from_value(definition.generator)?;
+        validate_generator(&generator, template.min_y, template.height)
+            .map_err(|error| format!("{}: {error}", definition.name))?;
+        let dimension = Dimension {
+            id: u8::try_from(next_id)?,
+            minecraft_name: definition.name.leak(),
+            ..template.clone()
+        };
+        next_id += 1;
+        entries.push(AdditionalDimension {
+            dimension,
+            generator: GeneratorDefinition {
+                generator,
+                dimension_type: definition.type_name,
+            },
+            registry_entry: None,
+        });
+    }
     Ok(LoadedDimensions {
         entries,
         saved,
         has_mining: mining.is_some(),
     })
+}
+
+fn uses_vanilla_type(definition: &DimensionDefinition) -> bool {
+    definition.properties.is_none() && definition.name != definition.type_name
 }
 
 fn height_override(
@@ -500,6 +550,41 @@ mod tests {
     use super::*;
     use pumpkin_world::world_info::{WorldGenSettings, data_files};
     use serde_json::json;
+
+    #[test]
+    fn keeps_world_identity_separate_from_a_shared_java_type() {
+        let custom = ["worlds:first", "worlds:second"]
+            .into_iter()
+            .map(|name| DimensionDefinition {
+                name: name.into(),
+                type_name: "minecraft:overworld".into(),
+                generator: json!({
+                    "type": "minecraft:flat",
+                    "settings": {
+                        "layers": [{"block": "minecraft:stone", "height": 1}],
+                        "biome": "minecraft:plains", "structure_overrides": []
+                    }
+                }),
+                properties: None,
+            })
+            .collect();
+        let loaded = load(None, custom, BTreeMap::new(), &BTreeMap::new()).unwrap();
+        let [first, second] = loaded.entries.as_slice() else {
+            panic!("expected both dimensions")
+        };
+        assert_ne!(first.dimension, second.dimension);
+        for entry in [first, second] {
+            assert_ne!(entry.dimension, Dimension::OVERWORLD);
+            assert_eq!(
+                entry.dimension.java_type_id,
+                Dimension::OVERWORLD.java_type_id
+            );
+            assert_eq!(entry.dimension.min_y, Dimension::OVERWORLD.min_y);
+            assert_eq!(entry.generator.dimension_type, "minecraft:overworld");
+            assert!(entry.registry_entry.is_none());
+            assert!(loaded.saved.contains_key(entry.dimension.minecraft_name));
+        }
+    }
 
     #[test]
     fn replaces_the_end_type_without_allocating_a_new_id() {

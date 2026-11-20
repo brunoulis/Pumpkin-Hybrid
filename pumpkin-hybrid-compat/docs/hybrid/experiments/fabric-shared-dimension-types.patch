@@ -1,0 +1,144 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/fire/fire.rs b/crates/pumpkin-core/src/block/blocks/fire/fire.rs
+--- a/crates/pumpkin-core/src/block/blocks/fire/fire.rs
++++ b/crates/pumpkin-core/src/block/blocks/fire/fire.rs
+@@ -265,14 +265,14 @@
+         let block_below = world.get_block(&pos.down());
+
+         // Check for infiniburn blocks (depending on dimension)
+-        let infiniburn = match world.dimension.id {
+-            id if id == Dimension::OVERWORLD.id => {
++        let infiniburn = match world.dimension.infiniburn {
++            "#minecraft:infiniburn_overworld" => {
+                 block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_OVERWORLD)
+             }
+-            id if id == Dimension::THE_NETHER.id => {
++            "#minecraft:infiniburn_nether" => {
+                 block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_NETHER)
+             }
+-            id if id == Dimension::THE_END.id => {
++            "#minecraft:infiniburn_end" => {
+                 block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_END)
+             }
+             _ => false,
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -74,7 +74,7 @@
+ pub struct AdditionalDimension {
+     pub dimension: Dimension,
+     pub generator: pumpkin_world::world_info::Dimension,
+-    /// Omitted when only replacing the generator of an existing dimension.
++    /// Omitted when the dimension reuses an existing Java registry entry.
+     pub registry_entry: Option<RegistryEntryData>,
+ }
+
+@@ -344,7 +344,9 @@
+         };
+         let mut additional_dimension_types = Vec::with_capacity(additional_dimensions.len());
+         for additional in additional_dimensions {
+-            if let Some(registry_entry) = additional.registry_entry {
++            if additional.registry_entry.is_some()
++                || Dimension::from_name(additional.dimension.minecraft_name).is_none()
++            {
+                 if let Some(existing) = dimensions
+                     .iter_mut()
+                     .find(|entry| entry.minecraft_name == additional.dimension.minecraft_name)
+@@ -353,8 +355,8 @@
+                 } else {
+                     dimensions.push(additional.dimension);
+                 }
+-                additional_dimension_types.push(registry_entry);
+-            }
++            }
++            additional_dimension_types.extend(additional.registry_entry);
+         }
+         info!(
+             "Enabled dimensions: {:?}",
+diff --git a/crates/pumpkin-data/src/generated/dimension.rs b/crates/pumpkin-data/src/generated/dimension.rs
+--- a/crates/pumpkin-data/src/generated/dimension.rs
++++ b/crates/pumpkin-data/src/generated/dimension.rs
+@@ -39,6 +39,7 @@
+ #[derive(Debug, Clone)]
+ pub struct Dimension {
+     pub id: u8,
++    pub java_type_id: u8,
+     pub minecraft_name: &'static str,
+     pub fixed_time: Option<i64>,
+     pub has_fixed_time: bool,
+@@ -75,6 +76,7 @@
+ impl Dimension {
+     pub const OVERWORLD: Self = Self {
+         id: 0u8,
++        java_type_id: 0u8,
+         minecraft_name: "minecraft:overworld",
+         fixed_time: None,
+         has_fixed_time: false,
+@@ -119,6 +121,7 @@
+     };
+     pub const OVERWORLD_CAVES: Self = Self {
+         id: 1u8,
++        java_type_id: 1u8,
+         minecraft_name: "minecraft:overworld_caves",
+         fixed_time: None,
+         has_fixed_time: false,
+@@ -163,6 +166,7 @@
+     };
+     pub const THE_END: Self = Self {
+         id: 2u8,
++        java_type_id: 2u8,
+         minecraft_name: "minecraft:the_end",
+         fixed_time: None,
+         has_fixed_time: true,
+@@ -202,6 +206,7 @@
+     };
+     pub const THE_NETHER: Self = Self {
+         id: 3u8,
++        java_type_id: 3u8,
+         minecraft_name: "minecraft:the_nether",
+         fixed_time: None,
+         has_fixed_time: true,
+diff --git a/crates/pumpkin-protocol/src/java/client/play/login.rs b/crates/pumpkin-protocol/src/java/client/play/login.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/login.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/login.rs
+@@ -310,7 +310,9 @@
+             if v1_20_2 {
+                 write.write_bool(self.limited_crafting)?;
+                 if v1_20_5 {
+-                    write.write_var_int(&VarInt(self.spawn_data.dimension.id as i32))?;
++                    write.write_var_int(&VarInt(i32::from(
++                        self.spawn_data.dimension.java_type_id,
++                    )))?;
+                 } else {
+                     write.write_string(self.spawn_data.dimension.minecraft_name)?;
+                 }
+diff --git a/crates/pumpkin-protocol/src/java/client/play/player_spawn_data.rs b/crates/pumpkin-protocol/src/java/client/play/player_spawn_data.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/player_spawn_data.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/player_spawn_data.rs
+@@ -103,7 +103,7 @@
+         version: &JavaMinecraftVersion,
+     ) -> Result<(), WritingError> {
+         if version >= &JavaMinecraftVersion::V_1_20_5 {
+-            write.write_var_int(&VarInt(self.dimension.id as i32))?;
++            write.write_var_int(&VarInt(i32::from(self.dimension.java_type_id)))?;
+         } else if version >= &JavaMinecraftVersion::V_1_16 {
+             write.write_string(self.dimension.minecraft_name)?;
+         } else if version >= &JavaMinecraftVersion::V_1_9 {
+diff --git a/tools/pumpkin-codegen/src/dimension.rs b/tools/pumpkin-codegen/src/dimension.rs
+--- a/tools/pumpkin-codegen/src/dimension.rs
++++ b/tools/pumpkin-codegen/src/dimension.rs
+@@ -292,6 +292,7 @@
+         variants.extend(quote! {
+             pub const #format_name: Self = Self {
+                 id: #id,
++                java_type_id: #id,
+                 minecraft_name: #minecraft_name,
+                 fixed_time: #fixed_time,
+                 has_fixed_time: #has_fixed_time,
+@@ -382,6 +383,7 @@
+         #[derive(Debug, Clone)]
+         pub struct Dimension {
+             pub id: u8,
++            pub java_type_id: u8,
+             pub minecraft_name: &'static str,
+             pub fixed_time: Option<i64>,
+             pub has_fixed_time: bool,
