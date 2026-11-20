@@ -69,7 +69,7 @@ Copia a `mods/` un JAR Fabric compatible que registre su comando con `CommandReg
 
 ## Cambios en la generación del mundo
 
-Para usar Nullscape 2.0.1 en Minecraft 26.3, copia el JAR Fabric publicado a `mods/` de una instancia nueva, comprueba la selección con `check-content-aot` y arranca con `run-content-aot`. El End genera su terreno, biomas y estructuras. Desde el End puedes usar `/locate structure nullscape:crashed_ship`, `nullscape:dragon_skeleton` o `nullscape:rift`. Conserva el JAR para volver a abrir el mundo. [Resultados y alcance](docs/hybrid/AOT.md#nullscape-completo-en-el-end)
+Para usar Nullscape 2.0.1 en Minecraft 26.3, copia el JAR Fabric publicado a `mods/` de una instancia nueva, comprueba la selección con `check-content-aot` y arranca con `run-content-aot`. El End genera su terreno, biomas y estructuras. Desde el End puedes usar `/locate structure nullscape:crashed_ship`, `nullscape:dragon_skeleton` o `nullscape:rift`. Conserva el JAR para volver a abrir el mundo. Se verificó la ida y vuelta desde una grieta sin enlazar cuando el destino aún estaba descargado. [Resultados y alcance](docs/hybrid/AOT.md#primer-cruce-completo-desde-una-grieta-sin-enlazar)
 
 Copia el JAR Fabric publicado de No Surface Lava 1.2 a `mods/` y arranca la instancia con `run-content-aot`. El servidor lee los reemplazos de generación del JAR y omite los lagos superficiales y los manantiales de lava afectados en los chunks nuevos del Overworld. Puedes conectarte con el cliente estándar de Minecraft Java 26.3. [JAR publicado](https://modrinth.com/datapack/nosurfacelava/version/rqqF4EvV) · [Prueba y alcance](docs/hybrid/AOT.md#reemplazo-de-generación-vanilla-desde-jars-fabric)
 
