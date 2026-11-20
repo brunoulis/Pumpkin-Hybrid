@@ -552,7 +552,8 @@ impl ContentProfile {
                 }
                 let registrations = inspect_fabric_commands(&instance.join(&path))
                     .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
-                if let Some(registrations) = registrations {
+                if let Some(mut registrations) = registrations {
+                    registrations.dedup_by(|next, previous| next.command == previous.command);
                     for registration in registrations {
                         if let Some(previous) =
                             sources.insert(("comando", registration.command.clone()), path.clone())
@@ -827,6 +828,21 @@ mod tests {
             "{error}"
         );
         assert!(!instance.path().join(".aot-cache").exists());
+
+        fs::copy(source.join("command_tree.jar"), directory.join("d.jar")).unwrap();
+        let plan = profile.resolve(instance.path(), None, false).unwrap();
+        assert_eq!(plan.commands.len(), 4);
+        fs::remove_file(directory.join("c.jar")).unwrap();
+        fs::copy(source.join("tree_collision.jar"), directory.join("e.jar")).unwrap();
+        let error = profile
+            .resolve(instance.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("comando /branchtree se repite en mods/d.jar y mods/e.jar"),
+            "{error}"
+        );
     }
 
     #[test]

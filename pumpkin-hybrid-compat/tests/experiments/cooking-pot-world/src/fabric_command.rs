@@ -2,10 +2,13 @@ use super::aot_plugins::{PilotLoader, metadata};
 use pumpkin_command::{errors::error_types::LiteralCommandErrorType, node::CommandExecutorResult};
 use pumpkin_core::{
     command::{
-        argument_builder::{ArgumentBuilder, argument, command},
+        argument_builder::{ArgumentBuilder, argument, command, literal},
         argument_types::core::integer::IntegerArgumentType,
-        context::command_context::CommandContext,
-        node::{CommandExecutor, Requirement, detached::CommandDetachedNode},
+        context::{command_context::CommandContext, command_source::CommandSource},
+        node::{
+            CommandExecutor, Requirement,
+            detached::{CommandDetachedNode, DetachedNode},
+        },
     },
     plugin::api::{Context, Plugin, PluginFuture},
     world::BlockFlags,
@@ -14,7 +17,7 @@ use pumpkin_data::{Block, statistic::CustomStatistic};
 use pumpkin_hybrid_compat::{
     Result,
     aot::fabric_command::{
-        FabricEffect, FabricStatistic, MAX_INTEGER_ARGUMENTS, PreparedFabricCommand,
+        CommandNode, FabricEffect, FabricStatistic, MAX_INTEGER_ARGUMENTS, PreparedFabricCommand,
         prepare_fabric_commands,
     },
 };
@@ -92,12 +95,17 @@ impl Plugin for FabricCommands {
             if let Some(name) = find_conflict(&dispatchers.load()) {
                 return Err(format!("El comando /{name} ya está registrado"));
             }
+            let mut permissions = Vec::new();
             let registrations = self
                 .0
-                .iter()
-                .map(|command| command.registration(&context.get_metadata().name))
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            for (permission, _) in &registrations {
+                .chunk_by(|left, right| {
+                    left.module.identity.command == right.module.identity.command
+                })
+                .map(|commands| {
+                    registration(commands, &context.get_metadata().name, &mut permissions)
+                })
+                .collect::<Vec<_>>();
+            for permission in &permissions {
                 if context
                     .permission_manager
                     .get_permission(&permission.node)
@@ -106,8 +114,8 @@ impl Plugin for FabricCommands {
                     return Err(format!("El permiso {} ya está registrado", permission.node));
                 }
             }
-            for (permission, _) in &registrations {
-                context.register_permission(permission.clone())?;
+            for permission in permissions {
+                context.register_permission(permission)?;
             }
             let mut conflict = None;
             dispatchers.rcu(|dispatcher| {
@@ -116,7 +124,7 @@ impl Plugin for FabricCommands {
                     return Arc::clone(dispatcher);
                 }
                 let mut dispatcher = (**dispatcher).clone();
-                for (_, node) in &registrations {
+                for node in &registrations {
                     dispatcher.register(node.clone());
                 }
                 Arc::new(dispatcher)
@@ -130,52 +138,88 @@ impl Plugin for FabricCommands {
     }
 }
 
-impl FabricCommand {
-    fn registration(
-        &self,
-        plugin: &str,
-    ) -> std::result::Result<(Permission, CommandDetachedNode), String> {
-        let info = &self.module.identity;
-        let permission = format!("{}:command.{}", info.id, info.command);
-        let default = match info.permission_level {
+fn registration(
+    commands: &[FabricCommand],
+    plugin: &str,
+    permissions: &mut Vec<Permission>,
+) -> CommandDetachedNode {
+    let info = &commands[0].module.identity;
+    let permission = format!("{}:command.{}", info.id, info.command);
+    let root = command(info.command.clone(), "");
+    let mut node: CommandDetachedNode = configure(
+        root,
+        commands,
+        0,
+        &permission,
+        Some(info.permission_level),
+        permissions,
+    )
+    .into();
+    node.meta.source = Some(plugin.to_owned());
+    node
+}
+
+fn configure<B: ArgumentBuilder>(
+    mut builder: B,
+    commands: &[FabricCommand],
+    depth: usize,
+    permission: &str,
+    level: Option<u8>,
+    permissions: &mut Vec<Permission>,
+) -> B {
+    if let Some(level) = level {
+        let default = match level {
             0 => PermissionDefault::Allow,
             1 => PermissionDefault::Op(PermissionLvl::One),
             2 => PermissionDefault::Op(PermissionLvl::Two),
             3 => PermissionDefault::Op(PermissionLvl::Three),
             4 => PermissionDefault::Op(PermissionLvl::Four),
-            _ => return Err("Nivel de permiso Fabric inválido".into()),
+            _ => unreachable!("verified Fabric permission level"),
         };
-        let node = command(info.command.clone(), "");
-        let executor = self.clone();
-        let mut node: CommandDetachedNode = match info.arguments.split_last() {
-            Some((last, parents)) => {
-                let child = argument(
-                    last.name.clone(),
-                    IntegerArgumentType::new(last.min, last.max),
-                )
-                .executes(executor);
-                let chain = parents.iter().rev().fold(child, |child, spec| {
-                    argument(
-                        spec.name.clone(),
-                        IntegerArgumentType::new(spec.min, spec.max),
-                    )
-                    .then(child)
-                });
-                node.then(chain)
-            }
-            None => node.executes(executor),
-        }
-        .into();
-        node.meta.source = Some(plugin.to_owned());
-        let registration = Permission::new(&permission, "", default);
-        node.owned
-            .requirements
-            .0
-            .push(Requirement(Arc::new(move |source| {
-                source.has_permission(&permission)
-            })));
-        Ok((registration, node))
+        permissions.push(Permission::new(permission, "", default));
+        let permission = permission.to_owned();
+        builder = builder.requires(Requirement(Arc::new(move |source: &CommandSource| {
+            source.has_permission(&permission)
+        })));
     }
+    let children = match commands.split_first() {
+        Some((callback, children)) if callback.module.identity.path.len() == depth => {
+            builder = builder.executes(callback.clone());
+            children
+        }
+        _ => commands,
+    };
+    for children in children.chunk_by(|left, right| {
+        left.module.identity.path[depth] == right.module.identity.path[depth]
+    }) {
+        let step = &children[0].module.identity.path[depth];
+        let permission = format!("{permission}.{}", step.node.name());
+        let child: DetachedNode = match &step.node {
+            CommandNode::Literal(name) => configure(
+                literal(name.clone()),
+                children,
+                depth + 1,
+                &permission,
+                step.permission_level,
+                permissions,
+            )
+            .into(),
+            CommandNode::Integer(spec) => configure(
+                argument(
+                    spec.name.clone(),
+                    IntegerArgumentType::new(spec.min, spec.max),
+                ),
+                children,
+                depth + 1,
+                &permission,
+                step.permission_level,
+                permissions,
+            )
+            .into(),
+        };
+        builder = builder.then(child);
+    }
+    builder
 }
 
 impl CommandExecutor for FabricCommand {

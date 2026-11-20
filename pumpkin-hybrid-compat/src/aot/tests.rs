@@ -1899,6 +1899,68 @@ fn compiles_ordered_command_bundle_into_one_cached_library() {
 }
 
 #[test]
+#[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+fn compiles_brigadier_tree_callbacks_from_one_jar() {
+    use super::fabric_command::{FabricEffect, prepare_fabric_commands};
+
+    let root = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    for (jar, expected) in [
+        ("duplicate_siblings", "rama \"info\" duplicada"),
+        ("duplicate_callback", "callback duplicado"),
+        ("dead_branch", "rama sin callback"),
+        (
+            "sibling_arguments",
+            "argumentos hermanos fuera del contrato",
+        ),
+        ("foreign_argument", "fuera del perfil de enteros"),
+    ] {
+        let error = prepare_fabric_commands(&root.join(format!("{jar}.jar")), cache.path())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(expected), "{jar}: {error}");
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+    for cached in [false, true] {
+        let commands =
+            prepare_fabric_commands(&root.join("command_tree.jar"), cache.path()).unwrap();
+        let [home, info, outer, inner, place] = commands.as_slice() else {
+            panic!("expected five executable nodes")
+        };
+        assert!(commands.iter().all(|command| {
+            command.cache_hit == cached
+                && command.module == home.module
+                && command.identity.command == "branchtree"
+        }));
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 1);
+        assert!(home.identity.path.is_empty());
+        assert_eq!(info.identity.path[0].node.name(), "info");
+        assert_eq!(info.identity.path[0].permission_level, None);
+        assert_eq!(place.identity.path[0].node.name(), "place");
+        assert_eq!(place.identity.path[0].permission_level, Some(2));
+        for (command, arguments, text, expected) in [
+            (home, &[][..], "Tree-ready", 17),
+            (info, &[][..], "Tree-info", 4),
+            (outer, &[-2][..], "Outer=-2", -2),
+            (inner, &[-2, 3][..], "Tree=-17", -17),
+        ] {
+            let FabricEffect::Message { message, result } = command.run(arguments).unwrap() else {
+                panic!("expected command feedback")
+            };
+            assert_eq!((&*message, result), (text, expected));
+        }
+        assert_eq!(
+            place.run(&[151]).unwrap(),
+            FabricEffect::SetBlock([8, 151, 8])
+        );
+        assert!(info.run(&[151]).is_err());
+        assert!(inner.run(&[-2]).is_err());
+        assert!(place.run(&[156]).is_err());
+    }
+}
+
+#[test]
 #[ignore = "set PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR to the original Random Items Command Forge 1.1 JAR"]
 fn forge_random_item_draws_match_java_random() {
     use super::random_item::{JavaRandom, prepare_random_item};

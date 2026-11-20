@@ -170,6 +170,7 @@ public final class {cls} implements {kind} {{
             ("duplicate_commands", "bundleping", ""),
             ("effectful_commands", "bundleplace", 'System.out.println("extra effect");'),
             ("vanilla_collision", "help", ""),
+            ("tree_collision", "branchtree", ""),
         ):
             source = root / "Bundle.java"
             source.write_text(f"""
@@ -215,6 +216,80 @@ public final class Bundle implements ModInitializer {{
                 jar.writestr("fabric.mod.json", json.dumps({
                     "schemaVersion": 1, "id": module, "version": "1.0", "environment": "server",
                     "entrypoints": {"main": [f"{module}.Bundle"]},
+                    "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
+                                "fabric-command-api-v2": "*"},
+                }))
+
+
+        for module, last in (
+            ("command_tree", ""),
+            ("duplicate_siblings", '.then(Commands.literal("info").executes(ctx -> 0))'),
+            ("duplicate_callback", '.executes(ctx -> 0)'),
+            ("dead_branch", '.then(Commands.literal("unused"))'),
+            ("sibling_arguments", '.then(Commands.argument("one", IntegerArgumentType.integer())'
+             '.executes(ctx -> 0)).then(Commands.argument("two", IntegerArgumentType.integer())'
+             '.executes(ctx -> 0))'),
+            ("foreign_argument", '.then(Commands.literal("foreign").executes(ctx -> {'
+             'int inner = IntegerArgumentType.getInteger(ctx, "inner");'
+             'ctx.getSource().sendSystemMessage(Component.literal("Foreign=" + inner));'
+             'return inner; }))'),
+        ):
+            source = root / "Tree.java"
+            source.write_text(f"""
+package {module};
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.Blocks;
+
+public final class Tree implements ModInitializer {{
+    public void onInitialize() {{
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) ->
+            dispatcher.register(Commands.literal("branchtree")
+                .executes(ctx -> {{
+                    ctx.getSource().sendSystemMessage(Component.literal("Tree-ready"));
+                    return 17;
+                }})
+                .then(Commands.literal("info").executes(ctx -> {{
+                    ctx.getSource().sendSystemMessage(Component.literal("Tree-info"));
+                    return 4;
+                }}))
+                .then(Commands.literal("calc")
+                    .then(Commands.argument("outer", IntegerArgumentType.integer(-20, 20))
+                        .executes(ctx -> {{
+                            int outer = IntegerArgumentType.getInteger(ctx, "outer");
+                            ctx.getSource().sendSystemMessage(Component.literal("Outer=" + outer));
+                            return outer;
+                        }})
+                        .then(Commands.argument("inner", IntegerArgumentType.integer(1, 10))
+                            .executes(ctx -> {{
+                                int outer = IntegerArgumentType.getInteger(ctx, "outer");
+                                int inner = IntegerArgumentType.getInteger(ctx, "inner");
+                                int total = outer * 10 + inner;
+                                ctx.getSource().sendSystemMessage(Component.literal("Tree=" + total));
+                                return total;
+                            }}))))
+                .then(Commands.literal("place")
+                    .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                    .then(Commands.argument("height", IntegerArgumentType.integer(140, 155))
+                        .executes(ctx -> ctx.getSource().getLevel().setBlockAndUpdate(
+                            new BlockPos(8, IntegerArgumentType.getInteger(ctx, "height"), 8),
+                            Blocks.EMERALD_BLOCK.defaultBlockState()) ? 1 : 0)))
+                {last}));
+    }}
+}}
+""", encoding="utf-8")
+            subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
+                            "-classpath", classpath, "-d", root, source], check=True)
+            klass = f"{module}/Tree.class"
+            with ZipFile(output / f"{module}.jar", "w") as jar:
+                jar.write(root / klass, klass)
+                jar.writestr("fabric.mod.json", json.dumps({
+                    "schemaVersion": 1, "id": module, "version": "1.0", "environment": "server",
+                    "entrypoints": {"main": [f"{module}.Tree"]},
                     "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
                                 "fabric-command-api-v2": "*"},
                 }))

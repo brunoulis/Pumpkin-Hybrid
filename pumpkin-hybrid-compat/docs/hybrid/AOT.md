@@ -558,7 +558,7 @@ En Pumpkin, un cliente estándar Minecraft 26.3 entró en un mundo nuevo con Clu
 
 ### Comandos Fabric reconocidos por bytecode
 
-El lanzador descubre el punto de entrada de un JAR Fabric de servidor a partir de `fabric.mod.json` y valida sus dependencias. El compilador sigue la llamada a `CommandRegistrationCallback.EVENT.register`, resuelve las referencias de `LambdaMetafactory` y lee el comando Brigadier y su callback. Admite un comando literal en una sola clase, con una cadena de cero a 16 argumentos enteros y un callback al final. Conserva sus nombres, orden y límites inclusivos declarados mediante `IntegerArgumentType.integer`. Cada llamada a `getInteger` se enlaza por nombre con la posición del argumento. El host registra el comando con el nivel declarado por `Commands.hasPermission` o con acceso abierto si el mod omite el predicado. Los nombres duplicados o reservados se rechazan.
+El lanzador descubre el punto de entrada de un JAR Fabric de servidor a partir de `fabric.mod.json` y valida sus dependencias. El compilador sigue la llamada a `CommandRegistrationCallback.EVENT.register`, resuelve las referencias de `LambdaMetafactory` y lee el comando Brigadier y su callback. Admite registros de comandos literales en una sola clase. Cada ruta puede declarar hasta 16 argumentos enteros con límites validados, niveles de permiso de Minecraft y un callback estático sin capturas.
 
 Cranelift emite el callback y sus datos en un ELF. El callback puede traducir expresiones lineales que usan locales, constantes, sumas, restas, multiplicaciones, negación y operaciones bit a bit de enteros de 32 bits. El host usa su resultado entero y envía al emisor un mensaje literal o un texto con un entero interpolado. La CI compila las clases de prueba contra Minecraft Java 26.3, Fabric Loader 0.20.1 y Fabric API 0.166.2+26.3. Comprueba el descubrimiento con nombres de archivo distintos, el retorno y la caché. Las variantes con una llamada adicional a `System.out.println` o con una lectura de un argumento que el comando no declaró se rechazan durante el análisis del bytecode. [Generador de pruebas](../../tests/fixtures/fabric_commands.py) · [Compilador](../../src/aot/fabric_command.rs)
 
@@ -582,13 +582,23 @@ El JAR de prueba de `/gildcolumn <height> <column>` declara la altura primero y 
 
 ### Varios comandos en un JAR Fabric
 
-El lector sigue los registros sucesivos de `CommandRegistrationCallback` y cada llamada a `CommandDispatcher.register` dentro de sus callbacks. Verifica los nombres, permisos y cuerpos antes de compilar. Cada JAR produce un ELF con una función exportada por comando. El host prepara todos los nodos y publica el árbol de Brigadier de una vez. Al descargar el mod, Pumpkin desactiva todos los comandos de su origen.
+El lector sigue los registros sucesivos de `CommandRegistrationCallback` y cada llamada a `CommandDispatcher.register` dentro de sus callbacks. Verifica los nombres, permisos y cuerpos antes de compilar. Cada JAR produce un ELF con una función exportada por nodo ejecutable. El host prepara todos los nodos y publica el árbol de Brigadier de una vez. Al descargar el mod, Pumpkin desactiva todos los comandos de su origen.
 
 El generador de fixtures construye un JAR con dos registros de evento y tres comandos. Fabric 26.3 y Pumpkin devolvieron 11, −2147483648 y 1, y colocaron esmeralda en `(8, 151, 8)`. Ambos recuperaron el bloque y volvieron a ejecutar los tres comandos tras reiniciar. Pumpkin reutilizó un ELF por cada extensión con bytecode de la prueba, con `PATH` vacío y sin JVM. La instancia incluía el JAR de prueba y los JAR publicados de Simple Playtime Command y Amplified Nether, junto con FreshGreeting. Tras descargar el JAR de prueba, los tres comandos quedaron inactivos y `/playtime` siguió registrado. [Generador de fixtures](../../tests/fixtures/fabric_commands.py)
 
 Un cliente Fabric recibió el saludo de FreshGreeting y las respuestas de `/bundleping` y `/playtime`. El comando de escritura dejó intacto el aire en `(8, 150, 8)` antes de conceder al jugador permiso de operador. Con ese permiso, el mismo comando colocó esmeralda. FreshGreeting registró la despedida.
 
 El compilador rechaza nombres duplicados dentro del JAR y efectos fuera de los registros. El lanzador detecta duplicados entre JAR antes de compilar. El host rechazó un JAR de prueba que intentaba registrar `/help` como segundo comando en el mismo grupo.
+
+### Árboles de comandos Fabric
+
+El lector sigue las construcciones `literal` y `argument`, las uniones `then` y los callbacks `executes`. Cada callback recibe únicamente los argumentos declarados en su ruta. Pumpkin registra un árbol por raíz y aplica el requisito `requires` al nodo que lo declara. Todo el JAR comparte un ELF y se descarga como unidad.
+
+El JAR de prueba `command_tree` registró una raíz ejecutable y tres ramas. Fabric 26.3 sobre Java 25 y Pumpkin devolvieron 17 para la raíz, 4 para `info`, −2 para `calc -2`, −17 para `calc -2 3` y 1 para `place 151`. Ambos rechazaron un valor fuera de rango y recuperaron la esmeralda en `(8, 151, 8)` al reabrir el mundo. En Pumpkin, el arranque en caliente reutilizó el ELF con `PATH` vacío y sin `libjvm` ni `libjli` en el proceso. Descargar el mod retiró todas sus rutas.
+
+Un cliente Fabric 26.3 ejecutó `info` y `calc -2 3` sin permisos de operador. La rama `place` dejó el bloque intacto antes de conceder esos permisos y colocó la esmeralda al repetirla. En la misma sesión, Amplified Nether y Simple Playtime Command se cargaron desde sus JAR publicados y FreshGreeting emitió sus saludos de entrada y salida.
+
+La prueba del compilador cubre ramas y callbacks duplicados, ramas sin callback, acceso a argumentos de otra ruta y más de un argumento hermano. El perfil cuenta cada raíz una sola vez y rechaza colisiones entre JAR. El contrato actual admite un argumento hijo por nodo, literales hermanos y los niveles de permiso de Minecraft. La prioridad entre argumentos hermanos y otros tipos de argumentos quedan pendientes.
 
 ### Simple Playtime Command desde el JAR publicado
 

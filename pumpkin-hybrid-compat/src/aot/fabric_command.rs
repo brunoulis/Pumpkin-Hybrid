@@ -50,6 +50,9 @@ const BRIGADIER_CONTEXT: &str = "com/mojang/brigadier/context/CommandContext";
 const RUN_SIGNATURE: &str = "(Lcom/mojang/brigadier/context/CommandContext;)I";
 const BUILDER: &str = "com/mojang/brigadier/builder/LiteralArgumentBuilder";
 const ARGUMENT_BUILDER: &str = "com/mojang/brigadier/builder/RequiredArgumentBuilder";
+const BASE_BUILDER: &str = "com/mojang/brigadier/builder/ArgumentBuilder";
+const LITERAL_SIGNATURE: &str =
+    "(Ljava/lang/String;)Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;";
 const INTEGER: &str = "com/mojang/brigadier/arguments/IntegerArgumentType";
 const SOURCE: &str = "net/minecraft/commands/CommandSourceStack";
 const COMMANDS: &str = "net/minecraft/commands/Commands";
@@ -64,16 +67,47 @@ const UNMATCHED: i32 = 2;
 type Callback = unsafe extern "C" fn(*const i32, i32, *mut *const u8, *mut [i64; 3]) -> i32;
 pub const MAX_INTEGER_ARGUMENTS: usize = 16;
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct IntegerArgument {
     pub name: String,
     pub min: i32,
     pub max: i32,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum CommandNode {
+    Literal(String),
+    Integer(IntegerArgument),
+}
+
+impl CommandNode {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Literal(name) => name,
+            Self::Integer(argument) => &argument.name,
+        }
+    }
+
+    fn owner(&self) -> &'static str {
+        match self {
+            Self::Literal(_) => BUILDER,
+            Self::Integer(_) => ARGUMENT_BUILDER,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct CommandStep {
+    pub node: CommandNode,
+    pub permission_level: Option<u8>,
+}
+
 pub struct FabricCommand {
     pub id: String,
     pub version: String,
     pub command: String,
+    /// Nodes below the command root leading to this callback.
+    pub path: Vec<CommandStep>,
     pub arguments: Vec<IntegerArgument>,
     pub permission_level: u8,
     pub block: Option<String>,
@@ -261,6 +295,7 @@ pub fn inspect_fabric_command(jar: &Path) -> Result<Option<FabricCommand>> {
         .transpose()
 }
 
+/// Returns executable nodes in tree order, with each command root's paths contiguous.
 pub fn inspect_fabric_commands(jar: &Path) -> Result<Option<Vec<FabricCommand>>> {
     Ok(read(JarReader::open(jar)?)?.map(|commands| {
         commands
@@ -274,13 +309,14 @@ pub fn prepare_fabric_command(jar: &Path, cache: &Path) -> Result<PreparedFabric
     single_command(prepare_commands(jar, cache, true)?)
 }
 
+/// Compiles one module for all executable nodes in the order used by `inspect_fabric_commands`.
 pub fn prepare_fabric_commands(jar: &Path, cache: &Path) -> Result<Vec<PreparedFabricCommand>> {
     prepare_commands(jar, cache, false)
 }
 
 fn single_command<T>(mut commands: Vec<T>) -> Result<T> {
     if commands.len() != 1 {
-        return Err("El JAR Fabric registra varios comandos".into());
+        return Err("El JAR Fabric registra varios callbacks de comandos".into());
     }
     Ok(commands.pop().expect("one command"))
 }
@@ -304,7 +340,7 @@ fn prepare_commands(jar: &Path, cache: &Path, single: bool) -> Result<Vec<Prepar
         |archive, _| {
             let commands = read(archive)?.ok_or("Falta un comando Fabric admitido")?;
             if single && commands.len() != 1 {
-                return Err("El JAR Fabric registra varios comandos".into());
+                return Err("El JAR Fabric registra varios callbacks de comandos".into());
             }
             verified
                 .set(commands)
@@ -501,16 +537,27 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
                     format!("{name}.{register}: bytecode @{offset}: falta registro de Brigadier")
                 })?
                 + 1;
-            let declaration =
+            let (command, tree) =
                 command_declaration(&class, register, &commands[..end], body.max_stack)?;
-            if !names.insert(declaration.command) {
+            if !names.insert(command) {
                 return Err(format!(
-                    "{name}.{register}: bytecode @{offset}: comando /{} duplicado",
-                    declaration.command
+                    "{name}.{register}: bytecode @{offset}: comando /{command} duplicado",
                 )
                 .into());
             }
-            translated.push(translate_command(&class, &id, &version, declaration)?);
+            let mut callbacks = Vec::new();
+            tree.collect_callbacks(&mut Vec::new(), &mut callbacks);
+            for (path, execute) in callbacks {
+                translated.push(translate_command(
+                    &class,
+                    &id,
+                    &version,
+                    command,
+                    tree.step.permission_level.unwrap_or(0),
+                    path,
+                    execute,
+                )?);
+            }
             commands = &commands[end..];
         }
     }
@@ -521,14 +568,18 @@ fn translate_command(
     class: &ClassFile<'_>,
     id: &str,
     version: &str,
-    declaration: Declaration<'_>,
+    command: &str,
+    permission_level: u8,
+    path: Vec<CommandStep>,
+    execute: &str,
 ) -> Result<Translation> {
-    let Declaration {
-        command,
-        permission_level,
-        arguments,
-        execute,
-    } = declaration;
+    let arguments: Vec<_> = path
+        .iter()
+        .filter_map(|step| match &step.node {
+            CommandNode::Integer(argument) => Some(argument.clone()),
+            CommandNode::Literal(_) => None,
+        })
+        .collect();
     let callback = method(class, execute, RUN_SIGNATURE, true, 2, 1)?;
     let code = opcodes(callback);
     let (body, block, expected_block) = if statistic::starts_with_player_read(callback) {
@@ -567,6 +618,7 @@ fn translate_command(
             id: id.to_owned(),
             version: version.to_owned(),
             command: command.to_owned(),
+            path,
             arguments,
             permission_level,
             block,
@@ -624,11 +676,48 @@ fn registrations<'a>(class: &'a ClassFile<'_>, initializer: &str) -> Result<Vec<
         .collect()
 }
 
-struct Declaration<'a> {
-    command: &'a str,
-    arguments: Vec<IntegerArgument>,
-    permission_level: u8,
-    execute: &'a str,
+struct Builder<'a> {
+    step: CommandStep,
+    erased: bool,
+    execute: Option<&'a str>,
+    children: Vec<Self>,
+}
+
+impl<'a> Builder<'a> {
+    fn new(node: CommandNode) -> Self {
+        Self {
+            step: CommandStep {
+                node,
+                permission_level: None,
+            },
+            erased: false,
+            execute: None,
+            children: Vec::new(),
+        }
+    }
+
+    fn owner(&self) -> &'static str {
+        if self.erased {
+            BASE_BUILDER
+        } else {
+            self.step.node.owner()
+        }
+    }
+
+    fn collect_callbacks(
+        &self,
+        path: &mut Vec<CommandStep>,
+        callbacks: &mut Vec<(Vec<CommandStep>, &'a str)>,
+    ) {
+        if let Some(execute) = self.execute {
+            callbacks.push((path.clone(), execute));
+        }
+        for child in &self.children {
+            path.push(child.step.clone());
+            child.collect_callbacks(path, callbacks);
+            path.pop();
+        }
+    }
 }
 
 fn command_declaration<'a>(
@@ -636,32 +725,26 @@ fn command_declaration<'a>(
     name: &str,
     commands: &'a [Instruction<'_>],
     max_stack: u16,
-) -> Result<Declaration<'a>> {
-    let invalid = || {
+) -> Result<(&'a str, Builder<'a>)> {
+    let invalid = |offset| {
         format!(
-            "{}.{name}: bytecode @{}: se esperaba un comando literal con un callback sin captura",
+            "{}.{name}: bytecode @{offset}: constructor de Brigadier fuera del contrato",
             class.this_class,
-            commands.first().map_or(0, |(offset, _)| *offset)
         )
     };
     let [
         (_, Opcode::Aload(0)),
         (_, literal),
         (_, Opcode::Invokestatic(builder)),
-        branch @ ..,
-        (_, Opcode::Checkcast(ObjectArrayType::BinaryName(cast))),
-        (_, Opcode::Invokevirtual(register)),
+        body @ ..,
+        (end, Opcode::Invokevirtual(register)),
         (_, Opcode::Pop),
     ] = commands
     else {
-        return Err(invalid().into());
+        return Err(invalid(commands.first().map_or(0, |(offset, _)| *offset)).into());
     };
-    if !call(
-        builder,
-        COMMANDS,
-        "literal",
-        "(Ljava/lang/String;)Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;",
-    ) || cast != BUILDER
+    let start = commands[0].0;
+    if !call(builder, COMMANDS, "literal", LITERAL_SIGNATURE)
         || !call(
             register,
             "com/mojang/brigadier/CommandDispatcher",
@@ -669,110 +752,193 @@ fn command_declaration<'a>(
             "(Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;)Lcom/mojang/brigadier/tree/LiteralCommandNode;",
         )
     {
-        return Err(invalid().into());
+        return Err(invalid(start).into());
     }
     let command = string(literal)
         .filter(|name| valid_identifier(name, false))
-        .ok_or_else(invalid)?;
-    let (permission_level, branch) = match branch {
-        [
-            (_, Opcode::Getstatic(level)),
-            (_, Opcode::Invokestatic(check)),
-            (_, Opcode::Invokevirtual(requires)),
-            (_, Opcode::Checkcast(ObjectArrayType::BinaryName(cast))),
-            after @ ..,
-        ] if call(
-            check,
-            COMMANDS,
-            "hasPermission",
-            "(Lnet/minecraft/server/permissions/PermissionCheck;)Lnet/minecraft/server/permissions/PermissionProviderCheck;",
-        ) && call(
-            requires,
-            BUILDER,
-            "requires",
-            "(Ljava/util/function/Predicate;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
-        ) && cast == BUILDER
-            && bytecode::matches_member(
-                level,
-                COMMANDS,
-                "Lnet/minecraft/server/permissions/PermissionCheck;",
-            ) =>
-        {
-            let level = match level.name_and_type.name.as_ref() {
-                "LEVEL_ALL" => 0,
-                "LEVEL_MODERATORS" => 1,
-                "LEVEL_GAMEMASTERS" => 2,
-                "LEVEL_ADMINS" => 3,
-                "LEVEL_OWNERS" => 4,
-                _ => return Err(invalid().into()),
-            };
-            (level, after)
-        }
-        _ => (0, branch),
-    };
-    let mut arguments = Vec::new();
-    let mut remaining = branch;
-    while let Some(((_, literal), tail)) = remaining.split_first()
-        && let Some(label) = string(literal).filter(|name| valid_identifier(name, true))
-    {
-        if arguments.len() == MAX_INTEGER_ARGUMENTS {
-            return Err(format!(
-                "{}.{name}: demasiados argumentos de Brigadier",
-                class.this_class
-            )
-            .into());
-        }
-        if arguments
-            .iter()
-            .any(|spec: &IntegerArgument| spec.name == label)
-        {
-            return Err(
-                format!("{}.{name}: argumento {label:?} duplicado", class.this_class).into(),
-            );
-        }
-        let (spec, rest) = integer_argument(label, tail, usize::from(max_stack), arguments.len())
-            .ok_or_else(invalid)?;
-        arguments.push(spec);
-        remaining = rest;
+        .ok_or_else(|| invalid(start))?;
+    let mut stack = vec![Builder::new(CommandNode::Literal(command.to_owned()))];
+    let capacity = usize::from(max_stack);
+    let mut body = body;
+    while let Some(((offset, op), tail)) = body.split_first() {
+        let depth = stack.len();
+        let active = stack.last_mut().expect("root builder");
+        let owner = active.owner();
+        let bad = || invalid(*offset);
+        body = match (op, tail) {
+            (Opcode::Checkcast(ObjectArrayType::BinaryName(cast)), _)
+                if active.erased && cast == active.step.node.owner() =>
+            {
+                active.erased = false;
+                tail
+            }
+            (
+                Opcode::Invokedynamic(listener),
+                [(_, Opcode::Invokevirtual(executes)), rest @ ..],
+            ) if capacity >= depth + 2
+                && call(
+                    executes,
+                    owner,
+                    "executes",
+                    "(Lcom/mojang/brigadier/Command;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
+                ) =>
+            {
+                if active.execute.is_some() {
+                    return Err(format!(
+                        "{}.{name}: bytecode @{offset}: callback duplicado",
+                        class.this_class
+                    )
+                    .into());
+                }
+                active.execute = Some(
+                    lambda(
+                        class,
+                        listener,
+                        "run",
+                        "()Lcom/mojang/brigadier/Command;",
+                        RUN_SIGNATURE,
+                    )
+                    .ok_or_else(bad)?,
+                );
+                active.erased = true;
+                rest
+            }
+            (
+                Opcode::Getstatic(level),
+                [
+                    (_, Opcode::Invokestatic(check)),
+                    (_, Opcode::Invokevirtual(requires)),
+                    rest @ ..,
+                ],
+            ) if capacity >= depth + 2
+                && call(
+                    check,
+                    COMMANDS,
+                    "hasPermission",
+                    "(Lnet/minecraft/server/permissions/PermissionCheck;)Lnet/minecraft/server/permissions/PermissionProviderCheck;",
+                )
+                && call(
+                    requires,
+                    owner,
+                    "requires",
+                    "(Ljava/util/function/Predicate;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
+                )
+                && bytecode::matches_member(
+                    level,
+                    COMMANDS,
+                    "Lnet/minecraft/server/permissions/PermissionCheck;",
+                )
+                && active.step.permission_level.is_none() =>
+            {
+                active.step.permission_level = Some(match level.name_and_type.name.as_ref() {
+                    "LEVEL_ALL" => 0,
+                    "LEVEL_MODERATORS" => 1,
+                    "LEVEL_GAMEMASTERS" => 2,
+                    "LEVEL_ADMINS" => 3,
+                    "LEVEL_OWNERS" => 4,
+                    _ => return Err(bad().into()),
+                });
+                active.erased = true;
+                rest
+            }
+            (Opcode::Invokevirtual(then), _)
+                if depth > 1
+                    && call(
+                        then,
+                        stack[depth - 2].owner(),
+                        "then",
+                        "(Lcom/mojang/brigadier/builder/ArgumentBuilder;)Lcom/mojang/brigadier/builder/ArgumentBuilder;",
+                    ) =>
+            {
+                let child = stack.pop().expect("child builder");
+                let parent = stack.last_mut().expect("parent builder");
+                if child.execute.is_none() && child.children.is_empty() {
+                    return Err(format!(
+                        "{}.{name}: bytecode @{offset}: rama sin callback",
+                        class.this_class
+                    )
+                    .into());
+                }
+                let child_name = child.step.node.name();
+                if parent
+                    .children
+                    .iter()
+                    .any(|sibling| sibling.step.node.name() == child_name)
+                {
+                    return Err(format!(
+                        "{}.{name}: bytecode @{offset}: rama {child_name:?} duplicada",
+                        class.this_class
+                    )
+                    .into());
+                }
+                // Brigadier and Pumpkin use different iteration order for argument siblings.
+                if matches!(child.step.node, CommandNode::Integer(_))
+                    && parent
+                        .children
+                        .iter()
+                        .any(|sibling| matches!(sibling.step.node, CommandNode::Integer(_)))
+                {
+                    return Err(format!(
+                        "{}.{name}: bytecode @{offset}: argumentos hermanos fuera del contrato",
+                        class.this_class
+                    )
+                    .into());
+                }
+                parent.children.push(child);
+                parent.erased = true;
+                tail
+            }
+            _ => {
+                let label = string(op).ok_or_else(bad)?;
+                if depth > 32 {
+                    return Err(format!(
+                        "{}.{name}: bytecode @{offset}: demasiados niveles de Brigadier",
+                        class.this_class
+                    )
+                    .into());
+                }
+                if let [(_, Opcode::Invokestatic(literal)), rest @ ..] = tail
+                    && call(literal, COMMANDS, "literal", LITERAL_SIGNATURE)
+                    && capacity >= depth + 2
+                    && valid_identifier(label, false)
+                {
+                    stack.push(Builder::new(CommandNode::Literal(label.to_owned())));
+                    rest
+                } else {
+                    if !valid_identifier(label, true) {
+                        return Err(bad().into());
+                    }
+                    let arguments = stack.iter().filter_map(|builder| match &builder.step.node {
+                        CommandNode::Integer(argument) => Some(argument),
+                        CommandNode::Literal(_) => None,
+                    });
+                    if arguments.clone().count() == MAX_INTEGER_ARGUMENTS {
+                        return Err(format!(
+                            "{}.{name}: demasiados argumentos de Brigadier",
+                            class.this_class
+                        )
+                        .into());
+                    }
+                    if arguments.clone().any(|argument| argument.name == label) {
+                        return Err(format!(
+                            "{}.{name}: argumento {label:?} duplicado",
+                            class.this_class
+                        )
+                        .into());
+                    }
+                    let (argument, rest) =
+                        integer_argument(label, tail, capacity, depth - 1).ok_or_else(bad)?;
+                    stack.push(Builder::new(CommandNode::Integer(argument)));
+                    rest
+                }
+            }
+        };
     }
-    let [
-        (_, Opcode::Invokedynamic(listener)),
-        (_, Opcode::Invokevirtual(executes)),
-        connections @ ..,
-    ] = remaining
-    else {
-        return Err(invalid().into());
-    };
-    let owner = if arguments.is_empty() {
-        BUILDER
-    } else {
-        ARGUMENT_BUILDER
-    };
-    if usize::from(max_stack) < arguments.len() + 3
-        || !call(executes, owner, "executes", "(Lcom/mojang/brigadier/Command;)Lcom/mojang/brigadier/builder/ArgumentBuilder;")
-        || connections.len() != arguments.len()
-        || !connections.iter().enumerate().all(|(index, (_, op))| {
-            let owner = if index + 1 == connections.len() { BUILDER } else { ARGUMENT_BUILDER };
-            matches!(op, Opcode::Invokevirtual(then)
-                if call(then, owner, "then", "(Lcom/mojang/brigadier/builder/ArgumentBuilder;)Lcom/mojang/brigadier/builder/ArgumentBuilder;"))
-        })
-    {
-        return Err(invalid().into());
+    let root = stack.pop().expect("root builder");
+    if !stack.is_empty() || root.erased || (root.execute.is_none() && root.children.is_empty()) {
+        return Err(invalid(*end).into());
     }
-    let target = lambda(
-        class,
-        listener,
-        "run",
-        "()Lcom/mojang/brigadier/Command;",
-        RUN_SIGNATURE,
-    )
-    .ok_or_else(invalid)?;
-    Ok(Declaration {
-        command,
-        permission_level,
-        arguments,
-        execute: target,
-    })
+    Ok((command, root))
 }
 
 fn integer_argument<'a, 'bytes>(
