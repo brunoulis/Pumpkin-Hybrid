@@ -10,6 +10,44 @@ use zip::ZipArchive;
 const INITIALIZER: &str = "net/fabricmc/api/ModInitializer";
 const EMPTY_SIGNATURE: &str = "()V";
 
+pub(crate) fn verify_resource_wrapper(
+    jar: &mut ZipArchive<impl Read + Seek>,
+    path: &str,
+) -> Result<bool> {
+    // Modrinth's multi-loader datapack packaging adds a Forge discovery class.
+    let Some(package) = path
+        .strip_prefix("com/modrinth/")
+        .and_then(|path| path.strip_suffix("/ModrinthWrapper.class"))
+    else {
+        return Ok(false);
+    };
+    if package.is_empty()
+        || !package
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Ok(false);
+    }
+    let bytes = read_entry(jar, path, 16 * 1024)?;
+    let class = cafebabe::parse_class_with_options(&bytes, &ParseOptions::default())
+        .map_err(|error| format!("{path}: {error}"))?;
+    Ok(path.strip_suffix(".class") == Some(&*class.this_class)
+        && class.minor_version == 0
+        && (52..=69).contains(&class.major_version)
+        && class.super_class.as_deref() == Some("java/lang/Object")
+        && class.access_flags.contains(ClassAccessFlags::PUBLIC)
+        && !class
+            .access_flags
+            .intersects(ClassAccessFlags::INTERFACE | ClassAccessFlags::ABSTRACT)
+        && class.interfaces.is_empty()
+        && class.fields.is_empty()
+        && class.methods.len() == 1
+        && matches!(
+            method(&class, "<init>", false).and_then(is_empty_constructor),
+            Ok(true)
+        ))
+}
+
 pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -> Result<bool> {
     let mut remaining = 32;
     let has_initializer = match metadata.get("entrypoints") {
@@ -113,20 +151,10 @@ fn verify_method(
         )
         .into());
     }
-    if initializer {
-        let constructor = method(&class, "<init>", false)?;
-        if !matches!(
-            instructions(constructor)?,
-            [(_, Opcode::Aload(0)), (_, Opcode::Invokespecial(member)), (_, Opcode::Return)]
-                if member.class_name == "java/lang/Object"
-                    && member.name_and_type.name == "<init>"
-                    && member.name_and_type.descriptor == EMPTY_SIGNATURE
-        ) {
-            return Err(format!(
-                "{name}.<init>{EMPTY_SIGNATURE}: se requiere un constructor vacío"
-            )
-            .into());
-        }
+    if initializer && !is_empty_constructor(method(&class, "<init>", false)?)? {
+        return Err(
+            format!("{name}.<init>{EMPTY_SIGNATURE}: se requiere un constructor vacío").into(),
+        );
     }
     let body = method(&class, target, !initializer)
         .and_then(instructions)
@@ -154,6 +182,16 @@ fn verify_method(
         }
     }
     Ok(())
+}
+
+fn is_empty_constructor(method: &MethodInfo<'_>) -> Result<bool> {
+    Ok(matches!(
+        instructions(method)?,
+        [(_, Opcode::Aload(0)), (_, Opcode::Invokespecial(member)), (_, Opcode::Return)]
+            if member.class_name == "java/lang/Object"
+                && member.name_and_type.name == "<init>"
+                && member.name_and_type.descriptor == EMPTY_SIGNATURE
+    ))
 }
 
 fn method<'a, 'bytes>(

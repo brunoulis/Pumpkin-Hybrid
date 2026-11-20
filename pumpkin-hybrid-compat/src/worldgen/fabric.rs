@@ -710,18 +710,34 @@ pub(crate) fn read_fabric_worldgen(
                 true
             }
         };
-        if let Some(name) = archive.file_names().find(|name| {
-            name.ends_with(".jar")
-                || name.ends_with(".class")
-                    && (!has_initializer || name.starts_with("META-INF/versions/"))
-                || has_initializer && name.starts_with("META-INF/services/") && !name.ends_with('/')
-        }) {
-            return Err(format!("{name}: código Java fuera del contrato de generación").into());
+        let non_resource = {
+            let mut entries = archive.file_names().filter(|name| {
+                name.ends_with(".jar")
+                    || name.ends_with(".class")
+                        && (!has_initializer || name.starts_with("META-INF/versions/"))
+                    || name.starts_with("META-INF/services/") && !name.ends_with('/')
+            });
+            entries
+                .next()
+                .map(|name| (name.to_owned(), entries.next().is_some()))
+        };
+        if let Some((path, has_more)) = non_resource
+            && (has_initializer
+                || has_more
+                || !crate::aot::inert_fabric::verify_resource_wrapper(archive, &path)?)
+        {
+            return Err(format!("{path}: código Java fuera del contrato de generación").into());
         }
     }
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
     'entries: for (name, (_, physical)) in entries {
+        // Minecraft 26.3 discovers functions only in the singular directories.
+        if resource_name(&name, "functions/", ".mcfunction").is_some()
+            || worldgen_resource_name(&name, "tags/functions/").is_some()
+        {
+            continue;
+        }
         // The shared map-viewer metadata has no Minecraft server registry.
         if matches!(
             name.as_str(),

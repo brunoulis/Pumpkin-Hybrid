@@ -872,7 +872,7 @@ fn describe_mod(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Read, Write};
 
     #[test]
     #[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
@@ -1936,6 +1936,62 @@ mod tests {
                     .contains_key(&format!("fields:field_{letter}"))
             );
         }
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_FABRIC_BEDROCK_TO_OBSIDIAN_JAR to the published Bedrock to Obsidian 2.1 JAR"]
+    fn discovers_the_published_wrapped_tick_datapack() {
+        let source =
+            PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_BEDROCK_TO_OBSIDIAN_JAR").unwrap());
+        let entry = include_str!("../worldgen-artifacts.lock")
+            .lines()
+            .find(|line| line.starts_with("bedrock-to-obsidian "))
+            .unwrap();
+        verify(&source, Artifact::parse(entry).unwrap().hash).unwrap();
+        let instance = tempfile::tempdir().unwrap();
+        let jar = instance.path().join("mods/renamed.jar");
+        fs::create_dir(jar.parent().unwrap()).unwrap();
+        fs::copy(&source, &jar).unwrap();
+
+        let plan = ContentProfile::load()
+            .unwrap()
+            .resolve(instance.path(), None, false)
+            .unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/renamed.jar")]);
+        assert!(plan.commands.is_empty());
+        assert_eq!(plan.fabric_mods[0].id, "mr_bedrock_toobsidian");
+        let pack = fabric_worldgen(&jar).unwrap().unwrap().functions;
+        assert_eq!(pack.bodies.len(), 1);
+        assert_eq!(pack.bodies["bto:tick"].len(), 3);
+        assert_eq!(pack.resolve_tags().unwrap()["minecraft:tick"], ["bto:tick"]);
+
+        let mut original = zip::ZipArchive::new(File::open(source).unwrap()).unwrap();
+        let mut modified = zip::ZipWriter::new(File::create(&jar).unwrap());
+        for index in 0..original.len() {
+            let mut entry = original.by_index(index).unwrap();
+            if !entry.name().ends_with("/ModrinthWrapper.class") {
+                modified.raw_copy_file(entry).unwrap();
+                continue;
+            }
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            // Insert a different opcode in the otherwise empty constructor.
+            let code = bytes
+                .windows(5)
+                .position(|bytes| matches!(bytes, [0x2a, 0xb7, _, _, 0xb1]))
+                .unwrap();
+            bytes[code] = 0x01;
+            modified
+                .start_file(entry.name(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+            modified.write_all(&bytes).unwrap();
+        }
+        modified.finish().unwrap();
+        let error = fabric_worldgen(&jar).err().unwrap().to_string();
+        assert!(
+            error.contains("ModrinthWrapper.class: código Java"),
+            "{error}"
+        );
     }
 
     #[test]
