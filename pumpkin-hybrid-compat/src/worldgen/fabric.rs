@@ -53,6 +53,26 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn discovers_dotted_and_nested_dimension_resources() {
+        assert_eq!(
+            dimension_entry("data/backrooms/dimension/level_0.9.json"),
+            Some(("backrooms", "dimension", "level_0.9"))
+        );
+        assert_eq!(
+            dimension_entry("data/example.world/dimension_type/rooms/entry.json"),
+            Some(("example.world", "dimension_type", "rooms/entry"))
+        );
+        for path in [
+            "data/../dimension/level.json",
+            "data/example/dimension/../level.json",
+            "data/example/dimension/rooms//entry.json",
+            "data/minecraft/dimension/unknown.json",
+        ] {
+            assert_eq!(dimension_entry(path), None, "{path}");
+        }
+    }
+
+    #[test]
     fn flat_generation_accepts_default_and_explicit_structure_sets() {
         let mut generator = serde_json::json!({
             "type": "minecraft:flat",
@@ -855,29 +875,18 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
     Ok(())
 }
 
-fn identifier_segment(name: &str) -> bool {
-    !name.is_empty()
-        && name.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
-        })
-}
-
 fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
-    let (namespace, rest) = name.strip_prefix("data/")?.split_once('/')?;
-    let (kind, path) = rest.split_once('/')?;
-    let key = path.strip_suffix(".json")?;
-    (matches!(kind, "dimension" | "dimension_type")
-        && (namespace != "minecraft"
-            || matches!(
-                (kind, key),
-                (
-                    "dimension" | "dimension_type",
-                    "overworld" | "the_nether" | "the_end"
-                )
-            ))
-        && identifier_segment(namespace)
-        && identifier_segment(key))
-    .then_some((namespace, kind, key))
+    [
+        ("dimension", "dimension/"),
+        ("dimension_type", "dimension_type/"),
+    ]
+    .into_iter()
+    .find_map(|(kind, prefix)| {
+        let (namespace, key) = worldgen_resource_name(name, prefix)?;
+        (!matches!(namespace, "." | "..")
+            && (namespace != "minecraft" || matches!(key, "overworld" | "the_nether" | "the_end")))
+        .then_some((namespace, kind, key))
+    })
 }
 
 fn loot_table_name(path: &str) -> Option<(&str, &str, &str)> {

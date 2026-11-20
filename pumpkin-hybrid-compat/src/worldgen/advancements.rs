@@ -73,6 +73,11 @@ pub struct Rewards {
 pub enum Criterion {
     #[serde(rename = "minecraft:location", alias = "location")]
     Location { conditions: LocationConditions },
+    #[serde(rename = "minecraft:changed_dimension", alias = "changed_dimension")]
+    ChangedDimension {
+        #[serde(default)]
+        conditions: DimensionChangeConditions,
+    },
     #[serde(rename = "minecraft:impossible", alias = "impossible")]
     Impossible {},
     #[serde(rename = "minecraft:tick", alias = "tick")]
@@ -141,6 +146,13 @@ impl Count {
 pub struct RecipeConditions {
     #[serde(alias = "recipe")]
     pub recipes: ResourceIds,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DimensionChangeConditions {
+    pub from: Option<String>,
+    pub to: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -341,6 +353,16 @@ impl FabricAdvancement {
                 {
                     return Err(format!("criteria.{name}: filtro de inventario inválido").into());
                 }
+                Criterion::ChangedDimension { conditions }
+                    if [&conditions.from, &conditions.to]
+                        .into_iter()
+                        .flatten()
+                        .any(|id| !valid_resource_id(id)) =>
+                {
+                    return Err(
+                        format!("criteria.{name}: dimensión de origen o destino inválida").into(),
+                    );
+                }
                 Criterion::RecipeUnlocked { conditions }
                     if conditions.recipes.names().is_empty()
                         || !conditions
@@ -361,6 +383,28 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_dimension_change_criteria() {
+        for criterion in [
+            r#"{"trigger":"minecraft:changed_dimension"}"#,
+            r#"{"trigger":"minecraft:changed_dimension","conditions":{"to":"backrooms:level_0.9"}}"#,
+            r#"{"trigger":"minecraft:changed_dimension","conditions":{"from":"overworld","to":"example:rooms/entry"}}"#,
+        ] {
+            let json = format!(r#"{{"criteria":{{"enter":{criterion}}}}}"#);
+            let advancement: FabricAdvancement = serde_json::from_str(&json).unwrap();
+            advancement.validate().unwrap();
+        }
+        let invalid = r#"{"criteria":{"enter":{"trigger":"minecraft:changed_dimension","conditions":{"from":"example:../escape"}}}}"#;
+        let advancement: FabricAdvancement = serde_json::from_str(invalid).unwrap();
+        assert!(
+            advancement
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("criteria.enter")
+        );
+    }
 
     #[test]
     fn validates_advancement_reward_function_ids() {

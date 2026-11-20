@@ -85,6 +85,13 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
         let (trigger, conditions) = match criterion {
             FabricCriterion::Impossible {} => ("minecraft:impossible", AdvancementCondition::Empty),
             FabricCriterion::Tick {} => ("minecraft:tick", AdvancementCondition::Tick),
+            FabricCriterion::ChangedDimension { conditions } => (
+                "minecraft:changed_dimension",
+                AdvancementCondition::ChangedDimension {
+                    from: conditions.from.map(|id| &*id.leak()),
+                    to: conditions.to.map(|id| &*id.leak()),
+                },
+            ),
             FabricCriterion::InventoryChanged { conditions } => {
                 let mut custom_data = Vec::new();
                 let items: Vec<_> = conditions

@@ -1327,7 +1327,17 @@ El lector acepta `rewards.function` como identificador de una función de Minecr
 
 Un JAR de prueba combinó el criterio original del mapa de Aria Backrooms con una función de ensayo y otra recompensa encadenada. La función incrementó un marcador del jugador sin permisos de operador en el Nether a Y=74. Un mapa normal dejó el marcador intacto. Dos mapas marcados concedieron el avance una vez y el marcador del avance encadenado quedó también en uno. La prueba incluyó un avance con una función ausente y una recompensa con `stop`. Los servidores siguieron disponibles y conservaron el progreso y ambos marcadores tras reiniciar. Pumpkin reutilizó su módulo nativo de SimpleJoinMessages con `PATH` vacío y sin JVM.
 
-El inventario del JAR publicado de Aria Backrooms pasa `colony_map.json` y se detiene en el disparador `minecraft:changed_dimension` de `data/backrooms/advancement/enter_check/level_0.9.json`. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario del JAR publicado de Aria Backrooms pasa `colony_map.json` y llega a los [avances por cambio de dimensión](#avances-por-cambio-de-dimensión). [JAR y hash](../../worldgen-artifacts.lock)
+
+### Avances por cambio de dimensión
+
+El lector de Fabric admite `minecraft:changed_dimension` con origen `from` y destino `to` opcionales. Pumpkin evalúa los identificadores del traslado después de posicionar al jugador y liberar el bloqueo del cambio de mundo. El lector de dimensiones y sus tipos admite identificadores con puntos y rutas anidadas. [Parche del host aislado](experiments/fabric-dimension-change-advancements.patch)
+
+Un cliente 26.3 recorrió `worlds:level_0.9` y `worlds:rooms/entry`, que compartían `worlds:types/shared.1`. Fabric y Pumpkin concedieron los cinco avances de prueba en las mismas transiciones. Llegar desde otro origen dejó pendiente el avance que exigía `worlds:rooms/entry`. Moverse dentro del mismo mundo y reaparecer tras morir en otro dejaron pendientes los criterios correspondientes. La función de llegada se ejecutó en la dimensión de destino a Y=74. Al reiniciar se conservaron los cinco avances y los dos marcadores de recompensa siguieron en uno. Pumpkin reutilizó SimpleJoinMessages con `PATH` vacío y sin JVM.
+
+En Fabric la reaparición usó `immediate_respawn`. En Pumpkin el cliente pulsó el botón de reaparición, porque el ajuste durante la partida dejó visible la pantalla de muerte en el ensayo.
+
+El inventario del JAR íntegro de Aria Backrooms supera `enter_check/level_0.9.json` y se detiene en el disparador `minecraft:player_hurt_entity` del avance `entities/attack_check/empress_deathmoth.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Avances que desbloquean recetas desde JARs Fabric
 
