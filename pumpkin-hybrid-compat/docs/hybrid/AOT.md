@@ -1103,6 +1103,12 @@ Los IDs de las recetas vanilla se generan junto a sus definiciones. Una receta d
 
 Se cargaron los JAR originales de Crafting Refinements: Six Stairs 5.0 y Cheaper Lantern Recipe 1.0. El host leyó cien recetas. En Fabric 26.3 y Pumpkin, el cliente seleccionó ambas recetas en el recetario, colocó los ingredientes y recogió seis escaleras de roble a partir de seis tablones y dos faroles a partir de una cadena y una antorcha. El inventario conservó las cantidades tras reiniciar. Pumpkin ejecutó SimpleJoinMessages en el mismo proceso y reutilizó la caché con `PATH` vacío y sin JVM. [Artefactos fijados](../../worldgen-artifacts.lock)
 
+### Etiquetas de ítems en recetas de JARs Fabric
+
+El host carga `data/<namespace>/tags/item/` antes de validar las recetas. Usa el registro de ítems de Pumpkin para resolver miembros y referencias entre JARs. Las ampliaciones se propagan a las etiquetas vanilla que las referencian. Los miembros opcionales ausentes se omiten. Un miembro obligatorio ausente detiene el arranque e identifica el JAR y el recurso. El cliente Java recibe los mismos ingredientes en el recetario que consulta la fabricación. [Parche del host aislado](experiments/fabric-item-tags.patch)
+
+El JAR original de RockQoL 2.1 para Minecraft 26.3 cargó cuatro etiquetas y nueve recetas junto a Six Stairs 5.0. Para el repetidor, los clientes conectados a Fabric 26.3 y a Pumpkin recibieron los mismos dos materiales para el centro (cobre o redstone) y las mismas diez variantes de piedra. En ambos servidores el cliente fabricó un repetidor con cobre, dos antorchas de redstone y tres bloques de granito pulido. También fabricó seis escaleras de roble. El inventario conservó ambos resultados al reiniciar. Pumpkin ejecutó SimpleJoinMessages y reabrió con su módulo en caché, `PATH` vacío y sin JVM. [Artefactos fijados](../../worldgen-artifacts.lock)
+
 ## Registros de relojes y líneas temporales desde JARs Fabric
 
 El lector incorpora `world_clock`, `timeline` y `tags/timeline` con identificadores propios. El host valida referencias, periodos y pistas sincronizadas y conserva el orden de los miembros de las etiquetas anidadas. El [parche del host aislado](experiments/fabric-timeline-registries.patch) usa los IDs del registro de Pumpkin para generar los paquetes de configuración que lee el cliente Java 26.3.
@@ -1289,7 +1295,7 @@ El JAR original de Craftable Coral Blocks 1.0 para Minecraft 26.3 cargó diez av
 
 Se repitieron ambos desbloqueos y el reinicio en una instancia Pumpkin con los JAR originales de Craftable Coral Blocks, The Dreaming Realm y SimpleJoinMessages. Las dos dimensiones de Dreaming estuvieron disponibles y el cliente recibió el saludo del plugin en ambas conexiones. El proceso nativo conservó los dos avances al reabrir sin JVM.
 
-Con las [sustituciones de fabricación](#sustitución-de-recetas-de-fabricación-vanilla), el inventario del JAR de Better Craftables 8.0.0 avanza hasta `data/minecraft/tags/item/alternative_stone_slabs.json`. Quedan por admitir esas etiquetas de ítems y comprobar sus recetas de fundición. [JAR publicado](https://modrinth.com/datapack/better-craftables/version/2UkGDTXL)
+Better Craftables 8.0.0 supera el inventario del lanzador con la dependencia declarativa de Fabric Resource Loader v1, versión 3.1.0+5af7744b5d. El host resolvió sus 21 etiquetas de ítems y rechazó la receta `smelting:black_stained_glass` durante la validación previa al arranque. La fundición desde el JAR queda pendiente. [JAR publicado](https://modrinth.com/datapack/better-craftables/version/2UkGDTXL)
 
 ## Macros de funciones con NBT
 

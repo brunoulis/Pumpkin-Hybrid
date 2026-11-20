@@ -581,6 +581,7 @@ pub struct FabricWorldgen {
     pub dimension_heights: BTreeMap<String, VanillaDimensionHeight>,
     pub biome_tags: Vec<TagDefinition>,
     pub block_tags: Vec<TagDefinition>,
+    pub item_tags: Vec<TagDefinition>,
     pub biomes: Vec<FabricBiome>,
     pub carvers: BTreeMap<String, FabricCarver>,
     pub loot_tables: BTreeMap<String, Value>,
@@ -885,6 +886,7 @@ fn worldgen_entry(name: &str) -> bool {
         || dimension_entry(name).is_some()
         || biome_tag_name(name).is_some()
         || block_tag_name(name).is_some()
+        || worldgen_resource_name(name, "tags/item/").is_some()
         || resource_name(name, "function/", ".mcfunction").is_some()
         || worldgen_resource_name(name, "tags/function/").is_some()
         || worldgen_resource_name(name, "worldgen/structure_set/").is_some()
@@ -1216,6 +1218,11 @@ pub(crate) fn read_fabric_worldgen(
         for (tag_name, registry, tags) in [
             (biome_tag_name(&name), "biomas", &mut result.biome_tags),
             (block_tag_name(&name), "bloques", &mut result.block_tags),
+            (
+                worldgen_resource_name(&name, "tags/item/"),
+                "ítems",
+                &mut result.item_tags,
+            ),
             (
                 worldgen_resource_name(&name, "tags/timeline/"),
                 "líneas temporales",

@@ -18,13 +18,14 @@ mod selection;
 mod version;
 
 // These versions describe the contracts supplied by the native profile.
-const BUILT_INS: [(&str, &str); 7] = [
+const BUILT_INS: [(&str, &str); 8] = [
     ("minecraft", "26.3"),
     ("fabricloader", "0.20.1"),
     ("java", "25"),
     ("fabric-api", "0.166.2+26.3"),
     ("fabric-transfer-api-v1", "8.0.27+c8357e785d"),
     ("fabric-resource-loader-v0", "3.3.27+4fc5413f5d"),
+    ("fabric-resource-loader-v1", "3.1.0+5af7744b5d"),
     ("fabric-command-api-v2", "3.1.2+fcdff87f5d"),
 ];
 
@@ -310,7 +311,7 @@ mod tests {
         let top = jar(
             r#"{"schemaVersion":1,"id":"root_mod","version":"1","depends":{
                 "alias":["~1.0","~2.3 >=2.3.4"],"minecraft":">=26.3- <26.4",
-                "fabricloader":"0.20.x","java":">=25"},
+                "fabricloader":"0.20.x","java":">=25","fabric-resource-loader-v1":"~3.1.0"},
                 "breaks":{"nested":"<2.3"},
                 "jars":[{"file":"META-INF/jars/renamed.jar"},{"file":"client.jar"}]}"#,
             &[

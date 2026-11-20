@@ -576,6 +576,7 @@ async fn run() -> Result<()> {
     let mut advancement_jars = Vec::new();
     let mut biome_tag_jars = Vec::new();
     let mut block_tag_jars = Vec::new();
+    let mut item_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
     let mut carver_jars = Vec::new();
     let mut loot_tables = HashMap::new();
@@ -665,6 +666,7 @@ async fn run() -> Result<()> {
         }
         biome_tag_jars.push((jar.clone(), worldgen.biome_tags));
         block_tag_jars.push((jar.clone(), worldgen.block_tags));
+        item_tag_jars.push((jar.clone(), worldgen.item_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
         carver_jars.push((jar.clone(), worldgen.carvers));
         processor_jars.push((jar.clone(), worldgen.processor_lists));
@@ -729,6 +731,7 @@ async fn run() -> Result<()> {
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
+    registry_tags::install_items(item_tag_jars)?;
     let crafting_recipes = recipes
         .into_iter()
         .map(|(id, (jar, definition))| {

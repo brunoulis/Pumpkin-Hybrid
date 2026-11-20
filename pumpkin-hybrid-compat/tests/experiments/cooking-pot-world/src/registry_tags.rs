@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use pumpkin_data::{
     Block, BlockId, biome_registry, dynamic_tag,
+    item::Item,
     tag::{RegistryKey, get_tag_ids},
 };
 use pumpkin_hybrid_compat::{Result, worldgen::TagDefinition};
@@ -147,11 +148,39 @@ pub(super) fn install_biomes(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result
 }
 
 pub(super) fn install_blocks(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<()> {
-    let mut definitions = definitions(&jars);
+    install_tag_overlay(
+        &jars,
+        RegistryKey::Block,
+        dynamic_tag::VANILLA_BLOCK_TAG_REFERENCES,
+        |id| Block::from_name(id).map(|block| block.id.as_u16()),
+        |id| BlockId::from_raw(id).map(|block| block.to_block().name.to_owned()),
+        "bloques",
+    )
+}
+
+pub(super) fn install_items(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<()> {
+    install_tag_overlay(
+        &jars,
+        RegistryKey::Item,
+        dynamic_tag::VANILLA_ITEM_TAG_REFERENCES,
+        |id| Item::from_registry_key(id).map(|item| item.id),
+        |id| Item::from_id(id).map(|item| item.resource_location().into_owned()),
+        "ítems",
+    )
+}
+
+fn install_tag_overlay(
+    jars: &[(PathBuf, Vec<TagDefinition>)],
+    registry: RegistryKey,
+    references: &[(&'static str, &'static str)],
+    member_id: impl Fn(&str) -> Option<u16>,
+    member_name: impl Fn(u16) -> Option<String>,
+    label: &str,
+) -> Result<()> {
+    let mut definitions = definitions(jars);
     if definitions.is_empty() {
         return Ok(());
     }
-    let references = dynamic_tag::VANILLA_BLOCK_TAG_REFERENCES;
     // Generated tag IDs are already flattened. Revisit each shipped parent of a changed tag.
     loop {
         let mut changed = false;
@@ -173,28 +202,22 @@ pub(super) fn install_blocks(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result
                 .push((Path::new("Minecraft"), reference, true));
         }
     }
-    let tags = resolve_all(&definitions, RegistryKey::Block, |id| {
-        Block::from_name(id).map(|block| block.id.as_u16())
-    })?;
+    let tags = resolve_all(&definitions, registry, member_id)?;
     let count = tags.len();
     let tags = tags
         .into_iter()
         .map(|(name, ids)| {
-            let vanilla = get_tag_ids(RegistryKey::Block, &name).unwrap_or_default();
+            let vanilla = get_tag_ids(registry, &name).unwrap_or_default();
             let entries = ids
                 .into_iter()
                 .filter(|id| !vanilla.contains(id))
-                .map(|id| {
-                    BlockId::from_raw(id)
-                        .map(|block| block.to_block().name.to_owned())
-                        .ok_or("ID de bloque inválido en etiqueta Fabric")
-                })
+                .map(|id| member_name(id).ok_or("ID de miembro inválido en etiqueta Fabric"))
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             Ok((name, entries))
         })
         .collect::<Result<Vec<_>>>()?;
-    dynamic_tag::register_tags(RegistryKey::Block, tags);
-    println!("Generación Fabric: {count} etiquetas de bloques");
+    dynamic_tag::register_tags(registry, tags);
+    println!("Generación Fabric: {count} etiquetas de {label}");
     Ok(())
 }
 
@@ -213,6 +236,47 @@ mod tests {
         proto_chunk::ProtoChunk,
         structure::template::processor::BlockTagFilter,
     };
+
+    #[test]
+    fn item_tags_resolve_across_jars_and_reject_missing_required_members() {
+        use pumpkin_data::tag::Taggable;
+
+        fn tagged(name: &str, document: &str) -> TagDefinition {
+            let mut definition: TagDefinition = serde_json::from_str(document).unwrap();
+            definition.name = name.to_owned();
+            definition
+        }
+
+        let parent = "test_item_tag:parent";
+        let child = "test_item_tag:child";
+        let standalone = "test_item_tag:standalone";
+        install_items(vec![
+            (PathBuf::from("upper.jar"), vec![tagged(parent, r##"{"values":["#test_item_tag:child",{"id":"test_item_tag:optional","required":false}]}"##)]),
+            (PathBuf::from("lower.jar"), vec![
+                tagged(child, r#"{"values":["minecraft:granite"]}"#),
+                tagged(standalone, r#"{"values":["minecraft:stone"]}"#),
+            ]),
+        ]).unwrap();
+        assert_eq!(Item::GRANITE.is_tagged_with(parent), Some(true));
+        assert_eq!(Item::STONE.is_tagged_with(standalone), Some(true));
+        assert_eq!(Item::STONE.is_tagged_with(parent), Some(false));
+
+        let error = install_items(vec![(
+            PathBuf::from("bad.jar"),
+            vec![tagged(
+                "test_item_tag:invalid",
+                r#"{"values":["test_item_tag:required"]}"#,
+            )],
+        )])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("bad.jar") && error.contains("test_item_tag:required"),
+            "{error}"
+        );
+        assert_eq!(Item::STONE.is_tagged_with(standalone), Some(true));
+        assert_eq!(Item::STONE.is_tagged_with("test_item_tag:invalid"), None);
+    }
 
     #[test]
     fn an_extended_block_tag_changes_feature_placement() {

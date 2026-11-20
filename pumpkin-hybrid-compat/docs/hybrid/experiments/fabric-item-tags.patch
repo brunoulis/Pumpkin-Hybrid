@@ -1,0 +1,166 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+--- a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
++++ b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+@@ -166,7 +166,10 @@
+     let active_item = |id: &str| Item::from_registry_key(id).is_some_and(|item| item != &Item::AIR);
+     let valid_ingredient = |ingredient: &OwnedRecipeIngredient| match ingredient {
+         OwnedRecipeIngredient::Simple(id) => active_item(id),
+-        OwnedRecipeIngredient::Tagged(id) => get_tag_ids(RegistryKey::Item, id).is_some(),
++        OwnedRecipeIngredient::Tagged(id) => {
++            get_tag_ids(RegistryKey::Item, id).is_some()
++                || pumpkin_data::dynamic_tag::with_ids(RegistryKey::Item, id, |_| ()).is_some()
++        }
+         OwnedRecipeIngredient::OneOf(ids) => ids.iter().all(|id| active_item(id)),
+     };
+     let result = match &crafting {
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1,4 +1,7 @@
+-use pumpkin_data::tag::{RegistryKey, get_tag_values};
++use pumpkin_data::{
++    item::Item,
++    tag::{RegistryKey, Taggable, get_tag_values},
++};
+ use serde_json::Value;
+
+ pub type ItemEnchantment<'a> = (&'a str, u32);
+@@ -16,6 +19,11 @@
+ #[must_use]
+ pub fn matches_tag_or_id(registry_key: RegistryKey, expected: &str, actual: &str) -> bool {
+     if let Some(tag_name) = expected.strip_prefix('#') {
++        if registry_key == RegistryKey::Item {
++            return Item::from_registry_key(actual)
++                .and_then(|item| item.is_tagged_with(tag_name))
++                .unwrap_or(false);
++        }
+         if let Some(values) = get_tag_values(registry_key, tag_name) {
+             let act_clean = actual.strip_prefix("minecraft:").unwrap_or(actual);
+             return values.iter().any(|v| {
+diff --git a/crates/pumpkin-data/build.rs b/crates/pumpkin-data/build.rs
+--- a/crates/pumpkin-data/build.rs
++++ b/crates/pumpkin-data/build.rs
+@@ -39,15 +39,17 @@
+             )
+         })?;
+     }
+-    write_block_tag_references(&datapack_dir.join("data"))?;
+-    Ok(())
+-}
+-
+-fn write_block_tag_references(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
++    let data = datapack_dir.join("data");
++    write_tag_references(&data, "block")?;
++    write_tag_references(&data, "item")?;
++    Ok(())
++}
++
++fn write_tag_references(data_dir: &Path, registry: &str) -> Result<(), Box<dyn std::error::Error>> {
+     let mut edges = std::collections::BTreeSet::new();
+     for entry in fs::read_dir(data_dir)? {
+         let entry = entry?;
+-        let base = entry.path().join("tags/block");
++        let base = entry.path().join("tags").join(registry);
+         if base.is_dir() {
+             let namespace = entry.file_name();
+             let namespace = namespace.to_str().ok_or("Invalid datapack namespace")?;
+@@ -57,7 +59,7 @@
+     let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
+     let edges: Vec<_> = edges.into_iter().collect();
+     fs::write(
+-        out_dir.join("block_tag_references.rs"),
++        out_dir.join(format!("{registry}_tag_references.rs")),
+         format!("&{edges:?}"),
+     )?;
+     Ok(())
+diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
+--- a/crates/pumpkin-data/src/dynamic_tag.rs
++++ b/crates/pumpkin-data/src/dynamic_tag.rs
+@@ -19,6 +19,10 @@
+ /// Parent block tags and their direct references in Pumpkin's shipped data.
+ pub const VANILLA_BLOCK_TAG_REFERENCES: &[(&str, &str)] =
+     include!(concat!(env!("OUT_DIR"), "/block_tag_references.rs"));
++
++/// Parent item tags and their direct references in Pumpkin's shipped data.
++pub const VANILLA_ITEM_TAG_REFERENCES: &[(&str, &str)] =
++    include!(concat!(env!("OUT_DIR"), "/item_tag_references.rs"));
+
+ type Tags = HashMap<(RegistryKey, String), Vec<String>>;
+
+diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+@@ -209,24 +209,29 @@
+         Cow::Owned(format!("minecraft:{tag}"))
+     };
+
+-    let item_names =
+-        pumpkin_data::tag::get_registry_key_tags(version, pumpkin_data::tag::RegistryKey::Item)
+-            .and_then(|map| map.get(full_tag.as_ref()))
+-            .map(|t| t.0)
+-            .or_else(|| {
+-                pumpkin_data::tag::get_tag_values(
+-                    pumpkin_data::tag::RegistryKey::Item,
+-                    full_tag.as_ref(),
+-                )
+-            })?;
+-
+-    let mut items = Vec::new();
+-    for name in item_names {
+-        let key = name.strip_prefix("minecraft:").unwrap_or(name);
+-        if let Some(item) = Item::from_registry_key(key) {
+-            items.push(item);
+-        }
+-    }
++    use pumpkin_data::{
++        dynamic_tag,
++        tag::{RegistryKey, get_registry_key_tags, get_tag_values},
++    };
++    let registry = RegistryKey::Item;
++    let names = get_registry_key_tags(version, registry)
++        .and_then(|map| map.get(full_tag.as_ref()))
++        .map(|tag| tag.0)
++        .or_else(|| get_tag_values(registry, full_tag.as_ref()));
++    let mut items: Vec<_> = names
++        .into_iter()
++        .flatten()
++        .filter_map(|name| Item::from_registry_key(name))
++        .collect();
++    let _ = dynamic_tag::with_ids(registry, &full_tag, |ids| {
++        let mut seen: HashSet<_> = items.iter().map(|item| item.id).collect();
++        items.extend(
++            ids.iter()
++                .copied()
++                .filter(|id| seen.insert(*id))
++                .filter_map(Item::from_id),
++        );
++    });
+     if items.is_empty() { None } else { Some(items) }
+ }
+
+@@ -1100,6 +1105,25 @@
+     }
+
+     #[test]
++    fn recipe_book_uses_runtime_tags_and_their_vanilla_references() {
++        use pumpkin_data::{dynamic_tag, tag::RegistryKey};
++        let tag = "test_recipe_book:stones";
++        dynamic_tag::register_tag(
++            RegistryKey::Item,
++            tag,
++            [
++                "minecraft:granite".into(),
++                "#minecraft:stone_crafting_materials".into(),
++            ],
++        );
++        let items = resolve_item_tag(tag, CURRENT_MC_VERSION).unwrap();
++        assert!(items.iter().any(|item| item.id == Item::GRANITE.id));
++        assert!(items.iter().any(|item| item.id == Item::COBBLESTONE.id));
++        assert!(!items.iter().any(|item| item.id == Item::DIRT.id));
++        assert!(resolve_item_tag("test_recipe_book:unknown", CURRENT_MC_VERSION).is_none());
++    }
++
++    #[test]
+     fn crafting_replacement_removes_one_base_display_and_adds_one_dynamic_display() {
+         assert_eq!(CRAFTING_RECIPE_IDS.len(), RECIPES_CRAFTING.len());
+         assert!(CRAFTING_RECIPE_IDS.is_sorted());
