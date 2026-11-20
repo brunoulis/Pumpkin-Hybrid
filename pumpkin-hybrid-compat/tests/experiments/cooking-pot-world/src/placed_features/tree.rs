@@ -1,14 +1,25 @@
+use pumpkin_data::BlockDirection;
 use pumpkin_hybrid_compat::{
     Result,
-    worldgen::tree::{Decorator, FoliageDefinition, MinimumSize, TreeDefinition, TrunkDefinition},
+    worldgen::tree::{
+        AttachmentDirection, Decorator, FoliageDefinition, MinimumSize, RootDefinition,
+        TreeDefinition, TrunkDefinition,
+    },
 };
 use pumpkin_world::generation::feature::{
     features::tree::{
         TreeFeature,
-        decorator::{TreeDecorator, pale_moss::PaleMossTreeDecorator},
+        decorator::{
+            TreeDecorator, attached_to_leaves::AttachedToLeavesTreeDecorator,
+            pale_moss::PaleMossTreeDecorator, shelf_mushroom::ShelfMushroomTreeDecorator,
+        },
         foliage::{
             FoliagePlacer, FoliageType, acacia::AcaciaFoliagePlacer, bush::BushFoliagePlacer,
             pine::PineFoliagePlacer,
+        },
+        root::{
+            RootPlacer,
+            mangrove::{AboveRootPlacement, MangroveRootPlacement, MangroveRootPlacer},
         },
         trunk::{
             TrunkPlacer, TrunkType, bending::BendingTrunkPlacer, forking::ForkingTrunkPlacer,
@@ -18,7 +29,93 @@ use pumpkin_world::generation::feature::{
     size::{FeatureSize, FeatureSizeType, TwoLayersFeatureSize},
 };
 
-use super::state_provider;
+use super::{block_ids, state_provider};
+
+fn attach_direction(direction: AttachmentDirection) -> BlockDirection {
+    match direction {
+        AttachmentDirection::Down => BlockDirection::Down,
+        AttachmentDirection::Up => BlockDirection::Up,
+        AttachmentDirection::North => BlockDirection::North,
+        AttachmentDirection::South => BlockDirection::South,
+        AttachmentDirection::West => BlockDirection::West,
+        AttachmentDirection::East => BlockDirection::East,
+    }
+}
+
+fn compile_decorator(decorator: &Decorator, sources: &mut String) -> Result<TreeDecorator> {
+    Ok(match decorator {
+        Decorator::PaleMoss {
+            ground_probability,
+            trunk_probability,
+            leaves_probability,
+        } => TreeDecorator::PaleMoss(PaleMossTreeDecorator {
+            ground_probability: *ground_probability,
+            trunk_probability: *trunk_probability,
+            leaves_probability: *leaves_probability,
+        }),
+        Decorator::ShelfMushroom { probability } => {
+            TreeDecorator::ShelfMushroom(ShelfMushroomTreeDecorator {
+                probability: *probability,
+            })
+        }
+        Decorator::AttachedToLeaves {
+            probability,
+            exclusion_radius_xz,
+            exclusion_radius_y,
+            required_empty_blocks,
+            block_provider,
+            directions,
+        } => TreeDecorator::AttachedToLeaves(AttachedToLeavesTreeDecorator {
+            probability: *probability,
+            exclusion_radius_xz: i32::from(*exclusion_radius_xz),
+            exclusion_radius_y: i32::from(*exclusion_radius_y),
+            required_empty_blocks: i32::from(*required_empty_blocks),
+            block_provider: state_provider(block_provider, sources)?,
+            directions: directions.iter().copied().map(attach_direction).collect(),
+        }),
+    })
+}
+
+fn compile_roots(root: &RootDefinition, sources: &mut String) -> Result<RootPlacer> {
+    let RootDefinition::Mangrove {
+        trunk_offset_y,
+        root_provider,
+        above_root_placement,
+        mangrove_root_placement: roots,
+    } = root;
+    let root_provider = state_provider(root_provider, sources)?;
+    let above_root_placement = above_root_placement
+        .as_ref()
+        .map(|above| -> Result<_> {
+            Ok(AboveRootPlacement {
+                above_root_provider: state_provider(&above.above_root_provider, sources)?,
+                above_root_placement_chance: above.above_root_placement_chance,
+            })
+        })
+        .transpose()?;
+    let muddy_roots_provider = state_provider(&roots.muddy_roots_provider, sources)?;
+    let can_grow_through = block_ids(&roots.can_grow_through, sources)?
+        .into_iter()
+        .map(|id| id.as_u16())
+        .collect::<Vec<_>>();
+    let muddy_roots_in = block_ids(&roots.muddy_roots_in, sources)?
+        .into_iter()
+        .map(|id| id.as_u16())
+        .collect::<Vec<_>>();
+    Ok(RootPlacer::Mangrove(MangroveRootPlacer {
+        trunk_offset_y: trunk_offset_y.clone(),
+        root_provider,
+        above_root_placement,
+        mangrove_root_placement: MangroveRootPlacement {
+            can_grow_through: can_grow_through.leak(),
+            muddy_roots_in: muddy_roots_in.leak(),
+            muddy_roots_provider,
+            max_root_width: i32::from(roots.max_root_width),
+            max_root_length: i32::from(roots.max_root_length),
+            random_skew_chance: roots.random_skew_chance,
+        },
+    }))
+}
 
 pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Result<TreeFeature> {
     let heights = definition.trunk_placer.heights();
@@ -77,20 +174,13 @@ pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Resu
         decorators: definition
             .decorators
             .iter()
-            .map(|decorator| {
-                let &Decorator::PaleMoss {
-                    ground_probability,
-                    trunk_probability,
-                    leaves_probability,
-                } = decorator;
-                TreeDecorator::PaleMoss(PaleMossTreeDecorator {
-                    ground_probability,
-                    trunk_probability,
-                    leaves_probability,
-                })
-            })
-            .collect(),
+            .map(|decorator| compile_decorator(decorator, sources))
+            .collect::<Result<_>>()?,
         below_trunk_provider: state_provider(&definition.below_trunk_provider, sources)?,
-        root_placer: None,
+        root_placer: definition
+            .root_placer
+            .as_deref()
+            .map(|root| compile_roots(root, sources))
+            .transpose()?,
     })
 }

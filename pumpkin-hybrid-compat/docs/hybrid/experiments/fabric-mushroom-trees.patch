@@ -1,0 +1,158 @@
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/decorator/mod.rs b/crates/pumpkin-world/src/generation/feature/features/tree/decorator/mod.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/decorator/mod.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/decorator/mod.rs
+@@ -11,6 +11,7 @@
+ use pale_moss::PaleMossTreeDecorator;
+ use place_on_ground::PlaceOnGroundTreeDecorator;
+ use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
++use shelf_mushroom::ShelfMushroomTreeDecorator;
+
+ use trunk_vine::TrunkVineTreeDecorator;
+
+@@ -23,6 +24,7 @@
+ pub mod leave_vine;
+ pub mod pale_moss;
+ pub mod place_on_ground;
++pub mod shelf_mushroom;
+ pub mod trunk_vine;
+
+ pub enum TreeDecorator {
+@@ -36,6 +38,7 @@
+     AttachedToLeaves(AttachedToLeavesTreeDecorator),
+     PlaceOnGround(PlaceOnGroundTreeDecorator),
+     AttachedToLogs(AttachedToLogsTreeDecorator),
++    ShelfMushroom(ShelfMushroomTreeDecorator),
+ }
+
+ impl TreeDecorator {
+@@ -98,6 +101,9 @@
+                     decorations,
+                 );
+             }
++            Self::ShelfMushroom(decorator) => {
++                decorator.generate(chunk, random, log_positions, decorations);
++            }
+             Self::AttachedToLogs(decorator) => {
+                 decorator.generate(chunk, block_registry, random, log_positions, decorations);
+             }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/decorator/shelf_mushroom.rs b/crates/pumpkin-world/src/generation/feature/features/tree/decorator/shelf_mushroom.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/decorator/shelf_mushroom.rs
+@@ -0,0 +1,94 @@
++use pumpkin_data::{
++    Block, BlockDirection, BlockId, HorizontalFacingExt,
++    block_properties::{HorizontalFacing, ShelfMushroomLikeProperties},
++};
++use pumpkin_util::{
++    math::position::BlockPos,
++    random::{RandomGenerator, RandomImpl},
++};
++
++use crate::generation::proto_chunk::GenerationCache;
++
++pub struct ShelfMushroomTreeDecorator {
++    pub probability: f32,
++}
++
++impl ShelfMushroomTreeDecorator {
++    pub fn generate<T: GenerationCache>(
++        &self,
++        chunk: &mut T,
++        random: &mut RandomGenerator,
++        logs: &[BlockPos],
++        decorations: &mut Vec<BlockPos>,
++    ) {
++        if random.next_f32() >= self.probability {
++            return;
++        }
++        let (Some(first), Some(last)) = (logs.first(), logs.last()) else {
++            return;
++        };
++        let fallen = first.0.y == last.0.y;
++        let directions = if fallen {
++            if first.0.x == last.0.x {
++                [HorizontalFacing::East, HorizontalFacing::West]
++            } else {
++                [HorizontalFacing::North, HorizontalFacing::South]
++            }
++        } else {
++            let horizontal = BlockDirection::horizontal_worldgen();
++            let index = random.next_bounded_i32(4) as usize;
++            [horizontal[index], horizontal[(index + 1) % 4]]
++        };
++
++        for &log in logs {
++            if !fallen && !(1..=4).contains(&(log.0.y - first.0.y)) {
++                continue;
++            }
++            for facing in directions {
++                if random.next_f32() > 0.25 {
++                    continue;
++                }
++                let pos = log.offset(facing.to_block_direction().to_offset());
++                let shelf_at = |pos: BlockPos| {
++                    GenerationCache::get_block_state(chunk, &pos.0).to_block_id()
++                        == BlockId::SHELF_MUSHROOM
++                };
++                let water_at = |pos: BlockPos| {
++                    GenerationCache::get_block_state(chunk, &pos.0).to_block_id() == BlockId::WATER
++                };
++                if !GenerationCache::get_block_state(chunk, &pos.0)
++                    .to_state()
++                    .replaceable()
++                    || water_at(pos)
++                    || adjacent(pos, water_at)
++                {
++                    continue;
++                }
++                if fallen {
++                    if adjacent(pos, shelf_at) || adjacent(log, shelf_at) {
++                        continue;
++                    }
++                } else if shelf_at(pos.down()) {
++                    continue;
++                }
++
++                let state = ShelfMushroomLikeProperties {
++                    age: random.next_bounded_i32(2) as u8,
++                    facing,
++                }
++                .to_state_id(&Block::SHELF_MUSHROOM);
++                chunk.set_block_state(&pos.0, state.to_state());
++                decorations.push(pos);
++                if !fallen {
++                    break;
++                }
++            }
++        }
++    }
++}
++
++fn adjacent(pos: BlockPos, test: impl Fn(BlockPos) -> bool) -> bool {
++    BlockDirection::horizontal_worldgen()
++        .into_iter()
++        .any(|direction| test(pos.offset(direction.to_block_direction().to_offset())))
++}
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/root/mangrove.rs b/crates/pumpkin-world/src/generation/feature/features/tree/root/mangrove.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/root/mangrove.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/root/mangrove.rs
+@@ -194,13 +194,9 @@
+         pos: BlockPos,
+         state: &'static BlockState,
+     ) -> &'static BlockState {
+-        if state.is_waterlogged() {
+-            return state;
+-        }
+         let (fluid, _) = GenerationCache::get_fluid_and_fluid_state(chunk, &pos.0);
+-        if fluid != Fluid::WATER {
+-            return state;
+-        }
+-        state.set_waterlogged(true).unwrap_or(state)
+-    }
+-}
++        state
++            .set_waterlogged(fluid == Fluid::WATER || fluid == Fluid::FLOWING_WATER)
++            .unwrap_or(state)
++    }
++}

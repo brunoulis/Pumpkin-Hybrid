@@ -1,4 +1,4 @@
-use super::{StateProvider, bounds};
+use super::{BlockSet, StateProvider, bounds};
 use crate::Result;
 use pumpkin_util::math::int_provider::IntProvider;
 use serde::Deserialize;
@@ -14,6 +14,7 @@ pub struct TreeDefinition {
     pub ignore_vines: bool,
     pub decorators: Vec<Decorator>,
     pub below_trunk_provider: StateProvider,
+    pub root_placer: Option<Box<RootDefinition>>,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +144,68 @@ pub enum Decorator {
         trunk_probability: f32,
         leaves_probability: f32,
     },
+    #[serde(rename = "minecraft:shelf_mushroom", alias = "shelf_mushroom")]
+    ShelfMushroom { probability: f32 },
+    #[serde(rename = "minecraft:attached_to_leaves", alias = "attached_to_leaves")]
+    AttachedToLeaves {
+        probability: f32,
+        exclusion_radius_xz: u8,
+        exclusion_radius_y: u8,
+        required_empty_blocks: u8,
+        block_provider: StateProvider,
+        directions: Vec<AttachmentDirection>,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentDirection {
+    Down,
+    Up,
+    North,
+    South,
+    West,
+    East,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum RootDefinition {
+    #[serde(
+        rename = "minecraft:mangrove_root_placer",
+        alias = "mangrove_root_placer"
+    )]
+    Mangrove {
+        trunk_offset_y: IntProvider,
+        root_provider: StateProvider,
+        above_root_placement: Option<AboveRootDefinition>,
+        mangrove_root_placement: MangroveRootDefinition,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AboveRootDefinition {
+    pub above_root_provider: StateProvider,
+    pub above_root_placement_chance: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MangroveRootDefinition {
+    pub can_grow_through: BlockSet,
+    pub muddy_roots_in: BlockSet,
+    pub muddy_roots_provider: StateProvider,
+    pub max_root_width: u8,
+    pub max_root_length: u8,
+    pub random_skew_chance: f32,
+}
+
+fn probability(name: &str, value: f32) -> Result<()> {
+    if !(0.0..=1.0).contains(&value) {
+        return Err(format!("tree: {name} requiere una probabilidad dentro de 0..=1").into());
+    }
+    Ok(())
 }
 
 impl TreeDefinition {
@@ -199,21 +262,110 @@ impl TreeDefinition {
         {
             return Err("tree: minimum_size fuera del rango de Minecraft".into());
         }
-        for &Decorator::PaleMoss {
-            ground_probability,
-            trunk_probability,
-            leaves_probability,
-        } in &self.decorators
-        {
-            if ground_probability != 0.0 {
-                return Err("tree: pale_moss requiere ground_probability igual a cero".into());
+        for decorator in &mut self.decorators {
+            match decorator {
+                Decorator::PaleMoss {
+                    ground_probability,
+                    trunk_probability,
+                    leaves_probability,
+                } => {
+                    if *ground_probability != 0.0 {
+                        return Err(
+                            "tree: pale_moss requiere ground_probability igual a cero".into()
+                        );
+                    }
+                    probability("pale_moss.trunk_probability", *trunk_probability)?;
+                    probability("pale_moss.leaves_probability", *leaves_probability)?;
+                }
+                Decorator::ShelfMushroom {
+                    probability: chance,
+                } => {
+                    probability("shelf_mushroom", *chance)?;
+                }
+                Decorator::AttachedToLeaves {
+                    probability: chance,
+                    exclusion_radius_xz,
+                    exclusion_radius_y,
+                    required_empty_blocks,
+                    block_provider,
+                    directions,
+                } => {
+                    probability("attached_to_leaves", *chance)?;
+                    if *exclusion_radius_xz > 16
+                        || *exclusion_radius_y > 16
+                        || !(1..=16).contains(required_empty_blocks)
+                        || directions.is_empty()
+                    {
+                        return Err("tree: attached_to_leaves fuera del contrato de radios, huecos o direcciones".into());
+                    }
+                    block_provider.validate()?;
+                }
             }
-            if !(0.0..=1.0).contains(&trunk_probability)
-                || !(0.0..=1.0).contains(&leaves_probability)
+        }
+        if let Some(RootDefinition::Mangrove {
+            trunk_offset_y,
+            root_provider,
+            above_root_placement,
+            mangrove_root_placement: roots,
+        }) = self.root_placer.as_deref_mut()
+        {
+            bounds(trunk_offset_y, "trunk_offset_y", 0, 16)?;
+            if !(1..=12).contains(&roots.max_root_width)
+                || !(1..=64).contains(&roots.max_root_length)
             {
-                return Err("tree: pale_moss requiere probabilidades dentro de 0..=1".into());
+                return Err(
+                    "tree: mangrove_root_placement fuera del contrato de ancho o largo".into(),
+                );
+            }
+            probability(
+                "mangrove_root_placement.random_skew_chance",
+                roots.random_skew_chance,
+            )?;
+            roots.can_grow_through.validate()?;
+            roots.muddy_roots_in.validate()?;
+            roots.muddy_roots_provider.validate()?;
+            root_provider.validate()?;
+            if let Some(above) = above_root_placement {
+                probability("above_root_placement", above.above_root_placement_chance)?;
+                above.above_root_provider.validate()?;
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn accepts_trees_with_shelf_mushrooms_hanging_foliage_and_mangrove_roots() {
+        let source = json!({
+            "trunk_provider":{"id":"minecraft:oak_log"},
+            "trunk_placer":{"type":"minecraft:straight_trunk_placer","base_height":8,"height_rand_a":0,"height_rand_b":0},
+            "foliage_provider":{"id":"minecraft:oak_leaves"},
+            "foliage_placer":{"type":"minecraft:pine_foliage_placer","radius":1,"offset":0,"height":3},
+            "minimum_size":{"type":"minecraft:two_layers_feature_size"},
+            "ignore_vines":true,
+            "below_trunk_provider":{"id":"minecraft:dirt"},
+            "decorators":[
+                {"type":"minecraft:shelf_mushroom","probability":1},
+                {"type":"minecraft:attached_to_leaves","probability":1,"exclusion_radius_xz":1,
+                 "exclusion_radius_y":3,"required_empty_blocks":1,
+                 "block_provider":{"id":"minecraft:pale_hanging_moss"},"directions":["down"]}
+            ],
+            "root_placer":{"type":"minecraft:mangrove_root_placer","trunk_offset_y":1,
+                "root_provider":{"id":"minecraft:mangrove_roots"},
+                "mangrove_root_placement":{"max_root_width":3,"max_root_length":2,"random_skew_chance":0,
+                    "can_grow_through":[],"muddy_roots_in":[],"muddy_roots_provider":{"id":"minecraft:muddy_mangrove_roots"}}}
+        });
+        let mut tree: TreeDefinition = serde_json::from_value(source.clone()).unwrap();
+        tree.validate().unwrap();
+
+        let mut invalid = source;
+        invalid["decorators"][1]["directions"] = json!([]);
+        let mut tree: TreeDefinition = serde_json::from_value(invalid).unwrap();
+        assert!(tree.validate().is_err());
     }
 }
