@@ -1,0 +1,471 @@
+diff --git a/crates/pumpkin-core/src/command/commands/data.rs b/crates/pumpkin-core/src/command/commands/data.rs
+--- a/crates/pumpkin-core/src/command/commands/data.rs
++++ b/crates/pumpkin-core/src/command/commands/data.rs
+@@ -17,6 +17,7 @@
+ use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_nbt::tag::NbtTag;
+ use pumpkin_util::PermissionLvl;
++use pumpkin_util::identifier::Identifier;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
+ use pumpkin_util::text::TextComponent;
+@@ -43,6 +44,11 @@
+
+ const DESCRIPTION: &str = "Queries or modifies NBT data of entities, blocks, and storages.";
+ const PERMISSION: &str = "minecraft:command.data";
++
++const ERROR_INVALID_STORAGE_PATH: CommandErrorType<0> = CommandErrorType::new(
++    translation::java::ARGUMENT_ID_INVALID,
++    translation::java::ARGUMENT_ID_INVALID,
++);
+
+ pub const ERROR_MERGE_UNCHANGED: CommandErrorType<0> = CommandErrorType::new(
+     translation::java::COMMANDS_DATA_MERGE_FAILED,
+@@ -366,42 +372,35 @@
+ }
+
+ pub struct StorageDataAccessor {
+-    id: String,
++    id: Identifier,
+     server: Arc<Server>,
+ }
+
+ impl StorageDataAccessor {
+     #[must_use]
+-    pub fn new(id: String, server: Arc<Server>) -> Self {
++    pub fn new(id: Identifier, server: Arc<Server>) -> Self {
+         Self { id, server }
+     }
+ }
+
+ impl DataAccessor for StorageDataAccessor {
+     fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
+-        let mut storage = self
+-            .server
+-            .command_storage
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        storage.insert(self.id.clone(), tag.clone());
++        if !crate::data::command_storage::CommandStorage::supports(&self.id) {
++            return Err(ERROR_INVALID_STORAGE_PATH.create_without_context());
++        }
++        self.server.command_storage.set(&self.id, tag.clone());
+         Ok(())
+     }
+
+     fn get_data(&self) -> Result<NbtCompound, CommandSyntaxError> {
+-        let storage = self
+-            .server
+-            .command_storage
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        Ok(storage.get(&self.id).cloned().unwrap_or_default())
++        Ok(self.server.command_storage.get(&self.id).unwrap_or_default())
+     }
+
+     fn get_modified_success(&self) -> TextComponent {
+         TextComponent::translate_cross(
+             translation::java::COMMANDS_DATA_STORAGE_MODIFIED,
+             translation::java::COMMANDS_DATA_STORAGE_MODIFIED,
+-            [TextComponent::text(self.id.clone())],
++            [TextComponent::text(self.id.to_string())],
+         )
+     }
+
+@@ -410,7 +409,7 @@
+             translation::java::COMMANDS_DATA_STORAGE_QUERY,
+             translation::java::COMMANDS_DATA_STORAGE_QUERY,
+             [
+-                TextComponent::text(self.id.clone()),
++                TextComponent::text(self.id.to_string()),
+                 snbt_colorful_display(data, 0),
+             ],
+         )
+@@ -422,7 +421,7 @@
+             translation::java::COMMANDS_DATA_STORAGE_GET,
+             [
+                 TextComponent::text(path.as_str().to_string()),
+-                TextComponent::text(self.id.clone()),
++                TextComponent::text(self.id.to_string()),
+                 TextComponent::text(format!("{scale:.2}")),
+                 TextComponent::text(value.to_string()),
+             ],
+@@ -512,9 +511,9 @@
+                 Ok(Box::new(accessor))
+             }
+             Self::Storage => {
+-                let id = context.get_argument::<pumpkin_util::identifier::Identifier>(prefix)?;
++                let id = context.get_argument::<Identifier>(prefix)?;
+                 let server = context.server().clone();
+-                Ok(Box::new(StorageDataAccessor::new(id.to_string(), server)))
++                Ok(Box::new(StorageDataAccessor::new(id.clone(), server)))
+             }
+         }
+     }
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -1007,7 +1007,7 @@
+     } else {
+         let id = context.get_argument::<Identifier>("id")?;
+         let server = context.server().clone();
+-        let accessor = StorageDataAccessor::new(id.to_string(), server);
++        let accessor = StorageDataAccessor::new(id.clone(), server);
+         let data = accessor.get_data()?;
+         path.get(&NbtTag::Compound(data))?
+     };
+diff --git a/crates/pumpkin-core/src/command/score_text.rs b/crates/pumpkin-core/src/command/score_text.rs
+--- a/crates/pumpkin-core/src/command/score_text.rs
++++ b/crates/pumpkin-core/src/command/score_text.rs
+@@ -152,12 +152,7 @@
+     if !reader.remaining_part().is_empty() {
+         return Vec::new();
+     }
+-    let storage = server
+-        .command_storage
+-        .lock()
+-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+-        .get(&storage.to_string())
+-        .cloned();
++    let storage = server.command_storage.get(&storage);
+     storage
+         .and_then(|tag| path.get(&NbtTag::Compound(tag)).ok())
+         .unwrap_or_default()
+diff --git a/crates/pumpkin-core/src/data/mod.rs b/crates/pumpkin-core/src/data/mod.rs
+--- a/crates/pumpkin-core/src/data/mod.rs
++++ b/crates/pumpkin-core/src/data/mod.rs
+@@ -11,6 +11,7 @@
+ pub mod banlist_serializer;
+ pub mod banned_ip;
+ pub mod banned_player;
++pub mod command_storage;
+ pub mod datapack;
+ pub mod player_server;
+ pub mod usercache;
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -136,8 +136,7 @@
+     /// Manages player data storage
+     pub player_data_storage: ServerPlayerData,
+     /// Command storage for `/data` command
+-    pub command_storage:
+-        std::sync::Mutex<std::collections::HashMap<String, pumpkin_nbt::compound::NbtCompound>>,
++    pub command_storage: Arc<crate::data::command_storage::CommandStorage>,
+     /// Global server stopwatches
+     pub stopwatches: std::sync::Mutex<crate::world::stopwatches::Stopwatches>,
+     /// Global server random sequences
+@@ -237,6 +236,7 @@
+
+         let world_path = basic_config.get_world_path();
+         let scoreboard = crate::world::scoreboard::Scoreboard::load_from_world(&world_path)?;
++        let command_storage = Arc::new(crate::data::command_storage::CommandStorage::load(&world_path)?);
+
+         let block_registry = super::block::registry::default_registry();
+
+@@ -421,7 +421,7 @@
+             map_manager: MapManager::new(),
+             defaultgamemode,
+             player_data_storage,
+-            command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
++            command_storage,
+             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
+             random_sequences: std::sync::Mutex::new(
+                 crate::world::random_sequences::RandomSequences::new(),
+@@ -726,6 +726,14 @@
+         snapshot.save_to_world(&self.basic_config.get_world_path())
+     }
+
++    pub(crate) async fn save_command_storage(&self) -> std::io::Result<()> {
++        let storage = self.command_storage.clone();
++        let world_path = self.basic_config.get_world_path();
++        tokio::task::spawn_blocking(move || storage.save(&world_path))
++            .await
++            .map_err(std::io::Error::other)?
++    }
++
+     pub async fn save_all(&self) -> Result<(), String> {
+         self.management_hub.broadcast_server_saving();
+
+@@ -765,6 +773,10 @@
+
+         self.save_scoreboard()
+             .map_err(|error| format!("Failed to save scoreboard.dat: {error}"))?;
++
++        self.save_command_storage()
++            .await
++            .map_err(|error| format!("Failed to save command storage: {error}"))?;
+
+         self.management_hub.broadcast_server_saved();
+
+@@ -1033,6 +1045,9 @@
+         if let Err(error) = self.save_scoreboard() {
+             error!("Failed to save scoreboard.dat: {error}");
+         }
++        if let Err(error) = self.save_command_storage().await {
++            error!("Failed to save command storage: {error}");
++        }
+         info!("Completed worlds");
+     }
+
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -2420,6 +2420,11 @@
+                                     Ok(Err(error)) => error!("Failed to autosave scoreboard.dat: {error}"),
+                                     Err(error) => error!("Scoreboard autosave task failed: {error}"),
+                                 }
++                                if let Some(server) = world.server.upgrade()
++                                    && let Err(error) = server.save_command_storage().await
++                                {
++                                    error!("Failed to autosave command storage: {error}");
++                                }
+                             }
+                             if let Err(error) = world.save_forced_chunks().await {
+                                 error!(
+diff --git a/crates/pumpkin-world/src/world_info/data_files.rs b/crates/pumpkin-world/src/world_info/data_files.rs
+--- a/crates/pumpkin-world/src/world_info/data_files.rs
++++ b/crates/pumpkin-world/src/world_info/data_files.rs
+@@ -699,6 +699,24 @@
+     Ok(())
+ }
+
++pub fn write_command_storage(
++    level_folder: &Path,
++    namespace: &str,
++    root: NbtCompound,
++) -> Result<(), WorldInfoError> {
++    let mut components = Path::new(namespace).components();
++    if !matches!(components.next(), Some(std::path::Component::Normal(_)))
++        || components.next().is_some()
++    {
++        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid storage namespace").into());
++    }
++    let data = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)
++        .map_err(|error| WorldInfoError::SerializationError(error.to_string()))?;
++    let path = level_folder.join("data").join(namespace).join("command_storage.dat");
++    crate::chunk::io::write_file_atomically(&path, &data, true)?;
++    Ok(())
++}
++
+ pub fn write_stopwatches_stub(
+     level_folder: &Path,
+     data_version: i32,
+diff --git a/crates/pumpkin-core/src/data/command_storage.rs b/crates/pumpkin-core/src/data/command_storage.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-core/src/data/command_storage.rs
+@@ -0,0 +1,213 @@
++use std::{
++    collections::{BTreeMap, BTreeSet},
++    fs::{self, File},
++    io,
++    path::Path,
++    sync::Mutex,
++};
++
++use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
++use pumpkin_util::identifier::Identifier;
++use pumpkin_world::world_info::data_files::write_command_storage;
++
++use crate::entity::player::DATA_VERSION;
++
++const FILENAME: &str = "command_storage.dat";
++
++#[derive(Default)]
++struct State {
++    namespaces: BTreeMap<String, NbtCompound>,
++    dirty: BTreeSet<String>,
++}
++
++#[derive(Default)]
++pub struct CommandStorage {
++    state: Mutex<State>,
++    save: Mutex<()>,
++}
++
++impl CommandStorage {
++    pub fn load(world: &Path) -> io::Result<Self> {
++        let directory = match fs::read_dir(world.join("data")) {
++            Ok(directory) => directory,
++            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
++            Err(error) => return Err(error),
++        };
++        let mut state = State::default();
++
++        for entry in directory {
++            let entry = entry?;
++            let Some(namespace) = entry.file_name().into_string().ok() else {
++                continue;
++            };
++            if !entry.file_type()?.is_dir()
++                || Identifier::parse(&format!("{namespace}:storage")).is_err()
++            {
++                continue;
++            }
++            let path = entry.path().join(FILENAME);
++            let file = match File::open(&path) {
++                Ok(file) => file,
++                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
++                Err(error) => return Err(error),
++            };
++            let root = read_gzip_compound_tag(file).map_err(|error| {
++                io::Error::new(
++                    io::ErrorKind::InvalidData,
++                    format!("{}: {error}", path.display()),
++                )
++            })?;
++            let contents = root
++                .get_compound("data")
++                .and_then(|data| data.get_compound("contents"))
++                .ok_or_else(|| {
++                    io::Error::new(
++                        io::ErrorKind::InvalidData,
++                        format!("{}: missing command storage contents", path.display()),
++                    )
++                })?;
++            state.namespaces.insert(namespace, contents.clone());
++        }
++
++        Ok(Self {
++            state: Mutex::new(state),
++            save: Mutex::new(()),
++        })
++    }
++
++    pub fn supports(id: &Identifier) -> bool {
++        !matches!(id.namespace(), "." | "..")
++    }
++
++    pub fn get(&self, id: &Identifier) -> Option<NbtCompound> {
++        self.state
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .namespaces
++            .get(id.namespace())?
++            .get_compound(id.path())
++            .cloned()
++    }
++
++    pub fn set(&self, id: &Identifier, contents: NbtCompound) {
++        let mut state = self
++            .state
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let storage = state
++            .namespaces
++            .entry(id.namespace().to_owned())
++            .or_default();
++        let changed = if contents.child_tags.is_empty() {
++            storage.child_tags.remove(id.path()).is_some()
++        } else if storage.get_compound(id.path()) == Some(&contents) {
++            false
++        } else {
++            storage.put(id.path(), NbtTag::Compound(contents));
++            true
++        };
++        if changed {
++            state.dirty.insert(id.namespace().to_owned());
++        }
++    }
++
++    pub fn save(&self, world: &Path) -> io::Result<()> {
++        let _save = self
++            .save
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let snapshots: Vec<_> = {
++            let mut state = self
++                .state
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            std::mem::take(&mut state.dirty)
++                .into_iter()
++                .map(|name| {
++                    let contents = state.namespaces[&name].clone();
++                    (name, contents)
++                })
++                .collect()
++        };
++        let mut first_error = None;
++        for (namespace, contents) in snapshots {
++            let mut data = NbtCompound::new();
++            data.put_compound("contents", contents);
++            let mut root = NbtCompound::new();
++            root.put_int("DataVersion", DATA_VERSION);
++            root.put_compound("data", data);
++            if let Err(error) = write_command_storage(world, &namespace, root) {
++                self.state
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner)
++                    .dirty
++                    .insert(namespace);
++                first_error.get_or_insert(io::Error::other(error));
++            }
++        }
++        first_error.map_or(Ok(()), Err)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn loads_java_storage_and_preserves_other_storage_keys_on_save() {
++        let world = tempfile::tempdir().unwrap();
++        let id = Identifier::parse_static("example:sleep/state");
++        let untouched = Identifier::parse_static("example:counter");
++        let uuid = NbtTag::IntArray(vec![1, -2, 3, -4]);
++        let mut original = NbtCompound::new();
++        original.put("uuid", uuid.clone());
++        let mut counter = NbtCompound::new();
++        counter.put_int("value", 0);
++        let mut contents = NbtCompound::new();
++        contents.put_compound(id.path(), original.clone());
++        contents.put_compound(untouched.path(), counter.clone());
++        let mut data = NbtCompound::new();
++        data.put_compound("contents", contents);
++        let mut root = NbtCompound::new();
++        root.put_int("DataVersion", DATA_VERSION);
++        root.put_compound("data", data);
++        write_command_storage(world.path(), id.namespace(), root).unwrap();
++
++        let storage = CommandStorage::load(world.path()).unwrap();
++        assert_eq!(storage.get(&id), Some(original));
++        assert_eq!(storage.get(&untouched), Some(counter.clone()));
++        storage.set(&id, NbtCompound::new());
++        storage.save(world.path()).unwrap();
++
++        let loaded = CommandStorage::load(world.path()).unwrap();
++        assert_eq!(loaded.get(&id), None);
++        assert_eq!(loaded.get(&untouched), Some(counter));
++    }
++
++    #[test]
++    fn retries_failed_namespaces_without_losing_other_saves() {
++        let world = tempfile::tempdir().unwrap();
++        let blocked_path = world.path().join("data/blocked");
++        fs::create_dir_all(blocked_path.parent().unwrap()).unwrap();
++        fs::write(&blocked_path, []).unwrap();
++        let blocked = Identifier::parse_static("blocked:entry");
++        let healthy = Identifier::parse_static("healthy:entry");
++        let storage = CommandStorage::default();
++        let mut data = NbtCompound::new();
++        data.put_int("count", 1);
++        storage.set(&blocked, data.clone());
++        storage.set(&healthy, data.clone());
++
++        assert!(storage.save(world.path()).is_err());
++        let partial = CommandStorage::load(world.path()).unwrap();
++        assert_eq!(partial.get(&blocked), None);
++        assert_eq!(partial.get(&healthy), Some(data.clone()));
++        assert_eq!(storage.get(&blocked), Some(data.clone()));
++
++        fs::remove_file(blocked_path).unwrap();
++        storage.save(world.path()).unwrap();
++        let loaded = CommandStorage::load(world.path()).unwrap();
++        assert_eq!(loaded.get(&blocked), Some(data.clone()));
++        assert_eq!(loaded.get(&healthy), Some(data));
++    }
++}

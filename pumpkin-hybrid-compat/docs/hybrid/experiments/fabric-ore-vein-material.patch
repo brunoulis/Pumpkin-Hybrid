@@ -81,9 +81,7 @@ diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpk
      pub biome_supplier: crate::biome::ActiveBiomeSupplier,
      pub biome_mixer_seed: i64,
  
-@@ -348,6 +351,9 @@
-                         ),
-                     });
+@@ -350,4 +353,7 @@
          }
 +        let material_density = custom.map_or_else(Box::default, |custom| {
 +            ProtoNoiseRouters::generate_proto_stack(custom.material_density, &random_config)

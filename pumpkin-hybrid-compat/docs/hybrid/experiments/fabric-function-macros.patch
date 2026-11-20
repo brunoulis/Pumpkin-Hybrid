@@ -131,9 +131,12 @@ diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpk
  }
 diff --git a/crates/pumpkin-core/src/data/datapack/function_macro.rs b/crates/pumpkin-core/src/data/datapack/function_macro.rs
 new file mode 100644
+index 000000000..7623942f3
 --- /dev/null
 +++ b/crates/pumpkin-core/src/data/datapack/function_macro.rs
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,90 @@
++use std::fmt::{Display, Write as _};
++
 +use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 +
 +const MAX_COMMAND_BYTES: usize = 2_000_000;
@@ -161,6 +164,9 @@ new file mode 100644
 +            NbtTag::Long(value) => value.to_string().into(),
 +            NbtTag::Float(value) if value.is_finite() => decimal(f64::from(*value)).into(),
 +            NbtTag::Double(value) if value.is_finite() => decimal(*value).into(),
++            NbtTag::ByteArray(values) => typed_array('B', values, "B")?.into(),
++            NbtTag::IntArray(values) => typed_array('I', values, "")?.into(),
++            NbtTag::LongArray(values) => typed_array('L', values, "L")?.into(),
 +            _ => return Err(format!("Unsupported NBT type for macro argument {name}")),
 +        };
 +        if value.contains(['\n', '\r']) {
@@ -180,10 +186,44 @@ new file mode 100644
 +    Ok(command)
 +}
 +
++fn typed_array(kind: char, values: &[impl Display], suffix: &str) -> Result<String, String> {
++    let mut output = format!("[{kind};");
++    for (index, value) in values.iter().enumerate() {
++        if index > 0 {
++            output.push(',');
++        }
++        write!(output, "{value}{suffix}").expect("writing to a String cannot fail");
++        if output.len() >= MAX_COMMAND_BYTES {
++            return Err("Expanded macro command is too long".into());
++        }
++    }
++    output.push(']');
++    Ok(output)
++}
++
 +fn decimal(value: f64) -> String {
 +    let mut text = format!("{value:.15}");
 +    text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
 +    text
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn expands_typed_arrays_as_compact_snbt() {
++        let mut arguments = NbtCompound::new();
++        arguments.put("bytes", NbtTag::ByteArray(vec![-128, 127].into()));
++        arguments.put("uuid", NbtTag::IntArray(vec![i32::MIN, -42, 0, i32::MAX]));
++        arguments.put("longs", NbtTag::LongArray(vec![i64::MIN, i64::MAX]));
++        arguments.put("empty", NbtTag::IntArray(Vec::new()));
++
++        assert_eq!(
++            expand("$(bytes) $(uuid) $(longs) $(empty)", &arguments),
++            Ok("[B;-128B,127B] [I;-2147483648,-42,0,2147483647] [L;-9223372036854775808L,9223372036854775807L] [I;]".into())
++        );
++    }
 +}
 diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
 --- a/crates/pumpkin-core/src/data/datapack/mod.rs

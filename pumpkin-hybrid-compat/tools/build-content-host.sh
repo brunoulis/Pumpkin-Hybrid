@@ -83,8 +83,12 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-flat-structures
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-ore-vein-material.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-surface-conditions.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-execute-as-world-transition.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-command-storage-persistence.patch"
+# Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
-    -p pumpkin-codegen -- item structures dimension >&2
+    -p pumpkin-codegen -- item >&2
+cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
+    -p pumpkin-codegen -- structures dimension >&2
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build "${build_options[@]}" --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 if [[ $# == 1 ]]; then
