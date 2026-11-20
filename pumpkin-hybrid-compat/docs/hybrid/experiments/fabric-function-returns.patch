@@ -1,0 +1,576 @@
+diff --git a/crates/pumpkin-command/src/context/command_context.rs b/crates/pumpkin-command/src/context/command_context.rs
+--- a/crates/pumpkin-command/src/context/command_context.rs
++++ b/crates/pumpkin-command/src/context/command_context.rs
+@@ -265,20 +265,26 @@
+     ) -> Result<i32, CommandSyntaxError> {
+         let context_to_use = executable.with_source(source.clone());
+ 
+-        let mut result = executable.command.as_ref().map_or_else(
+-            || panic!("Expected `executable` to be executable"),
+-            |command| command.execute(&context_to_use),
+-        );
+-
+-        if let Ok(result) = result {
+-            result_consumer.on_command_completion(&context_to_use, ReturnValue::Success(result))?;
+-            Ok(if forked_mode { 1 } else { result })
+-        } else {
+-            result_consumer.on_command_completion(&context_to_use, ReturnValue::Failure)?;
+-            if forked_mode {
+-                result = Ok(0);
++        let result = executable
++            .command
++            .as_ref()
++            .expect("Expected `executable` to be executable")
++            .execute_with_result(&context_to_use);
++
++        match result {
++            Ok(Some(result)) => {
++                result_consumer.on_command_completion(&context_to_use, result)?;
++                Ok(if forked_mode {
++                    i32::from(result.success_value())
++                } else {
++                    result.result_value()
++                })
++            }
++            Ok(None) => Ok(0),
++            Err(error) => {
++                result_consumer.on_command_completion(&context_to_use, ReturnValue::Failure)?;
++                if forked_mode { Ok(0) } else { Err(error) }
+             }
+-            result
+         }
+     }
+ 
+@@ -319,6 +325,9 @@
+                 result_consumer,
+                 forked_mode,
+             )?;
++            if execution_source.function_has_returned() {
++                break;
++            }
+         }
+ 
+         Ok(result)
+diff --git a/crates/pumpkin-command/src/node/mod.rs b/crates/pumpkin-command/src/node/mod.rs
+--- a/crates/pumpkin-command/src/node/mod.rs
++++ b/crates/pumpkin-command/src/node/mod.rs
+@@ -8,7 +8,7 @@
+ use crate::errors::command_syntax_error::CommandSyntaxError;
+ use crate::node::attached::NodeId;
+ use crate::node::detached::GlobalNodeId;
+-use crate::source::{CommandSource, DummySource};
++use crate::source::{CommandSource, DummySource, ReturnValue};
+ use crate::suggestion::provider::SuggestionProvider;
+ use std::borrow::Cow;
+ use std::sync::Arc;
+@@ -33,6 +33,15 @@
+ pub trait CommandExecutor<S: CommandSource = DummySource>: Sync + Send {
+     /// Executes this executor for a command.
+     fn execute(&self, context: &CommandContext<S>) -> CommandExecutorResult;
++
++    /// Reports the outcome to command callbacks. Functions may finish without a result.
++    fn execute_with_result(
++        &self,
++        context: &CommandContext<S>,
++    ) -> Result<Option<ReturnValue>, CommandSyntaxError> {
++        self.execute(context)
++            .map(|value| Some(ReturnValue::Success(value)))
++    }
+ }
+ 
+ impl<F, S: CommandSource> CommandExecutor<S> for F
+diff --git a/crates/pumpkin-command/src/source.rs b/crates/pumpkin-command/src/source.rs
+--- a/crates/pumpkin-command/src/source.rs
++++ b/crates/pumpkin-command/src/source.rs
+@@ -86,6 +86,11 @@
+         Ok(())
+     }
+ 
++    /// Whether the current function has returned and should discard the remaining branches.
++    fn function_has_returned(&self) -> bool {
++        false
++    }
++
+     /// Checks if this command source has the specified permission.
+     fn has_permission(&self, _permission: &str) -> bool {
+         true
+diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpkin-core/src/command/commands/function.rs
+--- a/crates/pumpkin-core/src/command/commands/function.rs
++++ b/crates/pumpkin-core/src/command/commands/function.rs
+@@ -11,6 +11,8 @@
+ use crate::command::argument_types::nbt::{EXPECTED_COMPOUND_ERROR_TYPE, NbtCompoundArgumentType};
+ use crate::command::argument_types::nbt_path::{NbtPath, NbtPathArgumentType};
+ use crate::command::context::command_context::CommandContext;
++use crate::command::context::command_source::ReturnValue;
++use crate::command::errors::command_syntax_error::CommandSyntaxError;
+ use crate::command::errors::error_types::CommandErrorType;
+ use crate::command::node::dispatcher::CommandDispatcher;
+ use crate::command::node::{CommandExecutor, CommandExecutorResult};
+@@ -57,6 +59,14 @@
+ 
+ impl CommandExecutor for FunctionExecutor {
+     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
++        self.execute_with_result(context)
++            .map(|result| result.map_or(0, ReturnValue::result_value))
++    }
++
++    fn execute_with_result(
++        &self,
++        context: &CommandContext,
++    ) -> Result<Option<ReturnValue>, CommandSyntaxError> {
+         let name_str = FunctionArgumentType::get(context, "name")?;
+         let server = context.server();
+ 
+@@ -77,7 +87,7 @@
+                 }
+             }
+         };
+-        let executed_count = server
++        let (executed_count, returned) = server
+             .datapack_manager
+             .execute_function_with(server, &context.source, name_str, arguments.as_ref())
+             .map_err(|error| {
+@@ -118,7 +128,7 @@
+             );
+         }
+ 
+-        Ok(executed_count as i32)
++        Ok(returned)
+     }
+ }
+ 
+diff --git a/crates/pumpkin-core/src/command/commands/return.rs b/crates/pumpkin-core/src/command/commands/return.rs
+--- a/crates/pumpkin-core/src/command/commands/return.rs
++++ b/crates/pumpkin-core/src/command/commands/return.rs
+@@ -4,6 +4,8 @@
+ use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
+ use crate::command::argument_types::core::integer::IntegerArgumentType;
+ use crate::command::context::command_context::CommandContext;
++use crate::command::context::command_source::ReturnValue;
++use crate::command::errors::command_syntax_error::CommandSyntaxError;
+ use crate::command::node::dispatcher::CommandDispatcher;
+ use crate::command::node::{CommandExecutor, CommandExecutorResult, Redirection};
+ 
+@@ -15,6 +17,9 @@
+ impl CommandExecutor for ReturnValueExecutor {
+     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+         let value = IntegerArgumentType::get(context, "value")?;
++        context
++            .source
++            .return_from_function(ReturnValue::Success(value));
+         Ok(value)
+     }
+ }
+@@ -22,9 +27,18 @@
+ struct ReturnFailExecutor;
+ 
+ impl CommandExecutor for ReturnFailExecutor {
+-    fn execute(&self, _context: &CommandContext) -> CommandExecutorResult {
++    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
++        context.source.return_from_function(ReturnValue::Failure);
+         Ok(0)
+     }
++
++    fn execute_with_result(
++        &self,
++        context: &CommandContext,
++    ) -> Result<Option<ReturnValue>, CommandSyntaxError> {
++        self.execute(context)?;
++        Ok(Some(ReturnValue::Failure))
++    }
+ }
+ 
+ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistry) {
+diff --git a/crates/pumpkin-core/src/command/context/command_source.rs b/crates/pumpkin-core/src/command/context/command_source.rs
+--- a/crates/pumpkin-core/src/command/context/command_source.rs
++++ b/crates/pumpkin-core/src/command/context/command_source.rs
+@@ -16,7 +16,7 @@
+ use pumpkin_util::math::wrap_degrees;
+ use pumpkin_util::text::TextComponent;
+ use pumpkin_util::text::color::{Color, NamedColor};
+-use std::sync::Arc;
++use std::sync::{Arc, OnceLock};
+ 
+ pub const REQUIRES_PLAYER: CommandErrorType<0> = CommandErrorType::new(
+     translation::java::PERMISSIONS_REQUIRES_PLAYER,
+@@ -59,9 +59,30 @@
+     pub silent: bool,
+     pub command_result_taker: ResultValueTaker,
+     pub entity_anchor: EntityAnchor,
++    function_return: Option<Arc<OnceLock<ReturnValue>>>,
+ }
+ 
+ impl CommandSource {
++    pub(crate) fn for_function(&self) -> Self {
++        let mut source = self.clone();
++        source.command_result_taker = ResultValueTaker::new();
++        source.function_return = Some(Arc::new(OnceLock::new()));
++        source
++    }
++
++    pub(crate) fn return_from_function(&self, result: ReturnValue) {
++        if let Some(frame) = &self.function_return {
++            let _ = frame.set(result);
++        }
++    }
++
++    pub(crate) fn function_return(&self) -> Option<ReturnValue> {
++        self.function_return
++            .as_ref()
++            .and_then(|frame| frame.get())
++            .copied()
++    }
++
+     /// Creates a dummy [`CommandSource`], great for unit testing.
+     ///
+     /// # Note
+@@ -86,6 +107,7 @@
+             silent: false,
+             command_result_taker: ResultValueTaker::new(),
+             entity_anchor: EntityAnchor::Feet,
++            function_return: None,
+         }
+     }
+ 
+@@ -113,6 +135,7 @@
+             silent: false,
+             command_result_taker: ResultValueTaker(Vec::new()),
+             entity_anchor: EntityAnchor::Feet,
++            function_return: None,
+         }
+     }
+ 
+@@ -132,6 +155,7 @@
+             silent: self.silent,
+             command_result_taker: self.command_result_taker,
+             entity_anchor: self.entity_anchor,
++            function_return: self.function_return,
+         }
+     }
+ 
+@@ -151,6 +175,7 @@
+             silent: true,
+             command_result_taker: self.command_result_taker,
+             entity_anchor: self.entity_anchor,
++            function_return: self.function_return,
+         }
+     }
+ 
+@@ -172,6 +197,7 @@
+             silent: self.silent,
+             command_result_taker: self.command_result_taker,
+             entity_anchor: self.entity_anchor,
++            function_return: self.function_return,
+         }
+     }
+ 
+@@ -191,6 +217,7 @@
+             silent: self.silent,
+             command_result_taker: self.command_result_taker,
+             entity_anchor: self.entity_anchor,
++            function_return: self.function_return,
+         }
+     }
+ 
+@@ -210,6 +237,7 @@
+             silent: self.silent,
+             command_result_taker: self.command_result_taker,
+             entity_anchor: self.entity_anchor,
++            function_return: self.function_return,
+         }
+     }
+ 
+@@ -237,6 +265,7 @@
+             silent: true,
+             command_result_taker: self.command_result_taker,
+             entity_anchor: self.entity_anchor,
++            function_return: self.function_return,
+         }
+     }
+ 
+@@ -256,6 +285,7 @@
+             silent: self.silent,
+             command_result_taker,
+             entity_anchor: self.entity_anchor,
++            function_return: self.function_return,
+         }
+     }
+ 
+@@ -275,6 +305,7 @@
+             silent: true,
+             command_result_taker: self.command_result_taker,
+             entity_anchor,
++            function_return: self.function_return,
+         }
+     }
+ 
+@@ -473,7 +504,8 @@
+     }
+ 
+     fn call_result(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
+-        if result.success_value()
++        if self.function_return.is_none()
++            && result.success_value()
+             && let crate::command::CommandSender::CommandBlock(block_entity, _) = &self.output
+         {
+             block_entity
+@@ -483,6 +515,10 @@
+         self.command_result_taker.call(result)
+     }
+ 
++    fn function_has_returned(&self) -> bool {
++        self.function_return().is_some()
++    }
++
+     fn has_permission(&self, permission: &str) -> bool {
+         self.has_permission(permission)
+     }
+@@ -527,3 +563,26 @@
+             .map_or_else(|| pos, |e| anchor.transform_position(pos, e.get_entity()))
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{CommandSource, ReturnValue};
++    use pumpkin_command::source::CommandSource as _;
++
++    #[test]
++    fn function_return_is_shared_by_redirects_and_isolated_from_nested_calls() {
++        let outer = CommandSource::dummy().for_function();
++        let inner = outer.for_function();
++        let redirected = inner.clone().with_silent();
++        redirected.return_from_function(ReturnValue::Success(0));
++
++        assert!(inner.function_has_returned());
++        assert_eq!(inner.function_return(), Some(ReturnValue::Success(0)));
++        assert_eq!(outer.function_return(), None);
++
++        redirected.return_from_function(ReturnValue::Failure);
++        assert_eq!(inner.function_return(), Some(ReturnValue::Success(0)));
++        outer.return_from_function(ReturnValue::Failure);
++        assert_eq!(outer.function_return(), Some(ReturnValue::Failure));
++    }
++}
+diff --git a/crates/pumpkin-core/src/command/node/mod.rs b/crates/pumpkin-core/src/command/node/mod.rs
+--- a/crates/pumpkin-core/src/command/node/mod.rs
++++ b/crates/pumpkin-core/src/command/node/mod.rs
+@@ -1,5 +1,6 @@
+ use crate::command::context::command_context::CommandContext;
+-use crate::command::context::command_source::CommandSource;
++use crate::command::context::command_source::{CommandSource, ReturnValue};
++use pumpkin_command::errors::command_syntax_error::CommandSyntaxError;
+ 
+ pub use pumpkin_command::node::*;
+ 
+@@ -51,6 +52,15 @@
+ pub trait CommandExecutor: Sync + Send {
+     /// Executes this executor for a command.
+     fn execute(&self, context: &CommandContext) -> pumpkin_command::node::CommandExecutorResult;
++
++    /// Reports the outcome to command callbacks. Functions may finish without a result.
++    fn execute_with_result(
++        &self,
++        context: &CommandContext,
++    ) -> Result<Option<ReturnValue>, CommandSyntaxError> {
++        self.execute(context)
++            .map(|value| Some(ReturnValue::Success(value)))
++    }
+ }
+ 
+ pub struct CommandExecutorAdapter<T>(pub T);
+@@ -64,6 +74,13 @@
+     ) -> pumpkin_command::node::CommandExecutorResult {
+         self.0.execute(context)
+     }
++
++    fn execute_with_result(
++        &self,
++        context: &CommandContext,
++    ) -> Result<Option<ReturnValue>, CommandSyntaxError> {
++        self.0.execute_with_result(context)
++    }
+ }
+ 
+ pub struct ArcCommandExecutorAdapter(pub std::sync::Arc<dyn CommandExecutor>);
+@@ -75,4 +92,11 @@
+     ) -> pumpkin_command::node::CommandExecutorResult {
+         self.0.execute(context)
+     }
++
++    fn execute_with_result(
++        &self,
++        context: &CommandContext,
++    ) -> Result<Option<ReturnValue>, CommandSyntaxError> {
++        self.0.execute_with_result(context)
++    }
+ }
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -30,7 +30,7 @@
+ use pumpkin_protocol::codec::recipe::DynamicRecipe;
+ use pumpkin_util::loot_table::DynamicLootTable;
+ 
+-use crate::command::context::command_source::CommandSource;
++use crate::command::context::command_source::{CommandSource, ReturnValue};
+ use crate::server::Server;
+ use crate::server::recipe::RecipeManager;
+ use crate::world::loot::LootTableHandle;
+@@ -1085,16 +1085,18 @@
+         name: &str,
+     ) -> Result<usize, String> {
+         self.execute_function_with(server, source, name, None)
++            .map(|(executed, _)| executed)
+     }
+ 
+-    pub fn execute_function_with(
++    pub(crate) fn execute_function_with(
+         &self,
+         server: &Arc<Server>,
+         source: &CommandSource,
+         name: &str,
+-        arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
+-    ) -> Result<usize, String> {
+-        self.visit_function_lines(
++        arguments: Option<&NbtCompound>,
++    ) -> Result<(usize, Option<ReturnValue>), String> {
++        let mut returned: Option<ReturnValue> = None;
++        let (executed, bodies) = self.visit_function_lines(
+             name,
+             arguments,
+             |line| {
+@@ -1111,13 +1113,32 @@
+                 }
+                 Ok(())
+             },
+-            |line| {
+-                server
+-                    .command_dispatcher
+-                    .load()
+-                    .handle_command(source, line);
++            |lines| {
++                let source = source.for_function();
++                let mut executed = 0;
++                for line in lines {
++                    server
++                        .command_dispatcher
++                        .load()
++                        .handle_command(&source, line);
++                    executed += 1;
++                    if let Some(result) = source.function_return() {
++                        returned = Some(match returned {
++                            Some(previous) => ReturnValue::Success(
++                                previous.result_value().wrapping_add(result.result_value()),
++                            ),
++                            None => result,
++                        });
++                        break;
++                    }
++                }
++                executed
+             },
+-        )
++        )?;
++        if bodies > 1 {
++            returned = returned.map(|result| ReturnValue::Success(result.result_value()));
++        }
++        Ok((executed, returned))
+     }
+ 
+     fn visit_function_lines(
+@@ -1125,8 +1146,8 @@
+         name: &str,
+         arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
+         mut validate: impl FnMut(&str) -> Result<(), String>,
+-        mut visit: impl FnMut(&str),
+-    ) -> Result<usize, String> {
++        mut visit: impl FnMut(&mut dyn Iterator<Item = &str>) -> usize,
++    ) -> Result<(usize, usize), String> {
+         let _call = FUNCTION_DEPTH.with(|depth| {
+             if depth.get() == 64 {
+                 return Err(format!("Function call depth exceeded at {name}"));
+@@ -1165,6 +1186,7 @@
+             functions
+         };
+ 
++        let bodies = functions.len();
+         let mut total_executed = 0;
+         for (id, lines) in functions {
+             let mut expanded = Vec::new();
+@@ -1180,17 +1202,17 @@
+                 expanded.push((index, command));
+             }
+             let mut expanded = expanded.iter().peekable();
+-            for (index, line) in lines.iter().enumerate() {
++            let mut lines = lines.iter().enumerate().map(|(index, line)| {
+                 if expanded.peek().is_some_and(|(at, _)| *at == index) {
+-                    visit(&expanded.next().expect("expanded command").1);
++                    expanded.next().expect("expanded command").1.as_str()
+                 } else {
+-                    visit(line);
++                    line.as_str()
+                 }
+-                total_executed += 1;
+-            }
++            });
++            total_executed += visit(&mut lines);
+         }
+ 
+-        Ok(total_executed)
++        Ok((total_executed, bodies))
+     }
+ 
+     #[must_use]
+@@ -2251,18 +2273,19 @@
+                 "test:reentrant",
+                 None,
+                 |_| Ok(()),
+-                |line| {
++                |lines| {
+                     let functions = manager
+                         .functions
+                         .try_write()
+                         .expect("function dispatch must not hold the functions read lock");
+                     drop(functions);
+-                    visited.push(line.to_string());
++                    visited.extend(lines.map(str::to_owned));
++                    visited.len()
+                 },
+             )
+             .expect("execute function lines");
+ 
+-        assert_eq!(executed, 2);
++        assert_eq!(executed, (2, 1));
+         assert_eq!(visited, ["first command", "second command"]);
+     }
+ 
+@@ -2292,21 +2315,24 @@
+                 "#test:mixed",
+                 None,
+                 |_| Ok(()),
+-                |line| visited.push(line.to_string()),
++                |lines| {
++                    visited.extend(lines.map(str::to_owned));
++                    visited.len()
++                },
+             )
+             .expect("execute function tag");
+-        assert_eq!(executed, 1);
++        assert_eq!(executed, (1, 1));
+         assert_eq!(visited, ["known command"]);
+ 
+         assert_eq!(
+             manager
+-                .visit_function_lines("test:missing", None, |_| Ok(()), |_| {})
++                .visit_function_lines("test:missing", None, |_| Ok(()), |_| 0)
+                 .expect_err("unknown function must fail"),
+             "Unknown function: test:missing"
+         );
+         assert_eq!(
+             manager
+-                .visit_function_lines("#test:missing", None, |_| Ok(()), |_| {})
++                .visit_function_lines("#test:missing", None, |_| Ok(()), |_| 0)
+                 .expect_err("unknown function tag must fail"),
+             "Unknown function tag: #test:missing"
+         );
