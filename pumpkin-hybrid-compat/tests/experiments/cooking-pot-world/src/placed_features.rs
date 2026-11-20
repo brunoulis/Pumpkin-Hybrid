@@ -42,7 +42,10 @@ use pumpkin_world::{
             SimpleStateProvider, WeightedBlockStateProvider,
         },
         feature::{
-            configured_features::{CONFIGURED_FEATURES, ConfiguredFeature},
+            configured_features::{
+                CONFIGURED_FEATURES, ConfiguredFeature, ConfiguredFeatureRegistry,
+                default_configured_features, install_configured_features,
+            },
             features::{
                 block_column::{BlockColumnFeature, Layer},
                 chorus_plant::ChorusPlantFeature,
@@ -592,12 +595,27 @@ struct FeatureSources {
     hash: String,
     depth: usize,
     links: Vec<(Key, usize)>,
+    standalone: bool,
+    uses_minecraft_definition: bool,
+}
+
+impl FeatureSources {
+    fn new(hash: String, standalone: bool) -> Self {
+        Self {
+            hash,
+            depth: 0,
+            links: Vec::new(),
+            standalone,
+            uses_minecraft_definition: false,
+        }
+    }
 }
 
 struct Compiler<'a> {
     definitions: BTreeMap<&'a str, &'a FabricConfiguredFeature>,
     keys: BTreeMap<&'a str, Key>,
     templates: BTreeMap<String, (String, Arc<TemplateBlocks>)>,
+    vanilla: Option<&'a ConfiguredFeatureRegistry>,
 }
 
 impl Compiler<'_> {
@@ -613,25 +631,34 @@ impl Compiler<'_> {
         sources.depth = sources.depth.max(depth);
         let feature = match &definition.feature {
             FeatureSource::Named(id) => {
-                if let Some(name) = id.strip_prefix("minecraft:") {
+                if let Some(entry) = self.definitions.get(id.as_str()) {
+                    let minecraft = id.starts_with("minecraft:");
+                    sources.uses_minecraft_definition |= minecraft;
+                    if minecraft || !matches!(entry.definition, FeatureDefinition::ChorusPlant {}) {
+                        // Older saves fingerprinted named chorus using only its placement.
+                        sources.hash.push_str(&entry.fingerprint);
+                    }
+                    Feature::Inlined(Box::new(self.feature(&entry.definition, sources, depth)?))
+                } else if let Some(name) = id.strip_prefix("minecraft:") {
+                    if sources.standalone {
+                        return Err(format!(
+                            "el reemplazo requiere una definición explícita de feature {id}"
+                        )
+                        .into());
+                    }
                     let key = ConfiguredKey::from_name(name)
                         .filter(|key| {
-                            CONFIGURED_FEATURES.get(key).is_some_and(|feature| {
-                                !matches!(feature, ConfiguredFeature::SculkPatch(_))
-                            })
+                            self.vanilla
+                                .unwrap_or_else(|| &CONFIGURED_FEATURES)
+                                .get(key)
+                                .is_some_and(|feature| {
+                                    !matches!(feature, ConfiguredFeature::SculkPatch(_))
+                                })
                         })
                         .ok_or_else(|| format!("feature {id} no implementada"))?;
                     Feature::Named(key)
                 } else {
-                    let entry = self
-                        .definitions
-                        .get(id.as_str())
-                        .ok_or_else(|| format!("feature {id} desconocida"))?;
-                    if !matches!(entry.definition, FeatureDefinition::ChorusPlant {}) {
-                        // The previous host saved chorus using only the placed definition.
-                        sources.hash.push_str(&entry.fingerprint);
-                    }
-                    Feature::Inlined(Box::new(self.feature(&entry.definition, sources, depth)?))
+                    return Err(format!("feature {id} desconocida").into());
                 }
             }
             FeatureSource::Inline(feature) => {
@@ -658,6 +685,9 @@ impl Compiler<'_> {
                 PlacedFeatureWrapper::Direct(self.placed(definition, sources, depth)?)
             }
             PlacedSource::Named(id) => {
+                if sources.standalone {
+                    return Err(format!("el reemplazo requiere colocación inline para {id}").into());
+                }
                 let key = if let Some(&key) = self.keys.get(id.as_str()) {
                     sources.links.push((key, depth));
                     key
@@ -820,10 +850,16 @@ impl Compiler<'_> {
     }
 }
 
+struct PlacementFingerprint {
+    hash: String,
+    height: usize,
+    uses_minecraft_definition: bool,
+}
+
 fn resolve_fingerprint(
     key: Key,
     sources: &HashMap<Key, FeatureSources>,
-    resolved: &mut HashMap<Key, (String, usize)>,
+    resolved: &mut HashMap<Key, PlacementFingerprint>,
     depth: usize,
 ) -> Result<()> {
     // Limit both the active traversal and the full path through already resolved nodes.
@@ -837,20 +873,34 @@ fn resolve_fingerprint(
     let entry = &sources[&key];
     let mut height = entry.depth;
     let mut hash = entry.hash.clone();
+    let mut uses_minecraft_definition = entry.uses_minecraft_definition;
     for &(target, levels) in &entry.links {
         resolve_fingerprint(target, sources, resolved, depth + levels)?;
-        let (target_hash, target_height) = &resolved[&target];
-        height = height.max(levels + target_height);
+        let target = &resolved[&target];
+        height = height.max(levels + target.height);
         if height > MAX_PLACED_DEPTH {
             return Err(overflow().into());
         }
-        hash.push_str(target_hash);
+        hash.push_str(&target.hash);
+        uses_minecraft_definition |= target.uses_minecraft_definition;
     }
     if !entry.links.is_empty() {
         hash = digest(hash.as_bytes())?;
     }
-    resolved.insert(key, (hash, height));
+    resolved.insert(
+        key,
+        PlacementFingerprint {
+            hash,
+            height,
+            uses_minecraft_definition,
+        },
+    );
     Ok(())
+}
+
+pub(super) struct InstalledFeatures {
+    pub biome_placements: BTreeMap<String, (Key, String)>,
+    pub configured: HashMap<ConfiguredKey, String>,
 }
 
 pub(super) fn install(
@@ -860,7 +910,7 @@ pub(super) fn install(
         BTreeMap<String, FabricConfiguredFeature>,
     )>,
     structure_templates: &HashMap<String, Arc<[u8]>>,
-) -> Result<BTreeMap<String, (Key, String)>> {
+) -> Result<InstalledFeatures> {
     let mut template_ids = BTreeSet::new();
     let mut record = |kind, id: &str| {
         if kind == "structure_template" {
@@ -884,10 +934,19 @@ pub(super) fn install(
             Ok((id, compiled))
         })
         .collect::<Result<_>>()?;
+    let configured_registry = jars
+        .iter()
+        .any(|(_, _, definitions)| {
+            definitions
+                .keys()
+                .any(|id| ConfiguredKey::from_name(id).is_some())
+        })
+        .then(default_configured_features);
     let mut compiler = Compiler {
         definitions: BTreeMap::new(),
         keys: BTreeMap::new(),
         templates,
+        vanilla: configured_registry.as_ref(),
     };
     for (jar, entries, definitions) in &jars {
         for (id, definition) in definitions {
@@ -920,14 +979,23 @@ pub(super) fn install(
     }
     let mut overrides = HashMap::new();
     let mut sources = HashMap::new();
-    for (jar, entries, _) in &jars {
+    let mut configured = HashMap::new();
+    let mut configured_replacements = Vec::new();
+    for (jar, entries, definitions) in &jars {
+        for (id, entry) in definitions {
+            let Some(key) = ConfiguredKey::from_name(id) else {
+                continue;
+            };
+            let mut dependencies = FeatureSources::new(entry.fingerprint.clone(), true);
+            let replacement = compiler
+                .feature(&entry.definition, &mut dependencies, 0)
+                .map_err(|error| format!("{}: feature {id}: {error}", jar.display()))?;
+            configured.insert(key, digest(dependencies.hash.as_bytes())?);
+            configured_replacements.push((key, replacement));
+        }
         for entry in entries {
             let key = compiler.keys[entry.name.as_str()];
-            let mut dependencies = FeatureSources {
-                hash: entry.fingerprint.clone(),
-                depth: 0,
-                links: Vec::new(),
-            };
+            let mut dependencies = FeatureSources::new(entry.fingerprint.clone(), false);
             let replacement = compiler
                 .placed(&entry.definition, &mut dependencies, 0)
                 .map_err(|error| {
@@ -945,14 +1013,28 @@ pub(super) fn install(
     for (name, key) in compiler.keys {
         resolve_fingerprint(key, &sources, &mut resolved, 0)
             .map_err(|error| format!("placed_feature {name}: {error}"))?;
-        placed_features.insert(name.to_owned(), (key, resolved[&key].0.clone()));
+        let fingerprint = &resolved[&key];
+        if matches!(key, Key::Dynamic(_)) || fingerprint.uses_minecraft_definition {
+            placed_features.insert(name.to_owned(), (key, fingerprint.hash.clone()));
+        }
     }
     if !overrides.is_empty() {
         let count = overrides.len();
         install_placed_feature_overrides(overrides)?;
         println!("Generación Fabric: {count} placed_feature");
     }
-    Ok(placed_features)
+    if let Some(mut registry) = configured_registry {
+        registry.extend(configured_replacements);
+        install_configured_features(registry)?;
+        println!(
+            "Generación Fabric: {} feature vanilla reemplazadas",
+            configured.len()
+        );
+    }
+    Ok(InstalledFeatures {
+        biome_placements: placed_features,
+        configured,
+    })
 }
 
 #[cfg(test)]
@@ -960,6 +1042,31 @@ mod height_tests {
     use super::*;
     use pumpkin_util::random::{RandomGenerator, RandomImpl};
     use std::num::NonZeroU32;
+
+    #[test]
+    fn configured_override_cannot_link_back_through_its_builtin_placement() {
+        let compiler = Compiler {
+            definitions: BTreeMap::new(),
+            keys: BTreeMap::new(),
+            templates: BTreeMap::new(),
+            vanilla: None,
+        };
+        let definition = serde_json::from_value(serde_json::json!({
+            "type": "minecraft:simple_random_selector",
+            "features": ["minecraft:ore_quartz_nether"],
+        }))
+        .unwrap();
+        let mut sources = FeatureSources::new(String::new(), true);
+        let error = compiler
+            .feature(&definition, &mut sources, 0)
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("colocación inline para minecraft:ore_quartz_nether")
+        );
+    }
 
     #[test]
     fn biased_height_sampling_preserves_java_random_draws() {

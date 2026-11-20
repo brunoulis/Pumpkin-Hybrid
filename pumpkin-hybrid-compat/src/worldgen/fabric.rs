@@ -45,6 +45,45 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn reads_vanilla_feature_replacements_and_new_minecraft_feature_ids() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("features.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (name, value) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"terrain","version":"1"}"#,
+            ),
+            (
+                "data/minecraft/worldgen/feature/ore_quartz.json",
+                r#"{"type":"minecraft:no_op"}"#,
+            ),
+            (
+                "data/minecraft/worldgen/feature/new_quartz.json",
+                r#"{"type":"minecraft:no_op"}"#,
+            ),
+            (
+                "data/minecraft/worldgen/placed_feature/ore_quartz_nether.json",
+                r#"{"feature":"minecraft:new_quartz","placement":[]}"#,
+            ),
+        ] {
+            jar.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            jar.write_all(value.as_bytes()).unwrap();
+        }
+        jar.finish().unwrap();
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(
+            pack.configured_features
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["minecraft:new_quartz", "minecraft:ore_quartz"]
+        );
+        assert_eq!(pack.placed_features[0].name, "minecraft:ore_quartz_nether");
+    }
+
+    #[test]
     fn reads_jigsaw_structures_with_inline_and_uniform_heights() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("structures.jar");
@@ -98,6 +137,24 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("candidatos")
+        );
+    }
+
+    #[test]
+    fn validates_long_placement_chains_without_increasing_the_candidate_budget() {
+        let chain = |length| -> Result<()> {
+            let mut placed: PlacedDefinition = serde_json::from_value(serde_json::json!({
+                "feature": "minecraft:ore_quartz",
+                "placement": vec![serde_json::json!({"type":"minecraft:in_square"}); length],
+            }))?;
+            placed.validate()
+        };
+        chain(18).unwrap();
+        assert!(
+            chain(25)
+                .unwrap_err()
+                .to_string()
+                .contains("24 modificadores")
         );
     }
 
@@ -294,8 +351,8 @@ pub enum VerticalAnchor {
 pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
     const MAX_CANDIDATES: u32 = 262_144;
     const MAX_RARITY_MULTIPLIER: u64 = 8;
-    if placement.len() > 16 {
-        return Err("placement admite hasta 16 modificadores".into());
+    if placement.len() > 24 {
+        return Err("placement admite hasta 24 modificadores".into());
     }
     let mut candidates = 1u64;
     let mut rarity_multiplier = 1;
@@ -722,11 +779,6 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, FEATURE_PREFIX) {
-            if namespace == "minecraft" {
-                return Err(
-                    format!("{physical}: se requiere un feature con namespace propio").into(),
-                );
-            }
             let raw = read_feature_json(&mut archive, &physical)?;
             let fingerprint = digest(serde_json::to_vec(&raw)?.as_slice())?;
             let mut definition: FeatureDefinition =

@@ -21,7 +21,9 @@ use pumpkin_hybrid_compat::{
     },
 };
 use pumpkin_util::biome::{TemperatureModifier as EngineModifier, Weather};
-use pumpkin_world::generation::feature::placed_features::PLACED_FEATURES;
+use pumpkin_world::generation::feature::placed_features::{Feature, PLACED_FEATURES};
+
+use super::placed_features::InstalledFeatures;
 
 fn builtin_carver(id: &str) -> Option<&'static CarverConfig> {
     Some(match BuiltinCarver::from_id(id)? {
@@ -89,7 +91,7 @@ fn prepare_spawns(data: MobSpawns) -> Result<SpawnRules> {
 pub(super) fn install(
     jars: Vec<(PathBuf, Vec<FabricBiome>)>,
     carver_jars: Vec<(PathBuf, BTreeMap<String, FabricCarver>)>,
-    placed_features: &BTreeMap<String, (PlacedFeature, String)>,
+    features: &InstalledFeatures,
 ) -> Result<BTreeMap<String, String>> {
     let mut carvers = BTreeMap::new();
     for (jar, entries) in carver_jars {
@@ -235,22 +237,27 @@ pub(super) fn install(
                 .into_iter()
                 .map(|step| {
                     step.into_iter()
-                        .map(|id| {
-                            if let Some((feature @ PlacedFeature::Dynamic(_), fingerprint)) =
-                                placed_features.get(&id)
+                        .map(|id| -> std::result::Result<PlacedFeature, String> {
+                            if let Some((feature, fingerprint)) = features.biome_placements.get(&id)
                             {
                                 sources.extend_from_slice(fingerprint.as_bytes());
                                 return Ok(*feature);
                             }
-                            PlacedFeature::from_name(id.strip_prefix("minecraft:").unwrap_or(&id))
-                                .filter(|key| PLACED_FEATURES.contains_key(key))
-                                .ok_or_else(|| {
-                                    format!(
-                                        "{}: bioma {} requiere el placed_feature {id}",
-                                        jar.display(),
-                                        biome.name,
-                                    )
-                                })
+                            let missing = || {
+                                format!(
+                                    "{}: bioma {} requiere el placed_feature {id}",
+                                    jar.display(),
+                                    biome.name,
+                                )
+                            };
+                            let key = PlacedFeature::from_name(&id).ok_or_else(missing)?;
+                            let placed = PLACED_FEATURES.get(&key).ok_or_else(missing)?;
+                            if let Feature::Named(configured) = &placed.feature
+                                && let Some(fingerprint) = features.configured.get(configured)
+                            {
+                                sources.extend_from_slice(fingerprint.as_bytes());
+                            }
+                            Ok(key)
                         })
                         .collect::<std::result::Result<Vec<_>, _>>()
                 })

@@ -1018,7 +1018,21 @@ El JAR de prueba contiene el recurso original y los descriptores mínimos `fabri
 
 Los tres recuentos de netherrack de Pumpkin se conservaron al reabrir ese guardado. En otra generación desde cero, los recuentos de Pumpkin variaron hasta tres bloques por muestra y se mantuvo el aumento con el reemplazo.
 
-El JAR completo arrancó en Fabric Loader 0.20.1. La validación de Pumpkin llega a `data/minecraft/worldgen/feature/basalt_pillar_base.json`, donde todavía requiere un feature con namespace propio.
+El JAR completo arrancó en Fabric Loader 0.20.1. La validación de Pumpkin supera `basalt_pillar_base.json` y llega ahora al tipo `random_neighbor_spread` de `glowstone.json`. [Definiciones de features](#definiciones-de-features-en-el-registro-minecraft)
+
+## Definiciones de features en el registro Minecraft
+
+El perfil distingue la definición bajo `worldgen/feature` y sus colocaciones bajo `worldgen/placed_feature`. Un JAR puede reemplazar una definición vanilla y conservar las colocaciones originales que la usan. También puede aportar un ID nuevo bajo `minecraft:` que una colocación del JAR resuelve por su nombre. El host prepara el registro antes de abrir el mundo. Para evitar ciclos al volver a enlazar colocaciones vanilla, los reemplazos del registro se compilan con colocaciones inline y definiciones explícitas de sus referencias. [Parche del host aislado](experiments/fabric-configured-feature-overrides.patch)
+
+Con semilla 20261119, se compararon tres chunks guardados del Nether, entre Y=16 y Y=111. El primer JAR de prueba sustituyó `minecraft:ore_quartz` por `no_op`, conservando las colocaciones vanilla. El segundo mantuvo ese reemplazo, incorporó los bytes de la definición `ore_quartz_nether.json` de Amplified Nether 1.3.0 y redirigió la colocación del mismo nombre al ID nuevo. Se usaron los modificadores de colocación del mod original, incluidos sus 32 intentos de generación. [JAR publicado y hash](../../worldgen-artifacts.lock)
+
+| Chunk del Nether | Cuarzo en Fabric, control → reemplazo → ID nuevo | Cuarzo en Pumpkin, control → reemplazo → ID nuevo |
+| --- | ---: | ---: |
+| (1, 1) | 125 → 0 → 218 | 125 → 0 → 218 |
+| (25, −14) | 157 → 0 → 311 | 163 → 0 → 317 |
+| (−30, 32) | 176 → 0 → 396 | 176 → 0 → 396 |
+
+Ambos motores conservaron los recuentos al reiniciar. La muestra de piedra del Overworld se mantuvo en cada motor. Pumpkin cargó FreshGreeting desde la caché con `PATH` vacío y sin JVM. Los JAR de prueba del reemplazo y del ID nuevo tienen SHA-256 `bd9cdf63857cea129471b21f27580130b9dff7cc69cdaad1384cb2ded06eb9bb` y `13d63e9e4fc33c9bac1e27d1013bb5c384f69122d68f289265bf1dd82e858159`, respectivamente.
 
 ## Decoraciones de bioma en JARs Fabric
 

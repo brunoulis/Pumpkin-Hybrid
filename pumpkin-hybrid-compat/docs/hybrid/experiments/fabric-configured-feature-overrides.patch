@@ -1,0 +1,36 @@
+--- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+@@ -1,5 +1,5 @@
+ use std::{
+     collections::{HashMap, HashSet},
+-    sync::LazyLock,
++    sync::{LazyLock, OnceLock},
+ };
+
+@@ -83,7 +83,23 @@
+ use crate::world::WorldPortalExt;
+
+-pub static CONFIGURED_FEATURES: LazyLock<
+-    HashMap<pumpkin_data::configured_feature::ConfiguredFeature, ConfiguredFeature>,
+-> = LazyLock::new(build_configured_features);
++pub type ConfiguredFeatureRegistry =
++    HashMap<pumpkin_data::configured_feature::ConfiguredFeature, ConfiguredFeature>;
++
++static CONFIGURED_FEATURE_REGISTRY: OnceLock<ConfiguredFeatureRegistry> = OnceLock::new();
++pub static CONFIGURED_FEATURES: LazyLock<&ConfiguredFeatureRegistry> =
++    LazyLock::new(|| CONFIGURED_FEATURE_REGISTRY.get_or_init(build_configured_features));
++
++#[must_use]
++pub fn default_configured_features() -> ConfiguredFeatureRegistry {
++    build_configured_features()
++}
++
++pub fn install_configured_features(
++    registry: ConfiguredFeatureRegistry,
++) -> Result<(), &'static str> {
++    CONFIGURED_FEATURE_REGISTRY
++        .set(registry)
++        .map_err(|_| "the configured feature registry has already been initialized")
++}
+
+ pub static BONE_MEAL_FEATURES: LazyLock<

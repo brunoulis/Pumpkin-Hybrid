@@ -52,6 +52,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-command-minecar
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-command-block-cadence.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-surface-rule-overrides.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-vanilla-carvers.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-configured-feature-overrides.patch"
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 printf '%s\n' "$target/debug/cooking-pot-world-test"
