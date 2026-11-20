@@ -1297,11 +1297,17 @@ Se repitieron ambos desbloqueos y el reinicio en una instancia Pumpkin con los J
 
 ### Recetas de horno desde JARs Fabric
 
-El host valida `smelting`, `blasting` y `smoking` por su tipo de receta, con ingredientes por ítem o etiqueta y resultados con cantidad y componentes persistentes. El catálogo de Pumpkin sirve al tick, a Mayús + clic y al recetario. Al encender el combustible, los hornos ajustan la duración con su multiplicador y guardan el progreso y los usos por ID de receta. El parche se aplica sobre el checkout aislado. El soporte de hogueras y la selección de recetas solapadas con distintos IDs requieren verificaciones propias. [Parche](experiments/fabric-furnace-recipes.patch)
+El host valida `smelting`, `blasting` y `smoking` por su tipo de receta, con ingredientes por ítem o etiqueta y resultados con cantidad y componentes persistentes. El catálogo de Pumpkin sirve al tick, a Mayús + clic y al recetario. Al encender el combustible, los hornos ajustan la duración con su multiplicador y guardan el progreso y los usos por ID de receta. El parche se aplica sobre el checkout aislado. La selección de recetas solapadas con distintos IDs requiere una comparación propia. [Parche](experiments/fabric-furnace-recipes.patch)
 
 Better Craftables 8.0.0 se cargó desde su JAR publicado con Fabric Resource Loader v1. Pumpkin leyó 21 etiquetas de ítems, 358 recetas y 139 avances. Tanto Fabric 26.3 como Pumpkin conservaron 41 ticks de progreso al guardar con el horno y el alto horno activos. Un brote de roble produjo un arbusto seco con una duración de 80 ticks. Un bloque de oro en bruto produjo un bloque de oro a los 800 ticks con carbón en el alto horno. Ambos guardados conservaron los IDs y un uso de cada receta. Pumpkin reabrió con SimpleJoinMessages en caché, `PATH` vacío y sin `libjvm` ni `libjli`. [Comparador](../../benchmarks/furnace_recipes.py) · [JAR publicado](https://modrinth.com/datapack/better-craftables/version/2UkGDTXL)
 
 Tras reiniciar, un cliente Fabric 26.3 recogió el arbusto seco con Mayús + clic y recibió un punto de experiencia. Seleccionó después la receta de cuero en el recetario del horno. El cliente recibió una duración de 200 ticks y 1 punto de experiencia para la receta y colocó la carne podrida en el hueco de entrada en los dos servidores. El cliente conectado a Pumpkin también recibió el saludo de SimpleJoinMessages.
+
+### Recetas de hoguera y ahumador desde JARs Fabric
+
+La hoguera usa el catálogo de recetas de Pumpkin al colocar cada ingrediente y al resolver el resultado de la cocción. Conserva la duración y el progreso por hueco en el guardado. Los ticks intermedios avanzan el contador sin volver a consultar el catálogo. La validación acepta tiempos de hoguera de 32 bits y el resultado conserva sus componentes y cantidad. [Parche del host aislado](experiments/fabric-campfire-recipes.patch)
+
+Los JAR íntegros de Rotten to Leather 4.0.1 y SmeltingOverload 1.0 cargaron juntos 225 recetas en Pumpkin. Un cliente 26.3 colocó un palo, carne podrida y oro en bruto en tres huecos de la misma hoguera. Fabric 26.3 y Pumpkin guardaron 41 ticks por hueco, reabrieron el mundo y soltaron una antorcha a los 80 ticks, un cuero a los 300 y un lingote de oro a los 600. Un ahumador conservó el mismo progreso y produjo cuero con carbón en 75 ticks. El cliente recibió el saludo de SimpleJoinMessages y el host reabrió con el módulo en caché y sin JVM. [Comparador](../../benchmarks/campfire_recipes.py) · [Artefactos fijados](../../worldgen-artifacts.lock)
 
 ## Macros de funciones con NBT
 

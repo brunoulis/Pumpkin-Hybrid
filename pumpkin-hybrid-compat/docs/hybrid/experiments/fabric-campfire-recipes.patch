@@ -1,0 +1,254 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/campfire.rs b/crates/pumpkin-core/src/block/blocks/campfire.rs
+--- a/crates/pumpkin-core/src/block/blocks/campfire.rs
++++ b/crates/pumpkin-core/src/block/blocks/campfire.rs
+@@ -6,10 +6,11 @@
+     effect::StatusEffect,
+     fluid::Fluid,
+     game_event::GameEvent,
+-    recipes::{CookingRecipeKind, get_cooking_recipe_with_ingredient},
++    recipes::CookingRecipeKind,
+     tag::{self, Taggable},
+     world::WorldEvent,
+ };
++use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
+ use pumpkin_macros::pumpkin_block_from_tag;
+ use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
+ use pumpkin_world::tick::TickPriority;
+@@ -75,10 +76,12 @@
+     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
+         if let Some(block_entity) = args.world.get_block_entity(args.position)
+             && let Some(campfire) = block_entity.as_any().downcast_ref::<CampfireBlockEntity>()
+-            && let Some(recipe) = get_cooking_recipe_with_ingredient(
+-                args.item_stack.item,
+-                CookingRecipeKind::CampfireCooking,
+-            )
++            && let Some(duration) = args
++                .server
++                .recipe_manager
++                .recipe_catalog()
++                .cooking_recipe(args.item_stack.item, CookingRecipeKind::CampfireCooking)
++                .map(|recipe| recipe.base_duration())
+         {
+             for slot in 0..CampfireBlockEntity::SLOT_COUNT {
+                 let mut stored = campfire.items[slot]
+@@ -96,7 +99,7 @@
+                     .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+                 *campfire.cooking_total_times[slot]
+                     .lock()
+-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = recipe.cookingtime;
++                    .unwrap_or_else(std::sync::PoisonError::into_inner) = duration;
+                 drop(stored);
+
+                 args.player.increment_stat(
+diff --git a/crates/pumpkin-core/src/block/entities/campfire.rs b/crates/pumpkin-core/src/block/entities/campfire.rs
+--- a/crates/pumpkin-core/src/block/entities/campfire.rs
++++ b/crates/pumpkin-core/src/block/entities/campfire.rs
+@@ -5,16 +5,19 @@
+ use pumpkin_data::Block;
+ use pumpkin_data::block_properties::CampfireLikeProperties;
+ use pumpkin_data::entity::EntityType;
+-use pumpkin_data::item::Item;
+ use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::recipes::{CookingRecipeKind, get_cooking_recipe_with_ingredient};
++use pumpkin_inventory::crafting::recipe_provider::{GenericCookingRecipe, RecipeProvider};
+ use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_nbt::tag::NbtTag;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::vector3::Vector3;
+ use pumpkin_world::chunk::io::Dirtiable;
+ use rand::{RngExt, rng};
+-use std::sync::{Arc, Mutex};
++use std::{
++    cell::OnceCell,
++    sync::{Arc, Mutex},
++};
+
+ pub struct CampfireBlockEntity {
+     pub position: BlockPos,
+@@ -99,6 +102,20 @@
+
+         let mut changed = false;
+         let mut completed = false;
++        let catalog = OnceCell::new();
++        let find_recipe = |item: &pumpkin_data::item::Item| {
++            if let Some(catalog) = catalog.get_or_init(|| {
++                world
++                    .server
++                    .upgrade()
++                    .map(|server| server.recipe_manager.recipe_catalog())
++            }) {
++                catalog.cooking_recipe(item, CookingRecipeKind::CampfireCooking)
++            } else {
++                get_cooking_recipe_with_ingredient(item, CookingRecipeKind::CampfireCooking)
++                    .map(GenericCookingRecipe::Vanilla)
++            }
++        };
+
+         for slot in 0..Self::SLOT_COUNT {
+             let stack = self.items[slot]
+@@ -108,19 +125,16 @@
+             if stack.is_empty() {
+                 continue;
+             }
+-
+-            let Some(recipe) =
+-                get_cooking_recipe_with_ingredient(stack.item, CookingRecipeKind::CampfireCooking)
+-            else {
+-                continue;
+-            };
+
+             let total = {
+                 let mut total = self.cooking_total_times[slot]
+                     .lock()
+                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                 if *total <= 0 {
+-                    let mut cooking_time = recipe.cookingtime;
++                    let Some(recipe) = find_recipe(stack.item) else {
++                        continue;
++                    };
++                    let mut cooking_time = recipe.base_duration();
+                     if let Some(server) = world.server.upgrade() {
+                         let mut event = crate::plugin::api::events::block::campfire_start::CampfireStartEvent::new(
+                             self.position,
+@@ -144,7 +158,7 @@
+                 let mut progress = self.cooking_times[slot]
+                     .lock()
+                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+-                *progress += 1;
++                *progress = progress.saturating_add(1);
+                 changed = true;
+                 *progress >= total
+             };
+@@ -153,11 +167,9 @@
+                 continue;
+             }
+
+-            let Some(result_item) = Item::from_registry_key(recipe.result.id) else {
+-                continue;
+-            };
+-
+-            let mut result = ItemStack::new(recipe.result.count, result_item);
++            let mut result = find_recipe(stack.item)
++                .and_then(GenericCookingRecipe::output)
++                .unwrap_or_else(|| stack.clone());
+             if let Some(server) = world.server.upgrade() {
+                 let mut event = crate::plugin::api::events::block::block_cook::BlockCookEvent::new(
+                     self.position,
+@@ -171,7 +183,9 @@
+                 }
+                 result = event.result;
+             }
+-            Self::spawn_cooked_item(world, self.position, result);
++            if !result.is_empty() {
++                Self::spawn_cooked_item(world, self.position, result);
++            }
+
+             *self.items[slot]
+                 .lock()
+@@ -360,6 +374,7 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use pumpkin_data::item::Item;
+
+     #[test]
+     fn campfire_actor_builder() {
+diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+--- a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
++++ b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+@@ -211,18 +211,19 @@
+     }
+ }
+
+-/// Builds a validated furnace recipe from a mod's data resource without staging it on disk.
+-pub fn parse_builtin_furnace_recipe(id: String, value: &Value) -> Option<DynamicRecipe> {
++/// Builds a validated cooking recipe from a mod's data resource without staging it on disk.
++pub fn parse_builtin_cooking_recipe(id: String, value: &Value) -> Option<DynamicRecipe> {
+     let raw_type = value.get("type")?.as_str()?;
+-    let kind: fn(OwnedCookingRecipe) -> OwnedCookingRecipeType =
+-        match raw_type.strip_prefix("minecraft:").unwrap_or(raw_type) {
+-            "smelting" => OwnedCookingRecipeType::Smelting,
+-            "blasting" => OwnedCookingRecipeType::Blasting,
+-            "smoking" => OwnedCookingRecipeType::Smoking,
+-            _ => return None,
+-        };
+-    let time = u16::try_from(value.get("cookingtime")?.as_u64()?).ok()?;
+-    if time == 0 {
++    let recipe_type = raw_type.strip_prefix("minecraft:").unwrap_or(raw_type);
++    let kind: fn(OwnedCookingRecipe) -> OwnedCookingRecipeType = match recipe_type {
++        "smelting" => OwnedCookingRecipeType::Smelting,
++        "blasting" => OwnedCookingRecipeType::Blasting,
++        "smoking" => OwnedCookingRecipeType::Smoking,
++        "campfire_cooking" => OwnedCookingRecipeType::CampfireCooking,
++        _ => return None,
++    };
++    let time = i32::try_from(value.get("cookingtime")?.as_i64()?).ok()?;
++    if time <= 0 || (recipe_type != "campfire_cooking" && time > i32::from(u16::MAX)) {
+         return None;
+     }
+     if let Some(experience) = value.get("experience") {
+@@ -238,7 +239,7 @@
+             return None;
+         }
+     }
+-    let recipe = parse_cooking(id, value, i32::from(time), parse_crafting_result)?;
++    let recipe = parse_cooking(id, value, time, parse_crafting_result)?;
+     if let (Some(entries), OwnedRecipeIngredient::OneOf(ids)) =
+         (value.get("ingredient")?.as_array(), &recipe.ingredient)
+         && entries.len() != ids.len()
+@@ -576,7 +577,7 @@
+                        "components": {"minecraft:item_name": "Smoked leather"}}
+         });
+         let parse = |definition: &Value| {
+-            parse_builtin_furnace_recipe("example:leather".to_owned(), definition)
++            parse_builtin_cooking_recipe("example:leather".to_owned(), definition)
+         };
+         let Some(DynamicRecipe::Cooking(OwnedCookingRecipeType::Smoking(recipe))) = parse(&value)
+         else {
+@@ -613,6 +614,22 @@
+             invalid_recipe[field] = invalid;
+             assert!(parse(&invalid_recipe).is_none(), "{invalid_recipe}");
+         }
++    }
++
++    #[test]
++    fn campfire_keeps_cooking_durations_that_exceed_furnace_timers() {
++        let value = serde_json::json!({
++            "type": "minecraft:campfire_cooking",
++            "ingredient": "minecraft:stick",
++            "cookingtime": 100_000,
++            "result": {"id": "minecraft:torch"}
++        });
++        let Some(DynamicRecipe::Cooking(OwnedCookingRecipeType::CampfireCooking(recipe))) =
++            parse_builtin_cooking_recipe("example:torch".to_owned(), &value)
++        else {
++            panic!("expected a campfire recipe");
++        };
++        assert_eq!(recipe.cooking_time, 100_000);
+     }
+
+     #[test]
+diff --git a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs b/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
+--- a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
++++ b/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
+@@ -174,13 +174,16 @@
+         }
+     }
+
+-    pub fn duration(self, speed: f32) -> u16 {
+-        let ticks = match self {
++    pub fn base_duration(self) -> i32 {
++        match self {
+             Self::Vanilla(recipe) => recipe.cookingtime,
+             Self::Dynamic(recipe) => recipe.cooking_time,
+-        };
++        }
++    }
++
++    pub fn duration(self, speed: f32) -> u16 {
+         let speed = if speed > 0.0 { speed } else { 1.0 };
+-        ((ticks as f32 / speed).ceil() as u16).max(1)
++        ((self.base_duration() as f32 / speed).ceil() as u16).max(1)
+     }
+
+     pub fn output_id(self) -> &'a str {
