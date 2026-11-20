@@ -47,7 +47,7 @@ use pumpkin_data::item_registry::ItemRegistration;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_hybrid_compat::{Result, aot, content_host};
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
-use pumpkin_util::loot_table::parser::parse_loot_table_checked;
+use pumpkin_util::loot_table::{LootEnchantmentOptions, parser::parse_loot_table_checked};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_world::generation::structure::template::StructureTemplate;
 use std::collections::HashMap;
@@ -575,7 +575,7 @@ async fn run() -> Result<()> {
     let mut block_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
     let mut carver_jars = Vec::new();
-    let mut block_loot_tables = HashMap::new();
+    let mut loot_tables = HashMap::new();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -613,20 +613,28 @@ async fn run() -> Result<()> {
                 return Err(format!("{}: structure_template {id} duplicada", jar.display()).into());
             }
         }
-        for (id, definition) in worldgen.block_loot_tables {
-            let table = parse_loot_table_checked(&definition, &|name| {
-                pumpkin_data::loot_table::get_loot_predicate(name).cloned()
-            })
+        for (id, definition) in worldgen.loot_tables {
+            let table = parse_loot_table_checked(
+                &definition,
+                &|name| pumpkin_data::loot_table::get_loot_predicate(name).cloned(),
+                |options| match options {
+                    LootEnchantmentOptions::Tag(tag) => pumpkin_data::tag::get_tag_ids(
+                        pumpkin_data::tag::RegistryKey::Enchantment,
+                        tag,
+                    )
+                    .is_some(),
+                    LootEnchantmentOptions::Enchantments(names) => names
+                        .iter()
+                        .all(|name| pumpkin_data::Enchantment::from_name(name).is_some()),
+                },
+            )
             .ok_or_else(|| {
                 format!(
                     "{}: loot_table {id} fuera del contrato de botín",
                     jar.display()
                 )
             })?;
-            if block_loot_tables
-                .insert(id.clone(), Arc::new(table))
-                .is_some()
-            {
+            if loot_tables.insert(id.clone(), Arc::new(table)).is_some() {
                 return Err(format!("{}: loot_table {id} duplicada", jar.display()).into());
             }
         }
@@ -647,11 +655,8 @@ async fn run() -> Result<()> {
         advancement_jars.push((jar.clone(), worldgen.advancements));
         feature_overrides.push((jar, worldgen.placed_features, worldgen.configured_features));
     }
-    if !block_loot_tables.is_empty() {
-        println!(
-            "Botín Fabric: {} tablas de bloques",
-            block_loot_tables.len()
-        );
+    if !loot_tables.is_empty() {
+        println!("Botín Fabric: {} tablas", loot_tables.len());
     }
     let function_tags = functions.resolve_tags()?;
     if !functions.bodies.is_empty() {
@@ -771,7 +776,7 @@ async fn run() -> Result<()> {
                         .map(|(name, commands)| (name, commands.into()))
                         .collect(),
                     function_tags,
-                    loot_tables: block_loot_tables,
+                    loot_tables,
                     structure_templates,
                     processor_lists,
                     template_pools,

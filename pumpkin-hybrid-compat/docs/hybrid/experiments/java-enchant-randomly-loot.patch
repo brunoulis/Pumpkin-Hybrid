@@ -1,0 +1,370 @@
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -7,9 +7,12 @@
+     LootTable, LootTableHandle, RandomImpl, Taggable, Xoroshiro, add_stew_effect,
+     apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table, smelt,
+ };
++use pumpkin_data::Enchantment;
+ use pumpkin_data::data_component::DataComponent;
+-use pumpkin_data::data_component_impl::DataComponentImpl;
++use pumpkin_data::data_component_impl::{DataComponentImpl, StoredEnchantmentsImpl};
+ use pumpkin_data::effect::StatusEffect;
++use pumpkin_data::tag::{RegistryKey, get_tag_ids};
++use pumpkin_util::loot_table::LootEnchantmentOptions;
+
+ #[derive(Clone, Copy)]
+ pub(super) enum Table<'a> {
+@@ -543,16 +546,90 @@
+             Kind::Empty | Kind::Alternatives(_) | Kind::Group(_) | Kind::Sequence(_) => {}
+         }
+     }
++    fn enchant_randomly(
++        &mut self,
++        stack: &mut Stack,
++        options: Option<&LootEnchantmentOptions>,
++        only_compatible: bool,
++    ) {
++        if stack.count <= 0 {
++            return;
++        }
++        let item = stack.item;
++        let compatible = |enchantment: &&Enchantment| {
++            !only_compatible || item == &Item::BOOK || enchantment.can_enchant(item)
++        };
++        let selected = match options {
++            Some(LootEnchantmentOptions::Tag(tag)) => get_tag_ids(RegistryKey::Enchantment, tag)
++                .and_then(|ids| {
++                    choose_enchantment(
++                        &mut self.rng,
++                        ids.iter()
++                            .filter_map(|&id| u8::try_from(id).ok().and_then(Enchantment::from_id))
++                            .filter(compatible),
++                    )
++                }),
++            Some(LootEnchantmentOptions::Enchantments(ids)) => choose_enchantment(
++                &mut self.rng,
++                ids.iter()
++                    .filter_map(|id| Enchantment::from_name(id))
++                    .filter(compatible),
++            ),
++            None => choose_enchantment(
++                &mut self.rng,
++                Enchantment::ALL.iter().copied().filter(compatible),
++            ),
++        };
++        let Some(enchantment) = selected else {
++            return;
++        };
++        let level = if enchantment.max_level <= 1 {
++            1
++        } else {
++            self.rng.next_bounded_i32(enchantment.max_level) + 1
++        };
++        if item == &Item::BOOK {
++            stack.item = &Item::ENCHANTED_BOOK;
++            stack.count = 1;
++            stack.patch.clear();
++        }
++        let mut template = ItemStack::new(1, stack.item);
++        template.patch = std::mem::take(&mut stack.patch);
++        if stack.item == &Item::ENCHANTED_BOOK {
++            if let Some(stored) = template.get_data_component_mut::<StoredEnchantmentsImpl>() {
++                let levels = stored.enchantment.to_mut();
++                if let Some((_, previous)) = levels.iter_mut().find(|(id, _)| *id == enchantment) {
++                    *previous = (*previous).max(level);
++                } else {
++                    levels.push((enchantment, level));
++                }
++            } else {
++                template.set_data_component(StoredEnchantmentsImpl {
++                    enchantment: vec![(enchantment, level)].into(),
++                });
++            }
++        } else {
++            template.enchant(enchantment, level);
++        }
++        stack.patch = template.patch;
++    }
++
+     fn emit(&mut self, mut stack: Stack, functions: &[Functions<'_>], output: &mut Vec<Stack>) {
+         for functions in functions {
+             for (kind, condition, enchantment) in functions.iter() {
+                 if !self.test(condition) {
+                     continue;
+                 }
+-                match kind.clone() {
++                match kind {
++                    LootFunctionKind::EnchantRandomly {
++                        options,
++                        only_compatible,
++                    } => {
++                        self.enchant_randomly(&mut stack, options.as_ref(), *only_compatible);
++                    }
+                     LootFunctionKind::SetCount { count, add } => {
+-                        let count = self.number_int(count);
+-                        stack.count = if add {
++                        let count = self.number_int(*count);
++                        stack.count = if *add {
+                             stack.count.max(0).saturating_add(count)
+                         } else {
+                             count
+@@ -564,7 +641,7 @@
+                         }
+                         stack.count = apply_bonus_formula(
+                             stack.count.max(0),
+-                            formula,
++                            *formula,
+                             enchantment
+                                 .map_or(0, |name| super::tool_enchantment_level(self.params, name)),
+                             &mut self.rng,
+@@ -575,12 +652,12 @@
+                             super::attacker_enchantment_level(self.params, name)
+                         });
+                         if level > 0 {
+-                            let addition = (f64::from(level as f32 * self.number_float(count))
++                            let addition = (f64::from(level as f32 * self.number_float(*count))
+                                 + 0.5)
+                                 .floor() as i32;
+                             stack.count = stack.count.max(0).saturating_add(addition);
+-                            if limit > 0 {
+-                                stack.count = stack.count.min(limit);
++                            if *limit > 0 {
++                                stack.count = stack.count.min(*limit);
+                             }
+                         }
+                     }
+@@ -639,3 +716,13 @@
+         output.push(stack);
+     }
+ }
++
++fn choose_enchantment(
++    rng: &mut Xoroshiro,
++    mut candidates: impl Iterator<Item = &'static Enchantment> + Clone,
++) -> Option<&'static Enchantment> {
++    let count = i32::try_from(candidates.clone().count()).ok()?;
++    (count > 0)
++        .then(|| candidates.nth(rng.next_bounded_i32(count) as usize))
++        .flatten()
++}
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -3,8 +3,8 @@
+ use super::{
+     DynamicLootCondition as Condition, DynamicLootEntry as Entry,
+     DynamicLootEntryKind as EntryKind, DynamicLootFunction as Function, DynamicLootPool as Pool,
+-    DynamicLootTable as Table, LootBonusFormula, LootEntityTarget, LootFunctionKind,
+-    LootNumberProvider, LootStewEffect,
++    DynamicLootTable as Table, LootBonusFormula, LootEnchantmentOptions, LootEntityTarget,
++    LootFunctionKind, LootNumberProvider, LootStewEffect,
+ };
+
+ const MAX_PREDICATE_DEPTH: usize = 128;
+@@ -24,6 +24,7 @@
+     Parser {
+         predicates,
+         checked: false,
++        validate_enchantments: None,
+     }
+     .condition(value, 0)
+ }
+@@ -42,6 +43,7 @@
+     Parser {
+         predicates,
+         checked: false,
++        validate_enchantments: None,
+     }
+     .table(&serde_json::from_str::<Value>(json).ok()?)
+ }
+@@ -51,10 +53,12 @@
+ pub fn parse_loot_table_checked(
+     value: &Value,
+     predicates: &impl Fn(&str) -> Option<Value>,
++    validate_enchantments: fn(&LootEnchantmentOptions) -> bool,
+ ) -> Option<Table> {
+     Parser {
+         predicates,
+         checked: true,
++        validate_enchantments: Some(validate_enchantments),
+     }
+     .table(value)
+ }
+@@ -62,6 +66,7 @@
+ struct Parser<'a, R> {
+     predicates: &'a R,
+     checked: bool,
++    validate_enchantments: Option<fn(&LootEnchantmentOptions) -> bool>,
+ }
+
+ fn kind(value: &Value) -> &str {
+@@ -78,6 +83,36 @@
+     value
+         .as_array()
+         .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
++}
++
++fn enchantment_options(value: &Value) -> Option<LootEnchantmentOptions> {
++    use std::borrow::Cow;
++
++    if let Some(name) = value.as_str() {
++        return if let Some(tag) = name.strip_prefix('#') {
++            (!tag.is_empty()).then(|| {
++                let tag = if tag.contains(':') {
++                    tag.to_owned()
++                } else {
++                    format!("minecraft:{tag}")
++                };
++                LootEnchantmentOptions::Tag(Cow::Owned(tag))
++            })
++        } else {
++            (!name.is_empty()).then(|| {
++                LootEnchantmentOptions::Enchantments(Cow::Owned(vec![Cow::Owned(name.to_owned())]))
++            })
++        };
++    }
++    let names = value
++        .as_array()?
++        .iter()
++        .map(|entry| {
++            let name = entry.as_str()?;
++            (!name.is_empty() && !name.starts_with('#')).then(|| Cow::Owned(name.to_owned()))
++        })
++        .collect::<Option<Vec<_>>>()?;
++    Some(LootEnchantmentOptions::Enchantments(Cow::Owned(names)))
+ }
+
+ fn stew_effects(function: &Value) -> Option<Vec<LootStewEffect>> {
+@@ -552,6 +587,28 @@
+                     LootFunctionKind::LimitCount { min, max }
+                 }
+                 "explosion_decay" => LootFunctionKind::ExplosionDecay,
++                "enchant_randomly" => {
++                    let options = function
++                        .get("options")
++                        .map_or(Some(None), |value| enchantment_options(value).map(Some))?;
++                    let only_compatible = function
++                        .get("only_compatible")
++                        .map_or(Some(true), Value::as_bool)?;
++                    if function
++                        .get("include_additional_cost_component")
++                        .is_some_and(|value| value.as_bool() != Some(false))
++                        || options
++                            .as_ref()
++                            .zip(self.validate_enchantments)
++                            .is_some_and(|(options, validate)| !validate(options))
++                    {
++                        return None;
++                    }
++                    LootFunctionKind::EnchantRandomly {
++                        options,
++                        only_compatible,
++                    }
++                }
+                 "set_stew_effect" => {
+                     LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
+                 }
+@@ -581,3 +638,38 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod enchantment_tests {
++    use super::*;
++    use serde_json::json;
++
++    #[test]
++    fn checked_enchantment_options_use_the_registry_validator() {
++        let table = |options: Value| {
++            json!({
++                "pools": [{
++                    "rolls": 1,
++                    "entries": [{
++                        "type": "minecraft:item",
++                        "name": "minecraft:book",
++                        "modifier": {"type": "minecraft:enchant_randomly", "options": options}
++                    }]
++                }]
++            })
++        };
++        let parse = |options| {
++            parse_loot_table_checked(&table(options), &|_| None, |options| match options {
++                LootEnchantmentOptions::Tag(tag) => tag == "minecraft:on_random_loot",
++                LootEnchantmentOptions::Enchantments(names) => {
++                    names.iter().all(|name| name == "minecraft:mending")
++                }
++            })
++        };
++        assert!(parse(json!("#on_random_loot")).is_some());
++        assert!(parse(json!(["minecraft:mending"])).is_some());
++        assert!(parse(json!("#unknown")).is_none());
++        assert!(parse(json!(["minecraft:mending", "minecraft:unknown"])).is_none());
++        assert!(parse(json!(["#minecraft:on_random_loot"])).is_none());
++    }
++}
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -96,6 +96,12 @@
+ }
+
+ #[derive(Clone, Debug, PartialEq)]
++pub enum LootEnchantmentOptions {
++    Tag(Cow<'static, str>),
++    Enchantments(Cow<'static, [Cow<'static, str>]>),
++}
++
++#[derive(Clone, Debug, PartialEq)]
+ pub enum LootFunctionKind {
+     SetCount {
+         count: LootNumberProvider,
+@@ -113,6 +119,10 @@
+     ApplyBonus(LootBonusFormula),
+     FurnaceSmelt,
+     SetStewEffect(Cow<'static, [LootStewEffect]>),
++    EnchantRandomly {
++        options: Option<LootEnchantmentOptions>,
++        only_compatible: bool,
++    },
+ }
+
+ #[derive(Clone, Debug)]
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -4,8 +4,8 @@
+ use proc_macro2::TokenStream;
+ use pumpkin_util::loot_table::{
+     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
+-    DynamicLootPool, DynamicLootTable, LootBonusFormula, LootEntityTarget, LootFunctionKind,
+-    LootNumberProvider, parser::parse_loot_table_with_predicates,
++    DynamicLootPool, DynamicLootTable, LootBonusFormula, LootEnchantmentOptions, LootEntityTarget,
++    LootFunctionKind, LootNumberProvider, parser::parse_loot_table_with_predicates,
+ };
+ use quote::{format_ident, quote};
+ use serde::Deserialize;
+@@ -242,6 +242,22 @@
+                         quote! { LootFunctionKind::ApplyBonus(#formula) }
+                     }
+                     LootFunctionKind::FurnaceSmelt => quote! { LootFunctionKind::FurnaceSmelt },
++                    LootFunctionKind::EnchantRandomly { ref options, only_compatible } => {
++                        let options = match options {
++                            None => quote! { None },
++                            Some(LootEnchantmentOptions::Tag(tag)) => {
++                                let tag = tag.as_ref();
++                                quote! { Some(LootEnchantmentOptions::Tag(std::borrow::Cow::Borrowed(#tag))) }
++                            }
++                            Some(LootEnchantmentOptions::Enchantments(names)) => {
++                                let names = names.iter().map(|name| name.as_ref());
++                                quote! { Some(LootEnchantmentOptions::Enchantments(std::borrow::Cow::Borrowed(&[
++                                    #(std::borrow::Cow::Borrowed(#names)),*
++                                ]))) }
++                            }
++                        };
++                        quote! { LootFunctionKind::EnchantRandomly { options: #options, only_compatible: #only_compatible } }
++                    },
+                     LootFunctionKind::SetStewEffect(ref effects) => {
+                         let effects = effects.iter().map(|effect| {
+                             let name = effect.effect.as_ref();

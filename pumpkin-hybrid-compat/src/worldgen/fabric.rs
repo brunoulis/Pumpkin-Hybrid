@@ -32,7 +32,7 @@ use zip::ZipArchive;
 
 const PLACED_FEATURE_PREFIX: &str = "worldgen/placed_feature/";
 const FEATURE_PREFIX: &str = "worldgen/feature/";
-const BLOCK_LOOT_PREFIX: &str = "loot_table/blocks/";
+const LOOT_PREFIX: &str = "loot_table/";
 const FUNCTION_LIMIT: u64 = 128 * 1024;
 const STRUCTURE_TEMPLATE_LIMIT: u64 = 16 * 1024 * 1024;
 const FEATURE_LIMIT: u64 = 64 * 1024;
@@ -50,6 +50,49 @@ fn read_feature_json(
 mod tests {
     use super::*;
     use std::{fs::File, io::Write};
+
+    #[test]
+    fn reads_chest_loot_tables_and_checks_their_context() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("loot.jar");
+        let chest = "data/example/loot_table/chests/room/treasure.json";
+        let write = |type_id| {
+            let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, value) in [
+                (
+                    "fabric.mod.json",
+                    serde_json::json!({"schemaVersion":1,"id":"example","version":"1"}),
+                ),
+                (
+                    "data/example/loot_table/blocks/untouched.json",
+                    serde_json::json!({"type":"minecraft:block","pools":[]}),
+                ),
+                (chest, serde_json::json!({"type": type_id,"pools":[]})),
+            ] {
+                jar.start_file(name, options).unwrap();
+                serde_json::to_writer(&mut jar, &value).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        write("minecraft:chest");
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(pack.loot_tables.len(), 2);
+        assert_eq!(
+            pack.loot_tables["example:chests/room/treasure"]["type"],
+            "minecraft:chest"
+        );
+        assert_eq!(
+            pack.loot_tables["example:blocks/untouched"]["type"],
+            "minecraft:block"
+        );
+        write("minecraft:block");
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(
+            error.contains(chest) && error.contains("tipo minecraft:chest"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn reads_large_function_but_bounds_decompressed_resources() {
@@ -379,7 +422,7 @@ pub struct FabricWorldgen {
     pub block_tags: Vec<TagDefinition>,
     pub biomes: Vec<FabricBiome>,
     pub carvers: BTreeMap<String, FabricCarver>,
-    pub block_loot_tables: BTreeMap<String, Value>,
+    pub loot_tables: BTreeMap<String, Value>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
     pub structures: BTreeMap<String, FabricStructure>,
@@ -655,6 +698,17 @@ fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
     .then_some((namespace, kind, key))
 }
 
+fn loot_table_name(path: &str) -> Option<(&str, &str, &str)> {
+    let (namespace, key) = worldgen_resource_name(path, LOOT_PREFIX)?;
+    let (directory, _) = key.split_once('/')?;
+    let context = match directory {
+        "blocks" => "block",
+        "chests" => "chest",
+        _ => return None,
+    };
+    Some((namespace, key, context))
+}
+
 fn worldgen_entry(name: &str) -> bool {
     worldgen_resource_name(name, PLACED_FEATURE_PREFIX).is_some()
         || worldgen_resource_name(name, FEATURE_PREFIX).is_some()
@@ -669,7 +723,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "worldgen/template_pool/").is_some()
         || resource_name(name, "structure/", ".nbt").is_some()
         || worldgen_resource_name(name, "advancement/").is_some()
-        || worldgen_resource_name(name, BLOCK_LOOT_PREFIX).is_some()
+        || loot_table_name(name).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/carver/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -679,7 +733,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "worldgen/material_condition/").is_some()
 }
 
-/// Reads the supported data-only Fabric generation and block loot contracts.
+/// Reads the supported data-only Fabric generation and loot contracts.
 /// Other JARs return None so the caller can report its usual inventory error.
 pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     read_fabric_worldgen(&mut ZipArchive::new(JarReader::open(jar)?)?, false)
@@ -795,16 +849,20 @@ pub(crate) fn read_fabric_worldgen(
         {
             continue;
         }
-        if let Some((namespace, key)) = worldgen_resource_name(&name, BLOCK_LOOT_PREFIX) {
+        if let Some((namespace, key, expected)) = loot_table_name(&name) {
             let table: Value = read_json(archive, &physical)?;
-            if !matches!(table["type"].as_str(), Some("minecraft:block" | "block")) {
-                return Err(
-                    format!("{physical}: se requiere una tabla de tipo minecraft:block").into(),
-                );
+            let context = table["type"]
+                .as_str()
+                .map(|context| context.strip_prefix("minecraft:").unwrap_or(context));
+            if context != Some(expected) {
+                return Err(format!(
+                    "{physical}: se requiere una tabla de tipo minecraft:{expected}"
+                )
+                .into());
             }
             result
-                .block_loot_tables
-                .insert(format!("{namespace}:blocks/{key}"), table);
+                .loot_tables
+                .insert(format!("{namespace}:{key}"), table);
             continue;
         }
         for (prefix, registry) in [

@@ -594,7 +594,7 @@ impl ContentProfile {
                         .chain(worldgen.carvers.into_keys().map(|key| ("carver", key)))
                         .chain(
                             worldgen
-                                .block_loot_tables
+                                .loot_tables
                                 .into_keys()
                                 .map(|key| ("loot_table", key)),
                         )

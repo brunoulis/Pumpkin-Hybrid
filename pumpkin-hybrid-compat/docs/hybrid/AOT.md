@@ -1081,6 +1081,14 @@ Se empaquetó la tabla original de amatista de Nullscape en un JAR de prueba con
 
 Una condición desconocida, un campo no admitido de `location_check` y una función de botín desconocida rechazaron el arranque antes de modificar el guardado.
 
+### Botín de cofres y libros encantados desde JARs Fabric
+
+El lector descubre tablas de cofres y de bloques en el registro compartido. Valida el contexto de la tabla y el host comprueba las referencias de encantamientos antes de abrir el mundo. El [parche para Pumpkin](experiments/java-enchant-randomly-loot.patch) resuelve las opciones de `enchant_randomly` por etiqueta o por ID, elige un nivel válido y guarda el encantamiento en el componente `stored_enchantments` del libro.
+
+Se empaquetó sin editar `data/dream_shelter/loot_table/chests/treasure.json` del JAR publicado de The Dreaming Realm 1.4.1. El recurso tiene SHA-256 `35660b5fd304d1eff2163f1afde4151c693dd0ccae427e77dde427feb02d9f70`. En Fabric 26.3 y en Pumpkin, un cliente Fabric abrió un cofre que referenciaba la tabla. Ambos servidores entregaron objetos de la tabla y un libro con un nivel válido de la etiqueta `minecraft:on_random_loot`. Cada servidor conservó todas las ranuras al cerrar y volver a abrir el cofre y al reiniciar. El ensayo comprueba la validez y persistencia del resultado de cada servidor. Queda pendiente la paridad exacta por semilla.
+
+El JAR de prueba se descubrió con un nombre arbitrario junto a SimpleJoinMessages. El proceso de Pumpkin cargó el ELF del plugin sin JVM y reutilizó la caché al reabrir con `PATH` vacío. Una variante que apuntaba a una etiqueta de encantamiento desconocida rechazó el arranque antes de crear el mundo.
+
 ## Etiquetas de bloques desde JARs Fabric
 
 El host resuelve `data/<namespace>/tags/block/` junto con las etiquetas vanilla. Conserva los miembros existentes, combina aportes de varios JAR y sigue referencias a otras etiquetas, incluidas las dependencias del datapack base. El [parche del host aislado](experiments/fabric-block-tags.patch) incorpora esas dependencias al construir el binario y publica las ampliaciones en el registro dinámico que usa la sincronización con clientes. Los filtros de estructuras y de `/fill` consultan ese registro.
@@ -1103,7 +1111,7 @@ El lector admite hasta 128 KiB descomprimidos por archivo `.mcfunction`. Las pru
 
 Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR publicado de The Dreaming Realm 1.4.1 a un JAR de prueba. Sus cuerpos ocupan 32.419 y 97.214 bytes. Fabric 26.3 y Pumpkin ejecutaron ambas funciones y crearon 19 entidades `block_display` y 145 `item_display`. Las dos raíces conservaron uno y cuatro pasajeros directos, respectivamente. Ambos servidores recuperaron los recuentos y las monturas tras reiniciar. Pumpkin reutilizó el módulo de SimpleJoinMessages con `PATH` vacío y sin JVM. [JAR publicado](https://modrinth.com/datapack/the-dreaming-realm/version/E84jRMEZ)
 
-El inventario del JAR completo supera ahora la lectura de sus funciones largas y se detiene en `data/dream_shelter/loot_table/chests/treasure.json`. La prueba de las dos funciones aisladas cubre sus entidades y su persistencia. El arranque de la dimensión completa sigue pendiente.
+El inventario del JAR completo supera la lectura de sus funciones largas y de la tabla de tesoro. El siguiente recurso que requiere soporte es `data/dream_shelter/recipe/hover_boots.json`. El arranque de la dimensión completa sigue pendiente.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
