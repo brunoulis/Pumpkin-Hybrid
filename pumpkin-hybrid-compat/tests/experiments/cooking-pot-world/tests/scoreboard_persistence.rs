@@ -59,6 +59,53 @@ fn scoreboard_round_trips_scores_and_rebuilds_statistic_index() {
 }
 
 #[test]
+fn increments_death_objectives_and_restores_the_styled_list() {
+    let world = tempfile::tempdir().unwrap();
+    let mut board = Scoreboard::new();
+    let styled = TextComponent::empty().color_named(NamedColor::Red);
+    let format = NumberFormat::Styled(*styled.0.style);
+    for (name, criterion) in [
+        ("deaths", "deathCount"),
+        ("another", "deathCount"),
+        ("dummy", "dummy"),
+    ] {
+        board.add_objective(
+            &NoTarget,
+            ScoreboardObjective::new(
+                name,
+                TextComponent::text(name),
+                RenderType::Integer,
+                None,
+                criterion,
+            ),
+        );
+    }
+    let mut deaths = board.get_objective("deaths").unwrap().clone();
+    deaths.number_format = Some(format.clone());
+    board.update_objective(&NoTarget, deaths);
+    board.set_display_objective(&NoTarget, ScoreboardDisplaySlot::List, Some("deaths"));
+    board.set_score_value(&NoTarget, "holder", "dummy", 0);
+    board.increment_criterion(&NoTarget, "holder", "deathCount");
+    board.save_to_world(world.path()).unwrap();
+
+    let mut loaded = Scoreboard::load_from_world(world.path()).unwrap();
+    assert_eq!(
+        loaded.get_display_objective(ScoreboardDisplaySlot::List),
+        Some("deaths")
+    );
+    assert_eq!(
+        loaded.get_objective("deaths").unwrap().number_format,
+        Some(format)
+    );
+    assert_eq!(loaded.get_score_value("holder", "deaths"), Some(1));
+    assert_eq!(loaded.get_score_value("holder", "another"), Some(1));
+    loaded.increment_criterion(&NoTarget, "holder", "deathCount");
+    assert_eq!(loaded.get_score_value("holder", "deaths"), Some(2));
+    assert_eq!(loaded.get_score_value("holder", "another"), Some(2));
+    assert_eq!(loaded.get_score_value("holder", "dummy"), Some(0));
+}
+
+#[test]
 fn scoreboard_rejects_a_corrupt_existing_file() {
     let world = tempfile::tempdir().unwrap();
     let data = world.path().join("data/minecraft");

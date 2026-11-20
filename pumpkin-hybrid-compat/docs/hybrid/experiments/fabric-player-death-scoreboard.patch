@@ -1,0 +1,357 @@
+diff --git a/crates/pumpkin-core/src/command/commands/scoreboard.rs b/crates/pumpkin-core/src/command/commands/scoreboard.rs
+--- a/crates/pumpkin-core/src/command/commands/scoreboard.rs
++++ b/crates/pumpkin-core/src/command/commands/scoreboard.rs
+@@ -4,6 +4,7 @@
+ use crate::command::argument_types::component::ComponentArgumentType;
+ use crate::command::argument_types::core::integer::IntegerArgumentType;
+ use crate::command::argument_types::core::string::StringArgumentType;
++use crate::command::argument_types::nbt::NbtCompoundArgumentType;
+ use crate::command::argument_types::objective::ObjectiveArgumentType;
+ use crate::command::argument_types::operation::{OperationArgumentType, ScoreboardOperation};
+ use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
+@@ -13,9 +14,11 @@
+ use crate::command::node::dispatcher::CommandDispatcher;
+ use crate::command::node::{CommandExecutor, CommandExecutorResult};
+ use crate::world::scoreboard::{
+-    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget,
++    DISPLAY_SLOTS, Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget,
+ };
+ use pumpkin_data::translation;
++use pumpkin_nbt::tag::NbtTag;
++use pumpkin_protocol::NumberFormat;
+ use pumpkin_protocol::codec::var_int::VarInt;
+ use pumpkin_protocol::java::client::play::RenderType;
+ use pumpkin_util::PermissionLvl;
+@@ -33,6 +36,25 @@
+ const ARG_OPERATION: &str = "operation";
+ const ARG_SOURCE_TARGETS: &str = "source";
+ const ARG_SOURCE_OBJECTIVE: &str = "sourceObjective";
++const ARG_SLOT: &str = "slot";
++const ARG_STYLE: &str = "style";
++
++const INVALID_SLOT: CommandErrorType<1> = CommandErrorType::new(
++    translation::java::ARGUMENT_SCOREBOARDDISPLAYSLOT_INVALID,
++    translation::java::ARGUMENT_SCOREBOARDDISPLAYSLOT_INVALID,
++);
++const INVALID_STYLE: CommandErrorType<1> = CommandErrorType::new(
++    translation::java::ARGUMENT_STYLE_INVALID,
++    translation::java::ARGUMENT_STYLE_INVALID,
++);
++const DISPLAY_ALREADY_EMPTY: CommandErrorType<0> = CommandErrorType::new(
++    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
++    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYEMPTY,
++);
++const DISPLAY_ALREADY_SET: CommandErrorType<0> = CommandErrorType::new(
++    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
++    translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
++);
+
+ const NO_SCORE_ERROR: CommandErrorType<2> = CommandErrorType::new(
+     translation::java::COMMANDS_SCOREBOARD_PLAYERS_GET_NULL,
+@@ -231,6 +253,102 @@
+         );
+
+         Ok(1)
++    }
++}
++
++struct ObjectivesSetDisplayExecutor {
++    has_objective: bool,
++}
++
++impl CommandExecutor for ObjectivesSetDisplayExecutor {
++    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
++        let slot_name = StringArgumentType::get(context, ARG_SLOT)?;
++        let slot_text = TextComponent::text(slot_name.to_owned());
++        let slot = DISPLAY_SLOTS
++            .iter()
++            .find_map(|(name, slot)| (*name == slot_name).then_some(*slot))
++            .ok_or_else(|| INVALID_SLOT.create_without_context(slot_text.clone()))?;
++        let name = self
++            .has_objective
++            .then(|| ObjectiveArgumentType::get(context, ARG_OBJECTIVE))
++            .transpose()?;
++        let world = context.world().clone();
++        let mut scoreboard = world
++            .scoreboard
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if scoreboard.get_display_objective(slot) == name {
++            let error = if name.is_some() {
++                &DISPLAY_ALREADY_SET
++            } else {
++                &DISPLAY_ALREADY_EMPTY
++            };
++            return Err(error.create_without_context());
++        }
++        let feedback = if let Some(name) = name {
++            let objective = ObjectiveArgumentType::objective_or_error(&scoreboard, name)?;
++            let message = translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_SET;
++            TextComponent::translate_cross(
++                message,
++                message,
++                [slot_text, objective.display_name.clone()],
++            )
++        } else {
++            let message = translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_CLEARED;
++            TextComponent::translate_cross(message, message, [slot_text])
++        };
++        scoreboard.set_display_objective(&world, slot, name);
++        context.source.send_feedback(feedback, true);
++        Ok(0)
++    }
++}
++
++enum ObjectiveNumberFormatExecutor {
++    Clear,
++    Blank,
++    Styled,
++    Fixed,
++}
++
++impl CommandExecutor for ObjectiveNumberFormatExecutor {
++    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
++        let name = ObjectiveArgumentType::get(context, ARG_OBJECTIVE)?;
++        let format = match self {
++            Self::Clear => None,
++            Self::Blank => Some(NumberFormat::Blank),
++            Self::Styled => {
++                let mut compound = NbtCompoundArgumentType::get(context, ARG_STYLE)?.clone();
++                compound.put_string("text", String::new());
++                let component =
++                    TextComponent::try_from_nbt(&NbtTag::Compound(compound)).map_err(|error| {
++                        INVALID_STYLE.create_without_context(TextComponent::text(error.to_string()))
++                    })?;
++                Some(NumberFormat::Styled(*component.0.style))
++            }
++            Self::Fixed => Some(NumberFormat::Fixed(ComponentArgumentType::get(
++                context,
++                ARG_DISPLAY_NAME,
++            )?)),
++        };
++        let world = context.world().clone();
++        let mut scoreboard = world
++            .scoreboard
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let mut objective = ObjectiveArgumentType::objective_or_error(&scoreboard, name)?.clone();
++        let display_name = objective.display_name.clone();
++        let message = if format.is_some() {
++            translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_MODIFY_OBJECTIVEFORMAT_SET
++        } else {
++            translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_MODIFY_OBJECTIVEFORMAT_CLEAR
++        };
++        objective.number_format = format;
++        scoreboard.update_objective(&world, objective);
++        context.source.send_feedback(
++            TextComponent::translate_cross(message, message, [display_name]),
++            true,
++        );
++        Ok(0)
+     }
+ }
+
+@@ -653,6 +771,57 @@
+                         literal("remove").then(
+                             argument(ARG_OBJECTIVE, ObjectiveArgumentType)
+                                 .executes(ObjectivesRemoveExecutor),
++                        ),
++                    )
++                    .then(
++                        literal("setdisplay").then(
++                            argument(
++                                ARG_SLOT,
++                                ClientParsed::new(
++                                    WordArgumentType,
++                                    JavaClientArgumentType::ScoreboardSlot,
++                                ),
++                            )
++                            .executes(ObjectivesSetDisplayExecutor {
++                                has_objective: false,
++                            })
++                            .then(
++                                argument(ARG_OBJECTIVE, ObjectiveArgumentType).executes(
++                                    ObjectivesSetDisplayExecutor {
++                                        has_objective: true,
++                                    },
++                                ),
++                            ),
++                        ),
++                    )
++                    .then(
++                        literal("modify").then(
++                            argument(ARG_OBJECTIVE, ObjectiveArgumentType).then(
++                                literal("numberformat")
++                                    .executes(ObjectiveNumberFormatExecutor::Clear)
++                                    .then(
++                                        literal("blank")
++                                            .executes(ObjectiveNumberFormatExecutor::Blank),
++                                    )
++                                    .then(
++                                        literal("styled").then(
++                                            argument(
++                                                ARG_STYLE,
++                                                ClientParsed::new(
++                                                    NbtCompoundArgumentType,
++                                                    JavaClientArgumentType::Style,
++                                                ),
++                                            )
++                                            .executes(ObjectiveNumberFormatExecutor::Styled),
++                                        ),
++                                    )
++                                    .then(
++                                        literal("fixed").then(
++                                            argument(ARG_DISPLAY_NAME, ComponentArgumentType)
++                                                .executes(ObjectiveNumberFormatExecutor::Fixed),
++                                        ),
++                                    ),
++                            ),
+                         ),
+                     ),
+             )
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -3058,6 +3058,12 @@
+
+     fn update_death_stats(&self, dyn_self: &dyn EntityBase, cause: Option<&dyn EntityBase>) {
+         if let Some(victim_player) = dyn_self.get_player() {
++            let world = victim_player.world();
++            world
++                .scoreboard
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .increment_criterion(&world, &victim_player.gameprofile.name, "deathCount");
+             victim_player.increment_custom_stat(CustomStatistic::Deaths, 1);
+             victim_player.set_stat(
+                 StatisticCategory::Custom,
+diff --git a/crates/pumpkin-core/src/world/scoreboard/persistence.rs b/crates/pumpkin-core/src/world/scoreboard/persistence.rs
+--- a/crates/pumpkin-core/src/world/scoreboard/persistence.rs
++++ b/crates/pumpkin-core/src/world/scoreboard/persistence.rs
+@@ -12,7 +12,7 @@
+     ScoreboardDisplaySlot, ScoreboardObjective, ScoreboardScore, Team, TextComponent, VarInt,
+ };
+
+-const DISPLAY_SLOTS: [(&str, ScoreboardDisplaySlot); 19] = {
++pub(crate) const DISPLAY_SLOTS: [(&str, ScoreboardDisplaySlot); 19] = {
+     use ScoreboardDisplaySlot::*;
+     [
+         ("list", List),
+diff --git a/crates/pumpkin-core/src/world/scoreboard.rs b/crates/pumpkin-core/src/world/scoreboard.rs
+--- a/crates/pumpkin-core/src/world/scoreboard.rs
++++ b/crates/pumpkin-core/src/world/scoreboard.rs
+@@ -1,5 +1,6 @@
+ mod persistence;
+
++pub(crate) use persistence::DISPLAY_SLOTS;
+ use persistence::ImportedText;
+
+ use std::sync::{Arc, LazyLock};
+@@ -477,6 +478,23 @@
+                     self.add_score(target, holder, name.as_str(), delta);
+                 }
+             }
++        }
++    }
++
++    pub fn increment_criterion(
++        &mut self,
++        target: &impl ScoreboardTarget,
++        holder: &str,
++        criterion: &str,
++    ) {
++        let names = self
++            .objectives
++            .values()
++            .filter(|objective| objective.criterion == criterion)
++            .map(|objective| objective.name.clone())
++            .collect::<Vec<_>>();
++        for name in names {
++            self.add_score(target, holder, name, 1);
+         }
+     }
+
+diff --git a/crates/pumpkin-protocol/src/java/client/play/commands.rs b/crates/pumpkin-protocol/src/java/client/play/commands.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/commands.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/commands.rs
+@@ -293,6 +293,7 @@
+             Self::ItemPredicate => ("minecraft:item_predicate", false),
+             Self::Color => ("minecraft:color", false),
+             Self::Component => ("minecraft:component", false),
++            Self::Style if *version >= JavaMinecraftVersion::V_26_3 => ("minecraft:style", false),
+             Self::Message => ("minecraft:message", false),
+             Self::NbtCompound => {
+                 if *version >= JavaMinecraftVersion::V_1_14 {
+diff --git a/crates/pumpkin-protocol/src/java/client/play/update_objectives.rs b/crates/pumpkin-protocol/src/java/client/play/update_objectives.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/update_objectives.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/update_objectives.rs
+@@ -57,22 +57,7 @@
+                 write.write_component(&self.display_name, version)?;
+                 write.write_var_int(&self.render_type)?;
+                 if *version >= JavaMinecraftVersion::V_1_20_3 {
+-                    write.write_option(&self.number_format, |p, v| {
+-                        match v {
+-                            NumberFormat::Blank => p.write_var_int(&VarInt(0)),
+-                            NumberFormat::Styled(_style) => {
+-                                p.write_var_int(&VarInt(1))?;
+-                                let comp = pumpkin_nbt::compound::NbtCompound::new();
+-                                // Write style properties if any
+-                                let bytes = pumpkin_nbt::Nbt::from(comp).write_unnamed();
+-                                p.write_all(&bytes).map_err(WritingError::IoError)
+-                            }
+-                            NumberFormat::Fixed(text_component) => {
+-                                p.write_var_int(&VarInt(2))?;
+-                                p.write_component(text_component, version)
+-                            }
+-                        }
+-                    })?;
++                    write.write_option(&self.number_format, |p, v| v.write(p, version))?;
+                 }
+             }
+         }
+diff --git a/crates/pumpkin-protocol/src/java/client/play/update_score.rs b/crates/pumpkin-protocol/src/java/client/play/update_score.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/update_score.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/update_score.rs
+@@ -70,7 +70,7 @@
+             write.write_string(&self.objective_name)?;
+             write.write_var_int(&self.value)?;
+             write.write_option(&self.display_name, |w, t| w.write_component(t, version))?;
+-            write.write_option(&self.number_format, |w, n| n.write(w))
++            write.write_option(&self.number_format, |w, n| n.write(w, version))
+         } else if *version <= pumpkin_util::version::JavaMinecraftVersion::V_1_7_6 {
+             write.write_u8(0)?;
+             write.write_string(&self.objective_name)?;
+diff --git a/crates/pumpkin-protocol/src/lib.rs b/crates/pumpkin-protocol/src/lib.rs
+--- a/crates/pumpkin-protocol/src/lib.rs
++++ b/crates/pumpkin-protocol/src/lib.rs
+@@ -327,18 +327,24 @@
+ }
+
+ impl NumberFormat {
+-    pub fn write(&self, write: &mut impl ser::NetworkWriteExt) -> Result<(), ser::WritingError> {
++    pub fn write(
++        &self,
++        write: &mut impl ser::NetworkWriteExt,
++        version: &JavaMinecraftVersion,
++    ) -> Result<(), ser::WritingError> {
+         match self {
+             Self::Blank => write.write_var_int(&0.into()),
+-            Self::Styled(_style) => {
++            Self::Styled(style) => {
+                 write.write_var_int(&1.into())?;
+-                // TODO: Style write
+-                Ok(())
++                let mut component = TextComponent::empty();
++                *component.0.style = style.clone();
++                let mut compound = component.to_nbt_compound_for_version(version);
++                compound.child_tags.remove("text");
++                write.write_slice(&pumpkin_nbt::Nbt::from(compound).write_unnamed())
+             }
+             Self::Fixed(text) => {
+                 write.write_var_int(&2.into())?;
+-                write.write_slice(&text.encode())?;
+-                Ok(())
++                write.write_component(text, version)
+             }
+         }
+     }

@@ -1468,6 +1468,12 @@ python3 benchmarks/join_play_time.py \
 
 La plantilla Fabric aporta el lanzador, las bibliotecas y el `eula.txt` de la prueba local. El script crea un directorio nuevo, descarga los JAR fijados y verifica sus SHA-256 antes de abrir la partida.
 
+### Contadores de muertes y bajas desde JARs publicados
+
+Player Death Count 1.0.1 registra un objetivo `deathCount`, lo coloca en la lista de jugadores y pide un formato rojo. Pumpkin suma una muerte a todos los objetivos de ese criterio durante la transición al estado muerto. `scoreboard objectives setdisplay` asigna o limpia una ranura. `scoreboard objectives modify … numberformat` cambia el formato predeterminado y comparte el codificador de formatos de número para los paquetes de objetivos y puntuaciones. La prueba de persistencia conserva la puntuación, el formato y la ranura, y comprueba que un objetivo `dummy` con valor cero se conserva. [Parche del host aislado](experiments/fabric-player-death-scoreboard.patch)
+
+Se copiaron los JAR originales de Player Death Count 1.0.1 y Mob Kill Counter 1.0.0 a la misma instancia con nombres arbitrarios. Un cliente Fabric 26.3 recibió `Mob Kills: 0` y luego `Mob Kills: 1` tras una baja de cerdo atribuida al jugador. La muerte posterior del jugador incrementó el objetivo de la lista a 1, con formato rojo, y dejó el contador de bajas en 1. Fabric y Pumpkin entregaron los mismos valores y el mismo formato al reabrir la partida. En Pumpkin coexistió SimpleJoinMessages y se reutilizó su módulo nativo con `PATH` vacío. Se verificó la ausencia de JVM en ambos procesos Pumpkin. [JARs publicados y SHA-256](../../worldgen-artifacts.lock)
+
 ### Coords & Days desde el JAR publicado
 
 El inventario y el host leen `fabric.mod.json` con o sin la marca UTF-8 inicial. Los comandos de texto resuelven `nbt` con una fuente `storage` usando el mismo analizador de rutas que `/data`. Con `interpret: true` decodifican el valor NBT como un componente de texto. Esta ruta se comparte entre `/title` y `/tellraw`, con un límite de 65.536 consultas de almacenamiento por destinatario durante la resolución. [Parche del host aislado](experiments/fabric-storage-components.patch)
