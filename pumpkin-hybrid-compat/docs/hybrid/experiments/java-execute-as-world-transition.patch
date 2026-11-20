@@ -1,0 +1,136 @@
+diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+--- a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
++++ b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+@@ -194,15 +194,9 @@
+             let predicate = self.predicate(origin, bounding_box);
+             if self.is_current_entity {
+                 Ok(source
+-                    .entity
+-                    .as_ref()
+-                    .and_then(|e| {
+-                        source
+-                            .server()
+-                            .get_player_by_uuid(e.get_entity().entity_uuid)
+-                    })
+-                    .filter(|p| predicate.test(p.as_ref()))
+-                    .map_or_else(Vec::new, |p| vec![p]))
++                    .executing_player()
++                    .filter(|player| predicate.test(player.as_ref()))
++                    .map_or_else(Vec::new, |player| vec![player]))
+             } else {
+                 let limit = self.result_limit();
+                 let mut list = Vec::new();
+diff --git a/crates/pumpkin-core/src/command/commands/effect.rs b/crates/pumpkin-core/src/command/commands/effect.rs
+--- a/crates/pumpkin-core/src/command/commands/effect.rs
++++ b/crates/pumpkin-core/src/command/commands/effect.rs
+@@ -89,7 +89,7 @@
+                     amplifier,
+                     ambient: false,
+                     show_particles: !hide_particles,
+-                    show_icon: true,
++                    show_icon: !hide_particles,
+                     blend: false,
+                 });
+                 successes += 1;
+diff --git a/crates/pumpkin-core/src/command/commands/gamemode.rs b/crates/pumpkin-core/src/command/commands/gamemode.rs
+--- a/crates/pumpkin-core/src/command/commands/gamemode.rs
++++ b/crates/pumpkin-core/src/command/commands/gamemode.rs
+@@ -33,8 +33,7 @@
+         let targets = if self.is_self {
+             let player = context
+                 .source
+-                .output
+-                .as_player()
++                .executing_player()
+                 .ok_or_else(|| ERROR_NOT_PLAYER.create_without_context())?;
+             vec![player]
+         } else {
+diff --git a/crates/pumpkin-core/src/command/context/command_source.rs b/crates/pumpkin-core/src/command/context/command_source.rs
+--- a/crates/pumpkin-core/src/command/context/command_source.rs
++++ b/crates/pumpkin-core/src/command/context/command_source.rs
+@@ -386,6 +386,13 @@
+         self.entity.as_ref().and_then(|entity| entity.get_player())
+     }
+ 
++    /// Returns the player acting as this source, including sources created by `execute as`.
++    #[must_use]
++    pub fn executing_player(&self) -> Option<Arc<Player>> {
++        let entity: Arc<dyn std::any::Any + Send + Sync> = self.entity.as_ref()?.clone();
++        entity.downcast().ok()
++    }
++
+     /// Gets the player as an `Arc<Player>` from the underlying output sender.
+     #[must_use]
+     pub fn as_player(&self) -> Option<Arc<Player>> {
+diff --git a/crates/pumpkin-core/src/entity/effect/mod.rs b/crates/pumpkin-core/src/entity/effect/mod.rs
+--- a/crates/pumpkin-core/src/entity/effect/mod.rs
++++ b/crates/pumpkin-core/src/entity/effect/mod.rs
+@@ -107,15 +107,13 @@
+             warn!("Unable to read effect. Unknown effect type: {effect_id}");
+             return None;
+         };
+-        let Some(show_icon) = nbt.get_byte("show_icon") else {
+-            warn!("Unable to read effect. Show icon is not present");
+-            return None;
+-        };
+-        let amplifier = nbt.get_int("amplifier").unwrap_or(0) as u8;
++        let amplifier = nbt.get_numeric_int("amplifier").unwrap_or(0) as u8;
+         let duration = nbt.get_int("duration").unwrap_or(0);
+         let ambient = nbt.get_byte("ambient").unwrap_or(0) == 1;
+         let show_particles = nbt.get_byte("show_particles").unwrap_or(1) == 1;
+-        let show_icon = show_icon == 1;
++        let show_icon = nbt
++            .get_byte("show_icon")
++            .map_or(show_particles, |icon| icon == 1);
+         Some(Self {
+             effect_type,
+             duration,
+@@ -127,3 +125,37 @@
+         })
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use pumpkin_data::potion::Effect;
++
++    #[test]
++    fn reads_java_effects_with_byte_amplifiers_and_optional_icons() {
++        let mut data = NbtCompound::new();
++        data.put_string("id", "minecraft:slowness".to_owned());
++        data.put("amplifier", NbtTag::Byte(-1));
++        data.put_int("duration", 120);
++        data.put_bool("show_particles", false);
++
++        let hidden = Effect::create_from_nbt(&mut data).unwrap();
++        assert_eq!(hidden.amplifier, 255);
++        assert_eq!(hidden.duration, 120);
++        assert!(!hidden.show_icon);
++
++        data.put_bool("show_icon", true);
++        data.put_int("amplifier", 7);
++        let visible = Effect::create_from_nbt(&mut data).unwrap();
++        assert_eq!(visible.amplifier, 7);
++        assert!(visible.show_icon);
++        assert!(!visible.show_particles);
++
++        let mut defaults = NbtCompound::new();
++        defaults.put_string("id", "minecraft:speed".to_owned());
++        let default = Effect::create_from_nbt(&mut defaults).unwrap();
++        assert!(default.show_icon);
++        assert!(default.show_particles);
++        assert_eq!(default.amplifier, 0);
++    }
++}
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -5079,6 +5079,7 @@
+ 
+                 new_world.send_world_info(&player);
+                 new_world.send_center_chunk(&player).await;
++                self.send_active_effects();
+ 
+                 player.request_teleport(position, yaw, pitch);
+                 drop(transition);
