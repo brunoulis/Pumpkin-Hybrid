@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
 use pumpkin_data::{
-    Advancement,
+    Advancement, Block,
     advancement_data::{
         AdvancementCondition, AdvancementCriterion, AdvancementDisplay, AdvancementProgressCheck,
         AdvancementReward, AttackCondition, CombatLocationCondition, FrameType,
@@ -238,54 +238,67 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                     conditions.loot_tables.into_names(),
                 )),
             ),
-            FabricCriterion::Location { conditions } => {
-                let AdvancementPlayerCondition::LocationCheck { predicate, .. } = conditions.player;
-                if let Some(biome) = &predicate.biomes {
-                    let known = if let Some(tag) = biome.strip_prefix('#') {
-                        get_tag_values(RegistryKey::WorldgenBiome, tag).is_some()
-                    } else {
-                        pumpkin_data::biome_registry::by_name(biome).is_some()
-                    };
-                    if !known {
-                        return Err(format!(
-                            "criteria.{name}: bioma o etiqueta desconocido {biome}"
-                        )
-                        .into());
+            FabricCriterion::Location { conditions } => match conditions.player {
+                AdvancementPlayerCondition::EntityProperties(player) => {
+                    let selectors = player.into_blocks();
+                    for id in &selectors {
+                        if !id.starts_with('#') && Block::from_name(id).is_none() {
+                            return Err(format!("criteria.{name}: bloque desconocido {id}").into());
+                        }
                     }
+                    (
+                        "minecraft:location",
+                        AdvancementCondition::LocationSteppingOn(leak_resource_ids(selectors)),
+                    )
                 }
-                if let Some(structure) = &predicate.structures {
-                    let known = if let Some(tag) = structure.strip_prefix('#') {
-                        get_tag_values(RegistryKey::WorldgenStructure, tag).is_some()
-                            || get_tag_values(
-                                RegistryKey::WorldgenStructure,
-                                &format!("minecraft:{tag}"),
+                AdvancementPlayerCondition::LocationCheck { predicate, .. } => {
+                    if let Some(biome) = &predicate.biomes {
+                        let known = if let Some(tag) = biome.strip_prefix('#') {
+                            get_tag_values(RegistryKey::WorldgenBiome, tag).is_some()
+                        } else {
+                            pumpkin_data::biome_registry::by_name(biome).is_some()
+                        };
+                        if !known {
+                            return Err(format!(
+                                "criteria.{name}: bioma o etiqueta desconocido {biome}"
                             )
-                            .is_some()
-                    } else {
-                        StructureKeys::from_name(structure).is_some()
-                    };
-                    if !known {
-                        return Err(format!(
-                            "criteria.{name}: estructura o etiqueta desconocida {structure}"
-                        )
-                        .into());
+                            .into());
+                        }
                     }
+                    if let Some(structure) = &predicate.structures {
+                        let known = if let Some(tag) = structure.strip_prefix('#') {
+                            get_tag_values(RegistryKey::WorldgenStructure, tag).is_some()
+                                || get_tag_values(
+                                    RegistryKey::WorldgenStructure,
+                                    &format!("minecraft:{tag}"),
+                                )
+                                .is_some()
+                        } else {
+                            StructureKeys::from_name(structure).is_some()
+                        };
+                        if !known {
+                            return Err(format!(
+                                "criteria.{name}: estructura o etiqueta desconocida {structure}"
+                            )
+                            .into());
+                        }
+                    }
+                    let location = Box::leak(Box::new(LocationCondition {
+                        biome: predicate.biomes.map(|biome| &*biome.leak()),
+                        dimension: predicate.dimension.map(|dimension| &*dimension.leak()),
+                        structure: predicate.structures.map(|structure| &*structure.leak()),
+                        ..LocationCondition::default()
+                    }));
+                    let condition = match predicate.position {
+                        Some(position) => AdvancementCondition::LocationWithPosition {
+                            location,
+                            axes: Box::leak(Box::new(position.bounds())),
+                        },
+                        None => AdvancementCondition::Location(location),
+                    };
+                    ("minecraft:location", condition)
                 }
-                let location = Box::leak(Box::new(LocationCondition {
-                    biome: predicate.biomes.map(|biome| &*biome.leak()),
-                    dimension: predicate.dimension.map(|dimension| &*dimension.leak()),
-                    structure: predicate.structures.map(|structure| &*structure.leak()),
-                    ..LocationCondition::default()
-                }));
-                let condition = match predicate.position {
-                    Some(position) => AdvancementCondition::LocationWithPosition {
-                        location,
-                        axes: Box::leak(Box::new(position.bounds())),
-                    },
-                    None => AdvancementCondition::Location(location),
-                };
-                ("minecraft:location", condition)
-            }
+            },
         };
         criteria.push(AdvancementCriterion {
             name: name.leak(),

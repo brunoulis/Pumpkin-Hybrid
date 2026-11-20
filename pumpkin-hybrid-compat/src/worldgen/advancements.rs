@@ -422,6 +422,48 @@ pub enum PlayerCondition {
         #[serde(rename = "minecraft:stepping_on")]
         _stepping_on: Option<serde::de::IgnoredAny>,
     },
+    #[serde(rename = "minecraft:entity_properties", alias = "entity_properties")]
+    EntityProperties(SteppingPlayer),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteppingPlayer {
+    #[serde(rename = "entity")]
+    _subject: EntityPropertiesSubject,
+    predicate: SteppingEntityPredicate,
+}
+
+impl SteppingPlayer {
+    pub fn into_blocks(self) -> Vec<String> {
+        self.predicate.stepping_on.block.blocks.into_names()
+    }
+
+    fn valid(&self) -> bool {
+        match &self.predicate.stepping_on.block.blocks {
+            ResourceIds::One(id) => valid_resource_id(id.strip_prefix('#').unwrap_or(id)),
+            ResourceIds::Many(ids) => ids.iter().all(|id| valid_resource_id(id)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SteppingEntityPredicate {
+    #[serde(rename = "minecraft:stepping_on", alias = "stepping_on")]
+    stepping_on: SteppingLocation,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SteppingLocation {
+    block: SteppingBlocks,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SteppingBlocks {
+    blocks: ResourceIds,
 }
 
 #[derive(Deserialize)]
@@ -522,7 +564,18 @@ impl FabricAdvancement {
         for (name, criterion) in &self.criteria {
             match criterion {
                 Criterion::Location { conditions } => {
-                    let PlayerCondition::LocationCheck { predicate, .. } = &conditions.player;
+                    let predicate = match &conditions.player {
+                        PlayerCondition::LocationCheck { predicate, .. } => predicate,
+                        PlayerCondition::EntityProperties(player) => {
+                            if !player.valid() {
+                                return Err(format!(
+                                    "criteria.{name}: selector de bloque inválido"
+                                )
+                                .into());
+                            }
+                            continue;
+                        }
+                    };
                     if predicate.biomes.as_deref().is_some_and(|biome| {
                         !valid_resource_id(biome.strip_prefix('#').unwrap_or(biome))
                     }) || predicate
@@ -771,6 +824,28 @@ mod tests {
             r#"{"position": {"y": 21}, "minecraft:stepping_on": {}}"#,
         );
         assert!(serde_json::from_str::<FabricAdvancement>(&filter).is_err());
+    }
+
+    #[test]
+    fn validates_block_selectors_for_supporting_block_advancements() {
+        let fixture = r#"{
+            "criteria": {"grounded": {"trigger":"minecraft:location","conditions":{
+                "player":{"type":"minecraft:entity_properties","entity":"this","predicate":{
+                    "minecraft:stepping_on":{"block":{"blocks":"example:stone"}}
+                }}
+            }}}
+        }"#;
+        for (selector, valid) in [
+            (r#""example:stone""#, true),
+            (r##""#example:floor""##, true),
+            (r#"["example:stone","minecraft:glass"]"#, true),
+            (r#"[]"#, true),
+            (r#"["example:Invalid"]"#, false),
+        ] {
+            let input = fixture.replace(r#""example:stone""#, selector);
+            let advancement: FabricAdvancement = serde_json::from_str(&input).unwrap();
+            assert_eq!(advancement.validate().is_ok(), valid, "{selector}");
+        }
     }
 
     #[test]

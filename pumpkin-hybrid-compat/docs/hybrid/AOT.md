@@ -1383,6 +1383,14 @@ El inventario del JAR íntegro supera el avance de horno. Se detiene en `data/ba
 
 La referencia Fabric 26.3 cargó el JAR íntegro con Fabric API 0.166.2, Filament 1.8.12 y Polymer 0.18.7. En `backrooms:level_0` se colocó el bloque `backrooms:void_stone` en `8 60 8`. La comprobación del identificador pasó antes de guardar y después de reabrir el mismo mundo. Este resultado fija el comportamiento de referencia para el registro y la persistencia nativos de los bloques Filament. [Versiones y hashes](../../worldgen-artifacts.lock)
 
+### Avances al pisar un bloque
+
+El disparador `minecraft:location` admite `minecraft:entity_properties` con un predicado `minecraft:stepping_on` sobre el bloque. El selector admite un ID, una lista de IDs o una etiqueta de bloques. El host verifica los IDs al cargar el avance. Durante el disparo consulta el bloque de apoyo del jugador cuando está en el suelo y el chunk está cargado. Una lista vacía nunca concede el avance. [Parche del host aislado](experiments/fabric-stepping-on-advancements.patch)
+
+En el JAR de ensayo, ambos servidores rechazaron al jugador suspendido sobre el bloque y concedieron los avances por ID y por etiqueta aportada por el JAR al pisar el bloque de diamante. El criterio de lista se concedió al pisar una losa inferior colocada sobre piedra. Se comprobaron los avances y una sola ejecución de la recompensa tras reiniciar. Pumpkin ejecutó SimpleJoinMessages en ambos arranques sin JVM.
+
+Con el JAR íntegro en la referencia Fabric, pisar hormigón negro dejó pendiente `backrooms:objects/void_stone` y pisar el bloque original concedió el avance. El análisis del JAR en Pumpkin ya supera ese criterio y se detiene en el filtro de bloque en la posición del jugador de `phenomena/unnumbered/black_sludge.json`. El avance original de `void_stone` requiere además registrar el bloque de Filament en Pumpkin. [Versiones y hashes](../../worldgen-artifacts.lock)
+
 ## Avances que desbloquean recetas desde JARs Fabric
 
 El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)
