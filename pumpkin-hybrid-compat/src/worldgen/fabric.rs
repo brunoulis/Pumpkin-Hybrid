@@ -172,7 +172,7 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("loot.jar");
         let chest = "data/example/loot_table/chests/room/treasure.json";
-        let write = |type_id| {
+        let write = |chest_table| {
             let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
             let options = zip::write::SimpleFileOptions::default();
             for (name, value) in [
@@ -184,14 +184,14 @@ mod tests {
                     "data/example/loot_table/blocks/untouched.json",
                     serde_json::json!({"type":"minecraft:block","pools":[]}),
                 ),
-                (chest, serde_json::json!({"type": type_id,"pools":[]})),
+                (chest, chest_table),
             ] {
                 jar.start_file(name, options).unwrap();
                 serde_json::to_writer(&mut jar, &value).unwrap();
             }
             jar.finish().unwrap();
         };
-        write("minecraft:chest");
+        write(serde_json::json!({"type":"minecraft:chest","pools":[]}));
         let pack = fabric_worldgen(&path).unwrap().unwrap();
         assert_eq!(pack.loot_tables.len(), 2);
         assert_eq!(
@@ -202,12 +202,21 @@ mod tests {
             pack.loot_tables["example:blocks/untouched"]["type"],
             "minecraft:block"
         );
-        write("minecraft:block");
-        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        write(serde_json::json!({"pools":[]}));
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
         assert!(
-            error.contains(chest) && error.contains("tipo minecraft:chest"),
-            "{error}"
+            pack.loot_tables["example:chests/room/treasure"]
+                .get("type")
+                .is_none()
         );
+        for invalid_type in [serde_json::json!("minecraft:block"), Value::Null] {
+            write(serde_json::json!({"type":invalid_type,"pools":[]}));
+            let error = fabric_worldgen(&path).err().unwrap().to_string();
+            assert!(
+                error.contains(chest) && error.contains("tipo minecraft:chest"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -1027,10 +1036,15 @@ pub(crate) fn read_fabric_worldgen(
         }
         if let Some((namespace, key, expected)) = loot_table_name(&name) {
             let table: Value = read_json(archive, &physical)?;
-            let context = table["type"]
-                .as_str()
-                .map(|context| context.strip_prefix("minecraft:").unwrap_or(context));
-            if context != Some(expected) {
+            let Some(fields) = table.as_object() else {
+                return Err(format!("{physical}: se requiere un objeto de tabla de botín").into());
+            };
+            if fields.get("type").is_some_and(|context| {
+                context
+                    .as_str()
+                    .map(|context| context.strip_prefix("minecraft:").unwrap_or(context))
+                    != Some(expected)
+            }) {
                 return Err(format!(
                     "{physical}: se requiere una tabla de tipo minecraft:{expected}"
                 )

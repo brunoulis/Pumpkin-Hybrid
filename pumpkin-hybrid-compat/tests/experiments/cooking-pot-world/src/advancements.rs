@@ -51,28 +51,32 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
         .map(|display| -> Result<&'static AdvancementDisplay> {
             let item = Item::from_registry_key(&display.icon.id)
                 .ok_or_else(|| format!("display.icon.id desconocido {}", display.icon.id))?;
-            Ok(Box::leak(Box::new(AdvancementDisplay::new(
-                display.title.translate.leak(),
-                display.description.translate.leak(),
-                ItemStack::new(1, item),
-                match display.frame {
-                    AdvancementFrame::Task => FrameType::Task,
-                    AdvancementFrame::Goal => FrameType::Goal,
-                    AdvancementFrame::Challenge => FrameType::Challenge,
-                },
-                display.background.map(|background| &*background.leak()),
-                display.show_toast,
-                display.hidden,
-                display.announce_to_chat,
-                0.0,
-                0.0,
-            ))))
+            Ok(Box::leak(Box::new(
+                AdvancementDisplay::new(
+                    "",
+                    "",
+                    ItemStack::new(1, item),
+                    match display.frame {
+                        AdvancementFrame::Task => FrameType::Task,
+                        AdvancementFrame::Goal => FrameType::Goal,
+                        AdvancementFrame::Challenge => FrameType::Challenge,
+                    },
+                    display.background.map(|background| &*background.leak()),
+                    display.show_toast,
+                    display.hidden,
+                    display.announce_to_chat,
+                    0.0,
+                    0.0,
+                )
+                .with_text_components(display.title, display.description),
+            )))
         })
         .transpose()?;
     let mut criteria = Vec::with_capacity(definition.criteria.len());
     for (name, criterion) in definition.criteria {
         let (trigger, conditions) = match criterion {
             FabricCriterion::Impossible {} => ("minecraft:impossible", AdvancementCondition::Empty),
+            FabricCriterion::Tick {} => ("minecraft:tick", AdvancementCondition::Tick),
             FabricCriterion::InventoryChanged { conditions } => {
                 let items: Vec<_> = conditions
                     .items

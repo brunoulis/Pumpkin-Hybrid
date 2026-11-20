@@ -1,0 +1,229 @@
+diff --git a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs b/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
+--- a/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
++++ b/crates/pumpkin-inventory/src/crafting/recipe_provider.rs
+@@ -1,4 +1,7 @@
+-use std::{collections::HashMap, sync::Arc};
++use std::{
++    collections::{HashMap, hash_map::Entry},
++    sync::Arc,
++};
+
+ use pumpkin_data::{
+     item::Item,
+@@ -27,7 +30,7 @@
+     crafting_replacements: Box<[Option<usize>]>,
+     crafting_additions: Vec<usize>,
+     cooking_by_id: HashMap<String, usize>,
+-    cooking_by_kind: [Vec<usize>; 4],
++    cooking_by_kind: [Vec<CookingIndexEntry>; 4],
+ }
+
+ impl RecipeCatalog {
+@@ -38,6 +41,7 @@
+     }
+
+     pub fn extend(&mut self, recipes: impl IntoIterator<Item = DynamicRecipe>) {
++        let mut cooking_changed = false;
+         for recipe in recipes {
+             let index = self.recipes.len();
+             if matches!(recipe, DynamicRecipe::Crafting(_)) {
+@@ -54,15 +58,44 @@
+                     self.crafting_additions.push(index);
+                 }
+             }
+-            if let DynamicRecipe::Cooking(cooking) = &recipe {
+-                let id = &cooking.recipe().recipe_id;
+-                if !self.cooking_by_id.contains_key(id) {
+-                    self.cooking_by_id.insert(id.clone(), index);
+-                    self.cooking_by_kind[cooking_kind_index(&cooking.kind())].push(index);
+-                }
++            if let DynamicRecipe::Cooking(cooking) = &recipe
++                && let Entry::Vacant(entry) =
++                    self.cooking_by_id.entry(cooking.recipe().recipe_id.clone())
++            {
++                entry.insert(index);
++                cooking_changed = true;
+             }
+             self.recipes.push(recipe);
+         }
++        if cooking_changed {
++            self.reindex_cooking();
++        }
++    }
++
++    fn reindex_cooking(&mut self) {
++        let mut by_kind: [Vec<CookingIndexEntry>; 4] = Default::default();
++        for &index in self.cooking_by_id.values() {
++            let DynamicRecipe::Cooking(cooking) = &self.recipes[index] else {
++                unreachable!("cooking catalogue only indexes cooking recipes");
++            };
++            by_kind[cooking_kind_index(&cooking.kind())].push(CookingIndexEntry::Dynamic(index));
++        }
++        for candidate in RECIPES_COOKING {
++            let kind = CookingRecipeKind::from(candidate);
++            let recipe = vanilla_cooking_for_kind(candidate, &kind).expect("matching cooking kind");
++            if !self.cooking_by_id.contains_key(recipe.recipe_id) {
++                by_kind[cooking_kind_index(&kind)].push(CookingIndexEntry::Vanilla(recipe));
++            }
++        }
++        for entries in &mut by_kind {
++            // Java loads recipes in Identifier order, comparing the path before the namespace.
++            entries.sort_unstable_by_key(|&entry| {
++                let id = entry.resolve(&self.recipes).id();
++                let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
++                (path, namespace)
++            });
++        }
++        self.cooking_by_kind = by_kind;
+     }
+
+     pub fn dynamic_recipes(&self) -> &[DynamicRecipe] {
+@@ -102,28 +135,14 @@
+         item: &Item,
+         kind: CookingRecipeKind,
+     ) -> Option<GenericCookingRecipe<'_>> {
+-        let dynamic = self.cooking_by_kind[cooking_kind_index(&kind)]
++        if self.cooking_by_id.is_empty() {
++            return get_cooking_recipe_with_ingredient(item, kind)
++                .map(GenericCookingRecipe::Vanilla);
++        }
++        self.cooking_by_kind[cooking_kind_index(&kind)]
+             .iter()
+-            .filter_map(|&index| match &self.recipes[index] {
+-                DynamicRecipe::Cooking(recipe) => Some(recipe.recipe()),
+-                _ => None,
+-            })
+-            .find(|recipe| recipe.ingredient.match_item(item));
+-        if let Some(recipe) = dynamic {
+-            return Some(GenericCookingRecipe::Dynamic(recipe));
+-        }
+-        let vanilla = get_cooking_recipe_with_ingredient(item, kind.clone());
+-        if vanilla.is_some_and(|recipe| self.cooking_by_id.contains_key(recipe.recipe_id)) {
+-            return RECIPES_COOKING
+-                .iter()
+-                .filter_map(|recipe| vanilla_cooking_for_kind(recipe, &kind))
+-                .find(|recipe| {
+-                    !self.cooking_by_id.contains_key(recipe.recipe_id)
+-                        && recipe.ingredient.match_item(item)
+-                })
+-                .map(GenericCookingRecipe::Vanilla);
+-        }
+-        vanilla.map(GenericCookingRecipe::Vanilla)
++            .map(|&entry| entry.resolve(&self.recipes))
++            .find(|recipe| recipe.ingredient().match_item(item))
+     }
+
+     pub fn crafting_additions(&self) -> impl Iterator<Item = &OwnedCraftingRecipe> {
+@@ -133,6 +152,26 @@
+                 DynamicRecipe::Crafting(recipe) => Some(recipe),
+                 _ => None,
+             })
++    }
++}
++
++#[derive(Clone, Copy)]
++enum CookingIndexEntry {
++    Vanilla(&'static CookingRecipe),
++    Dynamic(usize),
++}
++
++impl CookingIndexEntry {
++    fn resolve(self, recipes: &[DynamicRecipe]) -> GenericCookingRecipe<'_> {
++        match self {
++            Self::Vanilla(recipe) => GenericCookingRecipe::Vanilla(recipe),
++            Self::Dynamic(index) => {
++                let DynamicRecipe::Cooking(cooking) = &recipes[index] else {
++                    unreachable!("cooking catalogue only indexes cooking recipes");
++                };
++                GenericCookingRecipe::Dynamic(cooking.recipe())
++            }
++        }
+     }
+ }
+
+@@ -174,6 +213,13 @@
+         }
+     }
+
++    fn ingredient(self) -> IngredientRef<'a> {
++        match self {
++            Self::Vanilla(recipe) => IngredientRef::Vanilla(&recipe.ingredient),
++            Self::Dynamic(recipe) => IngredientRef::Dynamic(&recipe.ingredient),
++        }
++    }
++
+     pub fn base_duration(self) -> i32 {
+         match self {
+             Self::Vanilla(recipe) => recipe.cookingtime,
+@@ -225,3 +271,71 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use pumpkin_data::recipes::RecipeCategoryTypes;
++    use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
++
++    fn smoking(id: &str, ingredient: &str) -> DynamicRecipe {
++        DynamicRecipe::Cooking(OwnedCookingRecipeType::Smoking(OwnedCookingRecipe {
++            recipe_id: id.to_owned(),
++            category: RecipeCategoryTypes::Food,
++            group: None,
++            ingredient: OwnedRecipeIngredient::Simple(ingredient.to_owned()),
++            cooking_time: 25,
++            experience: 50.0,
++            result: OwnedRecipeResult {
++                item_id: "minecraft:cooked_beef".to_owned(),
++                count: 1,
++                stack: None,
++            },
++        }))
++    }
++
++    #[test]
++    fn overlapping_cooking_recipes_follow_path_and_namespace_order() {
++        let mut catalog =
++            RecipeCatalog::new(vec![smoking("example:smoking_beef", "minecraft:beef")]);
++        let selected = |catalog: &RecipeCatalog| {
++            catalog
++                .cooking_recipe(&Item::BEEF, CookingRecipeKind::Smoking)
++                .unwrap()
++                .id()
++                .to_owned()
++        };
++
++        assert_eq!(selected(&catalog), "minecraft:cooked_beef_from_smoking");
++        catalog.extend([
++            smoking("a_mod:beef_second", "minecraft:beef"),
++            smoking("z_mod:beef_first", "minecraft:beef"),
++            smoking("b_mod:beef_first", "minecraft:beef"),
++        ]);
++        assert_eq!(selected(&catalog), "b_mod:beef_first");
++        assert_eq!(
++            catalog
++                .cooking_recipe(&Item::BEEF, CookingRecipeKind::CampfireCooking)
++                .unwrap()
++                .id(),
++            "minecraft:cooked_beef_from_campfire_cooking"
++        );
++
++        catalog = RecipeCatalog::new(vec![smoking(
++            "minecraft:cooked_beef_from_smoking",
++            "minecraft:rotten_flesh",
++        )]);
++        assert!(
++            catalog
++                .cooking_recipe(&Item::BEEF, CookingRecipeKind::Smoking)
++                .is_none()
++        );
++        assert_eq!(
++            catalog
++                .cooking_recipe(&Item::ROTTEN_FLESH, CookingRecipeKind::Smoking)
++                .unwrap()
++                .base_duration(),
++            25
++        );
++    }
++}

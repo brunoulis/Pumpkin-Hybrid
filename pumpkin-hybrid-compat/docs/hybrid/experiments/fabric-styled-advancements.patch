@@ -1,0 +1,79 @@
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -13,9 +13,25 @@
+ use std::sync::{Arc, OnceLock};
+
+ #[derive(Clone)]
++enum DisplayText {
++    Translation(&'static str),
++    Component(&'static TextComponent),
++}
++
++impl DisplayText {
++    #[allow(deprecated)]
++    fn component(&self) -> TextComponent {
++        match self {
++            Self::Translation(key) => TextComponent::translate(*key, []),
++            Self::Component(component) => (*component).clone(),
++        }
++    }
++}
++
++#[derive(Clone)]
+ pub struct AdvancementDisplay {
+-    pub title: &'static str,
+-    pub description: &'static str,
++    title: DisplayText,
++    description: DisplayText,
+     pub item_icon: ItemStack,
+     pub frame_type: FrameType,
+     pub background_texture: Option<&'static str>,
+@@ -27,14 +43,12 @@
+ }
+
+ impl AdvancementDisplay {
+-    #[allow(deprecated)]
+     pub fn get_title(&self) -> TextComponent {
+-        TextComponent::translate(self.title, [])
+-    }
+-
+-    #[allow(deprecated)]
++        self.title.component()
++    }
++
+     pub fn get_description(&self) -> TextComponent {
+-        TextComponent::translate(self.description, [])
++        self.description.component()
+     }
+
+     pub fn has_background(&self) -> bool {
+@@ -54,8 +68,8 @@
+         y: f32,
+     ) -> Self {
+         Self {
+-            title,
+-            description,
++            title: DisplayText::Translation(title),
++            description: DisplayText::Translation(description),
+             frame_type,
+             item_icon,
+             background_texture,
+@@ -65,5 +79,17 @@
+             x,
+             y,
+         }
++    }
++
++    #[must_use]
++    pub fn with_text_components(
++        mut self,
++        title: TextComponent,
++        description: TextComponent,
++    ) -> Self {
++        let (title, description) = Box::leak(Box::new((title, description)));
++        self.title = DisplayText::Component(title);
++        self.description = DisplayText::Component(description);
++        self
+     }
+ }

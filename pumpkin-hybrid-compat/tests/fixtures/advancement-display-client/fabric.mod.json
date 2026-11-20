@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "advancement_display_probe",
+  "version": "1",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["proof.CampfireProbe", "proof.AdvancementProbe"]
+  }
+}

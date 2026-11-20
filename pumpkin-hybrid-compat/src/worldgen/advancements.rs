@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use pumpkin_util::text::TextComponent;
 use serde::Deserialize;
 
 use super::tags::valid_resource_id;
@@ -21,8 +22,8 @@ pub struct FabricAdvancement {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Display {
-    pub title: Translation,
-    pub description: Translation,
+    pub title: TextComponent,
+    pub description: TextComponent,
     pub icon: Icon,
     #[serde(default)]
     pub frame: Frame,
@@ -37,12 +38,6 @@ pub struct Display {
 
 fn enabled() -> bool {
     true
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Translation {
-    pub translate: String,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +71,8 @@ pub enum Criterion {
     Location { conditions: LocationConditions },
     #[serde(rename = "minecraft:impossible", alias = "impossible")]
     Impossible {},
+    #[serde(rename = "minecraft:tick", alias = "tick")]
+    Tick {},
     #[serde(rename = "minecraft:inventory_changed", alias = "inventory_changed")]
     InventoryChanged { conditions: InventoryConditions },
     #[serde(rename = "minecraft:recipe_unlocked", alias = "recipe_unlocked")]
@@ -271,6 +268,34 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_styled_display_components_and_unconditional_ticks() {
+        let input = r#"{
+            "display": {
+                "icon": {"id": "minecraft:campfire"},
+                "title": {"text": "Campfire cooking", "color": "green", "font": "minecraft:default"},
+                "description": {"translate": "recipe.example", "with": ["campfire"]}
+            },
+            "criteria": {"installed": {"trigger": "minecraft:tick"}}
+        }"#;
+        let parsed: FabricAdvancement = serde_json::from_str(input).unwrap();
+        parsed.validate().unwrap();
+        let display = parsed.display.unwrap();
+        let title = display.title.0.to_nbt_compound();
+        assert_eq!(title.get_string("text"), Some("Campfire cooking"));
+        assert_eq!(title.get_string("color"), Some("green"));
+        assert_eq!(title.get_string("font"), Some("minecraft:default"));
+        let description = display.description.0.to_nbt_compound();
+        assert_eq!(description.get_string("translate"), Some("recipe.example"));
+        assert_eq!(description.get_list("with").unwrap().len(), 1);
+
+        let filtered_tick = input.replace(
+            r#""trigger": "minecraft:tick""#,
+            r#""trigger": "minecraft:tick", "conditions": {"player": {}}"#,
+        );
+        assert!(serde_json::from_str::<FabricAdvancement>(&filtered_tick).is_err());
+    }
 
     #[test]
     fn parses_inventory_and_recipe_unlock_criteria_with_recipe_rewards() {
