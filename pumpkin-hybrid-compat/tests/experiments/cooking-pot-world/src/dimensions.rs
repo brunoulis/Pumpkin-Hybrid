@@ -19,7 +19,7 @@ use pumpkin_hybrid_compat::{
     },
 };
 use pumpkin_nbt::{Nbt, NbtCompound, deserializer::NbtReadHelperJava, tag::NbtTag};
-use pumpkin_util::{math::int_provider::IntProvider, world_seed::Seed};
+use pumpkin_util::world_seed::Seed;
 use pumpkin_world::generation::generator::custom_noise_settings;
 use pumpkin_world::world_info::{
     BiomeSource, Dimension as GeneratorDefinition, FlatPresetSettings, Generator,
@@ -234,7 +234,6 @@ pub(super) fn load(
                 || !(0..=properties.height).contains(&properties.logical_height)
                 || !(0.00001..=30_000_000.0).contains(&properties.coordinate_scale)
                 || !(0.0..=1.0).contains(&properties.ambient_light)
-                || !(0..=15).contains(&properties.monster_spawn_light_level)
                 || properties.monster_spawn_block_light_limit > 15
                 || properties.has_ender_dragon_fight != vanilla_dragon_fight
             {
@@ -255,9 +254,9 @@ pub(super) fn load(
             tag.put_int("logical_height", properties.logical_height);
             tag.put_float("ambient_light", properties.ambient_light);
             tag.put_string("infiniburn", properties.infiniburn.clone());
-            tag.put_int(
+            tag.put(
                 "monster_spawn_light_level",
-                properties.monster_spawn_light_level,
+                json_to_nbt_tag(&properties.monster_spawn_light_level.definition),
             );
             tag.put_int(
                 "monster_spawn_block_light_limit",
@@ -299,9 +298,7 @@ pub(super) fn load(
                 has_ceiling: properties.has_ceiling,
                 infiniburn,
                 ambient_light: properties.ambient_light,
-                monster_spawn_light_level: IntProvider::Constant(
-                    properties.monster_spawn_light_level,
-                ),
+                monster_spawn_light_level: properties.monster_spawn_light_level.provider.clone(),
                 monster_spawn_block_light_limit: properties.monster_spawn_block_light_limit,
                 timelines: None,
                 ..vanilla.unwrap_or(Dimension::OVERWORLD)

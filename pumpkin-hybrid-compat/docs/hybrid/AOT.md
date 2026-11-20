@@ -1129,13 +1129,19 @@ Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR 
 
 El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots`, los registros temporales, los atributos de los biomas y las tres configuraciones de árboles probadas. El lector admite los 16.457 bytes de `data/dream_shelter/worldgen/material_rule/dreaming/surface.json` con un límite de 64 KiB por regla descomprimida.
 
-Los ajustes de ruido admiten el campo opcional `debug_functions` como metadatos. Fabric lo utiliza para mostrar muestras de densidad en la pantalla de depuración. Pumpkin conserva la misma huella de generación al cambiar esos metadatos y su pantalla de depuración aún carece de esas muestras. El inventario del JAR publicado supera los ajustes de las islas flotantes, las reglas de colocación probadas, el anegado jigsaw y los atributos de las camas. El siguiente rechazo es un proveedor de enteros en `monster_spawn_light_level` de `dreaming.json`. La evaluación de la regla de superficie y el arranque de la dimensión completa siguen pendientes.
+Los ajustes de ruido admiten el campo opcional `debug_functions` como metadatos. Fabric lo utiliza para mostrar muestras de densidad en la pantalla de depuración. Pumpkin conserva la misma huella de generación al cambiar esos metadatos y su pantalla de depuración aún carece de esas muestras. El inventario del JAR publicado supera los ajustes de las islas flotantes, las reglas de colocación probadas, el anegado jigsaw y los atributos de las camas y de luz. El siguiente rechazo es la configuración plana de `the_purgatory.json`, que usa los conjuntos de estructuras por defecto al omitir `structure_overrides`. La evaluación de la regla de superficie y el arranque del JAR completo siguen pendientes.
 
 ### Reglas de camas por dimensión
 
 El [parche del host aislado](experiments/fabric-bed-rules.patch) aplica reglas separadas para la cama normal y la de paja. El cargador valida el componente de texto, envía los atributos al cliente y conserva el formato de la regla de explosión admitido por los guardados anteriores. También conecta `nether_portal_spawns_piglin` al atributo de Pumpkin.
 
 Se probaron los atributos originales de `dreaming.json` dentro de una dimensión de prueba con reloj y línea temporal del Overworld. Un cliente Fabric 26.3 recibió el mensaje «You can't sleep if you are dreaming» al usar una cama normal. A medianoche pudo dormir en una cama de paja y, al levantarse, el bloque quedó en el mundo y volvió a estar libre. El guardado conservó la cama. Se repitieron ambas interacciones al reiniciar en Fabric y en Pumpkin con SimpleJoinMessages en caché y sin JVM en el servidor. Queda probar la aparición de piglins y otras combinaciones de reglas de camas.
+
+### Nivel de luz para la aparición de monstruos
+
+`monster_spawn_light_level` acepta un entero o un proveedor de valores acotados entre 0 y 15. El adaptador conserva la representación original para guardar la configuración y sincronizarla con el cliente, y entrega el proveedor al motor para su comprobación de luz.
+
+Se usó el proveedor uniforme original de `dreaming.json`, con valores entre 0 y 7. Un cliente Fabric 26.3 tomó 1.024 muestras con semilla 881 tras conectarse a cada servidor. Coincidieron los recuentos de los ocho valores antes y después de reiniciar, con SimpleJoinMessages en caché y sin JVM en Pumpkin. Queda comparar la aparición natural de monstruos bajo distintos niveles de luz.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 

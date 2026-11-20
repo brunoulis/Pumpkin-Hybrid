@@ -1,4 +1,5 @@
 use crate::{Result, checksum::digest, jar_reader::JarReader};
+use pumpkin_util::math::int_provider::IntProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -93,7 +94,7 @@ pub struct DimensionProperties {
     pub has_ender_dragon_fight: bool,
     pub ambient_light: f32,
     pub infiniburn: String,
-    pub monster_spawn_light_level: i32,
+    pub monster_spawn_light_level: DimensionSpawnLight,
     pub monster_spawn_block_light_limit: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_fixed_time: Option<bool>,
@@ -105,6 +106,30 @@ pub struct DimensionProperties {
     pub timelines: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attributes: Option<DimensionAttributes>,
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct DimensionSpawnLight {
+    pub definition: Value,
+    #[serde(skip)]
+    pub provider: IntProvider,
+}
+
+impl<'de> Deserialize<'de> for DimensionSpawnLight {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let definition = Value::deserialize(deserializer)?;
+        let provider =
+            features::deserialize_int_provider(&definition).map_err(serde::de::Error::custom)?;
+        features::bounds(&provider, "monster_spawn_light_level", 0, 15)
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            definition,
+            provider,
+        })
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -323,6 +348,30 @@ fn read_resource_with_limit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_bounded_spawn_light_providers_without_changing_their_wire_format() {
+        let mut source = serde_json::json!({
+            "min_y": -64, "height": 384, "logical_height": 384, "coordinate_scale": 1.0,
+            "has_skylight": true, "has_ceiling": false, "has_ender_dragon_fight": false,
+            "ambient_light": 0.0, "infiniburn": "#minecraft:infiniburn_overworld",
+            "monster_spawn_block_light_limit": 0, "monster_spawn_light_level": 7
+        });
+        let fixed: DimensionProperties = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(serde_json::to_value(fixed).unwrap(), source);
+
+        let field = "monster_spawn_light_level";
+        source[field] = serde_json::json!({
+            "type": "minecraft:uniform", "min_inclusive": 0, "max_inclusive": 7
+        });
+        let uniform: DimensionProperties = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(serde_json::to_value(uniform).unwrap(), source);
+        source[field]["max_inclusive"] = serde_json::json!(16);
+        let error = serde_json::from_value::<DimensionProperties>(source)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("0..=15"), "{error}");
+    }
 
     #[test]
     fn reads_dimension_bed_messages_and_preserves_legacy_rules() {
