@@ -11,7 +11,7 @@ use crate::{
 use cafebabe::{
     ClassAccessFlags, ClassFile, FieldAccessFlags, MethodAccessFlags,
     attributes::{AttributeData, CodeData},
-    bytecode::Opcode,
+    bytecode::{ByteCode, Opcode},
     constant_pool::{
         BootstrapArgument, InvokeDynamic, LiteralConstant, Loadable, MemberRef, ObjectArrayType,
         ReferenceKind,
@@ -664,7 +664,7 @@ impl<R: Read + Seek> RegistrationCompiler<'_, R> {
                 code = &code[1..];
                 continue;
             }
-            let (register, rest) = match_registration(class, code)
+            let (register, rest) = match_registration(class, code, !static_method)
                 .filter(|_| body.max_stack >= 2)
                 .ok_or_else(|| format!(
                     "{}.{name}: bytecode @{offset}: se esperaba CommandRegistrationCallback.EVENT.register o un inicializador estático del JAR",
@@ -700,9 +700,10 @@ impl<R: Read + Seek> RegistrationCompiler<'_, R> {
         self.initializer(&class, target, true)
     }
 
-    fn register(&mut self, class: &ClassFile<'_>, register: &str) -> Result<()> {
+    fn register(&mut self, class: &ClassFile<'_>, target: CallbackTarget<'_>) -> Result<()> {
+        let register = target.name;
         let name = &class.this_class;
-        let body = method(class, register, REGISTER_SIGNATURE, true, 3, 3)?;
+        let body = target.body(class, REGISTER_SIGNATURE, 3, 3)?;
         let Some(((_, Opcode::Return), mut commands)) = opcodes(body).split_last() else {
             return Err(format!(
                 "{name}.{register}: se esperaba retorno del registro de Brigadier"
@@ -721,7 +722,7 @@ impl<R: Read + Seek> RegistrationCompiler<'_, R> {
                 })?
                 + 1;
             let (command, tree) =
-                command_declaration(class, register, &commands[..end], body.max_stack)?;
+                command_declaration(class, target, &commands[..end], body.max_stack)?;
             if !self.names.insert(command.to_owned()) {
                 return Err(format!(
                     "{name}.{register}: bytecode @{offset}: comando /{command} duplicado",
@@ -754,8 +755,9 @@ fn translate_command(
     command: &str,
     permission_level: u8,
     path: Vec<CommandStep>,
-    execute: &str,
+    target: CallbackTarget<'_>,
 ) -> Result<Translation> {
+    let execute = target.name;
     let arguments: Vec<_> = path
         .iter()
         .filter_map(|step| match &step.node {
@@ -763,7 +765,14 @@ fn translate_command(
             CommandNode::Literal(_) => None,
         })
         .collect();
-    let callback = method(class, execute, RUN_SIGNATURE, true, 2, 1)?;
+    let callback = target.body(class, RUN_SIGNATURE, 2, 1)?;
+    let normalized;
+    let callback = if target.bound {
+        normalized = without_receiver(class, execute, callback)?;
+        &normalized
+    } else {
+        callback
+    };
     let code = opcodes(callback);
     let (body, block, expected_block) = if statistic::starts_with_player_read(callback) {
         if !arguments.is_empty() {
@@ -815,9 +824,13 @@ fn translate_command(
 fn match_registration<'a, 'bytes>(
     class: &'a ClassFile<'bytes>,
     code: &'a [Instruction<'bytes>],
-) -> Option<(&'a str, &'a [Instruction<'bytes>])> {
+    has_receiver: bool,
+) -> Option<(CallbackTarget<'a>, &'a [Instruction<'bytes>])> {
+    let ((_, Opcode::Getstatic(event)), code) = code.split_first()? else {
+        return None;
+    };
+    let (bound, code) = captured_receiver(code, has_receiver);
     let [
-        (_, Opcode::Getstatic(event)),
         (_, Opcode::Invokedynamic(listener)),
         (_, Opcode::Invokevirtual(register)),
         rest @ ..,
@@ -834,12 +847,13 @@ fn match_registration<'a, 'bytes>(
     {
         return None;
     }
-    let target = lambda(
+    let target = callback_target(
         class,
         listener,
         "register",
         "()Lnet/fabricmc/fabric/api/command/v2/CommandRegistrationCallback;",
         REGISTER_SIGNATURE,
+        bound,
     )?;
     Some((target, rest))
 }
@@ -847,7 +861,7 @@ fn match_registration<'a, 'bytes>(
 struct Builder<'a> {
     step: CommandStep,
     erased: bool,
-    execute: Option<&'a str>,
+    execute: Option<CallbackTarget<'a>>,
     children: Vec<Self>,
 }
 
@@ -875,7 +889,7 @@ impl<'a> Builder<'a> {
     fn collect_callbacks(
         &self,
         path: &mut Vec<CommandStep>,
-        callbacks: &mut Vec<(Vec<CommandStep>, &'a str)>,
+        callbacks: &mut Vec<(Vec<CommandStep>, CallbackTarget<'a>)>,
     ) {
         if let Some(execute) = self.execute {
             callbacks.push((path.clone(), execute));
@@ -890,10 +904,11 @@ impl<'a> Builder<'a> {
 
 fn command_declaration<'a>(
     class: &'a ClassFile<'_>,
-    name: &str,
+    target: CallbackTarget<'_>,
     commands: &'a [Instruction<'_>],
     max_stack: u16,
 ) -> Result<(&'a str, Builder<'a>)> {
+    let name = target.name;
     let invalid = |offset| {
         format!(
             "{}.{name}: bytecode @{offset}: constructor de Brigadier fuera del contrato",
@@ -901,7 +916,7 @@ fn command_declaration<'a>(
         )
     };
     let [
-        (_, Opcode::Aload(0)),
+        (_, Opcode::Aload(dispatcher)),
         (_, literal),
         (_, Opcode::Invokestatic(builder)),
         body @ ..,
@@ -912,7 +927,8 @@ fn command_declaration<'a>(
         return Err(invalid(commands.first().map_or(0, |(offset, _)| *offset)).into());
     };
     let start = commands[0].0;
-    if !call(builder, COMMANDS, "literal", LITERAL_SIGNATURE)
+    if *dispatcher != u16::from(target.bound)
+        || !call(builder, COMMANDS, "literal", LITERAL_SIGNATURE)
         || !call(
             register,
             "com/mojang/brigadier/CommandDispatcher",
@@ -928,7 +944,14 @@ fn command_declaration<'a>(
     let mut stack = vec![Builder::new(CommandNode::Literal(command.to_owned()))];
     let capacity = usize::from(max_stack);
     let mut body = body;
-    while let Some(((offset, op), tail)) = body.split_first() {
+    while let Some(((offset, _), _)) = body.split_first() {
+        let (bound, instruction) = captured_receiver(body, target.bound);
+        let Some(((_, op), tail)) = instruction.split_first() else {
+            return Err(invalid(*offset).into());
+        };
+        if bound && !matches!(op, Opcode::Invokedynamic(_)) {
+            return Err(invalid(*offset).into());
+        }
         let depth = stack.len();
         let active = stack.last_mut().expect("root builder");
         let owner = active.owner();
@@ -959,12 +982,13 @@ fn command_declaration<'a>(
                     .into());
                 }
                 active.execute = Some(
-                    lambda(
+                    callback_target(
                         class,
                         listener,
                         "run",
                         "()Lcom/mojang/brigadier/Command;",
                         RUN_SIGNATURE,
+                        bound,
                     )
                     .ok_or_else(bad)?,
                 );
@@ -1289,11 +1313,33 @@ fn concat_template<'a>(
         .then_some((prefix, suffix))
 }
 
+enum MethodKind {
+    Static,
+    PublicInstance,
+    Bound,
+}
+
 fn method<'a, 'bytes>(
     class: &'a ClassFile<'bytes>,
     name: &str,
     descriptor: &str,
     static_method: bool,
+    stack: u16,
+    locals: u16,
+) -> Result<&'a CodeData<'bytes>> {
+    let kind = if static_method {
+        MethodKind::Static
+    } else {
+        MethodKind::PublicInstance
+    };
+    verified_method(class, name, descriptor, kind, stack, locals)
+}
+
+fn verified_method<'a, 'bytes>(
+    class: &'a ClassFile<'bytes>,
+    name: &str,
+    descriptor: &str,
+    kind: MethodKind,
     stack: u16,
     locals: u16,
 ) -> Result<&'a CodeData<'bytes>> {
@@ -1304,11 +1350,7 @@ fn method<'a, 'bytes>(
             class.this_class
         )
     };
-    let visibility = if static_method {
-        Flags::STATIC
-    } else {
-        Flags::PUBLIC
-    };
+    let static_method = matches!(kind, MethodKind::Static);
     let mut entries = class
         .methods
         .iter()
@@ -1316,7 +1358,8 @@ fn method<'a, 'bytes>(
     let method = entries
         .next()
         .filter(|method| {
-            method.access_flags.contains(visibility)
+            (!matches!(kind, MethodKind::PublicInstance)
+                || method.access_flags.contains(Flags::PUBLIC))
                 && method.access_flags.contains(Flags::STATIC) == static_method
                 && !method
                     .access_flags
@@ -1329,6 +1372,89 @@ fn method<'a, 'bytes>(
     }
     body.bytecode.as_ref().ok_or_else(unsupported)?;
     Ok(body)
+}
+
+#[derive(Clone, Copy)]
+struct CallbackTarget<'a> {
+    name: &'a str,
+    bound: bool,
+}
+
+impl CallbackTarget<'_> {
+    fn body<'a, 'bytes>(
+        self,
+        class: &'a ClassFile<'bytes>,
+        signature: &str,
+        stack: u16,
+        locals: u16,
+    ) -> Result<&'a CodeData<'bytes>> {
+        let kind = if self.bound {
+            MethodKind::Bound
+        } else {
+            MethodKind::Static
+        };
+        verified_method(
+            class,
+            self.name,
+            signature,
+            kind,
+            stack,
+            locals + u16::from(self.bound),
+        )
+    }
+}
+
+fn captured_receiver<'a, 'bytes>(
+    code: &'a [Instruction<'bytes>],
+    has_receiver: bool,
+) -> (bool, &'a [Instruction<'bytes>]) {
+    if has_receiver && let [(_, Opcode::Aload(0)), rest @ ..] = code {
+        (true, rest)
+    } else {
+        (false, code)
+    }
+}
+
+fn without_receiver<'bytes>(
+    class: &ClassFile<'_>,
+    name: &str,
+    body: &CodeData<'bytes>,
+) -> Result<CodeData<'bytes>> {
+    // Keep instruction offsets and shift the verified argument/local view down by one.
+    let mut instructions = opcodes(body).to_vec();
+    for (offset, opcode) in &mut instructions {
+        let slot = match opcode {
+            Opcode::Aload(slot)
+            | Opcode::Astore(slot)
+            | Opcode::Iload(slot)
+            | Opcode::Istore(slot)
+            | Opcode::Lload(slot)
+            | Opcode::Lstore(slot)
+            | Opcode::Fload(slot)
+            | Opcode::Fstore(slot)
+            | Opcode::Dload(slot)
+            | Opcode::Dstore(slot)
+            | Opcode::Iinc(slot, _)
+            | Opcode::Ret(slot) => slot,
+            _ => continue,
+        };
+        *slot = slot.checked_sub(1).ok_or_else(|| {
+            format!(
+                "{}.{name}: bytecode @{offset}: el callback usa el receptor",
+                class.this_class
+            )
+        })?;
+    }
+    Ok(CodeData {
+        max_stack: body.max_stack,
+        max_locals: body.max_locals - 1,
+        code: body.code,
+        bytecode: Some(ByteCode {
+            opcodes: instructions,
+        }),
+        exception_table: Vec::new(),
+        attributes: Vec::new(),
+    })
 }
 
 fn opcodes<'a, 'bytes>(body: &'a CodeData<'bytes>) -> &'a [Instruction<'bytes>] {
@@ -1352,14 +1478,26 @@ fn call(member: &MemberRef<'_>, owner: &str, name: &str, descriptor: &str) -> bo
     member.name_and_type.name == name && bytecode::matches_member(member, owner, descriptor)
 }
 
-fn lambda<'a>(
+fn callback_target<'a>(
     class: &'a ClassFile<'_>,
     site: &InvokeDynamic<'_>,
     name: &str,
-    descriptor: &str,
+    free_descriptor: &str,
     method: &str,
-) -> Option<&'a str> {
-    lambda_contract(class, site, name, descriptor, [method; 3])
+    bound: bool,
+) -> Option<CallbackTarget<'a>> {
+    let descriptor = if bound {
+        let descriptor = site.name_and_type.descriptor.as_ref();
+        let (receiver, result) = descriptor.strip_prefix("(L")?.split_once(";)")?;
+        if receiver != &*class.this_class || free_descriptor.strip_prefix("()")? != result {
+            return None;
+        }
+        descriptor
+    } else {
+        free_descriptor
+    };
+    let name = lambda_with_receiver(class, site, name, descriptor, [method; 3], bound)?;
+    Some(CallbackTarget { name, bound })
 }
 
 fn lambda_contract<'a>(
@@ -1368,6 +1506,24 @@ fn lambda_contract<'a>(
     name: &str,
     descriptor: &str,
     [erased, method, concrete]: [&str; 3],
+) -> Option<&'a str> {
+    lambda_with_receiver(
+        class,
+        site,
+        name,
+        descriptor,
+        [erased, method, concrete],
+        false,
+    )
+}
+
+fn lambda_with_receiver<'a>(
+    class: &'a ClassFile<'_>,
+    site: &InvokeDynamic<'_>,
+    name: &str,
+    descriptor: &str,
+    [erased, method, concrete]: [&str; 3],
+    bound: bool,
 ) -> Option<&'a str> {
     let bootstrap = bootstrap(class, site)?;
     let [
@@ -1385,8 +1541,16 @@ fn lambda_contract<'a>(
         && handle.member_ref.name == "metafactory"
         && handle.member_ref.descriptor == LAMBDA_SIGNATURE
         && matches!(handle.kind, ReferenceKind::InvokeStatic)
-        && matches!(target.kind, ReferenceKind::InvokeStatic)
+        && if bound {
+            matches!(
+                target.kind,
+                ReferenceKind::InvokeVirtual | ReferenceKind::InvokeSpecial
+            )
+        } else {
+            matches!(target.kind, ReferenceKind::InvokeStatic)
+        }
         && *target.class_name == *class.this_class
+        && !target.member_ref.name.starts_with('<')
         && target.member_ref.descriptor == method
         && sam == erased
         && instance == concrete)

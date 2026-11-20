@@ -113,6 +113,7 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 - En una muestra exploratoria de 28 JAR publicados para Fabric 26.3 fuera del perfil, el inventario pasó de admitir cero a admitir uno. Los siguientes casos incluyen dimensiones con inicializadores y dependencias de portales, como Desert Dimension, y cambios de bioma y árboles, como Geophilic y Better Trees. La muestra se eligió para explorar otros contratos y no proporciona una tasa de compatibilidad del catálogo Fabric.
 - Ampliar Forge y NeoForge a más contratos y mods. Los Mixins, transformaciones de bytecode y mappings se validan por perfil. Ampliar Bukkit, Spigot y Paper por contratos observados.
 - Añadir despacho virtual, inicialización de clases, memoria gestionada, excepciones y bibliotecas Java según el corpus. Incorporar reflexión, monitores y carga dinámica con pruebas diferenciales propias.
+- El compilador admite referencias a métodos de instancia en el registro y la ejecución de comandos cuando puede eliminar el receptor tras validar sus usos. Se verificó un JAR de prueba frente a Fabric 26.3 con SimpleJoinMessages en la instancia nativa. [Callbacks ligados a una instancia](AOT.md#callbacks-fabric-ligados-a-una-instancia)
 - Revisar extensiones sin soporte y emitir motivos accionables. Si se estudia un fallback JVM, documentar su coste y sus resultados por separado.
 
 ## 4. Consumo, rendimiento y publicación

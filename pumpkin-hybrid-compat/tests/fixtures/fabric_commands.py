@@ -359,6 +359,57 @@ public final class Client implements ClientModInitializer {
                 }))
 
 
+        for module, body in [
+            ("bound_commands", 'ctx.getSource().sendSystemMessage(Component.literal("Bound=" + (value * 2)));'),
+            ("receiver_command", 'ctx.getSource().sendSystemMessage(Component.literal(this.message()));'),
+        ]:
+            source = root / "Bound.java"
+            source.write_text(f"""
+package bound;
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.context.CommandContext;
+import net.fabricmc.api.DedicatedServerModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.CommandBuildContext;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+
+public final class Bound implements DedicatedServerModInitializer {{
+    public void onInitializeServer() {{
+        CommandRegistrationCallback.EVENT.register(this::register);
+    }}
+
+    private void register(CommandDispatcher<CommandSourceStack> dispatcher,
+                          CommandBuildContext registry, Commands.CommandSelection side) {{
+        dispatcher.register(Commands.literal("boundvalue")
+            .then(Commands.argument("value", IntegerArgumentType.integer(-20, 20))
+                .executes(this::run)));
+    }}
+
+    private int run(CommandContext<CommandSourceStack> ctx) {{
+        int value = IntegerArgumentType.getInteger(ctx, "value");
+        {body}
+        return value + 4;
+    }}
+
+    private String message() {{
+        return "Receiver used";
+    }}
+}}
+""", encoding="utf-8")
+            subprocess.run(["javac", "--release", "25", "-g:none", "-encoding", "UTF-8",
+                            "-classpath", classpath, "-d", root, source], check=True)
+            with ZipFile(output / f"{module}.jar", "w") as jar:
+                jar.write(root / "bound/Bound.class", "bound/Bound.class")
+                jar.writestr("fabric.mod.json", json.dumps({
+                    "schemaVersion": 1, "id": module, "version": "1.0",
+                    "entrypoints": {"server": ["bound.Bound"]},
+                    "depends": {"minecraft": "26.3", "fabricloader": ">=0.20.1",
+                                "fabric-command-api-v2": "*"},
+                }))
+
         for module, extra in [
             ("hybrid_dimension", None),
             ("hybrid_unknown_data", "data/split/recipe/unknown.json"),

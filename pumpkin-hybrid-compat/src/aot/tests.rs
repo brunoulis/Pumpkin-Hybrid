@@ -2006,6 +2006,35 @@ fn compiles_common_and_dedicated_entrypoints_in_one_module() {
 
 #[test]
 #[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
+fn compiles_bound_callbacks_without_reading_the_receiver() {
+    use super::fabric_command::{FabricEffect, prepare_fabric_command};
+
+    let root = PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_COMMAND_FIXTURES").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    for warm in [false, true] {
+        let prepared =
+            prepare_fabric_command(&root.join("bound_commands.jar"), cache.path()).unwrap();
+        assert_eq!(prepared.cache_hit, warm);
+        assert_eq!(prepared.identity.command, "boundvalue");
+        let FabricEffect::Message { message, result } = prepared.run(&[-6]).unwrap() else {
+            panic!("expected command feedback");
+        };
+        assert_eq!((&*message, result), ("Bound=-12", -2));
+    }
+    let rejected = tempfile::tempdir().unwrap();
+    let error = prepare_fabric_command(&root.join("receiver_command.jar"), rejected.path())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("receptor") && error.contains("bytecode @"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(rejected.path()).unwrap().count(), 0);
+}
+
+#[test]
+#[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
 fn compiles_command_registration_from_static_jar_helpers() {
     use super::fabric_command::{FabricEffect, prepare_fabric_command};
     use std::borrow::Cow;

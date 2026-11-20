@@ -616,6 +616,14 @@ El JAR de prueba declaró dos inicializadores comunes, uno dedicado y uno de cli
 
 Tras reabrir el mundo de Pumpkin, un cliente Fabric ejecutó los tres comandos y `/playtime`, y FreshGreeting emitió el saludo y la despedida.
 
+### Callbacks Fabric ligados a una instancia
+
+El compilador reconoce el receptor de una referencia de método en el registro de Brigadier y en `executes`. Verifica el bootstrap de `LambdaMetafactory`, la clase y la firma de destino. El registro solo puede capturar la instancia validada del inicializador. Para compilar el callback, conserva los offsets de las instrucciones y ajusta los locales para que el contexto ocupe la primera posición del modelo existente. Si el callback usa el receptor, informa del método y del offset antes de publicar un ELF.
+
+El JAR de prueba registra `/boundvalue` con referencias `this::register` y `this::run`. En Fabric 26.3 y Pumpkin, un cliente recibió `Bound=-12` y `Bound=36` para `-6` y `18`. Los retornos fueron `-2` y `22` en frío y tras reabrir. Pumpkin coexistió con SimpleJoinMessages y reutilizó ambos módulos nativos con `PATH` vacío y sin JVM. Una variante cuyo callback llama a un método del receptor se rechazó sin generar caché. [Generación de los JAR de prueba](../../tests/fixtures/fabric_commands.py)
+
+El JAR publicado de Saro’s Easy Fly supera la detección de la lambda de registro. Su callback delega en otro método de instancia pasando el dispatcher. Quedan esa delegación, los argumentos de texto y las operaciones sobre las capacidades de vuelo. [JAR publicado](https://modrinth.com/mod/saros-easy-fly/version/KpvwJ6cn)
+
 ### Registro de comandos Fabric mediante métodos auxiliares
 
 El compilador sigue llamadas estáticas `()V` desde los inicializadores y resuelve las clases en el mismo JAR. Las llamadas entre clases requieren un método público y las clases auxiliares deben carecer de `<clinit>`. El análisis admite 64 invocaciones por JAR contando los puntos de entrada. Las pruebas cubren el rechazo de recursión, efectos fuera del registro y clases ausentes.
