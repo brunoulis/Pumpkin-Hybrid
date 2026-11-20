@@ -2,6 +2,43 @@
 
 Cada hito se verifica y queda en un commit de `feature/compat-runtime`. El compilador, el runtime y sus adaptadores se desarrollan en este crate independiente. Pumpkin conserva la simulación y el estado del mundo.
 
+## Estado al cierre del 21 de noviembre de 2026
+
+Los porcentajes cuentan hitos verificados con el mismo peso y se redondean al entero más próximo. Cada fila de la tabla cuenta como un hito. El trabajo parcial cuenta como pendiente. La lista sirve para seguir las entregas del proyecto. La cobertura de cada JAR se consulta en la [matriz de compatibilidad](COMPATIBILITY.md).
+
+| Alcance | Progreso verificable | Criterio |
+| --- | --- | --- |
+| Mínimo del piloto Fabric 26.3 | **100 % (5 de 5)** | Filas de la 3 a la 7, con JAR publicados, acciones comprobadas y reinicio. |
+| Hoja de ruta del servidor híbrido | **54 % (7 de 13)** | Filas de la 1 a la 13. |
+| Aria Backrooms en Pumpkin | **25 % (2 de 8)** | Referencia Fabric con JAR íntegro y análisis de sus 275 archivos de avances y 659 criterios. Los seis hitos de ejecución del mod se detallan debajo. |
+
+| Hito | Estado y evidencia |
+| --- | --- |
+| 1. Arquitectura y referencias de comportamiento | Verificado. Crate de compatibilidad separado, copia aislada de Pumpkin y referencias con JVM para comparar resultados. [Arquitectura](ARCHITECTURE.md) · [Referencias](REFERENCE.md) |
+| 2. Primer módulo AOT | Verificado. Traducción automática de un método de Teleport Commands, comparación con Java y pruebas de caché fría, caliente y dañada. [AOT](AOT.md) |
+| 3. Perfil Fabric con Bukkit sin JVM | Verificado. Un cliente comprobó teletransporte, permisos y guardado al reiniciar. [Prueba](AOT.md#autorización-de-worldspawn-con-commandblocker) |
+| 4. Tres niveles de mods en la misma instancia | Verificado para la fusión de XP de Clumps, la olla de Farmer’s Delight y el circuito de Tech Reborn junto a un plugin. [Prueba](AOT.md#tres-mods-fabric-y-un-plugin-bukkit-en-pumpkin) |
+| 5. Mod que añade dimensiones | Verificado para entrada y guardado de The Dreaming Realm desde su JAR publicado. [Prueba](AOT.md#entrada-a-dreaming-desde-una-cama) |
+| 6. Mod que cambia bloques vanilla | Verificado para Bedrock to Obsidian en el Overworld y el Nether. [Prueba](AOT.md#bedrock-to-obsidian-desde-el-jar-publicado) |
+| 7. Instalación desde una carpeta vacía | Verificado en Linux x86-64. Se instalaron mods y plugins, se conectó un cliente y se restauró la partida con caché caliente. [Prueba](AOT.md#instalación-desde-el-paquete-linux) |
+| 8. Aria Backrooms íntegro en Pumpkin | Pendiente. Lectura del resto de recursos, registros de Filament, arranque, partida y comparación con Fabric. |
+| 9. Compilador y contratos de ejecución generales | Pendiente. Ampliar despacho, inicialización de clases, objetos, excepciones, bibliotecas, sincronización, reflexión, carga dinámica y transformaciones Mixin. Extender el corpus con JAR ajenos al perfil de demostración e invalidar la caché por dependencias, mappings, ABI y opciones. |
+| 10. Cobertura de los cargadores | Pendiente. Ampliar Fabric y llevar los pilotos de Forge y NeoForge a más mods, con sus dependencias, eventos y registros. El perfil selecciona un cargador de mods por instancia. |
+| 11. Cobertura de plugins Java | Pendiente. Extender Bukkit, Spigot y Paper por versión y API. Verificar ciclos de vida, comandos, permisos, eventos y persistencia con los perfiles de mods. |
+| 12. Rendimiento del producto | Pendiente. Hay mediciones del piloto. Faltan comparaciones reproducibles de memoria, CPU, MSPT y percentiles con más jugadores y perfiles equivalentes, junto al coste de compilación y de la caché. [Mediciones](PERFORMANCE.md) |
+| 13. Actualización y publicación | Pendiente. Verificar la serie de parches con una actualización de Pumpkin, automatizar las pruebas y publicación del paquete en CI y publicar la rama. El remoto HTTPS requiere credenciales. |
+
+Los seis hitos pendientes de Aria Backrooms, en orden de dependencia, son estos.
+
+1. Incorporar los tipos y etiquetas de daño, las funciones de ítems y el resto de recursos que rechaza el inventario del JAR.
+2. Registrar automáticamente ítems, bloques y decoraciones de Filament. Comprobar los identificadores, la representación que recibe el cliente y el guardado.
+3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia.
+4. Arrancar el JAR íntegro en Pumpkin sin JVM con sus dependencias resueltas.
+5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
+6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
+
+**Primer paso al retomar.** Leer `damage_type/` y `tags/damage_type/` desde el JAR y conectarlos al registro de daño que Pumpkin ya usa para datapacks. Reproducir en Fabric y Pumpkin los recursos originales `backrooms:sanity` y `backrooms:window`. Verificar que el cliente recibe sus IDs, que el daño se aplica sin empuje por la etiqueta `minecraft:no_knockback` y que el resultado se mantiene tras reiniciar con un plugin Bukkit sin JVM. Después, volver a ejecutar `check-content-aot` sobre el JAR íntegro y registrar el siguiente rechazo.
+
 ## 0. Evidencia y diseño
 
 - Consultados Graphify y el código de Pumpkin para verificar el tick, la carga de plugins, la API de eventos y los puntos de mutación del mundo.
@@ -127,6 +164,7 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 - Los avances al pisar un bloque consultan el apoyo del jugador y funcionan con IDs, listas y etiquetas. La prueba con losa inferior coincide con Fabric. El JAR íntegro de Aria Backrooms llega al filtro de bloque en la posición del jugador de `black_sludge.json`. [Pruebas](AOT.md#avances-al-pisar-un-bloque)
 - Los criterios de ubicación filtran por el bloque a la altura del jugador y por luminosidad. Fabric y Pumpkin coincidieron en siete avances, incluida la diferencia entre cielo diurno y nocturno. El JAR íntegro de Aria Backrooms llega al criterio de inventario sin filtro de objetos de `reset_repair_cost.json`. [Pruebas](AOT.md#avances-de-ubicación-por-bloque-y-luz)
 - Los avances pueden reaccionar a cualquier cambio de inventario y aplicar un filtro de bioma. Se verificó la concesión, la revocación desde una recompensa de ensayo y la persistencia al reiniciar. El JAR íntegro de Aria Backrooms llega al criterio de dormir en una cama. [Pruebas](AOT.md#avances-al-cambiar-el-inventario-sin-filtro-de-objetos)
+- Los avances al dormir y consumir un objeto se conectan a los eventos de Pumpkin. El lector supera todos los archivos de avances del JAR íntegro de Aria Backrooms y alcanza el tipo de daño personalizado `backrooms:sanity`. [Pruebas](AOT.md#avances-al-dormir-y-consumir-un-objeto)
 - Dos JAR originales sustituyeron cien recetas de fabricación de Minecraft. El cliente confirmó la fabricación desde el recetario y conservó los resultados al reiniciar. [Prueba comparativa](AOT.md#sustitución-de-recetas-de-fabricación-vanilla)
 - RockQoL usa etiquetas de ítems cargadas del JAR para fabricar y mostrar ingredientes. Coincidieron los materiales y el resultado del repetidor con Fabric. [Prueba comparativa](AOT.md#etiquetas-de-ítems-en-recetas-de-jars-fabric)
 - El JAR completo de Better Craftables añadió recetas de horno y alto horno. Coincidieron con Fabric el producto, los tiempos de cocción, el progreso guardado, la experiencia al recoger y la colocación desde el recetario. [Prueba comparativa](AOT.md#recetas-de-horno-desde-jars-fabric)
