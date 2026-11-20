@@ -1337,7 +1337,15 @@ Un cliente 26.3 recorrió `worlds:level_0.9` y `worlds:rooms/entry`, que compart
 
 En Fabric la reaparición usó `immediate_respawn`. En Pumpkin el cliente pulsó el botón de reaparición, porque el ajuste durante la partida dejó visible la pantalla de muerte en el ensayo.
 
-El inventario del JAR íntegro de Aria Backrooms supera `enter_check/level_0.9.json` y se detiene en el disparador `minecraft:player_hurt_entity` del avance `entities/attack_check/empress_deathmoth.json`. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario del JAR íntegro de Aria Backrooms supera `enter_check/level_0.9.json` y llega a los [avances de combate](#avances-al-dañar-entidades). [JAR y hash](../../worldgen-artifacts.lock)
+
+### Avances al dañar entidades
+
+El lector admite `minecraft:player_hurt_entity` con un filtro `minecraft:entity_properties` para la víctima (`this`). `minecraft:entity_type` acepta un ID, una lista de IDs o una etiqueta de entidades incorporada. Los filtros de daño aceptan `blocked` y valores exactos o rangos inclusivos para `dealt` y `taken`. El motor usa el tipo de la víctima y el daño del evento de combate. [Parche del host aislado](experiments/fabric-attack-advancements.patch)
+
+Un JAR de ensayo usó el formato del criterio de Aria Backrooms con entidades vanilla. En Fabric y Pumpkin 26.3, el daño sin jugador no concedió el avance y golpear a la oveja dejó pendiente el criterio del cerdo. Un golpe de 3 concedió el avance por tipo de víctima y dejó pendiente el filtro de daño. Un golpe de 5 al cerdo con armadura concedió el avance que requería `taken: 5`, con el valor previo a la reducción por armadura. El husk coincidió con `#minecraft:undead`. Tras reiniciar, se conservaron cuatro avances y su función de recompensa había incrementado el marcador una sola vez. Pumpkin reutilizó SimpleJoinMessages sin JVM.
+
+El inventario del JAR publicado de Aria Backrooms supera el criterio de ataque de `empress_deathmoth`. Se detiene en `minecraft:player_killed_entity` del avance `entities/basic_dunk.json`. La prueba de combate usa entidades vanilla. Queda cargar y ejercitar las entidades definidas para Filament por el JAR original. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Avances que desbloquean recetas desde JARs Fabric
 

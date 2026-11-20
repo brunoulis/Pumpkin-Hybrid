@@ -1,0 +1,130 @@
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -4171,9 +4171,11 @@
+                             is_blocked: true,
+                             is_projectile: damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_PROJECTILE),
+                             is_mace_smash: damage_type.has_tag(&tag::DamageType::MINECRAFT_MACE_SMASH),
+-                            damage: f64::from(pre_block_amount),
++                            damage: 0.0,
++                            original_damage: f64::from(pre_block_amount),
++                            victim_type: self.entity.entity_type.resource_name,
+                             direct_entity_type: source
+-                                .map(|s| s.get_entity().entity_type.resource_name.to_string()),
++                                .map(|s| s.get_entity().entity_type.resource_name),
+                         },
+                     );
+                 }
+@@ -4420,8 +4422,10 @@
+                     is_projectile: damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_PROJECTILE),
+                     is_mace_smash: damage_type.has_tag(&tag::DamageType::MINECRAFT_MACE_SMASH),
+                     damage: f64::from(amount),
++                    original_damage: f64::from(pre_block_amount),
++                    victim_type: self.entity.entity_type.resource_name,
+                     direct_entity_type: source
+-                        .map(|s| s.get_entity().entity_type.resource_name.to_string()),
++                        .map(|s| s.get_entity().entity_type.resource_name),
+                 },
+             );
+         }
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1223,6 +1223,7 @@
+     EntityHurtPlayer(DamagePredicate),
+     EntityKilledPlayer,
+     PlayerHurtEntity(DamagePredicate),
++    PlayerHurtEntityFiltered(&'static pumpkin_data::advancement_data::AttackCondition),
+     BredAnimals(BredAnimalsPredicate),
+     UsedEnderEye,
+     ItemUsedOnBlock(ItemUsedOnBlockPredicate),
+@@ -1497,6 +1498,7 @@
+                     max: None,
+                 }),
+             }),
++            AC::PlayerHurtEntityFiltered(condition) => Self::PlayerHurtEntityFiltered(condition),
+             AC::TargetHit(th) => Self::TargetHit(TargetHitPredicate {
+                 signal_strength: th.signal_strength.map(|sig| IntBounds {
+                     min: Some(i64::from(sig)),
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -46,7 +46,9 @@
+         is_projectile: bool,
+         is_mace_smash: bool,
+         damage: f64,
+-        direct_entity_type: Option<String>,
++        original_damage: f64,
++        victim_type: &'static str,
++        direct_entity_type: Option<&'static str>,
+     },
+     Bullseye,
+     CuredZombieVillager,
+@@ -462,6 +464,8 @@
+                 is_projectile,
+                 is_mace_smash,
+                 damage,
++                original_damage,
++                victim_type,
+                 direct_entity_type,
+             } => {
+                 self.trigger_criterion_event("minecraft:player_hurt_entity", |cond| match cond {
+@@ -469,9 +473,30 @@
+                         is_blocked,
+                         is_projectile,
+                         is_mace_smash,
+-                        Some(damage),
+-                        direct_entity_type.as_deref(),
++                        Some(if is_blocked && damage == 0.0 {
++                            original_damage
++                        } else {
++                            damage
++                        }),
++                        direct_entity_type,
+                     ),
++                    CriterionConditions::PlayerHurtEntityFiltered(condition) => {
++                        condition
++                            .blocked
++                            .is_none_or(|blocked| blocked == is_blocked)
++                            && condition
++                                .dealt
++                                .is_none_or(|bounds| bounds.matches(original_damage))
++                            && condition.taken.is_none_or(|bounds| bounds.matches(damage))
++                            && (condition.entity_types.is_empty()
++                                || condition.entity_types.iter().any(|expected| {
++                                    predicate::matches_tag_or_id(
++                                        pumpkin_data::tag::RegistryKey::EntityType,
++                                        expected,
++                                        victim_type,
++                                    )
++                                }))
++                    }
+                     CriterionConditions::Custom { .. } => true,
+                     _ => false,
+                 });
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -266,6 +266,7 @@
+     UsedTotem(ItemCondition),
+     EntityHurtPlayer(DamageCondition),
+     PlayerHurtEntity(DamageCondition),
++    PlayerHurtEntityFiltered(&'static AttackCondition),
+     TargetHit(TargetHitCondition),
+     ConstructBeacon(BeaconCondition),
+     AllayDropItemOnBlock(&'static ItemUsedOnBlockCondition),
+@@ -439,6 +440,14 @@
+ }
+
+ #[derive(Clone, Copy, Debug, PartialEq, Default)]
++pub struct AttackCondition {
++    pub entity_types: &'static [&'static str],
++    pub blocked: Option<bool>,
++    pub dealt: Option<DoubleBounds>,
++    pub taken: Option<DoubleBounds>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Default)]
+ pub struct TargetHitCondition {
+     pub signal_strength: Option<i32>,
+     pub distance_min: Option<f64>,

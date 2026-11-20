@@ -5,7 +5,7 @@ use pumpkin_data::{
     Advancement,
     advancement_data::{
         AdvancementCondition, AdvancementCriterion, AdvancementDisplay, AdvancementReward,
-        FrameType, InventoryChangedCondition, ItemCondition, LocationCondition,
+        AttackCondition, FrameType, InventoryChangedCondition, ItemCondition, LocationCondition,
         install_advancements,
     },
     item::Item,
@@ -92,6 +92,28 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                     to: conditions.to.map(|id| &*id.leak()),
                 },
             ),
+            FabricCriterion::PlayerHurtEntity { conditions } => {
+                let blocked = conditions.damage.blocked;
+                let [dealt, taken] = conditions.damage.bounds();
+                let entity_types: Vec<&'static str> = conditions
+                    .entity
+                    .and_then(|entity| entity.into_types())
+                    .into_iter()
+                    .flat_map(|types| types.into_names())
+                    .map(|id| &*id.leak())
+                    .collect();
+                (
+                    "minecraft:player_hurt_entity",
+                    AdvancementCondition::PlayerHurtEntityFiltered(Box::leak(Box::new(
+                        AttackCondition {
+                            entity_types: entity_types.leak(),
+                            blocked,
+                            dealt,
+                            taken,
+                        },
+                    ))),
+                )
+            }
             FabricCriterion::InventoryChanged { conditions } => {
                 let mut custom_data = Vec::new();
                 let items: Vec<_> = conditions

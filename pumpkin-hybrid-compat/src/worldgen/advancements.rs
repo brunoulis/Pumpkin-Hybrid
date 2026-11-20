@@ -78,6 +78,11 @@ pub enum Criterion {
         #[serde(default)]
         conditions: DimensionChangeConditions,
     },
+    #[serde(rename = "minecraft:player_hurt_entity", alias = "player_hurt_entity")]
+    PlayerHurtEntity {
+        #[serde(default)]
+        conditions: AttackConditions,
+    },
     #[serde(rename = "minecraft:impossible", alias = "impossible")]
     Impossible {},
     #[serde(rename = "minecraft:tick", alias = "tick")]
@@ -153,6 +158,81 @@ pub struct RecipeConditions {
 pub struct DimensionChangeConditions {
     pub from: Option<String>,
     pub to: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttackConditions {
+    pub entity: Option<AttackEntity>,
+    #[serde(default)]
+    pub damage: AttackDamage,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttackEntity {
+    #[serde(rename = "type")]
+    _kind: AttackEntityContextKind,
+    #[serde(rename = "entity")]
+    _subject: AttackEntitySubject,
+    predicate: AttackEntityPredicate,
+}
+
+impl AttackEntity {
+    pub fn into_types(self) -> Option<ResourceIds> {
+        self.predicate.entity_type
+    }
+
+    fn valid(&self) -> bool {
+        match &self.predicate.entity_type {
+            None => true,
+            Some(ResourceIds::One(id)) => valid_resource_id(id.strip_prefix('#').unwrap_or(id)),
+            Some(ResourceIds::Many(ids)) => {
+                !ids.is_empty() && ids.iter().all(|id| valid_resource_id(id))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+enum AttackEntityContextKind {
+    #[serde(rename = "minecraft:entity_properties", alias = "entity_properties")]
+    EntityProperties,
+}
+
+#[derive(Deserialize)]
+enum AttackEntitySubject {
+    #[serde(rename = "this")]
+    This,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttackEntityPredicate {
+    #[serde(rename = "minecraft:entity_type")]
+    entity_type: Option<ResourceIds>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttackDamage {
+    pub blocked: Option<bool>,
+    dealt: Option<Coordinate>,
+    taken: Option<Coordinate>,
+}
+
+impl AttackDamage {
+    pub fn bounds(self) -> [Option<DoubleBounds>; 2] {
+        [self.dealt, self.taken]
+            .map(|range| range.map(|value| DoubleBounds::from_bounds(value.bounds())))
+    }
+
+    fn valid(&self) -> bool {
+        [&self.dealt, &self.taken]
+            .into_iter()
+            .flatten()
+            .all(|value| !value.bounds().are_swapped())
+    }
 }
 
 #[derive(Deserialize)]
@@ -363,6 +443,15 @@ impl FabricAdvancement {
                         format!("criteria.{name}: dimensión de origen o destino inválida").into(),
                     );
                 }
+                Criterion::PlayerHurtEntity { conditions }
+                    if !conditions.damage.valid()
+                        || conditions
+                            .entity
+                            .as_ref()
+                            .is_some_and(|entity| !entity.valid()) =>
+                {
+                    return Err(format!("criteria.{name}: entidad o rango de daño inválido").into());
+                }
                 Criterion::RecipeUnlocked { conditions }
                     if conditions.recipes.names().is_empty()
                         || !conditions
@@ -383,6 +472,30 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_player_hurt_entity_criteria() {
+        let fixture = r#"{"criteria":{"hit":{"trigger":"minecraft:player_hurt_entity",
+          "conditions":{"entity":{"entity":"this","type":"minecraft:entity_properties",
+            "predicate":{"minecraft:entity_type":"backrooms:empress_deathmoth"}},
+            "damage":{"blocked":false,"dealt":{"min":2.5},"taken":3}}}}}"#;
+        let advancement: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        advancement.validate().unwrap();
+        let invalid_type = fixture.replace("backrooms:empress_deathmoth", "backrooms:Invalid");
+        let invalid_range = fixture.replace(r#"{"min":2.5}"#, r#"{"min":2.5,"max":2}"#);
+        for invalid in [invalid_type, invalid_range] {
+            let advancement: FabricAdvancement = serde_json::from_str(&invalid).unwrap();
+            assert!(
+                advancement
+                    .validate()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("criteria.hit")
+            );
+        }
+        let wrong_subject = fixture.replace(r#""entity":"this""#, r#""entity":"attacker""#);
+        assert!(serde_json::from_str::<FabricAdvancement>(&wrong_subject).is_err());
+    }
 
     #[test]
     fn validates_dimension_change_criteria() {
