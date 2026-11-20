@@ -4,14 +4,14 @@ mod dependencies;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{self, Read, Seek},
+    io,
     path::{Path, PathBuf},
 };
 
 use pumpkin_hybrid_compat::{
     Result,
     aot::{fabric_command::inspect_fabric_commands, inspect_bukkit},
-    jar_reader::JarReader,
+    jar_reader::{JarReader, read_fabric_metadata},
     worldgen::{BuiltinCarver, FunctionPack, NoiseRegistry, fabric_worldgen},
 };
 use serde::Deserialize;
@@ -848,7 +848,7 @@ struct FabricIdentity {
 fn describe_mod(path: &Path) -> Result<String> {
     let mut archive = ZipArchive::new(JarReader::open(path)?)?;
     if archive.file_names().any(|name| name == "fabric.mod.json") {
-        let identity: FabricIdentity = serde_json::from_slice(&read_metadata(&mut archive)?)?;
+        let identity: FabricIdentity = read_fabric_metadata(&mut archive)?;
         return Ok(format!(
             "mod Fabric {:?} (versión {:?})",
             identity.id, identity.version
@@ -867,17 +867,6 @@ fn describe_mod(path: &Path) -> Result<String> {
         return Ok("JAR de Forge".into());
     }
     Ok("JAR sin metadatos Fabric, NeoForge o Forge".into())
-}
-
-fn read_metadata(archive: &mut ZipArchive<impl Read + Seek>) -> Result<Vec<u8>> {
-    let entry = archive.by_name("fabric.mod.json")?;
-    const LIMIT: u64 = 128 * 1024;
-    let mut bytes = Vec::new();
-    entry.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err("fabric.mod.json excede 128 KiB".into());
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -1389,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn discovers_a_fabric_jar_with_block_tags() {
+    fn discovers_a_fabric_jar_with_block_tags_and_a_utf8_bom() {
         let scratch = tempfile::tempdir().unwrap();
         let mods = scratch.path().join("mods");
         fs::create_dir(&mods).unwrap();
@@ -1398,7 +1387,7 @@ mod tests {
         for (path, data) in [
             (
                 "fabric.mod.json",
-                r#"{"schemaVersion":1,"id":"regional_stone","version":"1.0","depends":{"minecraft":"26.3"}}"#,
+                "\u{feff}{\"schemaVersion\":1,\"id\":\"regional_stone\",\"version\":\"1.0\",\"depends\":{\"minecraft\":\"26.3\"}}",
             ),
             (
                 "data/minecraft/tags/block/base_stone_overworld.json",

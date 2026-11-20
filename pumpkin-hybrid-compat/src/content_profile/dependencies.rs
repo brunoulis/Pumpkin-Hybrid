@@ -4,12 +4,15 @@ use std::{
     path::Path,
 };
 
-use pumpkin_hybrid_compat::{Result, jar_reader::JarReader};
+use pumpkin_hybrid_compat::{
+    Result,
+    jar_reader::{JarReader, read_fabric_metadata},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-use super::{PROFILE, read_metadata};
+use super::PROFILE;
 
 mod version;
 
@@ -185,9 +188,8 @@ fn collect(
     const MAX_NESTED_SIZE: u64 = 32 * 1024 * 1024;
     let depth = embedded.as_ref().map_or(0, |jar| jar.depth);
 
-    let mut module: Mod = read_metadata(&mut archive)
-        .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
-        .map_err(|error| format!("{PROFILE}: {source}!/fabric.mod.json: {error}"))?;
+    let mut module: Mod = read_fabric_metadata(&mut archive)
+        .map_err(|error| format!("{PROFILE}: {source}: {error}"))?;
     if module.schema_version != 1 {
         return Err(format!("{PROFILE}: {source}: schemaVersion Fabric fuera del perfil").into());
     }

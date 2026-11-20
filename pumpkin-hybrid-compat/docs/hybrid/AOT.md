@@ -1446,6 +1446,14 @@ python3 benchmarks/join_play_time.py \
 
 La plantilla Fabric aporta el lanzador, las bibliotecas y el `eula.txt` de la prueba local. El script crea un directorio nuevo, descarga los JAR fijados y verifica sus SHA-256 antes de abrir la partida.
 
+### Coords & Days desde el JAR publicado
+
+El inventario y el host leen `fabric.mod.json` con o sin la marca UTF-8 inicial. Los comandos de texto resuelven `nbt` con una fuente `storage` usando el mismo analizador de rutas que `/data`. Con `interpret: true` decodifican el valor NBT como un componente de texto. Esta ruta se comparte entre `/title` y `/tellraw`, con un límite de 65.536 consultas de almacenamiento por destinatario durante la resolución. [Parche del host aislado](experiments/fabric-storage-components.patch)
+
+Se cargó Coords & Days 1.1.0+26.X desde su JAR publicado. Con el tiempo fijado en 72019 ticks y el cliente en `(-12.4, 80, 36.9)`, Fabric 26.3 y Pumpkin enviaron `Block: -13 80 36` y `Day #3` en la barra de acción, con los mismos siete caracteres de espaciado. Coincidieron al arrancar y después de reabrir el mundo. Pumpkin cargó SimpleJoinMessages y reutilizó su módulo nativo con `PATH` vacío y sin JVM. Se comparó el contenido de los paquetes del cliente. Queda verificar la visualización con los shaders del JAR. [JAR publicado y SHA-256](../../worldgen-artifacts.lock)
+
+Una prueba de `/tellraw` comparó el texto recibido con dos cadenas de una lista y un separador dado por el comando. Coincidieron las salidas de los modos rico, plano e interpretado. La comparación se limitó a texto plano. Quedan la paridad de estilos y de formato de NBT complejo, el comportamiento ante rutas inválidas o almacenamiento ausente y las fuentes de entidades y bloques.
+
 ## Generación automática de portales de retorno
 
 El host aislado incorpora `execute store result score` y `execute store success score` a partir de la propuesta de Pumpkin #3987. En Fabric 26.3 y Pumpkin se verificaron el resultado negativo, el cero exitoso, el fallo, dos destinos encadenados y una condición que omite el comando. Un objetivo creado en el Overworld se pudo leer y actualizar desde el End. Una condición terminal `if loaded` falsa guardó cero en ambos servidores. El marcador del host es común a todas las dimensiones del servidor. [Propuesta de Pumpkin](https://github.com/Pumpkin-MC/Pumpkin/pull/3987) · [Parche de comandos](experiments/fabric-execute-store-score.patch) · [Parche del marcador compartido](experiments/fabric-shared-scoreboard.patch)

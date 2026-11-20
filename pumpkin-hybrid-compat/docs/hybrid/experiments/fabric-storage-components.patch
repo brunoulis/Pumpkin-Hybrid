@@ -1,0 +1,349 @@
+diff --git a/crates/pumpkin-command/src/argument_types/nbt_path.rs b/crates/pumpkin-command/src/argument_types/nbt_path.rs
+--- a/crates/pumpkin-command/src/argument_types/nbt_path.rs
++++ b/crates/pumpkin-command/src/argument_types/nbt_path.rs
+@@ -425,16 +425,23 @@
+
+     /// Gets matching tags from the given root tag.
+     pub fn get(&self, tag: &NbtTag) -> Result<Vec<NbtTag>, CommandSyntaxError> {
+-        let mut current = vec![tag.clone()];
++        let mut current = Vec::new();
+         for (i, node) in self.nodes.iter().enumerate() {
+             let mut next = Vec::new();
+-            for parent in &current {
+-                node.get_tag(parent, &mut next);
++            if i == 0 {
++                node.get_tag(tag, &mut next);
++            } else {
++                for parent in &current {
++                    node.get_tag(parent, &mut next);
++                }
+             }
+             if next.is_empty() {
+                 return Err(self.create_not_found_exception(i));
+             }
+             current = next;
++        }
++        if self.nodes.is_empty() {
++            current.push(tag.clone());
+         }
+         Ok(current)
+     }
+diff --git a/crates/pumpkin-core/src/command/commands/mod.rs b/crates/pumpkin-core/src/command/commands/mod.rs
+--- a/crates/pumpkin-core/src/command/commands/mod.rs
++++ b/crates/pumpkin-core/src/command/commands/mod.rs
+@@ -16,7 +16,7 @@
+ mod clone;
+ mod compute;
+ mod damage;
+-mod data;
++pub(super) mod data;
+ mod datapack;
+ mod debug;
+ pub mod defaultgamemode;
+diff --git a/crates/pumpkin-core/src/command/score_text.rs b/crates/pumpkin-core/src/command/score_text.rs
+--- a/crates/pumpkin-core/src/command/score_text.rs
++++ b/crates/pumpkin-core/src/command/score_text.rs
+@@ -1,4 +1,6 @@
++use pumpkin_nbt::tag::NbtTag;
+ use pumpkin_protocol::NumberFormat;
++use pumpkin_util::identifier::Identifier;
+ use pumpkin_util::text::{
+     ScoreContent, TextComponent, TextComponentBase, TextContent, hover::HoverEvent,
+ };
+@@ -6,16 +8,19 @@
+ use super::{
+     CommandSource,
+     argument_types::{
+-        entity::NOT_SINGLE_ENTITY_ERROR_TYPE, entity_selector::parser::EntitySelectorParser,
++        argument_type::ArgumentType, entity::NOT_SINGLE_ENTITY_ERROR_TYPE,
++        entity_selector::parser::EntitySelectorParser, nbt_path::NbtPathArgumentType,
+     },
+     errors::command_syntax_error::CommandSyntaxError,
+     string_reader::StringReader,
+ };
+ use crate::entity::EntityBase;
+
++const MAX_STORAGE_COMPONENTS: usize = 65_536;
++
+ pub(super) fn needs_resolution(component: &TextComponentBase) -> bool {
+     match &*component.content {
+-        TextContent::Score { .. } => return true,
++        TextContent::Score { .. } | TextContent::StorageNbt { .. } => return true,
+         TextContent::Translate { with, .. } | TextContent::Custom { with, .. }
+             if with.iter().any(needs_resolution) =>
+         {
+@@ -33,7 +38,8 @@
+     source: &CommandSource,
+     recipient: &dyn EntityBase,
+ ) -> Result<TextComponent, CommandSyntaxError> {
+-    resolve_node(&mut component.0, source, recipient, 0)?;
++    let mut storage_budget = MAX_STORAGE_COMPONENTS;
++    resolve_node(&mut component.0, source, recipient, 0, &mut storage_budget)?;
+     Ok(component)
+ }
+
+@@ -42,33 +48,119 @@
+     source: &CommandSource,
+     recipient: &dyn EntityBase,
+     depth: u8,
++    storage_budget: &mut usize,
+ ) -> Result<(), CommandSyntaxError> {
+     if depth > 100 {
+         return Ok(());
+     }
+     for child in &mut node.extra {
+-        resolve_node(child, source, recipient, depth + 1)?;
++        resolve_node(child, source, recipient, depth + 1, storage_budget)?;
+     }
+     if let Some(HoverEvent::ShowText { value }) = &mut node.style.hover_event {
+         for child in value {
+-            resolve_node(child, source, recipient, depth + 1)?;
+-        }
+-    }
+-    match &mut *node.content {
+-        TextContent::Score { score } => {
+-            let mut value = score_text(score, source, recipient)?.0;
+-            *value.style = std::mem::take(&mut *node.style).over(*value.style);
+-            value.extra.append(&mut node.extra);
+-            *node = value;
++            resolve_node(child, source, recipient, depth + 1, storage_budget)?;
++        }
++    }
++    let resolved = match &mut *node.content {
++        TextContent::Score { score } => Some(score_text(score, source, recipient)?),
++        TextContent::StorageNbt {
++            nbt,
++            storage,
++            interpret,
++            plain,
++            separator,
++        } => {
++            let mode = (interpret.unwrap_or_default(), plain.unwrap_or_default());
++            if *storage_budget == 0 || mode == (true, true) {
++                Some(TextComponent::empty())
++            } else {
++                *storage_budget -= 1;
++                let tags = storage_tags(source, storage, nbt);
++                let mut separator = separator
++                    .as_deref()
++                    .cloned()
++                    .unwrap_or_else(|| TextComponent::text(", "));
++                resolve_node(
++                    &mut separator.0,
++                    source,
++                    recipient,
++                    depth + 1,
++                    storage_budget,
++                )?;
++                let mut result: Option<TextComponent> = None;
++                for tag in tags {
++                    let value = match mode {
++                        (true, false) => {
++                            let Ok(mut text) = TextComponent::try_from_nbt(&tag) else {
++                                continue;
++                            };
++                            if resolve_node(
++                                &mut text.0,
++                                source,
++                                recipient,
++                                depth + 1,
++                                storage_budget,
++                            )
++                            .is_err()
++                            {
++                                continue;
++                            }
++                            text
++                        }
++                        (false, true) => TextComponent::text(tag.to_string()),
++                        (false, false) => super::commands::data::snbt_colorful_display(&tag, 0),
++                        (true, true) => break,
++                    };
++                    if let Some(result) = result.as_mut() {
++                        result.0.extra.push(separator.0.clone());
++                        result.0.extra.push(value.0);
++                    } else {
++                        result = Some(value);
++                    }
++                }
++                Some(result.unwrap_or_else(TextComponent::empty))
++            }
+         }
+         TextContent::Translate { with, .. } | TextContent::Custom { with, .. } => {
+             for child in with {
+-                resolve_node(child, source, recipient, depth + 1)?;
++                resolve_node(child, source, recipient, depth + 1, storage_budget)?;
+             }
+-        }
+-        _ => {}
++            None
++        }
++        _ => None,
++    };
++    if let Some(text) = resolved {
++        let mut value = text.0;
++        *value.style = std::mem::take(&mut *node.style).over(*value.style);
++        value.extra.append(&mut node.extra);
++        *node = value;
+     }
+     Ok(())
++}
++
++fn storage_tags(source: &CommandSource, storage: &str, path: &str) -> Vec<NbtTag> {
++    let (Some(server), Ok(storage)) = (source.server.as_ref(), Identifier::parse(storage)) else {
++        return Vec::new();
++    };
++    let mut reader = StringReader::new(path);
++    let Ok(path) = <NbtPathArgumentType as ArgumentType<CommandSource>>::parse(
++        &NbtPathArgumentType,
++        &mut reader,
++    ) else {
++        return Vec::new();
++    };
++    if !reader.remaining_part().is_empty() {
++        return Vec::new();
++    }
++    let storage = server
++        .command_storage
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++        .get(&storage.to_string())
++        .cloned();
++    storage
++        .and_then(|tag| path.get(&NbtTag::Compound(tag)).ok())
++        .unwrap_or_default()
+ }
+
+ fn score_text(
+diff --git a/crates/pumpkin-util/src/text/legacy.rs b/crates/pumpkin-util/src/text/legacy.rs
+--- a/crates/pumpkin-util/src/text/legacy.rs
++++ b/crates/pumpkin-util/src/text/legacy.rs
+@@ -278,7 +278,7 @@
+                 ));
+             }
+             TextContent::EntityNames { selector, .. } => text.push_str(selector),
+-            TextContent::Score { .. } => {}
++            TextContent::Score { .. } | TextContent::StorageNbt { .. } => {}
+             TextContent::Keybind { keybind } => text.push_str(keybind),
+             TextContent::Custom { key, with, .. } => {
+                 text.push_str(&get_translation_text(key.clone(), locale, with.clone()));
+diff --git a/crates/pumpkin-util/src/text/mod.rs b/crates/pumpkin-util/src/text/mod.rs
+--- a/crates/pumpkin-util/src/text/mod.rs
++++ b/crates/pumpkin-util/src/text/mod.rs
+@@ -99,6 +99,25 @@
+                 value.put_string("objective", score.objective.clone());
+                 compound.put_compound("score", value);
+             }
++            TextContent::StorageNbt {
++                nbt,
++                storage,
++                interpret,
++                plain,
++                separator,
++            } => {
++                compound.put_string("nbt", nbt.clone());
++                compound.put_string("storage", storage.clone());
++                if let Some(interpret) = interpret {
++                    compound.put_bool("interpret", *interpret);
++                }
++                if let Some(plain) = plain {
++                    compound.put_bool("plain", *plain);
++                }
++                if let Some(separator) = separator {
++                    compound.put("separator", separator.0.to_nbt_tag_for_version(version));
++                }
++            }
+             TextContent::EntityNames {
+                 selector,
+                 separator,
+@@ -457,6 +476,28 @@
+             }
+             TextContent::Score { score } => {
+                 map.insert("score".to_owned(), serde_json::json!(score));
++            }
++            TextContent::StorageNbt {
++                nbt,
++                storage,
++                interpret,
++                plain,
++                separator,
++            } => {
++                map.insert("nbt".to_owned(), serde_json::json!(nbt));
++                map.insert("storage".to_owned(), serde_json::json!(storage));
++                if let Some(interpret) = interpret {
++                    map.insert("interpret".to_owned(), serde_json::json!(interpret));
++                }
++                if let Some(plain) = plain {
++                    map.insert("plain".to_owned(), serde_json::json!(plain));
++                }
++                if let Some(separator) = separator {
++                    map.insert(
++                        "separator".to_owned(),
++                        separator.0.to_json_value_for_version(version),
++                    );
++                }
+             }
+             TextContent::EntityNames {
+                 selector,
+@@ -1010,7 +1051,7 @@
+                 selector,
+                 separator: _,
+             } => selector.into_owned(),
+-            TextContent::Score { .. } => String::new(),
++            TextContent::Score { .. } | TextContent::StorageNbt { .. } => String::new(),
+             TextContent::Keybind { keybind } => keybind.into_owned(),
+             TextContent::Custom { key, with, .. } => translation_to_pretty(key, Locale::EnUs, with),
+             TextContent::PlayerSprite { ref profile, .. } => profile
+@@ -1065,7 +1106,7 @@
+                 let _ = write!(text, "%{key}");
+             }
+             TextContent::EntityNames { selector, .. } => text.push_str(selector),
+-            TextContent::Score { .. } => {}
++            TextContent::Score { .. } | TextContent::StorageNbt { .. } => {}
+             TextContent::Keybind { keybind } => text.push_str(keybind),
+             TextContent::Custom { key, .. } => {
+                 let _ = write!(text, "%{key}");
+@@ -1131,7 +1172,7 @@
+                 text.push_str(&get_translation_text(key.to_string(), locale, with.clone()));
+             }
+             TextContent::EntityNames { selector, .. } => text.push_str(selector),
+-            TextContent::Score { .. } => {}
++            TextContent::Score { .. } | TextContent::StorageNbt { .. } => {}
+             TextContent::Keybind { keybind } => text.push_str(keybind),
+             TextContent::Custom { key, with, .. } => {
+                 text.push_str(&get_translation_text(key.clone(), locale, with.clone()));
+@@ -1177,7 +1218,7 @@
+                 selector,
+                 separator: _,
+             } => selector.into_owned(),
+-            TextContent::Score { .. } => String::new(),
++            TextContent::Score { .. } | TextContent::StorageNbt { .. } => String::new(),
+             TextContent::Keybind { keybind } => keybind.into_owned(),
+             TextContent::Custom { key, with, .. } => get_translation_text(key, locale, with),
+             TextContent::PlayerSprite { profile, .. } => profile
+@@ -2165,6 +2206,25 @@
+     },
+     /// A scoreboard value resolved by the command source.
+     Score { score: ScoreContent },
++    /// Text resolved from a path in Minecraft command storage.
++    StorageNbt {
++        nbt: String,
++        storage: String,
++        #[serde(
++            default,
++            skip_serializing_if = "Option::is_none",
++            deserialize_with = "short_form::flag"
++        )]
++        interpret: Option<bool>,
++        #[serde(
++            default,
++            skip_serializing_if = "Option::is_none",
++            deserialize_with = "short_form::flag"
++        )]
++        plain: Option<bool>,
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        separator: Option<Box<TextComponent>>,
++    },
+     /// Displays the name of one or more entities found by a selector.
+     EntityNames {
+         /// The entity selector string (e.g., "@e[type=pig]").

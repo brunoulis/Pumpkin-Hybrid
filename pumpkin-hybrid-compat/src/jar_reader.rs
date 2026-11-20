@@ -4,6 +4,21 @@ use std::{
     path::Path,
 };
 
+/// Reads the Fabric descriptor for inventory and runtime validation.
+pub fn read_fabric_metadata<T: serde::de::DeserializeOwned>(
+    archive: &mut zip::ZipArchive<impl Read + Seek>,
+) -> crate::Result<T> {
+    const LIMIT: u64 = 128 * 1024;
+    let entry = archive.by_name("fabric.mod.json")?;
+    let mut bytes = Vec::new();
+    entry.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("fabric.mod.json excede 128 KiB".into());
+    }
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    serde_json::from_slice(json).map_err(|error| format!("fabric.mod.json: {error}").into())
+}
+
 /// Buffered JAR reads that retain read-ahead across seeks within the buffer.
 pub struct JarReader {
     reader: BufReader<File>,

@@ -37,3 +37,28 @@ fn command_argument_accepts_snbt_score_components() {
     assert_eq!(score.objective, "time");
     assert!(reader.remaining_part().is_empty());
 }
+
+#[test]
+fn storage_component_preserves_interpretation_and_separator_in_nbt() {
+    let component: TextComponent = serde_json::from_str(
+        r#"{"nbt":"pad.coords","storage":"example:text","interpret":true,"separator":{"text":" | "}}"#,
+    )
+    .unwrap();
+    let TextContent::StorageNbt {
+        nbt,
+        storage,
+        interpret,
+        separator,
+        ..
+    } = &*component.0.content
+    else {
+        panic!("expected a storage component");
+    };
+    assert_eq!(nbt, "pad.coords");
+    assert_eq!(storage, "example:text");
+    assert_eq!(*interpret, Some(true));
+    assert!(separator.is_some());
+    let tag =
+        component.to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3);
+    assert_eq!(TextComponent::try_from_nbt(&tag).unwrap(), component);
+}

@@ -19,7 +19,10 @@ use super::{
 use super::{FabricAdvancement, FabricStructureSet};
 use crate::aot::fabric_command::{FabricCommand, inspect_entrypoints};
 use crate::checksum::digest;
-use crate::{Result, jar_reader::JarReader};
+use crate::{
+    Result,
+    jar_reader::{JarReader, read_fabric_metadata},
+};
 use pumpkin_nbt::nbt_compress::read_gzip_compound_tag;
 use pumpkin_util::{HeightMap, math::int_provider::IntProvider};
 use serde::Deserialize;
@@ -677,7 +680,7 @@ pub(crate) fn read_fabric_worldgen(
         return Ok(None);
     }
 
-    let metadata: Value = read_json(archive, "fabric.mod.json")?;
+    let metadata: Value = read_fabric_metadata(archive)?;
     for field in ["jars", "languageAdapters", "accessWidener", "classTweaker"] {
         if metadata.get(field).is_some_and(|value| {
             !value.as_array().is_some_and(Vec::is_empty)

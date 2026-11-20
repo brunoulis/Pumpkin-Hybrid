@@ -4,7 +4,10 @@ use super::{
     integer::{IntProgram, int_literal},
     native, prepare_cached,
 };
-use crate::{Result, jar_reader::JarReader};
+use crate::{
+    Result,
+    jar_reader::{JarReader, read_fabric_metadata},
+};
 use cafebabe::{
     ClassAccessFlags, ClassFile, FieldAccessFlags, MethodAccessFlags,
     attributes::{AttributeData, CodeData},
@@ -394,11 +397,7 @@ fn read(file: impl Read + Seek) -> Result<Option<Vec<Translation>>> {
     if archive.index_for_name("fabric.mod.json").is_none() {
         return Ok(None);
     }
-    let metadata: Value = serde_json::from_slice(&bytecode::read_entry(
-        &mut archive,
-        "fabric.mod.json",
-        128 * 1024,
-    )?)?;
+    let metadata: Value = read_fabric_metadata(&mut archive)?;
     let commands = read_entrypoints(&mut archive, &metadata)?;
     if commands.is_some()
         && archive.file_names().any(|path| {

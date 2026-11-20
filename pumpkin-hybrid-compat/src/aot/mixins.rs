@@ -1,5 +1,5 @@
 use super::bytecode;
-use crate::Result;
+use crate::{Result, jar_reader::read_fabric_metadata};
 use cafebabe::{
     ClassFile,
     attributes::{AnnotationElementValue, AttributeData},
@@ -92,7 +92,7 @@ pub(super) fn fabric_server_configs(
     version: &str,
     minecraft: &str,
 ) -> Result<Vec<ServerConfig>> {
-    let meta: Metadata = read_json(archive, FABRIC_METADATA)?;
+    let meta: Metadata = read_fabric_metadata(archive)?;
     if meta.schema_version != 1 || meta.id != id || meta.version != version {
         return Err(
             format!("{FABRIC_METADATA}: se esperaba {id} {version} con schemaVersion 1").into(),
