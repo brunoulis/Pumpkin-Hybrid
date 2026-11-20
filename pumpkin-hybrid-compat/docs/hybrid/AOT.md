@@ -1097,6 +1097,14 @@ Se empaquetaron sin editar la etiqueta de inicio original de Nullscape y sus fun
 
 Dos JARs adicionales verificaron el orden de las funciones de carga, la continuación de un comando y una etiqueta de tick que referencia una etiqueta de otro JAR. Los ticks siguieron incrementando el marcador después de `/reload`. Una llamada recursiva quedó limitada y el servidor siguió respondiendo. FreshGreeting se cargó desde su caché nativa, con `PATH` vacío y sin JVM.
 
+### Funciones grandes de The Dreaming Realm
+
+El lector admite hasta 128 KiB descomprimidos por archivo `.mcfunction`. Las pruebas cubren el límite exacto, el rechazo de un byte adicional y el límite de 16 KiB de las etiquetas de funciones JSON.
+
+Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR publicado de The Dreaming Realm 1.4.1 a un JAR de prueba. Sus cuerpos ocupan 32.419 y 97.214 bytes. Fabric 26.3 y Pumpkin ejecutaron ambas funciones y crearon 19 entidades `block_display` y 145 `item_display`. Las dos raíces conservaron uno y cuatro pasajeros directos, respectivamente. Ambos servidores recuperaron los recuentos y las monturas tras reiniciar. Pumpkin reutilizó el módulo de SimpleJoinMessages con `PATH` vacío y sin JVM. [JAR publicado](https://modrinth.com/datapack/the-dreaming-realm/version/E84jRMEZ)
+
+El inventario del JAR completo supera ahora la lectura de sus funciones largas y se detiene en `data/dream_shelter/loot_table/chests/treasure.json`. La prueba de las dos funciones aisladas cubre sus entidades y su persistencia. El arranque de la dimensión completa sigue pendiente.
+
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
 Un JAR de datos puede aportar una definición admitida para un bioma existente de `minecraft`. El [registro del host aislado](experiments/fabric-biome-replacements.patch) aplica la definición en el ID original, sincroniza su NBT con el cliente y calcula el orden de generación con sus nuevos elementos. Los biomas añadidos por mods siguen usando los IDs posteriores a los vanilla. El host rechaza los nombres vanilla desconocidos y los ciclos en el orden de generación antes de abrir el mundo.

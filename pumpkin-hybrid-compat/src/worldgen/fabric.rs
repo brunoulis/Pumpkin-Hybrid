@@ -13,7 +13,7 @@ use super::tags::{
     worldgen_resource_name,
 };
 use super::{
-    Definition, DimensionDefinition, overlays::active_directories, read_json, read_resource,
+    Definition, DimensionDefinition, overlays::active_directories, read_json,
     read_resource_with_limit,
 };
 use super::{FabricAdvancement, FabricStructureSet};
@@ -33,6 +33,7 @@ use zip::ZipArchive;
 const PLACED_FEATURE_PREFIX: &str = "worldgen/placed_feature/";
 const FEATURE_PREFIX: &str = "worldgen/feature/";
 const BLOCK_LOOT_PREFIX: &str = "loot_table/blocks/";
+const FUNCTION_LIMIT: u64 = 128 * 1024;
 const STRUCTURE_TEMPLATE_LIMIT: u64 = 16 * 1024 * 1024;
 const FEATURE_LIMIT: u64 = 64 * 1024;
 const NOISE_SETTINGS_LIMIT: u64 = 64 * 1024;
@@ -49,6 +50,54 @@ fn read_feature_json(
 mod tests {
     use super::*;
     use std::{fs::File, io::Write};
+
+    #[test]
+    fn reads_large_function_but_bounds_decompressed_resources() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("functions.jar");
+        let function = "data/example/function/large.mcfunction";
+        let metadata = r#"{"schemaVersion":1,"id":"example","version":"1"}"#;
+        let last_command = "scoreboard players add result sample 1\n";
+        let limit = 128 * 1024;
+        let write = |resource: &str, size: usize| {
+            let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            jar.start_file("fabric.mod.json", options).unwrap();
+            jar.write_all(metadata.as_bytes()).unwrap();
+            jar.start_file(function, options).unwrap();
+            if resource == function {
+                let padding = " ".repeat(size - last_command.len() - 2);
+                write!(jar, "#{padding}\n{last_command}").unwrap();
+            } else {
+                jar.write_all(last_command.as_bytes()).unwrap();
+                jar.start_file(resource, options).unwrap();
+                jar.write_all(b"{}".as_slice()).unwrap();
+                jar.write_all(&vec![b' '; size - 2]).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        write(function, limit);
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(
+            pack.functions.bodies["example:large"],
+            [last_command.trim_end()]
+        );
+        write(function, limit + 1);
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(
+            error.contains(function) && error.contains("131072 bytes"),
+            "{error}"
+        );
+
+        let json = "data/example/tags/function/load.json";
+        write(json, 16 * 1024 + 1);
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(
+            error.contains(json) && error.contains("16384 bytes"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn reads_vanilla_placement_codec_ids_without_a_namespace() {
@@ -896,7 +945,8 @@ pub(crate) fn read_fabric_worldgen(
             continue;
         }
         if let Some((namespace, key)) = resource_name(&name, "function/", ".mcfunction") {
-            let commands = parse_function(&physical, &read_resource(archive, &physical)?)?;
+            let bytes = read_resource_with_limit(archive, &physical, FUNCTION_LIMIT)?;
+            let commands = parse_function(&physical, &bytes)?;
             result
                 .functions
                 .bodies
