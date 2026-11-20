@@ -26,7 +26,7 @@ mod tags;
 pub use advancements::{
     AdvancementProgressPredicate, CombatLocation, Criterion as AdvancementCriterion,
     CustomDataPredicate, FabricAdvancement, Frame as AdvancementFrame,
-    PlayerCondition as AdvancementPlayerCondition,
+    InventoryItem as AdvancementItemPredicate, PlayerCondition as AdvancementPlayerCondition,
 };
 pub use biomes::{FabricBiome, TemperatureModifier};
 pub use carvers::{BuiltinCarver, CarverHeight, FabricCarver, HeightDistribution};

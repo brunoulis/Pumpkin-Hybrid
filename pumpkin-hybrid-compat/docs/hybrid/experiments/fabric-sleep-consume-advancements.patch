@@ -1,0 +1,159 @@
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -4415,6 +4415,5 @@
+                     original_damage: f64::from(pre_block_amount),
+                     victim_type: self.entity.entity_type.resource_name,
+-                    direct_entity_type: source
+-                        .map(|s| s.get_entity().entity_type.resource_name),
++                    direct_entity_type: source.map(|s| s.get_entity().entity_type.resource_name),
+                 },
+             );
+@@ -4760,9 +4759,5 @@
+
+                 if let Some(player) = caller.get_player() {
+-                    player.trigger_advancement(
+-                        crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
+-                            item_id: format!("minecraft:{}", item.item.registry_key),
+-                        },
+-                    );
++                    player.trigger_consumed_item(&item);
+
+                     // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -193,4 +193,10 @@
+     pub durability: Option<IntBounds>,
+     pub enchantments: Vec<EnchantmentPredicate>,
++}
++
++pub(super) fn matches_custom_data(stack: &ItemStack, expected: &NbtCompound) -> bool {
++    stack
++        .get_data_component::<CustomDataImpl>()
++        .is_some_and(|actual| crate::world::loot::matches_nbt_compound(expected, &actual.data))
+ }
+
+@@ -316,9 +322,5 @@
+                 item_pred.matches(key, *count, enchants)
+                     && expected_data.is_none_or(|expected| {
+-                        stack
+-                            .and_then(ItemStack::get_data_component::<CustomDataImpl>)
+-                            .is_some_and(|actual| {
+-                                crate::world::loot::matches_nbt_compound(expected, &actual.data)
+-                            })
++                        stack.is_some_and(|stack| matches_custom_data(stack, expected))
+                     })
+             });
+@@ -1221,5 +1223,5 @@
+     ChangedDimension(DimensionPredicate),
+     SleptInBed,
+-    ConsumeItem(ItemPredicate),
++    ConsumeItem(ItemPredicate, Option<&'static NbtCompound>),
+     PlacedBlock(PlacedBlockPredicate),
+     EnterBlock(TagOrIdMatcher),
+@@ -1407,12 +1409,30 @@
+                 to: to.map(ToString::to_string),
+             }),
+-            AC::ConsumeItem(item) => Self::ConsumeItem(ItemPredicate {
+-                items: Some(TagOrIdMatcher {
+-                    patterns: item.items.iter().map(ToString::to_string).collect(),
+-                }),
+-                count: None,
+-                durability: None,
+-                enchantments: Vec::new(),
+-            }),
++            AC::ConsumeItem(item) | AC::ConsumeItemWithCustomData { item, .. } => {
++                let custom_data = match cond {
++                    AC::ConsumeItemWithCustomData { custom_data, .. } => Some(custom_data),
++                    _ => None,
++                };
++                let patterns = item
++                    .items
++                    .iter()
++                    .map(ToString::to_string)
++                    .chain(item.tag.map(|tag| format!("#{tag}")))
++                    .collect();
++                Self::ConsumeItem(
++                    ItemPredicate {
++                        items: Some(TagOrIdMatcher { patterns }),
++                        count: (item.count_min.is_some() || item.count_max.is_some()).then_some(
++                            IntBounds {
++                                min: item.count_min,
++                                max: item.count_max,
++                            },
++                        ),
++                        durability: None,
++                        enchantments: Vec::new(),
++                    },
++                    custom_data,
++                )
++            }
+             AC::PlacedBlock { block, item } => Self::PlacedBlock(PlacedBlockPredicate {
+                 block: block.map(|b| TagOrIdMatcher {
+@@ -1887,5 +1907,5 @@
+             }
+             "minecraft:slept_in_bed" => Self::SleptInBed,
+-            "minecraft:consume_item" => Self::ConsumeItem(parse_item_pred(&val)),
++            "minecraft:consume_item" => Self::ConsumeItem(parse_item_pred(&val), None),
+             "minecraft:placed_block" => Self::PlacedBlock(PlacedBlockPredicate::from_value(&val)),
+             "minecraft:enter_block" => {
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -7,4 +7,5 @@
+ use pumpkin_data::{
+     advancement_data::{AdvancementProgressCheck, CombatLocationCondition, advancement_tree},
++    item_stack::ItemStack,
+     tag::{RegistryKey, Taggable},
+ };
+@@ -91,7 +92,4 @@
+     },
+     SleptInBed,
+-    ConsumeItem {
+-        item_id: String,
+-    },
+     PlacedBlock {
+         block_id: String,
+@@ -374,4 +372,16 @@
+             _ => false,
+         })
++    }
++
++    pub(crate) fn trigger_consumed_item(&self, stack: &ItemStack) {
++        self.trigger_criterion_event("minecraft:consume_item", |cond| match cond {
++            CriterionConditions::ConsumeItem(pred, custom_data) => {
++                pred.matches(stack.item.registry_key, u32::from(stack.item_count), &[])
++                    && custom_data
++                        .is_none_or(|expected| predicate::matches_custom_data(stack, expected))
++            }
++            CriterionConditions::Custom { .. } => true,
++            _ => false,
++        });
+     }
+
+@@ -497,12 +507,4 @@
+             }
+
+-            AdvancementTrigger::ConsumeItem { item_id } => {
+-                self.trigger_criterion_event("minecraft:consume_item", |cond| match cond {
+-                    CriterionConditions::ConsumeItem(pred) => pred.matches(&item_id, 1, &[]),
+-                    CriterionConditions::Custom { .. } => true,
+-                    _ => false,
+-                });
+-            }
+-
+             AdvancementTrigger::PlacedBlock { block_id } => {
+                 self.trigger_criterion_event("minecraft:placed_block", |cond| match cond {
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -257,4 +257,8 @@
+     },
+     ConsumeItem(ItemCondition),
++    ConsumeItemWithCustomData {
++        item: ItemCondition,
++        custom_data: &'static NbtCompound,
++    },
+     PlacedBlock {
+         block: Option<&'static str>,

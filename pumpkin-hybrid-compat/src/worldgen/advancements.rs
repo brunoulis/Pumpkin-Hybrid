@@ -103,6 +103,16 @@ pub enum Criterion {
         #[serde(default)]
         conditions: InventoryConditions,
     },
+    #[serde(rename = "minecraft:slept_in_bed", alias = "slept_in_bed")]
+    SleptInBed {
+        #[serde(default, rename = "conditions")]
+        _conditions: EmptyConditions,
+    },
+    #[serde(rename = "minecraft:consume_item", alias = "consume_item")]
+    ConsumeItem {
+        #[serde(default)]
+        conditions: ConsumeConditions,
+    },
     #[serde(rename = "minecraft:recipe_unlocked", alias = "recipe_unlocked")]
     RecipeUnlocked { conditions: RecipeConditions },
     #[serde(
@@ -118,6 +128,16 @@ pub struct InventoryConditions {
     #[serde(default)]
     pub items: Vec<InventoryItem>,
     pub player: Option<PlayerLocationCheck>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyConditions {}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumeConditions {
+    pub item: Option<InventoryItem>,
 }
 
 #[derive(Deserialize)]
@@ -668,6 +688,11 @@ impl FabricAdvancement {
                 {
                     return Err(format!("criteria.{name}: ubicación del jugador inválida").into());
                 }
+                Criterion::ConsumeItem { conditions }
+                    if conditions.item.as_ref().is_some_and(|item| !item.valid()) =>
+                {
+                    return Err(format!("criteria.{name}: filtro de consumo inválido").into());
+                }
                 Criterion::ChangedDimension { conditions }
                     if [&conditions.from, &conditions.to]
                         .into_iter()
@@ -1028,6 +1053,28 @@ mod tests {
             r#""trigger": "minecraft:tick", "conditions": {"player": {}}"#,
         );
         assert!(serde_json::from_str::<FabricAdvancement>(&filtered_tick).is_err());
+    }
+
+    #[test]
+    fn accepts_sleep_and_consumption_criteria() {
+        let json = r##"{"criteria":{
+            "bed":{"trigger":"minecraft:slept_in_bed"},
+            "any":{"trigger":"minecraft:consume_item"},
+            "drink":{"trigger":"minecraft:consume_item","conditions":{"item":{
+                "items":"#example:drinks","count":{"min":2},
+                "predicates":{"minecraft:custom_data":{"origin":"example"}}
+            }}}
+        }}"##;
+        let advancement: FabricAdvancement = serde_json::from_str(json).unwrap();
+        advancement.validate().unwrap();
+        for (valid, invalid) in [
+            ("#example:drinks", "#example:Invalid"),
+            (r#"{"min":2}"#, r#"{"min":2,"max":1}"#),
+        ] {
+            let parsed: FabricAdvancement =
+                serde_json::from_str(&json.replace(valid, invalid)).unwrap();
+            assert!(parsed.validate().is_err());
+        }
     }
 
     #[test]

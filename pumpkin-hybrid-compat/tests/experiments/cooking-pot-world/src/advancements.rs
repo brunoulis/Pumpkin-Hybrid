@@ -17,8 +17,9 @@ use pumpkin_data::{
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
-        AdvancementCriterion as FabricCriterion, AdvancementFrame, AdvancementPlayerCondition,
-        AdvancementProgressPredicate, CombatLocation, CustomDataPredicate, FabricAdvancement,
+        AdvancementCriterion as FabricCriterion, AdvancementFrame, AdvancementItemPredicate,
+        AdvancementPlayerCondition, AdvancementProgressPredicate, CombatLocation,
+        CustomDataPredicate, FabricAdvancement,
     },
 };
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
@@ -162,43 +163,10 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                 let player_location = conditions
                     .player
                     .map(|player| combat_location(Some(player.into_location())));
-                let mut custom_data = Vec::new();
-                let items: Vec<_> = conditions
+                let (items, custom_data): (Vec<_>, Vec<_>) = conditions
                     .items
                     .into_iter()
-                    .map(|item| -> Result<ItemCondition> {
-                        let tag: Option<&'static str> =
-                            item.item_tag().map(|tag| &*tag.to_owned().leak());
-                        let keys = if tag.is_some() {
-                            &[] as &[_]
-                        } else {
-                            &*item
-                                .items
-                                .into_iter()
-                                .flat_map(|ids| ids.into_names())
-                                .map(|id| &*id.leak())
-                                .collect::<Vec<_>>()
-                                .leak()
-                        };
-                        let (min, max) = item
-                            .count
-                            .as_ref()
-                            .map_or((None, None), |count| count.bounds());
-                        custom_data.push(
-                            item.predicates
-                                .custom_data
-                                .map(parse_custom_data)
-                                .transpose()
-                                .map_err(|error| format!("criteria.{name}: {error}"))?,
-                        );
-                        Ok(ItemCondition {
-                            items: keys,
-                            tag,
-                            count_min: min.map(i64::from),
-                            count_max: max.map(i64::from),
-                            ..ItemCondition::default()
-                        })
-                    })
+                    .map(|item| lower_item_predicate(&name, item))
                     .collect::<Result<_>>()?;
                 let condition = Box::leak(Box::new(InventoryChangedCondition {
                     items: items.leak(),
@@ -219,6 +187,24 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                     AdvancementCondition::InventoryChanged(condition)
                 };
                 ("minecraft:inventory_changed", condition)
+            }
+            FabricCriterion::SleptInBed { .. } => {
+                ("minecraft:slept_in_bed", AdvancementCondition::SleptInBed)
+            }
+            FabricCriterion::ConsumeItem { conditions } => {
+                let (item, data) = conditions
+                    .item
+                    .map(|item| lower_item_predicate(&name, item))
+                    .transpose()?
+                    .unwrap_or_default();
+                let condition = match data {
+                    Some(data) => AdvancementCondition::ConsumeItemWithCustomData {
+                        item,
+                        custom_data: Box::leak(Box::new(data)),
+                    },
+                    None => AdvancementCondition::ConsumeItem(item),
+                };
+                ("minecraft:consume_item", condition)
             }
             FabricCriterion::RecipeUnlocked { conditions } => {
                 let recipes: Vec<&'static str> = conditions
@@ -377,6 +363,40 @@ fn combat_location(location: Option<CombatLocation>) -> CombatLocationCondition 
             dimension: location.dimension.map(|id| &*id.leak()),
         }
     })
+}
+
+fn lower_item_predicate(
+    name: &str,
+    item: AdvancementItemPredicate,
+) -> Result<(ItemCondition, Option<NbtCompound>)> {
+    let tag = item.item_tag().map(|tag| &*tag.to_owned().leak());
+    let keys = if tag.is_some() {
+        &[]
+    } else {
+        item.items
+            .map(|ids| leak_resource_ids(ids.into_names()))
+            .unwrap_or_default()
+    };
+    let (min, max) = item
+        .count
+        .as_ref()
+        .map_or((None, None), |count| count.bounds());
+    let data = item
+        .predicates
+        .custom_data
+        .map(parse_custom_data)
+        .transpose()
+        .map_err(|error| format!("criteria.{name}: {error}"))?;
+    Ok((
+        ItemCondition {
+            items: keys,
+            tag,
+            count_min: min.map(i64::from),
+            count_max: max.map(i64::from),
+            ..ItemCondition::default()
+        },
+        data,
+    ))
 }
 
 fn parse_custom_data(predicate: CustomDataPredicate) -> Result<NbtCompound> {
