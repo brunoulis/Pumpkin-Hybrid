@@ -5,8 +5,8 @@ use pumpkin_data::{
     Advancement,
     advancement_data::{
         AdvancementCondition, AdvancementCriterion, AdvancementDisplay, AdvancementReward,
-        AttackCondition, FrameType, InventoryChangedCondition, ItemCondition, LocationCondition,
-        install_advancements,
+        AttackCondition, CombatLocationCondition, FrameType, InventoryChangedCondition,
+        ItemCondition, KillCondition, LocationCondition, install_advancements,
     },
     item::Item,
     item_stack::ItemStack,
@@ -17,7 +17,7 @@ use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
         AdvancementCriterion as FabricCriterion, AdvancementFrame, AdvancementPlayerCondition,
-        CustomDataPredicate, FabricAdvancement,
+        CombatLocation, CustomDataPredicate, FabricAdvancement,
     },
 };
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
@@ -95,21 +95,36 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
             FabricCriterion::PlayerHurtEntity { conditions } => {
                 let blocked = conditions.damage.blocked;
                 let [dealt, taken] = conditions.damage.bounds();
-                let entity_types: Vec<&'static str> = conditions
+                let (types, _) = conditions
                     .entity
-                    .and_then(|entity| entity.into_types())
-                    .into_iter()
-                    .flat_map(|types| types.into_names())
-                    .map(|id| &*id.leak())
-                    .collect();
+                    .map(|entity| entity.into_filters())
+                    .unwrap_or_default();
                 (
                     "minecraft:player_hurt_entity",
                     AdvancementCondition::PlayerHurtEntityFiltered(Box::leak(Box::new(
                         AttackCondition {
-                            entity_types: entity_types.leak(),
+                            entity_types: named_types(types),
                             blocked,
                             dealt,
                             taken,
+                        },
+                    ))),
+                )
+            }
+            FabricCriterion::PlayerKilledEntity { conditions } => {
+                let (types, victim) = conditions
+                    .entity
+                    .map(|entity| entity.into_filters())
+                    .unwrap_or_default();
+                (
+                    "minecraft:player_killed_entity",
+                    AdvancementCondition::PlayerKilledEntityFiltered(Box::leak(Box::new(
+                        KillCondition {
+                            entity_types: named_types(types),
+                            victim: combat_location(victim),
+                            player: combat_location(
+                                conditions.player.map(|player| player.into_location()),
+                            ),
                         },
                     ))),
                 )
@@ -272,6 +287,22 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
         requirements: requirements.leak(),
         criteria: names.leak(),
         criteria_definitions: criteria.leak(),
+    })
+}
+
+fn named_types(ids: Vec<String>) -> &'static [&'static str] {
+    ids.into_iter()
+        .map(|id| &*id.leak())
+        .collect::<Vec<_>>()
+        .leak()
+}
+
+fn combat_location(location: Option<CombatLocation>) -> CombatLocationCondition {
+    location.map_or_else(CombatLocationCondition::default, |location| {
+        CombatLocationCondition {
+            biome: location.biomes.map(|id| &*id.leak()),
+            dimension: location.dimension.map(|id| &*id.leak()),
+        }
     })
 }
 

@@ -1,0 +1,213 @@
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -3090,26 +3090,16 @@
+                 self.entity.entity_type.id as i32,
+                 1,
+             );
+-            if dyn_self.get_player().is_some() {
+-                killer_player.increment_stat(
+-                    StatisticCategory::Custom,
+-                    CustomStatistic::PlayerKills as i32,
+-                    1,
+-                );
++            let mob_kill = dyn_self.get_player().is_none();
++            let killed_stat = if mob_kill {
++                CustomStatistic::MobKills
+             } else {
+-                killer_player.increment_stat(
+-                    StatisticCategory::Custom,
+-                    CustomStatistic::MobKills as i32,
+-                    1,
+-                );
+-
++                CustomStatistic::PlayerKills
++            };
++            killer_player.increment_stat(StatisticCategory::Custom, killed_stat as i32, 1);
++            killer_player.trigger_killed_entity_advancement(dyn_self);
++            if mob_kill {
+                 let resource_name = self.entity.entity_type.resource_name;
+-                let criterion_key = format!("minecraft:{resource_name}");
+-                killer_player.trigger_advancement(
+-                    crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilledEntity {
+-                        entity_type_resource: criterion_key,
+-                    },
+-                );
+
+                 if resource_name == "skeleton" {
+                     let distance_sq = killer_player
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1206,6 +1206,7 @@
+     InventoryChanged(InventoryChangedPredicate),
+     Location(LocationPredicate),
+     PlayerKilledEntity(EntityPredicate),
++    PlayerKilledEntityFiltered(&'static pumpkin_data::advancement_data::KillCondition),
+     KilledByArrow,
+     ChangedDimension(DimensionPredicate),
+     SleptInBed,
+@@ -1414,6 +1415,9 @@
+                 patterns: vec![b.to_string()],
+             }),
+             AC::PlayerKilledEntity(e) => Self::PlayerKilledEntity(from_entity_condition(&e)),
++            AC::PlayerKilledEntityFiltered(condition) => {
++                Self::PlayerKilledEntityFiltered(condition)
++            }
+             AC::BredAnimals(b) => Self::BredAnimals(BredAnimalsPredicate {
+                 parent: b.parent.as_ref().map(from_entity_condition),
+                 partner: b.partner.as_ref().map(from_entity_condition),
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -1,18 +1,53 @@
+-use crate::entity::player::Player;
+ use crate::entity::player::advancement::predicate::{self, CriterionConditions};
+ use crate::entity::player::advancement::{AdvancementAward, PlayerAdvancement};
++use crate::entity::{EntityBase, player::Player};
+ use pumpkin_data::Advancement;
++use pumpkin_data::{
++    advancement_data::CombatLocationCondition,
++    tag::{RegistryKey, Taggable},
++};
+ use pumpkin_util::math::position::BlockPos;
+ use std::sync::Arc;
+
+ type CompletedAward = (Arc<Player>, &'static Advancement, AdvancementAward);
+
++fn matches_combat_entity(types: &[&str], actual: &str) -> bool {
++    types.is_empty()
++        || types
++            .iter()
++            .any(|expected| predicate::matches_tag_or_id(RegistryKey::EntityType, expected, actual))
++}
++
++fn matches_combat_location(expected: &CombatLocationCondition, subject: &dyn EntityBase) -> bool {
++    if expected.dimension.is_none() && expected.biome.is_none() {
++        return true;
++    }
++    let entity = subject.get_entity();
++    let world = entity.world.load();
++    if expected
++        .dimension
++        .is_some_and(|id| !predicate::matches_id(id, world.dimension.minecraft_name))
++    {
++        return false;
++    }
++    let Some(biome) = expected.biome else {
++        return true;
++    };
++    let pos = entity.pos.load();
++    let block = BlockPos::containing(pos.x, pos.y, pos.z);
++    if !world.has_chunks_at(block.0.x, block.0.z, block.0.x, block.0.z) {
++        return false;
++    }
++    let actual = world.get_biome(&block);
++    biome.strip_prefix('#').map_or_else(
++        || predicate::matches_id(biome, actual.registry_id),
++        |tag| actual.is_tagged_with(tag) == Some(true),
++    )
++}
++
+ #[derive(Debug, Clone)]
+ pub enum AdvancementTrigger {
+     InventoryChanged,
+-    PlayerKilledEntity {
+-        entity_type_resource: String,
+-    },
+     SniperDuel,
+     TwoBirdsOneArrow,
+     Arbalistic,
+@@ -176,6 +211,26 @@
+ }
+
+ impl Player {
++    pub(crate) fn trigger_killed_entity_advancement(&self, victim: &dyn EntityBase) {
++        let entity_type = victim.get_entity().entity_type.resource_name;
++        let mob_kill = victim.get_player().is_none();
++        self.trigger_criterion_event(
++            "minecraft:player_killed_entity",
++            |condition| match condition {
++                CriterionConditions::PlayerKilledEntity(predicate) => {
++                    mob_kill && predicate.matches(entity_type, None, None)
++                }
++                CriterionConditions::PlayerKilledEntityFiltered(condition) => {
++                    matches_combat_entity(condition.entity_types, entity_type)
++                        && matches_combat_location(&condition.victim, victim)
++                        && matches_combat_location(&condition.player, self)
++                }
++                CriterionConditions::Custom { .. } => mob_kill,
++                _ => false,
++            },
++        );
++    }
++
+     /// Evaluates any active criteria listeners for the given trigger type against the provided predicate.
+     pub fn trigger_criterion_event(
+         &self,
+@@ -342,18 +397,6 @@
+                 });
+             }
+
+-            AdvancementTrigger::PlayerKilledEntity {
+-                entity_type_resource,
+-            } => {
+-                self.trigger_criterion_event("minecraft:player_killed_entity", |cond| match cond {
+-                    CriterionConditions::PlayerKilledEntity(pred) => {
+-                        pred.matches(&entity_type_resource, None, None)
+-                    }
+-                    CriterionConditions::Custom { .. } => true,
+-                    _ => false,
+-                });
+-            }
+-
+             AdvancementTrigger::SniperDuel => {
+                 self.trigger_criterion_event("minecraft:player_killed_entity", |cond| match cond {
+                     CriterionConditions::PlayerKilledEntity(pred) => {
+@@ -488,14 +531,7 @@
+                                 .dealt
+                                 .is_none_or(|bounds| bounds.matches(original_damage))
+                             && condition.taken.is_none_or(|bounds| bounds.matches(damage))
+-                            && (condition.entity_types.is_empty()
+-                                || condition.entity_types.iter().any(|expected| {
+-                                    predicate::matches_tag_or_id(
+-                                        pumpkin_data::tag::RegistryKey::EntityType,
+-                                        expected,
+-                                        victim_type,
+-                                    )
+-                                }))
++                            && matches_combat_entity(condition.entity_types, victim_type)
+                     }
+                     CriterionConditions::Custom { .. } => true,
+                     _ => false,
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -255,6 +255,7 @@
+     EnterBlock(&'static str),
+     SlideDownBlock(&'static str),
+     PlayerKilledEntity(EntityCondition),
++    PlayerKilledEntityFiltered(&'static KillCondition),
+     BredAnimals(&'static BredAnimalsCondition),
+     TameAnimal(EntityCondition),
+     FilledBucket(&'static str),
+@@ -447,6 +448,19 @@
+     pub taken: Option<DoubleBounds>,
+ }
+
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
++pub struct CombatLocationCondition {
++    pub biome: Option<&'static str>,
++    pub dimension: Option<&'static str>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
++pub struct KillCondition {
++    pub entity_types: &'static [&'static str],
++    pub victim: CombatLocationCondition,
++    pub player: CombatLocationCondition,
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Default)]
+ pub struct TargetHitCondition {
+     pub signal_strength: Option<i32>,

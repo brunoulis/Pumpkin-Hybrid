@@ -83,6 +83,14 @@ pub enum Criterion {
         #[serde(default)]
         conditions: AttackConditions,
     },
+    #[serde(
+        rename = "minecraft:player_killed_entity",
+        alias = "player_killed_entity"
+    )]
+    PlayerKilledEntity {
+        #[serde(default)]
+        conditions: KillConditions,
+    },
     #[serde(rename = "minecraft:impossible", alias = "impossible")]
     Impossible {},
     #[serde(rename = "minecraft:tick", alias = "tick")]
@@ -163,24 +171,29 @@ pub struct DimensionChangeConditions {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttackConditions {
-    pub entity: Option<AttackEntity>,
+    pub entity: Option<CombatEntity>,
     #[serde(default)]
     pub damage: AttackDamage,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AttackEntity {
+pub struct CombatEntity {
     #[serde(rename = "type")]
-    _kind: AttackEntityContextKind,
+    _kind: CombatEntityContextKind,
     #[serde(rename = "entity")]
-    _subject: AttackEntitySubject,
-    predicate: AttackEntityPredicate,
+    _subject: CombatEntitySubject,
+    predicate: CombatEntityPredicate,
 }
 
-impl AttackEntity {
-    pub fn into_types(self) -> Option<ResourceIds> {
-        self.predicate.entity_type
+impl CombatEntity {
+    pub fn into_filters(self) -> (Vec<String>, Option<CombatLocation>) {
+        (
+            self.predicate
+                .entity_type
+                .map_or_else(Vec::new, ResourceIds::into_names),
+            self.predicate.location,
+        )
     }
 
     fn valid(&self) -> bool {
@@ -195,22 +208,61 @@ impl AttackEntity {
 }
 
 #[derive(Deserialize)]
-enum AttackEntityContextKind {
+enum CombatEntityContextKind {
     #[serde(rename = "minecraft:entity_properties", alias = "entity_properties")]
     EntityProperties,
 }
 
 #[derive(Deserialize)]
-enum AttackEntitySubject {
+enum CombatEntitySubject {
     #[serde(rename = "this")]
     This,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AttackEntityPredicate {
+struct CombatEntityPredicate {
     #[serde(rename = "minecraft:entity_type")]
     entity_type: Option<ResourceIds>,
+    #[serde(rename = "minecraft:location")]
+    location: Option<CombatLocation>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KillConditions {
+    pub entity: Option<CombatEntity>,
+    pub player: Option<KillPlayer>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum KillPlayer {
+    #[serde(rename = "minecraft:location_check", alias = "location_check")]
+    LocationCheck { predicate: CombatLocation },
+}
+
+impl KillPlayer {
+    pub fn into_location(self) -> CombatLocation {
+        let Self::LocationCheck { predicate } = self;
+        predicate
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombatLocation {
+    pub biomes: Option<String>,
+    pub dimension: Option<String>,
+}
+
+impl CombatLocation {
+    fn valid(&self) -> bool {
+        self.biomes
+            .as_deref()
+            .is_none_or(|id| valid_resource_id(id.strip_prefix('#').unwrap_or(id)))
+            && self.dimension.as_deref().is_none_or(valid_resource_id)
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -445,12 +497,25 @@ impl FabricAdvancement {
                 }
                 Criterion::PlayerHurtEntity { conditions }
                     if !conditions.damage.valid()
-                        || conditions
-                            .entity
-                            .as_ref()
-                            .is_some_and(|entity| !entity.valid()) =>
+                        || conditions.entity.as_ref().is_some_and(|entity| {
+                            !entity.valid() || entity.predicate.location.is_some()
+                        }) =>
                 {
                     return Err(format!("criteria.{name}: entidad o rango de daño inválido").into());
+                }
+                Criterion::PlayerKilledEntity { conditions }
+                    if conditions.entity.as_ref().is_some_and(|entity| {
+                        !entity.valid()
+                            || entity
+                                .predicate
+                                .location
+                                .as_ref()
+                                .is_some_and(|location| !location.valid())
+                    }) || conditions.player.as_ref().is_some_and(
+                        |KillPlayer::LocationCheck { predicate }| !predicate.valid(),
+                    ) =>
+                {
+                    return Err(format!("criteria.{name}: entidad o ubicación inválida").into());
                 }
                 Criterion::RecipeUnlocked { conditions }
                     if conditions.recipes.names().is_empty()
@@ -472,6 +537,26 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_kill_criteria_with_victim_and_player_locations() {
+        let fixture = r##"{"criteria":{"kill":{"trigger":"minecraft:player_killed_entity",
+          "conditions":{"entity":{"entity":"this","type":"minecraft:entity_properties",
+            "predicate":{"minecraft:entity_type":"minecraft:cave_spider",
+              "minecraft:location":{"biomes":"#backrooms:backrooms"}}},
+            "player":{"type":"minecraft:location_check","predicate":{"dimension":"example:level"}}}}}}"##;
+        let advancement: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        advancement.validate().unwrap();
+        let invalid = fixture.replace("#backrooms:backrooms", "#backrooms:Invalid");
+        let advancement: FabricAdvancement = serde_json::from_str(&invalid).unwrap();
+        assert!(
+            advancement
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("criteria.kill")
+        );
+    }
 
     #[test]
     fn validates_player_hurt_entity_criteria() {

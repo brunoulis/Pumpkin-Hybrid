@@ -1345,7 +1345,15 @@ El lector admite `minecraft:player_hurt_entity` con un filtro `minecraft:entity_
 
 Un JAR de ensayo usó el formato del criterio de Aria Backrooms con entidades vanilla. En Fabric y Pumpkin 26.3, el daño sin jugador no concedió el avance y golpear a la oveja dejó pendiente el criterio del cerdo. Un golpe de 3 concedió el avance por tipo de víctima y dejó pendiente el filtro de daño. Un golpe de 5 al cerdo con armadura concedió el avance que requería `taken: 5`, con el valor previo a la reducción por armadura. El husk coincidió con `#minecraft:undead`. Tras reiniciar, se conservaron cuatro avances y su función de recompensa había incrementado el marcador una sola vez. Pumpkin reutilizó SimpleJoinMessages sin JVM.
 
-El inventario del JAR publicado de Aria Backrooms supera el criterio de ataque de `empress_deathmoth`. Se detiene en `minecraft:player_killed_entity` del avance `entities/basic_dunk.json`. La prueba de combate usa entidades vanilla. Queda cargar y ejercitar las entidades definidas para Filament por el JAR original. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario del JAR publicado de Aria Backrooms supera el criterio de ataque de `empress_deathmoth`. La prueba de combate usa entidades vanilla. Queda cargar y ejercitar las entidades definidas para Filament por el JAR original. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Avances por muerte de entidades
+
+El lector admite `minecraft:player_killed_entity` con filtros por tipo de víctima y por bioma o dimensión de la víctima y del jugador. Los filtros de tipo usan IDs, listas de IDs o etiquetas de entidades incorporadas. Los filtros de bioma consultan también las etiquetas aportadas por los JAR. Pumpkin concede el avance al jugador que recibe el crédito de la muerte, con independencia de qué causó el golpe final. [Parche del host aislado](experiments/fabric-kill-advancements.patch)
+
+Un cliente 26.3 recorrió dos dimensiones planas de prueba. En Fabric y Pumpkin, una oveja muerta por daño sin jugador no concedió el avance, y una araña de cueva en la dimensión equivocada dejó pendientes los filtros de ubicación. Dañar a un cerdo no concedió el avance hasta que el animal murió por daño ambiental con el crédito aún asignado al jugador. En la segunda dimensión, los filtros coincidieron con la araña de cueva en la etiqueta de bioma del JAR y con el husk en `#minecraft:undead`. Tras reiniciar, se conservaron los cinco avances y el marcador acreditó una sola ejecución de la recompensa. Pumpkin reutilizó SimpleJoinMessages con `PATH` vacío y sin JVM.
+
+Tras leer los criterios de muerte del JAR íntegro de Aria Backrooms, el inventario se detiene en `minecraft:player_generates_container_loot` dentro de `data/backrooms/advancement/entities/cannibal_vending_machine.json`. Siguen pendientes las entidades de Filament y las etiquetas personalizadas de entidades. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Avances que desbloquean recetas desde JARs Fabric
 
