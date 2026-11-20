@@ -4,9 +4,10 @@ use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
 use pumpkin_data::{
     Advancement,
     advancement_data::{
-        AdvancementCondition, AdvancementCriterion, AdvancementDisplay, AdvancementReward,
-        AttackCondition, CombatLocationCondition, FrameType, InventoryChangedCondition,
-        ItemCondition, KillCondition, LocationCondition, install_advancements,
+        AdvancementCondition, AdvancementCriterion, AdvancementDisplay, AdvancementProgressCheck,
+        AdvancementReward, AttackCondition, CombatLocationCondition, FrameType,
+        InventoryChangedCondition, ItemCondition, KillCondition, LocationCondition,
+        install_advancements,
     },
     item::Item,
     item_stack::ItemStack,
@@ -17,7 +18,7 @@ use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
         AdvancementCriterion as FabricCriterion, AdvancementFrame, AdvancementPlayerCondition,
-        CombatLocation, CustomDataPredicate, FabricAdvancement,
+        AdvancementProgressPredicate, CombatLocation, CustomDataPredicate, FabricAdvancement,
     },
 };
 use pumpkin_nbt::{NbtCompound, tag::NbtTag};
@@ -84,7 +85,35 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
     for (name, criterion) in definition.criteria {
         let (trigger, conditions) = match criterion {
             FabricCriterion::Impossible {} => ("minecraft:impossible", AdvancementCondition::Empty),
-            FabricCriterion::Tick {} => ("minecraft:tick", AdvancementCondition::Tick),
+            FabricCriterion::Tick { conditions } => {
+                let condition = match conditions.into_advancements() {
+                    Some(advancements) => {
+                        let checks = advancements
+                            .into_iter()
+                            .map(|(id, requirement)| {
+                                let check = match requirement {
+                                    AdvancementProgressPredicate::Complete(value) => {
+                                        AdvancementProgressCheck::Complete(value)
+                                    }
+                                    AdvancementProgressPredicate::Criteria(criteria) => {
+                                        AdvancementProgressCheck::Criteria(
+                                            criteria
+                                                .into_iter()
+                                                .map(|(name, done)| (&*name.leak(), done))
+                                                .collect::<Vec<_>>()
+                                                .leak(),
+                                        )
+                                    }
+                                };
+                                Ok((Identifier::parse(&id)?, check))
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        AdvancementCondition::TickWithAdvancementProgress(checks.leak())
+                    }
+                    None => AdvancementCondition::Tick,
+                };
+                ("minecraft:tick", condition)
+            }
             FabricCriterion::ChangedDimension { conditions } => (
                 "minecraft:changed_dimension",
                 AdvancementCondition::ChangedDimension {

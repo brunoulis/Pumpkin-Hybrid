@@ -38,6 +38,7 @@ const STRUCTURE_TEMPLATE_LIMIT: u64 = 16 * 1024 * 1024;
 const FEATURE_LIMIT: u64 = 64 * 1024;
 const NOISE_SETTINGS_LIMIT: u64 = 64 * 1024;
 const MATERIAL_RULE_LIMIT: u64 = 64 * 1024;
+const ADVANCEMENT_LIMIT: u64 = 128 * 1024;
 
 fn read_feature_json(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
@@ -250,14 +251,14 @@ mod tests {
     }
 
     #[test]
-    fn bounds_decompressed_functions_and_material_rules_independently() {
+    fn bounds_decompressed_functions_material_rules_and_advancements_independently() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("functions.jar");
         let function = "data/example/function/large.mcfunction";
         let metadata = r#"{"schemaVersion":1,"id":"example","version":"1"}"#;
         let last_command = "scoreboard players add result sample 1\n";
         let limit = 128 * 1024;
-        let write = |resource: &str, size: usize| {
+        let write = |resource: &str, size: usize, json: &[u8]| {
             let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
             let options = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
@@ -270,18 +271,18 @@ mod tests {
             } else {
                 jar.write_all(last_command.as_bytes()).unwrap();
                 jar.start_file(resource, options).unwrap();
-                jar.write_all(b"{}".as_slice()).unwrap();
-                jar.write_all(&vec![b' '; size - 2]).unwrap();
+                jar.write_all(json).unwrap();
+                jar.write_all(&vec![b' '; size - json.len()]).unwrap();
             }
             jar.finish().unwrap();
         };
-        write(function, limit);
+        write(function, limit, b"");
         let pack = fabric_worldgen(&path).unwrap().unwrap();
         assert_eq!(
             pack.functions.bodies["example:large"],
             [last_command.trim_end()]
         );
-        write(function, limit + 1);
+        write(function, limit + 1, b"");
         let error = fabric_worldgen(&path).err().unwrap().to_string();
         assert!(
             error.contains(function) && error.contains("131072 bytes"),
@@ -289,10 +290,10 @@ mod tests {
         );
 
         let material = "data/example/worldgen/material_rule/surface.json";
-        write(material, 64 * 1024);
+        write(material, 64 * 1024, b"{}");
         let pack = fabric_worldgen(&path).unwrap().unwrap();
         assert!(pack.noise.materials.rules["example:surface"].is_object());
-        write(material, 64 * 1024 + 1);
+        write(material, 64 * 1024 + 1, b"{}");
         let error = fabric_worldgen(&path).err().unwrap().to_string();
         assert!(
             error.contains(material) && error.contains("65536 bytes"),
@@ -300,10 +301,22 @@ mod tests {
         );
 
         let json = "data/example/tags/function/load.json";
-        write(json, 16 * 1024 + 1);
+        write(json, 16 * 1024 + 1, b"{}");
         let error = fabric_worldgen(&path).err().unwrap().to_string();
         assert!(
             error.contains(json) && error.contains("16384 bytes"),
+            "{error}"
+        );
+
+        let advancement = "data/example/advancement/challenge.json";
+        let json = br#"{"criteria":{"active":{"trigger":"minecraft:tick"}}}"#;
+        write(advancement, 128 * 1024, json);
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        assert!(pack.advancements.contains_key("example:challenge"));
+        write(advancement, 128 * 1024 + 1, json);
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(
+            error.contains(advancement) && error.contains("131072 bytes"),
             "{error}"
         );
     }
@@ -1149,7 +1162,9 @@ pub(crate) fn read_fabric_worldgen(
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "advancement/") {
-            let advancement: FabricAdvancement = read_json(archive, &physical)?;
+            let bytes = read_resource_with_limit(archive, &physical, ADVANCEMENT_LIMIT)?;
+            let advancement: FabricAdvancement =
+                serde_json::from_slice(&bytes).map_err(|error| format!("{physical}: {error}"))?;
             advancement
                 .validate()
                 .map_err(|error| format!("{physical}: {error}"))?;

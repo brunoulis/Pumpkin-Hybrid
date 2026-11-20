@@ -94,7 +94,10 @@ pub enum Criterion {
     #[serde(rename = "minecraft:impossible", alias = "impossible")]
     Impossible {},
     #[serde(rename = "minecraft:tick", alias = "tick")]
-    Tick {},
+    Tick {
+        #[serde(default)]
+        conditions: TickConditions,
+    },
     #[serde(rename = "minecraft:inventory_changed", alias = "inventory_changed")]
     InventoryChanged { conditions: InventoryConditions },
     #[serde(rename = "minecraft:recipe_unlocked", alias = "recipe_unlocked")]
@@ -174,6 +177,52 @@ pub struct ContainerLootConditions {
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TickConditions {
+    player: Option<TickPlayer>,
+}
+
+impl TickConditions {
+    pub fn into_advancements(self) -> Option<BTreeMap<String, AdvancementProgressPredicate>> {
+        self.player
+            .map(|player| player.predicate.progress.advancements)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TickPlayer {
+    #[serde(rename = "type")]
+    _kind: EntityPropertiesKind,
+    #[serde(rename = "entity")]
+    _subject: EntityPropertiesSubject,
+    predicate: TickPlayerPredicate,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TickPlayerPredicate {
+    #[serde(
+        rename = "minecraft:type_specific/player",
+        alias = "type_specific/player"
+    )]
+    progress: PlayerProgressPredicate,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlayerProgressPredicate {
+    advancements: BTreeMap<String, AdvancementProgressPredicate>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum AdvancementProgressPredicate {
+    Complete(bool),
+    Criteria(BTreeMap<String, bool>),
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DimensionChangeConditions {
     pub from: Option<String>,
     pub to: Option<String>,
@@ -191,9 +240,9 @@ pub struct AttackConditions {
 #[serde(deny_unknown_fields)]
 pub struct CombatEntity {
     #[serde(rename = "type")]
-    _kind: CombatEntityContextKind,
+    _kind: EntityPropertiesKind,
     #[serde(rename = "entity")]
-    _subject: CombatEntitySubject,
+    _subject: EntityPropertiesSubject,
     predicate: CombatEntityPredicate,
 }
 
@@ -219,13 +268,13 @@ impl CombatEntity {
 }
 
 #[derive(Deserialize)]
-enum CombatEntityContextKind {
+enum EntityPropertiesKind {
     #[serde(rename = "minecraft:entity_properties", alias = "entity_properties")]
     EntityProperties,
 }
 
 #[derive(Deserialize)]
-enum CombatEntitySubject {
+enum EntityPropertiesSubject {
     #[serde(rename = "this")]
     This,
 }
@@ -551,6 +600,18 @@ impl FabricAdvancement {
                     )
                     .into());
                 }
+                Criterion::Tick { conditions }
+                    if conditions.player.as_ref().is_some_and(|player| {
+                        player
+                            .predicate
+                            .progress
+                            .advancements
+                            .keys()
+                            .any(|id| !valid_resource_id(id))
+                    }) =>
+                {
+                    return Err(format!("criteria.{name}: identificador de avance inválido").into());
+                }
                 _ => {}
             }
         }
@@ -743,6 +804,33 @@ mod tests {
                 selector == "#minecraft:village"
             );
         }
+    }
+
+    #[test]
+    fn validates_tick_advancement_progress_predicates() {
+        let fixture = r#"{
+            "criteria": {"window": {"trigger":"minecraft:tick","conditions":{
+                "player":{"type":"minecraft:entity_properties","entity":"this","predicate":{
+                    "minecraft:type_specific/player":{"advancements":{
+                        "example:occupied_window":true,
+                        "example:vacant_window":{"seen":true,"opened":false}
+                    }}
+                }}
+            }}}
+        }"#;
+        let parsed: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        parsed.validate().unwrap();
+
+        let bad_id = fixture.replace("example:occupied_window", "example:Invalid");
+        let invalid: FabricAdvancement = serde_json::from_str(&bad_id).unwrap();
+        assert!(invalid.validate().is_err());
+        assert!(
+            serde_json::from_str::<FabricAdvancement>(&fixture.replace(
+                r#""example:occupied_window":true"#,
+                r#""example:occupied_window":"true""#
+            ))
+            .is_err()
+        );
     }
 
     #[test]

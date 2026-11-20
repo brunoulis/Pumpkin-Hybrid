@@ -24,8 +24,9 @@ mod spawns;
 mod structure_sets;
 mod tags;
 pub use advancements::{
-    CombatLocation, Criterion as AdvancementCriterion, CustomDataPredicate, FabricAdvancement,
-    Frame as AdvancementFrame, PlayerCondition as AdvancementPlayerCondition,
+    AdvancementProgressPredicate, CombatLocation, Criterion as AdvancementCriterion,
+    CustomDataPredicate, FabricAdvancement, Frame as AdvancementFrame,
+    PlayerCondition as AdvancementPlayerCondition,
 };
 pub use biomes::{FabricBiome, TemperatureModifier};
 pub use carvers::{BuiltinCarver, CarverHeight, FabricCarver, HeightDistribution};

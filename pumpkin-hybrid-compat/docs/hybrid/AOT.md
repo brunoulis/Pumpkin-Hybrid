@@ -1365,6 +1365,14 @@ En el arranque inicial y tras el reinicio, el proceso de Pumpkin tenía el módu
 
 El inventario del JAR original de Aria Backrooms supera el disparador de los tres avances de botín. El siguiente rechazo se produce en `conditions` de un avance `minecraft:tick`, en `data/backrooms/advancement/entities/window.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
+### Avances condicionados por el progreso en cada tick
+
+El disparador `minecraft:tick` admite el predicado `minecraft:type_specific/player` con requisitos sobre la finalización de otros avances o sobre criterios individuales. Pumpkin evalúa los requisitos del mismo disparo con el progreso del jugador anterior a la concesión. Un avance o criterio desconocido hace fallar el requisito, incluso cuando el valor esperado es `false`. [Parche del host aislado](experiments/fabric-tick-progress-advancements.patch)
+
+El JAR de ensayo conservó byte por byte el avance `backrooms:entities/window` del JAR publicado de Aria Backrooms 1.1.0. Un cliente en Fabric 26.3 y en Pumpkin observó que completar `backrooms:entities/occupied_window` concedía el avance original. Casos adicionales verificaron el tick sin filtro, el progreso parcial, la finalización, los requisitos simultáneos y los identificadores o criterios ausentes. El avance original y el contador de una recompensa encadenada persistieron al reiniciar. El proceso Pumpkin cargó el módulo nativo de SimpleJoinMessages durante los dos arranques sin `libjvm` ni `libjli`. [JAR y hash](../../worldgen-artifacts.lock)
+
+El desafío principal del JAR íntegro ocupa 83.692 bytes. El lector admite ahora hasta 128 KiB descomprimidos por avance, con pruebas en el límite exacto y un byte por encima. El inventario del JAR continúa hasta `data/backrooms/advancement/main/progress/furnace.json`, cuyo criterio de inventario exige que el jugador esté en un bioma de la etiqueta `#backrooms:backrooms`.
+
 ## Avances que desbloquean recetas desde JARs Fabric
 
 El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)
