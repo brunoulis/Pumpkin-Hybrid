@@ -1,0 +1,1247 @@
+diff --git a/crates/pumpkin-command/src/context/command_context.rs b/crates/pumpkin-command/src/context/command_context.rs
+--- a/crates/pumpkin-command/src/context/command_context.rs
++++ b/crates/pumpkin-command/src/context/command_context.rs
+@@ -4,7 +4,7 @@
+ use crate::node::attached::NodeId;
+ use crate::node::dispatcher::{CommandDispatcher, EmptyResultConsumer, ResultConsumer};
+ use crate::node::tree::Tree;
+-use crate::node::{Command, RedirectModifier};
++use crate::node::{Command, CommandOutcome, RedirectModifier};
+ use crate::source::{CommandSource, DummySource, ReturnValue};
+ use pumpkin_util::text::TextComponent;
+ use rustc_hash::FxHashMap;
+@@ -286,8 +286,17 @@
+             .expect("Expected `executable` to be executable")
+             .execute_with_result(&context_to_use);
+ 
+-        if returning {
+-            source.finish_function(match result {
++        Self::finish_terminal(&context_to_use, result_consumer, result, forked_mode)
++    }
++
++    fn finish_terminal(
++        context: &CommandContext<'a, S>,
++        result_consumer: &dyn ResultConsumer<S>,
++        result: CommandOutcome,
++        forked_mode: bool,
++    ) -> Result<i32, CommandSyntaxError> {
++        if context.returning {
++            context.source.finish_function(match result {
+                 Ok(Some(result)) => result,
+                 _ => ReturnValue::Failure,
+             });
+@@ -295,7 +304,7 @@
+ 
+         match result {
+             Ok(Some(result)) => {
+-                result_consumer.on_command_completion(&context_to_use, result)?;
++                result_consumer.on_command_completion(context, result)?;
+                 Ok(if forked_mode {
+                     i32::from(result.success_value())
+                 } else {
+@@ -304,7 +313,7 @@
+             }
+             Ok(None) => Ok(0),
+             Err(error) => {
+-                result_consumer.on_command_completion(&context_to_use, ReturnValue::Failure)?;
++                result_consumer.on_command_completion(context, ReturnValue::Failure)?;
+                 if forked_mode { Ok(0) } else { Err(error) }
+             }
+         }
+@@ -320,6 +329,69 @@
+             return Self::run_executable(&self.execute, source, result_consumer, false);
+         }
+ 
++        let (current_sources, forked_mode, returning) = self.resolve_sources(source)?;
++        if current_sources.is_empty() {
++            return Ok(0);
++        }
++        if returning {
++            return Self::run_terminal(
++                &self.execute,
++                &current_sources[0],
++                result_consumer,
++                false,
++                true,
++            );
++        }
++
++        let mut result = 0;
++        for execution_source in current_sources {
++            result += Self::run_executable(
++                &self.execute,
++                &execution_source,
++                result_consumer,
++                forked_mode,
++            )?;
++            if execution_source.function_has_returned() {
++                break;
++            }
++        }
++
++        Ok(result)
++    }
++
++    /// Executes the command and retains its resolved sources while a terminal command waits.
++    pub async fn execute_resumable(
++        &self,
++        source: &Arc<S>,
++        result_consumer: &dyn ResultConsumer<S>,
++    ) -> Result<i32, CommandSyntaxError> {
++        let (mut sources, forked, returning) = self.resolve_sources(source)?;
++        if returning {
++            sources.truncate(1);
++        }
++        let mut total = 0_i32;
++        for source in sources {
++            let mut context = self.execute.with_source(source);
++            context.returning = returning;
++            let command = context.command.as_ref().expect("terminal command");
++            let result = command.start(&context).complete().await;
++            total = total.wrapping_add(Self::finish_terminal(
++                &context,
++                result_consumer,
++                result,
++                forked && !returning,
++            )?);
++            if returning || context.source.function_has_returned() {
++                break;
++            }
++        }
++        Ok(total)
++    }
++
++    fn resolve_sources(
++        &self,
++        source: &Arc<S>,
++    ) -> Result<(Vec<Arc<S>>, bool, bool), CommandSyntaxError> {
+         let mut forked_mode = false;
+         let mut returning = false;
+         let mut current_sources: Vec<Arc<S>> = vec![source.clone()];
+@@ -354,35 +426,12 @@
+                 if returning {
+                     source.finish_function(ReturnValue::Failure);
+                 }
+-                return Ok(0);
++                return Ok((next_sources, forked_mode, returning));
+             }
+             current_sources = next_sources;
+         }
+ 
+-        if returning {
+-            return Self::run_terminal(
+-                &self.execute,
+-                &current_sources[0],
+-                result_consumer,
+-                false,
+-                true,
+-            );
+-        }
+-
+-        let mut result = 0;
+-        for execution_source in current_sources {
+-            result += Self::run_executable(
+-                &self.execute,
+-                &execution_source,
+-                result_consumer,
+-                forked_mode,
+-            )?;
+-            if execution_source.function_has_returned() {
+-                break;
+-            }
+-        }
+-
+-        Ok(result)
++        Ok((current_sources, forked_mode, returning))
+     }
+ 
+     /// Gets the current stage of this context.
+diff --git a/crates/pumpkin-command/src/node/dispatcher.rs b/crates/pumpkin-command/src/node/dispatcher.rs
+--- a/crates/pumpkin-command/src/node/dispatcher.rs
++++ b/crates/pumpkin-command/src/node/dispatcher.rs
+@@ -396,6 +396,25 @@
+ 
+     /// Executes a given result that has already been parsed from an input.
+     pub fn execute(&self, parsed: ParsingResult<'_, S>) -> Result<i32, CommandSyntaxError> {
++        let (context, chain) = self.execution_chain(parsed)?;
++        chain.execute_all(&context.source, self.consumer.as_ref())
++    }
++
++    async fn execute_resumable(&self, input: &str, source: &S) -> Result<i32, CommandSyntaxError> {
++        let mut reader = StringReader::new(input);
++        if self.is_disabled(Self::command_name(input)) {
++            return Err(Self::unknown_command_error(&reader));
++        }
++        let (context, chain) = self.execution_chain(self.parse(&mut reader, source))?;
++        chain
++            .execute_resumable(&context.source, self.consumer.as_ref())
++            .await
++    }
++
++    fn execution_chain<'a>(
++        &self,
++        parsed: ParsingResult<'a, S>,
++    ) -> Result<(CommandContext<'a, S>, ContextChain<'a, S>), CommandSyntaxError> {
+         if parsed.reader.peek().is_some() {
+             return if let Some(err) = parsed.errors.values().next() {
+                 Err(err.clone())
+@@ -406,19 +425,13 @@
+             };
+         }
+ 
+-        let command = parsed.reader.string();
+-        let original_context = parsed.context.build(command);
+-
+-        match ContextChain::try_flatten(&original_context) {
+-            None => {
+-                self.consumer
+-                    .on_command_completion(&original_context, ReturnValue::Failure)?;
+-                Err(Self::unknown_command_error(&parsed.reader))
+-            }
+-            Some(flat_context) => {
+-                flat_context.execute_all(&original_context.source, self.consumer.as_ref())
+-            }
+-        }
++        let context = parsed.context.build(parsed.reader.string());
++        let Some(chain) = ContextChain::try_flatten(&context) else {
++            self.consumer
++                .on_command_completion(&context, ReturnValue::Failure)?;
++            return Err(Self::unknown_command_error(&parsed.reader));
++        };
++        Ok((context, chain))
+     }
+ 
+     /// Only parses a given source with the specified source.
+@@ -533,7 +546,22 @@
+     ///
+     /// If the input starts with one slash (`/`), it is removed
+     /// inside the call itself.
+-    pub fn handle_command<'a>(&'a self, source: &S, mut input: &'a str) {
++    pub fn handle_command(&self, source: &S, input: &str) {
++        let input = self.normalized_input(input);
++        if let Err(error) = self.execute_input(input, source) {
++            Self::send_error_to_source(source, error, input);
++        }
++    }
++
++    /// Runs a command and defers further work when a terminal command must wait.
++    pub async fn handle_resumable_command(&self, source: &S, input: &str) {
++        let input = self.normalized_input(input);
++        if let Err(error) = self.execute_resumable(input, source).await {
++            Self::send_error_to_source(source, error, input);
++        }
++    }
++
++    fn normalized_input<'a>(&self, mut input: &'a str) -> &'a str {
+         // If input starts with '/', but the command with that leading slash is NOT
+         // registered, while the stripped command IS registered (or if it's an unknown command
+         // starting with a single slash, e.g. from console input), strip one leading slash.
+@@ -549,20 +577,7 @@
+             }
+         }
+ 
+-        // A command that has been turned off in the configuration must behave as
+-        // if it does not exist, so we report the usual "unknown command" error
+-        // before either dispatcher gets a chance to run it.
+-        if self.is_disabled(Self::command_name(input)) {
+-            let reader = StringReader::new(input);
+-            Self::send_error_to_source(source, Self::unknown_command_error(&reader), input);
+-            return;
+-        }
+-
+-        let output = self.execute_input(input, source);
+-
+-        if let Err(error) = output {
+-            Self::send_error_to_source(source, error, input);
+-        }
++        input
+     }
+ 
+     /// Sends a command error to the provided source.
+diff --git a/crates/pumpkin-command/src/node/mod.rs b/crates/pumpkin-command/src/node/mod.rs
+--- a/crates/pumpkin-command/src/node/mod.rs
++++ b/crates/pumpkin-command/src/node/mod.rs
+@@ -11,6 +11,8 @@
+ use crate::source::{CommandSource, DummySource, ReturnValue};
+ use crate::suggestion::provider::SuggestionProvider;
+ use std::borrow::Cow;
++use std::future::Future;
++use std::pin::Pin;
+ use std::sync::Arc;
+ 
+ /// Represents a [`CommandExecutor`]'s result.
+@@ -28,6 +30,23 @@
+ /// If the command **fails**, an [`Err`] is returned, containing the [`CommandSyntaxError`]
+ /// that led to this result.
+ pub type CommandExecutorResult = Result<i32, CommandSyntaxError>;
++pub type CommandOutcome = Result<Option<ReturnValue>, CommandSyntaxError>;
++pub type PendingCommand = Pin<Box<dyn Future<Output = CommandOutcome> + Send>>;
++
++/// Commands report immediate results without allocating a future.
++pub enum CommandProgress {
++    Ready(CommandOutcome),
++    Waiting(PendingCommand),
++}
++
++impl CommandProgress {
++    pub async fn complete(self) -> CommandOutcome {
++        match self {
++            Self::Ready(result) => result,
++            Self::Waiting(future) => future.await,
++        }
++    }
++}
+ 
+ /// A struct implementing this trait is able to run with a given context.
+ pub trait CommandExecutor<S: CommandSource = DummySource>: Sync + Send {
+@@ -42,6 +61,11 @@
+         self.execute(context)
+             .map(|value| Some(ReturnValue::Success(value)))
+     }
++
++    /// Starts a command on a path that can resume after a server tick.
++    fn start(&self, context: &CommandContext<S>) -> CommandProgress {
++        CommandProgress::Ready(self.execute_with_result(context))
++    }
+ }
+ 
+ impl<F, S: CommandSource> CommandExecutor<S> for F
+diff --git a/crates/pumpkin-core/src/command/commands/forceload.rs b/crates/pumpkin-core/src/command/commands/forceload.rs
+--- a/crates/pumpkin-core/src/command/commands/forceload.rs
++++ b/crates/pumpkin-core/src/command/commands/forceload.rs
+@@ -3,18 +3,21 @@
+ use crate::command::argument_types::coordinates::block_pos::OUT_OF_WORLD_ERROR_TYPE;
+ use crate::command::argument_types::coordinates::column_pos::ColumnPosArgumentType;
+ use crate::command::context::command_context::CommandContext;
++use crate::command::context::command_source::ReturnValue;
+ use crate::command::errors::{
+     command_syntax_error::CommandSyntaxError,
+     error_types::{CommandErrorType, LiteralCommandErrorType},
+ };
+ use crate::command::node::dispatcher::CommandDispatcher;
+-use crate::command::node::{CommandExecutor, CommandExecutorResult};
++use crate::command::node::{CommandExecutor, CommandExecutorResult, CommandProgress};
+ use crate::world::World;
+ use pumpkin_data::translation;
+ use pumpkin_util::PermissionLvl;
+ use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
+ use pumpkin_util::text::TextComponent;
++use std::future::poll_fn;
++use std::task::Poll;
+ 
+ const DESCRIPTION: &str = "Constantly load chunks in the world.";
+ const PERMISSION: &str = "minecraft:command.forceload";
+@@ -42,6 +45,10 @@
+ static ERROR_TICKETS_UNAVAILABLE: LiteralCommandErrorType =
+     LiteralCommandErrorType::new("Cannot read this dimension's saved chunk tickets");
+ 
++static ERROR_LOAD_CANCELLED: LiteralCommandErrorType = LiteralCommandErrorType::new(
++    "The forced chunk request was cancelled before its terrain loaded",
++);
++
+ fn force_load_world<'a>(context: &'a CommandContext<'_>) -> Result<&'a World, CommandSyntaxError> {
+     let world = context
+         .source
+@@ -64,6 +71,54 @@
+ 
+ impl CommandExecutor for ForceloadChangeExecutor {
+     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
++        let (count, feedback) = self.change(context, |_| {})?;
++        context.source.send_feedback(feedback, true);
++        Ok(count)
++    }
++
++    fn start(&self, context: &CommandContext) -> CommandProgress {
++        let mut pending = Vec::new();
++        let change = self.change(context, |pos| {
++            if self.force && !context.source.world().level.is_chunk_loaded(&pos) {
++                pending.push(pos);
++            }
++        });
++        let (count, feedback) = match change {
++            Ok(change) => change,
++            Err(error) => return CommandProgress::Ready(Err(error)),
++        };
++        let result = Some(ReturnValue::Success(count));
++        if pending.is_empty() {
++            context.source.send_feedback(feedback, true);
++            return CommandProgress::Ready(Ok(result));
++        }
++        let source = context.source.clone();
++        CommandProgress::Waiting(Box::pin(async move {
++            let world = source.world();
++            poll_fn(|_| {
++                if world.level.cancel_token.is_cancelled()
++                    || pending.iter().any(|pos| !world.is_chunk_force_loaded(pos))
++                {
++                    return Poll::Ready(Err(ERROR_LOAD_CANCELLED.create_without_context()));
++                }
++                if pending.iter().all(|pos| world.level.is_chunk_loaded(pos)) {
++                    return Poll::Ready(Ok(()));
++                }
++                Poll::Pending
++            })
++            .await?;
++            source.send_feedback(feedback, true);
++            Ok(result)
++        }))
++    }
++}
++
++impl ForceloadChangeExecutor {
++    fn change(
++        &self,
++        context: &CommandContext,
++        changed_position: impl FnMut(Vector2<i32>),
++    ) -> Result<(i32, TextComponent), CommandSyntaxError> {
+         let from = ColumnPosArgumentType::get_column_pos(context, "from")?.0;
+         let to = if context.get_argument::<Coordinates>("to").is_ok() {
+             ColumnPosArgumentType::get_column_pos(context, "to")?.0
+@@ -95,7 +150,8 @@
+         let world = force_load_world(context)?;
+         let positions =
+             (min.x..=max.x).flat_map(|x| (min.y..=max.y).map(move |z| Vector2::new(x, z)));
+-        let (changed, first) = world.change_forced_chunks(positions, self.force);
++        let (changed, first) =
++            world.change_forced_chunks_with(positions, self.force, changed_position);
+         let Some(first) = first else {
+             return Err(error.create_without_context());
+         };
+@@ -129,8 +185,7 @@
+                 ],
+             )
+         };
+-        context.source.send_feedback(text, true);
+-        Ok(changed)
++        Ok((changed, text))
+     }
+ }
+ 
+diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpkin-core/src/command/commands/function.rs
+--- a/crates/pumpkin-core/src/command/commands/function.rs
++++ b/crates/pumpkin-core/src/command/commands/function.rs
+@@ -11,11 +11,13 @@
+ use crate::command::argument_types::nbt::{EXPECTED_COMPOUND_ERROR_TYPE, NbtCompoundArgumentType};
+ use crate::command::argument_types::nbt_path::{NbtPath, NbtPathArgumentType};
+ use crate::command::context::command_context::CommandContext;
+-use crate::command::context::command_source::ReturnValue;
++use crate::command::context::command_source::{CommandSource, ReturnValue};
+ use crate::command::errors::command_syntax_error::CommandSyntaxError;
+ use crate::command::errors::error_types::CommandErrorType;
+ use crate::command::node::dispatcher::CommandDispatcher;
+-use crate::command::node::{CommandExecutor, CommandExecutorResult};
++use crate::command::node::{
++    CommandExecutor, CommandExecutorResult, CommandOutcome, CommandProgress,
++};
+ use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
+ use crate::command::suggestion::suggestions::SuggestionsBuilder;
+ 
+@@ -69,8 +71,43 @@
+     ) -> Result<Option<ReturnValue>, CommandSyntaxError> {
+         let name_str = FunctionArgumentType::get(context, "name")?;
+         let server = context.server();
++        let arguments = self.arguments(context)?;
++        let result = server.datapack_manager.execute_function_with(
++            server,
++            &context.source,
++            name_str,
++            arguments.as_ref(),
++            context.returning,
++        );
++        report_result(&context.source, name_str, result)
++    }
++
++    fn start(&self, context: &CommandContext) -> CommandProgress {
++        let prepared = FunctionArgumentType::get(context, "name")
++            .and_then(|name| Ok((name.to_owned(), self.arguments(context)?)));
++        let (name, arguments) = match prepared {
++            Ok(prepared) => prepared,
++            Err(error) => return CommandProgress::Ready(Err(error)),
++        };
++        let source = context.source.clone();
++        let server = context.server().clone();
++        let returning = context.returning;
++        CommandProgress::Waiting(Box::pin(async move {
++            let result = server
++                .datapack_manager
++                .run_function(&server, &source, &name, arguments.as_ref(), returning, true)
++                .await;
++            report_result(&source, &name, result)
++        }))
++    }
++}
+ 
+-        let arguments = match self.0 {
++impl FunctionExecutor {
++    fn arguments(
++        &self,
++        context: &CommandContext,
++    ) -> Result<Option<NbtCompound>, CommandSyntaxError> {
++        Ok(match self.0 {
+             Arguments::None => None,
+             Arguments::Inline => Some(context.get_argument::<NbtCompound>("arguments")?.clone()),
+             Arguments::From(kind, has_path) => {
+@@ -86,56 +123,53 @@
+                     Some(accessor.get_data()?)
+                 }
+             }
+-        };
+-        let (executed_count, returned) = server
+-            .datapack_manager
+-            .execute_function_with(
+-                server,
+-                &context.source,
+-                name_str,
+-                arguments.as_ref(),
+-                context.returning,
+-            )
+-            .map_err(|error| {
+-                if error.starts_with("Unknown function") {
+-                    ERROR_UNKNOWN_FUNCTION
+-                        .create_without_context(TextComponent::text(name_str.to_owned()))
+-                } else {
+-                    ERROR_INSTANTIATION.create_without_context(
+-                        TextComponent::text(name_str.to_owned()),
+-                        TextComponent::text(error),
+-                    )
+-                }
+-            })?;
++        })
++    }
++}
+ 
+-        if name_str.starts_with('#') {
+-            context.source.send_feedback(
+-                TextComponent::translate_cross(
+-                    translation::java::COMMANDS_FUNCTION_SUCCESS_MULTIPLE,
+-                    translation::java::COMMANDS_FUNCTION_SUCCESS_MULTIPLE,
+-                    [
+-                        TextComponent::text(executed_count.to_string()),
+-                        TextComponent::text(name_str.to_string()),
+-                    ],
+-                ),
+-                true,
+-            );
++fn report_result(
++    source: &CommandSource,
++    name_str: &str,
++    result: Result<(usize, Option<ReturnValue>), String>,
++) -> CommandOutcome {
++    let (executed_count, returned) = result.map_err(|error| {
++        if error.starts_with("Unknown function") {
++            ERROR_UNKNOWN_FUNCTION.create_without_context(TextComponent::text(name_str.to_owned()))
+         } else {
+-            context.source.send_feedback(
+-                TextComponent::translate_cross(
+-                    translation::java::COMMANDS_FUNCTION_SUCCESS_SINGLE,
+-                    translation::java::COMMANDS_FUNCTION_SUCCESS_SINGLE,
+-                    [
+-                        TextComponent::text(executed_count.to_string()),
+-                        TextComponent::text(name_str.to_string()),
+-                    ],
+-                ),
+-                true,
+-            );
++            ERROR_INSTANTIATION.create_without_context(
++                TextComponent::text(name_str.to_owned()),
++                TextComponent::text(error),
++            )
+         }
++    })?;
+ 
+-        Ok(returned)
++    if name_str.starts_with('#') {
++        source.send_feedback(
++            TextComponent::translate_cross(
++                translation::java::COMMANDS_FUNCTION_SUCCESS_MULTIPLE,
++                translation::java::COMMANDS_FUNCTION_SUCCESS_MULTIPLE,
++                [
++                    TextComponent::text(executed_count.to_string()),
++                    TextComponent::text(name_str.to_string()),
++                ],
++            ),
++            true,
++        );
++    } else {
++        source.send_feedback(
++            TextComponent::translate_cross(
++                translation::java::COMMANDS_FUNCTION_SUCCESS_SINGLE,
++                translation::java::COMMANDS_FUNCTION_SUCCESS_SINGLE,
++                [
++                    TextComponent::text(executed_count.to_string()),
++                    TextComponent::text(name_str.to_string()),
++                ],
++            ),
++            true,
++        );
+     }
++
++    Ok(returned)
+ }
+ 
+ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistry) {
+diff --git a/crates/pumpkin-core/src/command/context/command_source.rs b/crates/pumpkin-core/src/command/context/command_source.rs
+--- a/crates/pumpkin-core/src/command/context/command_source.rs
++++ b/crates/pumpkin-core/src/command/context/command_source.rs
+@@ -59,27 +59,39 @@
+     pub silent: bool,
+     pub command_result_taker: ResultValueTaker,
+     pub entity_anchor: EntityAnchor,
+-    function_return: Option<Arc<OnceLock<ReturnValue>>>,
++    function_return: Option<Arc<FunctionFrame>>,
++}
++
++struct FunctionFrame {
++    depth: u8,
++    returned: OnceLock<ReturnValue>,
+ }
+ 
+ impl CommandSource {
++    pub(crate) fn function_depth(&self) -> u8 {
++        self.function_return.as_ref().map_or(0, |frame| frame.depth)
++    }
++
+     pub(crate) fn for_function(&self) -> Self {
+         let mut source = self.clone();
+         source.command_result_taker = ResultValueTaker::new();
+-        source.function_return = Some(Arc::new(OnceLock::new()));
++        source.function_return = Some(Arc::new(FunctionFrame {
++            depth: self.function_depth() + 1,
++            returned: OnceLock::new(),
++        }));
+         source
+     }
+ 
+     pub(crate) fn return_from_function(&self, result: ReturnValue) {
+         if let Some(frame) = &self.function_return {
+-            let _ = frame.set(result);
++            let _ = frame.returned.set(result);
+         }
+     }
+ 
+     pub(crate) fn function_return(&self) -> Option<ReturnValue> {
+         self.function_return
+             .as_ref()
+-            .and_then(|frame| frame.get())
++            .and_then(|frame| frame.returned.get())
+             .copied()
+     }
+ 
+diff --git a/crates/pumpkin-core/src/command/node/mod.rs b/crates/pumpkin-core/src/command/node/mod.rs
+--- a/crates/pumpkin-core/src/command/node/mod.rs
++++ b/crates/pumpkin-core/src/command/node/mod.rs
+@@ -61,6 +61,10 @@
+         self.execute(context)
+             .map(|value| Some(ReturnValue::Success(value)))
+     }
++
++    fn start(&self, context: &CommandContext) -> CommandProgress {
++        CommandProgress::Ready(self.execute_with_result(context))
++    }
+ }
+ 
+ pub struct CommandExecutorAdapter<T>(pub T);
+@@ -81,6 +85,10 @@
+     ) -> Result<Option<ReturnValue>, CommandSyntaxError> {
+         self.0.execute_with_result(context)
+     }
++
++    fn start(&self, context: &CommandContext) -> CommandProgress {
++        self.0.start(context)
++    }
+ }
+ 
+ pub struct ArcCommandExecutorAdapter(pub std::sync::Arc<dyn CommandExecutor>);
+@@ -99,4 +107,8 @@
+     ) -> Result<Option<ReturnValue>, CommandSyntaxError> {
+         self.0.execute_with_result(context)
+     }
++
++    fn start(&self, context: &CommandContext) -> CommandProgress {
++        self.0.start(context)
++    }
+ }
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -16,12 +16,14 @@
+ pub mod test_loader;
+ pub mod trade_loader;
+ 
+-use std::cell::Cell;
+ use std::collections::HashMap;
+ use std::fs;
++use std::future::Future;
++#[cfg(test)]
+ use std::ops::ControlFlow;
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, RwLock};
++use std::task::{Context, Poll, Waker};
+ use tracing::{info, warn};
+ 
+ use pumpkin_data::damage::DamageType;
+@@ -95,18 +97,6 @@
+     >,
+ }
+ 
+-thread_local! {
+-    static FUNCTION_DEPTH: Cell<u16> = const { Cell::new(0) };
+-}
+-
+-struct FunctionCall;
+-
+-impl Drop for FunctionCall {
+-    fn drop(&mut self) {
+-        FUNCTION_DEPTH.with(|depth| depth.set(depth.get() - 1));
+-    }
+-}
+-
+ // Each body keeps its own command text and progress. Only expanded lines need new strings.
+ struct FunctionBody {
+     lines: Arc<[String]>,
+@@ -1145,14 +1135,36 @@
+         arguments: Option<&NbtCompound>,
+         returning: bool,
+     ) -> Result<(usize, Option<ReturnValue>), String> {
++        let future = self.run_function(server, source, name, arguments, returning, false);
++        let Poll::Ready(result) =
++            std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop()))
++        else {
++            unreachable!("synchronous function execution cannot suspend");
++        };
++        result
++    }
++
++    pub(crate) async fn run_function(
++        &self,
++        server: &Arc<Server>,
++        source: &CommandSource,
++        name: &str,
++        arguments: Option<&NbtCompound>,
++        returning: bool,
++        resumable: bool,
++    ) -> Result<(usize, Option<ReturnValue>), String> {
++        if source.function_depth() == 64 {
++            return Err(format!("Function call depth exceeded at {name}"));
++        }
++
++        let functions = self.resolve_functions(name)?;
++        let multiple = functions.len() > 1;
++        let mut executed = 0;
+         let mut returned: Option<ReturnValue> = None;
+-        let (executed, bodies) = self.visit_function_lines(
+-            name,
+-            arguments,
+-            |line| {
++        for (id, lines) in functions {
++            let mut body = FunctionBody::prepare(&id, lines, arguments, |line| {
+                 let dispatcher = server.command_dispatcher.load();
+-                let mut reader = pumpkin_command::string_reader::StringReader::new(line);
+-                let parsed = dispatcher.parse(&mut reader, source);
++                let parsed = dispatcher.parse_input(line, source);
+                 if parsed.reader.peek().is_some()
+                     || pumpkin_command::context::command_context::ContextChain::try_flatten(
+                         &parsed.context.build(line),
+@@ -1162,53 +1174,43 @@
+                     return Err(format!("Invalid macro command: {line}"));
+                 }
+                 Ok(())
+-            },
+-            |body| {
+-                let source = source.for_function();
+-                let mut executed = 0;
+-                while let Some(line) = body.next_line() {
++            })?;
++            let call_source = source.for_function();
++            while let Some(line) = body.next_line() {
++                if resumable {
++                    server
++                        .command_dispatcher
++                        .load_full()
++                        .handle_resumable_command(&call_source, line)
++                        .await;
++                } else {
+                     server
+                         .command_dispatcher
+                         .load()
+-                        .handle_command(&source, line);
+-                    executed += 1;
+-                    if let Some(result) = source.function_return() {
+-                        if returning {
+-                            returned = Some(result);
+-                            return ControlFlow::Break(executed);
+-                        }
+-                        returned = Some(match returned {
+-                            Some(previous) => ReturnValue::Success(
+-                                previous.result_value().wrapping_add(result.result_value()),
+-                            ),
+-                            None => result,
+-                        });
+-                        break;
++                        .handle_command(&call_source, line);
++                }
++                executed += 1;
++                if let Some(result) = call_source.function_return() {
++                    if returning {
++                        return Ok((executed, Some(result)));
+                     }
++                    returned = Some(match returned {
++                        Some(previous) => ReturnValue::Success(
++                            previous.result_value().wrapping_add(result.result_value()),
++                        ),
++                        None => result,
++                    });
++                    break;
+                 }
+-                ControlFlow::Continue(executed)
+-            },
+-        )?;
+-        if bodies > 1 && !returning {
++            }
++        }
++        if multiple {
+             returned = returned.map(|result| ReturnValue::Success(result.result_value()));
+         }
+         Ok((executed, returned))
+     }
+ 
+-    fn visit_function_lines(
+-        &self,
+-        name: &str,
+-        arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
+-        mut validate: impl FnMut(&str) -> Result<(), String>,
+-        mut visit: impl FnMut(&mut FunctionBody) -> ControlFlow<usize, usize>,
+-    ) -> Result<(usize, usize), String> {
+-        let _call = FUNCTION_DEPTH.with(|depth| {
+-            if depth.get() == 64 {
+-                return Err(format!("Function call depth exceeded at {name}"));
+-            }
+-            depth.set(depth.get() + 1);
+-            Ok(FunctionCall)
+-        })?;
++    fn resolve_functions(&self, name: &str) -> Result<Vec<(String, Arc<[String]>)>, String> {
+         let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
+             let tags = self
+                 .function_tags
+@@ -1222,24 +1224,32 @@
+             (vec![name.to_string()], false)
+         };
+ 
+-        let functions = {
+-            let all_fns = self
+-                .functions
+-                .read()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+-            let mut functions = Vec::with_capacity(functions_to_run.len());
+-            for fn_id in functions_to_run {
+-                let Some(lines) = all_fns.get(&fn_id) else {
+-                    if !is_tag {
+-                        return Err(format!("Unknown function: {fn_id}"));
+-                    }
+-                    continue;
+-                };
+-                functions.push((fn_id, Arc::clone(lines)));
+-            }
+-            functions
+-        };
++        let all_fns = self
++            .functions
++            .read()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let mut functions = Vec::with_capacity(functions_to_run.len());
++        for fn_id in functions_to_run {
++            let Some(lines) = all_fns.get(&fn_id) else {
++                if !is_tag {
++                    return Err(format!("Unknown function: {fn_id}"));
++                }
++                continue;
++            };
++            functions.push((fn_id, Arc::clone(lines)));
++        }
++        Ok(functions)
++    }
+ 
++    #[cfg(test)]
++    fn visit_function_lines(
++        &self,
++        name: &str,
++        arguments: Option<&NbtCompound>,
++        mut validate: impl FnMut(&str) -> Result<(), String>,
++        mut visit: impl FnMut(&mut FunctionBody) -> ControlFlow<usize, usize>,
++    ) -> Result<(usize, usize), String> {
++        let functions = self.resolve_functions(name)?;
+         let bodies = functions.len();
+         let mut total_executed = 0;
+         for (id, lines) in functions {
+diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
+--- a/crates/pumpkin-core/src/lib.rs
++++ b/crates/pumpkin-core/src/lib.rs
+@@ -833,9 +833,9 @@
+                 .fire(&server_clone, &mut event)
+                 .await;
+             if !event.cancelled {
+-                server_clone.command_dispatcher.load().handle_command(
+-                    &command::CommandSender::Console.into_source(&server_clone),
+-                    command.as_str(),
++                server_clone.run_command(
++                    command::CommandSender::Console.into_source(&server_clone),
++                    command,
+                 );
+             }
+         }
+@@ -901,10 +901,7 @@
+                 let mut event = ServerCommandEvent::new(line.clone());
+                 server.plugin_manager.fire(&server, &mut event).await;
+                 if !event.cancelled {
+-                    server.command_dispatcher.load().handle_command(
+-                        &command::CommandSender::Console.into_source(&server),
+-                        &line,
+-                    );
++                    server.run_command(command::CommandSender::Console.into_source(&server), line);
+                 }
+                 let _ = tx_reply.send(1).await;
+             } else {
+diff --git a/crates/pumpkin-core/src/net/bedrock/play/chat_command.rs b/crates/pumpkin-core/src/net/bedrock/play/chat_command.rs
+--- a/crates/pumpkin-core/src/net/bedrock/play/chat_command.rs
++++ b/crates/pumpkin-core/src/net/bedrock/play/chat_command.rs
+@@ -24,11 +24,6 @@
+ 
+             'after: {
+                 let command = event.command;
+-                let dispatcher = server.command_dispatcher.load();
+-                dispatcher.handle_command(
+-                    &player.get_command_source(server),
+-                    &command,
+-                );
+ 
+                 if server.advanced_config.commands.log_console {
+                     info!(
+@@ -37,6 +32,7 @@
+                         command
+                     );
+                 }
++                server.run_command(player.get_command_source(server), command);
+             }
+         }}
+     }
+diff --git a/crates/pumpkin-core/src/net/java/play/chat_command.rs b/crates/pumpkin-core/src/net/java/play/chat_command.rs
+--- a/crates/pumpkin-core/src/net/java/play/chat_command.rs
++++ b/crates/pumpkin-core/src/net/java/play/chat_command.rs
+@@ -25,11 +25,6 @@
+ 
+             'after: {
+                 let command = event.command;
+-                let dispatcher = server.command_dispatcher.load();
+-                dispatcher.handle_command(
+-                    &player.get_command_source(server),
+-                    &command,
+-                );
+ 
+                 if server.advanced_config.commands.log_console {
+                     info!(
+@@ -38,6 +33,7 @@
+                         command
+                     );
+                 }
++                server.run_command(player.get_command_source(server), command);
+             }
+         }}
+     }
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -1,4 +1,5 @@
+ use crate::block::registry::BlockRegistry;
++use crate::command::CommandSource;
+ use crate::command::commands::default_dispatcher;
+ use crate::command::commands::defaultgamemode::DefaultGamemode;
+ use crate::data::VanillaData;
+@@ -57,6 +58,7 @@
+ pub(crate) mod debug_profiler;
+ pub mod enchantment;
+ mod key_store;
++mod pending_commands;
+ pub mod recipe;
+ pub mod scheduler;
+ pub mod seasonal_events;
+@@ -160,6 +162,8 @@
+     /// Manages scheduled tasks (e.g. from plugins)
+     /// Manages scheduled datapack functions (`/schedule`)
+     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
++    pending_commands: pending_commands::PendingCommands,
++    tick_functions_running: AtomicBool,
+     tasks: TaskTracker,
+     pub runtime: tokio::runtime::Handle,
+     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
+@@ -431,6 +435,8 @@
+             simulation_pool,
+             compute_pool,
+             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
++            pending_commands: pending_commands::PendingCommands::default(),
++            tick_functions_running: AtomicBool::new(false),
+             server_guid: rand::random(),
+             player_idle_timeout: AtomicI32::new(0),
+             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
+@@ -557,10 +563,7 @@
+             .datapack_manager
+             .load_all(&world_path, &enabled_packs, &server.recipe_manager);
+ 
+-        let source = crate::command::CommandSender::Console.into_source(&server);
+-        let _ = server
+-            .datapack_manager
+-            .execute_function(&server, &source, "#minecraft:load");
++        server.run_datapack_function("#minecraft:load".to_string(), false);
+ 
+         Ok(server)
+     }
+@@ -669,10 +672,7 @@
+         self.datapack_manager
+             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+ 
+-        let source = crate::command::CommandSender::Console.into_source(server);
+-        let _ = self
+-            .datapack_manager
+-            .execute_function(server, &source, "#minecraft:load");
++        server.run_datapack_function("#minecraft:load".to_string(), false);
+ 
+         let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
+         for player in self.get_all_players() {
+@@ -946,6 +946,42 @@
+             .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+     }
+ 
++    /// Starts a command in the caller's phase and resumes it on the server tick if it waits.
++    pub(crate) fn run_command(&self, source: CommandSource, command: String) {
++        let dispatcher = self.command_dispatcher.load_full();
++        self.pending_commands.start(
++            async move { dispatcher.handle_resumable_command(&source, &command).await },
++            &self.stop_token,
++        );
++    }
++
++    pub(crate) fn run_datapack_function(self: &Arc<Self>, name: String, every_tick: bool) {
++        let server = self.clone();
++        self.pending_commands.start(
++            async move {
++                if every_tick {
++                    server.tick_functions_running.store(true, Ordering::Relaxed);
++                }
++                let source = crate::command::CommandSender::Console.into_source(&server);
++                let source = if every_tick {
++                    source.with_silent()
++                } else {
++                    source
++                };
++                let _ = server
++                    .datapack_manager
++                    .run_function(&server, &source, &name, None, false, true)
++                    .await;
++                if every_tick {
++                    server
++                        .tick_functions_running
++                        .store(false, Ordering::Relaxed);
++                }
++            },
++            &self.stop_token,
++        );
++    }
++
+     /// Asks this server to stop: the ticker ends and a standalone server stops accepting
+     /// connections and shuts down.
+     pub fn stop(&self) {
+@@ -953,6 +989,8 @@
+     }
+ 
+     pub async fn shutdown(&self) {
++        self.stop_token.cancel();
++        self.pending_commands.clear();
+         self.management_hub.broadcast_server_stopping();
+ 
+         self.tasks.close();
+@@ -1345,6 +1383,7 @@
+         self.simulation_pool.install(|| {
+             // Do not flush mid-tick; `Flush` is `flushChannel`.
+             let suspended = self.suspend_player_flushes();
++            self.pending_commands.tick(&self.stop_token);
+             if self.tick_rate_manager.runs_normally() || self.tick_rate_manager.is_sprinting() {
+                 self.tick_worlds();
+                 // Always run player and network ticking, even when game is frozen
+@@ -1384,12 +1423,9 @@
+ 
+     /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
+     pub fn tick_worlds(self: &Arc<Self>) {
+-        let source = crate::command::CommandSender::Console
+-            .into_source(self)
+-            .with_silent();
+-        let _ = self
+-            .datapack_manager
+-            .execute_function(self, &source, "#minecraft:tick");
++        if !self.tick_functions_running.load(Ordering::Relaxed) {
++            self.run_datapack_function("#minecraft:tick".to_string(), true);
++        }
+ 
+         self.plugin_manager.tick_loaders(self);
+         self.scheduled_functions.tick(
+diff --git a/crates/pumpkin-core/src/server/scheduler.rs b/crates/pumpkin-core/src/server/scheduler.rs
+--- a/crates/pumpkin-core/src/server/scheduler.rs
++++ b/crates/pumpkin-core/src/server/scheduler.rs
+@@ -117,10 +117,7 @@
+             }
+         }
+         for event in to_run {
+-            let _ = crate::data::datapack::DatapackManager::execute_function_from_console(
+-                server,
+-                &event.function_name,
+-            );
++            server.run_datapack_function(event.function_name, false);
+         }
+     }
+ }
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -579,6 +579,15 @@
+         chunks: impl Iterator<Item = Vector2<i32>>,
+         force: bool,
+     ) -> (i32, Option<Vector2<i32>>) {
++        self.change_forced_chunks_with(chunks, force, |_| {})
++    }
++
++    pub(crate) fn change_forced_chunks_with(
++        &self,
++        chunks: impl Iterator<Item = Vector2<i32>>,
++        force: bool,
++        mut changed: impl FnMut(Vector2<i32>),
++    ) -> (i32, Option<Vector2<i32>>) {
+         let (count, first) = {
+             let mut forced = self
+                 .forced_chunks
+@@ -614,6 +623,7 @@
+                 }
+                 count += 1;
+                 first.get_or_insert(chunk);
++                changed(chunk);
+             }
+             if count != 0 {
+                 loading.send_change();
+diff --git a/crates/pumpkin-core/src/server/pending_commands.rs b/crates/pumpkin-core/src/server/pending_commands.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-core/src/server/pending_commands.rs
+@@ -0,0 +1,115 @@
++use std::future::Future;
++use std::pin::Pin;
++use std::sync::{Mutex, PoisonError};
++use std::task::{Context, Waker};
++use tokio_util::sync::CancellationToken;
++
++type Pending = Pin<Box<dyn Future<Output = ()> + Send>>;
++
++/// Only suspended commands enter this queue. Polling it never waits for the chunk worker.
++#[derive(Default)]
++pub(super) struct PendingCommands(Mutex<Vec<Pending>>);
++
++impl PendingCommands {
++    pub(super) fn start(
++        &self,
++        command: impl Future<Output = ()> + Send + 'static,
++        stop: &CancellationToken,
++    ) {
++        if stop.is_cancelled() {
++            return;
++        }
++        let mut command = Box::pin(command);
++        if command
++            .as_mut()
++            .poll(&mut Context::from_waker(Waker::noop()))
++            .is_pending()
++        {
++            let mut pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
++            if !stop.is_cancelled() {
++                pending.push(command);
++            }
++        }
++    }
++
++    pub(super) fn tick(&self, stop: &CancellationToken) {
++        let mut pending =
++            std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
++        let mut context = Context::from_waker(Waker::noop());
++        pending.retain_mut(|command| {
++            !stop.is_cancelled() && command.as_mut().poll(&mut context).is_pending()
++        });
++        if !pending.is_empty() {
++            let mut newly_queued = self.0.lock().unwrap_or_else(PoisonError::into_inner);
++            if !stop.is_cancelled() {
++                pending.append(&mut newly_queued);
++                *newly_queued = pending;
++            }
++        }
++    }
++
++    pub(super) fn clear(&self) {
++        self.0
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .clear();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::future::poll_fn;
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use std::task::Poll;
++
++    #[test]
++    fn keeps_progress_across_ticks_and_drops_cancelled_commands() {
++        let queue = PendingCommands::default();
++        let stop = CancellationToken::new();
++        let ready = Arc::new(AtomicBool::new(false));
++        let steps = Arc::new(Mutex::new(Vec::new()));
++
++        for id in [1, 2] {
++            let ready = ready.clone();
++            let steps = steps.clone();
++            queue.start(
++                async move {
++                    steps.lock().unwrap().push(id);
++                    poll_fn(|_| {
++                        if ready.load(Ordering::Relaxed) {
++                            Poll::Ready(())
++                        } else {
++                            Poll::Pending
++                        }
++                    })
++                    .await;
++                    steps.lock().unwrap().push(-id);
++                },
++                &stop,
++            );
++        }
++        queue.tick(&stop);
++        assert_eq!(*steps.lock().unwrap(), [1, 2]);
++
++        ready.store(true, Ordering::Relaxed);
++        queue.tick(&stop);
++        assert_eq!(*steps.lock().unwrap(), [1, 2, -1, -2]);
++
++        let dropped = Arc::new(());
++        queue.start(
++            {
++                let dropped = dropped.clone();
++                async move {
++                    std::future::pending::<()>().await;
++                    drop(dropped);
++                }
++            },
++            &stop,
++        );
++        stop.cancel();
++        queue.tick(&stop);
++        assert_eq!(Arc::strong_count(&dropped), 1);
++    }
++}
