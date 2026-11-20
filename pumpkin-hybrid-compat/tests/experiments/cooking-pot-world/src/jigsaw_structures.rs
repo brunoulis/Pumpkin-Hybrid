@@ -15,7 +15,7 @@ use pumpkin_hybrid_compat::{
         VerticalAnchor,
         jigsaw_structure::{
             BiomeSelection, FabricStructure, HeightProvider as Height, JigsawStructure,
-            StartHeight, SurfaceHeightmap, TerrainAdaptation as Terrain,
+            LiquidSettings, StartHeight, SurfaceHeightmap, TerrainAdaptation as Terrain,
         },
     },
 };
@@ -108,7 +108,10 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
                 }
             }),
             max_distance_from_center: Some(definition.max_distance_from_center),
-            liquid_settings: None,
+            liquid_settings: definition.liquid_settings.map(|setting| match setting {
+                LiquidSettings::ApplyWaterlogging => "apply_waterlogging",
+                LiquidSettings::IgnoreWaterlogging => "ignore_waterlogging",
+            }),
             dimension_padding: definition.dimension_padding,
             use_expansion_hack: Some(definition.use_expansion_hack),
             pool_aliases: &[],

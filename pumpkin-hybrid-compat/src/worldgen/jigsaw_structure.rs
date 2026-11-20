@@ -28,6 +28,14 @@ pub struct JigsawStructure {
     pub dimension_padding: Option<i32>,
     pub max_distance_from_center: i32,
     pub use_expansion_hack: bool,
+    pub liquid_settings: Option<LiquidSettings>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiquidSettings {
+    ApplyWaterlogging,
+    IgnoreWaterlogging,
 }
 
 #[derive(Deserialize)]

@@ -367,8 +367,22 @@ mod tests {
         assert!(fabric_worldgen(&path).unwrap().is_some());
         definition["start_height"] = serde_json::json!({"type":"minecraft:uniform",
             "min_inclusive":{"absolute":20},"max_inclusive":{"absolute":240}});
+        for setting in ["apply_waterlogging", "ignore_waterlogging"] {
+            definition["liquid_settings"] = Value::String(setting.into());
+            write(&definition);
+            assert!(fabric_worldgen(&path).unwrap().is_some());
+        }
+        definition["liquid_settings"] = Value::String("unknown".into());
         write(&definition);
-        assert!(fabric_worldgen(&path).unwrap().is_some());
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(
+            error.contains(entry) && error.contains("unknown"),
+            "{error}"
+        );
+        definition
+            .as_object_mut()
+            .unwrap()
+            .remove("liquid_settings");
         definition["size"] = serde_json::json!(21);
         write(&definition);
         let error = fabric_worldgen(&path).err().unwrap().to_string();
