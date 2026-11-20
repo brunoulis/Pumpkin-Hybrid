@@ -1428,6 +1428,24 @@ Un marcador creado en Fabric 26.3 se abrió en Pumpkin, donde un comando ejecuta
 
 Un cliente Fabric 26.3 registró los paquetes de título y subtítulo al volver a entrar tras reiniciar. Con el mismo JAR publicado de Join Play Time, Fabric y Pumpkin enviaron `Welcome back!` y `0d 0h 1m`. En una prueba adicional con un comando originado en el End, ambos enviaron `Scores -7/3/end` al leer un titular literal, el destinatario y una puntuación ausente. Con SNBT, el estilo explícito del título prevaleció sobre el formato fijo guardado, el sufijo heredó el color y `/tellraw` resolvió el nombre del jugador en minúsculas. Pumpkin reabrió el mundo con la caché nativa de SimpleJoinMessages, `PATH` vacío y sin JVM en el servidor.
 
+### Cambios de hora y de día en Join Play Time
+
+La prueba prepara el marcador a un tick del minuto, a un minuto de la hora y a una hora del día, según el paso. El cliente permanece conectado y el JAR original procesa cada cambio. Los dos servidores pasaron por `0d 0h 1m`, `0d 1h 0m` y `1d 0h 0m`. Al volver a entrar tras reiniciar, el cliente recibió `Welcome back!` y `1d 0h 0m`. El día quedó guardado y el JAR consumió la puntuación de desconexión. En Pumpkin también se cargaron Amplified Nether y SimpleJoinMessages. El reinicio reutilizó el ELF del plugin con `PATH` vacío y sin JVM. [Prueba reproducible](../../benchmarks/join_play_time.py)
+
+Para repetirla, compila `TitleProbe.java` con Java 25. Incluye en el classpath el cliente Minecraft 26.3, Brigadier 1.3.11 y el JAR de Sponge Mixin del perfil Fabric Loader 0.20.1. Usa `javac -proc:none --release 25` y empaqueta la clase con los dos archivos JSON del directorio de la sonda. El ejecutable indicado en `--client-command` recibe el puerto y el nombre de jugador. Debe conectar por `127.0.0.1` con el JAR de la sonda en `mods/` y dejar la salida del cliente en stdout o stderr. Usa un directorio de juego independiente para cada invocación. [Código de la sonda](../../tests/fixtures/join-play-time-client)
+
+```bash
+python3 benchmarks/join_play_time.py \
+  --java /ruta/a/java25/bin/java \
+  --fabric-template /ruta/a/servidor-fabric-26.3 \
+  --launcher /ruta/al/lanzador-hybrid \
+  --host /ruta/al/host-hybrid \
+  --client-command /ruta/al/ejecutable-del-cliente \
+  --work .local/join-play-time
+```
+
+La plantilla Fabric aporta el lanzador, las bibliotecas y el `eula.txt` de la prueba local. El script crea un directorio nuevo, descarga los JAR fijados y verifica sus SHA-256 antes de abrir la partida.
+
 ## Generación automática de portales de retorno
 
 El host aislado incorpora `execute store result score` y `execute store success score` a partir de la propuesta de Pumpkin #3987. En Fabric 26.3 y Pumpkin se verificaron el resultado negativo, el cero exitoso, el fallo, dos destinos encadenados y una condición que omite el comando. Un objetivo creado en el Overworld se pudo leer y actualizar desde el End. Una condición terminal `if loaded` falsa guardó cero en ambos servidores. El marcador del host es común a todas las dimensiones del servidor. [Propuesta de Pumpkin](https://github.com/Pumpkin-MC/Pumpkin/pull/3987) · [Parche de comandos](experiments/fabric-execute-store-score.patch) · [Parche del marcador compartido](experiments/fabric-shared-scoreboard.patch)

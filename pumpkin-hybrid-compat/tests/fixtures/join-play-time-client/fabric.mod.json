@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "hybrid_title_probe",
+  "version": "1.0",
+  "environment": "client",
+  "mixins": ["hybrid_title_probe.mixins.json"]
+}
