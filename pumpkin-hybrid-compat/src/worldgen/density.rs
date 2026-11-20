@@ -1,9 +1,9 @@
 use super::{
-    material::{CompiledMaterial, MaterialRegistry},
+    material::{CompiledMaterial, MaterialBlock, MaterialRegistry},
     tags::valid_resource_id,
 };
 use crate::{Result, checksum::digest};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,8 +89,10 @@ impl NoiseParameters {
 #[serde(deny_unknown_fields)]
 pub struct NoiseSettings {
     pub sea_level: i32,
-    pub default_block: BlockName,
-    pub default_fluid: BlockName,
+    #[serde(serialize_with = "serialize_noise_block")]
+    pub default_block: MaterialBlock,
+    #[serde(serialize_with = "serialize_noise_block")]
+    pub default_fluid: MaterialBlock,
     pub noise: NoiseShape,
     pub material_rule: Value,
     pub noise_router: NoiseRouter,
@@ -101,26 +103,24 @@ pub struct NoiseSettings {
     pub disable_mob_generation: bool,
 }
 
+fn serialize_noise_block<S: Serializer>(
+    block: &MaterialBlock,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    // Preserve the fingerprints of existing worlds that use an ID without properties.
+    if let MaterialBlock::State { id, properties } = block
+        && properties.is_empty()
+    {
+        return BTreeMap::from([("id", id)]).serialize(serializer);
+    }
+    block.serialize(serializer)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum SpawnRange {
     Point(f64),
     Interval([f64; 2]),
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum BlockName {
-    Name(String),
-    State { id: String },
-}
-
-impl BlockName {
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Name(name) | Self::State { id: name } => name,
-        }
-    }
 }
 
 #[derive(Deserialize, Serialize)]

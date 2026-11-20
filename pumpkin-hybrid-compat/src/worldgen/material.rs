@@ -45,6 +45,14 @@ pub enum MaterialBlock {
     },
 }
 
+impl MaterialBlock {
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Self::Name(name) | Self::State { id: name, .. } => name,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 enum RuleInput {

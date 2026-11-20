@@ -70,23 +70,14 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
         let result = (|| -> Result<_> {
             let mut router = definition.compile(&registry)?;
             let fingerprint = std::mem::take(&mut router.fingerprint);
-            let default_block =
-                Block::from_name(definition.default_block.name()).ok_or_else(|| {
-                    format!(
-                        "bloque base desconocido {}",
-                        definition.default_block.name()
-                    )
-                })?;
-            let default_fluid = Block::from_name(definition.default_fluid.name())
-                .filter(|block| {
-                    [Block::AIR.id, Block::WATER.id, Block::LAVA.id].contains(&block.id)
-                })
-                .ok_or_else(|| {
-                    format!(
-                        "fluido base fuera del contrato {}",
-                        definition.default_fluid.name()
-                    )
-                })?;
+            let default_block = super::material::block_state(definition.default_block.clone())?;
+            let default_fluid = super::material::block_state(definition.default_fluid.clone())?;
+            if ![Block::AIR, Block::WATER, Block::LAVA]
+                .iter()
+                .any(|block| block.default_state.id == default_fluid.id)
+            {
+                return Err("fluido base fuera del contrato de estados por defecto".into());
+            }
             let (router, surface_rule) = lower_router(router, &parameters, &surface_overrides)?;
             Ok((
                 CustomNoiseSettings {
@@ -95,8 +86,8 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
                         ore_veins_enabled: false,
                         legacy_random_source: definition.legacy_random_source,
                         sea_level: definition.sea_level,
-                        default_block: default_block.default_state,
-                        default_fluid: default_fluid.default_state,
+                        default_block,
+                        default_fluid,
                         shape: GenerationShapeConfig {
                             min_y: definition.noise.min_y,
                             height: definition.noise.height,
@@ -378,7 +369,7 @@ mod tests {
         let settings =
             serde_json::from_value::<pumpkin_hybrid_compat::worldgen::NoiseSettings>(json!({
                 "sea_level": 0,
-                "default_block": {"id": "minecraft:end_stone"},
+                "default_block": {"id": "minecraft:basalt", "properties":{"axis":"x"}},
                 "default_fluid": {"id": "minecraft:air"},
                 "noise": {"min_y": 0, "height": 128},
                 "material_rule": "minecraft:end",
@@ -426,9 +417,15 @@ mod tests {
         chunk.set_structure_starts(generator);
         chunk.set_structure_references(generator);
         chunk.step_to_noise(generator);
-        assert_eq!(
-            chunk.get_block_state_raw(8, 47, 8),
-            Block::END_STONE.default_state.id
+        let state = chunk.get_block_state_raw(8, 47, 8);
+        assert_eq!(state.to_block_id(), Block::BASALT.id);
+        let axis = pumpkin_data::Property::from_str_pair("axis", "x").unwrap();
+        assert!(
+            Block::BASALT
+                .properties(state)
+                .unwrap()
+                .to_props()
+                .contains(&axis)
         );
         assert_eq!(
             chunk.get_block_state_raw(8, 48, 8),

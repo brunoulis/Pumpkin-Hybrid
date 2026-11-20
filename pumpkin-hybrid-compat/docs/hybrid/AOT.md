@@ -856,6 +856,8 @@ La integración del tipo está en un parche versionado dentro del workspace de c
 
 ## Reemplazo de ajustes de ruido vanilla
 
+El lector admite archivos de ajustes de ruido de hasta 64 KiB. El host resuelve las propiedades del bloque base y acepta la declaración explícita del estado por defecto del agua, la lava o el aire. La prueba del host generó basalto con el eje X. Una copia de un guardado anterior de Nullscape reabrió con FreshGreeting en caché nativa y sin JVM, conservando la huella de los ajustes. El inventario del JAR completo de Amplified Nether alcanza ahora el campo `aquifers` del ajuste del Nether.
+
 Un JAR Fabric puede aportar un reemplazo de `worldgen/noise_settings` para un ajuste vanilla conocido. La dimensión vanilla correspondiente debe seleccionarlo explícitamente para que su guardado registre la dependencia. Los mapas `spawn_target` de ajustes para otras dimensiones se validan y se conservan en la huella. El lanzador rechaza su uso en ajustes personalizados del Overworld porque allí la búsqueda del punto de aparición puede requerir evaluar densidades arbitrarias.
 
 El ensayo empaquetó los tres archivos originales de Nullscape 2.0.1 que definen el End en `end_settings.jar`, SHA-256 `ca1e73d70897a0883776081d93c96614f84088258f91376198336629e8bc2e9f`. Los demás JAR aportaron sus funciones de densidad, ruido y reglas de material extraídas, además de los biomas de prueba del ensayo anterior. El ajuste conserva el nombre `minecraft:end`, una altura de ruido de 304 bloques y un tipo de dimensión con altura de 384 bloques.
@@ -1075,7 +1077,7 @@ Con semilla 20261119 se extrajo intacto `data/minecraft/worldgen/feature/spring_
 | (25, −14) | 252 | 272 |
 | (−30, 32) | 28 | 54 |
 
-El estado original se materializó como lava de nivel cero y se conservó al reabrir el mundo en ambos servidores. El ensayo inicial de Pumpkin guardó los ticks pendientes de 19, 23 y 28 posiciones en esos chunks. Después de registrar los ticks al activar el chunk, quedaron cero tras el reinicio, igual que en Fabric. Pumpkin cargó FreshGreeting desde caché nativa con `PATH` vacío y sin JVM. El inventario del JAR publicado completo superó las definiciones de manantiales y se detuvo en `worldgen/noise_settings/nether.json`, de 36.787 bytes.
+El estado original se materializó como lava de nivel cero y se conservó al reabrir el mundo en ambos servidores. El ensayo inicial de Pumpkin guardó los ticks pendientes de 19, 23 y 28 posiciones en esos chunks. Después de registrar los ticks al activar el chunk, quedaron cero tras el reinicio, igual que en Fabric. Pumpkin cargó FreshGreeting desde caché nativa con `PATH` vacío y sin JVM. El inventario del JAR publicado completo superó las definiciones de manantiales y llegó a los [ajustes de ruido del Nether](#reemplazo-de-ajustes-de-ruido-vanilla).
 
 ## Decoraciones de bioma en JARs Fabric
 

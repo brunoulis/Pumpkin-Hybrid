@@ -31,6 +31,7 @@ const FEATURE_PREFIX: &str = "worldgen/feature/";
 const BLOCK_LOOT_PREFIX: &str = "loot_table/blocks/";
 const STRUCTURE_TEMPLATE_LIMIT: u64 = 16 * 1024 * 1024;
 const FEATURE_LIMIT: u64 = 64 * 1024;
+const NOISE_SETTINGS_LIMIT: u64 = 64 * 1024;
 
 fn read_feature_json(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
@@ -44,6 +45,47 @@ fn read_feature_json(
 mod tests {
     use super::*;
     use std::{fs::File, io::Write};
+
+    #[test]
+    fn reads_noise_settings_with_explicit_block_properties_above_the_metadata_limit() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("terrain.jar");
+        let entry = "data/minecraft/worldgen/noise_settings/nether.json";
+        let settings = serde_json::json!({
+            "sea_level": 32, "default_block": {"id":"minecraft:netherrack"},
+            "default_fluid": {"id":"minecraft:lava","properties":{"level":"0"}},
+            "noise": {"min_y":0,"height":128}, "material_rule":"minecraft:nether",
+            "noise_router": {
+                "final_density":0, "chunk_surface_level":0, "temperature":0, "vegetation":0,
+                "continents":0, "erosion":0, "depth":0, "ridges":0
+            },
+            "spawn_target":[]
+        });
+        let write = |length| {
+            let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            jar.start_file("fabric.mod.json", options).unwrap();
+            jar.write_all(br#"{"schemaVersion":1,"id":"terrain","version":"1"}"#)
+                .unwrap();
+            jar.start_file(entry, options).unwrap();
+            let mut bytes = serde_json::to_vec(&settings).unwrap();
+            bytes.resize(length, b' ');
+            jar.write_all(&bytes).unwrap();
+            jar.finish().unwrap();
+        };
+        write(36_787);
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        let settings_read = &pack.noise.settings["minecraft:nether"];
+        let serialized = serde_json::to_value(settings_read).unwrap();
+        assert_eq!(serialized["default_block"], settings["default_block"]);
+        assert_eq!(serialized["default_fluid"], settings["default_fluid"]);
+        write(64 * 1024 + 1);
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(
+            error.contains(entry) && error.contains("65536 bytes"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn reads_vanilla_feature_replacements_and_new_minecraft_feature_ids() {
@@ -648,10 +690,10 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             if namespace == "minecraft" && !is_builtin_noise_settings(&id) {
                 return Err(format!("{physical}: ajustes vanilla desconocidos {id}").into());
             }
-            result
-                .noise
-                .settings
-                .insert(id, read_json(&mut archive, &physical)?);
+            let bytes = read_resource_with_limit(&mut archive, &physical, NOISE_SETTINGS_LIMIT)?;
+            let settings =
+                serde_json::from_slice(&bytes).map_err(|error| format!("{physical}: {error}"))?;
+            result.noise.settings.insert(id, settings);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/density_function/")
