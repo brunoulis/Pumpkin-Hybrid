@@ -1,0 +1,219 @@
+diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+--- a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
++++ b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+@@ -539,16 +539,11 @@
+                     .scoreboard
+                     .lock()
+                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+-                let entity_scores = scoreboard.get_scores().get(&actual_name);
+-                for (objective, bounds) in scores_map {
+-                    let score_val = entity_scores
+-                        .and_then(|obj_map| obj_map.get(objective))
+-                        .map_or(0, |score| score.value.0);
+-                    if !bounds.matches(score_val) {
+-                        return false;
+-                    }
+-                }
+-                true
++                scores_map.iter().all(|(objective, bounds)| {
++                    scoreboard
++                        .get_score_value(&actual_name, objective)
++                        .is_some_and(|value| bounds.matches(value))
++                })
+             }
+             Self::Advancements(advancements_map) => {
+                 let Some(player) = entity.get_player() else {
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -1473,6 +1473,7 @@
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner)
+             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
++        self.add_custom_stat_scores([statistics::CustomStatistic::LeaveGame], 1);
+         let world = self.world();
+         world.remove_player(self, true).await;
+
+@@ -3306,19 +3307,26 @@
+
+         // Statistics updates
+         if let Ok(mut stats) = self.stats.try_lock() {
+-            stats.increment_custom(statistics::CustomStatistic::PlayTime, 1);
+-            stats.increment_custom(statistics::CustomStatistic::TotalWorldTime, 1);
+-            if !self.living_entity.dead.load(Ordering::Relaxed)
+-                && self.living_entity.health.load() > 0.0
+-            {
+-                stats.increment_custom(statistics::CustomStatistic::TimeSinceDeath, 1);
+-            }
+-            if !self.is_sleeping() {
+-                stats.increment_custom(statistics::CustomStatistic::TimeSinceRest, 1);
+-            }
+-            if self.living_entity.entity.sneaking.load(Ordering::Relaxed) {
+-                stats.increment_custom(statistics::CustomStatistic::SneakTime, 1);
+-            }
++            use statistics::CustomStatistic;
++
++            let alive = !self.living_entity.dead.load(Ordering::Relaxed)
++                && self.living_entity.health.load() > 0.0;
++            let increments = [
++                Some(CustomStatistic::PlayTime),
++                Some(CustomStatistic::TotalWorldTime),
++                alive.then_some(CustomStatistic::TimeSinceDeath),
++                (!self.is_sleeping()).then_some(CustomStatistic::TimeSinceRest),
++                self.living_entity
++                    .entity
++                    .sneaking
++                    .load(Ordering::Relaxed)
++                    .then_some(CustomStatistic::SneakTime),
++            ];
++            for stat in increments.into_iter().flatten() {
++                stats.increment_custom(stat, 1);
++            }
++            drop(stats);
++            self.add_custom_stat_scores(increments.into_iter().flatten(), 1);
+         }
+
+         if let Ok(mut xp) = self.experience_pick_up_delay.try_lock()
+@@ -3695,6 +3703,7 @@
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner)
+             .increment_custom(statistics::CustomStatistic::Jump, 1);
++        self.add_custom_stat_scores([statistics::CustomStatistic::Jump], 1);
+         if self.living_entity.entity.is_sprinting() {
+             self.add_exhaustion(0.2);
+         } else {
+@@ -4241,7 +4250,26 @@
+         };
+         if let Ok(mut stats) = self.stats.try_lock() {
+             stats.increment(category, stat, final_amount);
+-        }
++            drop(stats);
++            if category == statistics::StatisticCategory::Custom
++                && let Some(stat) = statistics::CustomStatistic::from_i32(stat)
++            {
++                self.add_custom_stat_scores([stat], final_amount);
++            }
++        }
++    }
++
++    fn add_custom_stat_scores(
++        &self,
++        stats: impl IntoIterator<Item = statistics::CustomStatistic>,
++        delta: i32,
++    ) {
++        let world = self.world();
++        world
++            .scoreboard
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .add_custom_stat_scores(&world, &self.gameprofile.name, stats, delta);
+     }
+
+     pub fn set_stat(&self, category: statistics::StatisticCategory, stat: i32, value: i32) {
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -917,11 +917,6 @@
+         );
+         self.management_hub.broadcast_player_left(&player_dto);
+
+-        player.increment_stat(
+-            pumpkin_data::statistic::StatisticCategory::Custom,
+-            pumpkin_data::statistic::CustomStatistic::LeaveGame as i32,
+-            1,
+-        );
+         // TODO: Config if we want decrease online
+         self.listing
+             .lock()
+diff --git a/crates/pumpkin-core/src/world/scoreboard.rs b/crates/pumpkin-core/src/world/scoreboard.rs
+--- a/crates/pumpkin-core/src/world/scoreboard.rs
++++ b/crates/pumpkin-core/src/world/scoreboard.rs
+@@ -1,6 +1,8 @@
++use std::sync::{Arc, LazyLock};
++
+ use rustc_hash::FxHashMap;
+
+-use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
++use pumpkin_data::{scoreboard::ScoreboardDisplaySlot, statistic::CustomStatistic};
+ use pumpkin_protocol::{
+     BClientPacket, ClientPacket, NumberFormat,
+     bedrock::client::{
+@@ -125,9 +127,25 @@
+ #[derive(Clone, Debug, Default)]
+ pub struct Scoreboard {
+     objectives: FxHashMap<String, ScoreboardObjective>,
++    custom_stat_objectives: FxHashMap<CustomStatistic, Arc<Vec<String>>>,
+     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
+     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
+     teams: FxHashMap<String, Team>,
++}
++
++fn custom_stat_criterion(criterion: &str) -> Option<CustomStatistic> {
++    let (category, name) = criterion.split_once(':')?;
++    if !matches!(category, "minecraft.custom" | "custom") {
++        return None;
++    }
++    #[expect(clippy::expect_used, reason = "checked-in Minecraft registry data")]
++    static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
++        serde_json::from_str(include_str!("../../../../assets/custom_stats.json"))
++            .expect("valid custom statistic registry")
++    });
++    let name = name.strip_prefix("minecraft.").unwrap_or(name);
++    let id = NAMES.iter().position(|key| key == name)?;
++    CustomStatistic::from_i32(i32::try_from(id).ok()?)
+ }
+
+ impl Scoreboard {
+@@ -247,6 +265,10 @@
+
+         target.send_editioned(&je_update, &be_update);
+
++        if let Some(stat) = custom_stat_criterion(&objective.criterion) {
++            let names = self.custom_stat_objectives.entry(stat).or_default();
++            Arc::make_mut(names).push(objective.name.clone());
++        }
+         self.objectives.insert(objective.name.clone(), objective);
+     }
+
+@@ -359,7 +381,17 @@
+
+         target.send_editioned(&je_packet, &be_packet);
+
+-        self.objectives.remove(name);
++        if let Some(objective) = self.objectives.remove(name)
++            && let Some(stat) = custom_stat_criterion(&objective.criterion)
++            && let std::collections::hash_map::Entry::Occupied(mut entry) =
++                self.custom_stat_objectives.entry(stat)
++        {
++            let names = Arc::make_mut(entry.get_mut());
++            names.retain(|objective| objective != name);
++            if names.is_empty() {
++                entry.remove();
++            }
++        }
+         self.scores.remove(name);
+         self.display_slots.retain(|_, obj| obj != name);
+     }
+@@ -420,6 +452,22 @@
+             locked: existing.as_ref().is_none_or(|s| s.locked),
+         };
+         self.update_score(target, score);
++    }
++
++    pub fn add_custom_stat_scores(
++        &mut self,
++        target: &impl ScoreboardTarget,
++        holder: &str,
++        stats: impl IntoIterator<Item = CustomStatistic>,
++        delta: i32,
++    ) {
++        for stat in stats {
++            if let Some(names) = self.custom_stat_objectives.get(&stat).cloned() {
++                for name in names.iter() {
++                    self.add_score(target, holder, name.as_str(), delta);
++                }
++            }
++        }
+     }
+
+     pub fn add_score(

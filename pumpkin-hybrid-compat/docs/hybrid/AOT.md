@@ -1408,6 +1408,14 @@ Se preparó un destino en una zona cargada del End y se escribió esa coordenada
 
 Fabric construyó tres bloques de portal con el destino de vuelta en esa ejecución. Pumpkin conservó el único bloque de destino que preparaba la prueba. El host de ese ensayo rechazaba `execute store result score #random nullscape.temp run random value 1..12`, que la función de retorno usa para seleccionar la plantilla. El viaje espontáneo por la grieta queda sin verificar.
 
+## Marcadores de estadísticas de JARs Fabric
+
+El host actualiza los objetivos con criterio `minecraft.custom` cuando Pumpkin incrementa una estadística del jugador. Los objetivos se indexan por ID de estadística y se actualizan junto a los demás marcadores. El selector `scores` consulta el valor del jugador por objetivo y exige que existan todas las puntuaciones de la consulta, aunque el rango incluya cero. [Parche del host aislado](experiments/fabric-custom-stat-scoreboard.patch)
+
+Se cargó el JAR publicado de Join Play Time 1.0 en Fabric 26.3 con Loader 0.20.1 y Fabric API 0.166.2+26.3, y en Pumpkin. Con un cliente real, se fijó `jpt.playTime` en 1199 y el siguiente incremento activó la función original del JAR. `jpt.minutes` pasó de 0 a 1 y el contador de ticks se reinició. Al desconectarse el jugador, `jpt.leave` subió a 1. En Pumpkin, al volver a entrar en la misma sesión, se conservó el minuto y el JAR eliminó la puntuación de desconexión. La instancia nativa también cargó Amplified Nether y SimpleJoinMessages sin JVM. Después de reiniciar con `PATH` vacío se reutilizó el módulo Bukkit y se repitió la acumulación de minutos. [JAR publicado y SHA-256](../../worldgen-artifacts.lock)
+
+Fabric conservó los marcadores al reiniciar. Pumpkin recrea los objetivos al cargar las funciones del JAR y todavía pierde las puntuaciones al reabrir el mundo. La persistencia de `scoreboard.dat` queda pendiente.
+
 ## Generación automática de portales de retorno
 
 El host aislado incorpora `execute store result score` y `execute store success score` a partir de la propuesta de Pumpkin #3987. En Fabric 26.3 y Pumpkin se verificaron el resultado negativo, el cero exitoso, el fallo, dos destinos encadenados y una condición que omite el comando. Un objetivo creado en el Overworld se pudo leer y actualizar desde el End. Una condición terminal `if loaded` falsa guardó cero en ambos servidores. El marcador del host es común a todas las dimensiones del servidor y conserva el almacenamiento en memoria de Pumpkin. [Propuesta de Pumpkin](https://github.com/Pumpkin-MC/Pumpkin/pull/3987) · [Parche de comandos](experiments/fabric-execute-store-score.patch) · [Parche del marcador compartido](experiments/fabric-shared-scoreboard.patch)
