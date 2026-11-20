@@ -1181,4 +1181,22 @@ En otra copia de cada mundo se forzaron los chunks del origen y del destino. Se 
 
 También se repitió la ida y vuelta con los JAR de Clumps, Farmer’s Delight Refabricated y Tech Reborn junto a Nullscape y FreshGreeting. El host cargó seis módulos nativos desde caché. En esa prueba mantuvimos forzado el chunk de origen después de que llegara el cliente para consultar el enlace tras el cruce. En la ejecución anterior el origen se descargó antes de la consulta, y Anvil confirmó que el enlace y los seis portales de retorno se habían guardado.
 
-El servidor lee las entidades en lotes de hasta 32 chunks por dimensión y activa los resultados al comienzo de la simulación del mundo. Un guardado fallido retiene una copia de los registros pendientes, que puede reintentarse aunque se vuelva a activar el chunk. La disponibilidad inmediata del terreno dentro de una misma función y la latencia y memoria con grandes conjuntos de marcas siguen pendientes de verificación.
+El servidor lee las entidades en lotes de hasta 32 chunks por dimensión y activa los resultados al comienzo de la simulación del mundo. Un guardado fallido retiene una copia de los registros pendientes, que puede reintentarse aunque se vuelva a activar el chunk. Queda medir la latencia y la memoria con grandes conjuntos de marcas. [Prueba de acceso dentro de una función](#forceload-y-escritura-en-la-misma-función)
+
+
+## Forceload y escritura en la misma función
+
+Comparamos dos mundos nuevos con semilla `881`, cero jugadores y el JAR publicado de Nullscape 2.0.1. La referencia usó Minecraft Java 26.3, Fabric Loader 0.20.1 y Fabric API 0.166.2+26.3. El host de Pumpkin correspondía a `fbf8a1384` de `feature/compat-runtime`. Arrancó con `PATH` vacío y reutilizó el módulo nativo de FreshGreeting. Los mapas del proceso confirmaron la presencia del ELF y la ausencia de `libjvm` y `libjli`.
+
+El JAR de prueba usa el formato de datos 121 y contiene `data/flow/function/cold.mcfunction` con este cuerpo:
+
+```mcfunction
+data modify storage flow:trace steps append value "cold-before"
+execute in minecraft:the_end run forceload add 4041 -583
+execute in minecraft:the_end run setblock 4041 242 -583 minecraft:gold_block
+data modify storage flow:trace steps append value "cold-after"
+```
+
+Antes de llamar a `function flow:cold`, se inicializa la traza con `data modify storage flow:trace steps set value []` y se confirma que `execute in minecraft:the_end if loaded 4041 242 -583` falla. En ambos servidores, la traza contiene `cold-before` y `cold-after` en ese orden. Al consultar el bloque tras la función, Fabric ya tiene el bloque de oro. En Pumpkin, `setblock` devuelve un error de posición descargada y el bloque sigue ausente cuando el chunk termina de cargar. Al repetir la escritura después de que `execute if loaded` tenga éxito, Pumpkin coloca el bloque. Ambos servidores recuperan sus respectivos bloques tras reiniciar.
+
+En Java 26.3, `ServerLevel.setChunkForced` llama a `getChunk` cuando añade una marca nueva. En Pumpkin, la marca envía la solicitud al cargador y devuelve el control al ejecutor de funciones antes de que llegue el terreno. Para cubrir el caso queda reanudar la ejecución tras la señal del cargador. El criterio de aceptación incluye conservar el contexto y el orden de los comandos, y verificar que la generación sigue fuera de la fase de simulación.
