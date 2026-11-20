@@ -17,7 +17,7 @@ def trace(label):
     return f'data modify storage flow:trace steps append value "{label}"'
 
 
-def make_fixture(path):
+def make_fixture(path, forceload=False):
     get_value = "scoreboard players get #value flowproof"
     skipped = "execute if score #missing flowproof matches 1 run"
     select = "execute as @e[type=minecraft:marker,tag=return_probe,sort=nearest] run"
@@ -56,6 +56,24 @@ def make_fixture(path):
     }
     tags = {"pair": ["leaf", "tail"], "failed": ["fail", "tail"],
             "fallthrough": ["no_return", "tail"]}
+    if forceload:
+        bodies = {
+            "outer": [
+                trace("outer-before"),
+                "execute store result score #inner flowproof run function flow:child",
+                trace("outer-after"),
+                "return 29",
+            ],
+            "child": [
+                trace("inner-before"),
+                "execute in minecraft:the_end run forceload add 4057 -647",
+                "execute in minecraft:the_end run setblock 4057 242 -647 minecraft:gold_block",
+                "execute in minecraft:the_end if block 4057 242 -647 minecraft:gold_block run return -7",
+                trace("inner-failed"),
+                "return fail",
+            ],
+        }
+        tags = {}
     with ZipFile(path, "x") as jar:
         jar.writestr(ZipInfo("fabric.mod.json"), json.dumps({
             "schemaVersion": 1, "id": "flow_fixture", "version": "1.0.0",
@@ -121,14 +139,56 @@ def exercise(engine, log, cases):
     return results
 
 
+def exercise_forceload(engine, log):
+    position = "4057 242 -647"
+    context = "execute in minecraft:the_end"
+    result_pattern = r"Test (passed|failed)"
+
+    def score(name):
+        return int(response(engine, log, f"scoreboard players get #{name} flowproof",
+                            rf"#{name} has (-?\d+)")[1])
+
+    initial = response(engine, log, f"{context} if loaded {position}", result_pattern)[1]
+    if initial != "failed":
+        raise RuntimeError(f"Expected a cold chunk in the End. Log: {log}")
+    response(engine, log, "scoreboard objectives add flowproof dummy", r"Created new objective")
+    for name in ("inner", "outer"):
+        response(engine, log, f"scoreboard players set #{name} flowproof 113", r"Set .* to 113")
+    response(engine, log, "data modify storage flow:trace steps set value []", r"Modified storage")
+    send(engine, "execute store result score #outer flowproof run function flow:outer")
+    deadline = time.monotonic() + 60
+    while score("outer") == 113:
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Function never reported a result. Log: {log}")
+        time.sleep(.2)
+    steps = response(engine, log, "data get storage flow:trace steps",
+                     r"has the following (?:contents|storage data): (\[[^\]]*\])")[1]
+    while response(engine, log, f"{context} if loaded {position}", result_pattern)[1] != "passed":
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Forced chunk never loaded. Log: {log}")
+        time.sleep(.2)
+    block = response(engine, log, f"{context} if block {position} minecraft:gold_block", result_pattern)[1]
+    return {
+        "forceload": {"trace": json.loads(steps), "child": score("inner"),
+                      "caller": score("outer"), "placed_gold": block == "passed"},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("java", "fabric-template", "launcher", "host", "native-template", "work"):
         parser.add_argument(f"--{option}", required=True, type=lambda path: Path(path).resolve())
+    parser.add_argument("--forceload", action="store_true",
+                        help="Compare a nested function that force-loads a chunk before writing.")
     args = parser.parse_args()
     args.work.mkdir()
     fixture = args.work / "flow-fixture.jar"
-    cases = make_fixture(fixture)
+    cases = make_fixture(fixture, args.forceload)
+
+    def run(engine, log):
+        if args.forceload:
+            return exercise_forceload(engine, log)
+        return exercise(engine, log, cases)
     with fixture.open("rb") as stream:
         print("Fixture SHA-256", hashlib.file_digest(stream, "sha256").hexdigest(), flush=True)
 
@@ -143,8 +203,14 @@ def main():
     fabric_log = fabric / "server.log"
     with launch(fabric_command(args.java), fabric, fabric_log) as engine:
         server_ready(engine, fabric_log)
-        expected = exercise(engine, fabric_log, cases)
-    if expected["run"] != [(-17, [], None), (1, [], None)]:
+        expected = run(engine, fabric_log)
+    reference = (
+        expected["forceload"] == {
+            "trace": ["outer-before", "inner-before", "outer-after"],
+            "child": -7, "caller": 29, "placed_gold": True,
+        } if args.forceload else expected["run"] == [(-17, [], None), (1, [], None)]
+    )
+    if not reference:
         raise RuntimeError(f"Unexpected reference result. Log: {fabric_log}")
 
     native = args.work / "native"
@@ -163,15 +229,18 @@ def main():
             raise RuntimeError(f"Expected an AOT extension and no JVM. Log: {native_log}")
         if "Módulo AOT reutilizado" not in native_log.read_text():
             raise RuntimeError(f"Expected a warm native plugin cache. Log: {native_log}")
-        actual = exercise(engine, native_log, cases)
+        actual = run(engine, native_log)
 
     mismatches = []
-    for case in cases:
+    for case in expected:
         if actual[case] != expected[case]:
             mismatches.append(f"{case}: Fabric {expected[case]}, Pumpkin {actual[case]}")
     if mismatches:
         raise SystemExit("\n".join(mismatches))
-    print(f"Both servers matched across {len(cases)} cases and two stores per case.")
+    if args.forceload:
+        print("Both servers placed the block and returned the same nested results in order.")
+    else:
+        print(f"Both servers matched across {len(cases)} cases and two stores per case.")
 
 
 if __name__ == "__main__":

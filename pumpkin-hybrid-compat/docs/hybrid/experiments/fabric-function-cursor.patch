@@ -1,0 +1,189 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -107,6 +107,54 @@
+     }
+ }
+ 
++// Each body keeps its own command text and progress. Only expanded lines need new strings.
++struct FunctionBody {
++    lines: Arc<[String]>,
++    expanded: Vec<(usize, String)>,
++    next_line: usize,
++    next_expansion: usize,
++}
++
++impl FunctionBody {
++    fn prepare(
++        id: &str,
++        lines: Arc<[String]>,
++        arguments: Option<&NbtCompound>,
++        mut validate: impl FnMut(&str) -> Result<(), String>,
++    ) -> Result<Self, String> {
++        let mut expanded = Vec::new();
++        for (index, line) in lines.iter().enumerate() {
++            let Some(template) = line.strip_prefix('$') else {
++                continue;
++            };
++            let args = arguments.ok_or_else(|| format!("Missing arguments to function {id}"))?;
++            let command =
++                function_macro::expand(template, args).map_err(|error| format!("{id}: {error}"))?;
++            validate(&command)?;
++            expanded.push((index, command));
++        }
++        Ok(Self {
++            lines,
++            expanded,
++            next_line: 0,
++            next_expansion: 0,
++        })
++    }
++
++    fn next_line(&mut self) -> Option<&str> {
++        let index = self.next_line;
++        let line = self.lines.get(index)?;
++        self.next_line += 1;
++        if let Some((at, command)) = self.expanded.get(self.next_expansion)
++            && *at == index
++        {
++            self.next_expansion += 1;
++            return Some(command);
++        }
++        Some(line)
++    }
++}
++
+ pub struct DatapackManager {
+     builtin: BuiltinDatapack,
+     loaded_packs: RwLock<Vec<LoadedDatapack>>,
+@@ -1115,10 +1163,10 @@
+                 }
+                 Ok(())
+             },
+-            |lines| {
++            |body| {
+                 let source = source.for_function();
+                 let mut executed = 0;
+-                for line in lines {
++                while let Some(line) = body.next_line() {
+                     server
+                         .command_dispatcher
+                         .load()
+@@ -1152,7 +1200,7 @@
+         name: &str,
+         arguments: Option<&pumpkin_nbt::compound::NbtCompound>,
+         mut validate: impl FnMut(&str) -> Result<(), String>,
+-        mut visit: impl FnMut(&mut dyn Iterator<Item = &str>) -> ControlFlow<usize, usize>,
++        mut visit: impl FnMut(&mut FunctionBody) -> ControlFlow<usize, usize>,
+     ) -> Result<(usize, usize), String> {
+         let _call = FUNCTION_DEPTH.with(|depth| {
+             if depth.get() == 64 {
+@@ -1195,27 +1243,8 @@
+         let bodies = functions.len();
+         let mut total_executed = 0;
+         for (id, lines) in functions {
+-            let mut expanded = Vec::new();
+-            for (index, line) in lines.iter().enumerate() {
+-                let Some(template) = line.strip_prefix('$') else {
+-                    continue;
+-                };
+-                let args =
+-                    arguments.ok_or_else(|| format!("Missing arguments to function {id}"))?;
+-                let command = function_macro::expand(template, args)
+-                    .map_err(|error| format!("{id}: {error}"))?;
+-                validate(&command)?;
+-                expanded.push((index, command));
+-            }
+-            let mut expanded = expanded.iter().peekable();
+-            let mut lines = lines.iter().enumerate().map(|(index, line)| {
+-                if expanded.peek().is_some_and(|(at, _)| *at == index) {
+-                    expanded.next().expect("expanded command").1.as_str()
+-                } else {
+-                    line.as_str()
+-                }
+-            });
+-            match visit(&mut lines) {
++            let mut body = FunctionBody::prepare(&id, lines, arguments, &mut validate)?;
++            match visit(&mut body) {
+                 ControlFlow::Continue(executed) => total_executed += executed,
+                 ControlFlow::Break(executed) => {
+                     total_executed += executed;
+@@ -2265,7 +2294,55 @@
+ }
+ #[cfg(test)]
+ mod tests {
+-    use super::{ControlFlow, DatapackManager};
++    use super::{Arc, ControlFlow, DatapackManager, FunctionBody, NbtCompound, NbtTag};
++
++    #[test]
++    fn function_body_can_resume_with_its_original_macro_arguments() {
++        fn start() -> FunctionBody {
++            let lines = Arc::from([
++                "before".to_string(),
++                "$scoreboard players set #test points $(x)".to_string(),
++                "after".to_string(),
++            ]);
++            let mut arguments = NbtCompound::new();
++            arguments.put("x", NbtTag::Int(-7));
++            let mut body =
++                FunctionBody::prepare("test:resume", lines, Some(&arguments), |_| Ok(()))
++                    .expect("prepare function body");
++            assert_eq!(body.next_line(), Some("before"));
++            body
++        }
++
++        let mut body = start();
++        assert_eq!(
++            body.next_line(),
++            Some("scoreboard players set #test points -7")
++        );
++        assert_eq!(body.next_line(), Some("after"));
++        assert_eq!(body.next_line(), None);
++        assert_eq!(body.next_line(), None);
++    }
++
++    #[test]
++    fn function_body_validates_all_macros_before_any_line_runs() {
++        let lines = Arc::from([
++            "ordinary command".to_string(),
++            "$first $(x)".to_string(),
++            "$last $(y)".to_string(),
++        ]);
++        let mut arguments = NbtCompound::new();
++        arguments.put("x", NbtTag::Int(3));
++        let mut validated = Vec::new();
++        let result = FunctionBody::prepare("test:invalid", lines, Some(&arguments), |line| {
++            validated.push(line.to_owned());
++            Ok(())
++        });
++        assert_eq!(
++            result.err().as_deref(),
++            Some("test:invalid: Missing argument y")
++        );
++        assert_eq!(validated, ["first 3"]);
++    }
+ 
+     #[test]
+     fn function_dispatch_releases_the_functions_lock() {
+@@ -2291,7 +2368,9 @@
+                         .try_write()
+                         .expect("function dispatch must not hold the functions read lock");
+                     drop(functions);
+-                    visited.extend(lines.map(str::to_owned));
++                    while let Some(line) = lines.next_line() {
++                        visited.push(line.to_owned());
++                    }
+                     ControlFlow::Continue(visited.len())
+                 },
+             )
+@@ -2328,7 +2407,9 @@
+                 None,
+                 |_| Ok(()),
+                 |lines| {
+-                    visited.extend(lines.map(str::to_owned));
++                    while let Some(line) = lines.next_line() {
++                        visited.push(line.to_owned());
++                    }
+                     ControlFlow::Continue(visited.len())
+                 },
+             )
