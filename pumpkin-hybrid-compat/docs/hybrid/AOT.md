@@ -856,7 +856,7 @@ La integración del tipo está en un parche versionado dentro del workspace de c
 
 ## Reemplazo de ajustes de ruido vanilla
 
-El lector admite archivos de ajustes de ruido de hasta 64 KiB. El host resuelve las propiedades del bloque base y acepta la declaración explícita del estado por defecto del agua, la lava o el aire. La prueba del host generó basalto con el eje X. Una copia de un guardado anterior de Nullscape reabrió con FreshGreeting en caché nativa y sin JVM, conservando la huella de los ajustes. El inventario del JAR completo de Amplified Nether alcanza ahora el campo `aquifers` del ajuste del Nether.
+El lector admite archivos de ajustes de ruido de hasta 64 KiB. El host resuelve las propiedades del bloque base y acepta la declaración explícita del estado por defecto del agua, la lava o el aire. La prueba del host generó basalto con el eje X. Una copia de un guardado anterior de Nullscape reabrió con FreshGreeting en caché nativa y sin JVM, conservando la huella de los ajustes.
 
 Un JAR Fabric puede aportar un reemplazo de `worldgen/noise_settings` para un ajuste vanilla conocido. La dimensión vanilla correspondiente debe seleccionarlo explícitamente para que su guardado registre la dependencia. Los mapas `spawn_target` de ajustes para otras dimensiones se validan y se conservan en la huella. El lanzador rechaza su uso en ajustes personalizados del Overworld porque allí la búsqueda del punto de aparición puede requerir evaluar densidades arbitrarias.
 
@@ -871,6 +871,14 @@ Antes de la corrección, el cliente quedó esperando el primer chunk del End dur
 Con el host corregido y el cliente Fabric 26.3, los chunks se recibieron en 7,12 y 1,61 segundos en el arranque frío, y en 4,01 y menos de 0,01 segundos tras reiniciar. El cliente confirmó las alturas de superficie de la prueba, la altura de dimensión de 384 bloques y la luz ambiente de 0,1. Recuperó los dos diamantes de prueba tras el reinicio. El servidor reutilizó el ELF de FreshGreeting con `PATH` vacío y funcionó sin JVM.
 
 Los dos chunks completos en Anvil coincidieron con Fabric en 196.606 estados de bloque, incluidas las propiedades de las plantas y flores de chorus, y 3.072 muestras de bioma. Se excluyeron los dos diamantes colocados durante la prueba.
+
+## Acuíferos configurables en JARs Fabric
+
+El host compila las seis funciones de `aquifers` y resuelve las referencias de ruido vanilla con el registro del motor. Comparte la estimación de superficie cuando ambas expresiones coinciden y usa un muestreador propio cuando difieren. Incluye las funciones y parámetros transitivos del acuífero al verificar la huella del guardado. [Parche del host aislado](experiments/fabric-aquifers.patch)
+
+Un JAR de prueba con SHA-256 `2d88d1e6251a14b0b437914790f4ee916f90775813717e99bbac99ce46fba57c` añadió tres dimensiones de ruido. Con semilla 20261119 se comparó el agua guardada del chunk (1, 1) entre Y=−32 e Y=47. Fabric 26.3 y Pumpkin coincidieron en posición y estado de 14.848 bloques con superficie del acuífero en 44,75 y exclusión cero. Fijar la exclusión a uno dejó el chunk seco. Bajar la superficie a 10,75 con la exclusión activa produjo 5.835 bloques. La primera ejecución de Pumpkin produjo dos bloques de agua adicionales en ese caso. El orden de desempate de los centros corrigió las dos posiciones. Ambos motores conservaron sus resultados al reiniciar y Pumpkin reutilizó FreshGreeting desde caché con `PATH` vacío y sin JVM.
+
+El inventario del JAR publicado de Amplified Nether 1.3.0 acepta el campo `aquifers` y sus colocaciones que usan `count` sin prefijo. El siguiente rechazo es el reemplazo de `minecraft:nether` sin una declaración explícita de la dimensión que lo selecciona.
 
 ## Metadatos de visores de mapas en JARs Fabric
 

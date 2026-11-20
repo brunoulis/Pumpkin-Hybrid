@@ -47,6 +47,34 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn reads_vanilla_placement_codec_ids_without_a_namespace() {
+        let mut placed: PlacedDefinition = serde_json::from_str(
+            r#"{"feature":"minecraft:basalt_blobs","placement":[
+                {"type":"count","count":170},
+                {"type":"minecraft:in_square"},
+                {"type":"height_range","height":{"type":"uniform",
+                    "max_inclusive":{"below_top":0},"min_inclusive":{"above_bottom":0}}},
+                {"type":"minecraft:block_predicate_filter","predicate":{
+                    "type":"minecraft:matching_blocks","offset":[0,0,0],"blocks":["minecraft:netherrack"]}},
+                {"type":"biome"}]}"#,
+        )
+        .unwrap();
+        validate_placement(&mut placed.placement).unwrap();
+        assert!(matches!(
+            placed.placement[0],
+            Placement::Count {
+                count: IntProvider::Constant(170)
+            }
+        ));
+        assert!(matches!(
+            placed.placement[2],
+            Placement::HeightRange {
+                height: HeightRange::Uniform { .. }
+            }
+        ));
+    }
+
+    #[test]
     fn reads_noise_settings_with_explicit_block_properties_above_the_metadata_limit() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("terrain.jar");
@@ -316,37 +344,43 @@ pub struct FabricPlacedFeature {
 #[derive(Clone, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Placement {
-    #[serde(rename = "minecraft:count")]
+    #[serde(rename = "minecraft:count", alias = "count")]
     Count { count: IntProvider },
-    #[serde(rename = "minecraft:count_on_every_layer")]
+    #[serde(
+        rename = "minecraft:count_on_every_layer",
+        alias = "count_on_every_layer"
+    )]
     CountOnEveryLayer { count: u16 },
-    #[serde(rename = "minecraft:noise_based_count")]
+    #[serde(rename = "minecraft:noise_based_count", alias = "noise_based_count")]
     NoiseBasedCount {
         noise_to_count_ratio: i32,
         noise_factor: f64,
         #[serde(default)]
         noise_offset: f64,
     },
-    #[serde(rename = "minecraft:in_square")]
+    #[serde(rename = "minecraft:in_square", alias = "in_square")]
     InSquare {},
-    #[serde(rename = "minecraft:biome")]
+    #[serde(rename = "minecraft:biome", alias = "biome")]
     Biome {},
-    #[serde(rename = "minecraft:rarity_filter")]
+    #[serde(rename = "minecraft:rarity_filter", alias = "rarity_filter")]
     RarityFilter { chance: u32 },
-    #[serde(rename = "minecraft:height_range")]
+    #[serde(rename = "minecraft:height_range", alias = "height_range")]
     HeightRange { height: HeightRange },
-    #[serde(rename = "minecraft:heightmap")]
+    #[serde(rename = "minecraft:heightmap", alias = "heightmap")]
     Heightmap { heightmap: HeightMap },
-    #[serde(rename = "minecraft:block_predicate_filter")]
+    #[serde(
+        rename = "minecraft:block_predicate_filter",
+        alias = "block_predicate_filter"
+    )]
     BlockPredicateFilter { predicate: FeaturePredicate },
-    #[serde(rename = "minecraft:environment_scan")]
+    #[serde(rename = "minecraft:environment_scan", alias = "environment_scan")]
     EnvironmentScan {
         direction_of_search: ScanDirection,
         max_steps: u8,
         target_condition: FeaturePredicate,
         allowed_search_condition: Option<FeaturePredicate>,
     },
-    #[serde(rename = "minecraft:offset")]
+    #[serde(rename = "minecraft:offset", alias = "offset")]
     Offset {
         #[serde(deserialize_with = "deserialize_int_provider")]
         x: IntProvider,
@@ -367,18 +401,18 @@ pub enum ScanDirection {
 #[derive(Clone, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum HeightRange {
-    #[serde(rename = "minecraft:uniform")]
+    #[serde(rename = "minecraft:uniform", alias = "uniform")]
     Uniform {
         min_inclusive: VerticalAnchor,
         max_inclusive: VerticalAnchor,
     },
-    #[serde(rename = "minecraft:trapezoid")]
+    #[serde(rename = "minecraft:trapezoid", alias = "trapezoid")]
     Trapezoid {
         min_inclusive: VerticalAnchor,
         max_inclusive: VerticalAnchor,
         plateau: Option<u16>,
     },
-    #[serde(rename = "minecraft:biased_to_bottom")]
+    #[serde(rename = "minecraft:biased_to_bottom", alias = "biased_to_bottom")]
     BiasedToBottom {
         min_inclusive: VerticalAnchor,
         max_inclusive: VerticalAnchor,

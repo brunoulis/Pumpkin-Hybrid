@@ -96,11 +96,24 @@ pub struct NoiseSettings {
     pub noise: NoiseShape,
     pub material_rule: Value,
     pub noise_router: NoiseRouter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aquifers: Option<AquiferDefinition>,
     pub spawn_target: Vec<BTreeMap<String, SpawnRange>>,
     #[serde(default)]
     pub legacy_random_source: bool,
     #[serde(default)]
     pub disable_mob_generation: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AquiferDefinition {
+    barrier: Value,
+    fluid_level_floodedness: Value,
+    fluid_level_spread: Value,
+    lava: Value,
+    exclusion: Value,
+    surface_level: Value,
 }
 
 fn serialize_noise_block<S: Serializer>(
@@ -274,6 +287,25 @@ impl NoiseSettings {
         let final_density = terrain.compile(&router.final_density, 0)?;
         let mut surface = DensityCompiler::new(registry);
         surface.compile(&router.chunk_surface_level, 0)?;
+        let mut aquifer_surface = DensityCompiler::new(registry);
+        let aquifer = self
+            .aquifers
+            .as_ref()
+            .map(|definition| -> Result<_> {
+                if definition.surface_level != router.chunk_surface_level {
+                    aquifer_surface.compile(&definition.surface_level, 0)?;
+                }
+                Ok(CompiledAquifer {
+                    barrier: terrain.compile(&definition.barrier, 0)?,
+                    floodedness: terrain.compile(&definition.fluid_level_floodedness, 0)?,
+                    spread: terrain.compile(&definition.fluid_level_spread, 0)?,
+                    lava: terrain.compile(&definition.lava, 0)?,
+                    exclusion: terrain.compile(&definition.exclusion, 0)?,
+                    surface: (!aquifer_surface.nodes.is_empty())
+                        .then(|| std::mem::take(&mut aquifer_surface.nodes)),
+                })
+            })
+            .transpose()?;
         let mut climate = DensityCompiler::new(registry);
         let climate_outputs = [
             climate.compile(&router.temperature, 0)?,
@@ -286,15 +318,21 @@ impl NoiseSettings {
         let (material, material_parameters) = registry
             .materials
             .compile(&self.material_rule, &registry.parameters)?;
-        let dependencies = [&terrain.resolved, &surface.resolved, &climate.resolved]
-            .into_iter()
-            .flat_map(BTreeMap::keys)
-            .filter_map(|id| registry.functions.get(id).map(|function| (id, function)))
-            .collect::<BTreeMap<_, _>>();
+        let dependencies = [
+            &terrain.resolved,
+            &surface.resolved,
+            &climate.resolved,
+            &aquifer_surface.resolved,
+        ]
+        .into_iter()
+        .flat_map(BTreeMap::keys)
+        .filter_map(|id| registry.functions.get(id).map(|function| (id, function)))
+        .collect::<BTreeMap<_, _>>();
         let parameters = [
             &terrain.parameters,
             &surface.parameters,
             &climate.parameters,
+            &aquifer_surface.parameters,
         ]
         .into_iter()
         .flatten()
@@ -303,10 +341,23 @@ impl NoiseSettings {
         .collect::<BTreeMap<_, _>>();
         if self.legacy_random_source
             && (!parameters.is_empty()
-                || [&terrain.nodes, &surface.nodes, &climate.nodes]
-                    .into_iter()
-                    .flatten()
-                    .any(|node| matches!(node, DensityNode::ShiftX | DensityNode::ShiftZ)))
+                || [
+                    terrain.nodes.as_slice(),
+                    surface.nodes.as_slice(),
+                    climate.nodes.as_slice(),
+                    aquifer
+                        .as_ref()
+                        .and_then(|aquifer| aquifer.surface.as_deref())
+                        .unwrap_or_default(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|node| {
+                    matches!(
+                        node,
+                        DensityNode::ShiftX | DensityNode::ShiftZ | DensityNode::Noise { .. }
+                    )
+                }))
         {
             return Err(
                 "los muestreadores de este grafo requieren legacy_random_source: false".into(),
@@ -332,6 +383,7 @@ impl NoiseSettings {
             surface: surface.nodes,
             climate: climate.nodes,
             climate_outputs,
+            aquifer,
         })
     }
 }
@@ -346,6 +398,16 @@ pub struct CompiledNoiseRouter {
     pub surface: Vec<DensityNode>,
     pub climate: Vec<DensityNode>,
     pub climate_outputs: [usize; 6],
+    pub aquifer: Option<CompiledAquifer>,
+}
+
+pub struct CompiledAquifer {
+    pub barrier: usize,
+    pub floodedness: usize,
+    pub spread: usize,
+    pub lava: usize,
+    pub exclusion: usize,
+    pub surface: Option<Vec<DensityNode>>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -713,12 +775,14 @@ impl<'a> DensityCompiler<'a> {
                 shift_z,
             } => {
                 let id = resource_id(&noise)?;
-                self.registry
-                    .parameters
-                    .get(&id)
-                    .ok_or_else(|| format!("parámetros de ruido desconocidos {id}"))?
-                    .validate()
-                    .map_err(|error| format!("{id}: {error}"))?;
+                if let Some(parameters) = self.registry.parameters.get(&id) {
+                    parameters
+                        .validate()
+                        .map_err(|error| format!("{id}: {error}"))?;
+                    self.parameters.insert(id.clone());
+                } else if !id.starts_with("minecraft:") {
+                    return Err(format!("parámetros de ruido desconocidos {id}").into());
+                }
                 if !xz_scale.is_finite() || !y_scale.is_finite() {
                     return Err("escala de ruido no finita".into());
                 }
@@ -732,7 +796,6 @@ impl<'a> DensityCompiler<'a> {
                 } else {
                     None
                 };
-                self.parameters.insert(id.clone());
                 Node::Noise {
                     id,
                     xz_scale,
@@ -858,4 +921,58 @@ enum SpecialOperator {
     BlendAlpha {},
     BlendOffset {},
     Beardifier {},
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn fingerprints_the_surface_and_exclusion_functions_of_an_aquifer() {
+        let settings: NoiseSettings = serde_json::from_value(json!({
+            "sea_level":32, "default_block":"minecraft:netherrack", "default_fluid":"minecraft:lava",
+            "noise":{"min_y":0,"height":128}, "material_rule":"minecraft:nether",
+            "noise_router":{
+                "final_density":0, "chunk_surface_level":0, "temperature":0, "vegetation":0,
+                "continents":0, "erosion":0, "depth":0, "ridges":0
+            },
+            "aquifers":{
+                "barrier":0, "fluid_level_floodedness":0, "fluid_level_spread":0,
+                "lava":{"type":"minecraft:noise","noise":"minecraft:aquifer_lava","xz_scale":1,"y_scale":1},
+                "surface_level":"example:surface", "exclusion":"example:exclude"
+            },
+            "spawn_target":[]
+        }))
+        .unwrap();
+        let mut registry = NoiseRegistry::default();
+        registry
+            .functions
+            .insert("example:surface".into(), json!(48));
+        registry
+            .functions
+            .insert("example:exclude".into(), json!(0));
+        let initial = settings.compile(&registry).unwrap().fingerprint;
+        registry
+            .functions
+            .insert("example:surface".into(), json!(64));
+        let changed_surface = settings.compile(&registry).unwrap().fingerprint;
+        assert_ne!(initial, changed_surface);
+        registry
+            .functions
+            .insert("example:exclude".into(), json!(1));
+        assert_ne!(
+            changed_surface,
+            settings.compile(&registry).unwrap().fingerprint
+        );
+        registry.functions.remove("example:surface");
+        assert!(
+            settings
+                .compile(&registry)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("example:surface")
+        );
+    }
 }

@@ -1,0 +1,299 @@
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -1,10 +1,10 @@
+ use pumpkin_data::BlockState;
+ use pumpkin_data::dimension::Dimension;
+ use pumpkin_data::material_rule::MaterialRule;
+-use pumpkin_data::noise_router::BaseNoiseRouters;
++use pumpkin_data::noise_router::{BaseNoiseRouters, BaseSurfaceEstimator};
+ use pumpkin_data::noise_settings::NoiseSettings;
+
+-use super::noise::router::proto_noise_router::ProtoNoiseRouters;
++use super::noise::router::proto_noise_router::{ProtoNoiseRouters, ProtoSurfaceEstimator};
+ pub use super::surface::rule::SurfaceRules;
+ use crate::generation::proto_chunk::TerrainCache;
+ use crate::generation::{GlobalRandomConfig, Seed};
+@@ -16,6 +16,12 @@
+     pub settings: NoiseSettings,
+     pub surface_rule: SurfaceRules<'static>,
+     pub router: BaseNoiseRouters,
++    pub aquifer: Option<CustomAquiferSettings>,
++}
++
++pub struct CustomAquiferSettings {
++    pub exclusion: usize,
++    pub surface: Option<BaseSurfaceEstimator>,
+ }
+
+ static CUSTOM_NOISE: std::sync::OnceLock<std::collections::BTreeMap<String, CustomNoiseSettings>> =
+@@ -327,7 +333,16 @@
+         let terrain_cache = TerrainCache::from_random(&random_config);
+
+         let default_block = settings.default_block;
+-        let base_router = ProtoNoiseRouters::generate(base, &random_config);
++        let mut base_router = ProtoNoiseRouters::generate(base, &random_config);
++        if let Some(aquifer) = custom.and_then(|custom| custom.aquifer.as_ref()) {
++            base_router.noise.aquifer_exclusion = Some(aquifer.exclusion);
++            base_router.aquifer_surface = aquifer.surface.as_ref().map(|surface| ProtoSurfaceEstimator {
++                full_component_stack: ProtoNoiseRouters::generate_proto_stack(
++                    surface.full_component_stack,
++                    &random_config,
++                ),
++            });
++        }
+         let biome_mixer_seed = crate::biome::hash_seed(seed.0);
+
+         let mut structure_allowed_biomes = FxHashMap::default();
+diff --git a/crates/pumpkin-world/src/generation/noise/router/proto_noise_router.rs b/crates/pumpkin-world/src/generation/noise/router/proto_noise_router.rs
+--- a/crates/pumpkin-world/src/generation/noise/router/proto_noise_router.rs
++++ b/crates/pumpkin-world/src/generation/noise/router/proto_noise_router.rs
+@@ -258,6 +258,7 @@
+     pub fluid_level_floodedness_noise: usize,
+     pub fluid_level_spread_noise: usize,
+     pub lava_noise: usize,
++    pub aquifer_exclusion: Option<usize>,
+     pub erosion: usize,
+     pub depth: usize,
+     pub final_density: usize,
+@@ -290,6 +291,7 @@
+ pub struct ProtoNoiseRouters {
+     pub noise: ProtoNoiseRouter,
+     pub surface_estimator: ProtoSurfaceEstimator,
++    pub aquifer_surface: Option<ProtoSurfaceEstimator>,
+     /// Shared with the background stronghold ring search.
+     pub multi_noise: Arc<ProtoMultiNoiseRouter>,
+     pub vein: ProtoVeinRouter,
+@@ -329,6 +331,10 @@
+ }
+
+ impl ProtoNoiseRouters {
++    pub fn aquifer_surface_estimator(&self) -> &ProtoSurfaceEstimator {
++        self.aquifer_surface.as_ref().unwrap_or(&self.surface_estimator)
++    }
++
+     #[must_use]
+     #[expect(clippy::too_many_lines)]
+     pub fn generate_proto_stack(
+@@ -804,6 +810,7 @@
+                 fluid_level_floodedness_noise: base.noise.fluid_level_floodedness_noise,
+                 fluid_level_spread_noise: base.noise.fluid_level_spread_noise,
+                 lava_noise: base.noise.lava_noise,
++                aquifer_exclusion: None,
+                 erosion: base.noise.erosion,
+                 depth: base.noise.depth,
+                 final_density: base.noise.final_density,
+@@ -814,6 +821,7 @@
+             surface_estimator: ProtoSurfaceEstimator {
+                 full_component_stack: surface_stack,
+             },
++            aquifer_surface: None,
+             multi_noise: Arc::new(ProtoMultiNoiseRouter {
+                 full_component_stack: multi_noise_stack,
+                 temperature: base.multi_noise.temperature,
+diff --git a/crates/pumpkin-world/src/generation/noise/router/chunk_noise_router.rs b/crates/pumpkin-world/src/generation/noise/router/chunk_noise_router.rs
+--- a/crates/pumpkin-world/src/generation/noise/router/chunk_noise_router.rs
++++ b/crates/pumpkin-world/src/generation/noise/router/chunk_noise_router.rs
+@@ -184,6 +184,7 @@
+     fluid_level_floodedness_noise: usize,
+     fluid_level_spread_noise: usize,
+     lava_noise: usize,
++    aquifer_exclusion: Option<usize>,
+     erosion: usize,
+     depth: usize,
+     final_density: usize,
+@@ -203,6 +204,15 @@
+     sample_function!(lava_noise, lava_noise_volume);
+     sample_function!(erosion, erosion_volume);
+     sample_function!(depth, depth_volume);
++
++    pub fn excludes_aquifer(&mut self, pos: &Vector3<i32>) -> bool {
++        if let Some(index) = self.aquifer_exclusion {
++            ChunkNoiseFunctionComponent::sample_from_stack(&mut self.component_stack[..=index], pos)
++                > 0.0
++        } else {
++            self.erosion(pos) < -0.225 && self.depth(pos) > 0.9
++        }
++    }
+     sample_function!(final_density, final_density_volume);
+     sample_function!(vein_toggle, vein_toggle_volume);
+     sample_function!(vein_ridged, vein_ridged_volume);
+@@ -327,6 +337,7 @@
+             base.fluid_level_floodedness_noise,
+             base.fluid_level_spread_noise,
+             base.lava_noise,
++            base.aquifer_exclusion.unwrap_or(0),
+             base.erosion,
+             base.depth,
+             base.final_density,
+@@ -344,6 +355,7 @@
+             base.fluid_level_floodedness_noise,
+             base.fluid_level_spread_noise,
+             base.lava_noise,
++            base.aquifer_exclusion.unwrap_or(0),
+             base.erosion,
+             base.depth,
+         ]
+@@ -363,6 +375,7 @@
+             fluid_level_floodedness_noise: base.fluid_level_floodedness_noise,
+             fluid_level_spread_noise: base.fluid_level_spread_noise,
+             lava_noise: base.lava_noise,
++            aquifer_exclusion: base.aquifer_exclusion,
+             erosion: base.erosion,
+             depth: base.depth,
+             final_density: base.final_density,
+diff --git a/crates/pumpkin-world/src/generation/noise/aquifer_sampler.rs b/crates/pumpkin-world/src/generation/noise/aquifer_sampler.rs
+--- a/crates/pumpkin-world/src/generation/noise/aquifer_sampler.rs
++++ b/crates/pumpkin-world/src/generation/noise/aquifer_sampler.rs
+@@ -103,7 +103,7 @@
+             base_router: &base_router.noise,
+             router: None,
+             height_estimator: Some(SurfaceHeightEstimateSampler::generate(
+-                &base_router.surface_estimator,
++                base_router.aquifer_surface_estimator(),
+                 &surface_config,
+             )),
+         }
+@@ -144,7 +144,16 @@
+             aquifer,
+             base_router: &base_router.noise,
+             router: None,
+-            height_estimator: None,
++            height_estimator: base_router.aquifer_surface.as_ref().map(|surface| {
++                SurfaceHeightEstimateSampler::generate(
++                    surface,
++                    &super::router::surface_height_sampler::SurfaceHeightSamplerBuilderOptions::new(
++                        i32::from(shape.min_y),
++                        i32::from(shape.max_y()),
++                        shape.vertical_cell_block_count() as usize,
++                    ),
++                )
++            }),
+         }
+     }
+
+@@ -174,6 +183,7 @@
+         density: f32,
+         height_estimator: &mut SurfaceHeightEstimateSampler<'a>,
+     ) -> CarverAquiferResult {
++        let height_estimator = self.height_estimator.as_mut().unwrap_or(height_estimator);
+         let router = self
+             .router
+             .get_or_insert_with(|| ChunkNoiseRouter::generate_aquifer(self.base_router));
+@@ -381,18 +391,18 @@
+         let p = &self.packed_positions;
+
+         Some([
++            p[i00],
++            p[i01],
++            p[i00 + 1],
++            p[i01 + 1],
++            p[i00 + 2],
++            p[i01 + 2],
++            p[i10],
++            p[i11],
++            p[i10 + 1],
++            p[i11 + 1],
++            p[i10 + 2],
+             p[i11 + 2],
+-            p[i10 + 2],
+-            p[i01 + 2],
+-            p[i00 + 2],
+-            p[i11 + 1],
+-            p[i10 + 1],
+-            p[i01 + 1],
+-            p[i00 + 1],
+-            p[i11],
+-            p[i10],
+-            p[i01],
+-            p[i00],
+         ])
+     }
+
+@@ -549,9 +559,7 @@
+     ) -> i32 {
+         let pos = Vector3::new(block_x, block_y, block_z);
+
+-        let is_deep_dark = router.erosion(&pos) < -0.225 && router.depth(&pos) > 0.9;
+-
+-        let (d, e) = if is_deep_dark {
++        let (d, e) = if router.excludes_aquifer(&pos) {
+             (-1.0, -1.0)
+         } else {
+             let top_y = surface_height_estimate + 8 - block_y;
+@@ -681,17 +689,17 @@
+                 let dz = block_pos::unpack_z(packed) - sample_z;
+                 let h = dx * dx + dy * dy + dz * dz;
+
+-                if nearest[3].1 > h {
++                if nearest[3].1 >= h {
+                     nearest[3] = (packed, h);
+-                    if nearest[2].1 > h {
++                    if nearest[2].1 >= h {
+                         nearest[3] = nearest[2];
+                         nearest[2] = (packed, h);
+                     }
+-                    if nearest[1].1 > h {
++                    if nearest[1].1 >= h {
+                         nearest[2] = nearest[1];
+                         nearest[1] = (packed, h);
+                     }
+-                    if nearest[0].1 > h {
++                    if nearest[0].1 >= h {
+                         nearest[1] = nearest[0];
+                         nearest[0] = (packed, h);
+                     }
+@@ -699,7 +707,7 @@
+             }};
+         }
+
+-        // Same insertion order as the original array literal; sort behaviour is preserved.
++        // Vanilla visits X, then Y, then Z, preferring the later sample on a tie.
+         for packed in random_positions {
+             process!(packed);
+         }
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -1003,10 +1003,16 @@
+             generation_shape.max_y() as i32,
+             generation_shape.vertical_cell_block_count() as usize,
+         );
++        let shared_surface = generator.base_router.aquifer_surface.is_none();
++        let cache = if shared_surface {
++            std::mem::take(&mut self.surface_height_cache)
++        } else {
++            FxHashMap::default()
++        };
+         let mut surface_height_estimate_sampler = SurfaceHeightEstimateSampler::generate_with_cache(
+-            &generator.base_router.surface_estimator,
++            generator.base_router.aquifer_surface_estimator(),
+             &surface_config,
+-            std::mem::take(&mut self.surface_height_cache),
++            cache,
+         );
+         self.populate_noise(
+             generator,
+@@ -1014,7 +1020,9 @@
+             &generator.random_config.ore_random_deriver,
+             &mut surface_height_estimate_sampler,
+         );
+-        self.surface_height_cache = surface_height_estimate_sampler.into_cache();
++        if shared_surface {
++            self.surface_height_cache = surface_height_estimate_sampler.into_cache();
++        }
+         self.aquifer_sampler = noise_sampler.into_aquifer();
+
+         self.stage = StagedChunkEnum::Noise;
+diff --git a/crates/pumpkin-world/src/generation/structure/height_sampler.rs b/crates/pumpkin-world/src/generation/structure/height_sampler.rs
+--- a/crates/pumpkin-world/src/generation/structure/height_sampler.rs
++++ b/crates/pumpkin-world/src/generation/structure/height_sampler.rs
+@@ -31,7 +31,7 @@
+     pub fn new(generator: &'a VanillaGenerator) -> Self {
+         let shape = &generator.settings.shape;
+         let preliminary = SurfaceHeightEstimateSampler::generate(
+-            &generator.base_router.surface_estimator,
++            generator.base_router.aquifer_surface_estimator(),
+             &SurfaceHeightSamplerBuilderOptions::new(
+                 i32::from(shape.min_y),
+                 i32::from(shape.max_y()),

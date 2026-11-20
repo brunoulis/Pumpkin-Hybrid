@@ -22,7 +22,8 @@ use pumpkin_util::{
     noise::perlin::{NoiseNormalization, NormalNoiseOptions},
 };
 use pumpkin_world::generation::generator::{
-    CustomNoiseSettings, SurfaceRules, install_custom_noise, install_surface_overrides,
+    CustomAquiferSettings, CustomNoiseSettings, SurfaceRules, install_custom_noise,
+    install_surface_overrides,
 };
 use std::collections::BTreeMap;
 
@@ -78,11 +79,12 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
             {
                 return Err("fluido base fuera del contrato de estados por defecto".into());
             }
-            let (router, surface_rule) = lower_router(router, &parameters, &surface_overrides)?;
+            let (router, surface_rule, aquifer) =
+                lower_router(router, &parameters, &surface_overrides)?;
             Ok((
                 CustomNoiseSettings {
                     settings: NoiseSettings {
-                        aquifers_enabled: false,
+                        aquifers_enabled: aquifer.is_some(),
                         ore_veins_enabled: false,
                         legacy_random_source: definition.legacy_random_source,
                         sea_level: definition.sea_level,
@@ -98,6 +100,7 @@ pub(super) fn install(registry: NoiseRegistry) -> Result<BTreeMap<String, String
                     },
                     surface_rule,
                     router,
+                    aquifer,
                 },
                 fingerprint,
             ))
@@ -120,18 +123,54 @@ fn lower_router(
     mut router: CompiledNoiseRouter,
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
     overrides: &BTreeMap<&str, SurfaceRules<'static>>,
-) -> Result<(BaseNoiseRouters, SurfaceRules<'static>)> {
+) -> Result<(
+    BaseNoiseRouters,
+    SurfaceRules<'static>,
+    Option<CustomAquiferSettings>,
+)> {
     let material = super::material::lower(router.material, parameters, overrides)?;
+    let aquifer_surface = router
+        .aquifer
+        .as_ref()
+        .and_then(|aquifer| aquifer.surface.as_deref());
+    for node in router
+        .terrain
+        .iter()
+        .chain(&router.surface)
+        .chain(&router.climate)
+        .chain(aquifer_surface.unwrap_or_default())
+    {
+        if let DensityNode::Noise { id, .. } = node
+            && noise_parameters(id, parameters).is_none()
+        {
+            return Err(format!("parámetros de ruido desconocidos {id}").into());
+        }
+    }
     let zero = router.terrain.len();
     router.terrain.push(DensityNode::Constant(0.0));
+    let [barrier, floodedness, spread, lava] =
+        router.aquifer.as_ref().map_or([zero; 4], |aquifer| {
+            [
+                aquifer.barrier,
+                aquifer.floodedness,
+                aquifer.spread,
+                aquifer.lava,
+            ]
+        });
+    let aquifer = router.aquifer.map(|aquifer| CustomAquiferSettings {
+        exclusion: aquifer.exclusion,
+        surface: aquifer.surface.map(|nodes| BaseSurfaceEstimator {
+            full_component_stack: lower_stack(nodes, parameters),
+        }),
+    });
     let [temperature, vegetation, continents, erosion, depth, ridges] = router.climate_outputs;
     let router = BaseNoiseRouters {
         noise: BaseNoiseRouter {
             full_component_stack: lower_stack(router.terrain, parameters),
-            barrier_noise: zero,
-            fluid_level_floodedness_noise: zero,
-            fluid_level_spread_noise: zero,
-            lava_noise: zero,
+            barrier_noise: barrier,
+            fluid_level_floodedness_noise: floodedness,
+            fluid_level_spread_noise: spread,
+            lava_noise: lava,
             erosion: router.erosion,
             depth: router.depth,
             final_density: router.final_density,
@@ -158,7 +197,16 @@ fn lower_router(
             ridges,
         },
     };
-    Ok((router, material))
+    Ok((router, material, aquifer))
+}
+
+fn noise_parameters(
+    id: &str,
+    parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
+) -> Option<DoublePerlinNoiseParameters> {
+    parameters.get(id).copied().or_else(|| {
+        DoublePerlinNoiseParameters::id_to_parameters(id.strip_prefix("minecraft:")?).copied()
+    })
 }
 
 fn lower_stack(
@@ -267,7 +315,8 @@ fn lower_stack(
                 y_scale,
                 shifts,
             } => {
-                let noise_id = parameters[id.as_str()];
+                let noise_id =
+                    noise_parameters(&id, parameters).expect("validated noise parameters");
                 if let Some([shift_x_index, shift_y_index, shift_z_index]) = shifts {
                     Component::ShiftedNoise {
                         shift_x_index,
@@ -356,10 +405,19 @@ fn axis(axis: DensityAxis) -> Axis {
 mod tests {
     use super::*;
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector3::Vector3;
     use pumpkin_util::world_seed::Seed;
     use pumpkin_world::{
         ProtoChunk,
-        generation::generator::{VanillaGenerator, WorldGenerator},
+        generation::{
+            generator::{VanillaGenerator, WorldGenerator},
+            noise::router::{
+                chunk_noise_router::ChunkNoiseRouter,
+                surface_height_sampler::{
+                    SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
+                },
+            },
+        },
     };
     use serde_json::json;
 
@@ -402,6 +460,16 @@ mod tests {
         let changed = settings.compile(&registry).unwrap().fingerprint;
         assert_ne!(original, changed);
 
+        let mut aquifer = serde_json::to_value(&settings).unwrap();
+        aquifer["aquifers"] = json!({
+            "barrier":0, "fluid_level_floodedness":0.5, "fluid_level_spread":0,
+            "lava":{"type":"minecraft:noise","noise":"minecraft:aquifer_lava","xz_scale":1,"y_scale":1},
+            "exclusion":1, "surface_level":44.75
+        });
+        registry.settings.insert(
+            "shelf:aquifer".into(),
+            serde_json::from_value(aquifer).unwrap(),
+        );
         registry.settings.insert("shelf:custom".into(), settings);
         assert_eq!(install(registry).unwrap()["shelf:custom"], changed);
         let world = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
@@ -431,5 +499,20 @@ mod tests {
             chunk.get_block_state_raw(8, 48, 8),
             Block::AIR.default_state.id
         );
+        let aquifer = VanillaGenerator::new_with_settings(
+            Seed(881),
+            Dimension::THE_END,
+            Some("shelf:aquifer"),
+        );
+        assert!(aquifer.settings.aquifers_enabled);
+        let mut noise = ChunkNoiseRouter::generate_aquifer(&aquifer.base_router.noise);
+        let pos = Vector3::new(-19, 12, 23);
+        assert!(noise.excludes_aquifer(&pos));
+        assert_eq!(noise.fluid_level_floodedness_noise(&pos), 0.5);
+        let mut surface = SurfaceHeightEstimateSampler::generate(
+            aquifer.base_router.aquifer_surface_estimator(),
+            &SurfaceHeightSamplerBuilderOptions::new(0, 127, 4),
+        );
+        assert_eq!(surface.estimate_height(pos.x, pos.z), 44);
     }
 }
