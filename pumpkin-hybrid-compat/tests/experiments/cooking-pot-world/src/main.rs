@@ -565,6 +565,7 @@ async fn run() -> Result<()> {
         return Err(usage.into());
     }
     let mut custom_dimensions = Vec::new();
+    let mut dimension_heights = std::collections::BTreeMap::new();
     let mut feature_overrides = Vec::new();
     let mut structure_set_jars = Vec::new();
     let mut structure_jars = Vec::new();
@@ -627,6 +628,11 @@ async fn run() -> Result<()> {
             }
         }
         custom_dimensions.extend(worldgen.dimensions);
+        for (id, height) in worldgen.dimension_heights {
+            if dimension_heights.insert(id.clone(), height).is_some() {
+                return Err(format!("{}: dimension_type {id} duplicado", jar.display()).into());
+            }
+        }
         biome_tag_jars.push((jar.clone(), worldgen.biome_tags));
         block_tag_jars.push((jar.clone(), worldgen.block_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
@@ -705,7 +711,12 @@ async fn run() -> Result<()> {
     let assets: String = structure_assets.into_iter().collect();
     let saved_structure_sets = structure_sets::install(structure_set_jars, &assets)?;
     let saved_noise = density::install(noise)?;
-    let dimensions = dimensions::load(mining_jar.as_deref(), custom_dimensions, &saved_noise)?;
+    let dimensions = dimensions::load(
+        mining_jar.as_deref(),
+        custom_dimensions,
+        dimension_heights,
+        &saved_noise,
+    )?;
     for entry in &dimensions.entries {
         use pumpkin_data::dimension::Dimension;
         if entry.dimension.minecraft_name == Dimension::THE_END.minecraft_name

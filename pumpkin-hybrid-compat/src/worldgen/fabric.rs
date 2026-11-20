@@ -320,6 +320,7 @@ pub struct FabricWorldgen {
     pub placed_features: Vec<FabricPlacedFeature>,
     pub configured_features: BTreeMap<String, FabricConfiguredFeature>,
     pub dimensions: Vec<DimensionDefinition>,
+    pub dimension_heights: BTreeMap<String, VanillaDimensionHeight>,
     pub biome_tags: Vec<TagDefinition>,
     pub block_tags: Vec<TagDefinition>,
     pub biomes: Vec<FabricBiome>,
@@ -333,6 +334,41 @@ pub struct FabricWorldgen {
     pub template_pools: BTreeMap<String, FabricTemplatePool>,
     pub advancements: BTreeMap<String, FabricAdvancement>,
     pub noise: NoiseRegistry,
+}
+
+/// A vanilla dimension type with a different vertical range and the same environment.
+pub struct VanillaDimensionHeight {
+    pub height: i32,
+    pub logical_height: i32,
+    pub environment: Value,
+}
+
+impl VanillaDimensionHeight {
+    fn parse(mut definition: Value) -> Result<Self> {
+        let object = definition
+            .as_object_mut()
+            .ok_or("tipo de dimensión inválido")?;
+        let mut integer = |name: &str| {
+            object
+                .remove(name)
+                .and_then(|value| value.as_i64())
+                .and_then(|value| i32::try_from(value).ok())
+                .ok_or_else(|| format!("{name}: se requiere un entero"))
+        };
+        let height = integer("height")?;
+        let logical_height = integer("logical_height")?;
+        if !(16..=384).contains(&height) || height % 16 != 0 {
+            return Err("height: se requiere un múltiplo de 16 entre 16 y 384".into());
+        }
+        if !(0..=height).contains(&logical_height) {
+            return Err("logical_height: fuera de la altura de la dimensión".into());
+        }
+        Ok(Self {
+            height,
+            logical_height,
+            environment: definition,
+        })
+    }
 }
 
 pub struct FabricPlacedFeature {
@@ -568,7 +604,7 @@ fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
 fn worldgen_entry(name: &str) -> bool {
     worldgen_resource_name(name, PLACED_FEATURE_PREFIX).is_some()
         || worldgen_resource_name(name, FEATURE_PREFIX).is_some()
-        || dimension_entry(name).is_some_and(|(_, kind, _)| kind == "dimension")
+        || dimension_entry(name).is_some()
         || biome_tag_name(name).is_some()
         || block_tag_name(name).is_some()
         || resource_name(name, "function/", ".mcfunction").is_some()
@@ -922,8 +958,13 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
             properties,
         });
     }
-    if let Some(path) = types.into_values().next() {
-        return Err(format!("{path}: tipo de dimensión sin referencia").into());
+    for (name, path) in types {
+        if !name.starts_with("minecraft:") {
+            return Err(format!("{path}: tipo de dimensión sin referencia").into());
+        }
+        let height = VanillaDimensionHeight::parse(read_json(&mut archive, &path)?)
+            .map_err(|error| format!("{path}: {error}"))?;
+        result.dimension_heights.insert(name, height);
     }
     Ok(Some(result))
 }

@@ -591,6 +591,12 @@ impl ContentProfile {
                                 .into_keys()
                                 .map(|id| ("advancement", id)),
                         )
+                        .chain(
+                            worldgen
+                                .dimension_heights
+                                .into_keys()
+                                .map(|id| ("dimension_type", id)),
+                        )
                         .chain(worldgen.dimensions.into_iter().flat_map(|dimension| {
                             [
                                 Some(("dimension", dimension.name)),
@@ -1932,6 +1938,66 @@ mod tests {
         let error = profile.resolve(root.path(), None, false).err().unwrap();
         assert!(
             error.to_string().contains("separation < spacing"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn discovers_a_standalone_vanilla_dimension_type() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mods = scratch.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let jar_path = mods.join("height.jar");
+        let write = |entry: &str, height: i32| {
+            let mut jar = zip::ZipWriter::new(File::create(&jar_path).unwrap());
+            for (path, data) in [
+                (
+                    "fabric.mod.json",
+                    serde_json::json!({"schemaVersion":1,"id":"taller","version":"1"}),
+                ),
+                (
+                    entry,
+                    serde_json::json!({"height":height,"logical_height":256,"min_y":0}),
+                ),
+            ] {
+                jar.start_file(path, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                serde_json::to_writer(&mut jar, &data).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        let profile = ContentProfile::load().unwrap();
+        let entry = "data/minecraft/dimension_type/the_nether.json";
+        write(entry, 384);
+        let plan = profile.resolve(scratch.path(), None, false).unwrap();
+        assert_eq!(plan.terrain, [Path::new("mods/height.jar")]);
+        let duplicate = mods.join("duplicate.jar");
+        fs::copy(&jar_path, &duplicate).unwrap();
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("dimension_type minecraft:the_nether se repite"),
+            "{error}"
+        );
+        fs::remove_file(duplicate).unwrap();
+        write(entry, 383);
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("height") && error.contains(entry), "{error}");
+        write("data/quiz/dimension_type/island.json", 384);
+        let error = profile
+            .resolve(scratch.path(), None, false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("tipo de dimensión sin referencia"),
             "{error}"
         );
     }

@@ -13,9 +13,12 @@ use pumpkin_data::{
 use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
-    worldgen::{BedRuleChoice, DimensionDefinition, DimensionProperties, mining_dimensions},
+    worldgen::{
+        BedRuleChoice, DimensionDefinition, DimensionProperties, VanillaDimensionHeight,
+        mining_dimensions,
+    },
 };
-use pumpkin_nbt::{Nbt, NbtCompound};
+use pumpkin_nbt::{Nbt, NbtCompound, deserializer::NbtReadHelperJava, tag::NbtTag};
 use pumpkin_util::{math::int_provider::IntProvider, world_seed::Seed};
 use pumpkin_world::generation::generator::custom_noise_settings;
 use pumpkin_world::world_info::{
@@ -24,6 +27,7 @@ use pumpkin_world::world_info::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::Cursor,
     path::Path,
 };
 
@@ -92,6 +96,7 @@ fn validate_generator(generator: &Generator, min_y: i32, height: i32) -> Result<
 pub(super) fn load(
     mining: Option<&Path>,
     mut custom: Vec<DimensionDefinition>,
+    mut heights: BTreeMap<String, VanillaDimensionHeight>,
     noise: &BTreeMap<String, String>,
 ) -> Result<LoadedDimensions> {
     let mut definitions = mining
@@ -103,10 +108,11 @@ pub(super) fn load(
         .iter()
         .map(|dim| dim.type_name.clone())
         .collect();
-    if !noise.is_empty() {
+    if !noise.is_empty() || !heights.is_empty() {
         for (name, vanilla) in WorldGenSettings::new(Seed(0)).dimensions {
-            if let Some(GeneratorSettings::Reference(settings)) = &vanilla.generator.settings
-                && noise.contains_key(settings)
+            let overridden_noise = matches!(&vanilla.generator.settings,
+                Some(GeneratorSettings::Reference(settings)) if noise.contains_key(settings));
+            if (overridden_noise || heights.contains_key(&vanilla.dimension_type))
                 && !custom.iter().any(|dimension| dimension.name == name)
             {
                 custom.push(DimensionDefinition {
@@ -137,7 +143,14 @@ pub(super) fn load(
                 }
             })
         });
-        let bytes = if let Some(fingerprint) = noise_fingerprint {
+        let bytes = if let Some(height) = heights.get(&definition.type_name) {
+            serde_json::to_vec(&(
+                definition,
+                noise_fingerprint,
+                height.height,
+                height.logical_height,
+            ))?
+        } else if let Some(fingerprint) = noise_fingerprint {
             serde_json::to_vec(&(definition, fingerprint))?
         } else {
             serde_json::to_vec(definition)?
@@ -174,6 +187,16 @@ pub(super) fn load(
                 generator,
                 dimension_type: definition.type_name,
             };
+            if let Some(height) = heights.remove(&generator.dimension_type) {
+                if definition.properties.is_some() {
+                    return Err(format!(
+                        "{}: tipo de dimensión duplicado",
+                        generator.dimension_type
+                    )
+                    .into());
+                }
+                return height_override(&definition.name, generator, height, &registry);
+            }
             let Some(properties) = definition.properties else {
                 let dimension = Dimension::from_name(&definition.name)
                     .ok_or_else(|| format!("{}: dimensión vanilla desconocida", definition.name))?
@@ -302,6 +325,90 @@ pub(super) fn load(
     })
 }
 
+fn height_override(
+    name: &str,
+    generator: GeneratorDefinition,
+    override_height: VanillaDimensionHeight,
+    registry: &[RegistryEntryData],
+) -> Result<AdditionalDimension> {
+    let mut dimension = Dimension::from_name(name)
+        .filter(|dimension| dimension.minecraft_name == generator.dimension_type)
+        .ok_or_else(|| format!("{name}: el tipo independiente requiere su dimensión vanilla"))?
+        .clone();
+    let data = registry
+        .get(usize::from(dimension.id))
+        .filter(|entry| entry.entry_id == generator.dimension_type)
+        .and_then(|entry| entry.data.as_deref())
+        .ok_or_else(|| {
+            format!("{name}: falta el tipo de dimensión original en el registro Java")
+        })?;
+    let mut tag = Nbt::read_unnamed(&mut NbtReadHelperJava::new(Cursor::new(data)))?.root_tag;
+    let NbtTag::Compound(environment) = json_to_nbt_tag(&override_height.environment) else {
+        return Err(format!("{name}: tipo de dimensión inválido").into());
+    };
+    for field in tag.child_tags.keys().chain(environment.child_tags.keys()) {
+        if matches!(field.as_ref(), "height" | "logical_height") {
+            continue;
+        }
+        if !tag
+            .child_tags
+            .get(field)
+            .zip(environment.child_tags.get(field))
+            .is_some_and(|(original, actual)| same_environment(original, actual))
+        {
+            return Err(format!("{name}: {field} difiere del tipo vanilla. El tipo independiente admite height y logical_height").into());
+        }
+    }
+    validate_generator(
+        &generator.generator,
+        dimension.min_y,
+        override_height.height,
+    )
+    .map_err(|error| format!("{name}: {error}"))?;
+    dimension.height = override_height.height;
+    dimension.logical_height = override_height.logical_height;
+    tag.put_int("height", dimension.height);
+    tag.put_int("logical_height", dimension.logical_height);
+    Ok(AdditionalDimension {
+        dimension,
+        registry_entry: Some(RegistryEntryData {
+            entry_id: generator.dimension_type.clone(),
+            data: Some(Nbt::from(tag).write_unnamed().to_vec().into_boxed_slice()),
+        }),
+        generator,
+    })
+}
+
+fn same_environment(original: &NbtTag, actual: &NbtTag) -> bool {
+    match (original, actual) {
+        (NbtTag::Compound(original), NbtTag::Compound(actual)) => {
+            original.child_tags.len() == actual.child_tags.len()
+                && original.child_tags.iter().all(|(key, value)| {
+                    actual
+                        .child_tags
+                        .get(key)
+                        .is_some_and(|other| same_environment(value, other))
+                })
+        }
+        (NbtTag::List(original), NbtTag::List(actual)) => {
+            original.len() == actual.len()
+                && original
+                    .iter()
+                    .zip(actual)
+                    .all(|(left, right)| same_environment(left, right))
+        }
+        (NbtTag::Float(left), NbtTag::Double(right)) => *left == *right as f32,
+        (NbtTag::String(left), NbtTag::String(right))
+            if left.len() == 7
+                && left.starts_with('#')
+                && left[1..].bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            left.eq_ignore_ascii_case(right)
+        }
+        (left, right) => left == right,
+    }
+}
+
 fn write_dimension_metadata(
     properties: &DimensionProperties,
     dimension: &mut Dimension,
@@ -417,7 +524,7 @@ mod tests {
                 }
             })).unwrap()),
         };
-        let loaded = load(None, vec![definition], &BTreeMap::new()).unwrap();
+        let loaded = load(None, vec![definition], BTreeMap::new(), &BTreeMap::new()).unwrap();
         let [end] = loaded.entries.as_slice() else {
             panic!("expected one replacement")
         };

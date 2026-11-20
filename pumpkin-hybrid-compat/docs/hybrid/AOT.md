@@ -944,6 +944,16 @@ El comando se ejecutó desde una carpeta vacía. Después de renombrar los JAR d
 
 El host creó el mundo y ejecutó `/playtime` con un jugador conectado. El cliente Fabric 26.3 cruzó las tres dimensiones mineras y volvió del End minero al reabrir. El techo del Nether permaneció en Y=255. Se verificó el aviso de despedida tras descargar HNoJoinMessage y se reabrió el mundo con los cinco ELF en caché, `PATH` vacío y sin JVM en el servidor. [Comandos de instalación](../../README.md#preparar-una-partida-con-dimensiones-generación-y-plugins)
 
+## Altura de dimensiones vanilla desde JARs Fabric
+
+Un archivo independiente `data/minecraft/dimension_type/<dimensión>.json` puede cambiar `height` y `logical_height` del Overworld, Nether o End. El inventario rechaza duplicados. El host verifica los demás campos contra el tipo vanilla del registro Java, conserva su ID y actualiza las alturas del servidor y del cliente. El generador predeterminado se conserva. La definición se guarda en el manifiesto del mundo, que impide abrirlo si se quita el JAR o cambian las alturas.
+
+Amplified Nether Height 1.5+26.3 se instaló desde el JAR publicado. Con la semilla 20261119, Fabric 26.3 y Pumpkin conservaron el techo de roca madre en Y=127 y aire en Y=128. Ambos aceptaron un bloque de esmeralda en Y=383 y rechazaron colocar bloques en Y=384. El control de Fabric con la misma semilla y sin el JAR rechazó Y=383. Ambos recuperaron la esmeralda tras reiniciar. [JAR y hash](../../worldgen-artifacts.lock)
+
+Un cliente Fabric 26.3 recibió el tipo del Nether con mínimo Y=0, altura 384 y altura lógica 256 en ambos servidores. Al viajar al Nether también recibió el bloque guardado en Y=383. En la sesión de Pumpkin, SimpleJoinMessages emitió los avisos de entrada y salida y Simple Playtime Command devolvió el tiempo del jugador. El servidor arrancó con `PATH` vacío, reutilizó ambos ELF y no cargó una JVM.
+
+Un JAR de prueba modificó solo las alturas de Overworld y End y ambos tipos se cargaron juntos. Las pruebas negativas rechazaron cambiar `water_evaporates` en el tipo independiente, retirar el JAR requerido por un guardado y cambiar su altura lógica. Se admite una altura física entre 16 y 384 en múltiplos de 16.
+
 ## Amplified Nether desde el JAR publicado
 
 El host acepta las condiciones de material `y_above` y `hole`, y resuelve los parámetros de ruido vanilla de `noise_threshold` con el registro de Pumpkin. Esto completa la carga del JAR publicado de Amplified Nether 1.3.0 para Minecraft 26.3. La prueba usó el SHA-256 fijado en [worldgen-artifacts.lock](../../worldgen-artifacts.lock).
