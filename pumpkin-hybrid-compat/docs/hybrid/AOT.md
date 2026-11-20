@@ -1165,7 +1165,13 @@ Con las tres entidades del JAR, se estabilizó la posición del jugador con una 
 
 Un cliente entró en Purgatorio con el JAR publicado. El ensayo invocó al espíritu mediante su función original, fijó la salud en ocho puntos y avanzó dos ticks para probar el umbral de derrota. Fabric 26.3 y Pumpkin excluyeron al husk de los selectores y guardaron exactamente 3.000 puntos de experiencia añadidos. Antes del cambio, Pumpkin todavía seleccionaba al husk durante la animación de muerte y ejecutaba la recompensa dos veces. Con la corrección, `@e` y `@n` consultan la salud de los seres vivos y respetan la retirada de las demás entidades. La regresión con un zombi de salud cero y un marcador comprueba ambos casos. [Parche del host aislado](experiments/java-live-entity-selectors.patch)
 
-La prueba nativa reabrió con SimpleJoinMessages en caché, `PATH` vacío y sin JVM. En el NBT de Fabric, la recompensa también registró `dream_shelter:hover_boots` en `recipeBook.recipes`. El archivo del jugador de Pumpkin aún carece de ese desbloqueo persistente. Quedan pendientes ese comportamiento del recetario y la verificación de los ataques y la entrada natural al encuentro.
+La prueba nativa reabrió con SimpleJoinMessages en caché, `PATH` vacío y sin JVM. La derrota también concede una [receta persistente](#desbloqueo-persistente-de-recetas-de-mods). Quedan pendientes los ataques y la entrada natural al encuentro.
+
+### Desbloqueo persistente de recetas de mods
+
+El recetario del jugador guarda las recetas conocidas y los avisos pendientes por ID en `recipeBook.recipes` y `recipeBook.toBeDisplayed`, con el formato de Java 26.3. Las recetas registradas por mods con un namespace propio pasan al recetario mediante `/recipe give` o un libro de conocimiento. El catálogo vanilla y las recetas de plugin sin nombre registrado conservan su visibilidad inicial. Al enviar una selección, el host conserva los IDs de visualización del catálogo completo. El cliente puede usar esos IDs para colocar ingredientes, marcar una receta como vista y quitarla del recetario.
+
+Con el JAR intacto de The Dreaming Realm, el cliente Fabric 26.3 comprobó que `Hover Boots` estaba ausente antes de derrotar al espíritu de Purgatorio y que apareció al ejecutar la recompensa original. Tras reiniciar, el mismo jugador conservó el desbloqueo. Al seleccionar la receta en el recetario, el cliente colocó los ingredientes y obtuvo el mismo resultado con los cinco componentes en ambos servidores. `/recipe take` retiró la receta inmediatamente y otro reinicio confirmó su ausencia. Fabric y Pumpkin guardaron el mismo estado del ID en el NBT del jugador. Pumpkin coexistió con SimpleJoinMessages y reabrió con `PATH` vacío y sin JVM. Quedan por verificar las recompensas de receta de los avances y los demás mecanismos de descubrimiento automático. [Parche del host aislado](experiments/java-dynamic-recipe-book.patch)
 
 ### Vetas de mineral en JARs Fabric
 
