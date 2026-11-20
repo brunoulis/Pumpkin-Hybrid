@@ -107,6 +107,18 @@ jobs:
           curl --fail --silent --show-error --location --retry 2 --max-time 180 \
             --proto '=https' --proto-redir '=https' --output "$PUMPKIN_FABRIC_BEDROCK_TO_OBSIDIAN_JAR" "$url"
           printf '%s  %s\n' "$checksum" "$PUMPKIN_FABRIC_BEDROCK_TO_OBSIDIAN_JAR" | sha256sum --check --strict
+          portals="$RUNNER_TEMP/pumpkin-fabric-portals"
+          export PUMPKIN_FABRIC_PORTAL_FIXTURES="$portals/mods"
+          mkdir -p "$PUMPKIN_FABRIC_PORTAL_FIXTURES"
+          for artifact_role in desert-dimension dimensionfixer worldportal; do
+            read -r role path checksum url < <(awk -v role="$artifact_role" '$1 == role' worldgen-artifacts.lock)
+            destination="$PUMPKIN_FABRIC_PORTAL_FIXTURES/$path"
+            curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+              --proto '=https' --proto-redir '=https' --output "$destination" "$url"
+            printf '%s  %s\n' "$checksum" "$destination" | sha256sum --check --strict
+          done
+          PATH= target/debug/pumpkin-hybrid-compat check-fabric-dependencies "$portals" |
+            grep -F 'Fabric orenocommons 0.0.9a+26.1'
           export PUMPKIN_AOT_TEST_JAR="$(artifact_path mod aot-artifacts.lock)"
           export PUMPKIN_AOT_BUKKIT_JAR="$(artifact_path plugin aot-artifacts.lock)"
           export PUMPKIN_AOT_DISCOVERED_BUKKIT_JAR="$RUNNER_TEMP/$(basename "$(artifact_path announcements content-artifacts.lock)")"

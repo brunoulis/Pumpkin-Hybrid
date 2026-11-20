@@ -2,6 +2,13 @@
 
 use std::cmp::Ordering;
 
+pub(super) fn compare(left: &str, right: &str) -> Ordering {
+    match (Version::parse(left), Version::parse(right)) {
+        (Some(left), Some(right)) => left.compare(&right),
+        _ => left.encode_utf16().cmp(right.encode_utf16()),
+    }
+}
+
 pub(super) fn matches(actual: &str, range: &str) -> Option<bool> {
     let version = Version::parse(actual);
     range

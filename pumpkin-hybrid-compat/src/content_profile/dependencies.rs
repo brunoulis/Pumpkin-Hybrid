@@ -14,6 +14,7 @@ use zip::ZipArchive;
 
 use super::PROFILE;
 
+mod selection;
 mod version;
 
 // These versions describe the contracts supplied by the native profile.
@@ -51,6 +52,7 @@ pub(crate) struct Mod {
 
 #[derive(Debug)]
 struct Embedded {
+    parent: usize,
     depth: usize,
     sha256: [u8; 32],
 }
@@ -97,6 +99,20 @@ pub(super) fn resolve<'a>(
         let archive =
             ZipArchive::new(file).map_err(|error| format!("{PROFILE}: {source}: {error}"))?;
         collect(archive, source, &mut mods, &mut budget, None)?;
+    }
+
+    let mut versions = BTreeMap::new();
+    if mods.iter().any(|module| {
+        versions
+            .insert(module.id.as_str(), module.version.as_str())
+            .is_some_and(|version| version != module.version)
+    }) {
+        let selected = selection::select(&mods)?;
+        mods = mods
+            .into_iter()
+            .zip(selected)
+            .filter_map(|(module, active)| active.then_some(module))
+            .collect();
     }
 
     // The same library can be embedded independently by several Fabric mods.
@@ -206,8 +222,14 @@ fn collect(
         }
     }
 
+    let nested_jars = std::mem::take(&mut module.jars);
+    module.source = source.clone();
+    module.embedded = embedded;
+    let parent = mods.len();
+    mods.push(module);
+
     let mut entries = BTreeSet::new();
-    for nested in std::mem::take(&mut module.jars) {
+    for nested in nested_jars {
         let file = nested.file;
         let nested_source = format!("{source}!/{file}");
         if !file.ends_with(".jar")
@@ -240,6 +262,7 @@ fn collect(
         }
         *budget -= bytes.len() as u64;
         let fingerprint = Embedded {
+            parent,
             depth: depth + 1,
             sha256: Sha256::digest(&bytes).into(),
         };
@@ -247,9 +270,6 @@ fn collect(
             .map_err(|error| format!("{PROFILE}: {nested_source}: {error}"))?;
         collect(child, nested_source, mods, budget, Some(fingerprint))?;
     }
-    module.source = source;
-    module.embedded = embedded;
-    mods.push(module);
     Ok(())
 }
 
@@ -352,6 +372,79 @@ mod tests {
             let error = resolve(root.path(), [path]).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
             assert!(error.contains("extension.jar"), "{error}");
+        }
+    }
+
+    #[test]
+    fn selects_compatible_nested_versions_without_loading_an_inactive_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let path = Path::new("extension.jar");
+        let orphan = jar(r#"{"schemaVersion":1,"id":"orphan","version":"1"}"#, &[]);
+        let old = jar(
+            r#"{"schemaVersion":1,"id":"library","version":"1.9","provides":["legacy"]}"#,
+            &[],
+        );
+        let new = jar(
+            r#"{"schemaVersion":1,"id":"library","version":"1.10",
+                "jars":[{"file":"orphan.jar"}]}"#,
+            &[("orphan.jar", &orphan)],
+        );
+        let choose = |requirements: &str| {
+            let top = jar(
+                &format!(
+                    r#"{{"schemaVersion":1,"id":"root_mod","version":"1",
+                        "jars":[{{"file":"old.jar"}},{{"file":"new.jar"}}],
+                        "depends":{requirements}}}"#
+                ),
+                &[("old.jar", &old), ("new.jar", &new)],
+            );
+            std::fs::write(root.path().join(path), top).unwrap();
+            resolve(root.path(), [path])
+        };
+        let default = choose(r#"{"library":"*"}"#).unwrap();
+        assert_eq!(default[0].version, "1.10");
+        assert!(default.iter().any(|module| module.id == "orphan"));
+        let constrained = choose(r#"{"legacy":"*","library":"<1.10"}"#).unwrap();
+        assert_eq!(constrained[0].version, "1.9");
+        assert!(!constrained.iter().any(|module| module.id == "orphan"));
+        let error = choose(r#"{"legacy":"*","library":">=1.10"}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("legacy") && error.contains("1.10"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_FABRIC_PORTAL_FIXTURES to the three published portal JARs"]
+    fn selects_the_published_portal_dependency_versions() {
+        let instance =
+            std::path::PathBuf::from(std::env::var_os("PUMPKIN_FABRIC_PORTAL_FIXTURES").unwrap());
+        let lock = include_str!("../../worldgen-artifacts.lock");
+        let paths = ["desert-dimension", "dimensionfixer", "worldportal"].map(|role| {
+            let mut fields = lock
+                .lines()
+                .find(|line| line.starts_with(&format!("{role} ")))
+                .unwrap()
+                .split_whitespace();
+            assert_eq!(fields.next(), Some(role));
+            let path = Path::new(fields.next().unwrap());
+            crate::verify(&instance.join(path), fields.next().unwrap()).unwrap();
+            path
+        });
+        let mods = resolve(&instance, paths).unwrap();
+        for (id, expected) in [
+            ("orenocommons", "0.0.9a+26.1"),
+            ("orenoconfig", "0.0.6+26.1"),
+            ("orenoevents", "0.0.4+26.1"),
+        ] {
+            let variants = mods
+                .iter()
+                .filter(|module| module.id == id)
+                .map(|module| module.version.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(variants, [expected], "{id}");
         }
     }
 

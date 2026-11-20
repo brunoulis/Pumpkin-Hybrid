@@ -33,6 +33,8 @@ Para empezar una partida con una selección propia, crea un directorio de instan
 
 `run-content-aot` abre los JAR admitidos, comprueba su SHA-256 dentro del proceso, prepara automáticamente sus módulos nativos antes de cargar el mundo y reutiliza los ELF validados de `.aot-cache/`. La recarga con caché completa funciona con `PATH` vacío. La cobertura depende de los contratos documentados para cada extensión de Minecraft 26.3. [Alcance del perfil](docs/hybrid/ROADMAP.md#3-compatibilidad-incremental)
 
+`check-fabric-dependencies <instancia>` muestra qué versiones selecciona el resolvedor de Fabric 26.3 para los JAR en `mods/`, incluido el origen de cada biblioteca anidada. Para verificar si el runtime nativo puede usar los JAR de la instancia, ejecuta `check-content-aot <instancia>`. [Selección de versiones](docs/hybrid/AOT.md#dependencias-fabric-con-versiones-alternativas)
+
 Coloca en `plugins/` los JAR Bukkit de anuncios que quieras activar. El lanzador comprueba sus nombres y bytecode, y ejecuta los callbacks admitidos por prioridad Bukkit. Puedes seleccionar un único JAR de anuncios con `--bukkit plugins/NoJoinLeaveMessages.jar`. CommandBlocker se detecta por separado. [Plugins probados y alcance](docs/hybrid/AOT.md#varios-plugins-bukkit-en-una-instancia-fabric)
 
 Para añadir CommandBlocker 1.7.2 al mismo perfil, ejecuta `prepare-content-aot .local/content-instance --command-blocker`. El lanzador detecta el JAR al arrancar, también si lo has renombrado. Edita `plugins/CommandBlocker/config.yml` para configurar las reglas. La configuración de demostración bloquea `/msg`, `/tell` y `/w` para jugadores sin permiso de excepción. [Prueba con ambos plugins](docs/hybrid/AOT.md#commandblocker-junto-a-los-tres-mods-fabric)

@@ -839,6 +839,17 @@ fn jars(instance: &Path, folder: &str) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+pub(crate) fn inspect_fabric_dependencies(instance: &Path) -> Result<Vec<dependencies::Mod>> {
+    let profile = ContentProfile::load()?;
+    let mut installed = Vec::new();
+    for path in jars(instance, "mods")? {
+        if checksum(&instance.join(&path))? != profile.fabric_api.hash {
+            installed.push(path);
+        }
+    }
+    dependencies::resolve(instance, installed.iter().map(PathBuf::as_path))
+}
+
 #[derive(Deserialize)]
 struct FabricIdentity {
     id: String,
