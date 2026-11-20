@@ -1,0 +1,124 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -86,6 +86,8 @@
+ #[derive(Default)]
+ pub struct BuiltinDatapack {
+     pub crafting_recipes: Vec<DynamicRecipe>,
++    pub dynamic_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
++    pub timeline_tags: std::collections::BTreeMap<String, Vec<String>>,
+     pub functions: HashMap<String, Arc<[String]>>,
+     pub function_tags: HashMap<String, Vec<String>>,
+     pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
+@@ -264,8 +266,7 @@
+                 "Loaded {embedded_ints} int and {embedded_floats} float embedded context provider(s)"
+             );
+         }
+-        let mut all_dynamic_registries: HashMap<String, HashMap<String, RegistryEntryData>> =
+-            HashMap::new();
++        let mut all_dynamic_registries = self.builtin.dynamic_registries.clone();
+         let mut all_trade_registry = TradeRegistry::new();
+         let mut all_advancements: HashMap<
+             String,
+@@ -838,6 +839,11 @@
+     pub fn has_dynamic_registry_entry(&self, registry_id: &str, entry_id: &str) -> bool {
+         self.dynamic_registry_manager
+             .contains_entry(registry_id, entry_id)
++    }
++
++    #[must_use]
++    pub fn get_builtin_timeline_tags(&self) -> &std::collections::BTreeMap<String, Vec<String>> {
++        &self.builtin.timeline_tags
+     }
+
+     #[must_use]
+diff --git a/crates/pumpkin-core/src/net/java/login/known_packs.rs b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+--- a/crates/pumpkin-core/src/net/java/login/known_packs.rs
++++ b/crates/pumpkin-core/src/net/java/login/known_packs.rs
+@@ -68,7 +68,25 @@
+                 tags.push(key);
+             }
+         }
+-        self.send_packet_now(&CUpdateTags::new(&tags)).await;
++        let timeline_tags = server
++            .datapack_manager
++            .get_builtin_timeline_tags()
++            .iter()
++            .map(|(tag, entries)| {
++                let ids = entries
++                    .iter()
++                    .filter_map(|entry| {
++                        server
++                            .datapack_manager
++                            .get_dynamic_registry_raw_id("minecraft:timeline", entry)
++                    })
++                    .filter_map(|id| u16::try_from(id).ok())
++                    .collect();
++                (tag.clone(), ids)
++            })
++            .collect();
++        self.send_packet_now(&CUpdateTags::new(&tags).with_timeline_tags(&timeline_tags))
++            .await;
+         if let Some(payload) = fabric_payload {
+             self.fabric_registry_sync = FabricRegistrySync::AwaitingRemap;
+             self.send_packet_now(
+diff --git a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+--- a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
++++ b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+@@ -1,4 +1,4 @@
+-use std::io::Write;
++use std::{collections::BTreeMap, io::Write};
+
+ use crate::{ClientPacket, WritingError, ser::NetworkWriteExt};
+
+@@ -13,12 +13,22 @@
+ #[java_packet(UPDATE_TAGS)]
+ pub struct CUpdateTags<'a> {
+     pub tags: &'a [pumpkin_data::tag::RegistryKey],
++    timeline_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
+ }
+
+ impl<'a> CUpdateTags<'a> {
+     #[must_use]
+     pub const fn new(tags: &'a [RegistryKey]) -> Self {
+-        Self { tags }
++        Self {
++            tags,
++            timeline_tags: None,
++        }
++    }
++
++    #[must_use]
++    pub const fn with_timeline_tags(mut self, tags: &'a BTreeMap<String, Vec<u16>>) -> Self {
++        self.timeline_tags = Some(tags);
++        self
+     }
+ }
+
+@@ -79,7 +89,12 @@
+                 p.write_var_int(&VarInt::from(0))?;
+                 return Ok(());
+             };
+-            p.write_var_int(&values.len().try_into().map_err(|_| {
++            let timeline_tags = self.timeline_tags.filter(|_| {
++                registry_key == RegistryKey::Timeline
++                    && *version == pumpkin_data::packet::CURRENT_MC_VERSION
++            });
++            let additional = timeline_tags.map_or(0, BTreeMap::len);
++            p.write_var_int(&(values.len() + additional).try_into().map_err(|_| {
+                 WritingError::Message(format!("{} isn't representable as a VarInt", values.len()))
+             })?)?;
+
+@@ -89,6 +104,12 @@
+                 p.write_list(values.1, |p, &id| p.write_var_int(&VarInt::from(id)))?;
+             }
+
++            if let Some(tags) = timeline_tags {
++                for (name, ids) in tags {
++                    p.write_string_bounded(name, u16::MAX as usize)?;
++                    p.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
++                }
++            }
+             Ok(())
+         })
+     }

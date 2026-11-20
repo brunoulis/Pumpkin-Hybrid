@@ -52,6 +52,41 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn recognizes_timeline_registry_resources() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("renamed.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (path, json) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"time_example","version":"1"}"#,
+            ),
+            ("data/example/world_clock/clock.json", "{}"),
+            (
+                "data/example/timeline/day.json",
+                r#"{"clock":"example:clock","period_ticks":20000}"#,
+            ),
+            (
+                "data/example/tags/timeline/in_dimension.json",
+                r##"{"values":["#minecraft:universal","example:day"]}"##,
+            ),
+        ] {
+            jar.start_file(path, options).unwrap();
+            jar.write_all(json.as_bytes()).unwrap();
+        }
+        jar.finish().unwrap();
+        let content = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(content.world_clocks["example:clock"], serde_json::json!({}));
+        assert_eq!(content.timelines["example:day"]["period_ticks"], 20000);
+        assert_eq!(content.timeline_tags[0].name, "example:in_dimension");
+        assert_eq!(
+            content.timeline_tags[0].values[0].parts(),
+            ("#minecraft:universal", true)
+        );
+    }
+
+    #[test]
     fn recognizes_an_archive_with_only_a_crafting_recipe() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("renamed.jar");
@@ -449,6 +484,9 @@ pub struct FabricWorldgen {
     pub carvers: BTreeMap<String, FabricCarver>,
     pub loot_tables: BTreeMap<String, Value>,
     pub recipes: BTreeMap<String, Value>,
+    pub world_clocks: BTreeMap<String, Value>,
+    pub timelines: BTreeMap<String, Value>,
+    pub timeline_tags: Vec<TagDefinition>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
     pub structures: BTreeMap<String, FabricStructure>,
@@ -751,6 +789,9 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "advancement/").is_some()
         || loot_table_name(name).is_some()
         || worldgen_resource_name(name, "recipe/").is_some()
+        || worldgen_resource_name(name, "world_clock/").is_some()
+        || worldgen_resource_name(name, "timeline/").is_some()
+        || worldgen_resource_name(name, "tags/timeline/").is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/carver/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -904,6 +945,21 @@ pub(crate) fn read_fabric_worldgen(
             continue;
         }
         for (prefix, registry) in [
+            ("world_clock/", &mut result.world_clocks),
+            ("timeline/", &mut result.timelines),
+        ] {
+            if let Some((namespace, key)) = worldgen_resource_name(&name, prefix) {
+                let value: Value = read_json(archive, &physical)?;
+                if namespace == "minecraft" || !value.is_object() {
+                    return Err(
+                        format!("{physical}: se requiere un objeto con namespace propio").into(),
+                    );
+                }
+                registry.insert(format!("{namespace}:{key}"), value);
+                continue 'entries;
+            }
+        }
+        for (prefix, registry) in [
             ("worldgen/material_rule/", &mut result.noise.materials.rules),
             (
                 "worldgen/material_condition/",
@@ -1053,12 +1109,23 @@ pub(crate) fn read_fabric_worldgen(
             (biome_tag_name(&name), "biomas", &mut result.biome_tags),
             (block_tag_name(&name), "bloques", &mut result.block_tags),
             (
+                worldgen_resource_name(&name, "tags/timeline/"),
+                "líneas temporales",
+                &mut result.timeline_tags,
+            ),
+            (
                 worldgen_resource_name(&name, "tags/function/"),
                 "funciones",
                 &mut result.functions.tags,
             ),
         ] {
             if let Some((namespace, name)) = tag_name {
+                if registry == "líneas temporales" && namespace == "minecraft" {
+                    return Err(format!(
+                        "{physical}: se requiere una etiqueta con namespace propio"
+                    )
+                    .into());
+                }
                 let mut tag: TagDefinition = read_json(archive, &physical)?;
                 tag.set_name(format!("{namespace}:{name}"), registry)
                     .map_err(|error| format!("{physical}: {error}"))?;

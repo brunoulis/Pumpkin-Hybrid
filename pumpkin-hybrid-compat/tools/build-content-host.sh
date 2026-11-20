@@ -73,6 +73,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-entity-item-comma
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-item-component-predicates.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-enchant-randomly-loot.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-crafting-recipes.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-timeline-registries.patch"
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"

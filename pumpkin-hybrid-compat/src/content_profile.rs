@@ -601,6 +601,13 @@ impl ContentProfile {
                         .chain(worldgen.recipes.into_keys().map(|key| ("recipe", key)))
                         .chain(
                             worldgen
+                                .world_clocks
+                                .into_keys()
+                                .map(|id| ("world_clock", id)),
+                        )
+                        .chain(worldgen.timelines.into_keys().map(|id| ("timeline", id)))
+                        .chain(
+                            worldgen
                                 .structure_sets
                                 .into_iter()
                                 .map(|set| ("structure_set", set.name)),

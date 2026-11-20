@@ -468,31 +468,17 @@ fn write_dimension_metadata(
     if let Some(fixed) = properties.has_fixed_time {
         tag.put_bool("has_fixed_time", fixed);
     }
-    for (key, value, valid) in [
-        (
-            "skybox",
-            &properties.skybox,
-            &["end", "none", "overworld"][..],
-        ),
-        (
-            "default_clock",
-            &properties.default_clock,
-            &["minecraft:overworld", "minecraft:the_end"],
-        ),
-        (
-            "timelines",
-            &properties.timelines,
-            &[
-                "#minecraft:in_overworld",
-                "#minecraft:in_end",
-                "#minecraft:in_nether",
-            ],
-        ),
+    if let Some(value) = &properties.skybox {
+        if !["end", "none", "overworld"].contains(&value.as_str()) {
+            return Err(format!("skybox fuera del contrato de dimensión {value}").into());
+        }
+        tag.put_string("skybox", value.clone());
+    }
+    for (key, value) in [
+        ("default_clock", &properties.default_clock),
+        ("timelines", &properties.timelines),
     ] {
         if let Some(value) = value {
-            if !valid.contains(&value.as_str()) {
-                return Err(format!("{key} fuera del contrato de dimensión {value}").into());
-            }
             tag.put_string(key, value.clone());
         }
     }

@@ -1095,7 +1095,15 @@ El lector registra recetas con y sin forma de `data/<namespace>/recipe/` con un 
 
 Se empaquetó sin editar `data/dream_shelter/recipe/hover_boots.json` del JAR publicado de The Dreaming Realm 1.4.1. El recurso tiene SHA-256 `8f464b32de5158217e330e71ed2009801bbc217b5c11b52f5c6a10c993f67d69`. En Fabric 26.3 y en Pumpkin, un cliente leyó las botas en el recetario, usó una pluma y unas botas de netherita, y retiró la salida con Mayús + clic. Coincidieron el objeto, la cantidad, el nombre literal, el tinte, el adorno de esmeralda, la descripción con formato y los tres modificadores ocultos. Los dos servidores conservaron los mismos valores al reabrir el mundo.
 
-Pumpkin descubrió el JAR con un nombre arbitrario y cargó SimpleJoinMessages sin JVM. Al reiniciar con `PATH` vacío reaprovechó el ELF del plugin. Una variante con material de adorno desconocido rechazó el arranque antes de crear el mundo. El inventario del JAR completo requiere ahora `data/dream_shelter/tags/timeline/in_dreams.json`.
+Pumpkin descubrió el JAR con un nombre arbitrario y cargó SimpleJoinMessages sin JVM. Al reiniciar con `PATH` vacío reaprovechó el ELF del plugin. Una variante con material de adorno desconocido rechazó el arranque antes de crear el mundo.
+
+## Registros de relojes y líneas temporales desde JARs Fabric
+
+El lector incorpora `world_clock`, `timeline` y `tags/timeline` con identificadores propios. El host valida referencias, periodos y pistas sincronizadas y conserva el orden de los miembros de las etiquetas anidadas. El [parche del host aislado](experiments/fabric-timeline-registries.patch) usa los IDs del registro de Pumpkin para generar los paquetes de configuración que lee el cliente Java 26.3.
+
+Se empaquetaron sin editar los dos relojes, las dos líneas temporales y la etiqueta de The Dreaming Realm 1.4.1 en un JAR de ensayo con dos dimensiones planas. El SHA-256 del JAR publicado es `fb395d3bb845aab1471089b5014e4163e91a17e1d6ec19b025ae7dbe19e7caff`. El cliente se trasladó a ambas dimensiones en Fabric Loader 0.20.1 sobre Java 25 y en Pumpkin. Coincidieron los relojes asociados, el periodo de 20.000 ticks, el orden de la etiqueta y el color del cielo calculado por el cliente en cuatro instantes, incluido el inicio del siguiente periodo. La comparación se repitió tras reiniciar el mundo. En Pumpkin convivió SimpleJoinMessages y el servidor reabrió con la caché nativa, sin JVM.
+
+El host rechazó un reloj ausente, un miembro de etiqueta desconocido y un color inválido antes de crear el mundo. La prueba fija los instantes en el cliente. Quedan el avance de los relojes personalizados por el servidor y su persistencia, el uso por comandos y las pistas de simulación. El inventario del JAR completo llega ahora a la música ambiental de `cinnabar_plains`.
 
 ## Etiquetas de bloques desde JARs Fabric
 
@@ -1119,7 +1127,7 @@ El lector admite hasta 128 KiB descomprimidos por archivo `.mcfunction`. Las pru
 
 Se copiaron sin cambios `spirit:_/create` y `purgatory_spirit:_/create` del JAR publicado de The Dreaming Realm 1.4.1 a un JAR de prueba. Sus cuerpos ocupan 32.419 y 97.214 bytes. Fabric 26.3 y Pumpkin ejecutaron ambas funciones y crearon 19 entidades `block_display` y 145 `item_display`. Las dos raíces conservaron uno y cuatro pasajeros directos, respectivamente. Ambos servidores recuperaron los recuentos y las monturas tras reiniciar. Pumpkin reutilizó el módulo de SimpleJoinMessages con `PATH` vacío y sin JVM. [JAR publicado](https://modrinth.com/datapack/the-dreaming-realm/version/E84jRMEZ)
 
-El inventario del JAR completo supera la lectura de sus funciones largas, la tabla de tesoro y la receta de `Hover Boots`. El siguiente recurso que requiere soporte es `data/dream_shelter/tags/timeline/in_dreams.json`. El arranque de la dimensión completa sigue pendiente.
+El inventario del JAR completo supera la lectura de las funciones largas, la tabla de tesoro, la receta de `Hover Boots` y los registros temporales. El siguiente recurso que requiere soporte es el atributo de música ambiental de `data/dream_shelter/worldgen/biome/cinnabar_plains.json`. El arranque de la dimensión completa sigue pendiente.
 
 ## Reemplazo de biomas vanilla desde JARs Fabric
 

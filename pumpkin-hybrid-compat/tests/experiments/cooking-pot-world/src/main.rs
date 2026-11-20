@@ -28,6 +28,7 @@ mod serve;
 mod structure_sets;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
+mod timelines;
 
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::block::entities::{
@@ -579,6 +580,7 @@ async fn run() -> Result<()> {
     let mut carver_jars = Vec::new();
     let mut loot_tables = HashMap::new();
     let mut recipes = BTreeMap::new();
+    let mut time_resources = timelines::TimeResources::default();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -588,6 +590,12 @@ async fn run() -> Result<()> {
         let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(&jar)
             .map_err(|error| format!("{}: {error}", jar.display()))?
             .ok_or_else(|| format!("{}: el JAR no declara generación admitida", jar.display()))?;
+        time_resources.add(
+            &jar,
+            worldgen.world_clocks,
+            worldgen.timelines,
+            worldgen.timeline_tags,
+        )?;
         if !worldgen.commands.is_empty() {
             fabric_commands.push(jar.clone());
         }
@@ -744,6 +752,7 @@ async fn run() -> Result<()> {
     let assets: String = structure_assets.into_iter().collect();
     let saved_structure_sets = structure_sets::install(structure_set_jars, &assets)?;
     let saved_noise = density::install(noise)?;
+    let (time_registries, timeline_tags) = time_resources.compile(&custom_dimensions)?;
     let dimensions = dimensions::load(
         mining_jar.as_deref(),
         custom_dimensions,
@@ -796,6 +805,8 @@ async fn run() -> Result<()> {
                 saved_structure_sets,
                 datapacks: DatapackManager::with_builtin(BuiltinDatapack {
                     crafting_recipes,
+                    dynamic_registries: time_registries,
+                    timeline_tags,
                     functions: functions
                         .bodies
                         .into_iter()

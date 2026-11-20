@@ -25,7 +25,18 @@ fn resolve<'a>(
     }
     visiting.push(name);
     let vanilla = |id: &str| get_tag_ids(registry, id);
-    let mut ids: BTreeSet<u16> = vanilla(name).into_iter().flatten().copied().collect();
+    let mut ids = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut push = |id| {
+        if seen.insert(id) {
+            ids.push(id);
+        }
+    };
+    vanilla(name)
+        .into_iter()
+        .flatten()
+        .copied()
+        .for_each(&mut push);
     for &(source, id, required) in &definitions[name] {
         let found = if let Some(reference) = id.strip_prefix('#') {
             let qualified;
@@ -37,17 +48,17 @@ fn resolve<'a>(
             };
             if let Some((&target, _)) = definitions.get_key_value(reference) {
                 resolve(target, definitions, registry, member_id, visiting, resolved)?;
-                ids.extend(resolved[target].iter().copied());
+                resolved[target].iter().copied().for_each(&mut push);
                 true
             } else if let Some(existing) = vanilla(reference) {
-                ids.extend(existing.iter().copied());
+                existing.iter().copied().for_each(&mut push);
                 true
             } else {
                 false
             }
         } else {
             let member = member_id(id);
-            ids.extend(member);
+            member.into_iter().for_each(&mut push);
             member.is_some()
         };
         if !found && required {
@@ -55,7 +66,7 @@ fn resolve<'a>(
         }
     }
     visiting.pop();
-    resolved.insert(name.to_owned(), ids.into_iter().collect());
+    resolved.insert(name.to_owned(), ids);
     Ok(())
 }
 
@@ -92,7 +103,35 @@ fn resolve_all(
             &mut resolved,
         )?;
     }
+    if registry != RegistryKey::Timeline {
+        for values in resolved.values_mut() {
+            values.sort_unstable();
+        }
+    }
     Ok(resolved)
+}
+
+pub(super) fn resolve_timelines(
+    jars: &[(PathBuf, Vec<TagDefinition>)],
+    names: &[String],
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let resolved = resolve_all(&definitions(jars), RegistryKey::Timeline, |id| {
+        let id = id.strip_prefix("minecraft:").unwrap_or(id);
+        let index = names
+            .iter()
+            .position(|name| name.strip_prefix("minecraft:").unwrap_or(name) == id)?;
+        u16::try_from(index).ok()
+    })?;
+    Ok(resolved
+        .into_iter()
+        .map(|(tag, values)| {
+            let values = values
+                .into_iter()
+                .map(|id| names[usize::from(id)].clone())
+                .collect();
+            (tag, values)
+        })
+        .collect())
 }
 
 pub(super) fn install_biomes(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<()> {
