@@ -189,7 +189,12 @@ pub struct LocationConditions {
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum PlayerCondition {
     #[serde(rename = "minecraft:location_check", alias = "location_check")]
-    LocationCheck { predicate: Location },
+    LocationCheck {
+        predicate: Location,
+        // The location_check codec only evaluates its predicate field.
+        #[serde(rename = "minecraft:stepping_on")]
+        _stepping_on: Option<serde::de::IgnoredAny>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -282,7 +287,7 @@ impl FabricAdvancement {
         for (name, criterion) in &self.criteria {
             match criterion {
                 Criterion::Location { conditions } => {
-                    let PlayerCondition::LocationCheck { predicate } = &conditions.player;
+                    let PlayerCondition::LocationCheck { predicate, .. } = &conditions.player;
                     if predicate.biomes.as_deref().is_some_and(|biome| {
                         !valid_resource_id(biome.strip_prefix('#').unwrap_or(biome))
                     }) || predicate
@@ -331,6 +336,26 @@ impl FabricAdvancement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_stepping_on_next_to_a_location_check_predicate() {
+        let fixture = r#"{
+            "criteria": {"location": {"trigger": "minecraft:location", "conditions": {
+                "player": {"type": "minecraft:location_check",
+                    "predicate": {"position": {"y": 21}},
+                    "minecraft:stepping_on": {"block": {"blocks": "minecraft:diamond_block"}}
+                }
+            }}}
+        }"#;
+        let advancement: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        advancement.validate().unwrap();
+
+        let filter = fixture.replace(
+            r#"{"position": {"y": 21}}"#,
+            r#"{"position": {"y": 21}, "minecraft:stepping_on": {}}"#,
+        );
+        assert!(serde_json::from_str::<FabricAdvancement>(&filter).is_err());
+    }
 
     #[test]
     fn validates_exact_and_ranged_advancement_coordinates() {

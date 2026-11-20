@@ -132,7 +132,7 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                 )
             }
             FabricCriterion::Location { conditions } => {
-                let AdvancementPlayerCondition::LocationCheck { predicate } = conditions.player;
+                let AdvancementPlayerCondition::LocationCheck { predicate, .. } = conditions.player;
                 if let Some(biome) = &predicate.biomes {
                     let known = if let Some(tag) = biome.strip_prefix('#') {
                         get_tag_values(RegistryKey::WorldgenBiome, tag).is_some()

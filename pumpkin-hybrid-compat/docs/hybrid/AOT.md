@@ -1309,9 +1309,9 @@ El inventario de Aria Backrooms 1.1.0 cargó el criterio original de `hippocrate
 
 Un cliente 26.3 recorrió dos dimensiones de prueba en Fabric y Pumpkin. Los avances siguieron pendientes con una coordenada fuera de rango y en la dimensión equivocada. Los dos servidores concedieron un avance en `(3.5, 21, -2.5)` y el otro en `(3.5, 22.5, -2.5)`. Ambos avances se conservaron tras reiniciar. Pumpkin ejecutó SimpleJoinMessages desde su caché nativa con `PATH` vacío y sin JVM.
 
-El inventario del JAR original de Aria Backrooms supera `position` en `data/backrooms/advancement/colonies/meg/outpost_1.json`. La carga del JAR completo sigue pendiente en el campo hermano `minecraft:stepping_on` de ese criterio. [JAR y hash](../../worldgen-artifacts.lock)
+Una variante del JAR de prueba añadió `minecraft:stepping_on` junto a `predicate` en `minecraft:location_check` y pidió un bloque de diamante bajo el jugador. Fabric 26.3 y Pumpkin concedieron el avance en las coordenadas esperadas aunque allí no había ese bloque. El lector de Pumpkin admite ese campo en la misma ubicación y conserva la validación de los filtros dentro de `predicate`.
 
-En Fabric 26.3, una variante del JAR de prueba añadió `minecraft:stepping_on` junto a `predicate` y pidió un bloque de diamante bajo el jugador. Fabric concedió el avance en las coordenadas esperadas aunque allí no había ese bloque. El resultado cubre esa ubicación del campo en `minecraft:location_check`.
+El inventario del JAR original de Aria Backrooms pasa `outpost_1.json` y se detiene en `data/backrooms/advancement/colony_map.json`. Ese avance usa `predicates.minecraft:custom_data` para distinguir el mapa de la colonia de otros mapas. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Avances que desbloquean recetas desde JARs Fabric
 
