@@ -827,6 +827,21 @@ python3 -B benchmarks/bedrock_rules.py \
   --work /ruta/nueva/flat-bedrock
 ```
 
+## Cleaner Caves y Flat Bedrock juntos
+
+Se instalaron los JAR publicados de Cleaner Caves 1.1 y Flat Bedrock 26.3.0.1 en `mods/`. El host registró las 14 colocaciones de Cleaner Caves y las reglas de roca madre de Flat Bedrock. Pumpkin arrancó con FreshGreeting en `plugins/`, reutilizó el módulo del plugin con `PATH` vacío y funcionó sin JVM. Fabric Loader 0.20.1 cargó los mismos mods con Fabric API 0.166.2+26.3. [Artefactos fijados](../../worldgen-artifacts.lock)
+
+Se compararon los chunks (1, 1), (2, 1) y (1, 2) del Overworld, generados con semilla 20261119 y guardados en Anvil. Los números son totales de las tres muestras. Las rocas y el mineral se contaron entre Y=0 y Y=63.
+
+| Bloques | Fabric sin mods | Pumpkin sin mods | Ambos con mods y tras reiniciar |
+| --- | ---: | ---: | ---: |
+| Andesita | 3.262 | 3.174 | 0 |
+| Diorita | 3.447 | 3.463 | 0 |
+| Granito | 2.446 | 2.394 | 0 |
+| Mineral de hierro | 133 | 133 | 125 |
+| Roca madre en Y=−64 | 768 | 768 | 768 |
+| Roca madre en Y=−63 | 631 | 631 | 0 |
+
 ## Tipos de dimensión vanilla en JARs Fabric
 
 Un JAR que sustituye una dimensión vanilla puede aportar su tipo con el mismo identificador. El host conserva la ruta del mundo y reemplaza los datos del registro Java en su posición original. La definición forma parte de la huella que el host comprueba al reabrir el guardado. El contrato incluye tamaño, luz, atributos de color, reglas de camas y anclas, audio ambiental y referencias a relojes y líneas de tiempo vanilla admitidas.

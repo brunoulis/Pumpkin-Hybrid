@@ -75,6 +75,8 @@ Copia el JAR Fabric publicado de No Surface Lava 1.2 a `mods/` y arranca la inst
 
 Flat Bedrock 26.3.0.1 se instala copiando su JAR Fabric a `mods/`. El mismo lanzador aplica sus reglas de roca madre a los chunks nuevos del Overworld y del Nether. [JAR publicado](https://modrinth.com/mod/flat-bedrock/version/YpOl2dCl) · [Prueba y alcance](docs/hybrid/AOT.md#flat-bedrock-en-el-overworld-y-el-nether)
 
+Cleaner Caves 1.1 se instala del mismo modo. Se verificó junto con Flat Bedrock y el plugin Bukkit FreshGreeting en un servidor nativo. [JAR publicado](https://modrinth.com/datapack/cleaner-caves/version/k6g0Zoxo) · [Prueba combinada](docs/hybrid/AOT.md#cleaner-caves-y-flat-bedrock-juntos)
+
 El mismo contrato admite JAR Fabric que cambian la distribución de elementos vanilla en chunks nuevos mediante cadenas de cantidad, dispersión horizontal, rareza, altura y bioma. Comprueba el inventario con `check-content-aot`. [Formato admitido](docs/hybrid/AOT.md#reemplazo-de-generación-vanilla-desde-jars-fabric)
 
 El mismo arranque descubre JAR Fabric de datos con un tipo propio por dimensión y generación plana o basada en ajustes de ruido vanilla. Usa `execute in <namespace:dimensión> run tp <jugador> <x> <y> <z>` desde la consola para acceder a ellas. El cliente estándar recibe el registro de dimensiones del servidor. Para reabrir el mundo, conserva las definiciones de sus dimensiones. [Dimensiones planas](docs/hybrid/AOT.md#dimensiones-planas-desde-jars-fabric) · [Dimensiones por ruido](docs/hybrid/AOT.md#dimensiones-por-ruido-desde-jars-fabric)
