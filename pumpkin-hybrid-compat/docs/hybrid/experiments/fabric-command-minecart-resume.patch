@@ -1,0 +1,355 @@
+diff --git a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs b/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs
+--- a/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs
++++ b/crates/pumpkin-core/src/entity/vehicle/minecart/command_block.rs
+@@ -1,7 +1,9 @@
++use std::future::{Future, poll_fn};
+ use std::sync::{
+     Arc, Mutex as StdMutex,
+     atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering},
+ };
++use std::task::Poll;
+ 
+ use pumpkin_data::tracked_data;
+ use pumpkin_nbt::compound::NbtCompound;
+@@ -9,6 +11,7 @@
+     PermissionLvl, math::vector2::Vector2, text::TextComponent, version::JavaMinecraftVersion,
+ };
+ 
++use super::MinecartEntity;
+ use crate::{
+     block::entities::command_block::CommandBlockEntity,
+     command::{
+@@ -16,27 +19,34 @@
+         context::command_source::{ResultValueTaker, ReturnValue, ReturnValueCallable},
+         errors::command_syntax_error::CommandSyntaxError,
+     },
+-    entity::{Entity, EntityBase, player::Player},
++    entity::{Entity, player::Player},
+     world::World,
+ };
+ 
+-struct SuccessCounter {
+-    count: Arc<AtomicI32>,
+-}
++struct SuccessCounter(AtomicI32);
+ 
+ impl ReturnValueCallable for SuccessCounter {
+     fn call(&self, value: ReturnValue) -> Result<(), CommandSyntaxError> {
+         if value.success_value() {
+-            self.count.fetch_add(1, Ordering::Relaxed);
++            self.0.fetch_add(1, Ordering::Relaxed);
+         }
+         Ok(())
+     }
+ }
+ 
++struct ActiveCommand<'a>(&'a AtomicBool);
++
++impl Drop for ActiveCommand<'_> {
++    fn drop(&mut self) {
++        self.0.store(false, Ordering::Release);
++    }
++}
++
+ /// Vanilla `MinecartCommandBlock` + `BaseCommandBlock`.
+ pub struct CommandBlockMinecart {
+     tick_count: AtomicI32,
+     last_activated: AtomicI32,
++    executing: AtomicBool,
+     last_execution: AtomicI64,
+     update_last_execution: AtomicBool,
+     success_count: AtomicI32,
+@@ -54,6 +64,7 @@
+         Self {
+             tick_count: AtomicI32::new(0),
+             last_activated: AtomicI32::new(0),
++            executing: AtomicBool::new(false),
+             last_execution: AtomicI64::new(Self::NO_LAST_EXECUTION),
+             update_last_execution: AtomicBool::new(true),
+             success_count: AtomicI32::new(0),
+@@ -150,7 +161,9 @@
+ 
+     pub fn perform_command(&self, entity: &Entity, world: &Arc<World>) -> bool {
+         let game_time = world.get_world_age();
+-        if game_time == self.last_execution.load(Ordering::Relaxed) {
++        if self.executing.load(Ordering::Acquire)
++            || game_time == self.last_execution.load(Ordering::Relaxed)
++        {
+             return false;
+         }
+ 
+@@ -163,68 +176,123 @@
+         }
+ 
+         self.success_count.store(0, Ordering::Relaxed);
+-        if world.level_info.load().game_rules.command_blocks_work && !command.is_empty() {
+-            self.set_last_output(None);
+-            if let Some(server) = world.server.upgrade() {
+-                let track_output = self.is_track_output();
+-                let proxy = Arc::new(CommandBlockEntity::new(
+-                    entity.block_pos.load(),
+-                    track_output,
+-                    false,
+-                ));
+-                let output = if track_output {
+-                    CommandSender::CommandBlock(proxy.clone(), world.clone())
+-                } else {
+-                    CommandSender::Dummy
+-                };
+-                let counter = Arc::new(AtomicI32::new(0));
+-                let name = self.get_name();
+-                let dyn_entity: Option<Arc<dyn EntityBase>> =
+-                    world.get_entity_by_id(entity.entity_id);
+-                let source = CommandSource::new(
+-                    output,
+-                    world.clone(),
+-                    dyn_entity,
+-                    entity.pos.load(),
+-                    Vector2::new(entity.yaw.load(), entity.pitch.load()),
+-                    name.clone().get_text(),
+-                    name,
+-                    server.clone(),
+-                )
+-                .with_command_result_taker(ResultValueTaker(vec![Arc::new(SuccessCounter {
+-                    count: counter.clone(),
+-                })]));
+-
+-                server
+-                    .command_dispatcher
+-                    .load()
+-                    .handle_command(&source, &command);
+-
+-                self.success_count
+-                    .store(counter.load(Ordering::Relaxed), Ordering::Relaxed);
+-                if track_output {
+-                    let captured = proxy
+-                        .last_output
+-                        .lock()
+-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                        .clone();
+-                    if !captured.is_empty() {
+-                        self.set_last_output(Some(TextComponent::text(captured)));
+-                        self.on_updated(entity);
+-                    }
+-                }
+-            }
+-        }
+-
+         let next_last_exec = if self.update_last_execution.load(Ordering::Relaxed) {
+             game_time
+         } else {
+             Self::NO_LAST_EXECUTION
+         };
+         self.last_execution.store(next_last_exec, Ordering::Relaxed);
++        if world.level_info.load().game_rules.command_blocks_work && !command.is_empty() {
++            self.set_last_output(None);
++            if let Some((server, cart)) = world
++                .server
++                .upgrade()
++                .zip(world.get_entity_by_id(entity.entity_id))
++            {
++                let dispatcher = server.command_dispatcher.load_full();
++                let world = world.clone();
++                let command_server = server.clone();
++                server.run_command_task(async move {
++                    let Some(minecart) = cart.cast_any().downcast_ref::<MinecartEntity>() else {
++                        return;
++                    };
++                    let Some(command_block) = minecart.command_block() else {
++                        return;
++                    };
++                    if command_block
++                        .executing
++                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
++                        .is_err()
++                    {
++                        return;
++                    }
++                    let _active = ActiveCommand(&command_block.executing);
++                    let entity = cart.get_entity();
++                    let track_output = command_block.is_track_output();
++                    let proxy = Arc::new(CommandBlockEntity::new(
++                        entity.block_pos.load(),
++                        track_output,
++                        false,
++                    ));
++                    let output = if track_output {
++                        CommandSender::CommandBlock(proxy.clone(), world.clone())
++                    } else {
++                        CommandSender::Dummy
++                    };
++                    let counter = Arc::new(SuccessCounter(AtomicI32::new(0)));
++                    let name = command_block.get_name();
++                    let source = CommandSource::new(
++                        output,
++                        world.clone(),
++                        Some(cart.clone()),
++                        entity.pos.load(),
++                        Vector2::new(entity.yaw.load(), entity.pitch.load()),
++                        name.clone().get_text(),
++                        name,
++                        command_server,
++                    )
++                    .with_command_result_taker(ResultValueTaker(vec![counter.clone()]));
++
++                    if command_block
++                        .execute(
++                            &world,
++                            entity,
++                            &command,
++                            dispatcher.handle_resumable_command(&source, &command),
++                        )
++                        .await
++                    {
++                        command_block
++                            .success_count
++                            .store(counter.0.load(Ordering::Relaxed), Ordering::Relaxed);
++                        if track_output && command_block.is_track_output() {
++                            let captured = proxy
++                                .last_output
++                                .lock()
++                                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                                .clone();
++                            if !captured.is_empty() {
++                                command_block.set_last_output(Some(TextComponent::text(captured)));
++                                command_block.on_updated(entity);
++                            }
++                        }
++                    }
++                });
++            }
++        }
+         true
+     }
+ 
++    async fn execute(
++        &self,
++        world: &Arc<World>,
++        entity: &Entity,
++        command: &str,
++        future: impl Future<Output = ()>,
++    ) -> bool {
++        let mut future = std::pin::pin!(future);
++        let mut suspended = false;
++        poll_fn(|context| {
++            if suspended
++                && (entity.is_removed()
++                    || !Arc::ptr_eq(&entity.world.load(), world)
++                    || world.level.cancel_token.is_cancelled()
++                    || self
++                        .command
++                        .lock()
++                        .unwrap_or_else(std::sync::PoisonError::into_inner)
++                        .as_str()
++                        != command)
++            {
++                return Poll::Ready(false);
++            }
++            let result = future.as_mut().poll(context);
++            suspended = result.is_pending();
++            result.map(|()| true)
++        })
++        .await
++    }
++
+     pub(super) fn interact(player: &Player) -> bool {
+         player.is_creative() && player.permission_lvl.load() >= PermissionLvl::Two
+     }
+@@ -266,13 +334,25 @@
+     }
+ 
+     pub(super) fn read_nbt(&self, entity: &Entity, nbt: &NbtCompound) {
+-        *self
+-            .command
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+-            nbt.get_string("Command").unwrap_or("").to_string();
+-        self.success_count
+-            .store(nbt.get_int("SuccessCount").unwrap_or(0), Ordering::Relaxed);
++        let saved_command = nbt.get_string("Command").unwrap_or("");
++        let command_changed = {
++            let mut command = self
++                .command
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            let changed = command.as_str() != saved_command;
++            if changed {
++                saved_command.clone_into(&mut command);
++            }
++            changed
++        };
++        // Java's tracked command update calls BaseCommandBlock.setCommand, clearing the count.
++        let success_count = if command_changed {
++            0
++        } else {
++            nbt.get_int("SuccessCount").unwrap_or(0)
++        };
++        self.success_count.store(success_count, Ordering::Relaxed);
+         *self
+             .custom_name
+             .lock()
+@@ -302,3 +382,64 @@
+         self.on_updated(entity);
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::entity::ai::test_support::world;
++    use pumpkin_data::entity::EntityType;
++    use pumpkin_util::math::vector3::Vector3;
++
++    #[tokio::test]
++    async fn minecart_read_clears_success_when_the_command_changes()
++    -> Result<(), Box<dyn std::error::Error>> {
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        let entity = Entity::new(
++            world.clone(),
++            Vector3::new(0.5, 64.0, 0.5),
++            &EntityType::COMMAND_BLOCK_MINECART,
++        );
++        let cart = CommandBlockMinecart::new();
++        let mut nbt = NbtCompound::new();
++        nbt.put_string("Command", "test command".to_owned());
++        nbt.put_int("SuccessCount", 1);
++        nbt.put_string("LastOutput", "test response".to_owned());
++
++        cart.read_nbt(&entity, &nbt);
++        assert_eq!(cart.get_success_count(), 0);
++        assert_eq!(
++            cart.get_last_output_or_empty(),
++            TextComponent::text("test response")
++        );
++
++        cart.read_nbt(&entity, &nbt);
++        assert_eq!(cart.get_success_count(), 1);
++        world.level.shutdown().await;
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn pending_minecart_command_stops_after_an_edit() -> Result<(), Box<dyn std::error::Error>>
++    {
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        let entity = Entity::new(
++            world.clone(),
++            Vector3::new(0.5, 64.0, 0.5),
++            &EntityType::COMMAND_BLOCK_MINECART,
++        );
++        let cart = CommandBlockMinecart::new();
++        cart.set_command("old command".to_owned());
++        let mut future =
++            std::pin::pin!(cart.execute(&world, &entity, "old command", std::future::pending()));
++        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
++        assert!(future.as_mut().poll(&mut context).is_pending());
++
++        cart.set_command("new command".to_owned());
++        assert_eq!(future.as_mut().poll(&mut context), Poll::Ready(false));
++        assert_eq!(cart.get_command(), "new command");
++        world.level.shutdown().await;
++        Ok(())
++    }
++}

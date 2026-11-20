@@ -18,9 +18,11 @@ FORCELOAD_CASES = {
     "scheduled": (-4473, 242, 1305),
     "command_block": (7225, 242, 713),
     "chain_block": (-6199, 242, -1623),
+    "minecart": (9953, 242, 2713),
 }
 COLD_CHUNK_CONTEXT = "execute in minecraft:the_end"
 TEST_RESULT = r"Test (passed|failed)"
+MINECART_SELECTOR = "@e[type=minecraft:command_block_minecart,tag=flow_cart,limit=1]"
 
 
 def trace(label):
@@ -93,6 +95,12 @@ def make_fixture(path, forceload=False):
                 f"execute store result score #{mode} flowproof run function flow:{mode}/outer",
                 "return 1",
             ]
+        bodies["minecart/start"] = [
+            "setblock 4 101 9 minecraft:air",
+            "execute store result score #minecart flowproof run function flow:minecart/outer",
+            "execute if score #inner flowproof matches -7 run return 1",
+            "return fail",
+        ]
     with ZipFile(path, "x") as jar:
         jar.writestr(ZipInfo("fabric.mod.json"), json.dumps({
             "schemaVersion": 1, "id": "flow_fixture", "version": "1.0.0",
@@ -253,6 +261,40 @@ def exercise_command_blocks(engine, log):
     )
 
 
+def exercise_command_minecart(engine, log):
+    position = " ".join(map(str, FORCELOAD_CASES["minecart"]))
+
+    def query(command, pattern):
+        return response(engine, log, command, pattern)[1]
+
+    if force_test(engine, log, "loaded {pos}", position):
+        raise RuntimeError(f"Expected a cold minecart destination. Log: {log}")
+    response(engine, log, "scoreboard players set #minecart flowproof 113", r"Set .* to 113")
+    response(engine, log, "scoreboard players set #inner flowproof 113", r"Set .* to 113")
+    send(engine, "data remove storage flow:trace steps")
+    response(engine, log, "data modify storage flow:trace steps set value []", r"Modified storage")
+    response(engine, log, "setblock 4 100 9 minecraft:redstone_block", r"Changed the block")
+    response(engine, log, "setblock 4 101 9 minecraft:activator_rail", r"Changed the block")
+    response(engine, log, 'summon minecraft:command_block_minecart 4.5 101.1 9.5 '
+             '{Tags:["flow_cart"],Command:"function flow:minecart/start",TrackOutput:1b}',
+             r"Summoned new")
+    deadline = time.monotonic() + 20
+    while (outer := int(query("scoreboard players get #minecart flowproof",
+                              r"#minecart has (-?\d+)"))) == 113:
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Minecart did not activate on the rail. Log: {log}")
+        time.sleep(.2)
+    trace = query("data get storage flow:trace steps",
+                  r"has the following (?:contents|storage data): (\[[^\]]*\])")
+    return dict(
+        trace=json.loads(trace), outer=outer,
+        inner=int(query("scoreboard players get #inner flowproof", r"#inner has (-?\d+)")),
+        success=int(query(f"data get entity {MINECART_SELECTOR} SuccessCount", r"entity data: (-?\d+)")),
+        output=query(f"execute if data entity {MINECART_SELECTOR} LastOutput", TEST_RESULT) == "passed",
+        gold=wait_for_forced_block(engine, log, position),
+    )
+
+
 def exercise_forceload(engine, log):
     def score(name):
         return int(response(engine, log, f"scoreboard players get #{name} flowproof",
@@ -283,6 +325,7 @@ def exercise_forceload(engine, log):
         results[mode] = dict(trace=json.loads(steps), child=score("inner"), caller=score("outer"),
                              placed_gold=wait_for_forced_block(engine, log, position))
     results["command_blocks"] = exercise_command_blocks(engine, log)
+    results["minecart"] = exercise_command_minecart(engine, log)
     results["loaded_predicate"] = exercise_loaded_predicate(engine, log, FORCELOAD_CASES["console"])
     return results
 
@@ -292,6 +335,18 @@ def verify_forceload_restart(engine, log):
         position = " ".join(str(count) for count in coordinates)
         if not wait_for_forced_block(engine, log, position):
             raise RuntimeError(f"Gold block did not survive restart. Log: {log}")
+    deadline = time.monotonic() + 30
+    while response(engine, log, f"execute if entity {MINECART_SELECTOR}", TEST_RESULT)[1] != "passed":
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Command minecart did not survive restart. Log: {log}")
+        time.sleep(.2)
+    # Java resets this counter as it publishes the saved command to the entity tracker.
+    result = response(engine, log, f"data get entity {MINECART_SELECTOR} SuccessCount",
+                      r"entity data: (-?\d+)")[1]
+    if int(result) != 0:
+        raise RuntimeError(f"Minecart success count at restart was {result}. Log: {log}")
+    response(engine, log, f"execute if data entity {MINECART_SELECTOR} LastOutput", r"Test passed")
+
 
 
 def main():
@@ -299,7 +354,7 @@ def main():
     for option in ("java", "fabric-template", "launcher", "host", "native-template", "work"):
         parser.add_argument(f"--{option}", required=True, type=lambda path: Path(path).resolve())
     parser.add_argument("--forceload", action="store_true",
-                        help="Compare forced chunk writes from nested, scheduled and command-block functions.")
+                        help="Compare forced chunk writes from functions, command blocks and a command minecart.")
     args = parser.parse_args()
     args.work.mkdir()
     fixture = args.work / "flow-fixture.jar"
@@ -334,7 +389,10 @@ def main():
              "command_blocks": dict(
                  trace=["outer-before", "inner-before", "outer-after"] * 2,
                  scores=[29, 29, 1], success=[1, 1, 1], gold=[True, True],
-             )} if args.forceload else expected["run"] == [(-17, [], None), (1, [], None)]
+             ),
+             "minecart": dict(trace=["outer-before", "inner-before", "outer-after"],
+                              outer=29, inner=-7, success=1, gold=True, output=True),
+             } if args.forceload else expected["run"] == [(-17, [], None), (1, [], None)]
     )
     if not reference:
         raise RuntimeError(f"Unexpected reference result. Log: {fabric_log}")
@@ -374,7 +432,7 @@ def main():
                 ready(engine, reload_log)
                 verify_forceload_restart(engine, reload_log)
         print("Function results, block writes and loaded predicates agreed with Fabric.")
-        print("All four gold blocks survived restart.")
+        print("All five gold blocks and the minecart output survived restart.")
     else:
         print(f"Both servers matched across {len(cases)} cases and two stores per case.")
 
