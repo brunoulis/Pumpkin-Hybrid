@@ -4,7 +4,8 @@ use pumpkin_data::{
     Advancement,
     advancement_data::{
         AdvancementCondition, AdvancementCriterion, AdvancementDisplay, AdvancementReward,
-        FrameType, LocationCondition, install_advancements,
+        FrameType, InventoryChangedCondition, ItemCondition, LocationCondition,
+        install_advancements,
     },
     item::Item,
     item_stack::ItemStack,
@@ -72,6 +73,59 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
     for (name, criterion) in definition.criteria {
         let (trigger, conditions) = match criterion {
             FabricCriterion::Impossible {} => ("minecraft:impossible", AdvancementCondition::Empty),
+            FabricCriterion::InventoryChanged { conditions } => {
+                let items: Vec<_> = conditions
+                    .items
+                    .into_iter()
+                    .map(|item| {
+                        let tag: Option<&'static str> =
+                            item.item_tag().map(|tag| &*tag.to_owned().leak());
+                        let keys = if tag.is_some() {
+                            &[] as &[_]
+                        } else {
+                            &*item
+                                .items
+                                .into_iter()
+                                .flat_map(|ids| ids.into_names())
+                                .map(|id| &*id.leak())
+                                .collect::<Vec<_>>()
+                                .leak()
+                        };
+                        let (min, max) = item
+                            .count
+                            .as_ref()
+                            .map_or((None, None), |count| count.bounds());
+                        ItemCondition {
+                            items: keys,
+                            tag,
+                            count_min: min.map(i64::from),
+                            count_max: max.map(i64::from),
+                            ..ItemCondition::default()
+                        }
+                    })
+                    .collect();
+                (
+                    "minecraft:inventory_changed",
+                    AdvancementCondition::InventoryChanged(Box::leak(Box::new(
+                        InventoryChangedCondition {
+                            items: items.leak(),
+                            slots: None,
+                        },
+                    ))),
+                )
+            }
+            FabricCriterion::RecipeUnlocked { conditions } => {
+                let recipes: Vec<&'static str> = conditions
+                    .recipes
+                    .into_names()
+                    .into_iter()
+                    .map(|id| &*id.leak())
+                    .collect();
+                (
+                    "minecraft:recipe_unlocked",
+                    AdvancementCondition::RecipeUnlockedAny(recipes.leak()),
+                )
+            }
             FabricCriterion::Location { conditions } => {
                 let AdvancementPlayerCondition::LocationCheck { predicate } = conditions.player;
                 if let Some(biome) = &predicate.biomes {
@@ -130,7 +184,13 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
         send_telemetry: definition.sends_telemetry_event,
         reward: Box::leak(Box::new(AdvancementReward {
             experience: definition.rewards.experience,
-            recipes: &[],
+            recipes: definition
+                .rewards
+                .recipes
+                .into_iter()
+                .map(|id| &*id.leak())
+                .collect::<Vec<_>>()
+                .leak(),
         })),
         requirements: requirements.leak(),
         criteria: names.leak(),

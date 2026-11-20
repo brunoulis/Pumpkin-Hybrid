@@ -1,0 +1,149 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1333,6 +1333,9 @@
+             }
+             AC::RecipeUnlocked(r) => Self::RecipeUnlocked(RecipePredicate {
+                 recipes: vec![r.to_string()],
++            }),
++            AC::RecipeUnlockedAny(ids) => Self::RecipeUnlocked(RecipePredicate {
++                recipes: ids.iter().map(|id| (*id).to_owned()).collect(),
+             }),
+             AC::RecipeCrafted(r) => Self::RecipeCrafted(RecipePredicate {
+                 recipes: vec![r.to_string()],
+diff --git a/crates/pumpkin-core/src/entity/player/advancement.rs b/crates/pumpkin-core/src/entity/player/advancement.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement.rs
+@@ -561,6 +561,24 @@
+     /// Grants the rewards (like experience) associated with completing an advancement.
+     pub fn grant_reward(player: &Arc<Player>, reward: &'static AdvancementReward) {
+         player.add_experience_points(reward.experience);
++        if !reward.recipes.is_empty()
++            && let Some(server) = player.world().server.upgrade()
++        {
++            let recipes = server.recipe_manager.get_dynamic_recipes_internal();
++            player.change_recipe_book(
++                &recipes,
++                |recipe| {
++                    recipe.recipe_id().is_some_and(|id| {
++                        reward
++                            .recipes
++                            .iter()
++                            .any(|reward| predicate::matches_id(reward, id))
++                    })
++                },
++                true,
++                false,
++            );
++        }
+     }
+
+     /// Records a criterion award while the player's advancement state is locked.
+diff --git a/crates/pumpkin-core/src/entity/player/recipe_book.rs b/crates/pumpkin-core/src/entity/player/recipe_book.rs
+--- a/crates/pumpkin-core/src/entity/player/recipe_book.rs
++++ b/crates/pumpkin-core/src/entity/player/recipe_book.rs
+@@ -11,7 +11,7 @@
+ };
+ use pumpkin_util::version::JavaMinecraftVersion;
+
+-use super::Player;
++use super::{Player, advancement::trigger::AdvancementTrigger};
+ use crate::net::java::JavaClient;
+
+ #[derive(Default)]
+@@ -148,6 +148,7 @@
+             ids.extend(0..recipe_book_dynamic_offset());
+         }
+
++        let mut newly_granted = Vec::new();
+         let mut count = ids.len();
+         let mut next_display = recipe_book_dynamic_offset();
+         for recipe in recipes {
+@@ -160,7 +161,14 @@
+                 continue;
+             }
+             let changed = match (give, recipe.recipe_id()) {
+-                (true, Some(id)) => book.grant(id),
++                (true, Some(id)) => {
++                    if book.grant(id) {
++                        newly_granted.push(id);
++                        true
++                    } else {
++                        false
++                    }
++                }
+                 (false, Some(id)) => book.revoke(id) || (display.is_some() && eager_recipe(recipe)),
+                 (_, None) => display.is_some(),
+             };
+@@ -169,10 +177,7 @@
+                 ids.extend(display);
+             }
+         }
+-        if ids.is_empty() {
+-            return count;
+-        }
+-        if give {
++        if give && !ids.is_empty() {
+             let selection = |id, _: &DynamicRecipe| {
+                 if ids.contains(&id) {
+                     RecipeBookVisibility::Highlighted
+@@ -181,9 +186,15 @@
+                 }
+             };
+             self.try_send_client_packet(&CRecipeBookAdd::select(false, false, recipes, &selection));
+-        } else {
++        } else if !ids.is_empty() {
+             let ids: Vec<_> = ids.iter().map(|&id| VarInt(id as i32)).collect();
+             self.try_send_client_packet(&CRecipeBookRemove::new(&ids));
++        }
++        drop(book);
++        for recipe_id in newly_granted {
++            self.trigger_advancement(AdvancementTrigger::RecipeUnlocked {
++                recipe_id: recipe_id.to_owned(),
++            });
+         }
+         count
+     }
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -1,5 +1,4 @@
+ use crate::item_stack::ItemStack;
+-use crate::potion_brewing::ItemRecipe;
+ use crate::translation::java::{
+     CHAT_TYPE_ADVANCEMENT_CHALLENGE, CHAT_TYPE_ADVANCEMENT_GOAL, CHAT_TYPE_ADVANCEMENT_TASK,
+ };
+@@ -100,7 +99,7 @@
+ #[derive(Clone)]
+ pub struct AdvancementReward {
+     pub experience: i32,
+-    pub recipes: &'static [ItemRecipe],
++    pub recipes: &'static [&'static str],
+ }
+
+ #[derive(Clone)]
+@@ -209,6 +208,7 @@
+     Empty,
+     InventoryChanged(&'static InventoryChangedCondition),
+     RecipeUnlocked(&'static str),
++    RecipeUnlockedAny(&'static [&'static str]),
+     RecipeCrafted(&'static str),
+     PlayerGeneratesContainerLoot(&'static str),
+     ChangedDimension {
+diff --git a/tools/pumpkin-codegen/src/advancement.rs b/tools/pumpkin-codegen/src/advancement.rs
+--- a/tools/pumpkin-codegen/src/advancement.rs
++++ b/tools/pumpkin-codegen/src/advancement.rs
+@@ -135,12 +135,7 @@
+ impl ToTokens for AdvancementRewards {
+     fn to_tokens(&self, tokens: &mut TokenStream) {
+         let experience = self.experience;
+-        let recipes = self.recipes.iter().map(|_recipe| {
+-            quote! {
+-                //TODO implement recipe reward
+-                //Recipe::from_id(#recipe)
+-            }
+-        });
++        let recipes = &self.recipes;
+         tokens.extend(quote! {
+             AdvancementReward {
+                 experience: #experience,

@@ -1171,7 +1171,7 @@ La prueba nativa reabrió con SimpleJoinMessages en caché, `PATH` vacío y sin 
 
 El recetario del jugador guarda las recetas conocidas y los avisos pendientes por ID en `recipeBook.recipes` y `recipeBook.toBeDisplayed`, con el formato de Java 26.3. Las recetas registradas por mods con un namespace propio pasan al recetario mediante `/recipe give` o un libro de conocimiento. El catálogo vanilla y las recetas de plugin sin nombre registrado conservan su visibilidad inicial. Al enviar una selección, el host conserva los IDs de visualización del catálogo completo. El cliente puede usar esos IDs para colocar ingredientes, marcar una receta como vista y quitarla del recetario.
 
-Con el JAR intacto de The Dreaming Realm, el cliente Fabric 26.3 comprobó que `Hover Boots` estaba ausente antes de derrotar al espíritu de Purgatorio y que apareció al ejecutar la recompensa original. Tras reiniciar, el mismo jugador conservó el desbloqueo. Al seleccionar la receta en el recetario, el cliente colocó los ingredientes y obtuvo el mismo resultado con los cinco componentes en ambos servidores. `/recipe take` retiró la receta inmediatamente y otro reinicio confirmó su ausencia. Fabric y Pumpkin guardaron el mismo estado del ID en el NBT del jugador. Pumpkin coexistió con SimpleJoinMessages y reabrió con `PATH` vacío y sin JVM. Quedan por verificar las recompensas de receta de los avances y los demás mecanismos de descubrimiento automático. [Parche del host aislado](experiments/java-dynamic-recipe-book.patch)
+Con el JAR intacto de The Dreaming Realm, el cliente Fabric 26.3 comprobó que `Hover Boots` estaba ausente antes de derrotar al espíritu de Purgatorio y que apareció al ejecutar la recompensa original. Tras reiniciar, el mismo jugador conservó el desbloqueo. Al seleccionar la receta en el recetario, el cliente colocó los ingredientes y obtuvo el mismo resultado con los cinco componentes en ambos servidores. `/recipe take` retiró la receta inmediatamente y otro reinicio confirmó su ausencia. Fabric y Pumpkin guardaron el mismo estado del ID en el NBT del jugador. Pumpkin coexistió con SimpleJoinMessages y reabrió con `PATH` vacío y sin JVM. Los [avances de receta de Craftable Coral Blocks](#avances-que-desbloquean-recetas-desde-jars-fabric) también utilizan ese recetario. [Parche del host aislado](experiments/java-dynamic-recipe-book.patch)
 
 ### Vetas de mineral en JARs Fabric
 
@@ -1274,6 +1274,16 @@ El lanzador descubre `data/<namespace>/advancement/` y valida los criterios ante
 En el ensayo se conservó intacto `data/nullscape/advancement/root.json` del JAR publicado de Nullscape 2.0.1. Un JAR de prueba fijó el End al bioma `nullscape:infestation` y la etiqueta del avance incluyó ese bioma. El selector comprobó que el avance seguía incompleto en el Overworld. Tras viajar al End, un cliente Fabric 26.3 recibió el avance «Desolation» y la partida guardó el criterio `nullscape`. En el segundo arranque, con el JAR de prueba renombrado y `PATH` vacío, se conservó la misma fecha de obtención y FreshGreeting reutilizó su módulo nativo. El proceso del servidor funcionó sin JVM.
 
 En ese ensayo, el inventario del JAR completo de Nullscape llegó a la macro de `data/nullscape/function/link_rift/position_other_side.mcfunction`.
+
+## Avances que desbloquean recetas desde JARs Fabric
+
+El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)
+
+El JAR original de Craftable Coral Blocks 1.0 para Minecraft 26.3 cargó diez avances y diez recetas. En Fabric 26.3 y Pumpkin, dar tierra al jugador dejó ambos avances de prueba incompletos. Al recibir un abanico de coral cerebro, el jugador completó `has_brain_coral_fan` y aprendió la receta del bloque de coral cerebro. Al conceder la receta del bloque de coral cerebro muerto, el avance completó `has_the_recipe`. Las dos recetas y las fechas de ambos criterios se conservaron al reiniciar. Pumpkin ejecutó SimpleJoinMessages desde caché con `PATH` vacío y sin JVM. [Artefacto fijado](../../worldgen-artifacts.lock)
+
+Se repitieron ambos desbloqueos y el reinicio en una instancia Pumpkin con los JAR originales de Craftable Coral Blocks, The Dreaming Realm y SimpleJoinMessages. Las dos dimensiones de Dreaming estuvieron disponibles y el cliente recibió el saludo del plugin en ambas conexiones. El proceso nativo conservó los dos avances al reabrir sin JVM.
+
+El inventario del JAR de Better Craftables 8.0.0 avanzó hasta `data/minecraft/recipe/acacia_hanging_sign.json`. Su carga completa sigue pendiente del soporte de sustitución de recetas vanilla. [JAR publicado](https://modrinth.com/datapack/better-craftables/version/2UkGDTXL)
 
 ## Macros de funciones con NBT
 

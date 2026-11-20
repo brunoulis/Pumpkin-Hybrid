@@ -65,6 +65,8 @@ pub enum Frame {
 pub struct Rewards {
     #[serde(default)]
     pub experience: i32,
+    #[serde(default)]
+    pub recipes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +76,107 @@ pub enum Criterion {
     Location { conditions: LocationConditions },
     #[serde(rename = "minecraft:impossible", alias = "impossible")]
     Impossible {},
+    #[serde(rename = "minecraft:inventory_changed", alias = "inventory_changed")]
+    InventoryChanged { conditions: InventoryConditions },
+    #[serde(rename = "minecraft:recipe_unlocked", alias = "recipe_unlocked")]
+    RecipeUnlocked { conditions: RecipeConditions },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryConditions {
+    pub items: Vec<InventoryItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryItem {
+    pub items: Option<ResourceIds>,
+    pub tag: Option<String>,
+    pub count: Option<Count>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Count {
+    Exact(u32),
+    Range(CountRange),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CountRange {
+    pub min: Option<u32>,
+    pub max: Option<u32>,
+}
+
+impl Count {
+    pub fn bounds(&self) -> (Option<u32>, Option<u32>) {
+        match self {
+            Self::Exact(value) => (Some(*value), Some(*value)),
+            Self::Range(range) => (range.min, range.max),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeConditions {
+    #[serde(alias = "recipe")]
+    pub recipes: ResourceIds,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum ResourceIds {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl ResourceIds {
+    pub fn names(&self) -> &[String] {
+        match self {
+            Self::One(id) => std::slice::from_ref(id),
+            Self::Many(ids) => ids,
+        }
+    }
+
+    pub fn into_names(self) -> Vec<String> {
+        match self {
+            Self::One(id) => vec![id],
+            Self::Many(ids) => ids,
+        }
+    }
+}
+
+impl InventoryItem {
+    pub fn resource_names(&self) -> &[String] {
+        self.items.as_ref().map_or(&[], ResourceIds::names)
+    }
+
+    pub fn item_tag(&self) -> Option<&str> {
+        if let [id] = self.resource_names() {
+            if let Some(tag) = id.strip_prefix('#') {
+                return Some(tag);
+            }
+        }
+        self.tag.as_deref()
+    }
+
+    fn valid(&self) -> bool {
+        let ids = self.resource_names();
+        if let Some(tag) = self.item_tag() {
+            if !valid_resource_id(tag) || (self.tag.is_some() && self.items.is_some()) {
+                return false;
+            }
+        } else if self.items.is_some()
+            && (ids.is_empty() || !ids.iter().all(|id| valid_resource_id(id)))
+        {
+            return false;
+        }
+        let (min, max) = self.count.as_ref().map_or((None, None), Count::bounds);
+        min.zip(max).is_none_or(|(min, max)| min <= max)
+    }
 }
 
 #[derive(Deserialize)]
@@ -116,6 +219,9 @@ impl FabricAdvancement {
         {
             return Err("parent o rewards.experience inválido".into());
         }
+        if self.rewards.recipes.iter().any(|id| !valid_resource_id(id)) {
+            return Err("rewards.recipes contiene un identificador inválido".into());
+        }
         if let Some(display) = &self.display
             && (!valid_resource_id(&display.icon.id)
                 || display
@@ -126,19 +232,69 @@ impl FabricAdvancement {
             return Err("display contiene un identificador de recurso inválido".into());
         }
         for (name, criterion) in &self.criteria {
-            if let Criterion::Location { conditions } = criterion {
-                let PlayerCondition::LocationCheck { predicate } = &conditions.player;
-                if predicate.biomes.as_deref().is_some_and(|biome| {
-                    !valid_resource_id(biome.strip_prefix('#').unwrap_or(biome))
-                }) || predicate
-                    .dimension
-                    .as_deref()
-                    .is_some_and(|id| !valid_resource_id(id))
-                {
-                    return Err(format!("criteria.{name}: bioma o dimensión inválidos").into());
+            match criterion {
+                Criterion::Location { conditions } => {
+                    let PlayerCondition::LocationCheck { predicate } = &conditions.player;
+                    if predicate.biomes.as_deref().is_some_and(|biome| {
+                        !valid_resource_id(biome.strip_prefix('#').unwrap_or(biome))
+                    }) || predicate
+                        .dimension
+                        .as_deref()
+                        .is_some_and(|id| !valid_resource_id(id))
+                    {
+                        return Err(format!("criteria.{name}: bioma o dimensión inválidos").into());
+                    }
                 }
+                Criterion::InventoryChanged { conditions }
+                    if conditions.items.is_empty()
+                        || !conditions.items.iter().all(InventoryItem::valid) =>
+                {
+                    return Err(format!("criteria.{name}: filtro de inventario inválido").into());
+                }
+                Criterion::RecipeUnlocked { conditions }
+                    if conditions.recipes.names().is_empty()
+                        || !conditions
+                            .recipes
+                            .names()
+                            .iter()
+                            .all(|id| valid_resource_id(id)) =>
+                {
+                    return Err(format!("criteria.{name}: identificador de receta inválido").into());
+                }
+                _ => {}
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_inventory_and_recipe_unlock_criteria_with_recipe_rewards() {
+        let input = r##"{
+            "parent": "minecraft:recipes/root",
+            "criteria": {
+                "has_item": {"trigger":"minecraft:inventory_changed",
+                    "conditions":{"items":[{"items":"#minecraft:planks","count":{"min":2}}]}},
+                "has_recipe": {"trigger":"minecraft:recipe_unlocked",
+                    "conditions":{"recipes":["example:alternate","example:bonus"]}}
+            },
+            "requirements": [["has_item","has_recipe"]],
+            "rewards": {"recipes":["example:bonus"]}
+        }"##;
+        let parsed = serde_json::from_str::<FabricAdvancement>(input).unwrap();
+        parsed.validate().unwrap();
+        assert_eq!(parsed.rewards.recipes, ["example:bonus"]);
+        for invalid in [
+            input.replace("example:bonus", "bad:Invalid"),
+            input.replace(r#"{"min":2}"#, r#"{"min":2,"max":1}"#),
+            input.replace(r#"["example:alternate","example:bonus"]"#, "[]"),
+        ] {
+            let parsed: FabricAdvancement = serde_json::from_str(&invalid).unwrap();
+            assert!(parsed.validate().is_err(), "{invalid}");
+        }
     }
 }
