@@ -1157,7 +1157,9 @@ El almacenamiento de comandos conserva cada namespace en `world/data/<namespace>
 
 ### Aparición de espíritus en Dreaming
 
-Después de reabrir Dreaming con el mismo jugador, se fijó el contador en 399 para acortar la espera de la primera aparición. La función de tick del JAR intacto creó tres allays con la etiqueta `spirit` a menos de 64 bloques del jugador tanto en Fabric 26.3 como en Pumpkin. El allay más cercano tenía el efecto de invisibilidad según la consulta NBT durante ambas sesiones. El proceso Pumpkin reutilizó SimpleJoinMessages sin JVM. Quedan por comparar el drenaje del tiempo, los demás encuentros y las recompensas.
+Después de reabrir Dreaming con el mismo jugador, se fijó el contador en 399 para acortar la espera de la primera aparición. La función de tick del JAR intacto creó tres allays con la etiqueta `spirit` a menos de 64 bloques del jugador tanto en Fabric 26.3 como en Pumpkin. El allay más cercano tenía el efecto de invisibilidad según la consulta NBT durante ambas sesiones. El proceso Pumpkin reutilizó SimpleJoinMessages sin JVM. El drenaje de tiempo se comprobó con un segundo ensayo. Quedan por verificar los demás encuentros y las recompensas.
+
+Con las tres entidades del JAR, se estabilizó la posición del jugador con una plataforma y se inmovilizó a los allays con `NoAI` y `NoGravity`. Cada servidor avanzó cinco ticks con `/tick step 5`. Se midió `dreaming_time` respecto de un objetivo de control con el mismo criterio `minecraft.custom:minecraft.play_time`. A 12 bloques, los espíritus no añadieron puntos. A un bloque, añadieron 150 en ambos servidores, 10 por espíritu y tick. El JAR se mantuvo intacto y la instancia Pumpkin volvió a usar SimpleJoinMessages sin JVM.
 
 ### Vetas de mineral en JARs Fabric
 
