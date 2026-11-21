@@ -12,6 +12,7 @@ mod advancements;
 mod ambient;
 mod biomes;
 mod carvers;
+mod damage_types;
 mod density;
 mod fabric;
 mod features;
@@ -30,6 +31,7 @@ pub use advancements::{
 };
 pub use biomes::{FabricBiome, TemperatureModifier};
 pub use carvers::{BuiltinCarver, CarverHeight, FabricCarver, HeightDistribution};
+pub use damage_types::{DamageEffects, DamageScaling, DeathMessageType, FabricDamageType};
 pub use density::{
     Axis as DensityAxis, Binary, CompiledNoiseRouter, DensityNode, DistanceMetric,
     NoiseNormalization, NoiseParameters, NoiseRegistry, NoiseSettings, Spline, SplineValue, Tiling,

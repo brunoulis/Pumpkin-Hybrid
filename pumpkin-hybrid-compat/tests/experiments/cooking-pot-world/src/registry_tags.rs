@@ -116,7 +116,23 @@ pub(super) fn resolve_timelines(
     jars: &[(PathBuf, Vec<TagDefinition>)],
     names: &[String],
 ) -> Result<BTreeMap<String, Vec<String>>> {
-    let resolved = resolve_all(&definitions(jars), RegistryKey::Timeline, |id| {
+    resolve_names(jars, names, RegistryKey::Timeline)
+}
+
+/// Resolves damage type tags to member names. `names` lists the registry in id order.
+pub(super) fn resolve_damage_types(
+    jars: &[(PathBuf, Vec<TagDefinition>)],
+    names: &[String],
+) -> Result<BTreeMap<String, Vec<String>>> {
+    resolve_names(jars, names, RegistryKey::DamageType)
+}
+
+fn resolve_names(
+    jars: &[(PathBuf, Vec<TagDefinition>)],
+    names: &[String],
+    registry: RegistryKey,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let resolved = resolve_all(&definitions(jars), registry, |id| {
         let id = id.strip_prefix("minecraft:").unwrap_or(id);
         let index = names
             .iter()

@@ -1,0 +1,216 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -88,6 +88,10 @@
+     pub crafting_recipes: Vec<DynamicRecipe>,
+     pub dynamic_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
+     pub timeline_tags: std::collections::BTreeMap<String, Vec<String>>,
++    /// Damage types added before the datapacks on disk, which can override them.
++    pub damage_types: HashMap<String, DamageTypeDefinition>,
++    /// Damage type tag additions by tag name, with damage type names as members.
++    pub damage_type_tags: std::collections::BTreeMap<String, Vec<String>>,
+     pub functions: HashMap<String, Arc<[String]>>,
+     pub function_tags: HashMap<String, Vec<String>>,
+     pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
+@@ -247,7 +251,7 @@
+         let mut all_test_instances: TestInstanceRegistry = HashMap::new();
+         let mut all_context_int_providers: ContextProviderRegistry = HashMap::new();
+         let mut all_context_float_providers: ContextProviderRegistry = HashMap::new();
+-        let mut all_damage_type_defs: HashMap<String, DamageTypeDefinition> = HashMap::new();
++        let mut all_damage_type_defs = self.builtin.damage_types.clone();
+         let mut all_loot_tables = self.builtin.loot_tables.clone();
+
+         // Embedded test instances are compile-time constants and always load,
+@@ -307,6 +311,7 @@
+         load_bundled_datapacks(enabled_packs, &mut acc, &mut loaded_packs_vec);
+
+         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
++        publish_damage_type_tags(&self.builtin.damage_type_tags, &damage_type_registry);
+
+         let disk_recipe_ids: std::collections::HashSet<_> = all_recipes
+             .iter()
+@@ -1716,6 +1721,45 @@
+     );
+
+     damage_type_registry
++}
++
++/// Publishes the damage type tag additions with the ids the registry assigned to their members.
++fn publish_damage_type_tags(
++    tags: &std::collections::BTreeMap<String, Vec<String>>,
++    registry: &DamageTypeRegistry,
++) {
++    let id = |name: &str| {
++        let full = if name.contains(':') {
++            name.to_owned()
++        } else {
++            format!("minecraft:{name}")
++        };
++        registry
++            .get(&full)
++            .map(|entry| u16::from(entry.numeric_id))
++            .or_else(|| {
++                full.strip_prefix("minecraft:")
++                    .and_then(DamageType::from_name)
++                    .map(|vanilla| u16::from(vanilla.id))
++            })
++    };
++    let resolved = tags
++        .iter()
++        .map(|(tag, members)| {
++            let ids = members
++                .iter()
++                .filter_map(|member| {
++                    let found = id(member);
++                    if found.is_none() {
++                        tracing::warn!("Damage type tag #{tag} names unknown damage type {member}");
++                    }
++                    found
++                })
++                .collect();
++            (tag.clone(), ids)
++        })
++        .collect();
++    pumpkin_data::damage_type_tags::replace(resolved);
+ }
+
+ struct PackContentAccumulators<'a> {
+diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
+--- a/crates/pumpkin-data/src/dynamic_tag.rs
++++ b/crates/pumpkin-data/src/dynamic_tag.rs
+@@ -166,6 +166,10 @@
+         && let Some(tag) = crate::biome_tags::get(tag)
+     {
+         return Some(tag.ids.contains(&id));
++    }
++    #[cfg(feature = "damage")]
++    if registry == RegistryKey::DamageType {
++        return crate::damage_type_tags::contains(tag, id);
+     }
+     with_ids(registry, tag, |ids| ids.binary_search(&id).is_ok())
+ }
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -291,6 +291,9 @@
+
+ #[cfg(feature = "tag")]
+ pub mod biome_tags;
++
++#[cfg(all(feature = "tag", feature = "damage"))]
++pub mod damage_type_tags;
+
+ #[cfg(feature = "tag")]
+ pub mod tag {
+diff --git a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+--- a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
++++ b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+@@ -83,6 +83,19 @@
+                 return Ok(());
+             }
+
++            // Damage type tags that datapack damage types joined, with their registry ids.
++            if registry_key == RegistryKey::DamageType
++                && *version == pumpkin_data::packet::CURRENT_MC_VERSION
++                && let Some(tags) = pumpkin_data::damage_type_tags::all()
++            {
++                p.write_var_int(&VarInt(tags.len() as i32))?;
++                for (name, ids) in tags.iter() {
++                    p.write_string_bounded(name, u16::MAX as usize)?;
++                    p.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
++                }
++                return Ok(());
++            }
++
+             let Some(values) = get_registry_key_tags(*version, registry_key) else {
+                 // no tags defined for that registry key in this version
+                 // write an empty list and continue
+diff --git a/crates/pumpkin-data/src/damage_type_tags.rs b/crates/pumpkin-data/src/damage_type_tags.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/src/damage_type_tags.rs
+@@ -0,0 +1,84 @@
++//! Damage type tags resolved against the damage type registry the datapacks loaded.
++//!
++//! Datapacks can add damage types after the generated ones, so their tags are published here
++//! with registry ids each time the datapacks load. Membership checks and the client tag sync
++//! read the published tags instead of the generated ones.
++
++use std::collections::BTreeMap;
++use std::sync::Arc;
++
++use arc_swap::ArcSwapOption;
++
++/// Every damage type tag, vanilla and added, with the members as registry ids.
++pub type DamageTypeTags = BTreeMap<String, Box<[u16]>>;
++
++static TAGS: ArcSwapOption<DamageTypeTags> = ArcSwapOption::const_empty();
++
++/// The published tags, `None` while datapacks added no damage type tag.
++#[must_use]
++pub fn all() -> Option<Arc<DamageTypeTags>> {
++    TAGS.load_full()
++}
++
++/// Whether `id` is in the published tag, `None` when nothing was published or the tag is unknown.
++/// `tag` may be `#`-prefixed and without the `minecraft:` namespace.
++#[must_use]
++pub fn contains(tag: &str, id: u16) -> Option<bool> {
++    let guard = TAGS.load();
++    let tags = guard.as_ref()?;
++    let tag = tag.strip_prefix('#').unwrap_or(tag);
++    let ids = if tag.contains(':') {
++        tags.get(tag)
++    } else {
++        tags.get(format!("minecraft:{tag}").as_str())
++    }?;
++    Some(ids.contains(&id))
++}
++
++/// Publishes the generated tags extended with `additions` (tag name and member ids). An empty
++/// `additions` clears the published tags so the generated ones apply again.
++pub fn replace(additions: BTreeMap<String, Vec<u16>>) {
++    use crate::tag::{RegistryKey, get_latest_map};
++    if additions.is_empty() {
++        TAGS.store(None);
++        return;
++    }
++    let mut tags: BTreeMap<String, Vec<u16>> = get_latest_map(RegistryKey::DamageType)
++        .entries()
++        .map(|(&name, tag)| (name.to_owned(), tag.1.to_vec()))
++        .collect();
++    for (name, ids) in additions {
++        let members = tags.entry(name).or_default();
++        for id in ids {
++            if !members.contains(&id) {
++                members.push(id);
++            }
++        }
++    }
++    TAGS.store(Some(Arc::new(
++        tags.into_iter()
++            .map(|(name, ids)| (name, ids.into_boxed_slice()))
++            .collect(),
++    )));
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn added_members_join_generated_tags_until_cleared() {
++        let explosion = u16::from(crate::damage::DamageType::EXPLOSION.id);
++        replace(BTreeMap::from([
++            ("minecraft:no_knockback".to_owned(), vec![51, 52]),
++            ("example:custom".to_owned(), vec![51]),
++        ]));
++        assert_eq!(contains("minecraft:no_knockback", 51), Some(true));
++        assert_eq!(contains("#no_knockback", explosion), Some(true));
++        assert_eq!(contains("no_knockback", 53), Some(false));
++        assert_eq!(contains("example:custom", 52), Some(false));
++        assert_eq!(contains("example:missing", 51), None);
++        replace(BTreeMap::new());
++        assert_eq!(contains("minecraft:no_knockback", 51), None);
++    }
++}

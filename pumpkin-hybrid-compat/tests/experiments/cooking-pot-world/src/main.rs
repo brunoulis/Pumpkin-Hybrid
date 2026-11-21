@@ -8,6 +8,7 @@ mod clumps;
 mod clumps_award;
 #[path = "../../../../host/src/server/command_blocker.rs"]
 mod command_blocker;
+mod damage_types;
 mod density;
 mod dimensions;
 mod energy;
@@ -587,6 +588,7 @@ async fn run() -> Result<()> {
     let mut loot_tables = HashMap::new();
     let mut recipes = BTreeMap::new();
     let mut time_resources = timelines::TimeResources::default();
+    let mut damage_resources = damage_types::DamageResources::default();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -602,6 +604,7 @@ async fn run() -> Result<()> {
             worldgen.timelines,
             worldgen.timeline_tags,
         )?;
+        damage_resources.add(&jar, worldgen.damage_types, worldgen.damage_type_tags)?;
         if !worldgen.commands.is_empty() {
             fabric_commands.push(jar.clone());
         }
@@ -773,6 +776,7 @@ async fn run() -> Result<()> {
     let saved_structure_sets = structure_sets::install(structure_set_jars, &assets)?;
     let saved_noise = density::install(noise)?;
     let (time_registries, timeline_tags) = time_resources.compile(&custom_dimensions)?;
+    let (damage_types, damage_type_tags) = damage_resources.compile()?;
     let dimensions = dimensions::load(
         mining_jar.as_deref(),
         custom_dimensions,
@@ -827,6 +831,8 @@ async fn run() -> Result<()> {
                     crafting_recipes: builtin_recipes,
                     dynamic_registries: time_registries,
                     timeline_tags,
+                    damage_types,
+                    damage_type_tags,
                     functions: functions
                         .bodies
                         .into_iter()

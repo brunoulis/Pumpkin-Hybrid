@@ -614,6 +614,12 @@ impl ContentProfile {
                         .chain(worldgen.timelines.into_keys().map(|id| ("timeline", id)))
                         .chain(
                             worldgen
+                                .damage_types
+                                .into_keys()
+                                .map(|id| ("damage_type", id)),
+                        )
+                        .chain(
+                            worldgen
                                 .structure_sets
                                 .into_iter()
                                 .map(|set| ("structure_set", set.name)),

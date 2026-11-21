@@ -1419,6 +1419,16 @@ Fabric 26.3 y Pumpkin coincidieron en el arranque inicial y tras reabrir el mism
 
 El inventario del JAR íntegro de Aria Backrooms ya supera todos sus archivos de avances y llega a `data/backrooms/damage_type/sanity.json`. Vincular los consumibles de Filament y las funciones originales sigue pendiente.
 
+### Tipos de daño desde JARs Fabric
+
+El lector acepta `damage_type/` con los campos del códec de Minecraft 26.3 y rechaza campos desconocidos y la sustitución de tipos `minecraft:`. También lee `tags/damage_type/`, incluidas las ampliaciones de etiquetas vanilla. El host reúne los tipos de todos los JAR, rechaza duplicados y resuelve las etiquetas contra el registro, con los miembros obligatorios comprobados. El datapack integrado de Pumpkin recibe las definiciones antes que los datapacks del disco. Tras asignar los IDs numéricos, el motor publica las etiquetas ampliadas. `has_tag` y la sincronización de etiquetas con el cliente las consultan. [Parche del host aislado](experiments/fabric-damage-types.patch)
+
+El JAR de ensayo contiene los tres recursos originales de Aria Backrooms 1.1.0, copiados byte a byte: `backrooms:sanity`, `backrooms:window` y su ampliación de `minecraft:no_knockback`. [Artefacto fijado](../../worldgen-artifacts.lock) Un cliente Fabric 26.3 con un mod de sondeo recibió cada evento de daño y resolvió el tipo desde su ID numérico. Obtuvo `backrooms:sanity` y `backrooms:window` con sus `message_id` originales. El control `minecraft:mob_attack` desde un punto situado un bloque al norte empujó al jugador. Los dos tipos del mod no lo desplazaron. `minecraft:generic` no sirve de control porque la etiqueta vanilla `no_knockback` ya lo incluye.
+
+Fabric 26.3 y Pumpkin coincidieron en los tres casos en el arranque inicial y al reabrir el mismo mundo. Pumpkin ejecutó SimpleJoinMessages con la caché nativa compilada y después reutilizada, con `PATH` vacío y sin `libjvm` ni `libjli`. La distancia del empuje de control fue de 1,989 bloques en Fabric y de 2,064 en Pumpkin. Esa diferencia ya existía en el empuje de Pumpkin y no forma parte de este cambio.
+
+El inventario del JAR íntegro de Aria Backrooms ya supera sus tipos de daño y llega a `data/backrooms/dialog/wiki.json`.
+
 ## Avances que desbloquean recetas desde JARs Fabric
 
 El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)

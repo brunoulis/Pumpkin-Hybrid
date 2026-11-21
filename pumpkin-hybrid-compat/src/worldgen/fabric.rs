@@ -1,5 +1,6 @@
 use super::biomes::FabricBiome;
 use super::carvers::{BuiltinCarver, FabricCarver};
+use super::damage_types::FabricDamageType;
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
 use super::features::{
     FabricConfiguredFeature, FeatureDefinition, FeaturePredicate, PlacedDefinition, bounds,
@@ -14,7 +15,7 @@ use super::tags::{
 };
 use super::{
     Definition, DimensionDefinition, DimensionProperties, overlays::active_directories, read_json,
-    read_resource_with_limit,
+    read_resource, read_resource_with_limit,
 };
 use super::{FabricAdvancement, FabricStructureSet};
 use crate::aot::fabric_command::{FabricCommand, inspect_entrypoints};
@@ -101,6 +102,49 @@ mod tests {
             generator["settings"]["structure_overrides"] = value;
             assert!(validate_flat_generator(&generator).is_err());
         }
+    }
+
+    #[test]
+    fn reads_damage_types_and_their_vanilla_tag_additions() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("renamed.jar");
+        let write = |entries: &[(&str, &str)]| {
+            let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (path, json) in entries {
+                jar.start_file(*path, options).unwrap();
+                jar.write_all(json.as_bytes()).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        let metadata = (
+            "fabric.mod.json",
+            r#"{"schemaVersion":1,"id":"damage_example","version":"1"}"#,
+        );
+        let sanity = r#"{"message_id":"backrooms.sanity","exhaustion":0,"scaling":"never",
+            "effects":"poking","death_message_type":"default"}"#;
+        write(&[
+            metadata,
+            ("data/backrooms/damage_type/sanity.json", sanity),
+            (
+                "data/minecraft/tags/damage_type/no_knockback.json",
+                r#"{"values":["backrooms:sanity"]}"#,
+            ),
+        ]);
+        let content = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(
+            content.damage_types["backrooms:sanity"].message_id,
+            "backrooms.sanity"
+        );
+        assert_eq!(content.damage_type_tags[0].name, "minecraft:no_knockback");
+        assert_eq!(
+            content.damage_type_tags[0].values[0].parts(),
+            ("backrooms:sanity", true)
+        );
+
+        write(&[metadata, ("data/minecraft/damage_type/fall.json", sanity)]);
+        let error = fabric_worldgen(&path).err().unwrap().to_string();
+        assert!(error.contains("namespace propio"), "{error}");
     }
 
     #[test]
@@ -643,6 +687,8 @@ pub struct FabricWorldgen {
     pub world_clocks: BTreeMap<String, Value>,
     pub timelines: BTreeMap<String, Value>,
     pub timeline_tags: Vec<TagDefinition>,
+    pub damage_types: BTreeMap<String, FabricDamageType>,
+    pub damage_type_tags: Vec<TagDefinition>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
     pub structures: BTreeMap<String, FabricStructure>,
@@ -932,6 +978,8 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "world_clock/").is_some()
         || worldgen_resource_name(name, "timeline/").is_some()
         || worldgen_resource_name(name, "tags/timeline/").is_some()
+        || worldgen_resource_name(name, "damage_type/").is_some()
+        || worldgen_resource_name(name, "tags/damage_type/").is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/carver/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -1129,6 +1177,14 @@ pub(crate) fn read_fabric_worldgen(
                 continue 'entries;
             }
         }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "damage_type/") {
+            let damage = FabricDamageType::parse(namespace, &read_resource(archive, &physical)?)
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result
+                .damage_types
+                .insert(format!("{namespace}:{key}"), damage);
+            continue;
+        }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/noise/") {
             if namespace == "minecraft" {
                 return Err(format!(
@@ -1272,6 +1328,11 @@ pub(crate) fn read_fabric_worldgen(
                 worldgen_resource_name(&name, "tags/function/"),
                 "funciones",
                 &mut result.functions.tags,
+            ),
+            (
+                worldgen_resource_name(&name, "tags/damage_type/"),
+                "tipos de daño",
+                &mut result.damage_type_tags,
             ),
         ] {
             if let Some((namespace, name)) = tag_name {
