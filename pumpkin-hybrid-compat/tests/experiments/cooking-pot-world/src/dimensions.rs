@@ -539,6 +539,12 @@ fn write_dimension_metadata(
             }
             dimension.sky_light_factor = Some(factor);
         }
+        if let Some(level) = attributes.sky_light_level {
+            if !(0.0..=15.0).contains(&level) {
+                return Err("sky_light_level fuera del rango de dimensión".into());
+            }
+            dimension.sky_light_level = Some(level);
+        }
         if let Some(anchor) = attributes.respawn_anchor_works {
             dimension.respawn_anchor_works = anchor;
         }
@@ -704,6 +710,7 @@ mod tests {
                 "default_clock": "minecraft:the_end", "timelines": "#minecraft:in_end",
                 "attributes": {
                     "minecraft:visual/fog_color": "#121316",
+                    "minecraft:gameplay/sky_light_level": 0,
                     "minecraft:gameplay/bed_rule": {"can_sleep": "never", "can_set_spawn": "never", "explodes": true}
                 }
             })).unwrap()),
@@ -715,6 +722,7 @@ mod tests {
         assert_eq!(end.dimension.id, Dimension::THE_END.id);
         assert_eq!(end.dimension.height, 384);
         assert_eq!(end.dimension.fog_color, Some(0x121316));
+        assert_eq!(end.dimension.sky_light_level, Some(0.0));
         assert!(end.dimension.has_fixed_time && end.dimension.bed_rule.explodes);
         assert_eq!(end.dimension.timelines, Some("#minecraft:in_end"));
         assert_eq!(

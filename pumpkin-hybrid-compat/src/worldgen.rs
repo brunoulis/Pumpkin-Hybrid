@@ -175,6 +175,11 @@ pub struct DimensionAttributes {
     )]
     pub sky_light_factor: Option<f32>,
     #[serde(
+        rename = "minecraft:gameplay/sky_light_level",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sky_light_level: Option<f32>,
+    #[serde(
         rename = "minecraft:gameplay/bed_rule",
         skip_serializing_if = "Option::is_none"
     )]

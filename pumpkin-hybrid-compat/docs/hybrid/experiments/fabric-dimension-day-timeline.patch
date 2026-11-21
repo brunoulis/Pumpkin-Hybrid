@@ -1,0 +1,134 @@
+diff --git a/crates/pumpkin-core/src/world/environment.rs b/crates/pumpkin-core/src/world/environment.rs
+--- a/crates/pumpkin-core/src/world/environment.rs
++++ b/crates/pumpkin-core/src/world/environment.rs
+@@ -19,22 +19,33 @@ impl<'a> EnvironmentAttributes<'a> {
+         Self { world }
+     }
+
++    /// Vanilla samples the day and moon timelines only in dimensions whose `timelines` include them.
++    // shortcut: mod timeline tags are not resolved and count as no day cycle; resolve them when a mod declares one.
++    fn follows_day(&self) -> bool {
++        let dimension = &self.world.dimension;
++        dimension.has_skylight
++            && !dimension.has_fixed_time
++            && matches!(
++                dimension.timelines,
++                Some("#minecraft:in_overworld" | "minecraft:day")
++            )
++    }
++
+     /// Evaluates a float environment attribute at the dimension level (e.g. `EnvironmentAttributes.SKY_LIGHT_LEVEL`).
+     #[must_use]
+     pub fn get_dimension_value_f32(&self, attribute: EnvironmentAttribute) -> f32 {
+         match attribute {
+             EnvironmentAttribute::GameplaySkyLightLevel => {
+                 let base = self.world.dimension.effective_sky_light_level();
+-                let multiplier =
+-                    if self.world.dimension.has_skylight && !self.world.dimension.has_fixed_time {
+-                        sample_float_track(
+-                            DayTimeline::SKY_LIGHT_LEVEL_KEYFRAMES,
+-                            DayTimeline::PERIOD_TICKS,
+-                            self.world.get_time_of_day(),
+-                        )
+-                    } else {
+-                        1.0
+-                    };
++                let multiplier = if self.follows_day() {
++                    sample_float_track(
++                        DayTimeline::SKY_LIGHT_LEVEL_KEYFRAMES,
++                        DayTimeline::PERIOD_TICKS,
++                        self.world.get_time_of_day(),
++                    )
++                } else {
++                    1.0
++                };
+                 let mut level = base * multiplier;
+
+                 // Weather modifier (WeatherAttributes.RAIN and THUNDER)
+@@ -52,7 +63,7 @@ impl<'a> EnvironmentAttributes<'a> {
+                 level.clamp(0.0, 15.0)
+             }
+             EnvironmentAttribute::GameplaySurfaceSlimeSpawnChance => {
+-                if self.world.dimension.has_skylight && !self.world.dimension.has_fixed_time {
++                if self.follows_day() {
+                     sample_step_float_track(
+                         MoonTimeline::SURFACE_SLIME_SPAWN_CHANCE_KEYFRAMES,
+                         MoonTimeline::PERIOD_TICKS,
+@@ -63,7 +74,7 @@ impl<'a> EnvironmentAttributes<'a> {
+                 }
+             }
+             EnvironmentAttribute::GameplayCatWakingUpGiftChance => {
+-                if self.world.dimension.has_skylight && !self.world.dimension.has_fixed_time {
++                if self.follows_day() {
+                     sample_step_float_track(
+                         DayTimeline::CAT_WAKING_UP_GIFT_CHANCE_KEYFRAMES,
+                         DayTimeline::PERIOD_TICKS,
+@@ -73,10 +84,10 @@ impl<'a> EnvironmentAttributes<'a> {
+                     0.0
+                 }
+             }
+-            EnvironmentAttribute::VisualSunAngle => {
++            EnvironmentAttribute::VisualSunAngle if self.follows_day() => {
+                 super::calculate_celestial_angle(self.world.get_time_of_day()) * 360.0
+             }
+-            EnvironmentAttribute::VisualMoonAngle => {
++            EnvironmentAttribute::VisualMoonAngle if self.follows_day() => {
+                 (super::calculate_celestial_angle(self.world.get_time_of_day()) * 360.0 + 180.0)
+                     .rem_euclid(360.0)
+             }
+@@ -127,8 +138,7 @@ impl<'a> EnvironmentAttributes<'a> {
+                 }
+             }
+             EnvironmentAttribute::GameplayMonstersBurn => {
+-                self.world.dimension.has_skylight
+-                    && !self.world.dimension.has_fixed_time
++                self.follows_day()
+                     && sample_bool_track(
+                         DayTimeline::MONSTERS_BURN_KEYFRAMES,
+                         DayTimeline::PERIOD_TICKS,
+@@ -146,15 +156,15 @@ impl<'a> EnvironmentAttributes<'a> {
+                 };
+                 raining
+                     || !self.world.dimension.has_skylight
+-                    || sample_bool_track(
+-                        DayTimeline::BEES_STAY_IN_HIVE_KEYFRAMES,
+-                        DayTimeline::PERIOD_TICKS,
+-                        self.world.get_time_of_day(),
+-                    )
++                    || (self.follows_day()
++                        && sample_bool_track(
++                            DayTimeline::BEES_STAY_IN_HIVE_KEYFRAMES,
++                            DayTimeline::PERIOD_TICKS,
++                            self.world.get_time_of_day(),
++                        ))
+             }
+             EnvironmentAttribute::GameplayCreakingActive => {
+-                self.world.dimension.has_skylight
+-                    && !self.world.dimension.has_fixed_time
++                self.follows_day()
+                     && sample_bool_track(
+                         DayTimeline::CREAKING_ACTIVE_KEYFRAMES,
+                         DayTimeline::PERIOD_TICKS,
+@@ -175,15 +185,13 @@ impl<'a> EnvironmentAttributes<'a> {
+     #[must_use]
+     pub fn get_dimension_value_tri_state(&self, attribute: EnvironmentAttribute) -> Option<bool> {
+         match attribute {
+-            EnvironmentAttribute::GameplayEyeblossomOpen => (self.world.dimension.has_skylight
+-                && !self.world.dimension.has_fixed_time)
+-                .then(|| {
+-                    sample_bool_track(
+-                        DayTimeline::EYEBLOSSOM_OPEN_KEYFRAMES,
+-                        DayTimeline::PERIOD_TICKS,
+-                        self.world.get_time_of_day(),
+-                    )
+-                }),
++            EnvironmentAttribute::GameplayEyeblossomOpen => self.follows_day().then(|| {
++                sample_bool_track(
++                    DayTimeline::EYEBLOSSOM_OPEN_KEYFRAMES,
++                    DayTimeline::PERIOD_TICKS,
++                    self.world.get_time_of_day(),
++                )
++            }),
+             _ => None,
+         }
+     }
