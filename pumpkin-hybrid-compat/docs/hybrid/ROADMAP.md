@@ -60,6 +60,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - Un cliente fabricó una pechera con el patrón y la receta originales `backrooms:smile` en Fabric y Pumpkin. La pechera y el patrón vanilla de control se conservaron tras reiniciar con SimpleJoinMessages sin JVM. [Prueba de herrería](AOT.md#patrones-de-armadura-y-recetas-de-herrería-desde-jars-fabric)
 - El cliente de Pumpkin descargó los tres clips originales de `agoraphobia` y reprodujo el bucle ambiental como en Fabric. La prueba repitió el resultado al reabrir con SimpleJoinMessages sin JVM. [Prueba del audio](AOT.md#sonidos-y-música-declarados-dentro-del-bioma)
 - Fabric y Pumpkin aplicaron las reglas originales de cama y ancla de `agoraphobia`. Un ancla conservó su destino entre dimensiones al reabrir el mundo y se volvió a validar después de cambiar el bioma. [Prueba de reaparición](AOT.md#reglas-de-camas-y-anclas-por-bioma)
+- El cliente comprobó el alcance y el color de la niebla bajo el agua de `hadal_zone` y `level_7.7` con las definiciones originales, también al reabrir. [Prueba de niebla](AOT.md#niebla-bajo-el-agua-en-biomas-de-jars-fabric)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -70,7 +71,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** El inventario del JAR íntegro supera las reglas de cama y ancla de `agoraphobia` y se detiene en `minecraft:visual/water_fog_end_distance` de `hadal_zone`. Leer el atributo, comprobar su sincronización y comparar la distancia de niebla bajo el agua con Fabric. Quedan también los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
+**Siguiente contrato de implementación.** El inventario del JAR íntegro supera la niebla submarina y se detiene en `minecraft:visual/moon_angle` de `level_0.1`. Resolver los ángulos del sol y la luna según el bioma y comprobar los valores del cielo y su efecto en los sensores solares. Quedan también los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 

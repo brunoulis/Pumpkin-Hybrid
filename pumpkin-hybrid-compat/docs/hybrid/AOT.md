@@ -1259,6 +1259,14 @@ Dos instancias con la misma semilla fijaron `minecraft:end_barrens` en el End. E
 
 El host reabrió el guardado con la misma definición. Cambiar el color de agua en una copia rechazó la apertura y conservó los hashes de sus 32 archivos.
 
+### Niebla bajo el agua en biomas de JARs Fabric
+
+El lector admite las distancias de inicio y fin de la niebla submarina como valores directos o capas `override`. Conserva las definiciones en el registro que recibe Java 26.3. La misma validación admite el brillo de estrellas, el factor de luz del cielo y el tinte de luz de bloques.
+
+Se copiaron intactas las definiciones `hadal_zone` y `level_7.7` de Aria Backrooms 1.1.0 a dos dimensiones planas de ensayo. La cámara del cliente estaba sumergida. El sondeo leyó el atributo recibido y calculó la distancia con el renderizador de niebla de Minecraft, compensando el factor de visión acuática del jugador. Fabric y Pumpkin coincidieron en 16 bloques y negro `#000000` en `hadal_zone`, y 96 bloques y azul `#3D57D5` en `level_7.7`. Coincidieron también al reabrir los mundos. Pumpkin reutilizó SimpleJoinMessages desde caché con `PATH` vacío y sin JVM. [JAR y hash](../../worldgen-artifacts.lock)
+
+El análisis del JAR íntegro llega a `minecraft:visual/moon_angle` en `level_0.1.json`. El brillo de estrellas, el factor de luz del cielo y el tinte de luz se comprobaron en el lector. Su representación visual requiere una prueba de cliente.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

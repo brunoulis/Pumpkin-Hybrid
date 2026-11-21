@@ -121,6 +121,7 @@ impl FabricBiome {
                 "minecraft:visual/sky_color"
                 | "minecraft:visual/fog_color"
                 | "minecraft:visual/water_fog_color"
+                | "minecraft:visual/block_light_tint"
                 | "minecraft:visual/ambient_light_color"
                     if is_color(&value) =>
                 {
@@ -130,6 +131,10 @@ impl FabricBiome {
                 "minecraft:visual/cloud_height"
                 | "minecraft:visual/fog_start_distance"
                 | "minecraft:visual/fog_end_distance"
+                | "minecraft:visual/water_fog_start_distance"
+                | "minecraft:visual/water_fog_end_distance"
+                | "minecraft:visual/sky_light_factor"
+                | "minecraft:visual/star_brightness"
                     if float_attribute(&value) =>
                 {
                     Ok(())
@@ -168,6 +173,35 @@ impl FabricBiome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preserves_underwater_fog_and_other_visual_layers() {
+        let mut definition = json!({
+            "temperature": 0.5, "downfall": 0.5, "has_precipitation": false,
+            "effects": {"water_color": "#000000"}, "features": [], "carvers": [],
+            "attributes": {
+                "minecraft:visual/water_fog_color": "#000000",
+                "minecraft:visual/water_fog_start_distance": {"modifier": "override", "argument": 1.5},
+                "minecraft:visual/water_fog_end_distance": 16,
+                "minecraft:visual/sky_light_factor": 1,
+                "minecraft:visual/star_brightness": 0.5,
+                "minecraft:visual/block_light_tint": "#808080"
+            }
+        });
+        let biome = FabricBiome::parse("example:hadal".into(), definition.clone())
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(biome.definition, definition);
+
+        let end = "minecraft:visual/water_fog_end_distance";
+        definition["attributes"][end] = json!("16");
+        let error = FabricBiome::parse("example:hadal".into(), definition)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!("attributes.{end}: fuera del contrato de atributos de bioma")
+        );
+    }
 
     #[test]
     fn reads_bed_and_respawn_anchor_rules_declared_by_a_biome() {
