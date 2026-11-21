@@ -339,10 +339,33 @@ impl Default for DecorationSeat {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct DecorationContainer {
     pub name: String,
     pub size: u8,
+    pub title_prefix: String,
+    pub purge: bool,
+    pub can_pickup: bool,
+    pub hopper_dropper_support: bool,
+    pub show_custom_name: bool,
+    pub anger_piglins: bool,
+    pub consume_interaction: bool,
+}
+
+impl Default for DecorationContainer {
+    fn default() -> Self {
+        Self {
+            name: "Container".into(),
+            size: 9,
+            title_prefix: String::new(),
+            purge: false,
+            can_pickup: false,
+            hopper_dropper_support: true,
+            show_custom_name: true,
+            anger_piglins: true,
+            consume_interaction: true,
+        }
+    }
 }
 
 /// Fire chances of `filament:flammable`.
@@ -505,6 +528,12 @@ impl FilamentBlock {
             && !matches!(container.size, 5 | 9 | 18 | 27 | 36 | 45 | 54)
         {
             return Err("tamaño de contenedor de decoración fuera del contrato".into());
+        }
+        if container
+            .as_ref()
+            .is_some_and(|container| container.purge || container.can_pickup)
+        {
+            return Err("purge y can_pickup de contenedores fuera del contrato".into());
         }
         let mut block = Self::from_raw(Raw {
             id: raw.id,
@@ -750,6 +779,34 @@ mod tests {
                 "facing=west"
             ]
         );
+    }
+
+    #[test]
+    fn reads_filament_container_options_with_reference_defaults() {
+        let options: DecorationContainer = serde_json::from_str(
+            r#"{"name":"Machine","size":54,"title_prefix":"Station ",
+                "hopper_dropper_support":false,"show_custom_name":false,
+                "anger_piglins":false,"consume_interaction":false}"#,
+        )
+        .unwrap();
+        assert_eq!(options.name, "Machine");
+        assert_eq!(options.size, 54);
+        assert_eq!(options.title_prefix, "Station ");
+        assert!(!options.hopper_dropper_support);
+        assert!(!options.show_custom_name);
+        assert!(!options.anger_piglins);
+        assert!(!options.consume_interaction);
+
+        let defaults: DecorationContainer = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.name, "Container");
+        assert_eq!(defaults.size, 9);
+        assert!(defaults.title_prefix.is_empty());
+        assert!(defaults.hopper_dropper_support);
+        assert!(defaults.show_custom_name);
+        assert!(defaults.anger_piglins);
+        assert!(defaults.consume_interaction);
+        assert!(!defaults.purge);
+        assert!(!defaults.can_pickup);
     }
 
     #[test]

@@ -41,8 +41,9 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - El cliente colocó `item_returner`, abrió «Inventory Return» y recuperó 11 diamantes de la última de sus 54 ranuras al reabrir el mundo. [Prueba del contenedor](AOT.md#contenedores-en-decoraciones-de-filament)
 - Fabric y Pumpkin coincidieron en el montaje, el desmontaje y la reutilización de la silla original de Filament. [Prueba del asiento](AOT.md#asientos-de-filament-desde-el-jar)
 - La variante `on_shelf` mostró el mismo modelo y transformación en Fabric y Pumpkin, también tras reiniciar. [Prueba del modo sobre estante](AOT.md#modo-de-presentación-sobre-estante)
-- El lector de Filament interpreta las cajas de `vending_machine.json` y calcula una huella para cada orientación. La lectura del JAR íntegro llega a la opción de contenedor `anger_piglins`. [Pruebas de geometría](AOT.md#huella-de-las-decoraciones-de-varios-bloques)
+- El lector de Filament interpreta las cajas de `vending_machine.json` y calcula una huella para cada orientación. [Pruebas de geometría](AOT.md#huella-de-las-decoraciones-de-varios-bloques)
 - El adaptador de Filament usa la escritura conjunta. Con la huella original y el contenedor básico, la máquina funciona en Pumpkin con un inventario persistente desde ambos bloques, rotura conjunta y recuperación de agua. [Prueba de la decoración](AOT.md#decoraciones-de-varios-bloques-en-pumpkin)
+- La definición original de la máquina activa la ira de piglins y recibe objetos de una tolva en Fabric y Pumpkin. La lectura del JAR íntegro llega a la primera definición de entidad de Filament. [Prueba con el contenedor original](AOT.md#configuración-original-del-contenedor-de-filament)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -53,7 +54,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Implementar las opciones de contenedor declaradas en la máquina, empezando por `anger_piglins` y sus efectos observables. Repetir la colocación, apertura, guardado y rotura con su definición original íntegra. Volver a analizar el JAR completo de Aria Backrooms.
+**Siguiente contrato de implementación.** Leer las definiciones de entidad que Filament incluye en el JAR. Empezar con `basic_dunk` para comprobar el identificador, los atributos, la presentación `block_display` y la persistencia frente a Fabric. Aria Backrooms contiene 37 definiciones de entidad.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 

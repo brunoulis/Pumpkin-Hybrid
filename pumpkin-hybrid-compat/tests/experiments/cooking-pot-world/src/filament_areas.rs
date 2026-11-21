@@ -79,6 +79,20 @@ impl Areas {
     }
 }
 
+fn inventory_root(
+    decoration: &Decoration,
+    world: &World,
+    position: BlockPos,
+    state: BlockStateId,
+) -> Option<BlockPos> {
+    let Some(footprint) = &decoration.footprint else {
+        return Some(position);
+    };
+    let part = Part::new(footprint, position, state)?;
+    let root = world.get_block_state_id_if_loaded(&part.root)?;
+    part.matches(0, root).then_some(part.root)
+}
+
 impl BlockTickExtension for Areas {
     fn placement_group(
         &self,
@@ -122,23 +136,33 @@ impl BlockTickExtension for Areas {
 
     fn use_block(&self, player: &Player, position: BlockPos, state: BlockStateId) -> Option<bool> {
         let (decoration, _) = self.decorations.get(&state.to_block_id())?;
-        let footprint = decoration.footprint.as_ref()?;
-        if decoration.container.is_none() {
-            return Some(false);
-        }
+        decoration.container.as_ref()?;
         let world = player.world();
-        Some(Part::new(footprint, position, state).is_some_and(|part| {
-            world
-                .get_block_state_id_if_loaded(&part.root)
-                .is_some_and(|root| part.matches(0, root))
-                && super::filament_containers::use_at(
+        Some(
+            inventory_root(decoration, &world, position, state).is_some_and(|root| {
+                super::filament_containers::use_at(
                     player,
                     position,
-                    part.root,
+                    root,
                     state.to_block(),
                     decoration.allow_adventure_mode,
                 )
-        }))
+            }),
+        )
+    }
+
+    fn automation_inventory(
+        &self,
+        world: &World,
+        position: BlockPos,
+        state: BlockStateId,
+    ) -> Option<Arc<dyn pumpkin_inventory::Inventory>> {
+        let (decoration, _) = self.decorations.get(&state.to_block_id())?;
+        if !decoration.container.as_ref()?.hopper_dropper_support {
+            return None;
+        }
+        let root = inventory_root(decoration, world, position, state)?;
+        world.get_block_entity(&root)?.get_container()
     }
 
     fn allows_placement(&self, id: BlockId, face: BlockDirection) -> bool {
