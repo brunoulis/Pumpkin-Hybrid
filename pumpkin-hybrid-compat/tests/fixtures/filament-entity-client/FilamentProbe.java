@@ -10,6 +10,8 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Interaction;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -23,6 +25,7 @@ public final class FilamentProbe implements ClientModInitializer {
     private int lateAttackTicks;
     private int collisionTicks;
     private Integer observedCollider;
+    private int drinkTicks;
 
     @Override
     public void onInitializeClient() {
@@ -38,6 +41,13 @@ public final class FilamentProbe implements ClientModInitializer {
             if (lateAttackTicks > 0 && --lateAttackTicks == 0) {
                 System.out.println("FILAMENT_LATE_ATTACK_CONNECTED");
             }
+            if (drinkTicks > 0 && (--drinkTicks == 0 || client.player.hasEffect(MobEffects.SLOWNESS))) {
+                client.options.keyUse.setDown(false);
+                drinkTicks = 0;
+                var slowness = client.player.getEffect(MobEffects.SLOWNESS);
+                int duration = slowness == null ? 0 : slowness.getDuration();
+                System.out.printf("FILAMENT_DRANK %d %d%n", client.player.getMainHandItem().getCount(), duration);
+            }
 
             boolean snapshot = false;
             try {
@@ -45,6 +55,19 @@ public final class FilamentProbe implements ClientModInitializer {
                     String request = Files.readString(action);
                     if (request.equals("animation")) {
                         animationTicks = 80;
+                    } else if (request.equals("held")) {
+                        var stack = client.player.getMainHandItem();
+                        var model = stack.get(DataComponents.ITEM_MODEL);
+                        var models = client.getModelManager();
+                        boolean baked = model != null && models.getItemModel(model) != models.getItemModel(missing);
+                        System.out.printf("FILAMENT_HELD %s %d %s %s %s %s %s %s%n",
+                            stack.getItem(), stack.getCount(), model, baked, stack.getHoverName(),
+                            stack.get(DataComponents.FOOD), stack.get(DataComponents.CONSUMABLE),
+                            stack.get(DataComponents.LORE));
+                    } else if (request.equals("drink")) {
+                        client.options.keyUse.setDown(true);
+                        client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
+                        drinkTicks = 80;
                     } else if (request.equals("dye")) {
                         dyeTicks = 60;
                     } else if (request.equals("attack") || request.equals("hitbox")) {

@@ -53,6 +53,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - La caja de interacción del Dunk cambió de tamaño con la escala y redirigió el golpe del cliente al mob en Fabric y Pumpkin. En Pumpkin se retiró junto al mob y un golpe tardío mantuvo la conexión. [Prueba de interacción](AOT.md#cajas-de-interacción-de-entidades-de-filament)
 - Fabric y Pumpkin enviaron un colisionador montado sobre el Dunk. Un cliente Java 26.3 midió el mismo tamaño y desplazamiento del jugador antes y después de reducir la escala. [Prueba de colisión](AOT.md#colisionador-de-entidades-de-filament)
 - El cliente registró el tinte de daño en las siete piezas del Dunk en Fabric y Pumpkin. Al terminar el golpe recuperaron su color inicial y conservaron los identificadores de modelo durante toda la prueba. [Prueba del tinte](AOT.md#tinte-de-daño-de-entidades-de-filament)
+- El lector supera las 35 declaraciones de ítem de Filament del JAR íntegro. Pumpkin registró las 30 que carecen de comportamientos ejecutables y generó sus selectores. Un cliente bebió `blue_almond_water`, recibió lentitud y recuperó la unidad restante al reiniciar sin JVM. [Prueba de consumo](AOT.md#ítems-declarativos-de-filament-desde-el-jar)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -63,9 +64,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** El inventario del JAR íntegro aún se detiene en `blue_almond_water.json`, la primera de sus 35 declaraciones de ítem de Filament. Leer y registrar esas declaraciones por sus IDs, proyectar sus componentes al cliente y comprobar uso y persistencia con los recursos originales. Los blueprints publicados de Aria Backrooms contienen fotogramas de posición, rotación y escala. La prueba de variantes seleccionadas por fotogramas queda pendiente para otro modelo que use ese canal.
-
-En la referencia con Fabric 26.3 y el JAR íntegro, el cliente recibió dos unidades de `blue_almond_water` como papel, con el modelo propio, nombre traducible, dos líneas de descripción, nutrición 5, saturación 6 y una bebida de 1,6 s que aplica lentitud durante 600 ticks. El inventario del servidor conservó el ID `backrooms:blue_almond_water`.
+**Siguiente contrato de implementación.** El inventario del JAR íntegro se detiene en `data/backrooms/loot_table/vault/colony_vault.json`. Comprobar cómo la bóveda resuelve una tabla `minecraft:vault` desde el JAR, incluidas las referencias a ítems declarados por Filament. Quedan también los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 

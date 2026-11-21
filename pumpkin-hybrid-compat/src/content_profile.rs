@@ -638,6 +638,7 @@ impl ContentProfile {
                                 .into_keys()
                                 .map(|id| ("entity_type", id)),
                         )
+                        .chain(worldgen.filament_items.into_keys().map(|id| ("item", id)))
                         .chain(
                             worldgen
                                 .filament_models

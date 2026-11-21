@@ -518,7 +518,7 @@ pub(super) struct ClientView {
 }
 
 /// Vanilla `Util::makeDescriptionId` for an item.
-fn item_name(id: &str) -> String {
+pub(super) fn item_name(id: &str) -> String {
     let (namespace, path) = id.split_once(':').expect("namespaced id");
     format!("item.{namespace}.{}", path.replace('/', "."))
 }

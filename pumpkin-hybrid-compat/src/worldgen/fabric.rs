@@ -9,6 +9,7 @@ use super::features::{
 };
 use super::filament::FilamentBlock;
 use super::filament_entity::{FilamentEntity, FilamentModel, ModelFormat};
+use super::filament_item::FilamentItem;
 use super::functions::{FunctionPack, parse_function};
 use super::jigsaw_resources::{FabricProcessorList, FabricTemplatePool};
 use super::jigsaw_structure::FabricStructure;
@@ -56,6 +57,52 @@ fn read_feature_json(
 mod tests {
     use super::*;
     use std::{fs::File, io::Write};
+
+    #[test]
+    fn discovers_filament_items_by_declared_id_and_preserves_components() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("renamed.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (entry, body) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"item_example","version":"1.0"}"#,
+            ),
+            (
+                "data/example/filament/item/material.json",
+                r#"{"id":"another:material"}"#,
+            ),
+            (
+                "data/example/filament/item/nested/tonic.json",
+                r#"{
+                    "id":"another:tonic",
+                    "item_resource":{"models":{"default":"another:item/tonic"}},
+                    "properties":{"stack_size":16},
+                    "components":{"minecraft:food":{"nutrition":5,"saturation":6.0,"can_always_eat":true}}
+                }"#,
+            ),
+        ] {
+            jar.start_file(entry, options).unwrap();
+            jar.write_all(body.as_bytes()).unwrap();
+        }
+        jar.finish().unwrap();
+        let inventory = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(inventory.filament_items.len(), 2);
+        assert_eq!(
+            inventory.filament_items["another:material"]
+                .properties
+                .stack_size,
+            64
+        );
+        let item = &inventory.filament_items["another:tonic"];
+        assert_eq!(item.properties.stack_size, 16);
+        assert_eq!(
+            item.item_resource.as_ref().unwrap().models["default"],
+            "another:item/tonic"
+        );
+        assert_eq!(item.components["minecraft:food"]["nutrition"], 5);
+    }
 
     #[test]
     fn discovers_filament_entities_and_models_from_the_jar() {
@@ -787,6 +834,7 @@ pub struct FabricWorldgen {
     /// Filament block definitions by resource path, the order Filament registers them in.
     pub filament_blocks: BTreeMap<String, FilamentBlock>,
     pub filament_entities: BTreeMap<String, FilamentEntity>,
+    pub filament_items: BTreeMap<String, FilamentItem>,
     pub filament_models: BTreeMap<String, FilamentModel>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
@@ -1085,6 +1133,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "filament/block/").is_some()
         || worldgen_resource_name(name, "filament/decoration/").is_some()
         || worldgen_resource_name(name, "filament/entity/").is_some()
+        || worldgen_resource_name(name, "filament/item/").is_some()
         || filament_model_entry(name).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/carver/").is_some()
@@ -1349,6 +1398,15 @@ pub(crate) fn read_fabric_worldgen(
                 .is_some()
             {
                 return Err(format!("{physical}: entidad de Filament duplicada {id}").into());
+            }
+            continue;
+        }
+        if worldgen_resource_name(&name, "filament/item/").is_some() {
+            let item = FilamentItem::parse(&read_resource(archive, &physical)?)
+                .map_err(|error| format!("{physical}: {error}"))?;
+            let id = item.id.clone();
+            if result.filament_items.insert(id.clone(), item).is_some() {
+                return Err(format!("{physical}: ítem de Filament duplicado {id}").into());
             }
             continue;
         }

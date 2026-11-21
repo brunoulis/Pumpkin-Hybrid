@@ -1,0 +1,92 @@
+diff --git a/crates/pumpkin-data/src/client_items.rs b/crates/pumpkin-data/src/client_items.rs
+--- a/crates/pumpkin-data/src/client_items.rs
++++ b/crates/pumpkin-data/src/client_items.rs
+@@ -77,8 +77,13 @@
+     let mut data = NbtCompound::new();
+     data.put_compound(STACK_KEY, original(stack)?);
+     let key = stack.item.resource_location().into_owned();
++    let mut cooldown = stack
++        .get_data_component::<UseCooldownImpl>()
++        .cloned()
++        .unwrap_or_else(|| UseCooldownImpl::new(1.0e-5, None));
++    cooldown.cooldown_group.get_or_insert(key);
+     // `PolymerItemUtils::createItemStack` for a stack without its own components.
+-    let patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> = vec![
++    let mut patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> = vec![
+         (
+             DataComponent::ItemModel,
+             Some(
+@@ -88,10 +93,7 @@
+                 .to_dyn(),
+             ),
+         ),
+-        (
+-            DataComponent::UseCooldown,
+-            Some(UseCooldownImpl::new(1.0e-5, Some(key)).to_dyn()),
+-        ),
++        (DataComponent::UseCooldown, Some(cooldown.to_dyn())),
+         (
+             DataComponent::EnchantmentGlintOverride,
+             Some(EnchantmentGlintOverrideImpl { glint: false }.to_dyn()),
+@@ -124,6 +126,31 @@
+             ),
+         ),
+     ];
++    for id in [
++        DataComponent::Food,
++        DataComponent::Consumable,
++        DataComponent::Lore,
++        DataComponent::MaxStackSize,
++        DataComponent::UseRemainder,
++    ] {
++        let value = stack.get_data_component_by_id(id);
++        let vanilla = client
++            .item
++            .components
++            .iter()
++            .find(|(component, _)| *component == id);
++        let vanilla = vanilla.map(|(_, value)| *value);
++        if let Some(value) = value {
++            if vanilla.is_some_and(|default| default.equal(value)) {
++                continue;
++            }
++            patch.retain(|(component, _)| *component != id);
++            patch.push((id, Some(value.clone_dyn())));
++        } else if vanilla.is_some() {
++            patch.retain(|(component, _)| *component != id);
++            patch.push((id, None));
++        }
++    }
+     let mut out = ItemStack::new(stack.item_count, client.item);
+     out.patch = patch;
+     Some(out)
+@@ -199,5 +226,27 @@
+         assert_eq!(restored.item, gem);
+         assert_eq!(restored.item_count, 2);
+         assert!(restore(&ItemStack::new(1, &Item::PAPER)).is_none());
+-    }
+-}
++
++        let mut declared = ItemStack::new(1, gem);
++        declared.set_data_component(UseCooldownImpl::new(2.5, None));
++        let projected = project(&declared).unwrap();
++        let cooldown = projected.get_data_component::<UseCooldownImpl>().unwrap();
++        assert_eq!(cooldown.seconds, 2.5);
++        assert_eq!(
++            cooldown.cooldown_group.as_deref(),
++            Some("test_client_items:gem")
++        );
++
++        declared.set_data_component(UseCooldownImpl::new(
++            3.0,
++            Some("test_client_items:group".into()),
++        ));
++        let projected = project(&declared).unwrap();
++        let cooldown = projected.get_data_component::<UseCooldownImpl>().unwrap();
++        assert_eq!(cooldown.seconds, 3.0);
++        assert_eq!(
++            cooldown.cooldown_group.as_deref(),
++            Some("test_client_items:group")
++        );
++    }
++}

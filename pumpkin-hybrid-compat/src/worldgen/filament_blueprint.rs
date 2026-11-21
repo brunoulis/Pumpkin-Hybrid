@@ -1,4 +1,4 @@
-//! Converts the default pose's geometry and textures into Java resource-pack assets.
+//! Builds Java resource-pack assets for Filament's entity blueprints and declared items.
 
 use super::filament_animation::{AnimationClip, ClipSource, PartPose};
 use super::{filament_entity::FilamentModel, read_resource_with_limit, tags::valid_resource_id};
@@ -15,6 +15,14 @@ use std::{
 use zip::{CompressionMethod::Deflated, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const MAX_BLUEPRINT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ITEM_ASSET_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct ItemModelAsset {
+    parent: Option<String>,
+    #[serde(default)]
+    textures: BTreeMap<String, String>,
+}
 
 #[derive(Default)]
 pub struct FilamentResourcePack {
@@ -23,6 +31,111 @@ pub struct FilamentResourcePack {
 }
 
 impl FilamentResourcePack {
+    /// Builds the modern item selector and includes the JAR's referenced model and textures.
+    pub fn add_declared_item(&mut self, id: &str, model: &str, jar: &Path) -> Result<()> {
+        let (namespace, path) = item_asset_id(id)?;
+        let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
+        let mut pending = vec![model.to_owned()];
+        let mut visited = BTreeSet::new();
+        while let Some(reference) = pending.pop() {
+            let (model_namespace, model_path) = item_asset_id(&reference)?;
+            let name = format!("assets/{model_namespace}/models/{model_path}.json");
+            if model_namespace == "minecraft" {
+                continue;
+            }
+            if !visited.insert(name.clone()) {
+                return Err(format!("{id}: referencia circular al modelo {reference}").into());
+            }
+            if visited.len() > 64 {
+                return Err(format!("{id}: demasiados modelos enlazados").into());
+            }
+            let bytes = read_resource_with_limit(&mut archive, &name, MAX_ITEM_ASSET_BYTES)?;
+            let fields: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_slice(&bytes)?;
+            let definition: ItemModelAsset =
+                serde_json::from_value(serde_json::Value::Object(fields))?;
+            if let Some(parent) = definition.parent {
+                pending.push(parent);
+            }
+            for reference in definition.textures.values() {
+                if reference.starts_with('#') {
+                    continue;
+                }
+                let (texture_namespace, texture_path) = item_asset_id(reference)?;
+                if texture_namespace != "minecraft" {
+                    let texture = format!("assets/{texture_namespace}/textures/{texture_path}.png");
+                    let metadata = format!("{texture}.mcmeta");
+                    let bytes =
+                        read_resource_with_limit(&mut archive, &texture, MAX_ITEM_ASSET_BYTES)?;
+                    self.add_item_asset(texture, bytes)?;
+                    if archive.index_for_name(&metadata).is_some() {
+                        let bytes = read_resource_with_limit(
+                            &mut archive,
+                            &metadata,
+                            MAX_ITEM_ASSET_BYTES,
+                        )?;
+                        self.add_item_asset(metadata, bytes)?;
+                    }
+                }
+            }
+            self.add_item_asset(name, bytes)?;
+        }
+        let model = if model.contains(':') {
+            model.to_owned()
+        } else {
+            format!("minecraft:{model}")
+        };
+        self.add_item_asset(
+            format!("assets/{namespace}/items/{path}.json"),
+            serde_json::to_vec(&json!({"model": {"type": "minecraft:model", "model": model}}))?,
+        )
+    }
+
+    pub fn add_item_languages(&mut self, namespace: &str, jar: &Path) -> Result<()> {
+        if !safe_path(namespace) {
+            return Err(format!("namespace de traducciones inválido {namespace:?}").into());
+        }
+        let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
+        let prefix = format!("assets/{namespace}/lang/");
+        let files: Vec<_> = archive
+            .file_names()
+            .filter(|name| {
+                name.strip_prefix(&prefix)
+                    .and_then(|path| path.strip_suffix(".json"))
+                    .is_some_and(|locale| !locale.contains('/') && safe_path(locale))
+            })
+            .map(str::to_owned)
+            .collect();
+        for name in files {
+            let bytes = read_resource_with_limit(&mut archive, &name, MAX_ITEM_ASSET_BYTES)?;
+            let mut translations: BTreeMap<String, String> = serde_json::from_slice(&bytes)?;
+            if let Some(previous) = self.assets.get(&name) {
+                for (key, text) in serde_json::from_slice::<BTreeMap<String, String>>(previous)? {
+                    if translations.get(&key).is_some_and(|value| value != &text) {
+                        return Err(format!("traducción en conflicto en {name}: {key}").into());
+                    }
+                    translations.insert(key, text);
+                }
+            }
+            self.assets.insert(name, serde_json::to_vec(&translations)?);
+        }
+        Ok(())
+    }
+
+    fn add_item_asset(&mut self, path: String, bytes: Vec<u8>) -> Result<()> {
+        use std::collections::btree_map::Entry;
+        match self.assets.entry(path) {
+            Entry::Vacant(entry) => {
+                entry.insert(bytes);
+            }
+            Entry::Occupied(entry) if entry.get() != &bytes => {
+                return Err(format!("recurso de Filament en conflicto {}", entry.key()).into());
+            }
+            Entry::Occupied(_) => {}
+        }
+        Ok(())
+    }
+
     /// Bakes a referenced Animated Java blueprint once per pack.
     pub fn add(
         &mut self,
@@ -80,6 +193,14 @@ impl FilamentResourcePack {
         file.persist(path)?;
         Ok(true)
     }
+}
+
+fn item_asset_id(id: &str) -> Result<(&str, &str)> {
+    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    if !valid_resource_id(id) || !safe_path(namespace) || !safe_path(path) {
+        return Err(format!("ID de recurso de ítem inválido {id:?}").into());
+    }
+    Ok((namespace, path))
 }
 
 /// Item model and the assembled rest pose in Filament's model space.

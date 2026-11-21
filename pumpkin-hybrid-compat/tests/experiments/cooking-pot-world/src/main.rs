@@ -20,6 +20,7 @@ mod filament_containers;
 mod filament_decorations;
 mod filament_entities;
 mod filament_footprint;
+mod filament_items;
 mod filament_pack_delivery;
 mod filament_projection;
 mod generator;
@@ -605,6 +606,7 @@ async fn run() -> Result<()> {
     let mut dialog_jars = Vec::new();
     let mut filament_jars = Vec::new();
     let mut filament_entity_jars = Vec::new();
+    let mut filament_item_jars = Vec::new();
     let mut filament_models = BTreeMap::new();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
@@ -631,8 +633,14 @@ async fn run() -> Result<()> {
         if !worldgen.filament_entities.is_empty() {
             filament_entity_jars.push((jar.clone(), worldgen.filament_entities));
         }
+        if !worldgen.filament_items.is_empty() {
+            filament_item_jars.push((jar.clone(), worldgen.filament_items));
+        }
         for (id, model) in worldgen.filament_models {
-            if filament_models.insert(id.clone(), (jar.clone(), model)).is_some() {
+            if filament_models
+                .insert(id.clone(), (jar.clone(), model))
+                .is_some()
+            {
                 return Err(format!("{}: modelo de Filament duplicado {id}", jar.display()).into());
             }
         }
@@ -792,8 +800,12 @@ async fn run() -> Result<()> {
         mining_portals::register(jar)?;
     }
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
-    let filament = filament_blocks::register(filament_jars, &mut entities)?;
-    let filament_pack = filament_entities::install(filament_entity_jars, &filament_models)?;
+    let mut filament = filament_blocks::register(filament_jars, &mut entities)?;
+    let mut filament_pack = filament_entities::install(filament_entity_jars, &filament_models)?;
+    filament.items.extend(filament_items::register(
+        filament_item_jars,
+        &mut filament_pack,
+    )?);
     if !filament.items.is_empty() {
         pumpkin_data::client_items::install(filament.items)?;
     }

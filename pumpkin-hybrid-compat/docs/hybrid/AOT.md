@@ -1569,6 +1569,14 @@ Un cliente 26.3 devolvió una pila proyectada de `backrooms:level_0_light` al in
 
 Quedan la colocación desde el cliente, el texto adicional de `lore` y la presentación de componentes propios del ítem, como un tamaño de pila distinto de 64.
 
+#### Ítems declarativos de Filament desde el JAR
+
+El lector descubre las declaraciones `filament/item` por su ID y conserva sus componentes, recursos y comportamientos para el host. El adaptador registra los ítems que admiten el contrato de datos antes de cerrar el registro de Pumpkin. Genera el selector del cliente, recoge el modelo, sus ancestros y texturas del JAR e incorpora archivos de idioma por clave. El chequeo del JAR íntegro de Aria Backrooms 1.1.0 supera sus 35 declaraciones y se detiene en la tabla `minecraft:vault` de `colony_vault.json`. [Parche de proyección para el motor aislado](experiments/filament-declared-items.patch)
+
+El ensayo nativo conserva las 30 declaraciones originales sin comportamientos ejecutables y genera sus 30 selectores. Un cliente Java 26.3 recibió `blue_almond_water` como papel con modelo renderizable, nombre traducible, dos líneas de descripción, nutrición 5, saturación 6 y consumo de bebida de 1,6 s. Al beber una de las dos unidades, el cliente conservó una y recibió 599 ticks observados de lentitud, igual que en la referencia con el JAR íntegro en Fabric 26.3. El inventario de Pumpkin conservó el ID original y una unidad tras reiniciar con `PATH` vacío, SimpleJoinMessages desde caché AOT y sin JVM en el servidor. [Prueba reproducible](../../benchmarks/filament_items.py)
+
+El adaptador admite comida, consumo con aplicación o limpieza de efectos, descripción, enfriamiento y resto de consumo dentro de los formatos implementados. La prueba en cliente cubre el agua azul. Quedan la devolución de recipiente, los demás consumibles y cinco declaraciones que requieren `filament:item_interact_execute` o `filament:snowball`. El host informa del JAR, el ítem y el comportamiento cuando la declaración queda fuera del contrato.
+
 ### Avances al pisar un bloque
 
 El disparador `minecraft:location` admite `minecraft:entity_properties` con un predicado `minecraft:stepping_on` sobre el bloque. El selector admite un ID, una lista de IDs o una etiqueta de bloques. El host verifica los IDs al cargar el avance. Durante el disparo consulta el bloque de apoyo del jugador cuando está en el suelo y el chunk está cargado. Una lista vacía nunca concede el avance. [Parche del host aislado](experiments/fabric-stepping-on-advancements.patch)
