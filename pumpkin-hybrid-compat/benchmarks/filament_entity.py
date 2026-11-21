@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import struct
 import time
@@ -10,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from dimension_mods import WORKSPACE, checksum
 from join_play_time import download_artifact
-from tin_networks import free_port, launch, response, wait_for
+from tin_networks import free_port, launch, launch_client, response, wait_for
 
 
 ENTITIES = {
@@ -62,8 +63,66 @@ def compare_pack(actual, reference):
     return len(names)
 
 
-def exercise(launcher, host, folder, reference_pack):
-    command = [launcher, "run-content-aot", folder, host, str(free_port())]
+def inspect_projection(client_command, port, folder, phase, server, log):
+    client_dir = folder / f"client-{phase}"
+    player = "PumpkinBench"
+    def cmd(line, pattern):
+        return response(server, log, line, pattern)
+
+    with ZipFile(folder / "filament-resource-pack.zip") as pack:
+        eligible = re.compile(r"assets/bil/items/([^/]+_[0-9a-f-]{36})\.json")
+        ids = {f"bil:{match[1]}" for path in pack.namelist() if (match := eligible.fullmatch(path))}
+    dunk = {key for key in ids if key.startswith("bil:basic_dunk_basic_dunk_")}
+    deathrat = ids - dunk
+    assert len(dunk) == 7 and len(deathrat) == 6
+
+    with launch_client(client_command, port, player, client_dir, False) as (client, output):
+        wait_for(client, output, lambda text: "FILAMENT_CLIENT_READY" in text, 180)
+        if phase == "cold":
+            cmd(f"gamemode spectator {player}", r"Spectator")
+        cmd(f"tp {player} 8.5 202 12.5 180 0", r"Teleported")
+
+        def sample():
+            offset = output.stat().st_size
+            (client_dir / "game/flight.action").touch()
+            wait_for(client, output, lambda text: "FILAMENT_END" in text, 10, offset)
+            text = output.read_bytes()[offset:].decode(errors="replace")
+            entries = re.findall(r"FILAMENT_PART (\S+) (\S+) (\S+) (\S+) (true|false)", text)
+            parts = {name: tuple(map(float, (x, y, z))) for name, x, y, z, baked in entries}
+            if len(parts) != len(entries) or any(baked != "true" for *_, baked in entries):
+                raise RuntimeError(f"Duplicate or unbaked projection. Log: {output}")
+            return parts
+
+        def expect(groups):
+            deadline = time.monotonic() + 15
+            while True:
+                parts = sample()
+                expected = {key: pos for keys, pos in groups for key in keys}
+                if parts.keys() == expected.keys() and all(
+                    max(abs(axis - target) for axis, target in zip(parts[key], pos, strict=True)) < 0.02
+                    for key, pos in expected.items()
+                ):
+                    return
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"Unexpected projection positions {parts}. Log: {output}")
+                time.sleep(.1)
+
+        rat_at = (deathrat, (10.5, 201.375, 8.5))
+        expect(((dunk, (8.5, 201.5, 8.5)), rat_at))
+        print(phase, "13 model parts baked and paired", flush=True)
+        if phase == "warm":
+            dunk_selector = "@e[type=backrooms:basic_dunk,tag=filament_probe_basic_dunk]"
+            cmd("setblock 9 200 8 minecraft:stone", r"Changed|already")
+            cmd(f"tp {dunk_selector} 9.5 201 8.5", r"Teleported")
+            expect(((dunk, (9.5, 201.5, 8.5)), rat_at))
+            cmd(f"kill {dunk_selector}", r"Killed")
+            expect((rat_at,))
+            print(phase, "Dunk parts follow movement and removal", flush=True)
+
+
+def exercise(launcher, host, folder, reference_pack, client_command):
+    port = free_port()
+    command = [launcher, "run-content-aot", folder, host, str(port)]
     saved_uuids = {}
     for phase in ("cold", "warm"):
         log = folder / f"{phase}.log"
@@ -116,6 +175,8 @@ def exercise(launcher, host, folder, reference_pack):
                     raise RuntimeError(f"Expected the same UUID for {name} after restarting. Log: {log}")
                 saved_uuids[name] = uuid
                 print(phase, name, uuid, attributes, flush=True)
+            if client_command is not None:
+                inspect_projection(client_command, port, folder, phase, server, log)
             cmd("save-all flush", r"Saved")
 
 
@@ -123,7 +184,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("launcher", "host", "work"):
         parser.add_argument(f"--{option}", type=lambda path: Path(path).resolve(), required=True)
-    for option in ("aria-jar", "plugin-jar", "reference-pack"):
+    for option in ("aria-jar", "plugin-jar", "reference-pack", "client-command"):
         parser.add_argument(f"--{option}", type=lambda path: Path(path).resolve())
     args = parser.parse_args()
     args.work.mkdir()
@@ -143,7 +204,7 @@ def main():
                 probe.writestr(path, original.read(path))
         probe.writestr("fabric.mod.json", '{"schemaVersion":1,"id":"entity_probe","version":"1.0"}')
     shutil.copy2(plugin, native / "plugins")
-    exercise(args.launcher, args.host, native, args.reference_pack)
+    exercise(args.launcher, args.host, native, args.reference_pack, args.client_command)
 
 
 if __name__ == "__main__":

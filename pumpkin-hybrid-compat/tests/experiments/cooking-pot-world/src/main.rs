@@ -20,6 +20,7 @@ mod filament_containers;
 mod filament_decorations;
 mod filament_entities;
 mod filament_footprint;
+mod filament_projection;
 mod generator;
 mod jigsaw;
 mod jigsaw_structures;

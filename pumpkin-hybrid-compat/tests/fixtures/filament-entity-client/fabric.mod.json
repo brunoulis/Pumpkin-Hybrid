@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "pumpkin_filament_probe",
+  "version": "1",
+  "environment": "client",
+  "entrypoints": {"client": ["proof.FilamentProbe"]}
+}

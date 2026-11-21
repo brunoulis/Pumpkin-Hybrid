@@ -1503,7 +1503,7 @@ El host lee el descriptor del JAR, registra una fábrica y crea la entidad en Ru
 
 Un JAR de ensayo, renombrado y con el JSON, el blueprint y la textura originales del Dunk, arrancó mediante `run-content-aot` con SimpleJoinMessages. El mundo recuperó el ID, el UUID, `NoAI`, la salud 10 y los valores base originales de salud 10, alcance 25, velocidad 0,2 y daño 5. En el segundo arranque, el plugin reutilizó el ELF con `PATH` vacío. Los mapas de memoria del servidor confirmaron la ausencia de `libjvm` y `libjli` en ambos arranques. El script acepta los JAR publicados o los descarga por su hash fijado y construye el JAR de ensayo. [Prueba reproducible](../../benchmarks/filament_entity.py) · [JAR y hash](../../worldgen-artifacts.lock)
 
-Un cliente Java 26.3 recibió la misma entidad principal `block_display` que en Fabric, en la misma posición antes y después del reinicio. Quedan el envío de los elementos de presentación y sus entidades auxiliares, la distribución del paquete y las animaciones. El ensayo fija `NoAI` para medir la persistencia. La comparación del comportamiento de las metas en movimiento sigue pendiente. La tabla de botín se excluyó del JAR de ensayo y depende de otros ítems originales. El inventario del JAR completo avanza a `data/backrooms/filament/item/blue_almond_water.json`.
+Un cliente Java 26.3 recibió la misma entidad principal `block_display` que en Fabric, en la misma posición antes y después del reinicio. Las piezas y el paquete se verificaron en el ensayo de [proyección del modelo](#proyección-de-las-piezas-de-filament). El ensayo fija `NoAI` para medir la persistencia. La comparación del comportamiento de las metas en movimiento sigue pendiente. La tabla de botín se excluyó del JAR de ensayo y depende de otros ítems originales. El inventario del JAR completo avanza a `data/backrooms/filament/item/blue_almond_water.json`.
 
 #### Paquete de recursos de los blueprints de Filament
 
@@ -1511,7 +1511,15 @@ El host resuelve el modelo del JAR, incluida la entrada seleccionada por el over
 
 Con Aria Backrooms 1.1.0 íntegro en Fabric, se habilitó el alojamiento automático de Polymer para generar el ZIP de referencia. El host nativo procesó un JAR de ensayo con las declaraciones y blueprints originales del Dunk y el Deathrat. Coincidieron 44 archivos de recursos, incluidas las siete partes del Dunk, las seis partes del Deathrat, su variante `hurt` y las texturas PNG. La comparación usa el valor de 32 bits con el que Minecraft lee la geometría y compara las imágenes byte por byte. El mismo ensayo verificó ambos UUID y atributos tras reiniciar con SimpleJoinMessages desde caché y con `PATH` vacío. El proceso del servidor no cargó una JVM. [Comparador con `--reference-pack`](../../benchmarks/filament_entity.py) · [Importador BIL 2.2.2](https://github.com/tomalbrc/blockbench-import-library/tree/v2.2.2%2B26.3)
 
-Queda entregar el paquete al cliente y enviar las piezas de presentación con sus transformaciones, variantes activas y animaciones durante el juego.
+#### Proyección de las piezas de Filament
+
+El compilador conserva la pose de reposo de cada grupo a partir de sus orígenes, rotaciones y jerarquía. El host envía cada pieza como un `item_display` Java que usa el modelo generado. El seguimiento del dueño determina qué clientes reciben las piezas y retira sus IDs junto con la entidad principal. Las piezas existen en el cliente, y el servidor guarda y simula la entidad principal. Los cambios de posición y orientación actualizan la proyección. [Parche del motor aislado](experiments/filament-entity-projection.patch)
+
+Los siete identificadores de modelo del Dunk coincidieron con los observados en Fabric y Polymer antes y después de reabrir el mundo. Con el ZIP de Pumpkin activado como paquete local, el cliente Java 26.3 resolvió los siete modelos del Dunk y los seis del Deathrat antes y después de reiniciar. Al teletransportar al Dunk un bloque, las siete piezas se movieron con él. Al matarlo, desaparecieron sus piezas y las seis del Deathrat siguieron visibles. El ensayo mantuvo la IA desactivada. [Sonda de cliente](../../tests/fixtures/filament-entity-client/FilamentProbe.java) · [Comparador](../../benchmarks/filament_entity.py)
+
+Para reproducir la inspección, compila la sonda con Java 25, el cliente 26.3 y sus bibliotecas, Fabric Loader 0.20.1, y Fabric API 0.166.2+26.3. Empaqueta `FilamentProbe.class` con el `fabric.mod.json` de la sonda. El programa de `--client-command` recibe el puerto y el nombre de jugador. Desde su directorio de trabajo debe instalar la sonda, activar `../filament-resource-pack.zip` en el directorio de juego `game/` y lanzar el cliente con `-Dpumpkin.flight.action="$PWD/game/flight.action"` y la conexión a `127.0.0.1`.
+
+La distribución automática del ZIP, la reproducción de las animaciones y la selección de variantes durante la partida siguen pendientes, junto con las entidades auxiliares de interacción y colisión.
 
 #### Estados de los 88 bloques de Aria Backrooms
 

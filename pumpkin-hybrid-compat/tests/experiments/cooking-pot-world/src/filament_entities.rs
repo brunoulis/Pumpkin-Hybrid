@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
+use super::filament_projection::{DisplayModel, Projection};
 use pumpkin_core::entity::ai::brain::BrainState;
 use pumpkin_core::entity::ai::goal::{
     look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal,
@@ -13,6 +14,7 @@ use pumpkin_core::entity::ai::goal::{
 use pumpkin_core::entity::mob::{Mob, MobEntity};
 use pumpkin_core::entity::r#type::{DynamicEntityFactory, install_dynamic_entity_factories};
 use pumpkin_core::entity::{Entity, EntityBase};
+use pumpkin_core::world::entity_tracker::JavaEntityProjection;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::{
     EntityAttachments, EntityType, MobCategory, install_dynamic_entity_types,
@@ -149,15 +151,24 @@ impl MobGoal {
 struct FilamentMob {
     mob: MobEntity,
     options: Arc<MobOptions>,
+    projection: Option<Projection>,
 }
 
 impl FilamentMob {
-    fn spawn(entity: Entity, options: Arc<MobOptions>) -> Arc<dyn EntityBase> {
+    fn spawn(
+        entity: Entity,
+        options: Arc<MobOptions>,
+        projection: Option<Projection>,
+    ) -> Arc<dyn EntityBase> {
         entity.invulnerable.store(options.invulnerable, Relaxed);
         entity.no_physics.store(options.no_physics, Relaxed);
         let mob = MobEntity::new(entity);
         mob.set_can_pick_up_loot(options.can_pick_up_loot);
-        let instance = Arc::new(Self { mob, options });
+        let instance = Arc::new(Self {
+            mob,
+            options,
+            projection,
+        });
         for (priority, goal) in &instance.options.goals {
             match goal {
                 MobGoal::LookAtPlayer(config) => {
@@ -231,6 +242,12 @@ impl Mob for FilamentMob {
         {
             entity.remove();
         }
+    }
+
+    fn mob_java_projection(&self) -> Option<&dyn JavaEntityProjection> {
+        self.projection
+            .as_ref()
+            .map(|projection| projection as &dyn JavaEntityProjection)
     }
 
     fn mob_java_spawn_metadata(&self, _version: JavaMinecraftVersion) -> Option<Box<[u8]>> {
@@ -396,7 +413,7 @@ pub(super) fn install(
     let mut factories = HashMap::<_, DynamicEntityFactory>::new();
     for (jar, entities) in jars {
         for (id, declaration) in entities {
-            if let Some(animation) = &declaration.animation {
+            let blueprint = if let Some(animation) = &declaration.animation {
                 let Some((model_jar, resource)) = models.get(&animation.model) else {
                     return Err(format!(
                         "{}: {id}: modelo {} ausente",
@@ -406,21 +423,37 @@ pub(super) fn install(
                     .into());
                 };
                 if resource.format == ModelFormat::AnimatedJavaBlueprint {
-                    pack.add(&animation.model, model_jar, resource)
-                        .map_err(|error| {
-                            format!("{}: {}: {error}", model_jar.display(), resource.entry)
-                        })?;
+                    let parts =
+                        pack.add(&animation.model, model_jar, resource)
+                            .map_err(|error| {
+                                format!("{}: {}: {error}", model_jar.display(), resource.entry)
+                            })?;
+                    Some(parts)
+                } else {
+                    eprintln!(
+                        "{}: {id}: formato de modelo sin proyección ({})",
+                        jar.display(),
+                        animation.model
+                    );
+                    None
                 }
-                eprintln!(
-                    "{}: {id}: proyección animada pendiente ({})",
-                    jar.display(),
-                    animation.model
-                );
-            }
+            } else {
+                None
+            };
             let (entity_type, options) = compile(declaration)
                 .map_err(|error| format!("{}: entidad Filament {id}: {error}", jar.display()))?;
-            let factory: DynamicEntityFactory =
-                Box::new(move |entity| FilamentMob::spawn(entity, options.clone()));
+            let model = blueprint
+                .filter(|parts| !parts.is_empty())
+                .map(|parts| {
+                    DisplayModel::compile(&parts, entity_type.dimension).map_err(|error| {
+                        format!("{}: proyección de Filament {id}: {error}", jar.display())
+                    })
+                })
+                .transpose()?;
+            let factory: DynamicEntityFactory = Box::new(move |entity| {
+                let projection = model.as_ref().map(|model| Projection::new(model.clone()));
+                FilamentMob::spawn(entity, options.clone(), projection)
+            });
             factories.insert(entity_type.resource_name, factory);
             registrations.push((entity_type, &EntityType::BLOCK_DISPLAY));
         }

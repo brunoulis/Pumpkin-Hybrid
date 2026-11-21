@@ -1,0 +1,118 @@
+diff --git a/crates/pumpkin-core/src/entity/mob/mod.rs b/crates/pumpkin-core/src/entity/mob/mod.rs
+index 90318c6..02f4e2b 100644
+--- a/crates/pumpkin-core/src/entity/mob/mod.rs
++++ b/crates/pumpkin-core/src/entity/mob/mod.rs
+@@ -1518,6 +1518,12 @@ impl MobEntity {
+ }
+ 
+ pub trait Mob: EntityBase + Send + Sync {
++    fn mob_java_projection(
++        &self,
++    ) -> Option<&dyn crate::world::entity_tracker::JavaEntityProjection> {
++        None
++    }
++
+     fn is_sensitive_to_water(&self) -> bool {
+         false
+     }
+@@ -2930,6 +2936,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
+         Some(self)
+     }
+ 
++    fn java_projection(&self) -> Option<&dyn crate::world::entity_tracker::JavaEntityProjection> {
++        self.mob_java_projection()
++    }
++
+     fn is_pushable(&self) -> bool {
+         self.mob_is_pushable()
+     }
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+index 79b96bf..46f8040 100644
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -251,6 +251,10 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
+ }
+ 
+ pub trait EntityBase: Send + Sync + std::any::Any {
++    fn java_projection(&self) -> Option<&dyn crate::world::entity_tracker::JavaEntityProjection> {
++        None
++    }
++
+     fn write_nbt(&self, nbt: &mut NbtCompound) {
+         self.get_entity().write_nbt(nbt);
+         if let Some(living) = self.get_living_entity() {
+diff --git a/crates/pumpkin-core/src/world/entity_tracker.rs b/crates/pumpkin-core/src/world/entity_tracker.rs
+index 712b2bd..d72b9b3 100644
+--- a/crates/pumpkin-core/src/world/entity_tracker.rs
++++ b/crates/pumpkin-core/src/world/entity_tracker.rs
+@@ -75,6 +75,13 @@ struct PlayerViewSnapshot<'a> {
+     view_distance: i32,
+ }
+ 
++/// Client-only entities paired and removed alongside an owning entity.
++pub trait JavaEntityProjection: Send + Sync {
++    fn part_ids(&self) -> std::ops::Range<i32>;
++    fn spawn(&self, owner: &Entity, client: &JavaClient);
++    fn sync(&self, owner: &Entity, tracked: &TrackedEntity, world: &World);
++}
++
+ pub struct TrackedEntity {
+     pub entity: Arc<dyn EntityBase>,
+     pub entity_id: i32,
+@@ -222,6 +229,9 @@ impl TrackedEntity {
+             self.send_to_tracking_players(&CHeadRot::new(VarInt(self.entity_id), head_yaw), world);
+             entity.last_sent_head_yaw.store(head_yaw, Relaxed);
+         }
++        if let Some(projection) = self.entity.java_projection() {
++            projection.sync(entity, self, world);
++        }
+     }
+ 
+     fn pick_move(
+@@ -595,6 +605,11 @@ impl TrackedEntity {
+     #[allow(clippy::too_many_lines)]
+     pub fn add_pairing(&self, player: &Arc<Player>) {
+         player.client.try_enqueue_spawn_packet(&self.entity);
++        if let ClientPlatform::Java(client) = player.client.as_ref()
++            && let Some(projection) = self.entity.java_projection()
++        {
++            projection.spawn(self.entity.get_entity(), client);
++        }
+         player.try_restore_vehicle(&self.entity);
+ 
+         if let Some(target_player) = self.entity.get_player() {
+@@ -907,11 +922,20 @@ impl TrackedEntity {
+         }
+     }
+ 
++    fn java_removal_ids(&self) -> Option<Vec<VarInt>> {
++        self.entity.java_projection().map(|projection| {
++            std::iter::once(VarInt(self.entity_id))
++                .chain(projection.part_ids().map(VarInt))
++                .collect()
++        })
++    }
++
+     pub fn remove_pairing(&self, player: &Player) {
+-        let entity_ids = [self.entity_id.into()];
+         match player.client.as_ref() {
+             ClientPlatform::Java(client) => {
+-                let packet = CRemoveEntities::new(&entity_ids);
++                let owner = [VarInt(self.entity_id)];
++                let ids = self.java_removal_ids();
++                let packet = CRemoveEntities::new(ids.as_deref().unwrap_or(&owner));
+                 if let Ok(data) = client.serialize_packet(&packet) {
+                     client.try_enqueue_packet(data);
+                 }
+@@ -937,8 +961,9 @@ impl TrackedEntity {
+         if seen_by.is_empty() {
+             return;
+         }
+-        let entity_ids = [self.entity_id.into()];
+-        let je_packet = CRemoveEntities::new(&entity_ids);
++        let owner = [VarInt(self.entity_id)];
++        let ids = self.java_removal_ids();
++        let je_packet = CRemoveEntities::new(ids.as_deref().unwrap_or(&owner));
+         World::broadcast_java_players(&je_packet, seen_by.values());
+         if had_bedrock {
+             let be_packet = CRemoveActor::new(VarLong(i64::from(self.entity_id)));

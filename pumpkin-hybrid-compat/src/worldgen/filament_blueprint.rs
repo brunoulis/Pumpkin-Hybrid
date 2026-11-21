@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
     path::Path,
+    sync::Arc,
 };
 use zip::{CompressionMethod::Deflated, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -17,14 +18,19 @@ const MAX_BLUEPRINT_BYTES: u64 = 32 * 1024 * 1024;
 #[derive(Default)]
 pub struct FilamentResourcePack {
     assets: BTreeMap<String, Vec<u8>>,
-    models: BTreeSet<String>,
+    models: BTreeMap<String, Arc<[BlueprintPart]>>,
 }
 
 impl FilamentResourcePack {
     /// Bakes a referenced Animated Java blueprint once per pack.
-    pub fn add(&mut self, id: &str, jar: &Path, resource: &FilamentModel) -> Result<()> {
-        if self.models.contains(id) {
-            return Ok(());
+    pub fn add(
+        &mut self,
+        id: &str,
+        jar: &Path,
+        resource: &FilamentModel,
+    ) -> Result<Arc<[BlueprintPart]>> {
+        if let Some(parts) = self.models.get(id) {
+            return Ok(parts.clone());
         }
         let (_, path) = id.split_once(':').ok_or("modelo sin namespace")?;
         if !safe_path(path) {
@@ -33,7 +39,7 @@ impl FilamentResourcePack {
         let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
         let bytes = read_resource_with_limit(&mut archive, &resource.entry, MAX_BLUEPRINT_BYTES)?;
         let blueprint: Blueprint = serde_json::from_slice(&bytes)?;
-        let assets = blueprint.bake(path)?;
+        let CompiledBlueprint { assets, parts } = blueprint.bake(path)?;
         if let Some((name, _)) = assets.iter().find(|(name, bytes)| {
             self.assets
                 .get(*name)
@@ -42,8 +48,9 @@ impl FilamentResourcePack {
             return Err(format!("recurso de Filament en conflicto {name}").into());
         }
         self.assets.extend(assets);
-        self.models.insert(id.to_owned());
-        Ok(())
+        let parts: Arc<[BlueprintPart]> = parts.into();
+        self.models.insert(id.to_owned(), parts.clone());
+        Ok(parts)
     }
 
     /// Writes a deterministic Java 26.3 resource pack next to the instance config.
@@ -72,6 +79,69 @@ impl FilamentResourcePack {
         file.persist(path)?;
         Ok(())
     }
+}
+
+/// Item model and the assembled rest pose in Filament's model space.
+pub struct BlueprintPart {
+    pub item_model: String,
+    pub translation: [f32; 3],
+    /// Quaternion in protocol order (x, y, z, w).
+    pub rotation: [f32; 4],
+    pub scale: f32,
+}
+
+struct CompiledBlueprint {
+    assets: BTreeMap<String, Vec<u8>>,
+    parts: Vec<BlueprintPart>,
+}
+
+#[derive(Clone, Copy)]
+struct RestPose {
+    translation: [f32; 3],
+    rotation: [f32; 4],
+}
+
+impl RestPose {
+    // BIL faces the root along the opposite model axis.
+    const ROOT: Self = Self {
+        translation: [0.0; 3],
+        rotation: [0.0, 1.0, 0.0, 0.0],
+    };
+
+    fn child(self, offset: [f32; 3], euler: [f32; 3]) -> Self {
+        let [(sx, cx), (sy, cy), (sz, cz)] =
+            euler.map(|degrees| (degrees.to_radians() * 0.5).sin_cos());
+        // Blockbench applies Z, then Y, then X in its local transform.
+        let local = [
+            cz * cy * sx - sz * sy * cx,
+            cz * sy * cx + sz * cy * sx,
+            sz * cy * cx - cz * sy * sx,
+            cz * cy * cx + sz * sy * sx,
+        ];
+        let [x, y, z, w] = self.rotation;
+        let [i, j, k, r] = local;
+        let rotated = rotate(self.rotation, offset);
+        Self {
+            translation: std::array::from_fn(|axis| self.translation[axis] + rotated[axis]),
+            rotation: [
+                w * i + x * r + y * k - z * j,
+                w * j - x * k + y * r + z * i,
+                w * k + x * j - y * i + z * r,
+                w * r - x * i - y * j - z * k,
+            ],
+        }
+    }
+}
+
+fn cross([a, b, c]: [f32; 3], [x, y, z]: [f32; 3]) -> [f32; 3] {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+fn rotate([x, y, z, w]: [f32; 4], vector: [f32; 3]) -> [f32; 3] {
+    let axis = [x, y, z];
+    let twice_cross = cross(axis, vector).map(|value| 2.0 * value);
+    let correction = cross(axis, twice_cross);
+    std::array::from_fn(|i| vector[i] + w * twice_cross[i] + correction[i])
 }
 
 #[derive(Deserialize)]
@@ -237,6 +307,8 @@ struct Group {
     name: String,
     origin: [f32; 3],
     #[serde(default)]
+    rotation: [f32; 3],
+    #[serde(default)]
     export: bool,
 }
 
@@ -273,7 +345,7 @@ fn texture_name(name: &str) -> Result<String> {
 }
 
 impl Blueprint {
-    fn bake(&self, model: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+    fn bake(&self, model: &str) -> Result<CompiledBlueprint> {
         let version: Vec<_> = self
             .meta
             .format_version
@@ -359,9 +431,13 @@ impl Blueprint {
             visited_groups: BTreeSet::new(),
             visited_elements: BTreeSet::new(),
             assets,
+            parts: Vec::new(),
         };
-        visit.visit(&self.outliner)?;
-        Ok(visit.assets)
+        visit.visit(&self.outliner, [0.0; 3], RestPose::ROOT)?;
+        Ok(CompiledBlueprint {
+            assets: visit.assets,
+            parts: visit.parts,
+        })
     }
 }
 
@@ -386,10 +462,11 @@ struct Bake<'a> {
     visited_groups: BTreeSet<&'a str>,
     visited_elements: BTreeSet<&'a str>,
     assets: BTreeMap<String, Vec<u8>>,
+    parts: Vec<BlueprintPart>,
 }
 
 impl<'a> Bake<'a> {
-    fn visit(&mut self, nodes: &'a [Child]) -> Result<()> {
+    fn visit(&mut self, nodes: &'a [Child], origin: [f32; 3], parent: RestPose) -> Result<()> {
         for entry in nodes {
             let Child::Bone(node) = entry else {
                 continue;
@@ -397,19 +474,22 @@ impl<'a> Bake<'a> {
             let group = self
                 .groups
                 .get(node.uuid.as_str())
+                .copied()
                 .ok_or_else(|| format!("grupo ausente {}", node.uuid))?;
             if !self.visited_groups.insert(&node.uuid) {
                 return Err(format!("grupo repetido {}", node.uuid).into());
             }
+            let offset = std::array::from_fn(|axis| (group.origin[axis] - origin[axis]) / 16.0);
+            let rest = parent.child(offset, group.rotation);
             if group.export && group.name != "hitbox" {
-                self.bake_bone(node, group.origin)?;
+                self.bake_bone(node, group.origin, rest)?;
             }
-            self.visit(&node.children)?;
+            self.visit(&node.children, group.origin, rest)?;
         }
         Ok(())
     }
 
-    fn bake_bone(&mut self, node: &'a Bone, origin: [f32; 3]) -> Result<()> {
+    fn bake_bone(&mut self, node: &'a Bone, origin: [f32; 3], rest: RestPose) -> Result<()> {
         let mut cubes = Vec::new();
         let mut low = [0.0f32; 3];
         let mut high = [0.0f32; 3];
@@ -486,6 +566,12 @@ impl<'a> Bake<'a> {
             elements.push(json);
         }
         let part = format!("{}_{}", self.model, node.uuid);
+        self.parts.push(BlueprintPart {
+            item_model: format!("bil:{}_{part}", self.model),
+            translation: rest.translation,
+            rotation: rest.rotation,
+            scale: scale.recip(),
+        });
         write_part(
             &mut self.assets,
             self.model,
@@ -541,4 +627,18 @@ fn write_part(
         }}))?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RestPose;
+
+    #[test]
+    fn nested_group_origin_follows_the_parent_rotation() {
+        let parent = RestPose::ROOT.child([1.0, 0.0, 0.0], [0.0, 0.0, 90.0]);
+        let child = parent.child([1.0, 0.0, 0.0], [0.0; 3]);
+        for (position, expected) in child.translation.into_iter().zip([-1.0, 1.0, 0.0]) {
+            assert!((position - expected).abs() < 1e-6);
+        }
+    }
 }

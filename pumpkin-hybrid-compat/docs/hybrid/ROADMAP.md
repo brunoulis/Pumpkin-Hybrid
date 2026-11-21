@@ -47,6 +47,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - El lector descubre las 37 entidades y los 29 modelos de Aria Backrooms. La referencia de Fabric conserva los atributos y la proyección de `basic_dunk` tras reiniciar. El análisis del JAR completo llega a `blue_almond_water.json`. [Pruebas del inventario](AOT.md#entidades-y-recursos-de-animación-de-filament)
 - El adaptador crea automáticamente el Dunk y el Deathrat desde sus definiciones de Filament. Pumpkin recupera el UUID, el estado y los atributos de ambos al reiniciar con SimpleJoinMessages sin JVM. El cliente comparó el `block_display` principal del Dunk con Fabric. [Prueba de entidades](AOT.md#entidades-y-recursos-de-animación-de-filament)
 - El host genera un ZIP con 44 recursos del Dunk y el Deathrat a partir de sus blueprints, incluidas las sustituciones de textura de la variante `hurt`. Coinciden con el ZIP generado por Polymer. [Comparación del paquete](AOT.md#paquete-de-recursos-de-los-blueprints-de-filament)
+- Java 26.3 resuelve las siete piezas del Dunk y las seis del Deathrat con el ZIP nativo activado localmente. Las piezas del Dunk siguieron su teletransporte y desaparecieron al retirarlo. [Prueba de la proyección](AOT.md#proyección-de-las-piezas-de-filament)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -57,7 +58,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Vincular los modelos generados a los grupos de la entidad, enviar sus `item_display` y distribuir el paquete al cliente. Comparar con Fabric las siete piezas del Dunk, las entidades auxiliares y las animaciones `idle` y `walk`. Contrastar también sus metas con la IA activada y verificar la limpieza de la proyección cuando se descarga la entidad. El inventario señala los ítems de Filament como contrato pendiente.
+**Siguiente contrato de implementación.** Entregar el ZIP generado durante la conexión Java y verificar su descarga con un cliente recién instalado. Añadir la reproducción de `idle` y `walk` desde el blueprint, las entidades auxiliares de interacción y la verificación con IA activa. El inventario señala los ítems de Filament como contrato pendiente.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 
