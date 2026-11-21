@@ -1097,6 +1097,14 @@ Se empaquetó sin editar `data/dream_shelter/loot_table/chests/treasure.json` de
 
 El JAR de prueba se descubrió con un nombre arbitrario junto a SimpleJoinMessages. El proceso de Pumpkin cargó el ELF del plugin sin JVM y reutilizó la caché al reabrir con `PATH` vacío. Una variante que apuntaba a una etiqueta de encantamiento desconocida rechazó el arranque antes de crear el mundo.
 
+### Botín de bóvedas desde JARs Fabric
+
+El lector admite tablas `minecraft:vault`. El motor aislado usa `config.loot_table` y valida la cantidad y los componentes de `config.key_item`. Al generar el botín facilita la posición, el jugador, su suerte y la pila usada como llave. El compilador de botín interpreta `set_enchantments` y probabilidades expresadas como constantes de Minecraft 26.3. La bóveda guarda hasta 128 UUID premiados en `server_data.rewarded_players`. [Parche del motor aislado](experiments/fabric-vault-loot.patch)
+
+La prueba conservó byte por byte `data/backrooms/loot_table/vault/colony_vault.json` de Aria Backrooms 1.1.0, junto a la tarjeta original. La bóveda de ensayo usa los campos `loot_table` y `key_item` observados en las estructuras publicadas. El ensayo añadió `minecraft:plains` a una etiqueta de bioma de la tabla para activar su grupo de tres libros. La referencia de Fabric cargó el JAR íntegro. En Pumpkin, la declaración del portátil conserva su ID y recursos y omite su acción al interactuar.
+
+Un cliente Java 26.3 usó la bóveda en ambos servidores. La llave de prueba vanilla se conservó. La tarjeta de Filament se consumió y la bóveda entregó tres libros con encantamientos del grupo activo y una tarjeta. En los dos ensayos salió también el portátil, cuya probabilidad en el JAR es del 25 %. Ambos servidores rechazaron el siguiente uso del mismo jugador. Pumpkin volvió a rechazarlo tras reiniciar con `PATH` vacío, SimpleJoinMessages desde la caché AOT y sin JVM. La animación y los tiempos de expulsión de Fabric quedan pendientes. [Prueba reproducible](../../benchmarks/filament_vault.py)
+
 ## Recetas de fabricación desde JARs Fabric
 
 El lector registra recetas con y sin forma de `data/<namespace>/recipe/` por su identificador de recurso. El [parche del host aislado](experiments/fabric-crafting-recipes.patch) reutiliza el gestor de recetas de Pumpkin para fabricar y sincronizar el recetario. Valida el resultado con el codificador Java 26.3 antes de abrir el mundo. Los datapacks instalados en el mundo tienen prioridad si declaran el mismo identificador.

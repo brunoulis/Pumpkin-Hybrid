@@ -423,6 +423,11 @@ mod tests {
             fabric_worldgen(&path).unwrap().unwrap().loot_tables["example:chests/room/treasure"]["type"],
             "minecraft:entity"
         );
+        write(serde_json::json!({"type":"minecraft:vault","pools":[]}));
+        assert_eq!(
+            fabric_worldgen(&path).unwrap().unwrap().loot_tables["example:chests/room/treasure"]["type"],
+            "minecraft:vault"
+        );
         for invalid_type in [serde_json::json!("minecraft:unknown_context"), Value::Null] {
             write(serde_json::json!({"type":invalid_type,"pools":[]}));
             let error = fabric_worldgen(&path).err().unwrap().to_string();
@@ -1309,7 +1314,7 @@ pub(crate) fn read_fabric_worldgen(
                 !context.as_str().is_some_and(|context| {
                     matches!(
                         context.strip_prefix("minecraft:").unwrap_or(context),
-                        "block" | "chest" | "entity"
+                        "block" | "chest" | "entity" | "vault"
                     )
                 })
             }) {

@@ -6,6 +6,8 @@ import java.nio.file.Path;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
@@ -16,6 +18,8 @@ import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Interaction;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.cubemob.Slime;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 
 public final class FilamentProbe implements ClientModInitializer {
     private boolean ready;
@@ -68,6 +72,11 @@ public final class FilamentProbe implements ClientModInitializer {
                         client.options.keyUse.setDown(true);
                         client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
                         drinkTicks = 80;
+                    } else if (request.equals("vault")) {
+                        var vault = new BlockPos(8, 201, 8);
+                        var result = client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND,
+                            new BlockHitResult(new Vec3(8.5, 201.5, 8.99), Direction.SOUTH, vault, false));
+                        System.out.printf("FILAMENT_VAULT_CLICK %s %s%n", client.player.getMainHandItem(), result);
                     } else if (request.equals("dye")) {
                         dyeTicks = 60;
                     } else if (request.equals("attack") || request.equals("hitbox")) {

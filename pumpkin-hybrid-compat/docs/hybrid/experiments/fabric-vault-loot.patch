@@ -1,0 +1,502 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/vault.rs b/crates/pumpkin-core/src/block/blocks/vault.rs
+--- a/crates/pumpkin-core/src/block/blocks/vault.rs
++++ b/crates/pumpkin-core/src/block/blocks/vault.rs
+@@ -1,10 +1,13 @@
+ use std::sync::Arc;
+
+ use pumpkin_data::BlockStateId;
++use pumpkin_data::attributes::Attributes;
+ use pumpkin_data::block_properties::{LadderLikeProperties, VaultLikeProperties, VaultState};
+ use pumpkin_data::item::Item;
++use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::sound::{Sound, SoundCategory};
+ use pumpkin_macros::pumpkin_block;
++use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_world::world::BlockFlags;
+
+ use crate::block::entities::vault::VaultBlockEntity;
+@@ -15,6 +18,32 @@
+
+ #[pumpkin_block("minecraft:vault")]
+ pub struct VaultBlock;
++
++fn matches_key(held: &ItemStack, required: &ItemStack) -> bool {
++    held.item == required.item
++        && held.item_count >= required.item_count
++        && held.patch.iter().chain(&required.patch).all(|(id, _)| {
++            match (
++                held.get_data_component_by_id(*id),
++                required.get_data_component_by_id(*id),
++            ) {
++                (Some(held), Some(required)) => held.equal(required),
++                (None, None) => true,
++                _ => false,
++            }
++        })
++}
++
++fn configured_key(config: &NbtCompound) -> Option<ItemStack> {
++    let tag = config.get("key_item")?;
++    let stack = tag.extract_compound()?;
++    if (stack.get("count").is_some() && stack.get_numeric_int("count").is_none())
++        || (stack.get("components").is_some() && stack.get_compound("components").is_none())
++    {
++        return None;
++    }
++    ItemStack::read_item_stack_template(tag)
++}
+
+ impl BlockBehaviour for VaultBlock {
+     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
+@@ -50,21 +79,39 @@
+             return BlockActionResult::PassToDefaultBlockAction;
+         };
+
+-        let item_id = args.item_stack.item.id;
+-        let is_valid_key = if props.ominous {
+-            item_id == Item::OMINOUS_TRIAL_KEY.id
+-        } else {
+-            item_id == Item::TRIAL_KEY.id
++        let (required_key, custom_loot_table) = {
++            let config = vault_entity
++                .config
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            let config = config.as_ref();
++            let key = match config {
++                Some(config) => configured_key(config),
++                None => Some(ItemStack::new(
++                    1,
++                    if props.ominous {
++                        &Item::OMINOUS_TRIAL_KEY
++                    } else {
++                        &Item::TRIAL_KEY
++                    },
++                )),
++            };
++            (
++                key,
++                config
++                    .and_then(|config| config.get_string("loot_table"))
++                    .map(str::to_owned),
++            )
+         };
+
+-        if !is_valid_key {
++        let Some(key) = required_key.filter(|key| matches_key(args.item_stack, key)) else {
+             args.world.play_sound(
+                 Sound::BlockVaultInsertItemFail,
+                 SoundCategory::Blocks,
+                 &args.position.to_f64(),
+             );
+             return BlockActionResult::SuccessServer;
+-        }
++        };
+
+         let player_uuid = args.player.gameprofile.id;
+
+@@ -77,10 +124,36 @@
+             return BlockActionResult::SuccessServer;
+         }
+
+-        vault_entity.mark_rewarded(player_uuid);
++        let default_loot_table = if props.ominous {
++            "minecraft:chests/trial_chambers/reward_ominous"
++        } else {
++            "minecraft:chests/trial_chambers/reward"
++        };
++        let loot_table_key = custom_loot_table.as_deref().unwrap_or(default_loot_table);
++        let loot_stacks = args
++            .world
++            .get_loot_table(loot_table_key)
++            .map(|handle| {
++                let params = LootContextParameters {
++                    world: Some(args.world),
++                    position: Some(args.position.to_centered_f64()),
++                    this_entity: Some(args.player.as_ref() as &dyn EntityBase),
++                    tool: Some(args.item_stack.clone()),
++                    luck: args
++                        .player
++                        .living_entity
++                        .get_attribute_value(&Attributes::LUCK) as f32,
++                    ..Default::default()
++                };
++                generate_loot_from_handle(&handle, rand::random(), &params)
++            })
++            .unwrap_or_default();
++        if loot_stacks.is_empty() || !vault_entity.claim_reward(player_uuid) {
++            return BlockActionResult::SuccessServer;
++        }
+
+         args.item_stack
+-            .decrement_unless_creative(args.player.gamemode.load(), 1);
++            .decrement_unless_creative(args.player.gamemode.load(), key.item_count);
+
+         args.world.play_sound(
+             Sound::BlockVaultInsertItem,
+@@ -106,32 +179,6 @@
+             &args.position.to_f64(),
+         );
+
+-        let custom_loot_table = vault_entity
+-            .config
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .as_ref()
+-            .and_then(|cfg| cfg.get_string("loot_table").map(str::to_owned));
+-        let default_loot_table = if props.ominous {
+-            "minecraft:chests/trial_chambers/reward_ominous"
+-        } else {
+-            "minecraft:chests/trial_chambers/reward"
+-        };
+-        let loot_table_key = custom_loot_table.as_deref().unwrap_or(default_loot_table);
+-        let loot_stacks = args
+-            .world
+-            .get_loot_table(loot_table_key)
+-            .map(|handle| {
+-                let params = LootContextParameters {
+-                    world: Some(args.world),
+-                    position: Some(args.position.to_centered_f64()),
+-                    this_entity: Some(args.player.as_ref() as &dyn EntityBase),
+-                    ..Default::default()
+-                };
+-                generate_loot_from_handle(&handle, rand::random(), &params)
+-            })
+-            .unwrap_or_default();
+-
+         for stack in loot_stacks {
+             args.world.drop_stack(args.position, stack);
+         }
+diff --git a/crates/pumpkin-core/src/block/entities/vault.rs b/crates/pumpkin-core/src/block/entities/vault.rs
+--- a/crates/pumpkin-core/src/block/entities/vault.rs
++++ b/crates/pumpkin-core/src/block/entities/vault.rs
+@@ -1,7 +1,8 @@
+ use super::BlockEntity;
+ use pumpkin_nbt::compound::NbtCompound;
++use pumpkin_nbt::tag::NbtTag;
+ use pumpkin_util::math::position::BlockPos;
+-use rustc_hash::FxHashSet;
++use std::collections::VecDeque;
+ use std::sync::Mutex;
+ use uuid::Uuid;
+
+@@ -10,7 +11,7 @@
+     pub config: Mutex<Option<NbtCompound>>,
+     pub server_data: Mutex<Option<NbtCompound>>,
+     pub shared_data: Mutex<Option<NbtCompound>>,
+-    pub rewarded_players: Mutex<FxHashSet<Uuid>>,
++    rewarded_players: Mutex<VecDeque<Uuid>>,
+ }
+
+ impl BlockEntity for VaultBlockEntity {
+@@ -26,12 +27,21 @@
+     where
+         Self: Sized,
+     {
++        let server_data = nbt.get_compound("server_data").cloned();
++        let rewarded_players = server_data
++            .as_ref()
++            .and_then(|data| data.get_list("rewarded_players"))
++            .into_iter()
++            .flatten()
++            .filter_map(NbtTag::extract_uuid)
++            .take(Self::MAX_REWARDED_PLAYERS)
++            .collect();
+         Self {
+             position,
+             config: Mutex::new(nbt.get_compound("config").cloned()),
+-            server_data: Mutex::new(nbt.get_compound("server_data").cloned()),
++            server_data: Mutex::new(server_data),
+             shared_data: Mutex::new(nbt.get_compound("shared_data").cloned()),
+-            rewarded_players: Mutex::new(FxHashSet::default()),
++            rewarded_players: Mutex::new(rewarded_players),
+         }
+     }
+
+@@ -41,10 +51,21 @@
+         {
+             nbt.put_compound("config", cfg.clone());
+         }
+-        if let Ok(data) = self.server_data.lock()
+-            && let Some(data) = data.as_ref()
+-        {
+-            nbt.put_compound("server_data", data.clone());
++        let rewarded = self
++            .rewarded_players
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let data = self
++            .server_data
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if data.is_some() || !rewarded.is_empty() {
++            let mut data = data.clone().unwrap_or_default();
++            data.put_list(
++                "rewarded_players",
++                rewarded.iter().copied().map(NbtTag::uuid).collect(),
++            );
++            nbt.put_compound("server_data", data);
+         }
+         if let Ok(shared) = self.shared_data.lock()
+             && let Some(shared) = shared.as_ref()
+@@ -70,6 +91,7 @@
+
+ impl VaultBlockEntity {
+     pub const ID: &'static str = "minecraft:vault";
++    const MAX_REWARDED_PLAYERS: usize = 128;
+
+     #[must_use]
+     pub fn new(position: BlockPos) -> Self {
+@@ -78,7 +100,7 @@
+             config: Mutex::new(None),
+             server_data: Mutex::new(None),
+             shared_data: Mutex::new(None),
+-            rewarded_players: Mutex::new(FxHashSet::default()),
++            rewarded_players: Mutex::default(),
+         }
+     }
+
+@@ -89,10 +111,18 @@
+             .contains(player_id)
+     }
+
+-    pub fn mark_rewarded(&self, player_id: Uuid) {
+-        self.rewarded_players
++    pub fn claim_reward(&self, player_id: Uuid) -> bool {
++        let mut rewarded = self
++            .rewarded_players
+             .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            .insert(player_id);
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if rewarded.contains(&player_id) {
++            return false;
++        }
++        if rewarded.len() == Self::MAX_REWARDED_PLAYERS {
++            rewarded.pop_front();
++        }
++        rewarded.push_back(player_id);
++        true
+     }
+ }
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -9,7 +9,9 @@
+ };
+ use pumpkin_data::Enchantment;
+ use pumpkin_data::data_component::DataComponent;
+-use pumpkin_data::data_component_impl::{DataComponentImpl, StoredEnchantmentsImpl};
++use pumpkin_data::data_component_impl::{
++    DataComponentImpl, EnchantmentsImpl, StoredEnchantmentsImpl,
++};
+ use pumpkin_data::effect::StatusEffect;
+ use pumpkin_data::tag::{RegistryKey, get_tag_ids};
+ use pumpkin_util::loot_table::LootEnchantmentOptions;
+@@ -614,6 +616,59 @@
+         stack.patch = template.patch;
+     }
+
++    fn set_enchantments(
++        &mut self,
++        stack: &mut Stack,
++        levels: &[(std::borrow::Cow<'static, str>, LootNumberProvider)],
++        add: bool,
++    ) {
++        if stack.count <= 0 {
++            return;
++        }
++        if stack.item == &Item::BOOK {
++            stack.item = &Item::ENCHANTED_BOOK;
++        }
++        let mut template = ItemStack::new(1, stack.item);
++        template.patch = std::mem::take(&mut stack.patch);
++        let stored = stack.item == &Item::ENCHANTED_BOOK;
++        let mut applied = if stored {
++            template
++                .get_data_component::<StoredEnchantmentsImpl>()
++                .map_or_else(Vec::new, |data| data.enchantment.to_vec())
++        } else {
++            template
++                .get_data_component::<EnchantmentsImpl>()
++                .map_or_else(Vec::new, |data| data.enchantment.to_vec())
++        };
++        for (id, provider) in levels {
++            let Some(enchantment) = Enchantment::from_name(id) else {
++                continue;
++            };
++            let level = self.number_int(*provider);
++            if let Some(index) = applied.iter().position(|(key, _)| *key == enchantment) {
++                let base = if add { applied[index].1 } else { 0 };
++                let level = base.wrapping_add(level).clamp(0, 255);
++                if level == 0 {
++                    applied.remove(index);
++                } else {
++                    applied[index].1 = level;
++                }
++            } else if level > 0 {
++                applied.push((enchantment, level.min(255)));
++            }
++        }
++        if stored {
++            template.set_data_component(StoredEnchantmentsImpl {
++                enchantment: applied.into(),
++            });
++        } else {
++            template.set_data_component(EnchantmentsImpl {
++                enchantment: applied.into(),
++            });
++        }
++        stack.patch = template.patch;
++    }
++
+     fn emit(&mut self, mut stack: Stack, functions: &[Functions<'_>], output: &mut Vec<Stack>) {
+         for functions in functions {
+             for (kind, condition, enchantment) in functions.iter() {
+@@ -621,6 +676,9 @@
+                     continue;
+                 }
+                 match kind {
++                    LootFunctionKind::SetEnchantments { levels, add } => {
++                        self.set_enchantments(&mut stack, levels, *add);
++                    }
+                     LootFunctionKind::EnchantRandomly {
+                         options,
+                         only_compatible,
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -284,9 +284,19 @@
+         Some(match kind(value) {
+             "survives_explosion" => Condition::SurvivesExplosion,
+             "killed_by_player" => Condition::KilledByPlayer,
+-            "random_chance" => Condition::RandomChance {
+-                chance: value.get("chance").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+-            },
++            "random_chance" => {
++                let chance = value
++                    .get("chance")
++                    .filter(|chance| chance.is_number() || kind(chance) == "constant")
++                    .and_then(scalar)
++                    .filter(|chance| (0.0..=1.0).contains(chance));
++                if self.checked && chance.is_none() {
++                    return None;
++                }
++                Condition::RandomChance {
++                    chance: chance.unwrap_or(0.0) as f32,
++                }
++            }
+             "random_chance_with_enchanted_bonus" => {
+                 let unenchanted_chance = value
+                     .get("unenchanted_chance")
+@@ -612,6 +622,30 @@
+                 "set_stew_effect" => {
+                     LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
+                 }
++                "set_enchantments" => {
++                    let entries = function
++                        .get("enchantments")
++                        .map_or(Some(None), |entries| entries.as_object().map(Some))?;
++                    let levels: Vec<(std::borrow::Cow<'static, str>, LootNumberProvider)> = entries
++                        .into_iter()
++                        .flatten()
++                        .map(|(id, level)| {
++                            Some((std::borrow::Cow::Owned(id.clone()), provider(level)?))
++                        })
++                        .collect::<Option<_>>()?;
++                    if let Some(validate) = self.validate_enchantments {
++                        let names = LootEnchantmentOptions::Enchantments(
++                            levels.iter().map(|(id, _)| id.clone()).collect(),
++                        );
++                        if !validate(&names) {
++                            return None;
++                        }
++                    }
++                    LootFunctionKind::SetEnchantments {
++                        levels: levels.into(),
++                        add: function.get("add").map_or(Some(false), Value::as_bool)?,
++                    }
++                }
+                 _ => return None,
+             };
+             let enchantment = function
+@@ -643,6 +677,45 @@
+ mod enchantment_tests {
+     use super::*;
+     use serde_json::json;
++
++    #[test]
++    fn checked_vault_pool_reads_constant_chance_and_set_enchantments() {
++        let mut table = json!({
++            "type": "minecraft:vault",
++            "pools": [{
++                "rolls": 1,
++                "condition": {
++                    "type": "minecraft:random_chance",
++                    "chance": {"type": "minecraft:constant", "value": 0.25}
++                },
++                "entries": [{
++                    "type": "minecraft:item",
++                    "name": "minecraft:enchanted_book",
++                    "modifier": {
++                        "type": "minecraft:set_enchantments",
++                        "enchantments": {"minecraft:fortune": 1}
++                    }
++                }]
++            }]
++        });
++        let parse = |value: &Value| {
++            parse_loot_table_checked(value, &|_| None, |options| {
++                matches!(options, LootEnchantmentOptions::Enchantments(names)
++                if names.iter().all(|name| name == "minecraft:fortune"))
++            })
++        };
++        let parsed = parse(&table).unwrap();
++        let pool = &parsed.pools[0];
++        assert_eq!(pool.condition, Condition::RandomChance { chance: 0.25 });
++        let modifier = &pool.entries[0].functions[0].kind;
++        assert!(
++            matches!(modifier, LootFunctionKind::SetEnchantments { levels, add: false }
++            if levels.as_ref() == [("minecraft:fortune".into(), LootNumberProvider::Constant(1.0))])
++        );
++
++        table["pools"][0]["entries"][0]["modifier"]["enchantments"] = json!({"example:unknown": 1});
++        assert!(parse(&table).is_none());
++    }
+
+     #[test]
+     fn checked_enchantment_options_use_the_registry_validator() {
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -119,6 +119,10 @@
+     ApplyBonus(LootBonusFormula),
+     FurnaceSmelt,
+     SetStewEffect(Cow<'static, [LootStewEffect]>),
++    SetEnchantments {
++        levels: Cow<'static, [(Cow<'static, str>, LootNumberProvider)]>,
++        add: bool,
++    },
+     EnchantRandomly {
+         options: Option<LootEnchantmentOptions>,
+         only_compatible: bool,
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -265,6 +265,16 @@
+                             quote! { LootStewEffect { effect: std::borrow::Cow::Borrowed(#name), duration: #duration } }
+                         });
+                         quote! { LootFunctionKind::SetStewEffect(std::borrow::Cow::Borrowed(&[#(#effects),*])) }
++                    }
++                    LootFunctionKind::SetEnchantments { ref levels, add } => {
++                        let levels = levels.iter().map(|(id, level)| {
++                            let id = id.as_ref();
++                            let level = number_tokens(*level);
++                            quote! { (std::borrow::Cow::Borrowed(#id), #level) }
++                        });
++                        quote! { LootFunctionKind::SetEnchantments {
++                            levels: std::borrow::Cow::Borrowed(&[#(#levels),*]), add: #add
++                        } }
+                     }
+                 };
+                 let condition = self.condition(&function.condition);
