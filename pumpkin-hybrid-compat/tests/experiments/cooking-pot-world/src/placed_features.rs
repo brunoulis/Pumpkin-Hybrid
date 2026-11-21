@@ -129,6 +129,7 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
         }
         Placement::HeightRange { height } => {
             let height = match height {
+                HeightRange::Constant { value } => HeightProvider::Constant(vertical_anchor(value)),
                 HeightRange::Uniform {
                     min_inclusive,
                     max_inclusive,

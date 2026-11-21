@@ -610,6 +610,14 @@ mod tests {
     }
 
     #[test]
+    fn accepts_absolute_height_in_a_placement_modifier() {
+        let mut placement: Vec<Placement> =
+            serde_json::from_str(r#"[{"type":"minecraft:height_range","height":{"absolute":16}}]"#)
+                .unwrap();
+        validate_placement(&mut placement).unwrap();
+    }
+
+    #[test]
     fn reads_the_java_integer_range_for_surface_water_depth() {
         for (kind, depth) in [
             ("minecraft:surface_water_depth_filter", 0),
@@ -1030,8 +1038,10 @@ pub enum ScanDirection {
 }
 
 #[derive(Clone, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
+#[serde(remote = "Self", tag = "type", deny_unknown_fields)]
 pub enum HeightRange {
+    #[serde(rename = "minecraft:constant", alias = "constant")]
+    Constant { value: VerticalAnchor },
     #[serde(rename = "minecraft:uniform", alias = "uniform")]
     Uniform {
         min_inclusive: VerticalAnchor,
@@ -1049,6 +1059,21 @@ pub enum HeightRange {
         max_inclusive: VerticalAnchor,
         inner: Option<NonZeroU32>,
     },
+}
+
+impl<'de> Deserialize<'de> for HeightRange {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("type").is_some() {
+            Self::deserialize(value).map_err(serde::de::Error::custom)
+        } else {
+            VerticalAnchor::deserialize(value)
+                .map(|value| Self::Constant { value })
+                .map_err(serde::de::Error::custom)
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, serde::Serialize)]
@@ -1115,6 +1140,7 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
                     return Err("height_range: inner supera el entero positivo de Java".into());
                 }
                 let (min, max) = match height {
+                    HeightRange::Constant { value } => (&*value, &*value),
                     HeightRange::Uniform {
                         min_inclusive,
                         max_inclusive,
@@ -1128,7 +1154,7 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
                         min_inclusive,
                         max_inclusive,
                         ..
-                    } => (min_inclusive, max_inclusive),
+                    } => (&*min_inclusive, &*max_inclusive),
                 };
                 for (name, anchor) in [("min_inclusive", min), ("max_inclusive", max)] {
                     if let VerticalAnchor::Absolute { absolute } = anchor

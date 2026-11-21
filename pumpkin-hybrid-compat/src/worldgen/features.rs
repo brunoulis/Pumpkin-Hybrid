@@ -345,7 +345,25 @@ impl<'de> Deserialize<'de> for StateProvider {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        if value.get("type").is_some() {
+        if matches!(
+            value.as_str(),
+            Some("minecraft:soil_beneath_tree" | "soil_beneath_tree")
+        ) {
+            Ok(Self::RuleBased {
+                fallback: None,
+                rules: vec![StateRule {
+                    if_true: FeaturePredicate::Not {
+                        predicate: Box::new(FeaturePredicate::MatchingBlockTag {
+                            offset: [0; 3],
+                            tag: "minecraft:cannot_replace_below_tree_trunk".into(),
+                        }),
+                    },
+                    then: Self::Simple {
+                        state: MaterialBlock::Name("minecraft:dirt".into()),
+                    },
+                }],
+            })
+        } else if value.get("type").is_some() {
             Self::deserialize(value).map_err(serde::de::Error::custom)
         } else {
             MaterialBlock::deserialize(value)
@@ -578,7 +596,6 @@ pub(super) fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) ->
                 bounds(&entry.data, field, min, max)?;
             }
         }
-        _ => return Err(format!("{field}: proveedor de enteros fuera del contrato").into()),
     }
     let lower = provider.get_min();
     let upper = provider.get_max();

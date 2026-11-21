@@ -16,8 +16,8 @@ use pumpkin_world::generation::feature::{
             trunk_vine::TrunkVineTreeDecorator,
         },
         foliage::{
-            FoliagePlacer, FoliageType, acacia::AcaciaFoliagePlacer, bush::BushFoliagePlacer,
-            fancy::LargeOakFoliagePlacer, pine::PineFoliagePlacer,
+            FoliagePlacer, FoliageType, acacia::AcaciaFoliagePlacer, blob::BlobFoliagePlacer,
+            bush::BushFoliagePlacer, fancy::LargeOakFoliagePlacer, pine::PineFoliagePlacer,
         },
         root::{
             RootPlacer,
@@ -153,6 +153,9 @@ pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Resu
     let (radius, offset) = definition.foliage_placer.size();
     let foliage = match &definition.foliage_placer {
         FoliageDefinition::Acacia { .. } => FoliageType::Acacia(AcaciaFoliagePlacer),
+        FoliageDefinition::Blob { height, .. } => FoliageType::Blob(BlobFoliagePlacer {
+            height: i32::from(*height),
+        }),
         FoliageDefinition::Bush { height, .. } => FoliageType::Bush(BushFoliagePlacer {
             height: i32::from(*height),
         }),

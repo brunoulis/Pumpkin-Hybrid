@@ -1301,7 +1301,15 @@ Hybrid lee el predicado del suelo, el radio de la copa y los proveedores de bloq
 
 Con la definición roja original de Aria Backrooms 1.1.0 y su bloque de Filament, la definición marrón de Java 26.3 y una colocación espaciada, Fabric y Pumpkin coincidieron en 405 bloques de cada copa y 108 de tallo. Los 27 chunks comparados incluyeron una dimensión de suelo de piedra que el predicado rechazó. Se compararon nombres y propiedades, tratando la orientación predeterminada que Fabric omite en el guardado como `facing=north`, comprobada en Fabric. El guardado de Pumpkin conservó todos los bloques al reabrir con SimpleJoinMessages en caché y sin JVM.
 
-Con la colocación densa original de Aria, el mismo ensayo registró 2.810 bloques de copa roja en Fabric y 2.817 en Pumpkin, con 55 posiciones distintas al cargar un área de 5×5 chunks y medir sus 3×3 centrales. Al reducir el área cargada, Fabric conservó el resultado y Pumpkin cambió 62 posiciones. Queda pendiente reproducir la interacción entre colocaciones de chunks vecinos. El inventario del JAR íntegro supera los hongos y se detiene en `minecraft:blob_foliage_placer` de `the_torment_tree.json`. [JAR y hash](../../worldgen-artifacts.lock)
+Con la colocación densa original de Aria, el mismo ensayo registró 2.810 bloques de copa roja en Fabric y 2.817 en Pumpkin, con 55 posiciones distintas al cargar un área de 5×5 chunks y medir sus 3×3 centrales. Al reducir el área cargada, Fabric conservó el resultado y Pumpkin cambió 62 posiciones. Queda pendiente reproducir la interacción entre colocaciones de chunks vecinos. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Follaje y suelo del árbol de The Torment
+
+El host usa el generador `blob_foliage_placer` de Pumpkin para los árboles declarados en JARs. La referencia vanilla `minecraft:soil_beneath_tree` aplica la regla que sustituye el suelo por tierra según su etiqueta. Las alturas de colocación constantes conservan la secuencia aleatoria al resolverse sin muestreo. [Parche de altura constante](experiments/fabric-constant-placement-height.patch)
+
+Se copiaron intactas la configuración y la colocación de `backrooms:the_torment_tree` de Aria Backrooms 1.1.0 a una dimensión de piedra y se generó un control sin el árbol. Al comparar los 18 chunks centrales con semilla 881, Fabric y Pumpkin coincidieron en las ubicaciones de 452 troncos de roble pálido y 90 bloques de tierra. Tras reabrir con SimpleJoinMessages en caché y sin JVM, Pumpkin conservó esos bloques. En la comparación con Fabric, 1.970 hojas diferían en su estado `distance` y una posición tenía una hoja en Fabric y aire en Pumpkin. En el propio guardado de Pumpkin, 632 estados cambiaron entre ambos arranques, incluida esa posición.
+
+El inventario del JAR íntegro supera el árbol y se detiene en el predicado `minecraft:unobstructed` de `data/backrooms/worldgen/placed_feature/level_8hand.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 

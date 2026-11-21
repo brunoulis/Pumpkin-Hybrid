@@ -102,6 +102,15 @@ impl TrunkDefinition {
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum FoliageDefinition {
     #[serde(
+        rename = "minecraft:blob_foliage_placer",
+        alias = "blob_foliage_placer"
+    )]
+    Blob {
+        radius: IntProvider,
+        offset: IntProvider,
+        height: u8,
+    },
+    #[serde(
         rename = "minecraft:bush_foliage_placer",
         alias = "bush_foliage_placer"
     )]
@@ -141,7 +150,8 @@ pub enum FoliageDefinition {
 impl FoliageDefinition {
     pub fn size(&self) -> (&IntProvider, &IntProvider) {
         match self {
-            Self::Bush { radius, offset, .. }
+            Self::Blob { radius, offset, .. }
+            | Self::Bush { radius, offset, .. }
             | Self::Fancy { radius, offset, .. }
             | Self::Pine { radius, offset, .. }
             | Self::Acacia { radius, offset } => (radius, offset),
@@ -307,6 +317,9 @@ impl TreeDefinition {
         bounds(offset, "offset", 0, 16)?;
         match &self.foliage_placer {
             FoliageDefinition::Pine { height, .. } => bounds(height, "height", 0, 24)?,
+            FoliageDefinition::Blob { height, .. } if *height > 16 => {
+                return Err("tree: height de blob_foliage_placer supera 16".into());
+            }
             FoliageDefinition::Fancy { height, .. } if *height > 16 => {
                 return Err("tree: height del follaje fancy supera 16".into());
             }
@@ -423,6 +436,25 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(foliage.size().0.get_max(), 2);
+    }
+
+    #[test]
+    fn reads_blob_foliage_with_the_vanilla_soil_provider() {
+        let mut tree: TreeDefinition = serde_json::from_value(json!({
+            "trunk_provider":{"id":"minecraft:pale_oak_log"},
+            "trunk_placer":{"type":"minecraft:straight_trunk_placer","base_height":4,"height_rand_a":2,"height_rand_b":0},
+            "foliage_provider":{"id":"minecraft:oak_leaves"},
+            "foliage_placer":{"type":"minecraft:blob_foliage_placer","radius":2,"offset":0,"height":3},
+            "minimum_size":{"type":"minecraft:two_layers_feature_size"},
+            "ignore_vines":true,"decorators":[],
+            "below_trunk_provider":"minecraft:soil_beneath_tree"
+        })).unwrap();
+        tree.validate().unwrap();
+        let provider = &tree.below_trunk_provider;
+        assert!(
+            matches!(provider, StateProvider::RuleBased { fallback: None, rules }
+            if matches!(rules.as_slice(), [rule] if matches!(rule.if_true, super::super::FeaturePredicate::Not { .. })))
+        );
     }
 
     #[test]

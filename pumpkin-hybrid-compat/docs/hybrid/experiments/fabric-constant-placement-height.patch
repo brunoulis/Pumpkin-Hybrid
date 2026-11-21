@@ -1,0 +1,19 @@
+diff --git a/crates/pumpkin-world/src/generation/height_provider.rs b/crates/pumpkin-world/src/generation/height_provider.rs
+--- a/crates/pumpkin-world/src/generation/height_provider.rs
++++ b/crates/pumpkin-world/src/generation/height_provider.rs
+@@ -7,6 +7,7 @@
+ use tracing::warn;
+
+ pub enum HeightProvider {
++    Constant(YOffset),
+     BiasedToBottom(BiasedToBottomHeightProvider),
+     Uniform(UniformHeightProvider),
+     Trapezoid(TrapezoidHeightProvider),
+@@ -16,6 +17,7 @@
+ impl HeightProvider {
+     pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+         match self {
++            Self::Constant(anchor) => anchor.get_y(i16::from(min_y), height),
+             Self::BiasedToBottom(provider) => provider.get(random, min_y, height),
+             Self::Uniform(provider) => provider.get(random, min_y, height),
+             Self::Trapezoid(provider) => provider.get(random, min_y, height),
