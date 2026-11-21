@@ -10,7 +10,7 @@ use pumpkin_hybrid_compat::{
     worldgen::{
         jigsaw_resources::{
             FabricProcessor, FabricProcessorList, FabricTemplatePool, PoolElement as Definition,
-            ProcessorPredicate, Projection, TemplateElement,
+            ProcessorListSource, ProcessorPredicate, Projection, TemplateElement,
         },
         jigsaw_structure::LiquidSettings,
     },
@@ -34,25 +34,7 @@ pub(super) fn processors(
     let mut lists = HashMap::new();
     for (jar, definitions) in jars {
         for (id, definition) in definitions {
-            let list = definition
-                .processors
-                .into_iter()
-                .map(|FabricProcessor::Rule { rules, .. }| {
-                    let rules = rules
-                        .into_iter()
-                        .map(|rule| {
-                            Ok(ProcessorRule {
-                                input_predicate: predicate(rule.input_predicate)?,
-                                location_predicate: predicate(rule.location_predicate)?,
-                                position_predicate: PosRuleTest::AlwaysTrue,
-                                output_state: super::material::block_state(rule.output_state)?,
-                                block_entity_modifier: None,
-                            })
-                        })
-                        .collect::<Result<_>>()?;
-                    Ok(StructureProcessor::Rule(rules))
-                })
-                .collect::<Result<Arc<[_]>>>()
+            let list = compile_processors(definition)
                 .map_err(|error| format!("{}: processor_list {id}: {error}", jar.display()))?;
             if lists.insert(id.clone(), list).is_some() {
                 return Err(format!("{}: processor_list {id} duplicada", jar.display()).into());
@@ -60,6 +42,28 @@ pub(super) fn processors(
         }
     }
     Ok(lists)
+}
+
+fn compile_processors(definition: FabricProcessorList) -> Result<Arc<[StructureProcessor]>> {
+    definition
+        .processors
+        .into_iter()
+        .map(|FabricProcessor::Rule { rules, .. }| {
+            let rules = rules
+                .into_iter()
+                .map(|rule| {
+                    Ok(ProcessorRule {
+                        input_predicate: predicate(rule.input_predicate)?,
+                        location_predicate: predicate(rule.location_predicate)?,
+                        position_predicate: PosRuleTest::AlwaysTrue,
+                        output_state: super::material::block_state(rule.output_state)?,
+                        block_entity_modifier: None,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            Ok(StructureProcessor::Rule(rules))
+        })
+        .collect::<Result<Arc<[_]>>>()
 }
 
 fn predicate(definition: ProcessorPredicate) -> Result<RuleTest> {
@@ -140,16 +144,20 @@ fn single(
     {
         return Err(format!("structure_template {} desconocida", element.location).into());
     }
-    if !processors.contains_key(&element.processors)
-        && StaticProcessorList::get(&element.processors).is_none()
-    {
-        return Err(format!("processor_list {} desconocida", element.processors).into());
-    }
+    let processors = match element.processors {
+        ProcessorListSource::Named(name) => {
+            if !processors.contains_key(&name) && StaticProcessorList::get(&name).is_none() {
+                return Err(format!("processor_list {name} desconocida").into());
+            }
+            ProcessorListRef::Named(name)
+        }
+        ProcessorListSource::Inline(list) => ProcessorListRef::Inline(compile_processors(list)?),
+    };
     Ok((
         PoolElementKind::Single {
             template: element.location,
             resolved_template: None,
-            processors: ProcessorListRef::Named(element.processors),
+            processors,
             legacy,
             liquid_override: element
                 .override_liquid_settings

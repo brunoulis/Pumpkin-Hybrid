@@ -1333,7 +1333,13 @@ El lector acepta un límite común o un objeto con límites independientes. Cuan
 
 Con semilla 881, se usó una estructura de ensayo con una pieza central de oro, una extensión horizontal de esmeralda y una extensión vertical de diamante. Un límite común de dos bloques descartó ambas extensiones. Con un solo eje ampliado a ocho bloques apareció únicamente su extensión. Al omitir el límite vertical y ampliar el horizontal aparecieron ambas. Fabric y Pumpkin coincidieron en los estados y las coordenadas de los cuatro casos. Pumpkin conservó los bloques al reabrir con SimpleJoinMessages en caché y sin JVM.
 
-El inventario del JAR íntegro supera `max_distance_from_center` de `level_7.7.json` y se detiene en el campo `processors` del pool `agoraphobia`, que usa una lista inline. [JAR y hash](../../worldgen-artifacts.lock)
+### Listas de procesadores dentro de un pool jigsaw
+
+Los elementos simples y de legado aceptan el ID de una lista registrada, una matriz de procesadores o un objeto con el campo `processors`. Las formas inline se validan y compilan con el mismo código que las listas registradas. [Parche del host aislado](experiments/fabric-inline-jigsaw-processors.patch)
+
+El control usó la lista vacía del pool `agoraphobia` y conservó un bloque de oro en cuatro posiciones. Los otros casos aplicaron dos reglas consecutivas, primero de oro a esmeralda y después de esmeralda a diamante. Fabric y Pumpkin devolvieron los mismos cuatro bloques de diamante para cada una de las tres formas de declarar la lista. Los estados y las posiciones se conservaron al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM.
+
+El inventario del JAR íntegro supera la lista inline vacía y se detiene en el procesador `minecraft:gravity` de `data/backrooms/worldgen/template_pool/level_7.7.json`. El pool también contiene reglas `height_match` que dependen de la altura resultante. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 

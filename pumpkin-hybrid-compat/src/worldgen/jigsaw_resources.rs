@@ -4,9 +4,41 @@ use super::{MaterialBlock, density::resource_id, jigsaw_structure::LiquidSetting
 use crate::Result;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct FabricProcessorList {
     pub processors: Vec<FabricProcessor>,
+}
+
+impl<'de> Deserialize<'de> for FabricProcessorList {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.is_array() {
+            Vec::deserialize(value).map(|processors| Self { processors })
+        } else {
+            Self::deserialize(value)
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+pub enum ProcessorListSource {
+    Named(String),
+    Inline(FabricProcessorList),
+}
+
+impl<'de> Deserialize<'de> for ProcessorListSource {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(name) => Ok(Self::Named(name)),
+            value => serde_json::from_value(value)
+                .map(Self::Inline)
+                .map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -111,7 +143,7 @@ pub enum PoolElement {
 pub struct TemplateElement {
     pub projection: Projection,
     pub location: String,
-    pub processors: String,
+    pub processors: ProcessorListSource,
     pub override_liquid_settings: Option<LiquidSettings>,
 }
 
@@ -135,7 +167,10 @@ impl FabricTemplatePool {
                 &mut weighted.element
             {
                 element.location = resource_id(&element.location)?;
-                element.processors = resource_id(&element.processors)?;
+                match &mut element.processors {
+                    ProcessorListSource::Named(name) => *name = resource_id(name)?,
+                    ProcessorListSource::Inline(list) => list.validate()?,
+                }
             }
         }
         if total > i32::MAX as u64 {
@@ -151,7 +186,9 @@ impl FabricTemplatePool {
                 &weighted.element
             {
                 visit("structure_template", &element.location);
-                visit("processor_list", &element.processors);
+                if let ProcessorListSource::Named(name) = &element.processors {
+                    visit("processor_list", name);
+                }
             }
         }
     }
@@ -161,6 +198,38 @@ impl FabricTemplatePool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_inline_processor_lists_in_both_fabric_forms() {
+        for processors in [
+            json!([]),
+            json!({"processors":[{
+                "processor_type":"minecraft:rule",
+                "rules":[{
+                    "input_predicate":{"predicate_type":"minecraft:block_match","block":"gold_block"},
+                    "location_predicate":{"predicate_type":"minecraft:always_true"},
+                    "output_state":{"id":"minecraft:diamond_block"}
+                }]
+            }]}),
+        ] {
+            let mut pool = serde_json::from_value::<FabricTemplatePool>(json!({
+                "fallback":"minecraft:empty",
+                "elements":[{"weight":1,"element":{
+                    "element_type":"minecraft:single_pool_element",
+                    "location":"example:piece","projection":"rigid","processors":processors
+                }}]
+            }))
+            .unwrap();
+            pool.validate().unwrap();
+            let mut processor_refs = Vec::new();
+            pool.visit_references(&mut |kind, id| {
+                if kind == "processor_list" {
+                    processor_refs.push(id.to_owned());
+                }
+            });
+            assert!(processor_refs.is_empty());
+        }
+    }
 
     #[test]
     fn reads_liquid_overrides_for_both_single_pool_elements() {

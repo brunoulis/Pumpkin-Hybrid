@@ -71,6 +71,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - La estructura `deepfallow_corsairs` colocó las piezas del pool de ensayo a la misma altura en Fabric y Pumpkin, con dos niveles del mar distintos. El ancla relativa también se verificó en la colocación de bloques y las reglas de superficie. [Prueba de altura](AOT.md#alturas-relativas-al-nivel-del-mar)
 - Una prueba diferencial confirmó que las estructuras jigsaw se colocan en el paso declarado. El orden observado frente a una decoración coincidió con Fabric y el terreno se conservó al reabrir Pumpkin sin JVM. [Prueba de orden](AOT.md#orden-de-generación-de-estructuras-jigsaw)
 - Los límites jigsaw horizontal y vertical conservaron las mismas piezas en Fabric y Pumpkin en cuatro casos. La partida se reabrió sin JVM. [Prueba de expansión](AOT.md#límites-horizontal-y-vertical-de-estructuras-jigsaw)
+- Las dos formas de declarar listas inline y la forma por referencia conservaron el mismo orden de procesadores en Fabric y Pumpkin. Se comprobó también una lista vacía de Aria. [Prueba de procesadores](AOT.md#listas-de-procesadores-dentro-de-un-pool-jigsaw)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -81,7 +82,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** El inventario del JAR íntegro supera los límites jigsaw y se detiene en la lista inline de `processors` del pool `agoraphobia`. Importar las listas inline con las mismas reglas y orden que las listas por referencia. Quedan también la plantilla de la mano con escaleras y losas que admiten agua, la paridad de colocación entre chunks y del follaje, los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
+**Siguiente contrato de implementación.** El inventario del JAR íntegro supera las listas inline vacías y se detiene en `minecraft:gravity` del pool `level_7.7`. Aplicar el mapa de alturas y comprobar que `height_match` evalúa la posición después de los procesadores anteriores. Quedan también la plantilla de la mano con escaleras y losas que admiten agua, la paridad de colocación entre chunks y del follaje, los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 

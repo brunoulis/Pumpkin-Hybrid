@@ -1,0 +1,61 @@
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -5,7 +5,8 @@
+     StructureGenerator, StructureGeneratorContext, StructurePieceBase, StructurePosition,
+ };
+ use crate::generation::structure::template::{
+-    BlockMirror, BlockPlacer, BlockRotation, PaletteEntry, StructureTemplate,
++    BlockMirror, BlockPlacer, BlockRotation, PaletteEntry, StructureProcessor, StructureTemplate,
++    processor::load_processor_list,
+ };
+ use pumpkin_util::math::block_box::BlockBox;
+ use pumpkin_util::math::position::BlockPos;
+@@ -104,8 +105,19 @@
+ #[derive(Clone, Default)]
+ pub enum ProcessorListRef {
+     Named(String),
++    Inline(Arc<[StructureProcessor]>),
+     #[default]
+     Empty,
++}
++
++impl ProcessorListRef {
++    fn resolve(&self) -> Arc<[StructureProcessor]> {
++        match self {
++            Self::Named(name) => load_processor_list(name),
++            Self::Inline(list) => Arc::clone(list),
++            Self::Empty => Arc::from([]),
++        }
++    }
+ }
+
+ #[derive(Deserialize)]
+@@ -873,12 +885,7 @@
+                     origin.y,
+                     origin.z + corner.1.min(0),
+                 );
+-                let processors = match processor_list {
+-                    ProcessorListRef::Named(name) => {
+-                        crate::generation::structure::template::processor::load_processor_list(name)
+-                    }
+-                    ProcessorListRef::Empty => Arc::from([]),
+-                };
++                let processors = processor_list.resolve();
+                 crate::generation::structure::template::place_template(
+                     chunk,
+                     &template,
+@@ -936,12 +943,7 @@
+                 origin.y,
+                 origin.z + corner.1.min(0),
+             );
+-            let processors = match processor_list {
+-                ProcessorListRef::Named(name) => {
+-                    crate::generation::structure::template::processor::load_processor_list(name)
+-                }
+-                ProcessorListRef::Empty => Arc::from([]),
+-            };
++            let processors = processor_list.resolve();
+             crate::generation::structure::template::place_template_with_options(
+                 placer,
+                 &template,
