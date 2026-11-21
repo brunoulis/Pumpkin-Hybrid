@@ -23,13 +23,15 @@ use pumpkin_util::{
 pub(super) struct Visuals {
     pub state: BlockStateId,
     pub display: Arc<ItemDisplayEntity>,
-    pub hitbox: Arc<InteractionEntity>,
+    pub hitbox: Option<Arc<InteractionEntity>>,
 }
 
 impl Visuals {
     pub fn remove(self, world: &World) {
         world.remove_entity(self.display.as_ref());
-        world.remove_entity(self.hitbox.as_ref());
+        if let Some(hitbox) = self.hitbox {
+            world.remove_entity(hitbox.as_ref());
+        }
     }
 
     pub fn spawn(
@@ -63,7 +65,14 @@ impl Visuals {
             _ => 180.0,
         };
         let center = position.to_centered_f64();
-        let [display_width, display_height] = definition.size.unwrap_or([1.0, 1.0]);
+        let footprint = definition
+            .footprint
+            .as_ref()
+            .and_then(|shape| super::filament_footprint::Part::new(shape, position, state));
+        let [display_width, display_height] = footprint.as_ref().map_or_else(
+            || definition.size.unwrap_or([1.0, 1.0]),
+            super::filament_footprint::Part::visual_dimensions,
+        );
         let ceiling = direction.y < 0.0;
         let [width, height] = definition
             .size
@@ -115,6 +124,14 @@ impl Visuals {
                     .display
                     .set_left_rotation([x_rotation, 0.0, 0.0, FRAC_1_SQRT_2]);
             }
+        }
+        world.spawn_entity_non_save(display.clone());
+        if footprint.is_some() {
+            return Self {
+                state,
+                display,
+                hitbox: None,
+            };
         }
         let hitbox_offset = if wall {
             let offset = f64::from(width - 1.0) * 0.5;
@@ -176,6 +193,7 @@ impl Visuals {
                     super::filament_containers::use_at(
                         player,
                         position,
+                        position,
                         block,
                         allow_adventure_mode,
                     )
@@ -188,12 +206,11 @@ impl Visuals {
         hitbox.entity.save_to_chunk.store(false, Relaxed);
         hitbox.set_width(width);
         hitbox.set_height(height);
-        world.spawn_entity_non_save(display.clone());
         world.spawn_entity_non_save(hitbox.clone());
         Self {
             state,
             display,
-            hitbox,
+            hitbox: Some(hitbox),
         }
     }
 }

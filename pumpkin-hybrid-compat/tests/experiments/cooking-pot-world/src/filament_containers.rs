@@ -47,6 +47,7 @@ pub(super) fn register(
 pub(super) fn use_at(
     player: &Player,
     position: BlockPos,
+    inventory_position: BlockPos,
     expected: &'static Block,
     allow_adventure_mode: bool,
 ) -> bool {
@@ -60,7 +61,7 @@ pub(super) fn use_at(
         return false;
     }
     world
-        .get_block_entity(&position)
+        .get_block_entity(&inventory_position)
         .is_some_and(|entity| entity.on_use(player))
 }
 
