@@ -775,7 +775,10 @@ async fn run() -> Result<()> {
         mining_portals::register(jar)?;
     }
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
-    let client_states = filament_blocks::register(filament_jars)?;
+    let filament = filament_blocks::register(filament_jars)?;
+    if !filament.items.is_empty() {
+        pumpkin_data::client_items::install(filament.items)?;
+    }
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
@@ -834,8 +837,8 @@ async fn run() -> Result<()> {
     }
     advancements::install(advancement_jars)?;
     Block::freeze_dynamic_registry();
-    if !client_states.is_empty() {
-        pumpkin_data::client_states::install(client_states)?;
+    if !filament.states.is_empty() {
+        pumpkin_data::client_states::install(filament.states)?;
     }
     let _world_lock = serve::prepare_world(
         &config.basic,

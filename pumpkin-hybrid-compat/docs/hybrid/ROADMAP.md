@@ -33,6 +33,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 ### Avances parciales de Aria Backrooms
 
 - El host de `feature/compat-runtime` registra los 47 bloques completos de Filament. Fabric y Pumpkin coincidieron en los seis estados de bloque del cliente, los predicados entre JAR y la función original del coste de reparación en el mismo ensayo, también tras reiniciar. Pumpkin ejecutó SimpleJoinMessages sin JVM. [Prueba combinada](AOT.md#filament-predicados-y-modificadores-en-la-misma-instancia)
+- Los ítems de los 47 bloques completos de Filament se registran sin JVM. El cliente recibió el mismo `minecraft:paper` con `item_model`, nombre y `$polymer:stack` que con Fabric y Polymer, también tras reiniciar. [Pruebas](AOT.md#ítems-de-bloque-de-filament-en-el-cliente)
 - El lector admite 76 de los 78 predicados originales de Aria Backrooms. Quedan dos filtros `looking_at`. El inventario del JAR íntegro llega a `data/backrooms/filament/block/bars.json`, donde requiere `filament:area_execute`.
 
 ### Hitos de Aria Backrooms pendientes
@@ -44,7 +45,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Registrar los ítems de bloque de Filament. El adaptador debe leer sus definiciones, conservar sus IDs en el inventario y enviar al cliente `minecraft:paper` con `item_model` y nombre, tal como hace la referencia.
+**Siguiente contrato de implementación.** Portar las listas de estados de Polymer para enredaderas, hojas y barrotes y registrar esos bloques de Filament con sus ítems. Después, implementar `filament:area_execute`, que el inventario del JAR íntegro exige en `data/backrooms/filament/block/bars.json`.
 
 ## 0. Evidencia y diseño
 

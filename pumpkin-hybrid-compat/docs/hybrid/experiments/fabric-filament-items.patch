@@ -1,0 +1,291 @@
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -30,6 +30,9 @@
+
+ #[cfg(feature = "item")]
+ pub mod item_stack;
++
++#[cfg(all(feature = "item", feature = "data_component"))]
++pub mod client_items;
+
+ #[cfg(feature = "packet")]
+ #[rustfmt::skip]
+diff --git a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
+--- a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
++++ b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
+@@ -40,6 +40,11 @@
+     version: JavaMinecraftVersion,
+     write: &mut impl NetworkWriteExt,
+ ) -> Result<(), WritingError> {
++    // Registered items travel as the generated item clients know.
++    let projected = pumpkin_data::client_items::project(stack);
++    let (stack, item_id) = projected
++        .as_ref()
++        .map_or((stack, item_id), |client| (client, client.item.id));
+     if version >= JavaMinecraftVersion::V_1_20_5 {
+         if stack.is_empty() {
+             write.put_var_int(&VarInt(0))
+@@ -105,6 +110,11 @@
+     version: JavaMinecraftVersion,
+     write: &mut impl NetworkWriteExt,
+ ) -> Result<(), WritingError> {
++    // Registered items travel as the generated item clients know.
++    let projected = pumpkin_data::client_items::project(stack);
++    let (stack, item_id) = projected
++        .as_ref()
++        .map_or((stack, item_id), |client| (client, client.item.id));
+     if version >= JavaMinecraftVersion::V_1_20_5 {
+         if stack.is_empty() {
+             write.put_var_int(&VarInt(0))
+@@ -144,6 +154,11 @@
+     _version: JavaMinecraftVersion,
+     write: &mut impl NetworkWriteExt,
+ ) -> Result<(), WritingError> {
++    // Registered items travel as the generated item clients know.
++    let projected = pumpkin_data::client_items::project(stack);
++    let (stack, item_id) = projected
++        .as_ref()
++        .map_or((stack, item_id), |client| (client, client.item.id));
+     let component_count = stack
+         .patch
+         .iter()
+@@ -297,13 +312,14 @@
+             .try_into()
+             .map_err(|_| ReadingError::Message("Invalid item id!".into()))?;
+
+-        Ok(ItemStackSerializer(Cow::Owned(
+-            ItemStack::new_with_component(
+-                item_count.0 as u8,
+-                Item::from_id(item_id_u16).unwrap_or(&Item::AIR),
+-                patch,
+-            ),
+-        )))
++        let stack = ItemStack::new_with_component(
++            item_count.0 as u8,
++            Item::from_id(item_id_u16).unwrap_or(&Item::AIR),
++            patch,
++        );
++        // A projected stack sent back, as in creative mode, means the registered item.
++        let stack = pumpkin_data::client_items::restore(&stack).unwrap_or(stack);
++        Ok(ItemStackSerializer(Cow::Owned(stack)))
+     }
+
+     pub fn read_with_version(
+@@ -741,6 +757,8 @@
+
+     #[must_use]
+     pub fn hash_equals(&self, other: &ItemStack) -> bool {
++        let projected = pumpkin_data::client_items::project(other);
++        let other = projected.as_ref().unwrap_or(other);
+         if let Some(hash) = &self.0 {
+             if hash.item_id != other.item.id.into() || hash.count != other.item_count.into() {
+                 return false;
+diff --git a/crates/pumpkin-data/src/client_items.rs b/crates/pumpkin-data/src/client_items.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/src/client_items.rs
+@@ -0,0 +1,203 @@
++//! Generated items that clients see in place of registered ones, as Polymer sends them.
++//!
++//! The client receives the generated item with the registered item's model and name, and the
++//! original stack in `custom_data` under `$polymer:stack`. A stack the client sends back in that
++//! form, as in creative mode, is restored to the registered item.
++
++use std::borrow::Cow;
++use std::collections::HashMap;
++use std::sync::OnceLock;
++
++use pumpkin_nbt::compound::NbtCompound;
++
++use crate::data_component::DataComponent;
++use crate::data_component_impl::{
++    CustomDataImpl, DataComponentImpl, EnchantmentGlintOverrideImpl, ItemModelImpl, ItemNameImpl,
++    TooltipDisplayImpl, UseCooldownImpl,
++};
++use crate::item::Item;
++use crate::item_stack::ItemStack;
++
++const STACK_KEY: &str = "$polymer:stack";
++
++/// How clients see a registered item.
++#[derive(Debug, Clone)]
++pub struct ClientItem {
++    /// The generated item clients receive.
++    pub item: &'static Item,
++    /// The `item_model` clients render.
++    pub model: String,
++    /// The translation key of the item name.
++    pub name: String,
++}
++
++static PROJECTION: OnceLock<HashMap<u16, ClientItem>> = OnceLock::new();
++
++/// Sets how clients see registered items, by registered item id. Call it once.
++pub fn install(items: impl IntoIterator<Item = (u16, ClientItem)>) -> Result<(), String> {
++    let mut map = HashMap::new();
++    for (id, client) in items {
++        if Item::from_id(id).is_none_or(|item| !item.is_dynamic()) {
++            return Err(format!("item {id} is not a registered item"));
++        }
++        if client.item.is_dynamic() {
++            return Err(format!(
++                "{} is not a generated item",
++                client.item.registry_key
++            ));
++        }
++        if map.insert(id, client).is_some() {
++            return Err(format!("item {id} is mapped twice"));
++        }
++    }
++    PROJECTION
++        .set(map)
++        .map_err(|_| "client items already installed".to_owned())
++}
++
++/// The original stack in vanilla `ItemStack.CODEC` form: components only when patched.
++fn original(stack: &ItemStack) -> Option<NbtCompound> {
++    let mut nbt = stack.to_nbt()?;
++    if nbt
++        .get_compound("components")
++        .is_some_and(|components| components.child_tags.is_empty())
++    {
++        nbt.child_tags.retain(|name, _| &**name != "components");
++    }
++    Some(nbt)
++}
++
++/// The stack clients receive in place of `stack`, `None` when it is sent unchanged.
++#[must_use]
++pub fn project(stack: &ItemStack) -> Option<ItemStack> {
++    if stack.is_empty() {
++        return None;
++    }
++    let client = PROJECTION.get()?.get(&stack.item.id)?;
++    let mut data = NbtCompound::new();
++    data.put_compound(STACK_KEY, original(stack)?);
++    let key = stack.item.resource_location().into_owned();
++    // `PolymerItemUtils::createItemStack` for a stack without its own components.
++    let patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> = vec![
++        (
++            DataComponent::ItemModel,
++            Some(
++                ItemModelImpl {
++                    id: Cow::Owned(client.model.clone()),
++                }
++                .to_dyn(),
++            ),
++        ),
++        (
++            DataComponent::UseCooldown,
++            Some(UseCooldownImpl::new(1.0e-5, Some(key)).to_dyn()),
++        ),
++        (
++            DataComponent::EnchantmentGlintOverride,
++            Some(EnchantmentGlintOverrideImpl { glint: false }.to_dyn()),
++        ),
++        (
++            DataComponent::ItemName,
++            Some(
++                ItemNameImpl {
++                    name: Cow::Owned(client.name.clone()),
++                    component: None,
++                }
++                .to_dyn(),
++            ),
++        ),
++        (
++            DataComponent::CustomData,
++            Some(CustomDataImpl::new(data).to_dyn()),
++        ),
++        (
++            DataComponent::TooltipDisplay,
++            Some(
++                TooltipDisplayImpl {
++                    hide_tooltip: false,
++                    hidden_components: Cow::Borrowed(&[
++                        DataComponent::Enchantments,
++                        DataComponent::AttributeModifiers,
++                    ]),
++                }
++                .to_dyn(),
++            ),
++        ),
++    ];
++    let mut out = ItemStack::new(stack.item_count, client.item);
++    out.patch = patch;
++    Some(out)
++}
++
++/// The registered stack a client meant when it sends a projected stack back.
++#[must_use]
++pub fn restore(stack: &ItemStack) -> Option<ItemStack> {
++    let projection = PROJECTION.get()?;
++    let (_, data) = stack
++        .patch
++        .iter()
++        .find(|(id, _)| *id == DataComponent::CustomData)?;
++    let data = data.as_ref()?.as_any().downcast_ref::<CustomDataImpl>()?;
++    let original = data.data.get_compound(STACK_KEY)?;
++    let mut restored = ItemStack::read_item_stack(original)?;
++    if projection.get(&restored.item.id)?.item != stack.item {
++        return None;
++    }
++    restored.item_count = stack.item_count;
++    Some(restored)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::item_registry::ItemRegistration;
++
++    #[test]
++    fn projects_registered_stacks_and_restores_them() {
++        let gem = Item::register_dynamic(ItemRegistration {
++            key: "test_client_items:gem".to_owned(),
++            components: Vec::new(),
++            max_stack_size: Some(64),
++        })
++        .unwrap();
++        install([(
++            gem.id,
++            ClientItem {
++                item: &Item::PAPER,
++                model: "test_client_items:gem".to_owned(),
++                name: "item.test_client_items.gem".to_owned(),
++            },
++        )])
++        .unwrap();
++        assert!(project(&ItemStack::new(3, &Item::STONE)).is_none());
++
++        let projected = project(&ItemStack::new(3, gem)).unwrap();
++        assert_eq!(projected.item, &Item::PAPER);
++        assert_eq!(projected.item_count, 3);
++        let ids: Vec<_> = projected.patch.iter().map(|(id, _)| *id).collect();
++        assert_eq!(
++            ids,
++            [
++                DataComponent::ItemModel,
++                DataComponent::UseCooldown,
++                DataComponent::EnchantmentGlintOverride,
++                DataComponent::ItemName,
++                DataComponent::CustomData,
++                DataComponent::TooltipDisplay,
++            ]
++        );
++        let data = projected.patch[4].1.as_ref().unwrap();
++        let data = data.as_any().downcast_ref::<CustomDataImpl>().unwrap();
++        let original = data.data.get_compound(STACK_KEY).unwrap();
++        assert_eq!(original.get_string("id"), Some("test_client_items:gem"));
++        assert_eq!(original.get_numeric_int("count"), Some(3));
++        assert!(original.get_compound("components").is_none());
++
++        let mut returned = projected;
++        returned.item_count = 2;
++        let restored = restore(&returned).unwrap();
++        assert_eq!(restored.item, gem);
++        assert_eq!(restored.item_count, 2);
++        assert!(restore(&ItemStack::new(1, &Item::PAPER)).is_none());
++    }
++}
