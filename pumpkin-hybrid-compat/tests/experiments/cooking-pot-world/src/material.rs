@@ -13,12 +13,11 @@ use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
         CompiledMaterial, MaterialBlock, MaterialCondition as Condition, MaterialRule as Rule,
-        SurfaceType, VerticalAnchor,
+        SurfaceType,
     },
 };
 use pumpkin_util::{
     math::vertical_surface_type::VerticalSurfaceType,
-    y_offset::{AboveBottom, Absolute, BelowTop, YOffset},
 };
 use pumpkin_world::generation::generator::SurfaceRules;
 use std::collections::BTreeMap;
@@ -165,8 +164,8 @@ fn lower_condition(
             MaterialCondition::VerticalGradient(VerticalGradientMaterialCondition {
                 random_lo: u64::from_be_bytes(hash[0..8].try_into().expect("MD5 first half")),
                 random_hi: u64::from_be_bytes(hash[8..16].try_into().expect("MD5 second half")),
-                true_at_and_below: vertical_anchor(true_at_and_below),
-                false_at_and_above: vertical_anchor(false_at_and_above),
+                true_at_and_below: true_at_and_below.into(),
+                false_at_and_above: false_at_and_above.into(),
             })
         }
         Condition::Biome { biome_is } => MaterialCondition::Biome(BiomeMaterialCondition {
@@ -203,7 +202,7 @@ fn lower_condition(
             surface_depth_multiplier,
             add_stone_depth,
         } => MaterialCondition::YAbove(AboveYMaterialCondition {
-            anchor: vertical_anchor(anchor),
+            anchor: anchor.into(),
             surface_depth_multiplier,
             add_stone_depth,
         }),
@@ -232,16 +231,6 @@ fn lower_condition(
             },
         }),
     })
-}
-
-fn vertical_anchor(anchor: VerticalAnchor) -> YOffset {
-    match anchor {
-        VerticalAnchor::Absolute { absolute } => YOffset::Absolute(Absolute { absolute }),
-        VerticalAnchor::AboveBottom { above_bottom } => {
-            YOffset::AboveBottom(AboveBottom { above_bottom })
-        }
-        VerticalAnchor::BelowTop { below_top } => YOffset::BelowTop(BelowTop { below_top }),
-    }
 }
 
 pub(super) fn block_state(source: MaterialBlock) -> Result<&'static BlockState> {

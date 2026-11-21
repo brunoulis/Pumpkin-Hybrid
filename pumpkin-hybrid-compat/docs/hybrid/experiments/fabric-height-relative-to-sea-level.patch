@@ -1,0 +1,327 @@
+diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-data/src/generated/structures.rs
+--- a/crates/pumpkin-data/src/generated/structures.rs
++++ b/crates/pumpkin-data/src/generated/structures.rs
+@@ -347,17 +347,19 @@
+ }
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum HeightProvider {
++    Constant(YOffset),
+     Uniform(UniformHeightProvider),
+     Trapezoid(TrapezoidHeightProvider),
+     VeryBiasedToBottom(VeryBiasedToBottomHeightProvider),
+ }
+ impl HeightProvider {
+     #[must_use]
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16, sea_level: i32) -> i32 {
+         match self {
+-            Self::Uniform(provider) => provider.get(random, min_y, height),
+-            Self::Trapezoid(provider) => provider.get(random, min_y, height),
+-            Self::VeryBiasedToBottom(provider) => provider.get(random, min_y, height),
++            Self::Constant(anchor) => anchor.resolve_y(min_y, height, sea_level),
++            Self::Uniform(provider) => provider.get(random, min_y, height, sea_level),
++            Self::Trapezoid(provider) => provider.get(random, min_y, height, sea_level),
++            Self::VeryBiasedToBottom(provider) => provider.get(random, min_y, height, sea_level),
+         }
+     }
+ }
+@@ -368,9 +370,9 @@
+ }
+ impl UniformHeightProvider {
+     #[must_use]
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+-        let min = self.min_inclusive.get_y(min_y as i16, height);
+-        let max = self.max_inclusive.get_y(min_y as i16, height);
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16, sea_level: i32) -> i32 {
++        let min = self.min_inclusive.resolve_y(min_y, height, sea_level);
++        let max = self.max_inclusive.resolve_y(min_y, height, sea_level);
+         if min >= max {
+             min
+         } else {
+@@ -386,10 +388,10 @@
+ }
+ impl TrapezoidHeightProvider {
+     #[must_use]
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16, sea_level: i32) -> i32 {
+         let plateau = self.plateau.unwrap_or(0);
+-        let i = self.min_inclusive.get_y(min_y as i16, height);
+-        let j = self.max_inclusive.get_y(min_y as i16, height);
++        let i = self.min_inclusive.resolve_y(min_y, height, sea_level);
++        let j = self.max_inclusive.resolve_y(min_y, height, sea_level);
+         if i >= j {
+             return i;
+         }
+@@ -410,9 +412,9 @@
+ }
+ impl VeryBiasedToBottomHeightProvider {
+     #[must_use]
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+-        let min = self.min_inclusive.get_y(min_y as i16, height);
+-        let max = self.max_inclusive.get_y(min_y as i16, height);
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16, sea_level: i32) -> i32 {
++        let min = self.min_inclusive.resolve_y(min_y, height, sea_level);
++        let max = self.max_inclusive.resolve_y(min_y, height, sea_level);
+         let inner = self.inner.map_or(1, std::num::NonZero::get) as i32;
+         if max - min - inner + 1 <= 0 {
+             return min;
+diff --git a/crates/pumpkin-world/src/generation/carver/cave.rs b/crates/pumpkin-world/src/generation/carver/cave.rs
+--- a/crates/pumpkin-world/src/generation/carver/cave.rs
++++ b/crates/pumpkin-world/src/generation/carver/cave.rs
+@@ -278,7 +278,7 @@
+             max_inclusive: *max_inclusive,
+             inner: *inner,
+         }
+-        .get(random, min_y, height),
++        .get(random, min_y, height, 63),
+         HeightProvider::Uniform(p) => {
+             let min = p.min_inclusive.get_y(min_y as i16, height);
+             let max = p.max_inclusive.get_y(min_y as i16, height);
+diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+@@ -256,7 +256,9 @@
+             Self::CountOnEveryLayer(modifier) => modifier.get_positions(random, chunk, pos),
+             Self::EnvironmentScan(modifier) => modifier.get_positions(chunk, block_registry, pos),
+             Self::Heightmap(modifier) => modifier.get_positions(chunk, min_y, height, random, pos),
+-            Self::HeightRange(modifier) => modifier.get_positions(min_y, height, random, pos),
++            Self::HeightRange(modifier) => {
++                modifier.get_positions(min_y, height, chunk.get_sea_level(), random, pos)
++            }
+             Self::InSquare(_) => SquarePlacementModifier::get_positions(random, pos),
+             Self::RandomOffset(modifier) => modifier.get_positions(random, pos),
+             Self::Offset(modifier) => modifier.get_positions(random, pos),
+@@ -577,11 +579,12 @@
+         &self,
+         min_y: i8,
+         height: u16,
++        sea_level: i32,
+         random: &mut RandomGenerator,
+         pos: BlockPos,
+     ) -> Box<dyn Iterator<Item = BlockPos>> {
+         let mut pos = pos;
+-        pos.0.y = self.height.get(random, min_y, height);
++        pos.0.y = self.height.get(random, min_y, height, sea_level);
+         Box::new(iter::once(pos))
+     }
+ }
+diff --git a/crates/pumpkin-world/src/generation/height_provider.rs b/crates/pumpkin-world/src/generation/height_provider.rs
+--- a/crates/pumpkin-world/src/generation/height_provider.rs
++++ b/crates/pumpkin-world/src/generation/height_provider.rs
+@@ -15,13 +15,13 @@
+ }
+
+ impl HeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
+         match self {
+-            Self::Constant(anchor) => anchor.get_y(i16::from(min_y), height),
+-            Self::BiasedToBottom(provider) => provider.get(random, min_y, height),
+-            Self::Uniform(provider) => provider.get(random, min_y, height),
+-            Self::Trapezoid(provider) => provider.get(random, min_y, height),
+-            Self::VeryBiasedToBottom(provider) => provider.get(random, min_y, height),
++            Self::Constant(anchor) => anchor.resolve_y(i16::from(min_y), height, sea_level),
++            Self::BiasedToBottom(provider) => provider.get(random, min_y, height, sea_level),
++            Self::Uniform(provider) => provider.get(random, min_y, height, sea_level),
++            Self::Trapezoid(provider) => provider.get(random, min_y, height, sea_level),
++            Self::VeryBiasedToBottom(provider) => provider.get(random, min_y, height, sea_level),
+         }
+     }
+ }
+@@ -33,9 +33,9 @@
+ }
+
+ impl BiasedToBottomHeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+-        let min = self.min_inclusive.get_y(i16::from(min_y), height);
+-        let max = self.max_inclusive.get_y(i16::from(min_y), height);
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
++        let min = self.min_inclusive.resolve_y(i16::from(min_y), height, sea_level);
++        let max = self.max_inclusive.resolve_y(i16::from(min_y), height, sea_level);
+         let inner = i32::try_from(self.inner.get()).unwrap_or(i32::MAX);
+         let range = max - min + 1;
+         if range <= inner {
+@@ -54,9 +54,9 @@
+ }
+
+ impl VeryBiasedToBottomHeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+-        let min = self.min_inclusive.get_y(min_y as i16, height);
+-        let max = self.max_inclusive.get_y(min_y as i16, height);
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
++        let min = self.min_inclusive.resolve_y(i16::from(min_y), height, sea_level);
++        let max = self.max_inclusive.resolve_y(i16::from(min_y), height, sea_level);
+         let inner = self.inner.map_or(1, std::num::NonZero::get) as i32;
+
+         if max - min - inner < 0 {
+@@ -76,9 +76,9 @@
+ }
+
+ impl UniformHeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+-        let min = self.min_inclusive.get_y(min_y as i16, height);
+-        let max = self.max_inclusive.get_y(min_y as i16, height);
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
++        let min = self.min_inclusive.resolve_y(i16::from(min_y), height, sea_level);
++        let max = self.max_inclusive.resolve_y(i16::from(min_y), height, sea_level);
+
+         if min > max {
+             // TODO: investigate why min > max occurs (e.g. min=136, max=127)
+@@ -96,10 +96,10 @@
+ }
+
+ impl TrapezoidHeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
++    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
+         let plateau = self.plateau.unwrap_or(0);
+-        let i = self.min_inclusive.get_y(min_y as i16, height);
+-        let j = self.max_inclusive.get_y(min_y as i16, height);
++        let i = self.min_inclusive.resolve_y(i16::from(min_y), height, sea_level);
++        let j = self.max_inclusive.resolve_y(i16::from(min_y), height, sea_level);
+
+         if i > j {
+             warn!("Empty height range");
+@@ -134,7 +134,7 @@
+
+         // Nether height 128, min_y 0 -> min = 10, max = 118
+         for _ in 0..1000 {
+-            let y = provider.get(&mut random, 0, 128);
++            let y = provider.get(&mut random, 0, 128, 63);
+             assert!((10..=118).contains(&y), "y out of bounds: {y}");
+         }
+
+@@ -144,6 +144,6 @@
+             max_inclusive: YOffset::AboveBottom(AboveBottom { above_bottom: 10 }),
+             inner: NonZero::new(8),
+         };
+-        assert_eq!(empty_provider.get(&mut random, 0, 128), 100);
++        assert_eq!(empty_provider.get(&mut random, 0, 128, 63), 100);
+     }
+ }
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -1027,7 +1027,12 @@
+
+         let start_y = if let Some(s) = structure {
+             s.start_height.map_or(context.sea_level, |hp| {
+-                hp.get(&mut context.random, context.min_y as i8, context.height)
++                hp.get(
++                    &mut context.random,
++                    context.min_y as i16,
++                    context.height,
++                    context.sea_level,
++                )
+             })
+         } else {
+             context.sea_level
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/nether_fossil.rs b/crates/pumpkin-world/src/generation/structure/structures/nether_fossil.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/nether_fossil.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/nether_fossil.rs
+@@ -74,7 +74,12 @@
+             .map(|key| pumpkin_data::structures::Structure::get(&key));
+
+         let initial_y = if let Some(hp) = structure.and_then(|s| s.start_height) {
+-            hp.get(&mut context.random, context.min_y as i8, context.height)
++            hp.get(
++                &mut context.random,
++                context.min_y as i16,
++                context.height,
++                context.sea_level,
++            )
+         } else {
+             let height_range = HEIGHT_MAX - HEIGHT_MIN + 1;
+             HEIGHT_MIN + context.random.next_bounded_i32(height_range)
+diff --git a/crates/pumpkin-world/src/generation/surface/mod.rs b/crates/pumpkin-world/src/generation/surface/mod.rs
+--- a/crates/pumpkin-world/src/generation/surface/mod.rs
++++ b/crates/pumpkin-world/src/generation/surface/mod.rs
+@@ -449,7 +449,7 @@
+         } else {
+             0
+         }
+-        >= condition.anchor.get_y(context.min_y as i16, context.height)
++        >= condition.anchor.resolve_y(context.min_y as i16, context.height, context.sea_level)
+             + context.run_depth * condition.surface_depth_multiplier
+ }
+
+@@ -614,10 +614,10 @@
+ ) -> bool {
+     let true_at = condition
+         .true_at_and_below
+-        .get_y(context.min_y as i16, context.height);
++        .resolve_y(i16::from(context.min_y), context.height, context.sea_level);
+     let false_at = condition
+         .false_at_and_above
+-        .get_y(context.min_y as i16, context.height);
++        .resolve_y(i16::from(context.min_y), context.height, context.sea_level);
+
+     let block_y = context.block_pos_y;
+     if block_y <= true_at {
+diff --git a/tools/pumpkin-codegen/src/structures.rs b/tools/pumpkin-codegen/src/structures.rs
+--- a/tools/pumpkin-codegen/src/structures.rs
++++ b/tools/pumpkin-codegen/src/structures.rs
+@@ -1017,6 +1017,7 @@
+
+         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+         pub enum HeightProvider {
++            Constant(YOffset),
+             Uniform(UniformHeightProvider),
+             Trapezoid(TrapezoidHeightProvider),
+             VeryBiasedToBottom(VeryBiasedToBottomHeightProvider),
+@@ -1024,11 +1025,12 @@
+
+         impl HeightProvider {
+             #[must_use]
+-            pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
++            pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16, sea_level: i32) -> i32 {
+                 match self {
+-                    Self::Uniform(provider) => provider.get(random, min_y, height),
+-                    Self::Trapezoid(provider) => provider.get(random, min_y, height),
+-                    Self::VeryBiasedToBottom(provider) => provider.get(random, min_y, height),
++                    Self::Constant(anchor) => anchor.resolve_y(min_y, height, sea_level),
++                    Self::Uniform(provider) => provider.get(random, min_y, height, sea_level),
++                    Self::Trapezoid(provider) => provider.get(random, min_y, height, sea_level),
++                    Self::VeryBiasedToBottom(provider) => provider.get(random, min_y, height, sea_level),
+                 }
+             }
+         }
+@@ -1041,9 +1043,9 @@
+
+         impl UniformHeightProvider {
+             #[must_use]
+-            pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+-                let min = self.min_inclusive.get_y(min_y as i16, height);
+-                let max = self.max_inclusive.get_y(min_y as i16, height);
++            pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16, sea_level: i32) -> i32 {
++                let min = self.min_inclusive.resolve_y(min_y, height, sea_level);
++                let max = self.max_inclusive.resolve_y(min_y, height, sea_level);
+                 if min >= max {
+                     min
+                 } else {
+@@ -1061,10 +1063,10 @@
+
+         impl TrapezoidHeightProvider {
+             #[must_use]
+-            pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
++            pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16, sea_level: i32) -> i32 {
+                 let plateau = self.plateau.unwrap_or(0);
+-                let i = self.min_inclusive.get_y(min_y as i16, height);
+-                let j = self.max_inclusive.get_y(min_y as i16, height);
++                let i = self.min_inclusive.resolve_y(min_y, height, sea_level);
++                let j = self.max_inclusive.resolve_y(min_y, height, sea_level);
+
+                 if i >= j {
+                     return i;
+@@ -1090,9 +1092,9 @@
+
+         impl VeryBiasedToBottomHeightProvider {
+             #[must_use]
+-            pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+-                let min = self.min_inclusive.get_y(min_y as i16, height);
+-                let max = self.max_inclusive.get_y(min_y as i16, height);
++            pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16, sea_level: i32) -> i32 {
++                let min = self.min_inclusive.resolve_y(min_y, height, sea_level);
++                let max = self.max_inclusive.resolve_y(min_y, height, sea_level);
+                 let inner = self.inner.map_or(1, std::num::NonZero::get) as i32;
+
+                 if max - min - inner + 1 <= 0 {

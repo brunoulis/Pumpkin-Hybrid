@@ -19,14 +19,13 @@ use pumpkin_hybrid_compat::{
         BlockSet, ColumnDirection, FabricConfiguredFeature, FabricPlacedFeature, FeatureDefinition,
         FeaturePredicate, FeatureSource, GeodeDefinition, HeightRange, MaterialBlock,
         MultifaceGrowth, NoiseNormalization, NoiseParameters, PlacedDefinition, PlacedSource,
-        Placement, ScanDirection, StateProvider, VerticalAnchor,
+        Placement, ScanDirection, StateProvider,
     },
 };
 use pumpkin_util::{
     math::{int_provider::IntProvider, pool::Weighted, vector3::Vector3},
     noise::perlin::{NoiseNormalization as EngineNormalization, NormalNoise, NormalNoiseOptions},
     random::legacy_rand::LegacyRand,
-    y_offset::{AboveBottom, Absolute, BelowTop, YOffset},
 };
 use pumpkin_world::{
     block::BlockStateCodec,
@@ -87,16 +86,6 @@ mod ore;
 mod template;
 mod tree;
 
-fn vertical_anchor(anchor: VerticalAnchor) -> YOffset {
-    match anchor {
-        VerticalAnchor::Absolute { absolute } => YOffset::Absolute(Absolute { absolute }),
-        VerticalAnchor::AboveBottom { above_bottom } => {
-            YOffset::AboveBottom(AboveBottom { above_bottom })
-        }
-        VerticalAnchor::BelowTop { below_top } => YOffset::BelowTop(BelowTop { below_top }),
-    }
-}
-
 fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModifier> {
     Ok(match placement {
         Placement::Count { count } => PlacementModifier::Count(CountPlacementModifier { count }),
@@ -129,21 +118,21 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
         }
         Placement::HeightRange { height } => {
             let height = match height {
-                HeightRange::Constant { value } => HeightProvider::Constant(vertical_anchor(value)),
+                HeightRange::Constant { value } => HeightProvider::Constant(value.into()),
                 HeightRange::Uniform {
                     min_inclusive,
                     max_inclusive,
                 } => HeightProvider::Uniform(UniformHeightProvider {
-                    min_inclusive: vertical_anchor(min_inclusive),
-                    max_inclusive: vertical_anchor(max_inclusive),
+                    min_inclusive: min_inclusive.into(),
+                    max_inclusive: max_inclusive.into(),
                 }),
                 HeightRange::Trapezoid {
                     min_inclusive,
                     max_inclusive,
                     plateau,
                 } => HeightProvider::Trapezoid(TrapezoidHeightProvider {
-                    min_inclusive: vertical_anchor(min_inclusive),
-                    max_inclusive: vertical_anchor(max_inclusive),
+                    min_inclusive: min_inclusive.into(),
+                    max_inclusive: max_inclusive.into(),
                     plateau: plateau.map(i32::from),
                 }),
                 HeightRange::BiasedToBottom {
@@ -151,8 +140,8 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
                     max_inclusive,
                     inner,
                 } => HeightProvider::BiasedToBottom(BiasedToBottomHeightProvider {
-                    min_inclusive: vertical_anchor(min_inclusive),
-                    max_inclusive: vertical_anchor(max_inclusive),
+                    min_inclusive: min_inclusive.into(),
+                    max_inclusive: max_inclusive.into(),
                     inner: inner.unwrap_or(std::num::NonZeroU32::MIN),
                 }),
             };
@@ -1160,7 +1149,10 @@ pub(super) fn install(
 #[cfg(test)]
 mod height_tests {
     use super::*;
-    use pumpkin_util::random::{RandomGenerator, RandomImpl};
+    use pumpkin_util::{
+        random::{RandomGenerator, RandomImpl},
+        y_offset::{AboveBottom, BelowTop, YOffset},
+    };
     use std::num::NonZeroU32;
 
     #[test]
@@ -1200,13 +1192,13 @@ mod height_tests {
                 inner: NonZeroU32::new(inner).unwrap(),
             };
             let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(881));
-            let samples = std::array::from_fn(|_| provider.get(&mut random, 0, 128));
+            let samples = std::array::from_fn(|_| provider.get(&mut random, 0, 128, 63));
             assert_eq!(samples, expected);
             assert_eq!(random.next_i32(), -691_208_758);
 
             let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(881));
             let mut initial = RandomGenerator::Legacy(LegacyRand::from_seed(881));
-            assert_eq!(provider.get(&mut random, 0, 64), 16);
+            assert_eq!(provider.get(&mut random, 0, 64, 63), 16);
             assert_eq!(random.next_i32(), initial.next_i32());
         }
     }

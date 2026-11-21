@@ -386,7 +386,13 @@ impl MaterialRegistry {
     ) -> Result<()> {
         match condition {
             MaterialCondition::Not { invert } => Self::validate_condition(invert, parameters)?,
-            MaterialCondition::VerticalGradient { random_name, .. } => {
+            MaterialCondition::VerticalGradient {
+                random_name,
+                true_at_and_below,
+                false_at_and_above,
+            } => {
+                true_at_and_below.validate()?;
+                false_at_and_above.validate()?;
                 *random_name = resource_id(random_name)?;
                 // The legacy generator resolves these three random names from their MD5 halves.
                 if !REPLACEABLE_RULES.contains(&random_name.as_str())
@@ -428,10 +434,16 @@ impl MaterialRegistry {
                 }
             }
             MaterialCondition::YAbove {
+                anchor,
                 surface_depth_multiplier,
                 ..
+            } => {
+                anchor.validate()?;
+                if !(-20..=20).contains(surface_depth_multiplier) {
+                    return Err("surface_depth_multiplier fuera de -20..=20".into());
+                }
             }
-            | MaterialCondition::Water {
+            MaterialCondition::Water {
                 surface_depth_multiplier,
                 ..
             } => {

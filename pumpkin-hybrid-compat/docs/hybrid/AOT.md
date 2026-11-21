@@ -1315,7 +1315,13 @@ El lector admite `minecraft:unobstructed` con el desplazamiento opcional y lo co
 
 Se conservó intacto el JSON de colocación de `backrooms:level_8hand` y se usó una feature de ensayo que coloca hormigón rojo para marcar el resultado. En 18 chunks, Fabric y Pumpkin coincidieron bloque por bloque y encontraron las mismas 119 posiciones. Pumpkin conservó el resultado al reabrir con SimpleJoinMessages en caché y sin JVM. La plantilla NBT original requiere soporte para escaleras y losas que admiten agua.
 
-El inventario del JAR íntegro supera el predicado y se detiene en `start_height.relative_to_sea_level` de `data/backrooms/worldgen/structure/deepfallow_corsairs.json`. [JAR y hash](../../worldgen-artifacts.lock)
+### Alturas relativas al nivel del mar
+
+Las estructuras jigsaw, los modificadores de altura y las reglas de superficie resuelven `relative_to_sea_level` con el nivel del mar del generador de la dimensión. El ancla constante conserva la secuencia aleatoria. [Parche del host aislado](experiments/fabric-height-relative-to-sea-level.patch)
+
+Se probó la definición intacta de `deepfallow_corsairs` de Aria Backrooms 1.1.0 con un pool de prueba de una sola losa, semilla 881 y dos dimensiones de ensayo. Para niveles del mar de 48 y 96, el ancla de la estructura es 43 y 91. La pieza resta su ajuste de suelo de un bloque. Fabric y Pumpkin colocaron cuatro losas por dimensión con el mismo estado y las mismas coordenadas, en Y=42 y Y=90. Se verificó también un bloque de ensayo colocado a nueve bloques bajo el nivel del mar y una regla de superficie con umbral relativo. Los resultados coincidieron al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM.
+
+El inventario del JAR íntegro supera el ancla relativa y se detiene en el paso `raw_generation` de `data/backrooms/worldgen/structure/empty.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 

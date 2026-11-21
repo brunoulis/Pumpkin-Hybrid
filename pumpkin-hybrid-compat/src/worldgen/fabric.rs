@@ -29,7 +29,11 @@ use crate::{
     jar_reader::{JarReader, read_fabric_metadata},
 };
 use pumpkin_nbt::nbt_compress::read_gzip_compound_tag;
-use pumpkin_util::{HeightMap, math::int_provider::IntProvider};
+use pumpkin_util::{
+    HeightMap,
+    math::int_provider::IntProvider,
+    y_offset::{AboveBottom, Absolute, BelowTop, RelativeToSeaLevel, YOffset},
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, io::Cursor, num::NonZeroU32, path::Path};
@@ -1082,6 +1086,40 @@ pub enum VerticalAnchor {
     Absolute { absolute: i16 },
     AboveBottom { above_bottom: i8 },
     BelowTop { below_top: i8 },
+    RelativeToSeaLevel { relative_to_sea_level: i16 },
+}
+
+impl VerticalAnchor {
+    pub(super) fn validate(&self) -> Result<()> {
+        let offset = match *self {
+            Self::Absolute { absolute } => absolute,
+            Self::RelativeToSeaLevel {
+                relative_to_sea_level,
+            } => relative_to_sea_level,
+            _ => return Ok(()),
+        };
+        if !(-2032..=2031).contains(&offset) {
+            return Err("ancla de altura fuera del rango de Minecraft".into());
+        }
+        Ok(())
+    }
+}
+
+impl From<VerticalAnchor> for YOffset {
+    fn from(anchor: VerticalAnchor) -> Self {
+        match anchor {
+            VerticalAnchor::Absolute { absolute } => Self::Absolute(Absolute { absolute }),
+            VerticalAnchor::AboveBottom { above_bottom } => {
+                Self::AboveBottom(AboveBottom { above_bottom })
+            }
+            VerticalAnchor::BelowTop { below_top } => Self::BelowTop(BelowTop { below_top }),
+            VerticalAnchor::RelativeToSeaLevel {
+                relative_to_sea_level,
+            } => Self::RelativeToSeaLevel(RelativeToSeaLevel {
+                relative_to_sea_level,
+            }),
+        }
+    }
 }
 
 pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
@@ -1157,14 +1195,9 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
                     } => (&*min_inclusive, &*max_inclusive),
                 };
                 for (name, anchor) in [("min_inclusive", min), ("max_inclusive", max)] {
-                    if let VerticalAnchor::Absolute { absolute } = anchor
-                        && !(-2032..=2031).contains(absolute)
-                    {
-                        return Err(format!(
-                            "{name}: altura absoluta fuera del rango de Minecraft"
-                        )
-                        .into());
-                    }
+                    anchor
+                        .validate()
+                        .map_err(|error| format!("{name}: {error}"))?;
                 }
             }
             Placement::BlockPredicateFilter { predicate } => predicate.validate()?,

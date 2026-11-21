@@ -12,14 +12,12 @@ use pumpkin_data::{
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
-        VerticalAnchor,
         jigsaw_structure::{
             BiomeSelection, FabricStructure, HeightProvider as Height, JigsawStructure,
             LiquidSettings, StartHeight, SurfaceHeightmap, TerrainAdaptation as Terrain,
         },
     },
 };
-use pumpkin_util::y_offset::{AboveBottom, Absolute, BelowTop, YOffset};
 use pumpkin_world::generation::structure::structures::jigsaw::TemplatePool;
 
 pub(super) fn install(
@@ -70,21 +68,16 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
         return Err(format!("template_pool {} desconocido", definition.start_pool).into());
     }
     let biomes = resolve_biomes(definition.biomes)?;
-    let offset = |anchor| match anchor {
-        VerticalAnchor::Absolute { absolute } => YOffset::Absolute(Absolute { absolute }),
-        VerticalAnchor::AboveBottom { above_bottom } => {
-            YOffset::AboveBottom(AboveBottom { above_bottom })
-        }
-        VerticalAnchor::BelowTop { below_top } => YOffset::BelowTop(BelowTop { below_top }),
-    };
-    let (min, max) = match definition.start_height {
+    let start_height = match definition.start_height {
         StartHeight::Anchor(anchor) | StartHeight::Provider(Height::Constant { value: anchor }) => {
-            (offset(anchor.clone()), offset(anchor))
+            HeightProvider::Constant(anchor.into())
         }
-        StartHeight::Provider(Height::Uniform {
-            min_inclusive,
-            max_inclusive,
-        }) => (offset(min_inclusive), offset(max_inclusive)),
+        StartHeight::Provider(Height::Uniform { min_inclusive, max_inclusive }) => {
+            HeightProvider::Uniform(UniformHeightProvider {
+                min_inclusive: min_inclusive.into(),
+                max_inclusive: max_inclusive.into(),
+            })
+        }
     };
     Ok(Registration {
         biomes,
@@ -101,10 +94,7 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
                 Terrain::Bury => TerrainAdaptation::Bury,
                 Terrain::Encapsulate => TerrainAdaptation::Encapsulate,
             },
-            start_height: Some(HeightProvider::Uniform(UniformHeightProvider {
-                min_inclusive: min,
-                max_inclusive: max,
-            })),
+            start_height: Some(start_height),
             project_start_to_heightmap: definition.project_start_to_heightmap.map(|projection| {
                 match projection {
                     SurfaceHeightmap::WorldSurface => "WORLD_SURFACE",

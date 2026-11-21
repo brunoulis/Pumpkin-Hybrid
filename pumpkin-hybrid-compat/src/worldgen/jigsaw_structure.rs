@@ -129,23 +129,15 @@ impl FabricStructure {
                 }
             }
         }
-        let validate_anchor = |anchor: &VerticalAnchor| {
-            if let VerticalAnchor::Absolute { absolute } = anchor
-                && !(-2032..=2031).contains(absolute)
-            {
-                return Err("jigsaw: altura absoluta fuera de rango".into());
-            }
-            Ok(())
-        };
         match &structure.start_height {
             StartHeight::Anchor(value)
-            | StartHeight::Provider(HeightProvider::Constant { value }) => validate_anchor(value),
+            | StartHeight::Provider(HeightProvider::Constant { value }) => value.validate(),
             StartHeight::Provider(HeightProvider::Uniform {
                 min_inclusive,
                 max_inclusive,
             }) => {
-                validate_anchor(min_inclusive)?;
-                validate_anchor(max_inclusive)
+                min_inclusive.validate()?;
+                max_inclusive.validate()
             }
         }
     }
@@ -153,5 +145,22 @@ impl FabricStructure {
     pub fn start_pool(&self) -> &str {
         let Self::Jigsaw(structure) = self;
         &structure.start_pool
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_structure_height_relative_to_sea_level() {
+        let height: StartHeight = serde_json::from_str(r#"{"relative_to_sea_level":-5}"#).unwrap();
+        let StartHeight::Anchor(anchor) = height else {
+            panic!("expected a constant height anchor");
+        };
+        anchor.validate().unwrap();
+        let anchor = pumpkin_util::y_offset::YOffset::from(anchor);
+        assert_eq!(anchor.resolve_y(0, 128, 22), 17);
+        assert_eq!(anchor.resolve_y(0, 128, 80), 75);
     }
 }
