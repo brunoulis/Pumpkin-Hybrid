@@ -1413,7 +1413,13 @@ El JAR de ensayo contiene los 47 bloques originales de Aria Backrooms 1.1.0 de t
 
 Los dos primeros coinciden con la observación anterior del JAR íntegro. Las comprobaciones de servidor por ID y propiedad pasaron antes de guardar y al reabrir el mismo mundo en los dos servidores. Pumpkin ejecutó SimpleJoinMessages con la caché nativa compilada y después reutilizada, con `PATH` vacío y sin `libjvm` ni `libjli`.
 
-Quedan los otros tipos de modelo de Polymer (enredaderas, hojas, barrotes, cadenas, faroles, trampillas y sensores), los ítems de bloque, `filament:area_execute`, y las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa. El inventario del JAR íntegro supera los bloques completos y se detiene en `data/backrooms/filament/block/bars.json` por `filament:area_execute`.
+Quedan los tipos de modelo de enredaderas, hojas, cadenas, faroles, trampillas y sensores, y las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa.
+
+#### Barrotes de Filament en el cliente
+
+El adaptador deriva los 32 tipos de modelo de barrotes de las cuatro conexiones y la propiedad `waterlogged`. Usa los estados de las cuatro variantes de cobre encerado en el orden de Polymer 0.18.7. Una prueba comprueba que cada estado se asigna a un único tipo.
+
+Un JAR de ensayo conservó el modelo y las cuatro orientaciones de los barrotes originales de Aria Backrooms y omitió su comportamiento de proximidad. Fabric y Pumpkin enviaron el estado 9871 hacia el norte y el sur y el 9866 hacia el este y el oeste, con el mismo ID del bloque guardado al reabrir el mundo. El JAR íntegro todavía requiere `filament:area_execute`. Fabric ya confirmó que su definición original concede el avance al acercarse, lo mantiene revocado fuera del radio y vuelve a concederlo después de reiniciar.
 
 #### Ítems de bloque de Filament en el cliente
 
