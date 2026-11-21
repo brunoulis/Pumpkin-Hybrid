@@ -1,0 +1,290 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/bed.rs b/crates/pumpkin-core/src/block/blocks/bed.rs
+--- a/crates/pumpkin-core/src/block/blocks/bed.rs
++++ b/crates/pumpkin-core/src/block/blocks/bed.rs
+@@ -235,7 +235,9 @@
+         };
+
+         // Explode if bed rule explodes (EnvironmentAttributes.BED_RULE)
+-        let rule = world.dimension.bed_rule;
++        let rule = world
++            .environment_attributes()
++            .get_value_bed_rule(&bed_head_pos);
+         if rule.explodes {
+             if let Some(message) = declared_bed_message(rule) {
+                 player.send_system_message_raw(&message, true);
+diff --git a/crates/pumpkin-core/src/block/blocks/respawn_anchor.rs b/crates/pumpkin-core/src/block/blocks/respawn_anchor.rs
+--- a/crates/pumpkin-core/src/block/blocks/respawn_anchor.rs
++++ b/crates/pumpkin-core/src/block/blocks/respawn_anchor.rs
+@@ -1,6 +1,7 @@
+ use crate::world::{Explosion, ExplosionInteraction};
+ use pumpkin_data::block_properties::RespawnAnchorLikeProperties;
+ use pumpkin_data::damage::DamageType;
++use pumpkin_data::environment_attribute::EnvironmentAttribute;
+ use pumpkin_data::item::Item;
+ use pumpkin_data::sound::{Sound, SoundCategory};
+ use pumpkin_data::{BlockState, translation};
+@@ -64,7 +65,10 @@
+             return BlockActionResult::Pass;
+         }
+
+-        if !args.world.dimension.respawn_anchor_works {
++        if !args.world.environment_attributes().get_value_bool(
++            EnvironmentAttribute::GameplayRespawnAnchorWorks,
++            args.position,
++        ) {
+             args.world
+                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
+             let center_pos = args.position.to_centered_f64();
+diff --git a/crates/pumpkin-core/src/command/commands/fillbiome.rs b/crates/pumpkin-core/src/command/commands/fillbiome.rs
+--- a/crates/pumpkin-core/src/command/commands/fillbiome.rs
++++ b/crates/pumpkin-core/src/command/commands/fillbiome.rs
+@@ -14,6 +14,7 @@
+ use pumpkin_util::math::vector2::Vector2;
+ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
+ use pumpkin_util::text::TextComponent;
++use pumpkin_world::chunk::io::Dirtiable;
+ use rustc_hash::FxHashMap;
+
+ const DESCRIPTION: &str = "Changes biomes of an area.";
+@@ -73,7 +74,7 @@
+             None
+         };
+
+-        let mut chunk_modifications: FxHashMap<Vector2<i32>, Vec<(usize, usize, usize)>> =
++        let mut chunk_modifications: FxHashMap<Vector2<i32>, Vec<(usize, i32, usize)>> =
+             FxHashMap::default();
+         for y in biome_min_y..=biome_max_y {
+             for z in biome_min_z..=biome_max_z {
+@@ -81,11 +82,10 @@
+                     let chunk_pos = Vector2::new(x >> 2, z >> 2);
+                     let rel_x = (x & 3) as usize;
+                     let rel_z = (z & 3) as usize;
+-                    let rel_y = (y - (world.min_y >> 2)) as usize;
+                     chunk_modifications
+                         .entry(chunk_pos)
+                         .or_default()
+-                        .push((rel_x, rel_y, rel_z));
++                        .push((rel_x, y, rel_z));
+                 }
+             }
+         }
+@@ -98,7 +98,11 @@
+             let result = world.level.read_chunk_sync(&chunk_pos, |chunk| {
+                 let mut local_count = 0;
+                 let mut modified = false;
+-                for &(rel_x, rel_y, rel_z) in &mods {
++                let bottom = chunk.section.min_y >> 2;
++                for &(rel_x, y, rel_z) in &mods {
++                    let Ok(rel_y) = usize::try_from(y - bottom) else {
++                        continue;
++                    };
+                     let section_index = rel_y / 4;
+                     let scale_y = rel_y % 4;
+                     if let Some(current_id) =
+@@ -116,7 +120,13 @@
+                         modified = true;
+                     }
+                 }
+-                (local_count, modified.then(|| chunk.clone()))
++                (
++                    local_count,
++                    modified.then(|| {
++                        chunk.mark_dirty(true);
++                        chunk.clone()
++                    }),
++                )
+             });
+
+             if let Some((count, Some(chunk))) = result {
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -2398,8 +2398,15 @@
+             return None;
+         }
+
++        let attributes = world.environment_attributes();
+         // Handle bed respawn
+         if block.has_tag(&tag::Block::MINECRAFT_BEDS) {
++            if !attributes
++                .get_value_bed_rule(pos)
++                .can_set_spawn(world.is_dark_outside())
++            {
++                return None;
++            }
+             let bed_props = BedProperties::from_state_id(state_id);
+             let facing = bed_props.facing;
+
+@@ -2416,13 +2423,16 @@
+             return None;
+         }
+
+-        // Handle respawn anchor (Nether)
++        // Handle respawn anchor
+         if block == &Block::RESPAWN_ANCHOR {
+             let anchor_props = AnchorProperties::from_state_id(state_id);
+             let charges = anchor_props.charges;
+
+             // Anchor needs at least 1 charge to work
+-            if charges == 0 {
++            if charges == 0 || !attributes.get_value_bool(
++                pumpkin_data::environment_attribute::EnvironmentAttribute::GameplayRespawnAnchorWorks,
++                pos,
++            ) {
+                 return None;
+             }
+
+@@ -8669,12 +8679,27 @@
+             );
+         }
+
++        let respawn_dimension = |name: Option<&str>| {
++            let world = self.world();
++            name.and_then(|name| {
++                world
++                    .server
++                    .upgrade()
++                    .and_then(|server| {
++                        server
++                            .worlds
++                            .load()
++                            .iter()
++                            .find(|world| world.dimension.minecraft_name == name)
++                            .map(|world| world.dimension.clone())
++                    })
++                    .or_else(|| Dimension::from_name(name).cloned())
++            })
++            .unwrap_or_else(|| world.dimension.clone())
++        };
+         // Load any saved spawnpoint data (both vanilla "respawn" compound and legacy SpawnX/SpawnY/SpawnZ)
+         if let Some(respawn_compound) = nbt.get_compound("respawn") {
+-            let dim = respawn_compound
+-                .get_string("dimension")
+-                .and_then(|s| Dimension::from_name(s).cloned())
+-                .unwrap_or_else(|| self.world().dimension.clone());
++            let dim = respawn_dimension(respawn_compound.get_string("dimension"));
+             let pos = if let Some(pos_array) = respawn_compound.get_int_array("pos")
+                 && pos_array.len() >= 3
+             {
+@@ -8698,10 +8723,7 @@
+             nbt.get_int("SpawnY"),
+             nbt.get_int("SpawnZ"),
+         ) {
+-            let dim = nbt
+-                .get_string("SpawnDimension")
+-                .and_then(|s| Dimension::from_name(s).cloned())
+-                .unwrap_or_else(|| self.world().dimension.clone());
++            let dim = respawn_dimension(nbt.get_string("SpawnDimension"));
+             let force = nbt.get_bool("SpawnForced").unwrap_or(false);
+             *self
+                 .respawn_point
+diff --git a/crates/pumpkin-core/src/world/environment.rs b/crates/pumpkin-core/src/world/environment.rs
+--- a/crates/pumpkin-core/src/world/environment.rs
++++ b/crates/pumpkin-core/src/world/environment.rs
+@@ -235,8 +235,9 @@
+
+     /// Evaluates a `BedRule` environment attribute at a position.
+     #[must_use]
+-    pub const fn get_value_bed_rule(&self, _pos: &BlockPos) -> BedRule {
+-        self.get_dimension_value_bed_rule()
++    pub fn get_value_bed_rule(&self, pos: &BlockPos) -> BedRule {
++        pumpkin_data::biome_registry::bed_rule(self.world.get_biome(pos).id)
++            .unwrap_or_else(|| self.get_dimension_value_bed_rule())
+     }
+
+     /// Evaluates a `TriState` environment attribute at a position.
+diff --git a/crates/pumpkin-data/Cargo.toml b/crates/pumpkin-data/Cargo.toml
+--- a/crates/pumpkin-data/Cargo.toml
++++ b/crates/pumpkin-data/Cargo.toml
+@@ -164,7 +164,7 @@
+ slot_ranges = []
+
+ noise_parameter = []
+-biome = ["carver"]
++biome = ["carver", "dimension"]
+ chunk_status = []
+ entity_pose = []
+ entity_status = []
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -5,6 +5,8 @@
+ use crate::{
+     biome::{Biome, SpawnCosts, Spawner},
+     carver::CarverConfig,
++    dimension::BedRule,
++    environment_attribute::EnvironmentAttribute,
+     placed_feature::PlacedFeature,
+ };
+ use pumpkin_util::biome::Weather;
+@@ -16,6 +18,8 @@
+     pub carvers: Vec<&'static CarverConfig>,
+     pub network_data: Box<[u8]>,
+     pub spawn_rules: Option<SpawnRules>,
++    pub bed_rule: Option<BedRule>,
++    pub respawn_anchor_works: Option<bool>,
+ }
+
+ #[derive(Default)]
+@@ -74,6 +78,7 @@
+     ids: BTreeMap<&'static str, u8>,
+     network: Vec<(String, Box<[u8]>)>,
+     spawn_rules: BTreeMap<u8, SpawnRules>,
++    bed_rules: BTreeMap<u8, BedRule>,
+ }
+
+ // Vanilla biome ids are contiguous. Java's direct biome palette takes seven bits.
+@@ -120,6 +125,7 @@
+     let mut ids = BTreeMap::new();
+     let mut network = Vec::with_capacity(registrations.len());
+     let mut spawn_rules = BTreeMap::new();
++    let mut bed_rules = BTreeMap::new();
+     for entry in registrations {
+         let base = entry
+             .name
+@@ -146,6 +152,15 @@
+             weather: entry.weather,
+             features,
+             carvers: entry.carvers.leak(),
++            boolean_attributes: entry.respawn_anchor_works.map_or(
++                Biome::THE_VOID.boolean_attributes,
++                |works| {
++                    &*Box::leak(Box::new([(
++                        EnvironmentAttribute::GameplayRespawnAnchorWorks,
++                        works,
++                    )]))
++                },
++            ),
+             ..Biome::THE_VOID
+         };
+         if base.is_some() {
+@@ -157,6 +172,9 @@
+         if let Some(rules) = entry.spawn_rules {
+             spawn_rules.insert(id, rules);
+         }
++        if let Some(rule) = entry.bed_rule {
++            bed_rules.insert(id, rule);
++        }
+         network.push((entry.name, entry.network_data));
+     }
+     let carver_overrides = (!builtin_carvers.is_empty() || !replacements.is_empty())
+@@ -169,6 +187,7 @@
+             ids,
+             network,
+             spawn_rules,
++            bed_rules,
+         })
+         .map_err(|_| "custom biome registry already installed")
+ }
+@@ -224,6 +243,11 @@
+ }
+
+ #[must_use]
++pub fn bed_rule(biome_id: u8) -> Option<BedRule> {
++    CUSTOM.get()?.bed_rules.get(&biome_id).copied()
++}
++
++#[must_use]
+ pub fn spawn_cost<'a>(biome: &'a Biome, name: &str) -> Option<&'a SpawnCosts> {
+     CUSTOM
+         .get()

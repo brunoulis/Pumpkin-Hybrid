@@ -14,6 +14,8 @@ pub struct FabricBiome {
     pub carvers: Vec<String>,
     pub ambient: AmbientReferences,
     pub mob_spawns: Option<MobSpawns>,
+    pub bed_rule: Option<super::DimensionBedRule>,
+    pub respawn_anchor_works: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +114,8 @@ impl FabricBiome {
         }
         let mut ambient = AmbientReferences::default();
         let mut mob_spawns = None;
+        let mut bed_rule = None;
+        let mut respawn_anchor_works = None;
         for (key, value) in decoded.attributes {
             match key.as_str() {
                 "minecraft:visual/sky_color"
@@ -136,6 +140,12 @@ impl FabricBiome {
                 "minecraft:gameplay/natural_mob_spawns" => {
                     MobSpawns::parse(value).map(|rules| mob_spawns = Some(rules))
                 }
+                "minecraft:gameplay/bed_rule" => serde_json::from_value(value)
+                    .map(|rule| bed_rule = Some(rule))
+                    .map_err(Into::into),
+                "minecraft:gameplay/respawn_anchor_works" => serde_json::from_value(value)
+                    .map(|works| respawn_anchor_works = Some(works))
+                    .map_err(Into::into),
                 _ => Err("fuera del contrato de atributos de bioma".into()),
             }
             .map_err(|error| format!("attributes.{key}: {error}"))?;
@@ -148,6 +158,8 @@ impl FabricBiome {
             carvers,
             ambient,
             mob_spawns,
+            bed_rule,
+            respawn_anchor_works,
         })
     }
 }
@@ -156,6 +168,37 @@ impl FabricBiome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_bed_and_respawn_anchor_rules_declared_by_a_biome() {
+        let mut definition = json!({
+            "temperature": 0, "downfall": 0, "has_precipitation": false,
+            "effects": {"water_color": 4159204}, "features": [], "carvers": [],
+            "attributes": {
+                "minecraft:gameplay/bed_rule": {
+                    "can_sleep": "always", "can_set_spawn": "never", "destroy_on_use": false
+                },
+                "minecraft:gameplay/respawn_anchor_works": true
+            }
+        });
+        let biome = FabricBiome::parse("example:shelter".into(), definition.clone())
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(biome.definition, definition);
+        assert!(matches!(
+            biome.bed_rule.unwrap().can_set_spawn,
+            super::super::BedRuleChoice::Never
+        ));
+        assert_eq!(biome.respawn_anchor_works, Some(true));
+        definition["attributes"]["minecraft:gameplay/respawn_anchor_works"] = json!("true");
+        let error = FabricBiome::parse("example:shelter".into(), definition)
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("minecraft:gameplay/respawn_anchor_works")
+        );
+    }
 
     #[test]
     fn preserves_inline_sound_events_and_collects_their_assets() {

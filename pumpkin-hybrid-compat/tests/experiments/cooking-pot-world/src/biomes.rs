@@ -286,6 +286,8 @@ pub(super) fn install(
                 features,
                 carvers: biome_carvers,
                 spawn_rules,
+                bed_rule: biome.bed_rule.as_ref().map(super::dimensions::compile_bed_rule).transpose()?,
+                respawn_anchor_works: biome.respawn_anchor_works,
                 network_data: pumpkin_core::data::datapack::dynamic_registry_loader::json_to_registry_nbt_bytes(&biome.definition),
             });
         }
@@ -328,6 +330,8 @@ mod tests {
             carvers: Vec::new(),
             network_data: Vec::new().into_boxed_slice(),
             spawn_rules,
+            bed_rule: None,
+            respawn_anchor_works: None,
         };
         let rules = prepare_spawns(
             serde_json::from_value(json!({
@@ -341,18 +345,33 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let mut replacement = registration(
+            "minecraft:end_barrens",
+            vec![vec![PlacedFeature::ForestRock]],
+            Some(rules),
+        );
+        let bed_rule = pumpkin_data::dimension::Dimension::OVERWORLD.bed_rule;
+        replacement.bed_rule = Some(bed_rule);
+        replacement.respawn_anchor_works = Some(false);
         biome_registry::install(vec![
             registration("example:other", Vec::new(), None),
-            registration(
-                "minecraft:end_barrens",
-                vec![vec![PlacedFeature::ForestRock]],
-                Some(rules),
-            ),
+            replacement,
         ])
         .unwrap();
         let id = Biome::END_BARRENS.id;
         let replacement = biome_registry::by_name("minecraft:end_barrens").unwrap();
         assert_eq!(replacement.id, id);
+        assert_eq!(biome_registry::bed_rule(id), Some(bed_rule));
+        assert_eq!(
+            replacement.boolean_attributes,
+            &[(pumpkin_data::environment_attribute::EnvironmentAttribute::GameplayRespawnAnchorWorks, false)],
+        );
+        let untouched = biome_registry::by_name("example:other").unwrap();
+        assert_eq!(biome_registry::bed_rule(untouched.id), None);
+        assert_eq!(
+            untouched.boolean_attributes,
+            Biome::THE_VOID.boolean_attributes
+        );
         assert!(std::ptr::eq(
             replacement,
             biome_registry::by_id(id).unwrap()

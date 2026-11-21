@@ -561,7 +561,7 @@ fn write_dimension_metadata(
     Ok(())
 }
 
-fn compile_bed_rule(rule: &DimensionBedRule) -> Result<BedRule> {
+pub(super) fn compile_bed_rule(rule: &DimensionBedRule) -> Result<BedRule> {
     let option = |choice| match choice {
         BedRuleChoice::Always => BedRuleOption::Always,
         BedRuleChoice::WhenDark => BedRuleOption::WhenDark,

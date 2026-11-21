@@ -1241,6 +1241,16 @@ Se probaron los atributos originales de `dreaming.json` dentro de una dimensión
 
 Se usó el proveedor uniforme original de `dreaming.json`, con valores entre 0 y 7. Un cliente Fabric 26.3 tomó 1.024 muestras con semilla 881 tras conectarse a cada servidor. Coincidieron los recuentos de los ocho valores antes y después de reiniciar, con SimpleJoinMessages en caché y sin JVM en Pumpkin. Queda comparar la aparición natural de monstruos bajo distintos niveles de luz.
 
+### Reglas de camas y anclas por bioma
+
+El host lee `minecraft:gameplay/bed_rule` y `minecraft:gameplay/respawn_anchor_works` en los biomas de los JAR. Pumpkin usa la regla del bioma en la cabecera de la cama y en la posición del ancla. Cuando el bioma omite un atributo, se aplica el de la dimensión. Al reaparecer, el servidor vuelve a consultar las reglas del bloque guardado. Los destinos se recuperan por el ID de la dimensión cargada, incluso cuando el jugador salió desde otro mundo. [Parche del host aislado](experiments/fabric-biome-respawn-rules.patch)
+
+El ensayo copió intacto `data/backrooms/worldgen/biome/agoraphobia.json` de Aria Backrooms 1.1.0 y lo instaló en una dimensión plana de prueba. Una segunda región de la misma dimensión usó `minecraft:plains` como control. Al mediodía, un cliente pudo dormir en `agoraphobia` y conservó su punto de reaparición previo. En `plains`, la cama actualizó el punto de reaparición y rechazó el sueño diurno. El ancla cargada explotó en `plains` y quedó intacta en `agoraphobia`, donde fijó la reaparición. [JAR y hash](../../worldgen-artifacts.lock)
+
+Tras guardar en el Overworld y reiniciar, Fabric y Pumpkin conservaron el destino en `agoraphobia`. Al reaparecer allí, el ancla pasó de dos cargas a una. Al sustituir luego el bioma alrededor del ancla por `plains`, la siguiente reaparición volvió al Overworld y dejó intacta la carga restante. Pumpkin repitió la prueba con SimpleJoinMessages desde caché, `PATH` vacío y sin JVM.
+
+La prueba también detectó que `/fillbiome` podía usar una altura base distinta de la del chunk. El parche calcula la coordenada relativa a partir del chunk y marca los cambios para guardado. El análisis del JAR íntegro avanzó hasta `minecraft:visual/water_fog_end_distance` en el bioma `hadal_zone`. El ensayo de camas y anclas cubre posiciones interiores de ambos biomas.
+
 ## Reemplazo de biomas vanilla desde JARs Fabric
 
 Un JAR de datos puede aportar una definición admitida para un bioma existente de `minecraft`. El [registro del host aislado](experiments/fabric-biome-replacements.patch) aplica la definición en el ID original, sincroniza su NBT con el cliente y calcula el orden de generación con sus nuevos elementos. Los biomas añadidos por mods siguen usando los IDs posteriores a los vanilla. El host rechaza los nombres vanilla desconocidos y los ciclos en el orden de generación antes de abrir el mundo.
