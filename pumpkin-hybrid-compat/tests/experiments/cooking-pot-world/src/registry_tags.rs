@@ -5,6 +5,7 @@ use pumpkin_data::{
     Block, BlockId, biome_registry, dynamic_tag,
     entity::EntityType,
     item::Item,
+    structure_registry,
     tag::{RegistryKey, get_tag_ids},
 };
 use pumpkin_hybrid_compat::{Result, worldgen::TagDefinition};
@@ -117,7 +118,7 @@ pub(super) fn resolve_timelines(
     jars: &[(PathBuf, Vec<TagDefinition>)],
     names: &[String],
 ) -> Result<BTreeMap<String, Vec<String>>> {
-    resolve_names(jars, names, RegistryKey::Timeline)
+    resolve_names(&definitions(jars), names, RegistryKey::Timeline)
 }
 
 /// Resolves damage type tags to member names. `names` lists the registry in id order.
@@ -125,31 +126,37 @@ pub(super) fn resolve_damage_types(
     jars: &[(PathBuf, Vec<TagDefinition>)],
     names: &[String],
 ) -> Result<BTreeMap<String, Vec<String>>> {
-    resolve_names(jars, names, RegistryKey::DamageType)
+    resolve_names(&definitions(jars), names, RegistryKey::DamageType)
 }
 
-fn resolve_names(
-    jars: &[(PathBuf, Vec<TagDefinition>)],
-    names: &[String],
+fn resolve_names<T: AsRef<str> + Clone>(
+    definitions: &Definitions<'_>,
+    names: &[T],
     registry: RegistryKey,
-) -> Result<BTreeMap<String, Vec<String>>> {
-    let resolved = resolve_all(&definitions(jars), registry, |id| {
+) -> Result<BTreeMap<String, Vec<T>>> {
+    let resolved = resolve_all(definitions, registry, |id| {
         let id = id.strip_prefix("minecraft:").unwrap_or(id);
         let index = names
             .iter()
+            .map(AsRef::as_ref)
             .position(|name| name.strip_prefix("minecraft:").unwrap_or(name) == id)?;
         u16::try_from(index).ok()
     })?;
-    Ok(resolved
+    resolved
         .into_iter()
         .map(|(tag, values)| {
             let values = values
                 .into_iter()
-                .map(|id| names[usize::from(id)].clone())
-                .collect();
-            (tag, values)
+                .map(|id| {
+                    names
+                        .get(usize::from(id))
+                        .cloned()
+                        .ok_or("ID de miembro inválido en etiqueta Fabric")
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok((tag, values))
         })
-        .collect())
+        .collect()
 }
 
 pub(super) fn install_biomes(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<()> {
@@ -205,18 +212,11 @@ pub(super) fn install_entity_types(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> 
     )
 }
 
-fn install_tag_overlay(
-    jars: &[(PathBuf, Vec<TagDefinition>)],
-    registry: RegistryKey,
+fn definitions_with_parents<'a>(
+    jars: &'a [(PathBuf, Vec<TagDefinition>)],
     references: &[(&'static str, &'static str)],
-    member_id: impl Fn(&str) -> Option<u16>,
-    member_name: impl Fn(u16) -> Option<String>,
-    label: &str,
-) -> Result<()> {
+) -> Definitions<'a> {
     let mut definitions = definitions(jars);
-    if definitions.is_empty() {
-        return Ok(());
-    }
     // Generated tag IDs are already flattened. Revisit each shipped parent of a changed tag.
     loop {
         let mut changed = false;
@@ -237,6 +237,39 @@ fn install_tag_overlay(
                 .expect("tag closure includes the parent")
                 .push((Path::new("Minecraft"), reference, true));
         }
+    }
+    definitions
+}
+
+pub(super) fn install_structures(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<()> {
+    let definitions = definitions_with_parents(&jars, structure_registry::VANILLA_TAG_REFERENCES);
+    if definitions.is_empty() {
+        return Ok(());
+    }
+    // Pumpkin's generated vanilla tag IDs index the alphabetically ordered vanilla names.
+    let names: Vec<_> = structure_registry::names().collect();
+    let tags = resolve_names(&definitions, &names, RegistryKey::WorldgenStructure)?;
+    let count = tags.len();
+    structure_registry::install_tags(
+        tags.into_iter()
+            .map(|(name, members)| (name, members.into_boxed_slice()))
+            .collect(),
+    )?;
+    println!("Generación Fabric: {count} etiquetas de estructuras");
+    Ok(())
+}
+
+fn install_tag_overlay(
+    jars: &[(PathBuf, Vec<TagDefinition>)],
+    registry: RegistryKey,
+    references: &[(&'static str, &'static str)],
+    member_id: impl Fn(&str) -> Option<u16>,
+    member_name: impl Fn(u16) -> Option<String>,
+    label: &str,
+) -> Result<()> {
+    let definitions = definitions_with_parents(jars, references);
+    if definitions.is_empty() {
+        return Ok(());
     }
     let tags = resolve_all(&definitions, registry, member_id)?;
     let count = tags.len();
@@ -272,6 +305,23 @@ mod tests {
         proto_chunk::ProtoChunk,
         structure::template::processor::BlockTagFilter,
     };
+
+    #[test]
+    fn structure_tag_ids_index_the_same_vanilla_names_as_tag_values() {
+        use pumpkin_data::{structures::StructureKeys, tag::get_latest_map};
+
+        let names = StructureKeys::all_names();
+        for (tag, (members, ids, _)) in get_latest_map(RegistryKey::WorldgenStructure).entries() {
+            assert_eq!(members.len(), ids.len(), "#{tag}");
+            for (&member, &id) in members.iter().zip(ids.iter()) {
+                assert_eq!(
+                    StructureKeys::from_name(member),
+                    StructureKeys::from_name(names[usize::from(id)]),
+                    "#{tag}: {member}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn item_tags_resolve_across_jars_and_reject_missing_required_members() {

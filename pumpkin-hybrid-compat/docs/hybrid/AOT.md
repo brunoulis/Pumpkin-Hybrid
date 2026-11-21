@@ -1319,7 +1319,7 @@ El criterio `minecraft:location` admite `structures` con un ID de estructura o u
 
 Un cliente 26.3 visitó una pieza jigsaw de prueba en una dimensión plana y en otra de ruido. En Fabric y Pumpkin, el avance siguió pendiente a ocho bloques y se concedió al entrar en la pieza. Los dos avances se conservaron tras reiniciar. Pumpkin ejecutó SimpleJoinMessages en la misma instancia y reutilizó su módulo nativo con `PATH` vacío y sin JVM.
 
-El inventario de Aria Backrooms 1.1.0 cargó el criterio original de `hippocrates_1` y llegó al siguiente avance. Quedan las listas de estructuras y las etiquetas personalizadas para este criterio. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario de Aria Backrooms 1.1.0 cargó el criterio original de `hippocrates_1`. Las etiquetas personalizadas se publican en el registro que consulta este criterio. Quedan las listas de estructuras y una prueba con un avance de Aria que use una etiqueta. [Etiquetas de estructuras](#etiquetas-de-estructuras-desde-jars-fabric) · [JAR y hash](../../worldgen-artifacts.lock)
 
 ### Avances por coordenadas en JARs Fabric
 
@@ -2027,6 +2027,16 @@ El lanzador descubre `worldgen/processor_list` y `worldgen/template_pool` en los
 Se arrancó con las cinco listas de procesadores, los seis pools y las 27 plantillas NBT originales de Nullscape 2.0.1, repartidas en JAR de datos. Un pool de prueba referenció el archivo intacto `disintegrate_20.json` de otro JAR. En Fabric 26.3 y Pumpkin, `/place jigsaw` colocó 80 bloques de hueso y un marcador de oro en el control. Con el procesador, se conservaron 73 bloques en la primera pieza y 69 en las otras dos. Coincidieron las posiciones y los estados, incluido el eje Y por defecto del hueso.
 
 Se colocó una pieza tras `/reload` y otra tras reiniciar con FreshGreeting desde caché, `PATH` vacío y sin JVM en el servidor. El reinicio conservó las tres piezas anteriores. El inventario del JAR publicado supera los procesadores y llega a la definición de estructura `data/nullscape/worldgen/structure/crashed_ship.json`. [Generación automática](#nullscape-completo-en-el-end)
+
+### Etiquetas de estructuras desde JARs Fabric
+
+El host lee `data/<namespace>/tags/worldgen/structure/` y publica las etiquetas al terminar de registrar las estructuras jigsaw. El resolutor compartido comprueba los miembros obligatorios, sigue referencias entre JAR y propaga las ampliaciones a las etiquetas vanilla que las referencian. `/locate structure` y las consultas de ubicación que leen el registro usan esos miembros. Los nombres de etiquetas nuevas se ofrecen en el autocompletado de `/locate`. [Parche del host aislado](experiments/fabric-structure-tags.patch)
+
+Fabric 26.3 usó Thun’s Structures 1.3.4 íntegro. Para aislar las búsquedas, Pumpkin usó una copia con los recursos de estructuras intactos y las tablas de botín retiradas. Un JAR de prueba añadió `#example:thuns` con el molino, el castillo y una estructura opcional ausente. Un segundo JAR añadió `#example:nested/lookup` con una referencia al primero. Los dos JAR añadieron el molino a `#minecraft:village` y `#minecraft:shipwreck`, respectivamente. [Artefacto fijado](../../worldgen-artifacts.lock)
+
+Con semilla `881`, ambos servidores localizaron el molino en `(-2144, 480)` desde el origen con las dos etiquetas de prueba. Desde el mismo origen, `#minecraft:village` localizó la aldea de taiga en `(896, -528)`. Desde el molino, `#minecraft:village` y `#minecraft:dolphin_located` localizaron el propio molino. La última etiqueta lo incluyó a través de `#minecraft:shipwreck`. Las cinco búsquedas se repitieron tras reiniciar. Pumpkin reutilizó SimpleJoinMessages desde la caché AOT con `PATH` vacío y sin JVM.
+
+`check-content-aot` superó las trece etiquetas de estructuras del JAR íntegro de Aria Backrooms 1.1.0 y se detuvo en `data/backrooms/trim_pattern/smile.json`. Quedan el reemplazo mediante `replace: true`, la búsqueda de estas etiquetas dentro de las dimensiones de Aria y las tablas de botín que bloquean el arranque de Thun’s Structures íntegro en esta rama.
 
 ## Nullscape completo en el End
 

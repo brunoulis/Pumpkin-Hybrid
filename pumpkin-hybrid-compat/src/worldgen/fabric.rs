@@ -59,6 +59,30 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn discovers_structure_tags_from_a_data_only_fabric_jar() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("structures.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        jar.start_file("fabric.mod.json", options).unwrap();
+        jar.write_all(br#"{"schemaVersion":1,"id":"structures","version":"1"}"#)
+            .unwrap();
+        jar.start_file(
+            "data/example/tags/worldgen/structure/nested/ruins.json",
+            options,
+        )
+        .unwrap();
+        jar.write_all(br##"{"values":["#minecraft:ocean_ruin"]}"##)
+            .unwrap();
+        jar.finish().unwrap();
+
+        let worldgen = fabric_worldgen(&path).unwrap().unwrap();
+        let tag = &worldgen.structure_tags[0];
+        assert_eq!(tag.name, "example:nested/ruins");
+        assert_eq!(tag.values[0].parts(), ("#minecraft:ocean_ruin", true));
+    }
+
+    #[test]
     fn discovers_entity_type_tags_with_nested_and_optional_members() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("renamed.jar");
@@ -852,6 +876,7 @@ pub struct FabricWorldgen {
     pub block_tags: Vec<TagDefinition>,
     pub item_tags: Vec<TagDefinition>,
     pub entity_type_tags: Vec<TagDefinition>,
+    pub structure_tags: Vec<TagDefinition>,
     pub biomes: Vec<FabricBiome>,
     pub carvers: BTreeMap<String, FabricCarver>,
     pub loot_tables: BTreeMap<String, Value>,
@@ -1146,6 +1171,7 @@ fn worldgen_entry(name: &str) -> bool {
         || block_tag_name(name).is_some()
         || worldgen_resource_name(name, "tags/item/").is_some()
         || worldgen_resource_name(name, "tags/entity_type/").is_some()
+        || worldgen_resource_name(name, "tags/worldgen/structure/").is_some()
         || resource_name(name, "function/", ".mcfunction").is_some()
         || worldgen_resource_name(name, "tags/function/").is_some()
         || worldgen_resource_name(name, "worldgen/structure_set/").is_some()
@@ -1613,6 +1639,11 @@ pub(crate) fn read_fabric_worldgen(
                 worldgen_resource_name(&name, "tags/entity_type/"),
                 "tipos de entidad",
                 &mut result.entity_type_tags,
+            ),
+            (
+                worldgen_resource_name(&name, "tags/worldgen/structure/"),
+                "estructuras",
+                &mut result.structure_tags,
             ),
             (
                 worldgen_resource_name(&name, "tags/timeline/"),
