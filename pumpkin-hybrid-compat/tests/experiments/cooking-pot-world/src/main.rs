@@ -595,6 +595,7 @@ async fn run() -> Result<()> {
     let mut biome_tag_jars = Vec::new();
     let mut block_tag_jars = Vec::new();
     let mut item_tag_jars = Vec::new();
+    let mut entity_type_tag_jars = Vec::new();
     let mut biome_jars = Vec::new();
     let mut carver_jars = Vec::new();
     let mut loot_tables = HashMap::new();
@@ -733,6 +734,7 @@ async fn run() -> Result<()> {
         biome_tag_jars.push((jar.clone(), worldgen.biome_tags));
         block_tag_jars.push((jar.clone(), worldgen.block_tags));
         item_tag_jars.push((jar.clone(), worldgen.item_tags));
+        entity_type_tag_jars.push((jar.clone(), worldgen.entity_type_tags));
         biome_jars.push((jar.clone(), worldgen.biomes));
         carver_jars.push((jar.clone(), worldgen.carvers));
         processor_jars.push((jar.clone(), worldgen.processor_lists));
@@ -802,6 +804,7 @@ async fn run() -> Result<()> {
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
     let mut filament = filament_blocks::register(filament_jars, &mut entities)?;
     let mut filament_pack = filament_entities::install(filament_entity_jars, &filament_models)?;
+    registry_tags::install_entity_types(entity_type_tag_jars)?;
     filament.items.extend(filament_items::register(
         filament_item_jars,
         &mut filament_pack,

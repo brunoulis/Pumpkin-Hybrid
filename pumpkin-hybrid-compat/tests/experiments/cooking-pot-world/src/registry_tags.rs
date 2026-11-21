@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use pumpkin_data::{
     Block, BlockId, biome_registry, dynamic_tag,
+    entity::EntityType,
     item::Item,
     tag::{RegistryKey, get_tag_ids},
 };
@@ -182,6 +183,25 @@ pub(super) fn install_items(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<
         |id| Item::from_registry_key(id).map(|item| item.id),
         |id| Item::from_id(id).map(|item| item.resource_location().into_owned()),
         "ítems",
+    )
+}
+
+pub(super) fn install_entity_types(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<()> {
+    install_tag_overlay(
+        &jars,
+        RegistryKey::EntityType,
+        dynamic_tag::VANILLA_ENTITY_TYPE_TAG_REFERENCES,
+        |name| EntityType::from_name(name).map(|entity_type| entity_type.id),
+        |id| {
+            EntityType::from_raw(id)
+                .or_else(|| {
+                    EntityType::dynamic_types()
+                        .iter()
+                        .find(|entity| entity.id == id)
+                })
+                .map(|entity| entity.persistent_name().into_owned())
+        },
+        "tipos de entidad",
     )
 }
 

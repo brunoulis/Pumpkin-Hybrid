@@ -1105,6 +1105,16 @@ La prueba conservó byte por byte `data/backrooms/loot_table/vault/colony_vault.
 
 Un cliente Java 26.3 usó la bóveda en ambos servidores. La llave de prueba vanilla se conservó. La tarjeta de Filament se consumió y la bóveda entregó tres libros con encantamientos del grupo activo y una tarjeta. En los dos ensayos salió también el portátil, cuya probabilidad en el JAR es del 25 %. Ambos servidores rechazaron el siguiente uso del mismo jugador. Pumpkin volvió a rechazarlo tras reiniciar con `PATH` vacío, SimpleJoinMessages desde la caché AOT y sin JVM. La animación y los tiempos de expulsión de Fabric quedan pendientes. [Prueba reproducible](../../benchmarks/filament_vault.py)
 
+### Etiquetas de tipos de entidad desde JARs Fabric
+
+El lector descubre `data/<namespace>/tags/entity_type/` por su ruta. El host resuelve las etiquetas después de registrar los tipos dinámicos de Filament. El mismo resolutor de las etiquetas de ítem y bloque sigue referencias entre JAR, conserva los miembros vanilla y propaga ampliaciones a las etiquetas vanilla que las referencian. Los miembros opcionales ausentes se omiten. Los selectores `@e[type=#…]` y `@e[type=!#…]` y los predicados de tipo consultan el registro de servidor. Los tipos proyectados por Filament conservan su identidad en Pumpkin. [Parche del host aislado](experiments/fabric-entity-type-tags.patch)
+
+La referencia de Fabric usó Aria Backrooms 1.1.0 íntegro. En Pumpkin, un JAR de ensayo incluyó `dunk.json` y los recursos originales de `basic_dunk`, `level_8hand_dunk` y `deathrat`. Un segundo JAR añadió `#example:dunks` con una referencia a `#backrooms:dunk` y un miembro opcional ausente. También añadió `basic_dunk` a `#minecraft:skeletons` y un predicado `example:dunks` con `minecraft:entity_type` igual a `#example:dunks`. [Artefactos fijados](../../worldgen-artifacts.lock)
+
+Tras invocar los tres mobs con la misma etiqueta de puntuación, `execute if entity @e[tag=tag_trial,type=#backrooms:dunk]` contó dos en ambos servidores. La etiqueta anidada también contó dos y sus dos variantes invertidas contaron uno. `#minecraft:undead` contó uno por referencia a `#minecraft:skeletons`. El predicado coincidió con el Dunk y el control `unless predicate` pasó para el Deathrat. Se repitieron las consultas sobre el mismo mundo tras reiniciar. En Pumpkin se conectó un cliente Java 26.3 y se comprobó SimpleJoinMessages desde su módulo AOT. La recarga usó `PATH` vacío y el proceso servidor carecía de JVM.
+
+`check-content-aot` pasó las nueve etiquetas de entidad del JAR íntegro y se detuvo en `data/backrooms/tags/worldgen/structure/ariane_circle_colonies.json`. Quedan la validación en ejecución de las demás etiquetas de Aria y el reemplazo total mediante `replace: true`.
+
 ## Recetas de fabricación desde JARs Fabric
 
 El lector registra recetas con y sin forma de `data/<namespace>/recipe/` por su identificador de recurso. El [parche del host aislado](experiments/fabric-crafting-recipes.patch) reutiliza el gestor de recetas de Pumpkin para fabricar y sincronizar el recetario. Valida el resultado con el codificador Java 26.3 antes de abrir el mundo. Los datapacks instalados en el mundo tienen prioridad si declaran el mismo identificador.

@@ -1,0 +1,175 @@
+diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+--- a/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
++++ b/crates/pumpkin-core/src/command/argument_types/entity_selector/mod.rs
+@@ -11,6 +11,7 @@
+ use crate::entity::player::Player;
+ use crate::world::World;
+ use pumpkin_data::entity::EntityType;
++use pumpkin_data::tag::Taggable;
+ use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_nbt::tag::NbtTag;
+ use pumpkin_util::GameMode;
+@@ -375,6 +376,7 @@
+     Distance(DoubleBounds, Vector3<f64>),
+     /// A predicate to check the entity type. This check can also be inverted.
+     EntityType(&'static EntityType, bool),
++    EntityTypeTag(String, bool),
+     /// A predicate to check the entity's name (custom or profile name).
+     Name(String, bool),
+     /// A predicate to check the entity's scoreboard tags.
+@@ -504,6 +506,14 @@
+                 let actual_type = entity.get_entity().entity_type;
+                 (actual_type.id == expected_type.id) ^ invert
+             }
++            Self::EntityTypeTag(tag, invert) => {
++                entity
++                    .get_entity()
++                    .entity_type
++                    .is_tagged_with(tag)
++                    .unwrap_or(false)
++                    ^ invert
++            }
+             Self::Name(expected_name, invert) => {
+                 let actual_name = entity_actual_name(entity);
+                 (actual_name == *expected_name) ^ invert
+diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs b/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs
+--- a/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs
++++ b/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs
+@@ -292,6 +292,7 @@
+                     parser.reader.set_cursor(start);
+                     return Err(self.inapplicable_error(parser.reader));
+                 }
++                let is_tag = parser.consume_tag_start();
+                 let type_start = parser.reader.cursor();
+                 while let Some(c) = parser.reader.peek()
+                     && Identifier::is_valid_char(c)
+@@ -300,20 +301,30 @@
+                 }
+                 let string = parser.reader.string()[type_start..parser.reader.cursor()].to_string();
+
+-                let entity_type = Identifier::parse(&string)
+-                    .ok()
+-                    .and_then(|identifier| EntityType::from_name(&identifier.to_string()));
+-
+-                if let Some(entity_type) = entity_type {
+-                    if entity_type.id == EntityType::PLAYER.id && !invert {
+-                        parser.limit_to_players();
++                if let Ok(identifier) = Identifier::parse(&string) {
++                    if is_tag {
++                        parser.add_predicate(EntitySelectorPredicate::EntityTypeTag(
++                            identifier.to_string(),
++                            invert,
++                        ));
++                    } else if let Some(entity_type) = EntityType::from_name(&identifier.to_string())
++                    {
++                        if entity_type.id == EntityType::PLAYER.id && !invert {
++                            parser.limit_to_players();
++                        }
++                        parser.add_predicate(EntitySelectorPredicate::EntityType(
++                            entity_type,
++                            invert,
++                        ));
++                        if !invert {
++                            parser.entity_type = Some(entity_type);
++                        }
++                    } else {
++                        parser.reader.set_cursor(start);
++                        return Err(TYPE_INVALID_ERROR_TYPE
++                            .create(parser.reader, TextComponent::text(string)));
+                     }
+-                    parser.add_predicate(EntitySelectorPredicate::EntityType(entity_type, invert));
+-                    if invert {
+-                        parser.set_flag(Flags::ENTITY_TYPE_INVERTED, true);
+-                    } else {
+-                        parser.entity_type = Some(entity_type);
+-                    }
++                    parser.set_flag(Flags::ENTITY_TYPE_INVERTED, invert);
+                     Ok(())
+                 } else {
+                     parser.reader.set_cursor(start);
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1,6 +1,7 @@
+ use pumpkin_data::{
+     advancement_data::{AdvancementProgressCheck, CombatLocationCondition, LocationFilters},
+     data_component_impl::CustomDataImpl,
++    entity::EntityType,
+     item::Item,
+     item_stack::ItemStack,
+     tag::{RegistryKey, Taggable, get_tag_values},
+@@ -33,6 +34,11 @@
+         if registry_key == RegistryKey::Item {
+             return Item::from_registry_key(actual)
+                 .and_then(|item| item.is_tagged_with(tag_name))
++                .unwrap_or(false);
++        }
++        if registry_key == RegistryKey::EntityType {
++            return EntityType::from_name(actual)
++                .and_then(|entity_type| entity_type.is_tagged_with(tag_name))
+                 .unwrap_or(false);
+         }
+         if let Some(values) = get_tag_values(registry_key, tag_name) {
+diff --git a/crates/pumpkin-data/build.rs b/crates/pumpkin-data/build.rs
+--- a/crates/pumpkin-data/build.rs
++++ b/crates/pumpkin-data/build.rs
+@@ -42,6 +42,7 @@
+     let data = datapack_dir.join("data");
+     write_tag_references(&data, "block")?;
+     write_tag_references(&data, "item")?;
++    write_tag_references(&data, "entity_type")?;
+     Ok(())
+ }
+
+diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
+--- a/crates/pumpkin-data/src/dynamic_tag.rs
++++ b/crates/pumpkin-data/src/dynamic_tag.rs
+@@ -23,6 +23,10 @@
+ /// Parent item tags and their direct references in Pumpkin's shipped data.
+ pub const VANILLA_ITEM_TAG_REFERENCES: &[(&str, &str)] =
+     include!(concat!(env!("OUT_DIR"), "/item_tag_references.rs"));
++
++/// Parent entity type tags and their direct references in Pumpkin's shipped data.
++pub const VANILLA_ENTITY_TYPE_TAG_REFERENCES: &[(&str, &str)] =
++    include!(concat!(env!("OUT_DIR"), "/entity_type_tag_references.rs"));
+
+ type Tags = HashMap<(RegistryKey, String), Vec<String>>;
+
+@@ -82,18 +86,24 @@
+         RegistryKey::Item => crate::item::Item::from_registry_key(location).map(|item| item.id),
+         #[cfg(feature = "block")]
+         RegistryKey::Block => crate::Block::from_name(location).map(|block| block.id.as_u16()),
++        #[cfg(feature = "entity_type")]
++        RegistryKey::EntityType => {
++            crate::entity_type::EntityType::from_name(location).map(|entity_type| entity_type.id)
++        }
+         _ => None,
+     }
+ }
+
+ /// Whether tags of this registry are resolved to ids and published.
+-const fn has_ids(registry: RegistryKey) -> bool {
+-    matches!(registry, RegistryKey::Item | RegistryKey::Block)
+-}
++const INDEXED_REGISTRIES: [RegistryKey; 3] = [
++    RegistryKey::Item,
++    RegistryKey::Block,
++    RegistryKey::EntityType,
++];
+
+ fn publish(overlay: &Overlay) {
+     let mut snapshot = Snapshot::default();
+-    for registry in [RegistryKey::Item, RegistryKey::Block] {
++    for registry in INDEXED_REGISTRIES {
+         let names: Vec<&String> = [&overlay.plugin, &overlay.datapack]
+             .into_iter()
+             .flat_map(|tags| tags.keys())
+@@ -211,7 +221,7 @@
+     {
+         return Some(member);
+     }
+-    if has_ids(registry) {
++    if INDEXED_REGISTRIES.contains(&registry) {
+         return contains_id(registry, tag, id);
+     }
+     if !HAS_TAGS.load(Ordering::Acquire) {
