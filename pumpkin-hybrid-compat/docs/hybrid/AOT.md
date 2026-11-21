@@ -1437,9 +1437,29 @@ El lector acepta `minecraft:inventory_changed` sin `conditions`, sin `items` o c
 
 Un JAR de ensayo conservó el avance original `backrooms:reset_repair_cost` y usó una función de marcador para observar su ejecución. Fabric 26.3 y Pumpkin completaron los criterios sin filtro al recibir papel. El avance original siguió pendiente al cambiar el inventario fuera del bioma permitido y al entrar en el bioma. Recibir un palo dentro del bioma lo concedió una vez. Un avance de ensayo con el mismo filtro revocó su propia concesión y volvió a dispararse al vaciar el inventario. Tras reiniciar se conservaron el avance original y los contadores de ambas funciones. Pumpkin ejecutó SimpleJoinMessages sin JVM en los dos arranques.
 
-El análisis del JAR íntegro supera `reset_repair_cost.json` y alcanza `data/backrooms/advancement/use_check/bed.json`, cuyo disparador es `minecraft:slept_in_bed`. La función original que modifica el componente de coste de reparación queda pendiente en el host nativo. [Versiones y hashes](../../worldgen-artifacts.lock)
+El análisis del JAR íntegro supera `reset_repair_cost.json` y alcanza `data/backrooms/advancement/use_check/bed.json`, cuyo disparador es `minecraft:slept_in_bed`. La prueba posterior del host nativo ejecuta la [función original que modifica el coste de reparación](#modificadores-de-ítem-declarados-en-un-jar). [Versiones y hashes](../../worldgen-artifacts.lock)
 
 En la referencia Fabric con el JAR íntegro, un pico conservó el coste de reparación de 9 en el Overworld. En `backrooms:level_0`, dos picos con costes iniciales de 9 y 13 quedaron con coste 0. La función original aplica el modificador de ítems y revoca el avance al terminar para que pueda dispararse de nuevo.
+
+#### Modificadores de ítem declarados en un JAR
+
+El lector descubre `data/<namespace>/item_modifier/<ruta>.json` y el host compila los modificadores `set_components` para coste de reparación, daño y modelo de ítem. Admite condiciones de bioma y dimensión y de ítems equipados. El comando `/item modify` evalúa la condición con la posición y la entidad de origen del comando, y aplica el cambio a la ranura indicada. Los modificadores aportados por JAR se compilan antes de arrancar el mundo. [Parche del host aislado](experiments/fabric-item-modifiers.patch)
+
+El JAR de ensayo conservó byte por byte el avance, la función y el modificador `backrooms:reset_repair_cost`. Una etiqueta de ensayo delimitó el bioma permitido. En Fabric 26.3 y Pumpkin, un pico conservó su coste inicial de 9 fuera del bioma y volvió a 0 dentro con costes iniciales de 9 y 13. La función original revocó el avance, y el cliente recibió el coste y conservó el dato personalizado del pico, también tras reiniciar. Otro modificador cambió el modelo del pico al comprobar la mano principal de la entidad que ejecutaba el comando. La variante para bloques pasó de coste 9 a 2 en un pico guardado en un cofre en ambos servidores. En Pumpkin, SimpleJoinMessages funcionó con un módulo nativo sin JVM en ambos arranques. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Predicados por identificador desde JARs Fabric
+
+El lector descubre `data/<namespace>/predicate/<ruta>.json`. Los predicados de JAR se validan y compilan al arrancar. El host usa el evaluador nativo de Pumpkin para `execute if predicate` y `execute unless predicate`. Las referencias pueden cruzar entre JAR y siguen la sintaxis de Minecraft 26.3. Una referencia desconocida o circular hace fallar la carga del host con el nombre y el JAR. [Parche del host aislado](experiments/fabric-named-predicates.patch)
+
+En un JAR de ensayo, Fabric 26.3 y Pumpkin evaluaron los archivos originales `below_y_100`, `outside_260` y `advancement/photoshop`. La posición de la entidad se comprobó por separado del origen del comando. Un segundo JAR referenció el primero y distinguió el progreso parcial del avance completo. El resultado se conservó al reabrir el mismo mundo y Pumpkin ejecutó SimpleJoinMessages sin JVM.
+
+El inventario aceptó 76 de los 78 archivos originales de predicados de Aria Backrooms en un JAR de ensayo. Los que consultan a qué entidad mira el jugador quedan pendientes. Este recuento mide la lectura de los archivos. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Filament, predicados y modificadores en la misma instancia
+
+Cuatro JAR de ensayo combinaron las definiciones originales de 47 bloques completos, un predicado de coordenadas de Aria Backrooms, una referencia a ese predicado desde otro JAR y el avance, la función y el modificador originales del coste de reparación. Fabric 26.3 y Pumpkin coincidieron en los seis estados de bloque que leyó el cliente. Ambos comprobaron la condición falsa fuera de la cota y resolvieron la referencia en la dimensión de ensayo. El pico pasó de coste 9 a 0 dentro de la dimensión y conservó su dato personalizado. El pico y los bloques se recuperaron al reabrir el mundo.
+
+Pumpkin ejecutó SimpleJoinMessages con un módulo nativo compilado en el primer arranque y reutilizado con `PATH` vacío en el segundo. El ensayo comprobó que el proceso no cargó `libjvm` ni `libjli`. La serie de 89 parches se aplicó en un checkout limpio de Pumpkin `f38758a86`. El análisis del JAR íntegro sigue pendiente de `filament:area_execute` en `data/backrooms/filament/block/bars.json`.
 
 ### Avances al dormir y consumir un objeto
 

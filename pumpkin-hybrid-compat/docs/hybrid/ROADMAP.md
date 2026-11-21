@@ -32,20 +32,19 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 
 ### Avances parciales de Aria Backrooms
 
-- `feature/compat-runtime` incluye `d6748b485`. Registra los 47 bloques completos de Filament desde sus definiciones y reproduce la representación de Polymer para los seis estados comprobados con un cliente, también después de reiniciar. El inventario en esta rama llega a `data/backrooms/filament/block/bars.json`, donde requiere `filament:area_execute`. [Pruebas de Filament](AOT.md#bloques-completos-de-filament-sin-jvm)
-- `feature/compat-named-predicates` contiene `acd3d59fc` y `a308b8741`. Las pruebas separadas compararon los modificadores `set_components`, incluida la función original de coste de reparación, y las referencias a predicados por ID entre JAR. El lector admite 76 de los 78 predicados de Aria Backrooms. Quedan los dos filtros `looking_at`.
-- El ensayo local apuntado por `compat-integration.current` compiló un host con los tres cambios y ejecutó las pruebas del crate y del host. La referencia Fabric pasó el caso combinado en frío y después del reinicio. Queda ejecutar el mismo caso en Pumpkin y llevar los dos commits de la rama de predicados a `feature/compat-runtime`.
+- El host de `feature/compat-runtime` registra los 47 bloques completos de Filament. Fabric y Pumpkin coincidieron en los seis estados de bloque del cliente, los predicados entre JAR y la función original del coste de reparación en el mismo ensayo, también tras reiniciar. Pumpkin ejecutó SimpleJoinMessages sin JVM. [Prueba combinada](AOT.md#filament-predicados-y-modificadores-en-la-misma-instancia)
+- El lector admite 76 de los 78 predicados originales de Aria Backrooms. Quedan dos filtros `looking_at`. El inventario del JAR íntegro llega a `data/backrooms/filament/block/bars.json`, donde requiere `filament:area_execute`.
 
 ### Hitos de Aria Backrooms pendientes
 
-1. Integrar los modificadores de ítems y los predicados por ID. Añadir `looking_at` y los demás contratos que señale el inventario al comprobar el JAR íntegro.
+1. Añadir `looking_at` y los demás contratos que señale el inventario al comprobar el JAR íntegro.
 2. Registrar automáticamente los ítems de bloque, los tipos de bloque restantes y las decoraciones de Filament. Completar los estados de Polymer, `filament:area_execute` y el paquete de recursos. Comparar los identificadores, lo que recibe el cliente y el guardado.
 3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia.
 4. Arrancar el JAR íntegro en Pumpkin sin JVM con sus dependencias resueltas.
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Primer paso al retomar.** Ejecutar el ensayo combinado de bloques, predicados entre JAR y coste de reparación en Pumpkin con SimpleJoinMessages. Comparar el cliente y el guardado en frío y tras reiniciar sin JVM. Si coincide con Fabric, integrar los dos commits, verificar la serie de parches en el checkout aislado y volver a inventariar el JAR íntegro. El siguiente contrato de implementación son los ítems de bloque de Filament. El adaptador debe leer sus definiciones, conservar sus IDs en el inventario y enviar al cliente `minecraft:paper` con `item_model` y nombre, tal como hace la referencia.
+**Siguiente contrato de implementación.** Registrar los ítems de bloque de Filament. El adaptador debe leer sus definiciones, conservar sus IDs en el inventario y enviar al cliente `minecraft:paper` con `item_model` y nombre, tal como hace la referencia.
 
 ## 0. Evidencia y diseño
 

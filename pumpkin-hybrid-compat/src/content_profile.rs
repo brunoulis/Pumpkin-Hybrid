@@ -607,6 +607,12 @@ impl ContentProfile {
                         .chain(worldgen.recipes.into_keys().map(|key| ("recipe", key)))
                         .chain(
                             worldgen
+                                .item_modifiers
+                                .into_keys()
+                                .map(|id| ("item_modifier", id)),
+                        )
+                        .chain(
+                            worldgen
                                 .world_clocks
                                 .into_keys()
                                 .map(|id| ("world_clock", id)),
@@ -619,6 +625,7 @@ impl ContentProfile {
                                 .map(|id| ("damage_type", id)),
                         )
                         .chain(worldgen.dialogs.into_keys().map(|id| ("dialog", id)))
+                        .chain(worldgen.predicates.into_keys().map(|id| ("predicate", id)))
                         .chain(
                             worldgen
                                 .filament_blocks

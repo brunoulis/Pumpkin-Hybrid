@@ -23,6 +23,7 @@ pub mod jigsaw_resources;
 pub mod jigsaw_structure;
 mod material;
 mod overlays;
+mod predicates;
 mod spawns;
 mod structure_sets;
 mod tags;
@@ -52,6 +53,7 @@ pub use features::{
 };
 pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};
+pub use predicates::visit_predicate_references;
 pub use spawns::{MobSpawns, SpawnCategory};
 pub use structure_sets::{FabricStructureSet, FrequencyReduction, PlacementKind, SpreadType};
 pub use tags::{TagDefinition, TagEntry};
