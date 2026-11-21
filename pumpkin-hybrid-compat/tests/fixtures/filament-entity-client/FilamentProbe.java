@@ -12,12 +12,16 @@ import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Interaction;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.monster.cubemob.Slime;
 
 public final class FilamentProbe implements ClientModInitializer {
     private boolean ready;
     private int animationTicks;
     private Integer attackedHitbox;
     private int lateAttackTicks;
+    private int collisionTicks;
+    private Integer observedCollider;
 
     @Override
     public void onInitializeClient() {
@@ -54,6 +58,8 @@ public final class FilamentProbe implements ClientModInitializer {
                             break;
                         }
                         System.out.println("FILAMENT_HITBOX_END");
+                    } else if (request.equals("collision")) {
+                        collisionTicks = 50;
                     } else if (request.equals("late-attack") && attackedHitbox != null) {
                         client.player.connection.send(new ServerboundAttackPacket(attackedHitbox));
                         lateAttackTicks = 20;
@@ -64,6 +70,27 @@ public final class FilamentProbe implements ClientModInitializer {
                 }
             } catch (IOException error) {
                 throw new IllegalStateException(error);
+            }
+            if (collisionTicks > 0) {
+                var player = client.player.position();
+                System.out.printf(java.util.Locale.ROOT, "FILAMENT_COLLISION_PLAYER %.5f %.5f %.5f%n",
+                    player.x, player.y, player.z);
+                if (--collisionTicks == 0) {
+                    for (var entity : client.level.entitiesForRendering()) {
+                        if (!(entity instanceof Slime slime)
+                            || slime.distanceToSqr(9.5, 201, 8.5) > 0.04) continue;
+                        var bounds = slime.getBoundingBox();
+                        var vehicle = slime.getVehicle();
+                        observedCollider = slime.getId();
+                        System.out.printf(java.util.Locale.ROOT,
+                            "FILAMENT_COLLIDER %d %.5f %.5f %.5f %.5f %.5f %s %s %s %s %s%n",
+                            slime.getSize(), slime.getAttributeValue(Attributes.SCALE),
+                            bounds.getXsize(), bounds.getYsize(), slime.getX(), slime.getY(),
+                            slime.isInvisible(), slime.isSilent(), slime.isNoGravity(),
+                            slime.isPushable(), vehicle == null ? "none" : vehicle.getType());
+                    }
+                    System.out.println("FILAMENT_COLLISION_END");
+                }
             }
             if (!snapshot && animationTicks == 0) return;
 
@@ -86,8 +113,9 @@ public final class FilamentProbe implements ClientModInitializer {
                 }
             }
             if (snapshot) {
-                if (attackedHitbox != null && client.level.getEntity(attackedHitbox) != null) {
-                    System.out.println("FILAMENT_ATTACK_TARGET_PRESENT");
+                if ((attackedHitbox != null && client.level.getEntity(attackedHitbox) != null)
+                    || (observedCollider != null && client.level.getEntity(observedCollider) != null)) {
+                    System.out.println("FILAMENT_AUXILIARY_PRESENT");
                 }
                 System.out.println("FILAMENT_END");
             }

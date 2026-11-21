@@ -15,12 +15,13 @@ use pumpkin_core::{
     },
 };
 use pumpkin_data::{
+    attributes::Attributes,
     data_component_impl::{DyedColorImpl, ItemModelImpl},
     entity::EntityType,
     item::Item,
     item_stack::ItemStack,
     packet::CURRENT_MC_VERSION,
-    tracked_data::{display, entity, interaction, item_display},
+    tracked_data::{display, entity, interaction, item_display, slime},
 };
 use pumpkin_hybrid_compat::{
     Result,
@@ -32,7 +33,10 @@ use pumpkin_hybrid_compat::{
 use pumpkin_protocol::{
     ClientPacket,
     codec::{item_stack_seralizer::ItemStackSerializer, var_int::VarInt},
-    java::client::play::{CEntityPositionSync, CSetEntityMetadata, CSpawnEntity, Metadata},
+    java::client::play::{
+        CEntityPositionSync, CSetEntityMetadata, CSpawnEntity, CUpdateAttributes, Metadata,
+        Property,
+    },
 };
 use pumpkin_util::math::vector3::Vector3;
 use uuid::Uuid;
@@ -40,6 +44,49 @@ use uuid::Uuid;
 const INVISIBLE: i8 = 0x20;
 const HEAD_CONTEXT: u8 = 5;
 const INTERPOLATION_TICKS: i32 = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Collider {
+    size: i32,
+    tiny: bool,
+}
+
+impl Collider {
+    fn from_dimensions([width, height]: [f32; 2]) -> Self {
+        let size = (width.min(height) / 2.04 / 0.255).floor() as i32;
+        Self {
+            size: size.max(1),
+            tiny: size == 0,
+        }
+    }
+
+    fn metadata(self, id: i32, spawning: bool) -> Result<CSetEntityMetadata> {
+        let mut buffer = Vec::with_capacity(18);
+        let version = &CURRENT_MC_VERSION;
+        if spawning {
+            Metadata::new(entity::DATA_SHARED_FLAGS_ID, INVISIBLE).write(&mut buffer, version)?;
+            Metadata::new(entity::SILENT, true).write(&mut buffer, version)?;
+            Metadata::new(entity::NO_GRAVITY, true).write(&mut buffer, version)?;
+        }
+        Metadata::new(slime::ID_SIZE, VarInt(self.size)).write(&mut buffer, version)?;
+        buffer.push(255);
+        Ok(CSetEntityMetadata::new(
+            VarInt(id),
+            buffer.into_boxed_slice(),
+        ))
+    }
+
+    fn minimum_scale(id: i32) -> CUpdateAttributes {
+        CUpdateAttributes::new(
+            VarInt(id),
+            vec![Property::new(
+                VarInt(i32::from(Attributes::SCALE.id)),
+                0.01,
+                Vec::new(),
+            )],
+        )
+    }
+}
 
 pub(super) struct DisplayModel {
     metadata: Vec<Box<[u8]>>,
@@ -193,7 +240,7 @@ pub(super) struct Projection {
 impl Projection {
     pub(super) fn new(model: Arc<DisplayModel>) -> Self {
         Self {
-            first_id: Entity::reserve_ids(model.part_count + 1),
+            first_id: Entity::reserve_ids(model.part_count + 2),
             model,
             playback: Mutex::new(Playback::default()),
             last_sent: Mutex::new((None, None)),
@@ -215,7 +262,7 @@ impl Projection {
     }
 
     fn display_ids(&self) -> Range<i32> {
-        self.first_id + 1..self.first_id + 1 + self.model.part_count
+        self.first_id + 2..self.first_id + 2 + self.model.part_count
     }
 
     fn hitbox_metadata(&self, [width, height]: [f32; 2]) -> Result<CSetEntityMetadata> {
@@ -227,16 +274,14 @@ impl Projection {
         Ok(CSetEntityMetadata::new(id, buffer.into_boxed_slice()))
     }
 
-    fn spawn_interaction(&self, owner: &Entity, client: &JavaClient, size: [f32; 2]) -> Result<()> {
-        let metadata = self.hitbox_metadata(size)?;
-        let id = VarInt(self.first_id);
-        let uuid = Uuid::from_u128(owner.entity_uuid.as_u128() ^ u128::from(self.first_id as u32));
+    fn spawn_auxiliary(owner: &Entity, client: &JavaClient, id: i32, entity_type: &EntityType) {
+        let uuid = Uuid::from_u128(owner.entity_uuid.as_u128() ^ u128::from(id as u32));
         send(
             client,
             &CSpawnEntity::new(
-                id,
+                VarInt(id),
                 uuid,
-                VarInt(i32::from(EntityType::INTERACTION.id)),
+                VarInt(i32::from(entity_type.id)),
                 owner.pos.load(),
                 0.0,
                 0.0,
@@ -245,6 +290,16 @@ impl Projection {
                 Vector3::default(),
             ),
         );
+    }
+
+    fn spawn_auxiliaries(&self, owner: &Entity, client: &JavaClient, size: [f32; 2]) -> Result<()> {
+        let hitbox = self.hitbox_metadata(size)?;
+        let collider = Collider::from_dimensions(size);
+        let collider_id = self.first_id + 1;
+        let metadata = collider.metadata(collider_id, true)?;
+        Self::spawn_auxiliary(owner, client, self.first_id, &EntityType::INTERACTION);
+        send(client, &hitbox);
+        Self::spawn_auxiliary(owner, client, collider_id, &EntityType::SLIME);
         send(client, &metadata);
         Ok(())
     }
@@ -261,8 +316,12 @@ impl JavaEntityProjection for Projection {
         self.first_id..self.display_ids().end
     }
 
-    fn interaction_id(&self) -> Option<i32> {
-        Some(self.first_id)
+    fn interaction_ids(&self) -> Range<i32> {
+        self.first_id..self.first_id + 2
+    }
+
+    fn passenger_ids(&self) -> Range<i32> {
+        self.first_id + 1..self.first_id + 2
     }
 
     fn spawn(&self, owner: &Entity, client: &JavaClient) {
@@ -270,8 +329,8 @@ impl JavaEntityProjection for Projection {
             return;
         }
         let anchor = Anchor::of(owner);
-        if let Err(error) = self.spawn_interaction(owner, client, anchor.size) {
-            eprintln!("Filament interaction metadata: {error}");
+        if let Err(error) = self.spawn_auxiliaries(owner, client, anchor.size) {
+            eprintln!("Filament auxiliary entity metadata: {error}");
         }
         let poses = self.model.pose(self.frame());
         for ((id, metadata), (pose, rest)) in self
@@ -303,10 +362,20 @@ impl JavaEntityProjection for Projection {
                 send(client, &packet);
             }
         }
+        self.last_sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .get_or_insert(anchor);
     }
 
     fn sync(&self, owner: &Entity, tracked: &TrackedEntity, world: &World) {
         if !tracked.has_viewers() {
+            // A scale packet for current viewers must not be replayed on a later pairing.
+            *self
+                .last_sent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = (None, None);
             return;
         }
         let anchor = Anchor::of(owner);
@@ -319,10 +388,26 @@ impl JavaEntityProjection for Projection {
             std::mem::replace(&mut *last, (Some(anchor), frame))
         };
         let is_java = |player: &pumpkin_core::entity::player::Player| matches!(player.client.as_ref(), ClientPlatform::Java(client) if client.version.load() == CURRENT_MC_VERSION);
-        if previous_anchor.is_none_or(|previous| previous.size != anchor.size)
-            && let Ok(packet) = self.hitbox_metadata(anchor.size)
-        {
-            tracked.send_to_tracking_players_filtered(&packet, world, is_java);
+        if previous_anchor.is_none_or(|previous| previous.size != anchor.size) {
+            if let Ok(packet) = self.hitbox_metadata(anchor.size) {
+                tracked.send_to_tracking_players_filtered(&packet, world, is_java);
+            }
+            let collider = Collider::from_dimensions(anchor.size);
+            let previous = previous_anchor.map(|anchor| Collider::from_dimensions(anchor.size));
+            let id = self.first_id + 1;
+            if previous.is_some_and(|previous| previous.size != collider.size)
+                && let Ok(packet) = collider.metadata(id, false)
+            {
+                tracked.send_to_tracking_players_filtered(&packet, world, is_java);
+            }
+            // BIL sends its minimum scale only to current viewers on a dimension change.
+            if previous.is_some() && collider.tiny {
+                tracked.send_to_tracking_players_filtered(
+                    &Collider::minimum_scale(id),
+                    world,
+                    is_java,
+                );
+            }
         }
         if previous_anchor.is_none_or(|previous| previous.position != anchor.position) {
             let packet = CEntityPositionSync::new(

@@ -162,21 +162,25 @@ def inspect_animation(server, log, client, output, client_dir):
 
 def inspect_interaction(server, log, client, output, client_dir):
     selector = "@e[type=backrooms:basic_dunk,tag=filament_probe_basic_dunk,limit=1]"
-    response(server, log, "setblock 9 200 11 minecraft:stone", r"Changed|already")
+    response(server, log, "setblock 9 200 11 minecraft:smooth_stone", r"Changed|already")
     response(server, log, "tp PumpkinBench 9.5 201 11.5 180 0", r"Teleported")
 
     def hitbox(action, size):
-        offset = output.stat().st_size
-        (client_dir / "game/flight.action").write_text(action)
-        wait_for(client, output, lambda text: "FILAMENT_HITBOX_END" in text, 10, offset)
-        text = output.read_bytes()[offset:].decode(errors="replace")
-        assert f"FILAMENT_HITBOX {size}" in text, output
+        deadline = time.monotonic() + 5
+        while True:
+            offset = output.stat().st_size
+            (client_dir / "game/flight.action").write_text(action)
+            wait_for(client, output, lambda text: "FILAMENT_HITBOX_END" in text, 10, offset)
+            text = output.read_bytes()[offset:].decode(errors="replace")
+            if f"FILAMENT_HITBOX {size}" in text:
+                return
+            if action == "attack" or time.monotonic() >= deadline:
+                raise RuntimeError(f"Expected hitbox {size}; client reported {text.strip()}. Log: {output}")
 
     response(server, log, f"attribute {selector} minecraft:scale base set 1.5", r"(?i)set.*base value|base value.*set")
-    time.sleep(.25)
     hitbox("hitbox", "1.500 0.750")
     response(server, log, f"attribute {selector} minecraft:scale base set 1", r"(?i)set.*base value|base value.*set")
-    time.sleep(.25)
+    hitbox("hitbox", "1.000 0.500")
     hitbox("attack", "1.000 0.500")
     until = time.monotonic() + 5
     while True:
@@ -190,8 +194,41 @@ def inspect_interaction(server, log, client, output, client_dir):
         time.sleep(.1)
 
 
+def inspect_collision(server, log, client, output, client_dir):
+    # Leaving spectator for creative can retain flight, which changes ground friction.
+    response(server, log, "gamemode survival PumpkinBench", r"Survival")
+    response(server, log, "fill 3 200 3 13 200 13 minecraft:stone", r"Filled|filled")
+    selector = "@e[type=backrooms:basic_dunk,tag=filament_probe_basic_dunk,limit=1]"
+
+    def sample(scale, width, expected_z):
+        response(server, log, "tp PumpkinBench 9.5 201 8.8 180 0", r"Teleported")
+        offset = output.stat().st_size
+        (client_dir / "game/flight.action").write_text("collision")
+        wait_for(client, output, lambda text: "FILAMENT_COLLISION_END" in text, 15, offset)
+        text = output.read_bytes()[offset:].decode(errors="replace")
+        entries = re.findall(r"FILAMENT_COLLIDER ([^\r\n]+)", text)
+        expected = (f"1 {scale:.5f} {width:.5f} {width:.5f} 9.50000 201.00000 "
+                    "true true true true entity.minecraft.block_display")
+        if entries != [expected]:
+            raise RuntimeError(f"Unexpected Dunk collider {entries}. Log: {output}")
+        positions = [tuple(map(float, row)) for row in re.findall(
+            r"FILAMENT_COLLISION_PLAYER (\S+) (\S+) (\S+)", text
+        )]
+        x, y, z = positions[-1]
+        if max(abs(x - 9.5), abs(y - 201), abs(z - expected_z)) > .06:
+            raise RuntimeError(f"Unexpected displacement from the Dunk: {positions}. Log: {output}")
+        print(f"mounted collider {width:.5f} blocks wide; player moved from z=8.8 to {z:.5f}", flush=True)
+
+    sample(1.0, .52, 9.16)
+    response(server, log, f"attribute {selector} minecraft:scale base set 0.25", r"(?i)set.*base value|base value.*set")
+    time.sleep(.25)
+    sample(.0625, .0325, 8.88)
+    response(server, log, f"attribute {selector} minecraft:scale base set 1", r"(?i)set.*base value|base value.*set")
+    response(server, log, "gamemode creative PumpkinBench", r"Creative")
+
+
 def inspect_projection(client_command, port, folder, phase, server, log, digest,
-                       verify_animation, verify_interaction):
+                       verify_animation, verify_interaction, verify_collision):
     client_dir = folder / f"client-{phase}"
     player = "PumpkinBench"
     def cmd(line, pattern):
@@ -234,21 +271,21 @@ def inspect_projection(client_command, port, folder, phase, server, log, digest,
             parts = {name: tuple(map(float, (x, y, z))) for name, x, y, z, baked in entries}
             if len(parts) != len(entries) or any(baked != "true" for *_, baked in entries):
                 raise RuntimeError(f"Duplicate or unbaked projection. Log: {output}")
-            return parts, "FILAMENT_ATTACK_TARGET_PRESENT" in text
+            return parts, "FILAMENT_AUXILIARY_PRESENT" in text
 
-        def expect(groups, removed_hitbox=False):
+        def expect(groups, removed_auxiliaries=False):
             deadline = time.monotonic() + 15
             while True:
-                parts, hitbox_present = sample()
+                parts, auxiliary_present = sample()
                 expected = {key: pos for keys, pos in groups for key in keys}
-                if (not removed_hitbox or not hitbox_present) and parts.keys() == expected.keys() and all(
+                if (not removed_auxiliaries or not auxiliary_present) and parts.keys() == expected.keys() and all(
                     max(abs(axis - target) for axis, target in zip(parts[key], pos, strict=True)) < 0.02
                     for key, pos in expected.items()
                 ):
                     return
                 if time.monotonic() >= deadline:
-                    raise RuntimeError(f"Unexpected projection {parts}, attacked hitbox present: "
-                                       f"{hitbox_present}. Log: {output}")
+                    raise RuntimeError(f"Unexpected projection {parts}, observed auxiliary present: "
+                                       f"{auxiliary_present}. Log: {output}")
                 time.sleep(.1)
 
         rat_at = (deathrat, (10.5, 201.375, 8.5))
@@ -259,15 +296,17 @@ def inspect_projection(client_command, port, folder, phase, server, log, digest,
             cmd("setblock 9 200 8 minecraft:stone", r"Changed|already")
             cmd(f"tp {dunk_selector} 9.5 201 8.5", r"Teleported")
             expect(((dunk, (9.5, 201.5, 8.5)), rat_at))
-            if verify_interaction or verify_animation:
+            if verify_interaction or verify_animation or verify_collision:
                 # Spectators cannot attack and do not keep the stroll goal active.
                 cmd(f"gamemode creative {player}", r"Creative")
+            if verify_collision:
+                inspect_collision(server, log, client, output, client_dir)
             if verify_interaction:
                 inspect_interaction(server, log, client, output, client_dir)
             if verify_animation:
                 inspect_animation(server, log, client, output, client_dir)
             cmd(f"kill {dunk_selector}", r"Killed")
-            expect((rat_at,), removed_hitbox=verify_interaction)
+            expect((rat_at,), removed_auxiliaries=verify_interaction or verify_collision)
             if verify_interaction:
                 offset = output.stat().st_size
                 (client_dir / "game/flight.action").write_text("late-attack")
@@ -277,7 +316,8 @@ def inspect_projection(client_command, port, folder, phase, server, log, digest,
             print(phase, "Dunk parts follow movement and removal", flush=True)
 
 
-def exercise(launcher, host, folder, reference_pack, client_command, verify_animation, verify_interaction):
+def exercise(launcher, host, folder, reference_pack, client_command,
+             verify_animation, verify_interaction, verify_collision):
     port = free_port()
     command = [launcher, "run-content-aot", folder, host, str(port)]
     saved_uuids = {}
@@ -340,7 +380,7 @@ def exercise(launcher, host, folder, reference_pack, client_command, verify_anim
                     cmd("setblock 8 201 12 minecraft:stone", r"Changed|already")
                     cmd("setworldspawn 8 202 12", r"Set .*spawn")
                 inspect_projection(client_command, port, folder, phase, server, log, digest,
-                                   verify_animation, verify_interaction)
+                                   verify_animation, verify_interaction, verify_collision)
             cmd("save-all flush", r"Saved")
 
 
@@ -352,9 +392,10 @@ def main():
         parser.add_argument(f"--{option}", type=lambda path: Path(path).resolve())
     parser.add_argument("--animation", action="store_true", help="sample idle and AI-driven walk in the client")
     parser.add_argument("--interaction", action="store_true", help="attack the projected interaction in the client")
+    parser.add_argument("--collision", action="store_true", help="measure the mounted collider and player movement")
     args = parser.parse_args()
-    if (args.animation or args.interaction) and args.client_command is None:
-        parser.error("--animation and --interaction require --client-command")
+    if (args.animation or args.interaction or args.collision) and args.client_command is None:
+        parser.error("--animation, --interaction and --collision require --client-command")
     args.work.mkdir()
     source = artifact("worldgen-artifacts.lock", "aria-backrooms", args.aria_jar, args.work)
     plugin = artifact("content-artifacts.lock", "simple-join-messages", args.plugin_jar, args.work)
@@ -373,7 +414,7 @@ def main():
         probe.writestr("fabric.mod.json", '{"schemaVersion":1,"id":"entity_probe","version":"1.0"}')
     shutil.copy2(plugin, native / "plugins")
     exercise(args.launcher, args.host, native, args.reference_pack, args.client_command,
-             args.animation, args.interaction)
+             args.animation, args.interaction, args.collision)
 
 
 if __name__ == "__main__":

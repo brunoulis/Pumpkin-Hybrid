@@ -1,0 +1,173 @@
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -5696,11 +5696,12 @@
+         passengers.push(passenger);
+         let link_type = if passengers.len() == 1 { 1 } else { 2 };
+
+-        let passenger_ids: Vec<VarInt> = passengers
++        let mut passenger_ids: Vec<VarInt> = passengers
+             .iter()
+             .map(|p| VarInt(p.get_entity().entity_id))
+             .collect();
+         drop(passengers);
++        self.append_projected_passengers(&mut passenger_ids);
+
+         let be_link = pumpkin_protocol::bedrock::client::CSetActorLink {
+             link: pumpkin_protocol::bedrock::client::common::ActorLink {
+@@ -5781,11 +5782,12 @@
+                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+         }
+
+-        let passenger_ids: Vec<VarInt> = passengers
++        let mut passenger_ids: Vec<VarInt> = passengers
+             .iter()
+             .map(|passenger| VarInt(passenger.get_entity().entity_id))
+             .collect();
+         drop(passengers);
++        self.append_projected_passengers(&mut passenger_ids);
+
+         let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
+             link: pumpkin_protocol::bedrock::client::common::ActorLink {
+@@ -5841,7 +5843,7 @@
+             return;
+         }
+
+-        let (removed_passenger, passenger_ids) = {
++        let (removed_passenger, mut passenger_ids) = {
+             let mut passengers = self
+                 .passengers
+                 .lock()
+@@ -5865,6 +5867,7 @@
+                 .collect();
+             (removed_passenger, passenger_ids)
+         };
++        self.append_projected_passengers(&mut passenger_ids);
+
+         let chunk_pos = self.chunk_pos.load();
+
+@@ -6161,6 +6164,18 @@
+         }
+     }
+
++    fn append_projected_passengers(&self, passenger_ids: &mut Vec<VarInt>) {
++        use crate::world::entity_tracker::projected_passengers;
++        if let Some(owner) = self
++            .world
++            .load()
++            .entity_tracker
++            .get_tracked_entity(self.entity_id)
++        {
++            passenger_ids.extend(projected_passengers(owner.entity.as_ref()));
++        }
++    }
++
+     pub fn check_out_of_world(&self, dyn_self: &dyn EntityBase) {
+         if self.pos.load().y < f64::from(self.world.load().dimension.min_y) - 64.0 {
+             dyn_self.tick_in_void(dyn_self);
+diff --git a/crates/pumpkin-core/src/world/entity_tracker.rs b/crates/pumpkin-core/src/world/entity_tracker.rs
+--- a/crates/pumpkin-core/src/world/entity_tracker.rs
++++ b/crates/pumpkin-core/src/world/entity_tracker.rs
+@@ -78,11 +78,23 @@
+ /// Client-only entities paired and removed alongside an owning entity.
+ pub trait JavaEntityProjection: Send + Sync {
+     fn part_ids(&self) -> std::ops::Range<i32>;
+-    fn interaction_id(&self) -> Option<i32> {
+-        None
++    fn interaction_ids(&self) -> std::ops::Range<i32> {
++        0..0
++    }
++    fn passenger_ids(&self) -> std::ops::Range<i32> {
++        0..0
+     }
+     fn spawn(&self, owner: &Entity, client: &JavaClient);
+     fn sync(&self, owner: &Entity, tracked: &TrackedEntity, world: &World);
++}
++
++pub(crate) fn projected_passengers(
++    entity: &dyn EntityBase,
++) -> impl Iterator<Item = VarInt> + Clone {
++    entity
++        .java_projection()
++        .map_or(0..0, JavaEntityProjection::passenger_ids)
++        .map(VarInt)
+ }
+
+ pub struct TrackedEntity {
+@@ -851,15 +863,30 @@
+             }
+         }
+
+-        if let Ok(passengers) = self.entity.get_entity().passengers.try_lock()
+-            && !passengers.is_empty()
++        let projected = projected_passengers(self.entity.as_ref());
++        let passengers = &self.entity.get_entity().passengers;
++        let projected_java = player.client.java().is_some() && projected.clone().next().is_some();
++        let passengers = if projected_java {
++            // The first attachment must include the projected passengers even during a mount update.
++            Some(
++                passengers
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner),
++            )
++        } else {
++            passengers.try_lock().ok()
++        };
++        if let Some(passengers) = passengers
++            && (!passengers.is_empty() || projected_java)
+         {
+             match player.client.as_ref() {
+                 ClientPlatform::Java(client) => {
+                     let passenger_ids: Vec<VarInt> = passengers
+                         .iter()
+                         .map(|p| VarInt(p.get_entity().entity_id))
++                        .chain(projected)
+                         .collect();
++                    drop(passengers);
+                     let packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
+                     if let Ok(data) = client.serialize_packet(&packet) {
+                         client.try_enqueue_packet(data);
+@@ -894,7 +921,10 @@
+                     let passenger_ids: Vec<VarInt> = vehicle_passengers
+                         .iter()
+                         .map(|p| VarInt(p.get_entity().entity_id))
++                        .chain(projected_passengers(vehicle.as_ref()))
+                         .collect();
++                    drop(vehicle_passengers);
++                    drop(vehicle_guard);
+                     let packet =
+                         CSetPassengers::new(VarInt(vehicle.get_entity().entity_id), &passenger_ids);
+                     if let Ok(data) = client.serialize_packet(&packet) {
+@@ -1233,11 +1263,10 @@
+             update_interval,
+             track_deltas,
+         ));
+-        if let Some(id) = entity
+-            .java_projection()
+-            .and_then(|projection| projection.interaction_id())
+-        {
+-            self.java_interactions.insert(id, entity_id);
++        if let Some(projection) = entity.java_projection() {
++            for id in projection.interaction_ids() {
++                self.java_interactions.insert(id, entity_id);
++            }
+         }
+         self.entity_map.insert(entity_id, tracked.clone());
+
+@@ -1306,12 +1335,10 @@
+
+     fn untrack_entity(&self, entity_id: i32, world: &World) {
+         if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
+-            if let Some(id) = tracked
+-                .entity
+-                .java_projection()
+-                .and_then(|projection| projection.interaction_id())
+-            {
+-                self.java_interactions.remove(&id);
++            if let Some(projection) = tracked.entity.java_projection() {
++                for id in projection.interaction_ids() {
++                    self.java_interactions.remove(&id);
++                }
+             }
+             tracked.broadcast_removed(world);
+         }

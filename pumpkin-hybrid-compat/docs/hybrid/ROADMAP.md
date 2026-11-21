@@ -51,6 +51,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - Dos clientes nuevos descargaron el ZIP generado por el puerto Java y resolvieron las 13 piezas sin instalar el paquete a mano. La consulta del estado del servidor siguió funcionando en ese puerto. [Prueba de la descarga](AOT.md#entrega-del-paquete-por-el-puerto-java)
 - El adaptador reproduce `idle` y `walk` desde el blueprint. El cliente midió las mismas amplitudes de reposo y marcha del Dunk con la IA activa en Fabric y Pumpkin, y comprobó el movimiento en Pumpkin tras reiniciar con SimpleJoinMessages sin JVM. [Prueba de las animaciones](AOT.md#animaciones-de-entidades-desde-el-blueprint-de-filament)
 - La caja de interacción del Dunk cambió de tamaño con la escala y redirigió el golpe del cliente al mob en Fabric y Pumpkin. En Pumpkin se retiró junto al mob y un golpe tardío mantuvo la conexión. [Prueba de interacción](AOT.md#cajas-de-interacción-de-entidades-de-filament)
+- Fabric y Pumpkin enviaron un colisionador montado sobre el Dunk. Un cliente Java 26.3 midió el mismo tamaño y desplazamiento del jugador antes y después de reducir la escala. [Prueba de colisión](AOT.md#colisionador-de-entidades-de-filament)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -61,7 +62,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Observar en Fabric 26.3 cómo BIL ajusta el slime invisible que actúa como colisionador del mob. Comparar su posición, tamaño y efecto sobre el movimiento del jugador antes de añadirlo a la proyección de Pumpkin. Después quedan las variantes durante la partida y los ítems de Filament señalados por el inventario.
+**Siguiente contrato de implementación.** En Fabric 26.3, dañar al Dunk cambió `dyed_color` a `0xff7e7e` en las siete piezas y después volvió a blanco. Los identificadores de modelo se conservaron. Reproducir y verificar ese tinte desde el estado de daño del mob. Después quedan las variantes seleccionadas por los fotogramas de animación y los ítems de Filament señalados por el inventario.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 
