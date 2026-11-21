@@ -1413,7 +1413,7 @@ El JAR de ensayo contiene los 47 bloques originales de Aria Backrooms 1.1.0 de t
 
 Los dos primeros coinciden con la observación anterior del JAR íntegro. Las comprobaciones de servidor por ID y propiedad pasaron antes de guardar y al reabrir el mismo mundo en los dos servidores. Pumpkin ejecutó SimpleJoinMessages con la caché nativa compilada y después reutilizada, con `PATH` vacío y sin `libjvm` ni `libjli`.
 
-Quedan los tipos de modelo de enredaderas, hojas, cadenas, faroles, trampillas y sensores, y las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa.
+Quedan las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa.
 
 #### Barrotes de Filament en el cliente
 
@@ -1430,6 +1430,12 @@ El JAR de ensayo conservó byte por byte los barrotes y el avance original de Ar
 Otro JAR comprobó la entrada, la repetición y la salida con contadores y un bloque distinto. La lista de entrada prevaleció sobre el comando individual. El comando repetido comprobó el bloque en las coordenadas relativas de `at_block`, y el contador dejó de subir tras salir. Fabric y Pumpkin coincidieron también después de reiniciar.
 
 La lectura del JAR íntegro avanza hasta `data/backrooms/filament/decoration/dying_window.json`. Quedan las decoraciones, los parámetros dependientes de propiedades del bloque y el filtro de permisos de Filament. [JAR y hash](../../worldgen-artifacts.lock)
+
+#### Estados de los 88 bloques de Aria Backrooms
+
+El registro usa los tipos de modelo de Polymer para enredaderas, hojas, cadenas, faroles, trampillas y sensores. Obtiene sus IDs del registro de Minecraft 26.3. Cuando una definición es virtual, comparte el estado vacío del tipo. Las enredaderas virtuales usan el último estado disponible de `twisting_vines` y los modelos visibles se asignan desde el principio de la lista.
+
+Un JAR de ensayo conservó los 88 archivos de bloque originales, incluidos los barrotes con sus comandos de proximidad. Un cliente 26.3 sin Filament ni Polymer verificó 101 estados, con dos orientaciones en 13 de los bloques. Fabric y Pumpkin enviaron los mismos 101 IDs y propiedades al cliente, y el servidor conservó los IDs de los bloques al reabrir el mundo. Pumpkin reutilizó SimpleJoinMessages sin JVM. Quedan la distribución del paquete de recursos y el tratamiento de los estados vanilla reservados por ese paquete.
 
 #### Ítems de bloque de Filament en el cliente
 

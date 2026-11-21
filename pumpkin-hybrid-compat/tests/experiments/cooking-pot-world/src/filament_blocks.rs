@@ -10,7 +10,7 @@ use pumpkin_data::block_registry::{
 use pumpkin_data::client_items::ClientItem;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_registry::ItemRegistration;
-use pumpkin_data::{Block, BlockId};
+use pumpkin_data::{Block, BlockId, BlockStateId};
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::filament::{AreaExecute, BlockModel, FilamentBlock},
@@ -59,8 +59,235 @@ fn usable_states(model_type: &str) -> Result<Vec<u16>> {
             })
             .map(|id| id.as_u16())
             .collect()),
+        "vines" => vine_states(),
+        "leaves" | "leaves_waterlogged" => leaf_states(
+            &[
+                &Block::AZALEA_LEAVES,
+                &Block::FLOWERING_AZALEA_LEAVES,
+                &Block::BIRCH_LEAVES,
+                &Block::SPRUCE_LEAVES,
+                &Block::PALE_OAK_LEAVES,
+                &Block::YELLOW_POPLAR_LEAVES,
+                &Block::ORANGE_POPLAR_LEAVES,
+                &Block::RED_POPLAR_LEAVES,
+            ],
+            model_type.ends_with("_waterlogged"),
+        ),
+        "biome_colored_leaves" | "biome_colored_leaves_waterlogged" => leaf_states(
+            &[
+                &Block::OAK_LEAVES,
+                &Block::JUNGLE_LEAVES,
+                &Block::ACACIA_LEAVES,
+                &Block::DARK_OAK_LEAVES,
+                &Block::MANGROVE_LEAVES,
+            ],
+            model_type.ends_with("_waterlogged"),
+        ),
+        "chain_x"
+        | "chain_y"
+        | "chain_z"
+        | "chain_x_waterlogged"
+        | "chain_y_waterlogged"
+        | "chain_z_waterlogged" => copper_states(
+            [
+                &Block::COPPER_CHAIN,
+                &Block::EXPOSED_COPPER_CHAIN,
+                &Block::WEATHERED_COPPER_CHAIN,
+                &Block::OXIDIZED_COPPER_CHAIN,
+            ],
+            &[
+                ("axis", &model_type["chain_".len()..="chain_".len()]),
+                ("waterlogged", boolean(model_type.ends_with("_waterlogged"))),
+            ],
+        ),
+        "lantern" | "lantern_hanging" | "lantern_waterlogged" | "lantern_hanging_waterlogged" => {
+            copper_states(
+                [
+                    &Block::WAXED_COPPER_LANTERN,
+                    &Block::WAXED_EXPOSED_COPPER_LANTERN,
+                    &Block::WAXED_WEATHERED_COPPER_LANTERN,
+                    &Block::WAXED_OXIDIZED_COPPER_LANTERN,
+                ],
+                &[
+                    ("hanging", boolean(model_type.contains("_hanging"))),
+                    ("waterlogged", boolean(model_type.ends_with("_waterlogged"))),
+                ],
+            )
+        }
+        "sculk_sensor"
+        | "sculk_sensor_waterlogged"
+        | "sculk_sensor_active"
+        | "sculk_sensor_active_waterlogged" => sculk_states(
+            model_type.contains("_active"),
+            model_type.ends_with("_waterlogged"),
+        ),
+        "trapdoor_top"
+        | "trapdoor_top_waterlogged"
+        | "trapdoor_bottom"
+        | "trapdoor_bottom_waterlogged" => trapdoor_states(
+            if model_type.contains("_top") {
+                "top"
+            } else {
+                "bottom"
+            },
+            model_type.ends_with("_waterlogged"),
+        ),
         other => Err(format!("tipo de modelo de Filament {other} fuera del contrato").into()),
     }
+}
+
+fn boolean(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
+fn state_with(block: &Block, values: &[(&str, &str)]) -> Result<BlockStateId> {
+    let properties = values
+        .iter()
+        .map(|(key, value)| {
+            block
+                .parse_property(key, value)
+                .map_err(|error| format!("{}: {key}: {error:?}", block.name))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(block.apply_properties(block.default_state.id, &properties))
+}
+
+fn vine_states() -> Result<Vec<u16>> {
+    let berries = state_with(&Block::CAVE_VINES, &[("berries", "true")])?;
+    Ok([
+        &Block::TWISTING_VINES,
+        &Block::WEEPING_VINES,
+        &Block::CAVE_VINES,
+    ]
+    .into_iter()
+    .flat_map(|block| {
+        block
+            .states
+            .iter()
+            .filter(move |state| state.id != block.default_state.id && state.id != berries)
+    })
+    .map(|state| state.id.as_u16())
+    .collect())
+}
+
+fn leaf_states(blocks: &[&Block], waterlogged: bool) -> Result<Vec<u16>> {
+    let mut states = Vec::new();
+    let wet = boolean(waterlogged);
+    for block in blocks {
+        let reserved = state_with(block, &[("persistent", "true"), ("waterlogged", wet)])?;
+        let water = block
+            .parse_property("waterlogged", wet)
+            .map_err(|error| format!("{}: waterlogged: {error:?}", block.name))?;
+        states.extend(
+            block
+                .states
+                .iter()
+                .filter(|state| {
+                    state.id != reserved && block.apply_properties(state.id, &[water]) == state.id
+                })
+                .map(|state| state.id.as_u16()),
+        );
+    }
+    Ok(states)
+}
+
+fn copper_states(blocks: [&Block; 4], properties: &[(&str, &str)]) -> Result<Vec<u16>> {
+    blocks
+        .into_iter()
+        .map(|block| Ok(state_with(block, properties)?.as_u16()))
+        .collect()
+}
+
+fn sculk_states(active: bool, waterlogged: bool) -> Result<Vec<u16>> {
+    let phases: &[&str] = if active {
+        &["active"]
+    } else {
+        &["inactive", "cooldown"]
+    };
+    let mut states = Vec::new();
+    for facing in [
+        None,
+        Some("north"),
+        Some("east"),
+        Some("south"),
+        Some("west"),
+    ] {
+        for &phase in phases {
+            for power in 1..=15 {
+                let power = power.to_string();
+                let properties = [
+                    ("sculk_sensor_phase", phase),
+                    ("waterlogged", boolean(waterlogged)),
+                    ("power", &power),
+                    ("facing", facing.unwrap_or("")),
+                ];
+                let (block, count) = if facing.is_some() {
+                    (&Block::CALIBRATED_SCULK_SENSOR, 4)
+                } else {
+                    (&Block::SCULK_SENSOR, 3)
+                };
+                states.push(state_with(block, &properties[..count])?.as_u16());
+            }
+        }
+    }
+    Ok(states)
+}
+
+fn trapdoor_states(half: &str, waterlogged: bool) -> Result<Vec<u16>> {
+    let mut states = Vec::new();
+    for facing in ["north", "east", "south", "west"] {
+        for (blocks, powered) in [
+            (
+                &[
+                    &Block::COPPER_TRAPDOOR,
+                    &Block::EXPOSED_COPPER_TRAPDOOR,
+                    &Block::WEATHERED_COPPER_TRAPDOOR,
+                    &Block::OXIDIZED_COPPER_TRAPDOOR,
+                ][..],
+                false,
+            ),
+            (
+                &[
+                    &Block::ACACIA_TRAPDOOR,
+                    &Block::BAMBOO_TRAPDOOR,
+                    &Block::BIRCH_TRAPDOOR,
+                    &Block::CHERRY_TRAPDOOR,
+                    &Block::CRIMSON_TRAPDOOR,
+                    &Block::DARK_OAK_TRAPDOOR,
+                    &Block::JUNGLE_TRAPDOOR,
+                    &Block::MANGROVE_TRAPDOOR,
+                    &Block::OAK_TRAPDOOR,
+                    &Block::SPRUCE_TRAPDOOR,
+                    &Block::WARPED_TRAPDOOR,
+                    &Block::PALE_OAK_TRAPDOOR,
+                    &Block::POPLAR_TRAPDOOR,
+                    &Block::WAXED_COPPER_TRAPDOOR,
+                    &Block::WAXED_EXPOSED_COPPER_TRAPDOOR,
+                    &Block::WAXED_WEATHERED_COPPER_TRAPDOOR,
+                    &Block::WAXED_OXIDIZED_COPPER_TRAPDOOR,
+                    &Block::IRON_TRAPDOOR,
+                ][..],
+                true,
+            ),
+        ] {
+            for block in blocks {
+                states.push(
+                    state_with(
+                        block,
+                        &[
+                            ("facing", facing),
+                            ("half", half),
+                            ("open", "false"),
+                            ("powered", boolean(powered)),
+                            ("waterlogged", boolean(waterlogged)),
+                        ],
+                    )?
+                    .as_u16(),
+                );
+            }
+        }
+    }
+    Ok(states)
 }
 
 fn bar_states(model: &str) -> Result<Vec<u16>> {
@@ -76,27 +303,15 @@ fn bar_states(model: &str) -> Result<Vec<u16>> {
         ("east", connections & 8 != 0),
         ("waterlogged", dry.is_some()),
     ];
-    [
-        &Block::WAXED_COPPER_BARS,
-        &Block::WAXED_EXPOSED_COPPER_BARS,
-        &Block::WAXED_WEATHERED_COPPER_BARS,
-        &Block::WAXED_OXIDIZED_COPPER_BARS,
-    ]
-    .into_iter()
-    .map(|block| {
-        let values = properties
-            .into_iter()
-            .map(|(key, set)| {
-                block
-                    .parse_property(key, if set { "true" } else { "false" })
-                    .map_err(|error| format!("{}: {key}: {error:?}", block.name))
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(block
-            .apply_properties(block.default_state.id, &values)
-            .as_u16())
-    })
-    .collect()
+    copper_states(
+        [
+            &Block::WAXED_COPPER_BARS,
+            &Block::WAXED_EXPOSED_COPPER_BARS,
+            &Block::WAXED_WEATHERED_COPPER_BARS,
+            &Block::WAXED_OXIDIZED_COPPER_BARS,
+        ],
+        &properties.map(|(key, set)| (key, boolean(set))),
+    )
 }
 
 /// The state Filament shows for block states without a model: `test_block[mode=fail]`.
@@ -115,24 +330,62 @@ fn error_state() -> Result<u16> {
 struct Allocator {
     free: HashMap<String, std::collections::VecDeque<u16>>,
     models: HashMap<(String, BlockModel), u16>,
+    empty: HashMap<String, u16>,
 }
 
 impl Allocator {
-    fn request(&mut self, model_type: &str, model: &BlockModel) -> Result<u16> {
-        let key = (model_type.to_owned(), model.clone());
-        if let Some(&state) = self.models.get(&key) {
-            return Ok(state);
-        }
+    fn slots(&mut self, model_type: &str) -> Result<&mut std::collections::VecDeque<u16>> {
         if !self.free.contains_key(model_type) {
             self.free
                 .insert(model_type.to_owned(), usable_states(model_type)?.into());
         }
-        let state = self
+        Ok(self
             .free
             .get_mut(model_type)
-            .and_then(std::collections::VecDeque::pop_front)
+            .expect("pool just initialized"))
+    }
+
+    fn request(&mut self, model_type: &str, model: &BlockModel, empty: bool) -> Result<u16> {
+        if empty {
+            return self.request_empty(model_type);
+        }
+        let key = (model_type.to_owned(), model.clone());
+        if let Some(&state) = self.models.get(&key) {
+            return Ok(state);
+        }
+        // Polymer keeps one slot free until the first virtual model of this type.
+        let reserve = usize::from(!self.empty.contains_key(model_type));
+        let slots = self.slots(model_type)?;
+        let state = (slots.len() > reserve)
+            .then(|| slots.pop_front())
+            .flatten()
             .ok_or_else(|| format!("tipo de modelo {model_type} agotado"))?;
         self.models.insert(key, state);
+        Ok(state)
+    }
+
+    fn request_empty(&mut self, model_type: &str) -> Result<u16> {
+        if let Some(&state) = self.empty.get(model_type) {
+            return Ok(state);
+        }
+        let preferred = if model_type == "vines" {
+            Some(Block::TWISTING_VINES.id)
+        } else if model_type.starts_with("trapdoor_") {
+            Some(Block::IRON_TRAPDOOR.id)
+        } else {
+            None
+        };
+        let slots = self.slots(model_type)?;
+        let state = preferred
+            .and_then(|id| {
+                slots.iter().rposition(|&state| {
+                    Block::from_state_id(BlockStateId::new_or_air(state)).id == id
+                })
+            })
+            .and_then(|index| slots.remove(index))
+            .or_else(|| slots.pop_back())
+            .ok_or_else(|| format!("tipo de modelo {model_type} sin estado vacío"))?;
+        self.empty.insert(model_type.to_owned(), state);
         Ok(state)
     }
 }
@@ -289,7 +542,9 @@ pub(super) fn register(
         for (key, model) in definition.request_order() {
             let state = state_of(block, &definition, key).map_err(fail)?;
             if let Some(model_type) = definition.model_type(key) {
-                let client = allocator.request(&model_type, model).map_err(fail)?;
+                let client = allocator
+                    .request(&model_type, model, definition.properties.r#virtual)
+                    .map_err(fail)?;
                 shown.insert(state, client);
             }
         }
@@ -315,6 +570,17 @@ pub(super) fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_models_share_the_last_twisting_vine_state() {
+        let first: BlockModel = serde_json::from_str(r#""example:block/first""#).unwrap();
+        let second: BlockModel = serde_json::from_str(r#""example:block/second""#).unwrap();
+        let mut allocator = Allocator::default();
+        assert_eq!(allocator.request("vines", &first, true).unwrap(), 24386);
+        assert_eq!(allocator.request("vines", &second, true).unwrap(), 24386);
+        assert_eq!(allocator.request("vines", &first, false).unwrap(), 24362);
+        assert_eq!(allocator.request("vines", &second, false).unwrap(), 24363);
+    }
 
     #[test]
     fn polymer_bar_slots_match_minecraft_states() {
