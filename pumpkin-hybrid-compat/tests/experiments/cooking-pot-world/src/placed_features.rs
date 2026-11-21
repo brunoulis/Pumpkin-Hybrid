@@ -37,7 +37,7 @@ use pumpkin_world::{
             MatchingBlocksBlockPredicate, MatchingBlocksWrapper, MatchingFluidsBlockPredicate,
             NotBlockPredicate,
             OffsetBlocksBlockPredicate, ReplaceableBlockPredicate, SolidBlockPredicate,
-            WouldSurviveBlockPredicate,
+            UnobstructedBlockPredicate, WouldSurviveBlockPredicate,
         },
         block_state_provider::{
             BlockStateProvider, BlockStateRule, DatapackNoiseBlockStateProvider,
@@ -270,6 +270,11 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
         FeaturePredicate::Replaceable { offset: relative } => {
             Ok(BlockPredicate::Replaceable(ReplaceableBlockPredicate {
                 offset: offset(*relative),
+            }))
+        }
+        FeaturePredicate::Unobstructed { offset: relative } => {
+            Ok(BlockPredicate::Unobstructed(UnobstructedBlockPredicate {
+                offset: offset(*relative).offset,
             }))
         }
         FeaturePredicate::WouldSurvive {

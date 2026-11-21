@@ -409,6 +409,11 @@ pub enum FeaturePredicate {
         #[serde(default)]
         offset: [i32; 3],
     },
+    #[serde(rename = "minecraft:unobstructed", alias = "unobstructed")]
+    Unobstructed {
+        #[serde(default)]
+        offset: [i32; 3],
+    },
     #[serde(rename = "minecraft:would_survive", alias = "would_survive")]
     WouldSurvive {
         #[serde(default)]
@@ -470,6 +475,7 @@ impl FeaturePredicate {
             Self::True {} => return Ok(()),
             Self::Solid { offset }
             | Self::Replaceable { offset }
+            | Self::Unobstructed { offset }
             | Self::InsideWorldBounds { offset } => offset,
             Self::WouldSurvive { offset, state } => {
                 resource_id(state.name())?;
@@ -890,6 +896,19 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn validates_unobstructed_generation_predicates_with_offsets() {
+        let mut predicate =
+            serde_json::from_value::<FeaturePredicate>(json!({"type":"minecraft:unobstructed"}))
+                .unwrap();
+        predicate.validate().unwrap();
+        let mut out_of_range = serde_json::from_value::<FeaturePredicate>(json!({
+            "type": "minecraft:unobstructed", "offset": [0, -17, 0]
+        }))
+        .unwrap();
+        assert!(out_of_range.validate().is_err());
+    }
 
     #[test]
     fn validates_clamped_normal_placement_offsets() {

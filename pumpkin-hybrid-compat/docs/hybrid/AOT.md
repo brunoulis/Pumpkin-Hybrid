@@ -1309,7 +1309,13 @@ El host usa el generador `blob_foliage_placer` de Pumpkin para los árboles decl
 
 Se copiaron intactas la configuración y la colocación de `backrooms:the_torment_tree` de Aria Backrooms 1.1.0 a una dimensión de piedra y se generó un control sin el árbol. Al comparar los 18 chunks centrales con semilla 881, Fabric y Pumpkin coincidieron en las ubicaciones de 452 troncos de roble pálido y 90 bloques de tierra. Tras reabrir con SimpleJoinMessages en caché y sin JVM, Pumpkin conservó esos bloques. En la comparación con Fabric, 1.970 hojas diferían en su estado `distance` y una posición tenía una hoja en Fabric y aire en Pumpkin. En el propio guardado de Pumpkin, 632 estados cambiaron entre ambos arranques, incluida esa posición.
 
-El inventario del JAR íntegro supera el árbol y se detiene en el predicado `minecraft:unobstructed` de `data/backrooms/worldgen/placed_feature/level_8hand.json`. [JAR y hash](../../worldgen-artifacts.lock)
+### Búsqueda de emplazamiento sin obstrucciones durante la generación
+
+El lector admite `minecraft:unobstructed` con el desplazamiento opcional y lo conecta al predicado de generación de Pumpkin. Durante la generación de chunks, Java 26.3 evalúa `isUnobstructed` con el comportamiento predeterminado de `WorldGenRegion`, que permite continuar la búsqueda. La comparación cubre esa fase de generación.
+
+Se conservó intacto el JSON de colocación de `backrooms:level_8hand` y se usó una feature de ensayo que coloca hormigón rojo para marcar el resultado. En 18 chunks, Fabric y Pumpkin coincidieron bloque por bloque y encontraron las mismas 119 posiciones. Pumpkin conservó el resultado al reabrir con SimpleJoinMessages en caché y sin JVM. La plantilla NBT original requiere soporte para escaleras y losas que admiten agua.
+
+El inventario del JAR íntegro supera el predicado y se detiene en `start_height.relative_to_sea_level` de `data/backrooms/worldgen/structure/deepfallow_corsairs.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 
