@@ -31,6 +31,13 @@ struct Definition {
     effects: Map<String, Value>,
     carvers: CarverList,
     features: Vec<Vec<String>>,
+    // Java 26.3 ignores these legacy fields when decoding a biome.
+    #[serde(rename = "spawners")]
+    _legacy_spawners: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "spawn_costs")]
+    _legacy_spawn_costs: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "values")]
+    _legacy_values: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +211,20 @@ impl FabricBiome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_biome_fields_do_not_register_natural_mob_spawns() {
+        let definition = json!({
+            "temperature": 0, "downfall": 0, "has_precipitation": false,
+            "effects": {"water_color": 0}, "features": [], "carvers": [],
+            "spawners": {"monster": [{"type": "example:hound", "weight": 4, "count": 1}]},
+            "spawn_costs": {"example:hound": {"energy_budget": 0.64, "charge": 1}},
+            "values": []
+        });
+        let biome = FabricBiome::parse("example:legacy".into(), definition.clone()).unwrap();
+        assert!(biome.mob_spawns.is_none());
+        assert_eq!(biome.definition, definition);
+    }
 
     #[test]
     fn reads_biome_celestial_overrides() {

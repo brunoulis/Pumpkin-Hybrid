@@ -1273,7 +1273,13 @@ El lector conserva los ángulos del sol y la luna y la fase lunar declarados en 
 
 Se extrajeron los atributos originales de `level_0.1` y `the_torment` de Aria Backrooms 1.1.0 y se probaron en dimensiones planas. El cliente Java 26.3 leyó los mismos valores en el sondeo que usa el renderizador del cielo en Fabric y Pumpkin. En `level_0.1` midió 180° para el sol y para la luna. En `the_torment` midió 180° para el sol y 40° para la luna, con fase de luna llena. A mediodía, los sensores solares dieron potencia 0 en ambos biomas. El bioma de control sin esos atributos dio 15 en Fabric y 14 en Pumpkin. Todas las medidas se repitieron al reabrir los mundos. Pumpkin reutilizó SimpleJoinMessages desde caché AOT con `PATH` vacío y sin JVM.
 
-El análisis del JAR íntegro supera los ángulos y se detiene en el campo `spawn_costs` de `level_0.7500bc.json`. Queda por probar la transición visual entre biomas y el efecto del brillo lunar sobre el comportamiento de las entidades. [JAR y hash](../../worldgen-artifacts.lock)
+Queda por probar la transición visual entre biomas y el efecto del brillo lunar sobre el comportamiento de las entidades. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Campos antiguos en biomas de Java 26.3
+
+Se compararon dos definiciones con el decodificador de biomas de Java 26.3. Al añadir `spawn_costs`, `spawners` y `values` en la raíz, el bioma se volvió a serializar con el mismo resultado. Java lee las apariciones desde `attributes.minecraft:gameplay/natural_mob_spawns`. El lector de compatibilidad conserva los campos antiguos en la definición original y aplica la misma semántica.
+
+Para comprobar el arranque se importaron `spawners` y `spawn_costs` del bioma `level_0.7500bc` a una dimensión plana. Pumpkin comprobó el ID del bioma en un chunk guardado y volvió a abrirlo con SimpleJoinMessages en caché y sin JVM. Con el JAR íntegro, `check-content-aot` ya supera ese bioma y llega a `data/backrooms/worldgen/carver/cave.json`, donde queda pendiente leer el proveedor `count`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 
