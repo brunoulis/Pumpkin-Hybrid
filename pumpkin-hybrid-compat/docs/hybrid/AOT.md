@@ -1293,7 +1293,15 @@ El host convierte los discos `minecraft:disk` en configuraciones del generador d
 
 El ensayo copió intactos los recursos de configuración y colocación de `backrooms:deep_eye` de Aria Backrooms 1.1.0. Fabric y Pumpkin generaron dos dimensiones de piedra con semilla 881. Una actuó como control sin la feature. Se compararon las 128 capas de los 49 chunks de cada dimensión. Los dos servidores sustituyeron los mismos 7.493 bloques de piedra por agua y coincidieron en los 3.211.264 bloques examinados. Pumpkin volvió a cargar esos chunks sin JVM y reutilizó la caché AOT de SimpleJoinMessages.
 
-El JAR íntegro supera el inventario de discos y se detiene en `minecraft:huge_red_mushroom` de `data/backrooms/worldgen/feature/level_8jungle_mushroom.json`. Quedan por probar en partida los discos con materiales de Filament y reglas de fluido. [JAR y hash](../../worldgen-artifacts.lock)
+Quedan por probar en partida los discos con materiales de Filament y reglas de fluido. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Hongos gigantes definidos en JARs Fabric
+
+Hybrid lee el predicado del suelo, el radio de la copa y los proveedores de bloques de `huge_red_mushroom` y `huge_brown_mushroom`. El host usa las formas de Pumpkin y aplica los proveedores en el orden de Java 26.3. Las caras de la copa se calculan para los bloques que exponen las propiedades correspondientes. Los desplazamientos de colocación admiten el proveedor `clamped_normal`. [Parche del host aislado](experiments/fabric-datapack-huge-mushrooms.patch)
+
+Con la definición roja original de Aria Backrooms 1.1.0 y su bloque de Filament, la definición marrón de Java 26.3 y una colocación espaciada, Fabric y Pumpkin coincidieron en 405 bloques de cada copa y 108 de tallo. Los 27 chunks comparados incluyeron una dimensión de suelo de piedra que el predicado rechazó. Se compararon nombres y propiedades, tratando la orientación predeterminada que Fabric omite en el guardado como `facing=north`, comprobada en Fabric. El guardado de Pumpkin conservó todos los bloques al reabrir con SimpleJoinMessages en caché y sin JVM.
+
+Con la colocación densa original de Aria, el mismo ensayo registró 2.810 bloques de copa roja en Fabric y 2.817 en Pumpkin, con 55 posiciones distintas al cargar un área de 5×5 chunks y medir sus 3×3 centrales. Al reducir el área cargada, Fabric conservó el resultado y Pumpkin cambió 62 posiciones. Queda pendiente reproducir la interacción entre colocaciones de chunks vecinos. El inventario del JAR íntegro supera los hongos y se detiene en `minecraft:blob_foliage_placer` de `the_torment_tree.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 

@@ -37,6 +37,13 @@ pub enum FeatureDefinition {
     },
     #[serde(rename = "minecraft:geode", alias = "geode")]
     Geode(Box<GeodeDefinition>),
+    #[serde(rename = "minecraft:huge_red_mushroom", alias = "huge_red_mushroom")]
+    HugeRedMushroom(Box<HugeMushroom>),
+    #[serde(
+        rename = "minecraft:huge_brown_mushroom",
+        alias = "huge_brown_mushroom"
+    )]
+    HugeBrownMushroom(Box<HugeMushroom>),
     #[serde(rename = "minecraft:multiface_growth", alias = "multiface_growth")]
     MultifaceGrowth(MultifaceGrowth),
     #[serde(
@@ -129,6 +136,20 @@ pub enum FeatureDefinition {
 // Minecraft's no-op codec ignores the contents of its configuration.
 #[derive(Deserialize)]
 pub struct EmptyFeature {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HugeMushroom {
+    pub can_place_on: FeaturePredicate,
+    pub cap_provider: StateProvider,
+    pub stem_provider: StateProvider,
+    #[serde(default = "mushroom_foliage_radius")]
+    pub foliage_radius: i32,
+}
+
+fn mushroom_foliage_radius() -> i32 {
+    2
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -537,6 +558,11 @@ pub(super) fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) ->
             }
             bounds(&clamped.source, field, i32::MIN, i32::MAX)?;
         }
+        IntProvider::Object(NormalIntProvider::ClampedNormal(normal)) => {
+            if !(normal.mean.is_finite() && normal.deviation.is_finite()) {
+                return Err(format!("{field}: media o desviación no finita").into());
+            }
+        }
         IntProvider::Object(NormalIntProvider::Trapezoid(trapezoid)) => {
             let span = i64::from(trapezoid.max_inclusive) - i64::from(trapezoid.min_inclusive);
             if trapezoid.min_inclusive == i32::MIN
@@ -687,6 +713,14 @@ impl FeatureDefinition {
                 target.validate()?;
             }
             Self::Geode(definition) => definition.validate()?,
+            Self::HugeRedMushroom(definition) | Self::HugeBrownMushroom(definition) => {
+                if !(0..=16).contains(&definition.foliage_radius) {
+                    return Err("huge_mushroom: foliage_radius fuera de 0..=16".into());
+                }
+                definition.can_place_on.validate()?;
+                definition.cap_provider.validate()?;
+                definition.stem_provider.validate()?;
+            }
             Self::MultifaceGrowth(definition) => {
                 definition.block = resource_id(&definition.block)?;
                 definition.can_be_placed_on.validate()?;
@@ -839,6 +873,44 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn validates_clamped_normal_placement_offsets() {
+        let mut json = json!({
+            "type": "minecraft:clamped_normal", "mean": 0, "deviation": 3,
+            "min_inclusive": -10, "max_inclusive": 10
+        });
+        let provider = deserialize_int_provider(json.clone()).unwrap();
+        bounds(&provider, "x", -16, 16).unwrap();
+        json["min_inclusive"] = json!(11);
+        let provider = deserialize_int_provider(json).unwrap();
+        assert!(bounds(&provider, "x", -16, 16).is_err());
+    }
+
+    #[test]
+    fn reads_huge_mushrooms_with_pack_blocks_and_defaults() {
+        let mut definition = json!({
+            "type": "minecraft:huge_red_mushroom",
+            "can_place_on": {"type": "minecraft:matching_block_tag", "tag": "minecraft:substrate_overworld"},
+            "cap_provider": {"id": "example:glowing_cap"},
+            "stem_provider": {"id": "minecraft:mushroom_stem", "properties": {"up": "false"}}
+        });
+        let mut feature = serde_json::from_value::<FeatureDefinition>(definition.clone()).unwrap();
+        feature.validate().unwrap();
+        let FeatureDefinition::HugeRedMushroom(red) = feature else {
+            panic!("expected a red mushroom");
+        };
+        assert_eq!(red.foliage_radius, 2);
+
+        definition["type"] = json!("minecraft:huge_brown_mushroom");
+        definition["foliage_radius"] = json!(4);
+        let mut brown = serde_json::from_value::<FeatureDefinition>(definition).unwrap();
+        brown.validate().unwrap();
+        let FeatureDefinition::HugeBrownMushroom(brown) = brown else {
+            panic!("expected a brown mushroom");
+        };
+        assert_eq!(brown.foliage_radius, 4);
+    }
 
     #[test]
     fn reads_disk_providers_and_enforces_the_java_radius() {

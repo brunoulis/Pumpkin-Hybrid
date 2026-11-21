@@ -52,6 +52,7 @@ use pumpkin_world::{
             features::{
                 block_column::{BlockColumnFeature, Layer},
                 chorus_plant::ChorusPlantFeature,
+                datapack_huge_mushroom::{DatapackHugeMushroomFeature, MushroomShape},
                 disk::DiskFeature,
                 geode::GeodeFeature,
                 multiface_growth::MultifaceGrowthFeature,
@@ -773,6 +774,20 @@ impl Compiler<'_> {
             }),
             FeatureDefinition::Geode(definition) => {
                 ConfiguredFeature::Geode(Box::new(geode(definition, &mut sources.hash)?))
+            }
+            FeatureDefinition::HugeRedMushroom(settings)
+            | FeatureDefinition::HugeBrownMushroom(settings) => {
+                let shape = match definition {
+                    FeatureDefinition::HugeRedMushroom(_) => MushroomShape::Red,
+                    _ => MushroomShape::Brown,
+                };
+                ConfiguredFeature::DatapackHugeMushroom(Box::new(DatapackHugeMushroomFeature {
+                    shape,
+                    foliage_radius: settings.foliage_radius,
+                    can_place_on: block_predicate(&settings.can_place_on, &mut sources.hash)?,
+                    cap_provider: state_provider(&settings.cap_provider, &mut sources.hash)?,
+                    stem_provider: state_provider(&settings.stem_provider, &mut sources.hash)?,
+                }))
             }
             FeatureDefinition::MultifaceGrowth(definition) => {
                 ConfiguredFeature::MultifaceGrowth(multiface_growth(definition, &mut sources.hash)?)
