@@ -1383,6 +1383,18 @@ El inventario del JAR íntegro supera el avance de horno. Se detiene en `data/ba
 
 La referencia Fabric 26.3 cargó el JAR íntegro con Fabric API 0.166.2, Filament 1.8.12 y Polymer 0.18.7. En `backrooms:level_0` se colocó el bloque `backrooms:void_stone` en `8 60 8`. La comprobación del identificador pasó antes de guardar y después de reabrir el mismo mundo. Este resultado fija el comportamiento de referencia para el registro y la persistencia nativos de los bloques Filament. [Versiones y hashes](../../worldgen-artifacts.lock)
 
+#### Bloques de Filament en el guardado y en el cliente
+
+En la referencia con el JAR íntegro de Aria Backrooms, un cliente Fabric 26.3 sin Filament ni Polymer entró en `backrooms:level_0`. Las comprobaciones de servidor por ID, la lectura de la paleta Anvil y la lectura del inventario guardado confirmaron los nombres originales. El cliente recibió estas representaciones tanto en el primer acceso como después de reiniciar el servidor.
+
+| Recurso del servidor | Representación observada en el cliente |
+| --- | --- |
+| `backrooms:void_stone`, bloque en `8 60 8` | `minecraft:note_block[instrument=basedrum,note=3,powered=false]`, estado 737. |
+| `backrooms:level_5_window`, bloque en `10 60 8` | `minecraft:note_block[instrument=harp,note=15,powered=false]`, estado 711. |
+| `backrooms:void_stone`, una unidad en `hotbar.0` | `minecraft:paper` con modelo de ítem `backrooms:void_stone` y nombre `item.backrooms.void_stone`. |
+
+El contrato nativo requiere conservar los IDs de Filament en la simulación y el guardado, y proyectar los estados y componentes al protocolo Java para un cliente sin esos mods. Los números de la tabla son observaciones de este conjunto de JAR. La prueba nativa debe verificar la asignación con el conjunto instalado, tanto al enviar chunks como al actualizar bloques e inventario. Queda comprobar el paquete de recursos que aporta los modelos y texturas. [Versiones y hashes](../../worldgen-artifacts.lock)
+
 ### Avances al pisar un bloque
 
 El disparador `minecraft:location` admite `minecraft:entity_properties` con un predicado `minecraft:stepping_on` sobre el bloque. El selector admite un ID, una lista de IDs o una etiqueta de bloques. El host verifica los IDs al cargar el avance. Durante el disparo consulta el bloque de apoyo del jugador cuando está en el suelo y el chunk está cargado. Una lista vacía nunca concede el avance. [Parche del host aislado](experiments/fabric-stepping-on-advancements.patch)
