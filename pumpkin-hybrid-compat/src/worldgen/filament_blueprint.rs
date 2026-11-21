@@ -54,9 +54,9 @@ impl FilamentResourcePack {
     }
 
     /// Writes a deterministic Java 26.3 resource pack next to the instance config.
-    pub fn write(self, path: &Path) -> Result<()> {
+    pub fn write(self, path: &Path) -> Result<bool> {
         if self.assets.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let directory = path
             .parent()
@@ -77,7 +77,7 @@ impl FilamentResourcePack {
             zip.finish()?;
         }
         file.persist(path)?;
-        Ok(())
+        Ok(true)
     }
 }
 

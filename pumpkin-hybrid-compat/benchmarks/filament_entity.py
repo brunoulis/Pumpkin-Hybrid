@@ -1,10 +1,14 @@
 """Compare native Filament entity persistence and generated resource-pack assets."""
 
 import argparse
+from hashlib import sha1
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import re
 import shutil
+from socket import create_connection
+from urllib.parse import urlsplit
 import struct
 import time
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -63,7 +67,56 @@ def compare_pack(actual, reference):
     return len(names)
 
 
-def inspect_projection(client_command, port, folder, phase, server, log):
+def verify_delivery(folder, port):
+    expected = (folder / "filament-resource-pack.zip").read_bytes()
+    digest = sha1(expected).hexdigest()
+    uri = f"/pumpkin-hybrid/filament/{digest}.zip"
+    for method, path, status in (("HEAD", uri, 200), ("GET", uri, 200),
+                                 ("GET", "/pumpkin-hybrid/filament/missing.zip", 404)):
+        connection = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            connection.request(method, path)
+            response = connection.getresponse()
+            body = response.read()
+            assert response.status == status, (method, path, response.status)
+            if status == 200:
+                assert int(response.getheader("Content-Length")) == len(expected)
+                assert body == (expected if method == "GET" else b"")
+        finally:
+            connection.close()
+    return digest
+
+
+def verify_game_status(port):
+    def varint(stream):
+        value = 0
+        for shift in range(0, 35, 7):
+            part = stream.read(1)
+            if not part:
+                raise RuntimeError("Incomplete Minecraft status response")
+            value |= (part[0] & 127) << shift
+            if part[0] < 128:
+                return value
+        raise RuntimeError("Invalid Minecraft status response length")
+
+    host = b"a" * 63 + b"."
+    java_26_3_protocol = b"\x89\x06"  # VarInt 777.
+    handshake = b"\x00" + java_26_3_protocol + bytes([len(host)]) + host + struct.pack(">HB", port, 1)
+    assert len(handshake) == ord("G")
+    with create_connection(("127.0.0.1", port), timeout=5) as connection:
+        # An ordinary game frame can begin with the same byte as HTTP GET.
+        connection.sendall(b"G")
+        time.sleep(.02)
+        connection.sendall(handshake + b"\x01\x00")
+        with connection.makefile("rb") as stream:
+            assert 0 < varint(stream) < 32768
+            assert varint(stream) == 0
+            size = varint(stream)
+            assert 0 < size < 32768
+            assert "players" in json.loads(stream.read(size))
+
+
+def inspect_projection(client_command, port, folder, phase, server, log, digest):
     client_dir = folder / f"client-{phase}"
     player = "PumpkinBench"
     def cmd(line, pattern):
@@ -78,6 +131,21 @@ def inspect_projection(client_command, port, folder, phase, server, log):
 
     with launch_client(client_command, port, player, client_dir, False) as (client, output):
         wait_for(client, output, lambda text: "FILAMENT_CLIENT_READY" in text, 180)
+        downloads = client_dir / "game/downloads"
+        pack_size = (folder / "filament-resource-pack.zip").stat().st_size
+        received = [path for path in downloads.rglob("*")
+                    if path.is_file() and path.stat().st_size == pack_size
+                    and sha1(path.read_bytes()).hexdigest() == digest]
+        transfers = [json.loads(line) for line in (downloads / "log.json").read_text().splitlines()]
+        matching = any(
+            entry.get("hash") == digest and urlsplit(entry["url"]).port == port
+            and urlsplit(entry["url"]).path == f"/pumpkin-hybrid/filament/{digest}.zip"
+            for entry in transfers
+        )
+        local_packs = client_dir / "game/resourcepacks"
+        if not received or not matching or any(path.is_file() for path in local_packs.rglob("*")):
+            raise RuntimeError(f"Expected native HTTP download. Log: {output}")
+        print(phase, "fresh client downloaded the SHA-1 verified pack", flush=True)
         if phase == "cold":
             cmd(f"gamemode spectator {player}", r"Spectator")
         cmd(f"tp {player} 8.5 202 12.5 180 0", r"Teleported")
@@ -130,6 +198,9 @@ def exercise(launcher, host, folder, reference_pack, client_command):
             command = ["/usr/bin/env", "PATH=", *command]
         with launch(command, folder, log) as server:
             wait_for(server, log, lambda text: "FABRIC_EXPERIMENT_READY" in text, 90)
+            digest = verify_delivery(folder, port)
+            verify_game_status(port)
+            print(phase, "pack served on the game port", digest, flush=True)
             if reference_pack is not None:
                 count = compare_pack(folder / "filament-resource-pack.zip", reference_pack)
                 print(phase, count, "assets match Polymer", flush=True)
@@ -176,7 +247,10 @@ def exercise(launcher, host, folder, reference_pack, client_command):
                 saved_uuids[name] = uuid
                 print(phase, name, uuid, attributes, flush=True)
             if client_command is not None:
-                inspect_projection(client_command, port, folder, phase, server, log)
+                if phase == "cold":
+                    cmd("setblock 8 201 12 minecraft:stone", r"Changed|already")
+                    cmd("setworldspawn 8 202 12", r"Set .*spawn")
+                inspect_projection(client_command, port, folder, phase, server, log, digest)
             cmd("save-all flush", r"Saved")
 
 

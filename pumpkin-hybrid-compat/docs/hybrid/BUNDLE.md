@@ -12,4 +12,6 @@ Extrae el paquete y ejecuta estos comandos desde el directorio extraído.
 
 Configura en tu lanzador de Minecraft un perfil 26.3 con Fabric Loader 0.20.1, elige `cliente` como directorio de juego y conecta a `127.0.0.1:25596`. El perfil instala Every Mining Dimension, Amplified Nether y Simple Playtime Command junto con plugins Bukkit. Desde la consola, `stop` guarda el mundo. Para reabrirlo, repite el último comando.
 
+Si la instancia carga modelos de entidades Filament admitidos, el servidor genera y ofrece el paquete de recursos al conectar por Java 26.3. El cliente puede aceptarlo desde Minecraft. La descarga usa el mismo puerto que el juego para conexiones directas.
+
 Puedes editar `partida/pumpkin.toml` después del primer arranque. Para una selección propia, crea otra carpeta con `mods/` y `plugins/`, copia los JAR admitidos y usa `check-content-aot` para comprobar el inventario. `BUILD-INFO` identifica las revisiones del código con las que se compilaron los binarios. [Código y matriz de compatibilidad](https://github.com/brunoulis/Pumpkin-Hybrid/tree/feature/compat-runtime/pumpkin-hybrid-compat)

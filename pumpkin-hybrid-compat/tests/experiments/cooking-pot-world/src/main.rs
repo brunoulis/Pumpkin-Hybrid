@@ -20,6 +20,7 @@ mod filament_containers;
 mod filament_decorations;
 mod filament_entities;
 mod filament_footprint;
+mod filament_pack_delivery;
 mod filament_projection;
 mod generator;
 mod jigsaw;
@@ -862,7 +863,10 @@ async fn run() -> Result<()> {
         (!play).then_some(reload),
         &dimensions.entries,
     )?;
-    filament_pack.write(Path::new("filament-resource-pack.zip"))?;
+    let pack_path = Path::new("filament-resource-pack.zip");
+    if filament_pack.write(pack_path)? && listen.is_some() {
+        filament_pack_delivery::install(pack_path)?;
+    }
 
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);

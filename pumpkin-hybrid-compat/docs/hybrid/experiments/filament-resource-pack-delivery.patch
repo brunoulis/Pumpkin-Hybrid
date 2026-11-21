@@ -1,0 +1,265 @@
+diff --git a/crates/pumpkin-core/src/lib.rs b/crates/pumpkin-core/src/lib.rs
+index 68fce79..2d5ac8b 100644
+--- a/crates/pumpkin-core/src/lib.rs
++++ b/crates/pumpkin-core/src/lib.rs
+@@ -692,13 +692,29 @@ impl PumpkinServer {
+                             let packet_limiter = PacketRateLimiter::from_config(
+                                 &server_clone.advanced_config.networking.java.packet_limiter,
+                             );
+-                            let pending = PendingConnection::new(
+-                                connection,
+-                                client_addr,
+-                                client_id,
+-                                packet_limiter,
+-                                Arc::downgrade(&server_clone),
+-                            );
++                            let pending = if let Some(extension) = net::java::JAVA_TCP_EXTENSION.get() {
++                                let transport = select! {
++                                    result = extension.route(connection) => result,
++                                    () = STOP_INTERRUPT.cancelled() => return,
++                                };
++                                let Some((read, write)) = transport else { return; };
++                                PendingConnection::from_transport(
++                                    read,
++                                    write,
++                                    client_addr,
++                                    client_id,
++                                    packet_limiter,
++                                    Arc::downgrade(&server_clone),
++                                )
++                            } else {
++                                PendingConnection::new(
++                                    connection,
++                                    client_addr,
++                                    client_id,
++                                    packet_limiter,
++                                    Arc::downgrade(&server_clone),
++                                )
++                            };
+                             serve_java_connection(server_clone, pending).await;
+                         });
+                     }
+diff --git a/crates/pumpkin-core/src/net/java/handshake.rs b/crates/pumpkin-core/src/net/java/handshake.rs
+index 108f1c0..342c6b6 100644
+--- a/crates/pumpkin-core/src/net/java/handshake.rs
++++ b/crates/pumpkin-core/src/net/java/handshake.rs
+@@ -13,6 +13,7 @@ impl PendingConnection {
+     pub async fn handle_handshake(&mut self, server: &Arc<Server>, handshake: SHandShake) {
+         let version = handshake.protocol_version.0 as u32;
+         self.server_address = handshake.server_address.to_string();
++        self.server_port = handshake.server_port;
+         self.version
+             .store(JavaMinecraftVersion::from_protocol(version));
+ 
+diff --git a/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs b/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs
+index 83092d4..a29e203 100644
+--- a/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs
++++ b/crates/pumpkin-core/src/net/java/login/login_acknowledged.rs
+@@ -1,5 +1,6 @@
+ #[allow(clippy::wildcard_imports)]
+ use super::*;
++use crate::net::java::{JAVA_TCP_EXTENSION, pending::PendingResourcePack};
+ use pumpkin_util::version::JavaMinecraftVersion;
+ 
+ impl PendingConnection {
+@@ -104,7 +105,24 @@ impl PendingConnection {
+                 },
+             );
+ 
++            self.resource_pack = Some(PendingResourcePack {
++                id: uuid,
++                force: resource_config.force,
++                await_reload: false,
++            });
+             self.send_packet_now(&resource_pack).await;
++        } else if self.version.load() == CURRENT_MC_VERSION
++            && let Some(extension) = JAVA_TCP_EXTENSION.get()
++            && let Some((url, sha1)) = extension.pack_url(&self.server_address, self.server_port)
++        {
++            let id = Uuid::new_v3(&uuid::Uuid::NAMESPACE_DNS, url.as_bytes());
++            self.resource_pack = Some(PendingResourcePack {
++                id,
++                force: false,
++                await_reload: true,
++            });
++            self.send_packet_now(&CConfigAddResourcePack::new(&id, &url, sha1, false, None))
++                .await;
+         } else {
+             self.start_known_packs(server).await;
+         }
+diff --git a/crates/pumpkin-core/src/net/java/mod.rs b/crates/pumpkin-core/src/net/java/mod.rs
+index 01f2430..3c2ea7e 100644
+--- a/crates/pumpkin-core/src/net/java/mod.rs
++++ b/crates/pumpkin-core/src/net/java/mod.rs
+@@ -66,6 +66,30 @@ pub type JavaReadHalf = Box<dyn AsyncRead + Send + Sync + Unpin>;
+ /// The server-to-client half of a Java connection.
+ pub type JavaWriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
+ 
++pub type JavaTcpRoute = std::pin::Pin<
++    Box<dyn std::future::Future<Output = Option<(JavaReadHalf, JavaWriteHalf)>> + Send>,
++>;
++
++/// Optional service that shares the Java TCP listener and offers generated resources.
++pub trait JavaTcpExtension: Send + Sync {
++    /// Returns a Minecraft transport, or consumes the connection.
++    fn route(&'static self, stream: tokio::net::TcpStream) -> JavaTcpRoute;
++
++    /// Returns the URL and SHA-1 for the Minecraft address supplied by the client.
++    fn pack_url(&self, host: &str, port: u16) -> Option<(String, &str)>;
++}
++
++pub(crate) static JAVA_TCP_EXTENSION: std::sync::OnceLock<Box<dyn JavaTcpExtension>> =
++    std::sync::OnceLock::new();
++
++pub fn install_java_tcp_extension(
++    extension: Box<dyn JavaTcpExtension>,
++) -> Result<(), &'static str> {
++    JAVA_TCP_EXTENSION
++        .set(extension)
++        .map_err(|_| "Java TCP extension is already installed")
++}
++
+ pub mod chunk_data;
+ pub mod handshake;
+ pub mod login;
+diff --git a/crates/pumpkin-core/src/net/java/pending.rs b/crates/pumpkin-core/src/net/java/pending.rs
+index 3a5057b..194eda9 100644
+--- a/crates/pumpkin-core/src/net/java/pending.rs
++++ b/crates/pumpkin-core/src/net/java/pending.rs
+@@ -57,6 +57,7 @@ const BRAND_CHANNEL_PREFIX: &str = "minecraft:brand";
+ /// server. The timer covers silence rather than the whole handshake: it is reset
+ /// on every packet, so a slow but progressing login is never cut off.
+ const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
++const GENERATED_PACK_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ pub(super) enum FabricRegistrySync {
+@@ -66,10 +67,18 @@ pub(super) enum FabricRegistrySync {
+     Finished,
+ }
+ 
++pub(super) struct PendingResourcePack {
++    pub id: uuid::Uuid,
++    pub force: bool,
++    pub await_reload: bool,
++}
++
+ pub struct PendingConnection {
+     pub id: u64,
+     pub address: SocketAddr,
+     pub server_address: String,
++    pub(super) server_port: u16,
++    pub(super) resource_pack: Option<PendingResourcePack>,
+     pub version: AtomicCell<JavaMinecraftVersion>,
+     pub connection_state: AtomicCell<ConnectionState>,
+     pub close_token: CancellationToken,
+@@ -127,6 +136,8 @@ impl PendingConnection {
+             id,
+             address,
+             server_address: String::new(),
++            server_port: 0,
++            resource_pack: None,
+             version: AtomicCell::new(CURRENT_MC_VERSION),
+             connection_state: AtomicCell::new(ConnectionState::HandShake),
+             close_token: CancellationToken::new(),
+@@ -191,16 +202,25 @@ impl PendingConnection {
+ 
+     pub async fn get_packet(&mut self) -> Option<RawPacket> {
+         let close_token = self.close_token.clone();
++        let idle_timeout = if self
++            .resource_pack
++            .as_ref()
++            .is_some_and(|pack| pack.await_reload)
++        {
++            GENERATED_PACK_IDLE_TIMEOUT
++        } else {
++            HANDSHAKE_IDLE_TIMEOUT
++        };
+         let packet_result = tokio::select! {
+             () = close_token.cancelled() => {
+                 debug!("Canceling pending connection packet processing");
+                 return None;
+             },
+-            () = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT) => {
++            () = tokio::time::sleep(idle_timeout) => {
+                 debug!(
+                     "Client {} sent nothing for {}s before finishing login, dropping it",
+                     self.id,
+-                    HANDSHAKE_IDLE_TIMEOUT.as_secs()
++                    idle_timeout.as_secs()
+                 );
+                 return None;
+             },
+@@ -740,42 +760,37 @@ impl PendingConnection {
+         server: &Server,
+         packet: SConfigResourcePack,
+     ) {
+-        let resource_config = &server.advanced_config.resource_pack.java;
+-        if resource_config.enabled {
+-            use pumpkin_protocol::java::server::config::ResourcePackResponseResult;
+-            match packet.response_result() {
+-                ResourcePackResponseResult::Downloaded
+-                | ResourcePackResponseResult::DownloadSuccess
+-                | ResourcePackResponseResult::Discarded
+-                | ResourcePackResponseResult::Unknown(_) => {
+-                    self.start_known_packs(server).await;
+-                }
+-                ResourcePackResponseResult::Accepted => {}
+-                ResourcePackResponseResult::Declined => {
+-                    if resource_config.force {
+-                        self.kick(TextComponent::text("Required resource pack was declined"))
+-                            .await;
+-                    } else {
+-                        self.start_known_packs(server).await;
+-                    }
+-                }
+-                ResourcePackResponseResult::DownloadFail => {
+-                    if resource_config.force {
+-                        self.kick(TextComponent::text("Failed to download resource pack"))
+-                            .await;
+-                    } else {
+-                        self.start_known_packs(server).await;
+-                    }
+-                }
+-                ResourcePackResponseResult::InvalidUrl => {
+-                    self.kick(TextComponent::text("Invalid resource pack URL"))
+-                        .await;
+-                }
+-                ResourcePackResponseResult::ReloadFailed => {
+-                    self.kick(TextComponent::text("Failed to reload resource pack"))
+-                        .await;
+-                }
++        use pumpkin_protocol::java::server::config::ResourcePackResponseResult;
++
++        let Some(pack) = self.resource_pack.as_ref() else {
++            return;
++        };
++        if self.version.load() >= JavaMinecraftVersion::V_1_20_3 && pack.id != packet.uuid {
++            return;
++        }
++        let result = packet.response_result();
++        if matches!(result, ResourcePackResponseResult::Accepted)
++            || pack.await_reload && matches!(result, ResourcePackResponseResult::Downloaded)
++        {
++            return;
++        }
++        let force = pack.force;
++        self.resource_pack = None;
++        let failure = match result {
++            ResourcePackResponseResult::Declined if force => {
++                Some("Required resource pack was declined")
+             }
++            ResourcePackResponseResult::DownloadFail if force => {
++                Some("Failed to download resource pack")
++            }
++            ResourcePackResponseResult::InvalidUrl => Some("Invalid resource pack URL"),
++            ResourcePackResponseResult::ReloadFailed => Some("Failed to reload resource pack"),
++            _ => None,
++        };
++        if let Some(failure) = failure {
++            self.kick(TextComponent::text(failure)).await;
++        } else {
++            self.start_known_packs(server).await;
+         }
+     }
+ 

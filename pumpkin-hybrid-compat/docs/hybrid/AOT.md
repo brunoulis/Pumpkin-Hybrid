@@ -1517,9 +1517,15 @@ El compilador conserva la pose de reposo de cada grupo a partir de sus orígenes
 
 Los siete identificadores de modelo del Dunk coincidieron con los observados en Fabric y Polymer antes y después de reabrir el mundo. Con el ZIP de Pumpkin activado como paquete local, el cliente Java 26.3 resolvió los siete modelos del Dunk y los seis del Deathrat antes y después de reiniciar. Al teletransportar al Dunk un bloque, las siete piezas se movieron con él. Al matarlo, desaparecieron sus piezas y las seis del Deathrat siguieron visibles. El ensayo mantuvo la IA desactivada. [Sonda de cliente](../../tests/fixtures/filament-entity-client/FilamentProbe.java) · [Comparador](../../benchmarks/filament_entity.py)
 
-Para reproducir la inspección, compila la sonda con Java 25, el cliente 26.3 y sus bibliotecas, Fabric Loader 0.20.1, y Fabric API 0.166.2+26.3. Empaqueta `FilamentProbe.class` con el `fabric.mod.json` de la sonda. El programa de `--client-command` recibe el puerto y el nombre de jugador. Desde su directorio de trabajo debe instalar la sonda, activar `../filament-resource-pack.zip` en el directorio de juego `game/` y lanzar el cliente con `-Dpumpkin.flight.action="$PWD/game/flight.action"` y la conexión a `127.0.0.1`.
+Para reproducir la inspección, compila la sonda con Java 25, el cliente 26.3 y sus bibliotecas, Fabric Loader 0.20.1, y Fabric API 0.166.2+26.3. Empaqueta `FilamentProbe.class` con el `fabric.mod.json` de la sonda. El programa de `--client-command` recibe el puerto y el nombre de jugador. Desde su directorio de trabajo debe instalar la sonda en un directorio de juego nuevo `game/` y lanzar el cliente con `-Dpumpkin.flight.action="$PWD/game/flight.action"` y la conexión a `127.0.0.1`. Para ejecutar la prueba sin intervención, configura «Paquetes de recursos del servidor» en «Activados» para esa dirección y puerto en la lista de servidores del cliente.
 
-La distribución automática del ZIP, la reproducción de las animaciones y la selección de variantes durante la partida siguen pendientes, junto con las entidades auxiliares de interacción y colisión.
+#### Entrega del paquete por el puerto Java
+
+El host ofrece el ZIP generado durante la conexión Java 26.3. Forma la URL con la dirección y el puerto del saludo y el SHA-1 del archivo. Las peticiones `GET` y `HEAD` del paquete y el tráfico Minecraft comparten el mismo puerto. El host transmite el ZIP desde disco. Si hay una URL explícita de paquete habilitada en `pumpkin.toml`, Java recibe la oferta configurada. [Parche del motor aislado](experiments/filament-resource-pack-delivery.patch)
+
+En dos arranques con SimpleJoinMessages sin JVM, dos clientes nuevos descargaron el mismo ZIP por HTTP y resolvieron los 13 modelos del Dunk y del Deathrat. El registro de descarga del cliente confirmó el puerto del juego, la ruta y el SHA-1. La prueba también comprobó la descarga exacta, `HEAD`, una ruta inexistente y una consulta de estado de Minecraft cuyo primer byte coincide con el de `GET`. Sin JAR de Filament, la consulta de estado siguió funcionando y el servidor dejó de ofrecer el ZIP de una ejecución anterior. [Prueba reproducible](../../benchmarks/filament_entity.py)
+
+Quedan las animaciones en juego, la selección de variantes y las entidades auxiliares de interacción y colisión.
 
 #### Estados de los 88 bloques de Aria Backrooms
 
