@@ -1441,6 +1441,16 @@ Fabric 26.3 y Pumpkin coincidieron en los tres casos en el arranque inicial y al
 
 El inventario del JAR íntegro de Aria Backrooms ya supera sus tipos de daño y llega a `data/backrooms/dialog/wiki.json`.
 
+### Diálogos desde JARs Fabric
+
+El lector acepta `dialog/` con los tipos `notice`, `confirmation`, `multi_action`, `server_links` y `dialog_list` del códec de Minecraft 26.3. Valida los textos, los botones, los cuerpos `plain_message` y las acciones de URL, comando, portapapeles, página y `show_dialog`, y rechaza campos desconocidos. Quedan fuera del contrato los campos de entrada, los cuerpos de ítem y las acciones personalizadas o dinámicas. El host comprueba que cada referencia a otro diálogo o etiqueta exista en los JAR o en vanilla y añade las definiciones al registro dinámico `minecraft:dialog`. `/dialog show` admite ahora un ID del registro y lo envía al cliente como ID numérico. Un ID desconocido devuelve el mismo error que vanilla. [Parche del host aislado](experiments/fabric-dialogs.patch)
+
+El JAR de ensayo contiene los 179 diálogos originales de Aria Backrooms 1.1.0, copiados byte a byte. [Artefacto fijado](../../worldgen-artifacts.lock) Un cliente Fabric 26.3 con un mod de sondeo abrió `backrooms:wiki` por su ID, con siete botones. Pulsó el apartado de objetos y el cliente resolvió por sí mismo `backrooms:wiki/objects` desde el registro recibido, con 17 botones. Después abrió la lista de `almond_water` y `/dialog clear` cerró la pantalla.
+
+Fabric 26.3 y Pumpkin coincidieron en las pantallas, los títulos, el número de botones y el error del ID inexistente, en el arranque inicial y al reabrir el mismo mundo. Pumpkin ejecutó SimpleJoinMessages con la caché nativa compilada y después reutilizada, con `PATH` vacío y sin `libjvm` ni `libjli`.
+
+El inventario del JAR íntegro de Aria Backrooms ya supera sus diálogos y llega a `data/backrooms/filament/block/agoraphobia_enter.json`.
+
 ## Avances que desbloquean recetas desde JARs Fabric
 
 El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)

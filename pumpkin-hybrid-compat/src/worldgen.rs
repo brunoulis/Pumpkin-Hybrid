@@ -14,6 +14,7 @@ mod biomes;
 mod carvers;
 mod damage_types;
 mod density;
+mod dialogs;
 mod fabric;
 mod features;
 mod functions;
@@ -37,6 +38,7 @@ pub use density::{
     NoiseNormalization, NoiseParameters, NoiseRegistry, NoiseSettings, Spline, SplineValue, Tiling,
     Unary, is_builtin_noise_settings,
 };
+pub use dialogs::FabricDialog;
 pub(crate) use fabric::read_fabric_worldgen;
 pub use fabric::{
     FabricPlacedFeature, FabricWorldgen, HeightRange, Placement, ScanDirection,

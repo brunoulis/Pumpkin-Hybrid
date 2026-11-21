@@ -10,6 +10,7 @@ mod clumps_award;
 mod command_blocker;
 mod damage_types;
 mod density;
+mod dialogs;
 mod dimensions;
 mod energy;
 mod fabric_command;
@@ -589,6 +590,7 @@ async fn run() -> Result<()> {
     let mut recipes = BTreeMap::new();
     let mut time_resources = timelines::TimeResources::default();
     let mut damage_resources = damage_types::DamageResources::default();
+    let mut dialog_jars = Vec::new();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -605,6 +607,9 @@ async fn run() -> Result<()> {
             worldgen.timeline_tags,
         )?;
         damage_resources.add(&jar, worldgen.damage_types, worldgen.damage_type_tags)?;
+        if !worldgen.dialogs.is_empty() {
+            dialog_jars.push((jar.clone(), worldgen.dialogs));
+        }
         if !worldgen.commands.is_empty() {
             fabric_commands.push(jar.clone());
         }
@@ -775,7 +780,11 @@ async fn run() -> Result<()> {
     let assets: String = structure_assets.into_iter().collect();
     let saved_structure_sets = structure_sets::install(structure_set_jars, &assets)?;
     let saved_noise = density::install(noise)?;
-    let (time_registries, timeline_tags) = time_resources.compile(&custom_dimensions)?;
+    let (mut time_registries, timeline_tags) = time_resources.compile(&custom_dimensions)?;
+    let dialogs = dialogs::compile(dialog_jars)?;
+    if !dialogs.is_empty() {
+        time_registries.insert("minecraft:dialog".to_owned(), dialogs);
+    }
     let (damage_types, damage_type_tags) = damage_resources.compile()?;
     let dimensions = dimensions::load(
         mining_jar.as_deref(),

@@ -30,14 +30,14 @@ Los porcentajes cuentan hitos verificados con el mismo peso y se redondean al en
 
 Los seis hitos pendientes de Aria Backrooms, en orden de dependencia, son estos.
 
-1. Incorporar los diálogos, las funciones de ítems y el resto de recursos que rechaza el inventario del JAR. Los tipos y etiquetas de daño ya se cargan.
+1. Incorporar las funciones de ítems y el resto de recursos que rechaza el inventario del JAR. Los tipos y etiquetas de daño y los diálogos ya se cargan.
 2. Registrar automáticamente ítems, bloques y decoraciones de Filament. Comprobar los identificadores, la representación que recibe el cliente y el guardado.
 3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia.
 4. Arrancar el JAR íntegro en Pumpkin sin JVM con sus dependencias resueltas.
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Primer paso al retomar.** Los tipos y etiquetas de daño del JAR ya se cargan y se verificaron en Fabric y Pumpkin. [Pruebas](AOT.md#tipos-de-daño-desde-jars-fabric) El inventario del JAR íntegro rechaza ahora `data/backrooms/dialog/wiki.json`. Leer `dialog/` desde el JAR, validarlo con el códec de Minecraft 26.3 y enviarlo al cliente en el registro dinámico. Comprobar en Fabric y Pumpkin que `/dialog show` abre el mismo diálogo y que el resultado se mantiene tras reiniciar. Después, volver a ejecutar `check-content-aot` y registrar el siguiente rechazo.
+**Primer paso al retomar.** Los tipos de daño y los diálogos del JAR ya se cargan y se verificaron en Fabric y Pumpkin. [Daño](AOT.md#tipos-de-daño-desde-jars-fabric) · [Diálogos](AOT.md#diálogos-desde-jars-fabric) El inventario del JAR íntegro rechaza ahora `data/backrooms/filament/block/agoraphobia_enter.json`, el primer recurso de Filament. Leer las definiciones de bloques, ítems y decoraciones de Filament, registrarlas como contenido dinámico de Pumpkin y comprobar los IDs, lo que recibe el cliente y el guardado frente a Fabric con Filament.
 
 ## 0. Evidencia y diseño
 
@@ -166,6 +166,7 @@ Verificado un módulo de `roundedBlockPos` emitido a partir del JAR de Teleport 
 - Los avances pueden reaccionar a cualquier cambio de inventario y aplicar un filtro de bioma. Se verificó la concesión, la revocación desde una recompensa de ensayo y la persistencia al reiniciar. El JAR íntegro de Aria Backrooms llega al criterio de dormir en una cama. [Pruebas](AOT.md#avances-al-cambiar-el-inventario-sin-filtro-de-objetos)
 - Los avances al dormir y consumir un objeto se conectan a los eventos de Pumpkin. El lector supera todos los archivos de avances del JAR íntegro de Aria Backrooms y alcanza el tipo de daño personalizado `backrooms:sanity`. [Pruebas](AOT.md#avances-al-dormir-y-consumir-un-objeto)
 - Los tipos de daño y sus etiquetas se cargan desde los JAR Fabric. Fabric y Pumpkin coincidieron con los recursos originales de Aria Backrooms, sin empuje por `minecraft:no_knockback` y tras reiniciar. El lector alcanza `data/backrooms/dialog/wiki.json`. [Pruebas](AOT.md#tipos-de-daño-desde-jars-fabric)
+- Los diálogos se cargan desde los JAR Fabric en el registro `minecraft:dialog`, y `/dialog show` admite IDs del registro. Fabric y Pumpkin coincidieron con los 179 diálogos originales de Aria Backrooms, la navegación del cliente y el reinicio. El lector alcanza `data/backrooms/filament/block/agoraphobia_enter.json`. [Pruebas](AOT.md#diálogos-desde-jars-fabric)
 - Dos JAR originales sustituyeron cien recetas de fabricación de Minecraft. El cliente confirmó la fabricación desde el recetario y conservó los resultados al reiniciar. [Prueba comparativa](AOT.md#sustitución-de-recetas-de-fabricación-vanilla)
 - RockQoL usa etiquetas de ítems cargadas del JAR para fabricar y mostrar ingredientes. Coincidieron los materiales y el resultado del repetidor con Fabric. [Prueba comparativa](AOT.md#etiquetas-de-ítems-en-recetas-de-jars-fabric)
 - El JAR completo de Better Craftables añadió recetas de horno y alto horno. Coincidieron con Fabric el producto, los tiempos de cocción, el progreso guardado, la experiencia al recoger y la colocación desde el recetario. [Prueba comparativa](AOT.md#recetas-de-horno-desde-jars-fabric)
