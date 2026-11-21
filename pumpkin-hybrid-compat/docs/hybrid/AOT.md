@@ -1453,7 +1453,13 @@ El lector descubre `data/<namespace>/predicate/<ruta>.json`. Los predicados de J
 
 En un JAR de ensayo, Fabric 26.3 y Pumpkin evaluaron los archivos originales `below_y_100`, `outside_260` y `advancement/photoshop`. La posición de la entidad se comprobó por separado del origen del comando. Un segundo JAR referenció el primero y distinguió el progreso parcial del avance completo. El resultado se conservó al reabrir el mismo mundo y Pumpkin ejecutó SimpleJoinMessages sin JVM.
 
-El inventario aceptó 76 de los 78 archivos originales de predicados de Aria Backrooms en un JAR de ensayo. Los que consultan a qué entidad mira el jugador quedan pendientes. Este recuento mide la lectura de los archivos. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario admite los 78 archivos originales de predicados de Aria Backrooms en un JAR de ensayo, incluidos los dos que consultan a qué entidad mira el jugador. Este recuento mide la lectura de los archivos. [JAR y hash](../../worldgen-artifacts.lock)
+
+#### Predicados sobre la entidad que mira el jugador
+
+`type_specific/player.looking_at` evalúa la entidad más cercana que intersecta la mirada hasta 100 bloques. Sigue el orden de Minecraft 26.3. Excluye espectadores, comprueba el predicado sobre esa entidad y verifica la línea de visión del jugador. El filtro se puede combinar con requisitos de avances. [Parche del host aislado](experiments/fabric-predicate-looking-at.patch)
+
+Un cliente apuntó a un soporte para armaduras y a una vaca con predicados que conservaron la estructura de los archivos originales. Fabric y Pumpkin coincidieron al mirar en dirección contraria, interponer piedra y colocar la vaca delante. Aceptaron el soporte a 80 bloques y lo rechazaron a 101. El resultado dentro del alcance se conservó después de reiniciar con SimpleJoinMessages, con la caché nativa reutilizada y sin JVM en Pumpkin. La prueba de juego con las entidades de Filament `backrooms:hound` y `backrooms:smiler` queda pendiente de registrarlas.
 
 ### Filament, predicados y modificadores en la misma instancia
 

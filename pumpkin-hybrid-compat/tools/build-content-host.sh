@@ -112,6 +112,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-damage-types.pa
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-dialogs.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-item-modifiers.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-named-predicates.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-predicate-looking-at.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-filament-blocks.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \

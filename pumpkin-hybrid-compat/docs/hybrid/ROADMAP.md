@@ -33,11 +33,11 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 ### Avances parciales de Aria Backrooms
 
 - El host de `feature/compat-runtime` registra los 47 bloques completos de Filament. Fabric y Pumpkin coincidieron en los seis estados de bloque del cliente, los predicados entre JAR y la función original del coste de reparación en el mismo ensayo, también tras reiniciar. Pumpkin ejecutó SimpleJoinMessages sin JVM. [Prueba combinada](AOT.md#filament-predicados-y-modificadores-en-la-misma-instancia)
-- El lector admite 76 de los 78 predicados originales de Aria Backrooms. Quedan dos filtros `looking_at`. El inventario del JAR íntegro llega a `data/backrooms/filament/block/bars.json`, donde requiere `filament:area_execute`.
+- El lector admite los 78 predicados originales de Aria Backrooms. Fabric y Pumpkin coincidieron en dos predicados `looking_at` con entidades vanilla, también tras reiniciar. El inventario del JAR íntegro sigue en `data/backrooms/filament/block/bars.json`, donde requiere `filament:area_execute`. [Prueba de mirada](AOT.md#predicados-sobre-la-entidad-que-mira-el-jugador)
 
 ### Hitos de Aria Backrooms pendientes
 
-1. Añadir `looking_at` y los demás contratos que señale el inventario al comprobar el JAR íntegro.
+1. Incorporar los demás contratos de recursos que señale el inventario al comprobar el JAR íntegro. Los avances, daños, diálogos, modificadores de ítem y predicados ya se han comprobado por separado.
 2. Registrar automáticamente los ítems de bloque, los tipos de bloque restantes y las decoraciones de Filament. Completar los estados de Polymer, `filament:area_execute` y el paquete de recursos. Comparar los identificadores, lo que recibe el cliente y el guardado.
 3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia.
 4. Arrancar el JAR íntegro en Pumpkin sin JVM con sus dependencias resueltas.
