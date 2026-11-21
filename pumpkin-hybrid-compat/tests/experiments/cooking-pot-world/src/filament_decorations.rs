@@ -14,7 +14,7 @@ use pumpkin_data::{
     Block, BlockStateId, entity::EntityType, item::Item, item_stack::ItemStack,
     tracked_data::armor_stand::CLIENT_FLAGS,
 };
-use pumpkin_hybrid_compat::worldgen::filament::Decoration;
+use pumpkin_hybrid_compat::worldgen::filament::{Decoration, DecorationDisplay};
 use pumpkin_util::{
     GameMode,
     math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
@@ -78,21 +78,45 @@ impl Visuals {
         display.display.entity.set_has_no_gravity(true);
         display.display.entity.set_invisible(true);
         display.display.entity.set_rotation(yaw, 0.0);
-        display.set_item_display_mode(8); // Java ItemDisplayContext.FIXED
+        let (mode, scale_factor) = match definition.display {
+            DecorationDisplay::Fixed => (8, 0.5),
+            DecorationDisplay::OnShelf => (9, 1.0),
+        };
+        display.set_item_display_mode(mode);
         display.set_item(ItemStack::new(1, item));
         let [x, y, z] = definition.scale;
-        display
-            .display
-            .set_scale(Vector3::new(x * 0.5, y * 0.5, z * 0.5));
+        display.display.set_scale(Vector3::new(
+            x * scale_factor,
+            y * scale_factor,
+            z * scale_factor,
+        ));
         display.display.set_display_width(display_width * 3.0);
         display.display.set_display_height(display_height * 3.0);
         if definition.glow {
             display.display.set_brightness((15 << 20) | (15 << 4));
         }
+        if definition.display == DecorationDisplay::Fixed {
+            if wall {
+                display
+                    .display
+                    .set_translation(Vector3::new(0.0, 0.0, -0.5));
+            } else {
+                display.display.set_translation(Vector3::new(
+                    0.0,
+                    if ceiling { 0.5 } else { -0.5 },
+                    0.0,
+                ));
+                let x_rotation = if ceiling {
+                    FRAC_1_SQRT_2
+                } else {
+                    -FRAC_1_SQRT_2
+                };
+                display
+                    .display
+                    .set_left_rotation([x_rotation, 0.0, 0.0, FRAC_1_SQRT_2]);
+            }
+        }
         let hitbox_offset = if wall {
-            display
-                .display
-                .set_translation(Vector3::new(0.0, 0.0, -0.5));
             let offset = f64::from(width - 1.0) * 0.5;
             Vector3::new(
                 direction.x * offset,
@@ -100,19 +124,6 @@ impl Visuals {
                 direction.z * offset,
             )
         } else {
-            display.display.set_translation(Vector3::new(
-                0.0,
-                if ceiling { 0.5 } else { -0.5 },
-                0.0,
-            ));
-            let x_rotation = if ceiling {
-                FRAC_1_SQRT_2
-            } else {
-                -FRAC_1_SQRT_2
-            };
-            display
-                .display
-                .set_left_rotation([x_rotation, 0.0, 0.0, FRAC_1_SQRT_2]);
             Vector3::new(
                 0.0,
                 if ceiling {

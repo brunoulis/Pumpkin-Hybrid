@@ -39,7 +39,8 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - Los 88 archivos de bloque originales de Aria Backrooms se registran en un JAR de ensayo. El cliente ve los mismos 101 estados que con Fabric y Polymer y los bloques se conservan al reiniciar sin JVM. [Comparación de los 88 bloques](AOT.md#estados-de-los-88-bloques-de-aria-backrooms)
 - Fabric y Pumpkin coincidieron en la colocación y la rotura de `dying_window`, las entidades que ve el cliente y la ejecución de una función de proximidad de ensayo tras reiniciar. [Prueba de la ventana](AOT.md#ventana-de-filament-colocada-desde-el-cliente)
 - El cliente colocó `item_returner`, abrió «Inventory Return» y recuperó 11 diamantes de la última de sus 54 ranuras al reabrir el mundo. [Prueba del contenedor](AOT.md#contenedores-en-decoraciones-de-filament)
-- Fabric y Pumpkin coincidieron en el montaje, el desmontaje y la reutilización de la silla original de Filament. El inventario del JAR íntegro avanza a la variante que declara `on_shelf`. [Prueba del asiento](AOT.md#asientos-de-filament-desde-el-jar)
+- Fabric y Pumpkin coincidieron en el montaje, el desmontaje y la reutilización de la silla original de Filament. [Prueba del asiento](AOT.md#asientos-de-filament-desde-el-jar)
+- La variante `on_shelf` mostró el mismo modelo y transformación en Fabric y Pumpkin, también tras reiniciar. El inventario del JAR íntegro llega a `vending_machine.json`. [Prueba del modo sobre estante](AOT.md#modo-de-presentación-sobre-estante)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -50,7 +51,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Leer el modo visual `on_shelf` de Filament y comparar con Fabric cómo se muestra `manilla_room_chair_sideways` al colocarla y al reabrir el mundo. Volver a analizar el JAR íntegro.
+**Siguiente contrato de implementación.** Leer las decoraciones de varios bloques y las opciones de su contenedor. Comparar con Fabric la colocación y rotura de `vending_machine`, el acceso al inventario desde ambos bloques y la conservación del contenido tras reiniciar. Volver a analizar el JAR íntegro.
 
 ## 0. Evidencia y diseño
 

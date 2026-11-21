@@ -219,6 +219,7 @@ pub struct DecorationPlacement {
 pub struct Decoration {
     pub size: Option<[f32; 2]>,
     pub scale: [f32; 3],
+    pub display: DecorationDisplay,
     pub glow: bool,
     pub waterlogged: bool,
     pub placement: DecorationPlacement,
@@ -227,6 +228,14 @@ pub struct Decoration {
     pub allow_adventure_mode: bool,
     pub container: Option<DecorationContainer>,
     pub seats: Vec<DecorationSeat>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DecorationDisplay {
+    #[default]
+    Fixed,
+    OnShelf,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -332,11 +341,13 @@ impl FilamentBlock {
                 .remove("placement")
                 .ok_or("placement requerido")?,
         )?;
-        match raw.properties.remove("display") {
-            None => {}
-            Some(Value::String(display)) if display == "fixed" => {}
-            _ => return Err("display de decoración fuera del contrato: se requiere fixed".into()),
-        }
+        let display = raw
+            .properties
+            .remove("display")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| format!("display de decoración: {error}"))?
+            .unwrap_or_default();
         let scale: [f32; 3] = raw
             .properties
             .remove("scale")
@@ -426,6 +437,7 @@ impl FilamentBlock {
         block.decoration = Some(Decoration {
             size: raw.size,
             scale,
+            display,
             glow,
             waterlogged: waterlogged.is_some(),
             placement,

@@ -1455,7 +1455,13 @@ El ensayo extrajo el archivo original de `backrooms:manilla_room_chair` del JAR 
 
 En Pumpkin, sustituir la silla por aire con `setblock` liberó al jugador. En la referencia Fabric, ese comando dejó al jugador sentado en la entidad temporal.
 
-Quedan por comprobar con cliente las decoraciones con varios asientos y la colocación en pared y techo. El lector del JAR íntegro pasa la primera silla y se detiene en el modo visual `on_shelf` de `manilla_room_chair_sideways`.
+Quedan por comprobar con cliente las decoraciones con varios asientos y la colocación en pared y techo.
+
+#### Modo de presentación sobre estante
+
+El adaptador lee `properties.display` desde el JAR. Para `on_shelf` envía el modo Java 26.3 correspondiente y aplica la escala declarada sin los desplazamientos y giros del modo `fixed`. Fabric y Pumpkin mostraron al cliente `backrooms:manilla_room_chair_sideways` con el mismo modelo, modo `ON_SHELF`, traslado local cero y escala `(1, 1, 1)`, también después de reiniciar. Pumpkin cargó SimpleJoinMessages en ambos arranques y reutilizó el módulo nativo sin JVM.
+
+El inventario del JAR íntegro llega ahora a `data/backrooms/filament/decoration/vending_machine.json`. La definición declara una ocupación de dos bloques en altura y un contenedor de 54 ranuras con opciones adicionales. [JAR y hash](../../worldgen-artifacts.lock)
 
 #### Estados de los 88 bloques de Aria Backrooms
 
