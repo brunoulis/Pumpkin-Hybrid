@@ -53,6 +53,8 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 
 **Siguiente contrato de implementación.** Leer las decoraciones de varios bloques y las opciones de su contenedor. Comparar con Fabric la colocación y rotura de `vending_machine`, el acceso al inventario desde ambos bloques y la conservación del contenido tras reiniciar. Volver a analizar el JAR íntegro.
 
+La referencia Fabric 26.3 ya rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Desde el bloque superior abrió «Vending Machine» y recuperó los 11 diamantes de la ranura 53 al reabrir el mundo. Romper el bloque superior retiró ambos bloques. Quedan la implementación en Pumpkin y la comparación del acceso desde el bloque inferior.
+
 ## 0. Evidencia y diseño
 
 - Consultados Graphify y el código de Pumpkin para verificar el tick, la carga de plugins, la API de eventos y los puntos de mutación del mundo.
