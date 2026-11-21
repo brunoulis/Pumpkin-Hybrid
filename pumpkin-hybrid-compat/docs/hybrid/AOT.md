@@ -1321,7 +1321,13 @@ Las estructuras jigsaw, los modificadores de altura y las reglas de superficie r
 
 Se probó la definición intacta de `deepfallow_corsairs` de Aria Backrooms 1.1.0 con un pool de prueba de una sola losa, semilla 881 y dos dimensiones de ensayo. Para niveles del mar de 48 y 96, el ancla de la estructura es 43 y 91. La pieza resta su ajuste de suelo de un bloque. Fabric y Pumpkin colocaron cuatro losas por dimensión con el mismo estado y las mismas coordenadas, en Y=42 y Y=90. Se verificó también un bloque de ensayo colocado a nueve bloques bajo el nivel del mar y una regla de superficie con umbral relativo. Los resultados coincidieron al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM.
 
-El inventario del JAR íntegro supera el ancla relativa y se detiene en el paso `raw_generation` de `data/backrooms/worldgen/structure/empty.json`. [JAR y hash](../../worldgen-artifacts.lock)
+### Orden de generación de estructuras jigsaw
+
+Las estructuras jigsaw de JARs Fabric se registran con el paso de decoración declarado. El host reconoce los once nombres de Java 26.3 y delega las colocaciones al paso correspondiente del generador de Pumpkin.
+
+Con semilla 881, dos dimensiones de ensayo usaron la misma pieza de losa y una decoración que la reemplaza por hormigón rojo durante `raw_generation`. En cuatro coordenadas por dimensión, Fabric y Pumpkin coincidieron en el resultado. Cuando la estructura se programó en `raw_generation`, la decoración encontró la losa y la reemplazó. Cuando se programó en `surface_structures`, la losa apareció después de la decoración y se conservó. Los estados y posiciones coincidieron al reabrir Pumpkin con el plugin en caché y sin JVM.
+
+El inventario del JAR íntegro supera `empty.json` y se detiene en `max_distance_from_center` de `data/backrooms/worldgen/structure/level_7.7.json`. Esa estructura distingue los límites horizontal y vertical de la expansión jigsaw. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 

@@ -14,8 +14,7 @@ pub enum FabricStructure {
 #[serde(deny_unknown_fields)]
 pub struct JigsawStructure {
     pub biomes: BiomeSelection,
-    #[serde(rename = "step")]
-    _step: SurfaceStructures,
+    pub step: DecorationStep,
     #[serde(default)]
     pub terrain_adaptation: TerrainAdaptation,
     #[serde(default, rename = "spawn_overrides")]
@@ -40,8 +39,18 @@ pub enum LiquidSettings {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum SurfaceStructures {
+pub enum DecorationStep {
+    RawGeneration,
+    Lakes,
+    LocalModifications,
+    UndergroundStructures,
     SurfaceStructures,
+    Strongholds,
+    UndergroundOres,
+    UndergroundDecoration,
+    FluidSprings,
+    VegetalDecoration,
+    TopLayerModification,
 }
 
 #[derive(Default, Deserialize)]
@@ -151,6 +160,19 @@ impl FabricStructure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_jigsaw_structures_in_raw_generation() {
+        let mut definition: FabricStructure = serde_json::from_str(
+            r##"{"type":"minecraft:jigsaw","biomes":"#example:allowed","step":"raw_generation",
+                "start_pool":"minecraft:empty","start_height":{"absolute":0},"size":1,
+                "max_distance_from_center":128,"use_expansion_hack":false}"##,
+        )
+        .unwrap();
+        definition.validate().unwrap();
+        let FabricStructure::Jigsaw(structure) = definition;
+        assert!(matches!(structure.step, DecorationStep::RawGeneration));
+    }
 
     #[test]
     fn reads_a_structure_height_relative_to_sea_level() {

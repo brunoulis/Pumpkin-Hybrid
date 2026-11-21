@@ -11,11 +11,9 @@ use pumpkin_data::{
 };
 use pumpkin_hybrid_compat::{
     Result,
-    worldgen::{
-        jigsaw_structure::{
-            BiomeSelection, FabricStructure, HeightProvider as Height, JigsawStructure,
-            LiquidSettings, StartHeight, SurfaceHeightmap, TerrainAdaptation as Terrain,
-        },
+    worldgen::jigsaw_structure::{
+        BiomeSelection, DecorationStep, FabricStructure, HeightProvider as Height, JigsawStructure,
+        LiquidSettings, StartHeight, SurfaceHeightmap, TerrainAdaptation as Terrain,
     },
 };
 use pumpkin_world::generation::structure::structures::jigsaw::TemplatePool;
@@ -72,18 +70,31 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
         StartHeight::Anchor(anchor) | StartHeight::Provider(Height::Constant { value: anchor }) => {
             HeightProvider::Constant(anchor.into())
         }
-        StartHeight::Provider(Height::Uniform { min_inclusive, max_inclusive }) => {
-            HeightProvider::Uniform(UniformHeightProvider {
-                min_inclusive: min_inclusive.into(),
-                max_inclusive: max_inclusive.into(),
-            })
-        }
+        StartHeight::Provider(Height::Uniform {
+            min_inclusive,
+            max_inclusive,
+        }) => HeightProvider::Uniform(UniformHeightProvider {
+            min_inclusive: min_inclusive.into(),
+            max_inclusive: max_inclusive.into(),
+        }),
     };
     Ok(Registration {
         biomes,
         structure: Structure {
             biomes: "",
-            step: GenerationStep::SurfaceStructures,
+            step: match definition.step {
+                DecorationStep::RawGeneration => GenerationStep::RawGeneration,
+                DecorationStep::Lakes => GenerationStep::Lakes,
+                DecorationStep::LocalModifications => GenerationStep::LocalModifications,
+                DecorationStep::UndergroundStructures => GenerationStep::UndergroundStructures,
+                DecorationStep::SurfaceStructures => GenerationStep::SurfaceStructures,
+                DecorationStep::Strongholds => GenerationStep::Strongholds,
+                DecorationStep::UndergroundOres => GenerationStep::UndergroundOres,
+                DecorationStep::UndergroundDecoration => GenerationStep::UndergroundDecoration,
+                DecorationStep::FluidSprings => GenerationStep::FluidSprings,
+                DecorationStep::VegetalDecoration => GenerationStep::VegetalDecoration,
+                DecorationStep::TopLayerModification => GenerationStep::TopLayerModification,
+            },
             start_pool: Some(definition.start_pool.leak()),
             start_jigsaw_name: definition.start_jigsaw_name.map(|id| &*id.leak()),
             size: Some(definition.size),

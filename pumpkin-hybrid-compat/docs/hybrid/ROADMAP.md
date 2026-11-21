@@ -69,6 +69,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - El árbol original de The Torment ya se genera desde sus JSON. Coincidieron los troncos y el suelo con Fabric y se documentaron las diferencias de las hojas. [Prueba del árbol](AOT.md#follaje-y-suelo-del-árbol-de-the-torment)
 - La colocación original de `level_8hand` encontró las mismas 119 posiciones para un marcador en Fabric y Pumpkin. El resultado se conservó al reabrir sin JVM. [Prueba de colocación](AOT.md#búsqueda-de-emplazamiento-sin-obstrucciones-durante-la-generación)
 - La estructura `deepfallow_corsairs` colocó las piezas del pool de ensayo a la misma altura en Fabric y Pumpkin, con dos niveles del mar distintos. El ancla relativa también se verificó en la colocación de bloques y las reglas de superficie. [Prueba de altura](AOT.md#alturas-relativas-al-nivel-del-mar)
+- Una prueba diferencial confirmó que las estructuras jigsaw se colocan en el paso declarado. El orden observado frente a una decoración coincidió con Fabric y el terreno se conservó al reabrir Pumpkin sin JVM. [Prueba de orden](AOT.md#orden-de-generación-de-estructuras-jigsaw)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -79,7 +80,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** El inventario del JAR íntegro supera el ancla relativa al nivel del mar y se detiene en el paso `raw_generation` de `data/backrooms/worldgen/structure/empty.json`. Conservar el paso de generación declarado en las estructuras del JAR y verificar su orden respecto a las demás colocaciones. Quedan también la plantilla de la mano con escaleras y losas que admiten agua, la paridad de colocación entre chunks y del follaje, los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
+**Siguiente contrato de implementación.** El inventario del JAR íntegro supera `raw_generation` y se detiene en `max_distance_from_center` de `data/backrooms/worldgen/structure/level_7.7.json`. Aplicar los límites horizontal y vertical de expansión jigsaw y comparar qué piezas conserva Fabric. Quedan también la plantilla de la mano con escaleras y losas que admiten agua, la paridad de colocación entre chunks y del follaje, los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 
