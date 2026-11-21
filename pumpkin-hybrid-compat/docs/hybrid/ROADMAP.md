@@ -28,16 +28,24 @@ Los porcentajes cuentan hitos verificados con el mismo peso y se redondean al en
 | 12. Rendimiento del producto | Pendiente. Hay mediciones del piloto. Faltan comparaciones reproducibles de memoria, CPU, MSPT y percentiles con más jugadores y perfiles equivalentes, junto al coste de compilación y de la caché. [Mediciones](PERFORMANCE.md) |
 | 13. Actualización y publicación | Pendiente. Verificar la serie de parches con una actualización de Pumpkin, automatizar las pruebas y publicación del paquete en CI y publicar la rama. El remoto HTTPS requiere credenciales. |
 
-Los seis hitos pendientes de Aria Backrooms, en orden de dependencia, son estos.
+El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorrido específico de Aria Backrooms. Los avances parciales que siguen mantienen los porcentajes en 54 % y 25 %.
 
-1. Incorporar las funciones de ítems y el resto de recursos que rechaza el inventario del JAR. Los tipos y etiquetas de daño y los diálogos ya se cargan.
-2. Registrar automáticamente ítems, bloques y decoraciones de Filament. Comprobar los identificadores, la representación que recibe el cliente y el guardado.
+### Avances parciales de Aria Backrooms
+
+- `feature/compat-runtime` incluye `d6748b485`. Registra los 47 bloques completos de Filament desde sus definiciones y reproduce la representación de Polymer para los seis estados comprobados con un cliente, también después de reiniciar. El inventario en esta rama llega a `data/backrooms/filament/block/bars.json`, donde requiere `filament:area_execute`. [Pruebas de Filament](AOT.md#bloques-completos-de-filament-sin-jvm)
+- `feature/compat-named-predicates` contiene `acd3d59fc` y `a308b8741`. Las pruebas separadas compararon los modificadores `set_components`, incluida la función original de coste de reparación, y las referencias a predicados por ID entre JAR. El lector admite 76 de los 78 predicados de Aria Backrooms. Quedan los dos filtros `looking_at`.
+- El ensayo local apuntado por `compat-integration.current` compiló un host con los tres cambios y ejecutó las pruebas del crate y del host. La referencia Fabric pasó el caso combinado en frío y después del reinicio. Queda ejecutar el mismo caso en Pumpkin y llevar los dos commits de la rama de predicados a `feature/compat-runtime`.
+
+### Hitos de Aria Backrooms pendientes
+
+1. Integrar los modificadores de ítems y los predicados por ID. Añadir `looking_at` y los demás contratos que señale el inventario al comprobar el JAR íntegro.
+2. Registrar automáticamente los ítems de bloque, los tipos de bloque restantes y las decoraciones de Filament. Completar los estados de Polymer, `filament:area_execute` y el paquete de recursos. Comparar los identificadores, lo que recibe el cliente y el guardado.
 3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia.
 4. Arrancar el JAR íntegro en Pumpkin sin JVM con sus dependencias resueltas.
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Primer paso al retomar.** Los bloques completos de Filament ya se registran y se proyectan al cliente como en Polymer. [Pruebas](AOT.md#bloques-completos-de-filament-sin-jvm) Seguir con los ítems de bloque de Filament: registrarlos como ítems dinámicos y proyectarlos al cliente como `minecraft:paper` con `item_model` y nombre, comparando el inventario y el guardado con Fabric. Después, portar las listas de estados de Polymer para enredaderas, hojas y barrotes, e implementar `filament:area_execute`, que es el siguiente rechazo del inventario en `data/backrooms/filament/block/bars.json`.
+**Primer paso al retomar.** Ejecutar el ensayo combinado de bloques, predicados entre JAR y coste de reparación en Pumpkin con SimpleJoinMessages. Comparar el cliente y el guardado en frío y tras reiniciar sin JVM. Si coincide con Fabric, integrar los dos commits, verificar la serie de parches en el checkout aislado y volver a inventariar el JAR íntegro. El siguiente contrato de implementación son los ítems de bloque de Filament. El adaptador debe leer sus definiciones, conservar sus IDs en el inventario y enviar al cliente `minecraft:paper` con `item_model` y nombre, tal como hace la referencia.
 
 ## 0. Evidencia y diseño
 
