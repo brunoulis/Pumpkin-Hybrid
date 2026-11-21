@@ -1279,7 +1279,15 @@ Queda por probar la transición visual entre biomas y el efecto del brillo lunar
 
 Se compararon dos definiciones con el decodificador de biomas de Java 26.3. Al añadir `spawn_costs`, `spawners` y `values` en la raíz, el bioma se volvió a serializar con el mismo resultado. Java lee las apariciones desde `attributes.minecraft:gameplay/natural_mob_spawns`. El lector de compatibilidad conserva los campos antiguos en la definición original y aplica la misma semántica.
 
-Para comprobar el arranque se importaron `spawners` y `spawn_costs` del bioma `level_0.7500bc` a una dimensión plana. Pumpkin comprobó el ID del bioma en un chunk guardado y volvió a abrirlo con SimpleJoinMessages en caché y sin JVM. Con el JAR íntegro, `check-content-aot` ya supera ese bioma y llega a `data/backrooms/worldgen/carver/cave.json`, donde queda pendiente leer el proveedor `count`. [JAR y hash](../../worldgen-artifacts.lock)
+Para comprobar el arranque se importaron `spawners` y `spawn_costs` del bioma `level_0.7500bc` a una dimensión plana. Pumpkin comprobó el ID del bioma en un chunk guardado y volvió a abrirlo con SimpleJoinMessages en caché y sin JVM. [JAR y hash](../../worldgen-artifacts.lock)
+
+### Excavadores de cuevas desde JARs Fabric
+
+El lector descubre carvers `minecraft:cave`, valida sus proveedores de altura, grosor y número de túneles, y conserva sus huellas igual que para los cañones. El host carga la configuración en el excavador de cuevas de Pumpkin.
+
+Se copió intacto `data/backrooms/worldgen/carver/cave.json` del JAR de Aria Backrooms 1.1.0 a una dimensión de ensayo de piedra del End. Una segunda dimensión con la misma semilla 881 usó el mismo terreno y una lista de excavadores vacía. Se compararon los chunks `(0,0)`, `(0,3)`, `(1,4)` y `(-3,-4)` en las dos dimensiones. Fabric 26.3 y Pumpkin excavaron los mismos 4.205 bloques de los 262.144 comparados. El guardado de Pumpkin se conservó bloque por bloque al reabrir con SimpleJoinMessages desde caché y sin JVM.
+
+El análisis del JAR íntegro supera el carver y se detiene en el tipo `minecraft:disk` de `data/backrooms/worldgen/feature/deep_eye.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 

@@ -38,7 +38,7 @@ pub use advancements::{
     InventoryItem as AdvancementItemPredicate, PlayerCondition as AdvancementPlayerCondition,
 };
 pub use biomes::{FabricBiome, TemperatureModifier};
-pub use carvers::{BuiltinCarver, CarverHeight, FabricCarver, HeightDistribution};
+pub use carvers::{BuiltinCarver, CarverHeight, CarverKind, FabricCarver, HeightDistribution};
 pub use damage_types::{DamageEffects, DamageScaling, DeathMessageType, FabricDamageType};
 pub use density::{
     Axis as DensityAxis, Binary, CompiledNoiseRouter, DensityNode, DistanceMetric,

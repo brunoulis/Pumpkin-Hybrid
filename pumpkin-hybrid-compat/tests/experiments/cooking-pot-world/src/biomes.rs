@@ -5,7 +5,7 @@ use pumpkin_data::{
     biome_registry::{Registration, SpawnRoster, SpawnRules},
     carver::{
         self, CanyonCarverConfig, CanyonShapeConfig, CarverAdditionalConfig, CarverConfig,
-        HeightProvider, TrapezoidHeightProvider, UniformHeightProvider,
+        CaveCarverConfig, HeightProvider, TrapezoidHeightProvider, UniformHeightProvider,
     },
     entity::{EntityType, MobCategory},
     particle::Particle,
@@ -16,7 +16,7 @@ use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
     worldgen::{
-        BuiltinCarver, CarverHeight, FabricBiome, FabricCarver, HeightDistribution, MobSpawns,
+        BuiltinCarver, CarverHeight, CarverKind, FabricBiome, FabricCarver, HeightDistribution, MobSpawns,
         SpawnCategory, TemperatureModifier,
     },
 };
@@ -96,8 +96,7 @@ pub(super) fn install(
     let mut carvers = BTreeMap::new();
     for (jar, entries) in carver_jars {
         for (id, entry) in entries {
-            let canyon = entry.canyon;
-            let y = match canyon.y {
+            let y = match entry.y {
                 CarverHeight::Constant(anchor) => HeightProvider::Constant(anchor),
                 CarverHeight::Provider(provider) => match provider {
                     HeightDistribution::Uniform {
@@ -127,22 +126,37 @@ pub(super) fn install(
                     },
                 },
             };
-            let shape = canyon.shape;
-            let config: &'static CarverConfig = Box::leak(Box::new(CarverConfig {
-                probability: canyon.probability,
-                y,
-                additional: CarverAdditionalConfig::Canyon(CanyonCarverConfig {
-                    vertical_rotation: canyon.vertical_rotation,
-                    shape: CanyonShapeConfig {
-                        distance_factor: shape.distance_factor,
-                        thickness: shape.thickness,
-                        width_smoothness: shape.width_smoothness,
-                        horizontal_radius_factor: shape.horizontal_radius_factor,
-                        vertical_radius_default_factor: shape.vertical_radius_default_factor,
-                        vertical_radius_center_factor: shape.vertical_radius_center_factor,
-                        y_scale: shape.y_scale,
-                    },
+            let additional = match entry.kind {
+                CarverKind::Canyon(canyon) => {
+                    let shape = canyon.shape;
+                    CarverAdditionalConfig::Canyon(CanyonCarverConfig {
+                        vertical_rotation: canyon.vertical_rotation,
+                        shape: CanyonShapeConfig {
+                            distance_factor: shape.distance_factor,
+                            thickness: shape.thickness,
+                            width_smoothness: shape.width_smoothness,
+                            horizontal_radius_factor: shape.horizontal_radius_factor,
+                            vertical_radius_default_factor: shape.vertical_radius_default_factor,
+                            vertical_radius_center_factor: shape.vertical_radius_center_factor,
+                            y_scale: shape.y_scale,
+                        },
+                    })
+                }
+                CarverKind::Cave(cave) => CarverAdditionalConfig::Cave(CaveCarverConfig {
+                    count: cave.count,
+                    horizontal_radius_multiplier: cave.horizontal_radius_multiplier,
+                    vertical_radius_multiplier: cave.vertical_radius_multiplier,
+                    floor_level: cave.floor_level,
+                    room_vertical_radius_multiplier: cave.room_vertical_radius_multiplier,
+                    start_vertical_radius_multiplier: cave.start_vertical_radius_multiplier,
+                    thickness: cave.thickness,
+                    weird_thickness_bias: cave.weird_thickness_bias,
                 }),
+            };
+            let config: &'static CarverConfig = Box::leak(Box::new(CarverConfig {
+                probability: entry.probability,
+                y,
+                additional,
             }));
             if carvers
                 .insert(id.clone(), (config, entry.fingerprint))

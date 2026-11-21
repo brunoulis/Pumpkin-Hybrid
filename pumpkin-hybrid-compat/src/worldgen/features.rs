@@ -504,7 +504,9 @@ pub(super) fn bounds(provider: &IntProvider, field: &str, min: i32, max: i32) ->
     match provider {
         IntProvider::Constant(_) | IntProvider::Object(NormalIntProvider::Constant(_)) => {}
         IntProvider::Object(
-            NormalIntProvider::Uniform(_) | NormalIntProvider::BiasedToBottom(_),
+            NormalIntProvider::Uniform(_)
+            | NormalIntProvider::BiasedToBottom(_)
+            | NormalIntProvider::VeryBiasedToBottom(_),
         ) => {
             if i64::from(provider.get_max()) - i64::from(provider.get_min()) >= i64::from(i32::MAX)
             {
