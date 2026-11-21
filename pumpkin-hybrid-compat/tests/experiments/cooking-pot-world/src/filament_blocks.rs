@@ -13,7 +13,7 @@ use pumpkin_data::item_registry::ItemRegistration;
 use pumpkin_data::{Block, BlockId, BlockStateId};
 use pumpkin_hybrid_compat::{
     Result,
-    worldgen::filament::{AreaExecute, BlockModel, FilamentBlock},
+    worldgen::filament::{AreaExecute, BlockModel, Decoration, FilamentBlock},
 };
 
 /// `HORIZONTAL_FACING` values in vanilla order.
@@ -401,17 +401,36 @@ fn registration(block: &FilamentBlock) -> Result<BlockRegistration> {
     let base = base_block(&properties.block_base)?;
     let (namespace, path) = block.id.split_once(':').expect("namespaced id");
     let hardness = properties.destroy_time.unwrap_or(0.0);
+    let mut state_properties = Vec::new();
+    let mut default_state = Vec::new();
+    if block.horizontal_facing {
+        state_properties.push(PropertyDefinition {
+            name: "facing".into(),
+            kind: PropertyKind::Enum(FACINGS.iter().map(|f| (*f).into()).collect()),
+        });
+    }
+    if let Some(deco) = &block.decoration {
+        state_properties.push(PropertyDefinition {
+            name: "attachment".into(),
+            kind: PropertyKind::Enum(
+                ["up", "down", "north", "south", "west", "east"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+        });
+        if deco.waterlogged {
+            state_properties.push(PropertyDefinition {
+                name: "waterlogged".into(),
+                kind: PropertyKind::Bool,
+            });
+            default_state.push(("waterlogged".into(), "false".into()));
+        }
+    }
     Ok(BlockRegistration {
         key: block.id.clone(),
-        properties: if block.horizontal_facing {
-            vec![PropertyDefinition {
-                name: "facing".into(),
-                kind: PropertyKind::Enum(FACINGS.iter().map(|f| (*f).into()).collect()),
-            }]
-        } else {
-            Vec::new()
-        },
-        default_state: Vec::new(),
+        properties: state_properties,
+        default_state,
         hardness,
         // Vanilla `Properties::explosionResistance` clamps negative values to zero.
         blast_resistance: properties.explosion_resistance.unwrap_or(hardness).max(0.0),
@@ -432,12 +451,18 @@ fn registration(block: &FilamentBlock) -> Result<BlockRegistration> {
         },
         selection_shape: ShapeDefinition::FullCube,
         connect_rules: Vec::new(),
-        drops: BlockDrops::LootTable(
-            properties
-                .loot_table
-                .clone()
-                .unwrap_or_else(|| format!("{namespace}:blocks/{path}")),
-        ),
+        drops: if block.decoration.as_ref().is_some_and(|deco| deco.drops)
+            && properties.loot_table.is_none()
+        {
+            BlockDrops::SelfItem
+        } else {
+            BlockDrops::LootTable(
+                properties
+                    .loot_table
+                    .clone()
+                    .unwrap_or_else(|| format!("{namespace}:blocks/{path}")),
+            )
+        },
         tags: block.block_tags.clone(),
     })
 }
@@ -501,6 +526,7 @@ pub(super) fn register(
     let mut view = ClientView::default();
     let total = definitions.len();
     let mut areas: HashMap<BlockId, AreaExecute> = HashMap::new();
+    let mut decorations: HashMap<BlockId, (Decoration, &'static Item)> = HashMap::new();
     for (path, (jar, definition)) in definitions {
         let fail =
             |error: Box<dyn std::error::Error>| format!("{}: {path}: {error}", jar.display());
@@ -510,16 +536,31 @@ pub(super) fn register(
             Block::set_dynamic_flammable(&definition.id, flammable.spread, flammable.burn)
                 .map_err(|e| fail(e.to_string().into()))?;
         }
+        let mut placement = Vec::new();
         if definition.horizontal_facing {
-            Block::set_dynamic_placement_rules(
-                &definition.id,
-                vec![PlacementRule {
-                    property: "facing".into(),
-                    source: PlacementSource::HorizontalFacing,
-                    opposite: true,
-                }],
-            )
-            .map_err(|e| fail(e.to_string().into()))?;
+            placement.push(PlacementRule {
+                property: "facing".into(),
+                source: PlacementSource::HorizontalFacing,
+                opposite: true,
+            });
+        }
+        if let Some(deco) = &definition.decoration {
+            placement.push(PlacementRule {
+                property: "attachment".into(),
+                source: PlacementSource::ClickedFace,
+                opposite: false,
+            });
+            if deco.waterlogged {
+                placement.push(PlacementRule {
+                    property: "waterlogged".into(),
+                    source: PlacementSource::InWater,
+                    opposite: false,
+                });
+            }
+        }
+        if !placement.is_empty() {
+            Block::set_dynamic_placement_rules(&definition.id, placement)
+                .map_err(|e| fail(e.to_string().into()))?;
         }
         // `SimpleBlockItem`: Filament shows it as paper with the item's own model and name.
         let item = Item::register_dynamic(ItemRegistration {
@@ -549,9 +590,23 @@ pub(super) fn register(
             }
         }
         for state in block.states {
-            let state = state.id.as_u16();
-            view.states
-                .push((state, shown.get(&state).copied().unwrap_or(error)));
+            let masked = if let Some(deco) = &definition.decoration {
+                let wet = deco.waterlogged
+                    && block.properties(state.id).is_some_and(|props| {
+                        props.to_props().iter().any(|prop| {
+                            prop.key_str() == "waterlogged" && prop.value_str() == "true"
+                        })
+                    });
+                if wet {
+                    Block::WATER.default_state.id
+                } else {
+                    Block::AIR.default_state.id
+                }
+                .as_u16()
+            } else {
+                shown.get(&state.id.as_u16()).copied().unwrap_or(error)
+            };
+            view.states.push((state.id.as_u16(), masked));
         }
         if let Some(area) = definition.area_execute
             && area.enabled
@@ -559,11 +614,18 @@ pub(super) fn register(
         {
             areas.insert(block.id, area);
         }
+        if let Some(decoration) = definition.decoration {
+            decorations.insert(block.id, (decoration, item));
+        }
     }
-    if total != 0 {
-        println!("Bloques Filament: {total}");
+    let block_count = total - decorations.len();
+    if block_count != 0 {
+        println!("Bloques Filament: {block_count}");
     }
-    super::filament_areas::install(areas)?;
+    if !decorations.is_empty() {
+        println!("Decoraciones Filament: {}", decorations.len());
+    }
+    super::filament_areas::install(areas, decorations)?;
     Ok(view)
 }
 

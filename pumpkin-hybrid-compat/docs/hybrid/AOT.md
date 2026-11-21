@@ -1429,7 +1429,15 @@ El JAR de ensayo conservó byte por byte los barrotes y el avance original de Ar
 
 Otro JAR comprobó la entrada, la repetición y la salida con contadores y un bloque distinto. La lista de entrada prevaleció sobre el comando individual. El comando repetido comprobó el bloque en las coordenadas relativas de `at_block`, y el contador dejó de subir tras salir. Fabric y Pumpkin coincidieron también después de reiniciar.
 
-La lectura del JAR íntegro avanza hasta `data/backrooms/filament/decoration/dying_window.json`. Quedan las decoraciones, los parámetros dependientes de propiedades del bloque y el filtro de permisos de Filament. [JAR y hash](../../worldgen-artifacts.lock)
+Quedan los parámetros dependientes de propiedades del bloque y el filtro de permisos de Filament. [JAR y hash](../../worldgen-artifacts.lock)
+
+#### Ventana de Filament colocada desde el cliente
+
+El host registra desde el JAR decoraciones de un solo bloque con tamaño explícito y presentación `fixed`. Guarda la orientación y la cara de montaje en el estado del bloque. En un chunk activo, el protocolo muestra aire o agua, y Pumpkin crea un `item_display` y una entidad de interacción. El guardado conserva el bloque, y los elementos de presentación se reconstruyen al activar el chunk. Los ataques al área de interacción pasan por el manejador de rotura de Java y ejecutan el comando de `break_execute` al romper el bloque. [Parche del host aislado](experiments/fabric-decoration-visuals.patch)
+
+Una prueba usó la definición de `dying_window` y el avance de rotura originales de Aria Backrooms. La función de proximidad se sustituyó por un contador para comprobar su ejecución. Un cliente 26.3 colocó la ventana sobre piedra y, tras reiniciar, Fabric y Pumpkin mostraron un solo `item_display` de papel con el modelo `backrooms:dying_window` y una zona interactiva de 1 × 2. El contador volvió a aumentar. Al atacar la zona, ambos concedieron el avance y retiraron la ventana y las dos entidades de presentación. Pumpkin ejecutó SimpleJoinMessages sin JVM.
+
+El ensayo cubre la colocación sobre el suelo y el guardado de cada servidor. Quedan las pruebas de pared, techo y agua, la interacción con el botón derecho, los contenedores, los asientos y el paquete de recursos. El inventario íntegro llega a `data/backrooms/filament/decoration/item_returner.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 #### Estados de los 88 bloques de Aria Backrooms
 

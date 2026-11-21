@@ -35,8 +35,9 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - El host de `feature/compat-runtime` registra los 47 bloques completos de Filament. Fabric y Pumpkin coincidieron en los seis estados de bloque del cliente, los predicados entre JAR y la función original del coste de reparación en el mismo ensayo, también tras reiniciar. Pumpkin ejecutó SimpleJoinMessages sin JVM. [Prueba combinada](AOT.md#filament-predicados-y-modificadores-en-la-misma-instancia)
 - Los ítems de los 47 bloques completos de Filament se registran sin JVM. El cliente recibió el mismo `minecraft:paper` con `item_model`, nombre y `$polymer:stack` que con Fabric y Polymer, también tras reiniciar. [Pruebas](AOT.md#ítems-de-bloque-de-filament-en-el-cliente)
 - El lector admite los 78 predicados originales de Aria Backrooms. Fabric y Pumpkin coincidieron en dos predicados `looking_at` con entidades vanilla, también tras reiniciar. [Prueba de mirada](AOT.md#predicados-sobre-la-entidad-que-mira-el-jugador)
-- Los barrotes de ensayo reproducen las cuatro orientaciones que Polymer envía al cliente. La definición original concede el avance de proximidad en Fabric y Pumpkin, incluidos los barrotes recuperados del guardado. El inventario del JAR íntegro pasa los barrotes y llega a `data/backrooms/filament/decoration/dying_window.json`. [Prueba de proximidad](AOT.md#comandos-de-proximidad-de-filament)
+- Los barrotes de ensayo reproducen las cuatro orientaciones que Polymer envía al cliente. La definición original concede el avance de proximidad en Fabric y Pumpkin, incluidos los barrotes recuperados del guardado. [Prueba de proximidad](AOT.md#comandos-de-proximidad-de-filament)
 - Los 88 archivos de bloque originales de Aria Backrooms se registran en un JAR de ensayo. El cliente ve los mismos 101 estados que con Fabric y Polymer y los bloques se conservan al reiniciar sin JVM. [Comparación de los 88 bloques](AOT.md#estados-de-los-88-bloques-de-aria-backrooms)
+- Fabric y Pumpkin coincidieron en la colocación y la rotura de `dying_window`, las entidades que ve el cliente y la ejecución de una función de proximidad de ensayo tras reiniciar. El inventario del JAR íntegro llega a `data/backrooms/filament/decoration/item_returner.json`. [Prueba de la ventana](AOT.md#ventana-de-filament-colocada-desde-el-cliente)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -47,7 +48,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Cargar las decoraciones de Filament, empezando por `dying_window`. Comparar la colocación, la representación mediante `item_display`, la ejecución de la función de proximidad y la reconstrucción al reabrir el chunk.
+**Siguiente contrato de implementación.** Cargar `item_returner` desde el JAR. Comparar con Fabric la inferencia del tamaño y la presentación, la interacción que abre el contenedor y la persistencia de su inventario.
 
 ## 0. Evidencia y diseño
 
