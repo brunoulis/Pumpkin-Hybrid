@@ -1,0 +1,268 @@
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -84,4 +84,8 @@
+     translation::java::COMMANDS_EXECUTE_CONDITIONAL_FAIL,
+ );
++const ERROR_UNKNOWN_PREDICATE: CommandErrorType<1> = CommandErrorType::new(
++    translation::java::ARGUMENT_RESOURCE_NOT_FOUND,
++    translation::java::ARGUMENT_RESOURCE_NOT_FOUND,
++);
+
+ const ERROR_CONDITIONAL_FAILED_COUNT: CommandErrorType<1> = CommandErrorType::new(
+@@ -689,4 +693,41 @@
+         )
+         .executes(ConditionalExecutor(modifier))
++}
++
++fn execute_predicate(context: &CommandContext, expected: bool) -> RedirectModifierResult {
++    let id = IdentifierArgumentType::get(context, "predicate")?.to_string();
++    if !context.server().datapack_manager.has_predicate(&id) {
++        return Err(CommandSyntaxError::create_without_context(
++            &ERROR_UNKNOWN_PREDICATE,
++            TextComponent::text(format!("Unknown predicate {id}")),
++        ));
++    }
++    let world = context.source.world();
++    let params = crate::world::loot::LootContextParameters {
++        world: Some(world),
++        position: Some(context.source.position),
++        this_entity: context.source.entity.as_deref(),
++        world_time: world.get_time_of_day().max(0) as u64,
++        is_raining: Some(world.is_raining()),
++        is_thundering: Some(world.is_thundering()),
++        ..Default::default()
++    };
++    let passes = crate::world::loot::evaluate_predicate(&id, &params);
++    Ok(if passes == expected {
++        vec![context.source.clone()]
++    } else {
++        Vec::new()
++    })
++}
++
++fn named_predicate(expected: bool) -> LiteralArgumentBuilder {
++    literal("predicate").then(add_conditional(
++        argument("predicate", IdentifierArgumentType),
++        if expected {
++            |context| execute_predicate(context, true)
++        } else {
++            |context| execute_predicate(context, false)
++        },
++    ))
+ }
+
+@@ -1429,4 +1470,5 @@
+         .then(
+             literal("if")
++                .then(named_predicate(true))
+                 .then(entity_items_condition(true))
+                 .then(
+@@ -1641,4 +1683,5 @@
+         .then(
+             literal("unless")
++                .then(named_predicate(false))
+                 .then(entity_items_condition(false))
+                 .then(
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -32,5 +32,5 @@
+ use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag};
+ use pumpkin_protocol::codec::recipe::DynamicRecipe;
+-use pumpkin_util::loot_table::DynamicLootTable;
++use pumpkin_util::loot_table::{DynamicLootCondition, DynamicLootTable};
+
+ use crate::command::context::command_source::{CommandSource, ReturnValue};
+@@ -97,4 +97,5 @@
+     pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
+     pub item_modifiers: HashMap<String, Arc<ItemModifier>>,
++    pub predicates: HashMap<String, Arc<DynamicLootCondition>>,
+     pub structure_templates: HashMap<String, Arc<[u8]>>,
+     pub processor_lists:
+@@ -438,6 +439,30 @@
+             .read()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        let mut names: Vec<_> = guard.keys().cloned().collect();
++        let mut names: Vec<_> = guard
++            .keys()
++            .chain(self.builtin.predicates.keys())
++            .cloned()
++            .collect();
+         names.sort_unstable();
++        names.dedup();
+         names
++    }
++
++    pub(crate) fn get_builtin_predicate(&self, id: &str) -> Option<Arc<DynamicLootCondition>> {
++        let compiled = self.builtin.predicates.get(id)?;
++        let disk = self
++            .predicates
++            .read()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        (!disk.contains_key(id)).then(|| compiled.clone())
++    }
++
++    pub fn has_predicate(&self, id: &str) -> bool {
++        self.builtin.predicates.contains_key(id)
++            || self
++                .predicates
++                .read()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .contains_key(id)
++            || pumpkin_data::loot_table::get_loot_predicate(id).is_some()
+     }
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -78,4 +78,5 @@
+             "movement" => {
+                 let vel = entity.get_entity().velocity.load();
++                let known = entity.get_entity().known_movement() * 20.0;
+                 let horiz = vel.x.hypot(vel.z);
+                 let vert = vel.y.abs();
+@@ -94,4 +95,6 @@
+                             "horizontal" => float_matches(horiz, v),
+                             "vertical" => float_matches(vert, v),
++                            "horizontal_speed" => float_matches(known.x.hypot(known.z), v),
++                            "vertical_speed" => float_matches(known.y.abs(), v),
+                             "fall_distance" => float_matches(fall, v),
+                             _ => true,
+@@ -135,15 +138,20 @@
+             "slots" => expected.as_object().is_some_and(|slots| {
+                 slots.iter().all(|(slot_name, item_pred)| {
+-                    let stack = get_entity_equipment_stack(
+-                        entity,
+-                        slot_name.strip_prefix("minecraft:").unwrap_or(slot_name),
+-                    );
+-                    item_matches(&stack, item_pred)
+-                })
+-            }),
++                    let slot = slot_name.strip_prefix("minecraft:").unwrap_or(slot_name);
++                    let matches =
++                        |slot| item_matches(&get_entity_equipment_stack(entity, slot), item_pred);
++                    if slot == "weapon.*" {
++                        matches("weapon.mainhand") || matches("weapon.offhand")
++                    } else {
++                        matches(slot)
++                    }
++                })
++            }),
++            "type_specific/player" => entity
++                .get_player()
++                .is_some_and(|player| matches_player_advancements(player, expected)),
+             "location" => {
+                 let pos = entity.get_entity().pos.load();
+                 let world_arc = entity.get_entity().world.load();
+-                let world = params.world.unwrap_or(&world_arc);
+                 matches_location(
+                     [0, 0, 0],
+@@ -151,5 +159,5 @@
+                     &LootContextParameters {
+                         position: Some(pos),
+-                        world: Some(world),
++                        world: Some(&world_arc),
+                         ..params.clone()
+                     },
+@@ -295,4 +303,36 @@
+         _ => true,
+     }
++}
++
++fn matches_player_advancements(player: &crate::entity::player::Player, predicate: &Value) -> bool {
++    let Some(fields) = predicate.as_object().filter(|fields| fields.len() == 1) else {
++        return false;
++    };
++    let Some(checks) = fields.get("advancements").and_then(Value::as_object) else {
++        return false;
++    };
++    let Ok(player) = player.advancements.try_lock() else {
++        return false;
++    };
++    checks.iter().all(|(id, check)| {
++        let Some(advancement) = pumpkin_data::advancement_data::find_advancement(id) else {
++            return false;
++        };
++        let progress = player.progress.map.get(advancement);
++        if let Some(done) = check.as_bool() {
++            return progress.is_some_and(|progress| progress.is_done()) == done;
++        }
++        check.as_object().is_some_and(|criteria| {
++            criteria.iter().all(|(name, value)| {
++                advancement.criteria.contains(&name.as_str())
++                    && value.as_bool().is_some_and(|done| {
++                        progress
++                            .and_then(|progress| progress.criteria.get(name.as_str()))
++                            .is_some_and(|criterion| criterion.is_done())
++                            == done
++                    })
++            })
++        })
++    })
+ }
+
+@@ -806,5 +846,6 @@
+                 let block_light = i32::from(world.get_block_light_level(&position).unwrap_or(0));
+                 let sky_light = i32::from(world.get_sky_light_level(&position));
+-                let total = block_light.max(sky_light);
++                let total =
++                    block_light.max(sky_light.saturating_sub(world.get_sky_darken()).max(0));
+                 if expected.is_number()
+                     || expected.get("min").is_some()
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -445,5 +445,8 @@
+         format!("minecraft:{predicate_name}")
+     };
+-    let inserted = ACTIVE_PREDICATES.with(|set| set.borrow_mut().insert(full_key.clone()));
++    let inserted = ACTIVE_PREDICATES.with(|set| {
++        let mut set = set.borrow_mut();
++        set.len() < 64 && set.insert(full_key.clone())
++    });
+     if !inserted {
+         tracing::warn!("Recursive loot predicate evaluation detected for '{full_key}'");
+@@ -452,4 +455,10 @@
+     let _guard = PredicateGuard(full_key.clone());
+
++    if let Some(world) = params.world
++        && let Some(server) = world.server.upgrade()
++        && let Some(condition) = server.datapack_manager.get_builtin_predicate(&full_key)
++    {
++        return evaluate_dynamic_predicate(&condition, params);
++    }
+     if let Some(world) = params.world
+         && let Some(server) = world.server.upgrade()
+@@ -482,15 +491,21 @@
+             }
+         },
+-        |cond| {
+-            let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
+-                tool.get_enchantment_level(&pumpkin_data::Enchantment::SILK_TOUCH) > 0
+-            });
+-            let has_shears = params
+-                .tool
+-                .as_ref()
+-                .is_some_and(|tool| tool.item.id == pumpkin_data::item::Item::SHEARS.id);
+-            let mut rng = Xoroshiro::from_seed(rand::random());
+-            check_dynamic_condition(&cond, has_silk_touch, has_shears, params, &mut rng)
+-        },
++        |cond| evaluate_dynamic_predicate(&cond, params),
+     )
++}
++
++fn evaluate_dynamic_predicate(
++    condition: &DynamicLootCondition,
++    params: &LootContextParameters<'_>,
++) -> bool {
++    let has_silk_touch = params
++        .tool
++        .as_ref()
++        .is_some_and(|tool| tool.get_enchantment_level(&pumpkin_data::Enchantment::SILK_TOUCH) > 0);
++    let has_shears = params
++        .tool
++        .as_ref()
++        .is_some_and(|tool| tool.item == &Item::SHEARS);
++    let mut rng = Xoroshiro::from_seed(rand::random());
++    check_dynamic_condition(condition, has_silk_touch, has_shears, params, &mut rng)
+ }

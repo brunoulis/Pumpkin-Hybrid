@@ -234,6 +234,26 @@ mod tests {
     }
 
     #[test]
+    fn discovers_named_predicates_in_a_fabric_jar() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("mod.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        jar.start_file("fabric.mod.json", options).unwrap();
+        jar.write_all(br#"{"schemaVersion":1,"id":"example","version":"1"}"#)
+            .unwrap();
+        jar.start_file("data/example/predicate/location/high.json", options)
+            .unwrap();
+        jar.write_all(
+            br#"{"type":"minecraft:location_check","predicate":{"position":{"y":{"min":100}}}}"#,
+        )
+        .unwrap();
+        jar.finish().unwrap();
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        assert!(pack.predicates.contains_key("example:location/high"));
+    }
+
+    #[test]
     fn discovers_item_modifiers_in_a_fabric_jar() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("mod.jar");
@@ -709,6 +729,7 @@ pub struct FabricWorldgen {
     pub carvers: BTreeMap<String, FabricCarver>,
     pub loot_tables: BTreeMap<String, Value>,
     pub item_modifiers: BTreeMap<String, Value>,
+    pub predicates: BTreeMap<String, Value>,
     pub recipes: BTreeMap<String, Value>,
     pub world_clocks: BTreeMap<String, Value>,
     pub timelines: BTreeMap<String, Value>,
@@ -1002,6 +1023,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "advancement/").is_some()
         || worldgen_resource_name(name, LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "item_modifier/").is_some()
+        || worldgen_resource_name(name, "predicate/").is_some()
         || worldgen_resource_name(name, "recipe/").is_some()
         || worldgen_resource_name(name, "world_clock/").is_some()
         || worldgen_resource_name(name, "timeline/").is_some()
@@ -1132,6 +1154,15 @@ pub(crate) fn read_fabric_worldgen(
             "data/c/worldgen/biome_colors.json" | "data/c/worldgen/structure_icons.json"
         ) || worldgen_resource_name(&name, "worldgen/configured_surface_builder/").is_some()
         {
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "predicate/") {
+            let predicate = read_json(archive, &physical)?;
+            super::predicates::validate(&predicate)
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result
+                .predicates
+                .insert(format!("{namespace}:{key}"), predicate);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "item_modifier/") {

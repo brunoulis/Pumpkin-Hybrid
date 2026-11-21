@@ -1427,6 +1427,14 @@ El lector descubre `data/<namespace>/item_modifier/<ruta>.json` y el host compil
 
 El JAR de ensayo conservó byte por byte el avance, la función y el modificador `backrooms:reset_repair_cost`. Una etiqueta de ensayo delimitó el bioma permitido. En Fabric 26.3 y Pumpkin, un pico conservó su coste inicial de 9 fuera del bioma y volvió a 0 dentro con costes iniciales de 9 y 13. La función original revocó el avance, y el cliente recibió el coste y conservó el dato personalizado del pico, también tras reiniciar. Otro modificador cambió el modelo del pico al comprobar la mano principal de la entidad que ejecutaba el comando. La variante para bloques pasó de coste 9 a 2 en un pico guardado en un cofre en ambos servidores. En Pumpkin, SimpleJoinMessages funcionó con un módulo nativo sin JVM en ambos arranques. [JAR y hash](../../worldgen-artifacts.lock)
 
+### Predicados por identificador desde JARs Fabric
+
+El lector descubre `data/<namespace>/predicate/<ruta>.json`. Los predicados de JAR se validan y compilan al arrancar. El host usa el evaluador nativo de Pumpkin para `execute if predicate` y `execute unless predicate`. Las referencias pueden cruzar entre JAR y siguen la sintaxis de Minecraft 26.3. Una referencia desconocida o circular hace fallar la carga del host con el nombre y el JAR. [Parche del host aislado](experiments/fabric-named-predicates.patch)
+
+En un JAR de ensayo, Fabric 26.3 y Pumpkin evaluaron los archivos originales `below_y_100`, `outside_260` y `advancement/photoshop`. La posición de la entidad se comprobó por separado del origen del comando. Un segundo JAR referenció el primero y distinguió el progreso parcial del avance completo. El resultado se conservó al reabrir el mismo mundo y Pumpkin ejecutó SimpleJoinMessages sin JVM.
+
+El inventario aceptó 76 de los 78 archivos originales de predicados de Aria Backrooms en un JAR de ensayo. Los que consultan a qué entidad mira el jugador quedan pendientes. Este recuento mide la lectura de los archivos. [JAR y hash](../../worldgen-artifacts.lock)
+
 ### Avances al dormir y consumir un objeto
 
 El lector conecta `minecraft:slept_in_bed` con la entrada aceptada en una cama. El disparador `minecraft:consume_item` admite un criterio sin filtro o un predicado por ID, lista o etiqueta, cantidad y `custom_data`. El host reutiliza los filtros del inventario y consulta la pila antes de descontar la unidad consumida. [Parche del host aislado](experiments/fabric-sleep-consume-advancements.patch)

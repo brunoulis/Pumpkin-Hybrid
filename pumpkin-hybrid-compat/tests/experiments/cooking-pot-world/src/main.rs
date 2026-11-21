@@ -23,6 +23,7 @@ mod mining_portals;
 mod placed_features;
 mod pot_food;
 mod pot_loot;
+mod predicates;
 mod random_item;
 mod reborn_payload;
 mod registry_tags;
@@ -589,6 +590,7 @@ async fn run() -> Result<()> {
     let mut carver_jars = Vec::new();
     let mut loot_tables = HashMap::new();
     let mut item_modifiers = HashMap::new();
+    let mut predicate_jars = Vec::new();
     let mut recipes = BTreeMap::new();
     let mut time_resources = timelines::TimeResources::default();
     let mut damage_resources = damage_types::DamageResources::default();
@@ -640,6 +642,7 @@ async fn run() -> Result<()> {
                 return Err(format!("{}: structure_template {id} duplicada", jar.display()).into());
             }
         }
+        predicate_jars.push((jar.clone(), worldgen.predicates));
         for (id, definition) in worldgen.item_modifiers {
             let modifier = ItemModifier::compile(definition)
                 .map_err(|error| format!("{}: item_modifier {id}: {error}", jar.display()))?;
@@ -710,6 +713,10 @@ async fn run() -> Result<()> {
         feature_overrides.push((jar, worldgen.placed_features, worldgen.configured_features));
     }
     dimensions::link_dimension_types(&mut custom_dimensions, standalone_dimension_types)?;
+    let predicates = predicates::compile(predicate_jars)?;
+    if !predicates.is_empty() {
+        println!("Predicados Fabric: {}", predicates.len());
+    }
     if !loot_tables.is_empty() {
         println!("Botín Fabric: {} tablas", loot_tables.len());
     }
@@ -862,6 +869,7 @@ async fn run() -> Result<()> {
                     function_tags,
                     loot_tables,
                     item_modifiers,
+                    predicates,
                     structure_templates,
                     processor_lists,
                     template_pools,

@@ -30,7 +30,7 @@ Los porcentajes cuentan hitos verificados con el mismo peso y se redondean al en
 
 Los seis hitos pendientes de Aria Backrooms, en orden de dependencia, son estos.
 
-1. Incorporar el resto de recursos que rechaza el inventario del JAR. Los tipos y etiquetas de daño, los diálogos y los modificadores de ítem `set_components` ya se cargan.
+1. Incorporar el resto de recursos que rechaza el inventario del JAR. Los tipos y etiquetas de daño, los diálogos y los modificadores de ítem `set_components` ya se cargan. El lector admite 76 de los 78 predicados originales de Aria Backrooms. [Predicados](AOT.md#predicados-por-identificador-desde-jars-fabric)
 2. Registrar automáticamente ítems, bloques y decoraciones de Filament. Comprobar los identificadores, la representación que recibe el cliente y el guardado.
 3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia.
 4. Arrancar el JAR íntegro en Pumpkin sin JVM con sus dependencias resueltas.

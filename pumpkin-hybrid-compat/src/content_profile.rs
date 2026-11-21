@@ -625,6 +625,7 @@ impl ContentProfile {
                                 .map(|id| ("damage_type", id)),
                         )
                         .chain(worldgen.dialogs.into_keys().map(|id| ("dialog", id)))
+                        .chain(worldgen.predicates.into_keys().map(|id| ("predicate", id)))
                         .chain(
                             worldgen
                                 .structure_sets
