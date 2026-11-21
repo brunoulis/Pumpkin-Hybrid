@@ -8,6 +8,9 @@ use pumpkin_data::block_registry::{
     BlockDrops, BlockRegistration, PlacementRule, PlacementSource, PropertyDefinition,
     PropertyKind, ShapeDefinition,
 };
+use pumpkin_data::client_items::ClientItem;
+use pumpkin_data::item::Item;
+use pumpkin_data::item_registry::ItemRegistration;
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::filament::{BlockModel, FilamentBlock},
@@ -148,10 +151,25 @@ fn state_of(block: &'static Block, definition: &FilamentBlock, key: &str) -> Res
     Ok(block.states[index].id.as_u16())
 }
 
-/// Registers the blocks and returns, for each registered state, the state clients receive.
+/// What clients see in place of the registered blocks and their items.
+#[derive(Default)]
+pub(super) struct ClientView {
+    /// Registered state and the generated state clients receive.
+    pub states: Vec<(u16, u16)>,
+    /// Registered item and how clients see it.
+    pub items: Vec<(u16, ClientItem)>,
+}
+
+/// Vanilla `Util::makeDescriptionId` for an item.
+fn item_name(id: &str) -> String {
+    let (namespace, path) = id.split_once(':').expect("namespaced id");
+    format!("item.{namespace}.{}", path.replace('/', "."))
+}
+
+/// Registers the blocks and their items.
 pub(super) fn register(
     jars: Vec<(PathBuf, BTreeMap<String, FilamentBlock>)>,
-) -> Result<Vec<(u16, u16)>> {
+) -> Result<ClientView> {
     let mut definitions: BTreeMap<String, (PathBuf, FilamentBlock)> = BTreeMap::new();
     for (jar, blocks) in jars {
         for (path, block) in blocks {
@@ -168,7 +186,7 @@ pub(super) fn register(
     }
     let error = error_state()?;
     let mut allocator = Allocator::default();
-    let mut projection = Vec::new();
+    let mut view = ClientView::default();
     for (path, (jar, definition)) in &definitions {
         let fail =
             |error: Box<dyn std::error::Error>| format!("{}: {path}: {error}", jar.display());
@@ -189,6 +207,23 @@ pub(super) fn register(
             )
             .map_err(|e| fail(e.to_string().into()))?;
         }
+        // `SimpleBlockItem`: Filament shows it as paper with the item's own model and name.
+        let item = Item::register_dynamic(ItemRegistration {
+            key: definition.id.clone(),
+            components: Vec::new(),
+            max_stack_size: Some(definition.properties.stack_size),
+        })
+        .map_err(|e| fail(format!("{e:?}").into()))?;
+        Block::link_dynamic_item(&definition.id, item.id)
+            .map_err(|e| fail(e.to_string().into()))?;
+        view.items.push((
+            item.id,
+            ClientItem {
+                item: &Item::PAPER,
+                model: definition.id.clone(),
+                name: item_name(&definition.id),
+            },
+        ));
         let mut shown = HashMap::new();
         for (key, model) in definition.request_order() {
             let state = state_of(block, definition, key).map_err(fail)?;
@@ -199,11 +234,12 @@ pub(super) fn register(
         }
         for state in block.states {
             let state = state.id.as_u16();
-            projection.push((state, shown.get(&state).copied().unwrap_or(error)));
+            view.states
+                .push((state, shown.get(&state).copied().unwrap_or(error)));
         }
     }
     if !definitions.is_empty() {
         println!("Bloques Filament: {}", definitions.len());
     }
-    Ok(projection)
+    Ok(view)
 }

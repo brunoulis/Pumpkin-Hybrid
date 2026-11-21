@@ -1415,6 +1415,16 @@ Los dos primeros coinciden con la observación anterior del JAR íntegro. Las co
 
 Quedan los otros tipos de modelo de Polymer (enredaderas, hojas, barrotes, cadenas, faroles, trampillas y sensores), los ítems de bloque, `filament:area_execute`, y las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa. El inventario del JAR íntegro supera los bloques completos y se detiene en `data/backrooms/filament/block/bars.json` por `filament:area_execute`.
 
+#### Ítems de bloque de Filament en el cliente
+
+El host registra el ítem de cada bloque de Filament como ítem dinámico vinculado al bloque, con su tamaño de pila. El motor recibe cómo debe verlo el cliente y lo aplica al serializar cada pila. El cliente recibe `minecraft:paper` con los componentes que añade `PolymerItemUtils::createItemStack`: `item_model` con el ID del ítem, `use_cooldown` con ese ID como grupo, `enchantment_glint_override` desactivado, `item_name` traducible, `custom_data` con la pila original bajo `$polymer:stack` y `tooltip_display` con los encantamientos y modificadores de atributo ocultos. La comparación de las pilas con huella que envía el cliente al hacer clic usa la misma pila proyectada. Una pila proyectada que el cliente devuelve, como en modo creativo, se restaura al ítem registrado con la cantidad recibida. [Parche del host aislado](experiments/fabric-filament-items.patch)
+
+Con el mismo JAR de 47 bloques originales se dieron `void_stone`, `level_0_light` y `level_5_window` en cantidades de 3, 1 y 64. Fabric 26.3 con Filament 1.8.12 y Polymer 0.18.7 y Pumpkin coincidieron en el ítem, la cantidad, el nombre y el parche de componentes de cada pila que listó el cliente, en el arranque inicial y al reabrir el mismo mundo. El recuento por ID en el servidor encontró las tres pilas antes y después de reiniciar. En los dos servidores el cliente de ensayo no listó la primera ranura de la barra rápida en algunas ejecuciones, aunque el servidor contaba sus tres unidades. Pumpkin ejecutó SimpleJoinMessages desde caché con `PATH` vacío y sin JVM.
+
+Un cliente 26.3 devolvió una pila proyectada de `backrooms:level_0_light` al inventario creativo. Fabric y Pumpkin conservaron el ID original en la nueva ranura y al volver a cargar el mundo. Pumpkin restaura la pila en el manejador de inventario creativo después de verificar el modo de juego, también para el formato con longitud que usa 26.3.
+
+Quedan la colocación desde el cliente, el texto adicional de `lore` y la presentación de componentes propios del ítem, como un tamaño de pila distinto de 64.
+
 ### Avances al pisar un bloque
 
 El disparador `minecraft:location` admite `minecraft:entity_properties` con un predicado `minecraft:stepping_on` sobre el bloque. El selector admite un ID, una lista de IDs o una etiqueta de bloques. El host verifica los IDs al cargar el avance. Durante el disparo consulta el bloque de apoyo del jugador cuando está en el suelo y el chunk está cargado. Una lista vacía nunca concede el avance. [Parche del host aislado](experiments/fabric-stepping-on-advancements.patch)
