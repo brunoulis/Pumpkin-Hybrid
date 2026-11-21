@@ -1257,6 +1257,14 @@ Un JAR de prueba conservó los atributos de audio y partículas del bioma `nulls
 
 La prueba aisló los efectos ambientales de la aparición de criaturas y la decoración. Un sonido desconocido y una partícula que requiere parámetros rechazaron el arranque antes de modificar el guardado.
 
+### Sonidos y música declarados dentro del bioma
+
+El lector conserva los eventos `{"sound_id":"namespace:id"}`, incluido el campo opcional `range`, en el NBT que recibe el cliente. El paquete generado incluye las entradas de `sounds.json`, sus referencias a otros eventos y los archivos Ogg necesarios. El host busca estos recursos en los JAR de generación admitidos y diagnostica referencias ausentes o definiciones en conflicto antes de abrir la partida.
+
+La referencia Fabric 26.3 arrancó con Aria Backrooms 1.1.0 íntegro y el cliente recibió una copia de sus archivos de audio originales. El ensayo de Pumpkin usó una dimensión plana con el bioma `backrooms:agoraphobia`, conservó los atributos de audio y visuales y omitió las dos reglas de juego del bioma. Un segundo JAR aportó el banco de sonidos y sus clips. El cliente Pumpkin descargó el paquete por el puerto Java. [JAR y hash](../../worldgen-artifacts.lock)
+
+Los dos clientes abrieron los tres Ogg y obtuvieron los mismos SHA-256 que los archivos del JAR publicado. Minecraft puso en reproducción el bucle `backrooms:ambient.backrooms.buzzing` al visitar el bioma y al reabrir el mundo. En ambos arranques, las pistas de supervivencia y creativo coincidieron, con intervalos de 12.000 a 24.000 ticks y reemplazo de la música en curso. La prueba observó el bucle con el motor de audio de Minecraft y un dispositivo virtual. Pumpkin reutilizó SimpleJoinMessages desde caché, con `PATH` vacío y sin JVM.
+
 ### Música y entorno visual de The Dreaming Realm
 
 El lector conserva las pistas normal, creativa y submarina con sus intervalos y la opción de sustituir la música en curso. Reutiliza la validación de sonidos del host. Los atributos visuales admiten luz ambiental RGB, color de nubes ARGB y valores numéricos directos o con `override` para la altura de nubes y las distancias de niebla.

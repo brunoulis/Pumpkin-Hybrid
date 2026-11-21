@@ -158,6 +158,34 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn preserves_inline_sound_events_and_collects_their_assets() {
+        let mut definition = json!({
+            "temperature": 0.5, "downfall": 0.5, "has_precipitation": false,
+            "effects": {"water_color": 9995221}, "features": [], "carvers": [],
+            "attributes": {
+                "minecraft:audio/ambient_sounds": {
+                    "loop": {"sound_id": "example:hum", "range": 24.5},
+                    "additions": {"sound": "minecraft:ambient.cave", "tick_chance": 0.04}
+                },
+                "minecraft:audio/background_music": {
+                    "default": {"sound": {"sound_id": "example:music"}, "min_delay": 1, "max_delay": 20}
+                }
+            }
+        });
+        let biome = FabricBiome::parse("example:basin".into(), definition.clone())
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(biome.definition, definition);
+        assert_eq!(biome.ambient.sounds, ["minecraft:ambient.cave"]);
+        assert_eq!(
+            biome.ambient.inline_sounds,
+            ["example:hum", "example:music"]
+        );
+        definition["attributes"]["minecraft:audio/ambient_sounds"]["loop"]["sound_id"] =
+            json!("invalid sound");
+        assert!(FabricBiome::parse("example:basin".into(), definition).is_err());
+    }
+
+    #[test]
     fn preserves_music_and_visual_attributes_without_rewriting_the_biome() {
         let mut definition = json!({
             "temperature": 0.5, "downfall": 0.5, "has_precipitation": false,

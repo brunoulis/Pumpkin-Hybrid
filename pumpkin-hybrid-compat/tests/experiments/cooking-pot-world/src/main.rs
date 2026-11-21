@@ -617,17 +617,17 @@ async fn run() -> Result<()> {
     let mut pool_jars = Vec::new();
     let mut functions = pumpkin_hybrid_compat::worldgen::FunctionPack::default();
     let mut noise = pumpkin_hybrid_compat::worldgen::NoiseRegistry::default();
-    for jar in terrain_jars {
-        let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(&jar)
+    for jar in &terrain_jars {
+        let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(jar)
             .map_err(|error| format!("{}: {error}", jar.display()))?
             .ok_or_else(|| format!("{}: el JAR no declara generación admitida", jar.display()))?;
         time_resources.add(
-            &jar,
+            jar,
             worldgen.world_clocks,
             worldgen.timelines,
             worldgen.timeline_tags,
         )?;
-        damage_resources.add(&jar, worldgen.damage_types, worldgen.damage_type_tags)?;
+        damage_resources.add(jar, worldgen.damage_types, worldgen.damage_type_tags)?;
         if !worldgen.dialogs.is_empty() {
             dialog_jars.push((jar.clone(), worldgen.dialogs));
         }
@@ -757,7 +757,11 @@ async fn run() -> Result<()> {
         structure_set_jars.push((jar.clone(), worldgen.structure_sets));
         structure_jars.push((jar.clone(), worldgen.structures));
         advancement_jars.push((jar.clone(), worldgen.advancements));
-        feature_overrides.push((jar, worldgen.placed_features, worldgen.configured_features));
+        feature_overrides.push((
+            jar.clone(),
+            worldgen.placed_features,
+            worldgen.configured_features,
+        ));
     }
     dimensions::link_dimension_types(&mut custom_dimensions, standalone_dimension_types)?;
     let predicates = predicates::compile(predicate_jars)?;
@@ -819,6 +823,19 @@ async fn run() -> Result<()> {
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
     let mut filament = filament_blocks::register(filament_jars, &mut entities)?;
     let mut filament_pack = filament_entities::install(filament_entity_jars, &filament_models)?;
+    let biome_sounds = biome_jars
+        .iter()
+        .flat_map(|(_, biomes)| biomes)
+        .flat_map(|biome| {
+            biome.ambient.inline_sounds.iter().filter_map(|id| {
+                let vanilla_id = id.strip_prefix("minecraft:").unwrap_or(id);
+                pumpkin_data::sound::Sound::from_name(vanilla_id)
+                    .is_none()
+                    .then(|| id.clone())
+            })
+        })
+        .collect();
+    filament_pack.add_sounds(&biome_sounds, &terrain_jars)?;
     for (jar, asset) in trim_assets {
         filament_pack.add_trim_textures(&asset, &jar)?;
     }

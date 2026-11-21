@@ -58,6 +58,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - El lector admite las nueve etiquetas de tipos de entidad de Aria Backrooms. Fabric y Pumpkin coincidieron en los selectores y predicados del grupo original de Dunks, incluida una referencia entre JAR y el reinicio con SimpleJoinMessages sin JVM. [Prueba de las etiquetas](AOT.md#etiquetas-de-tipos-de-entidad-desde-jars-fabric)
 - El lector supera las trece etiquetas de estructuras de Aria Backrooms. Fabric y Pumpkin coincidieron en cinco búsquedas con recursos de Thun’s Structures, incluidas referencias entre JAR y ampliaciones de etiquetas vanilla. [Prueba de búsqueda](AOT.md#etiquetas-de-estructuras-desde-jars-fabric)
 - Un cliente fabricó una pechera con el patrón y la receta originales `backrooms:smile` en Fabric y Pumpkin. La pechera y el patrón vanilla de control se conservaron tras reiniciar con SimpleJoinMessages sin JVM. [Prueba de herrería](AOT.md#patrones-de-armadura-y-recetas-de-herrería-desde-jars-fabric)
+- El cliente de Pumpkin descargó los tres clips originales de `agoraphobia` y reprodujo el bucle ambiental como en Fabric. La prueba repitió el resultado al reabrir con SimpleJoinMessages sin JVM. [Prueba del audio](AOT.md#sonidos-y-música-declarados-dentro-del-bioma)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -68,7 +69,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** El inventario del JAR íntegro supera el patrón y se detiene en `data/backrooms/worldgen/biome/agoraphobia.json`. Admitir sonidos ambientales declarados como objeto `sound_id`, comprobar que el cliente recibe la definición del bioma y localizar el audio en el paquete generado. Quedan también los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
+**Siguiente contrato de implementación.** El inventario del JAR íntegro supera el audio de `agoraphobia` y se detiene en `minecraft:gameplay/bed_rule` del mismo bioma. Aplicar las reglas de cama y ancla de reaparición según el bioma de la posición y compararlas con Fabric. Quedan también los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 

@@ -6,6 +6,7 @@ use crate::Result;
 #[derive(Default)]
 pub struct AmbientReferences {
     pub sounds: Vec<String>,
+    pub inline_sounds: Vec<String>,
     pub particles: Vec<String>,
 }
 
@@ -13,9 +14,9 @@ pub struct AmbientReferences {
 #[serde(deny_unknown_fields)]
 struct AmbientSounds {
     #[serde(rename = "loop", default, deserialize_with = "present")]
-    loop_sound: Option<String>,
+    loop_sound: Option<SoundEvent>,
     #[serde(default, deserialize_with = "present")]
-    mood: Option<AmbientMood>,
+    mood: Option<AmbientMood<SoundEvent>>,
     #[serde(default, deserialize_with = "present")]
     additions: Option<Additions>,
 }
@@ -34,7 +35,7 @@ struct BackgroundMusic {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MusicTrack {
-    sound: String,
+    sound: SoundEvent,
     min_delay: i32,
     max_delay: i32,
     #[serde(rename = "replace_current_music", default)]
@@ -49,10 +50,10 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct AmbientMood {
+pub(super) struct AmbientMood<S = String> {
     block_search_extent: u8,
     offset: f64,
-    sound: String,
+    sound: S,
     tick_delay: u32,
 }
 
@@ -66,8 +67,27 @@ enum Additions {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AmbientAddition {
-    sound: String,
+    sound: SoundEvent,
     tick_chance: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum SoundEvent {
+    Reference(String),
+    Direct(DirectSound),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DirectSound {
+    sound_id: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    range: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -105,19 +125,32 @@ struct SimpleParticle {
 }
 
 impl AmbientReferences {
+    fn register_sound(&mut self, sound: SoundEvent) -> Result<()> {
+        let (id, names) = match sound {
+            SoundEvent::Reference(id) => (id, &mut self.sounds),
+            SoundEvent::Direct(event) => {
+                if event.range.is_some_and(|range| !range.is_finite()) {
+                    return Err("range del sonido debe ser finito".into());
+                }
+                (event.sound_id, &mut self.inline_sounds)
+            }
+        };
+        if !valid_resource_id(&id) {
+            return Err(format!("identificador de sonido inválido {id:?}").into());
+        }
+        names.push(id);
+        Ok(())
+    }
+
     pub(super) fn register_music(&mut self, value: serde_json::Value) -> Result<()> {
         let music: BackgroundMusic = serde_json::from_value(value)?;
         let tracks = [music.default, music.creative, music.underwater];
-        for track in tracks.iter().flatten() {
+        for track in tracks.into_iter().flatten() {
             if !(0..=track.max_delay).contains(&track.min_delay) {
                 return Err("se requiere 0 <= min_delay <= max_delay".into());
             }
-            if !valid_resource_id(&track.sound) {
-                return Err(format!("identificador de sonido inválido {:?}", track.sound).into());
-            }
+            self.register_sound(track.sound)?;
         }
-        self.sounds
-            .extend(tracks.into_iter().flatten().map(|track| track.sound));
         Ok(())
     }
 
@@ -128,9 +161,11 @@ impl AmbientReferences {
             {
                 return Err("mood requiere tick_delay positivo y offset finito".into());
             }
-            self.sounds.push(mood.sound);
+            self.register_sound(mood.sound)?;
         }
-        self.sounds.extend(sounds.loop_sound);
+        if let Some(sound) = sounds.loop_sound {
+            self.register_sound(sound)?;
+        }
         let additions = match sounds.additions {
             Some(Additions::Single(addition)) => vec![addition],
             Some(Additions::Multiple(additions)) => additions,
@@ -140,10 +175,7 @@ impl AmbientReferences {
             if !(0.0..=1.0).contains(&addition.tick_chance) {
                 return Err("additions.tick_chance debe estar entre 0 y 1".into());
             }
-            self.sounds.push(addition.sound);
-        }
-        if let Some(id) = self.sounds.iter().find(|id| !valid_resource_id(id)) {
-            return Err(format!("identificador de sonido inválido {id:?}").into());
+            self.register_sound(addition.sound)?;
         }
         Ok(())
     }

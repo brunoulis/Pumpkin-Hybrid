@@ -28,6 +28,7 @@ pub mod jigsaw_structure;
 mod material;
 mod overlays;
 mod predicates;
+mod sound_assets;
 mod spawns;
 mod structure_sets;
 mod tags;

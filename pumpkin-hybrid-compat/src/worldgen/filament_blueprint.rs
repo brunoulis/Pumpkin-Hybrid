@@ -31,6 +31,20 @@ pub struct FilamentResourcePack {
 }
 
 impl FilamentResourcePack {
+    /// Includes the resource definitions and clips referenced by inline biome sound events.
+    pub fn add_sounds(
+        &mut self,
+        events: &BTreeSet<String>,
+        jars: &[std::path::PathBuf],
+    ) -> Result<()> {
+        if !events.is_empty() {
+            for (path, bytes) in super::sound_assets::load(events, jars)? {
+                self.add_item_asset(path, bytes)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Includes the armor layers shipped beside a trim pattern, when the JAR supplies them.
     pub fn add_trim_textures(&mut self, asset_id: &str, jar: &Path) -> Result<()> {
         let (namespace, path) = item_asset_id(asset_id)?;
