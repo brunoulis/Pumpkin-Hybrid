@@ -190,6 +190,7 @@ struct RawDecoration {
     #[serde(default)]
     block_tags: Vec<String>,
     size: Option<[f32; 2]>,
+    block_resource: Option<Resource>,
     item_resource: Resource,
     properties: serde_json::Map<String, Value>,
     #[serde(default)]
@@ -225,6 +226,23 @@ pub struct Decoration {
     pub drops: bool,
     pub allow_adventure_mode: bool,
     pub container: Option<DecorationContainer>,
+    pub seats: Vec<DecorationSeat>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DecorationSeat {
+    pub offset: [f32; 3],
+    pub direction: f32,
+}
+
+impl Default for DecorationSeat {
+    fn default() -> Self {
+        Self {
+            offset: [0.0; 3],
+            direction: 180.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -346,6 +364,13 @@ impl FilamentBlock {
         if !matches!(raw.item_resource.models.0.as_slice(), [(key, _)] if key == "default") {
             return Err("modelos de ítem de decoración fuera del contrato".into());
         }
+        if raw
+            .block_resource
+            .as_ref()
+            .is_some_and(|resource| resource.models.0 != raw.item_resource.models.0)
+        {
+            return Err("modelos de bloque de decoración fuera del contrato".into());
+        }
         let waterlogged = remove_behaviour(&mut raw.behaviour, "waterloggable");
         if waterlogged
             .as_ref()
@@ -363,10 +388,24 @@ impl FilamentBlock {
         let break_execute = remove_behaviour(&mut raw.behaviour, "break_execute")
             .map(serde_json::from_value)
             .transpose()?;
+        let seats: Vec<DecorationSeat> = remove_behaviour(&mut raw.behaviour, "seat")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        if seats.iter().any(|seat| {
+            !seat.direction.is_finite() || seat.offset.iter().any(|value| !value.is_finite())
+        }) {
+            return Err("coordenadas de asiento de decoración inválidas".into());
+        }
         let container: Option<DecorationContainer> =
             remove_behaviour(&mut raw.behaviour, "container")
                 .map(serde_json::from_value)
                 .transpose()?;
+        if !seats.is_empty() && container.is_some() {
+            return Err(
+                "orden de seat y container en la misma decoración fuera del contrato".into(),
+            );
+        }
         if let Some(container) = &container
             && !matches!(container.size, 5 | 9 | 18 | 27 | 36 | 45 | 54)
         {
@@ -394,6 +433,7 @@ impl FilamentBlock {
             drops,
             allow_adventure_mode,
             container,
+            seats,
         });
         Ok(block)
     }
@@ -607,6 +647,26 @@ mod tests {
                 "facing=west"
             ]
         );
+    }
+
+    #[test]
+    fn reads_seat_config_from_a_decoration_with_a_block_model() {
+        let block = FilamentBlock::parse_decoration(
+            br#"{"id":"example:chair",
+                "block_resource":{"models":{"default":"example:block/chair"}},
+                "item_resource":{"models":{"default":"example:block/chair"}},
+                "properties":{"placement":{"floor":true,"wall":true,"ceiling":true}},
+                "behaviour":{"filament:horizontal_facing":{},"filament:seat":[
+                    {"offset":[0,0.25,0],"direction":90},{}
+                ]}}"#,
+        )
+        .unwrap();
+        assert!(block.horizontal_facing);
+        let decoration = block.decoration.unwrap();
+        assert_eq!(decoration.seats[0].offset, [0.0, 0.25, 0.0]);
+        assert_eq!(decoration.seats[0].direction, 90.0);
+        assert_eq!(decoration.seats[1].offset, [0.0; 3]);
+        assert_eq!(decoration.seats[1].direction, 180.0);
     }
 
     #[test]

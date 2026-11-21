@@ -118,6 +118,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-filament-items.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-block-tick-extension.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-decoration-visuals.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-decoration-containers.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-decoration-seats.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2

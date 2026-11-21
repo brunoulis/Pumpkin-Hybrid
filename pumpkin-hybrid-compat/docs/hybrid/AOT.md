@@ -1437,7 +1437,7 @@ El host registra desde el JAR decoraciones de un solo bloque con tamaño explíc
 
 Una prueba usó la definición de `dying_window` y el avance de rotura originales de Aria Backrooms. La función de proximidad se sustituyó por un contador para comprobar su ejecución. Un cliente 26.3 colocó la ventana sobre piedra y, tras reiniciar, Fabric y Pumpkin mostraron un solo `item_display` de papel con el modelo `backrooms:dying_window` y una zona interactiva de 1 × 2. El contador volvió a aumentar. Al atacar la zona, ambos concedieron el avance y retiraron la ventana y las dos entidades de presentación. Pumpkin ejecutó SimpleJoinMessages sin JVM.
 
-El ensayo cubre la colocación sobre el suelo y el guardado de cada servidor. Quedan las pruebas de pared, techo y agua, las interacciones propias de la ventana, los asientos y el paquete de recursos. [JAR y hash](../../worldgen-artifacts.lock)
+El ensayo cubre la colocación sobre el suelo y el guardado de cada servidor. Quedan las pruebas de pared, techo y agua, las interacciones propias de la ventana y el paquete de recursos. [JAR y hash](../../worldgen-artifacts.lock)
 
 #### Contenedores en decoraciones de Filament
 
@@ -1445,7 +1445,17 @@ El adaptador lee el nombre y el tamaño de `container` desde el JAR. Cuando falt
 
 Un JAR de ensayo conservó el archivo original de `backrooms:item_returner`. El cliente 26.3 colocó la decoración, abrió «Inventory Return» y movió 11 diamantes a la última de sus 54 ranuras. En Fabric y Pumpkin, al reabrir el mismo mundo, el menú conservó el nombre, las seis filas y los 11 diamantes en esa ranura. Pumpkin ejecutó SimpleJoinMessages sin JVM.
 
-Quedan las opciones avanzadas de Filament, como la paginación, la transferencia de contenido al recoger el bloque y las animaciones. La lectura del JAR íntegro avanza a `data/backrooms/filament/decoration/manilla_room_chair.json`. [JAR y hash](../../worldgen-artifacts.lock)
+Quedan las opciones avanzadas de Filament, como la paginación, la transferencia de contenido al recoger el bloque y las animaciones. [JAR y hash](../../worldgen-artifacts.lock)
+
+#### Asientos de Filament desde el JAR
+
+El lector admite `block_resource` cuando comparte el único modelo `default` con `item_resource`. Lee el desplazamiento y la orientación de cada asiento declarado en `filament:seat`. La interacción usa el punto del clic para elegir el asiento disponible más próximo. El adaptador monta al jugador mediante los eventos y paquetes de Pumpkin y retira la entidad temporal al desmontar o al desaparecer la decoración. El guardado del jugador omite esa montura temporal. [Parche del host aislado](experiments/fabric-decoration-seats.patch)
+
+El ensayo extrajo el archivo original de `backrooms:manilla_room_chair` del JAR de Aria Backrooms. Fabric 26.3 y Pumpkin enviaron al cliente el mismo modelo de papel y el mismo punto de montaje, en `(8.5, 201.45, 8.5)` con orientación de 0 grados. Se verificó sentarse, desmontar y volver a sentarse antes y después de reabrir el mundo. Pumpkin ejecutó el módulo nativo de SimpleJoinMessages y reutilizó la caché con `PATH` vacío. Se comprobó la ausencia de `libjvm` y `libjli` en ambos arranques de Pumpkin y de `RootVehicle` en el archivo de guardado del jugador. [JAR y hash](../../worldgen-artifacts.lock)
+
+En Pumpkin, sustituir la silla por aire con `setblock` liberó al jugador. En la referencia Fabric, ese comando dejó al jugador sentado en la entidad temporal.
+
+Quedan por comprobar con cliente las decoraciones con varios asientos y la colocación en pared y techo. El lector del JAR íntegro pasa la primera silla y se detiene en el modo visual `on_shelf` de `manilla_room_chair_sideways`.
 
 #### Estados de los 88 bloques de Aria Backrooms
 
