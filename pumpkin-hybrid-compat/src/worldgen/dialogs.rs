@@ -53,7 +53,7 @@ fn only(fields: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<()>
     }
 }
 
-fn text(value: &Value, what: &str) -> Result<()> {
+pub(super) fn text(value: &Value, what: &str) -> Result<()> {
     <pumpkin_util::text::TextComponent as serde::Deserialize>::deserialize(value)
         .map(|_| ())
         .map_err(|error| format!("{what}: texto inválido: {error}").into())

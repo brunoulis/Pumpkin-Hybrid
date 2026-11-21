@@ -1,0 +1,212 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs b/crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs
+--- a/crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs
++++ b/crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs
+@@ -161,10 +161,18 @@
+             };
+
+             if let Some(existing) = reg_guard.get_mut(&reg_id) {
+-                let merged = super::dynamic_registry_loader::merge_dynamic_registry_entries(
++                let mut merged = super::dynamic_registry_loader::merge_dynamic_registry_entries(
+                     &existing.entries,
+                     custom_entries,
+                 );
++                if reg_id == "minecraft:trim_pattern" {
++                    // Keep the JAR patterns at the same wire IDs across datapack reloads.
++                    let vanilla_count = existing.entries.len();
++                    merged[vanilla_count..].sort_by_key(|entry| {
++                        pumpkin_protocol::codec::data_component::trim_pattern_id(&entry.entry_id)
++                            .unwrap_or(usize::MAX)
++                    });
++                }
+                 *existing = DynamicRegistry::new(reg_id.clone(), merged);
+             } else {
+                 let mut entries: Vec<RegistryEntryData> = custom_entries
+@@ -284,6 +292,52 @@
+     use super::*;
+
+     #[test]
++    fn jar_trim_ids_stay_aligned_with_the_client_registry_on_reload() {
++        use pumpkin_protocol::codec::data_component::{install_trim_patterns, trim_pattern_id};
++
++        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
++        let registry = "minecraft:trim_pattern";
++        for entry in manager.get_registry_entries(registry) {
++            assert_eq!(
++                manager
++                    .get_raw_id(registry, &entry.entry_id)
++                    .map(|id| id as usize),
++                trim_pattern_id(&entry.entry_id)
++            );
++        }
++        install_trim_patterns(["tests:second", "tests:first"]).unwrap();
++        let entries = |names: &[&str]| -> HashMap<String, HashMap<String, RegistryEntryData>> {
++            HashMap::from([(
++                registry.to_owned(),
++                names
++                    .iter()
++                    .map(|&name| {
++                        (
++                            name.to_owned(),
++                            RegistryEntryData {
++                                entry_id: name.to_owned(),
++                                data: None,
++                            },
++                        )
++                    })
++                    .collect(),
++            )])
++        };
++        for names in [
++            &["tests:first", "tests:second"][..],
++            &["a:from_datapack", "tests:first", "tests:second"][..],
++        ] {
++            manager.apply_custom_registries(&entries(names));
++            for name in ["tests:first", "tests:second", "minecraft:rib"] {
++                assert_eq!(
++                    manager.get_raw_id(registry, name).map(|id| id as usize),
++                    trim_pattern_id(name)
++                );
++            }
++        }
++    }
++
++    #[test]
+     fn dynamic_registry_manager_initializes_with_vanilla() {
+         let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+         let synced = manager.get_synced_registries();
+diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+--- a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
++++ b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+@@ -596,6 +596,24 @@
+         addition,
+         pattern: normalize_id(&pattern),
+     })
++}
++
++pub fn parse_builtin_smithing_trim_recipe(id: String, value: &Value) -> Option<DynamicRecipe> {
++    if !matches!(
++        value.get("type")?.as_str()?,
++        "minecraft:smithing_trim" | "smithing_trim"
++    ) {
++        return None;
++    }
++    let recipe = parse_smithing_trim(id, value)?;
++    pumpkin_protocol::codec::data_component::trim_pattern_id(&recipe.pattern)?;
++    if ![&recipe.template, &recipe.base, &recipe.addition]
++        .into_iter()
++        .all(is_active_recipe_ingredient)
++    {
++        return None;
++    }
++    Some(DynamicRecipe::SmithingTrim(recipe))
+ }
+
+ #[cfg(test)]
+diff --git a/crates/pumpkin-inventory/src/smithing_table_screen_handler.rs b/crates/pumpkin-inventory/src/smithing_table_screen_handler.rs
+--- a/crates/pumpkin-inventory/src/smithing_table_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/smithing_table_screen_handler.rs
+@@ -283,12 +283,7 @@
+                 && recipe.base.match_item(base.item)
+                 && recipe.addition.match_item(addition.item)
+             {
+-                let pattern = template
+-                    .item
+-                    .registry_key
+-                    .strip_suffix("_armor_trim_smithing_template")
+-                    .unwrap_or(template.item.registry_key);
+-                Some(pattern.to_string())
++                Some(recipe.pattern.clone())
+             } else {
+                 None
+             }
+diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -2721,22 +2721,81 @@
+         .ok_or_else(|| ReadingError::Message(format!("Unknown {kind} reference {id}")))
+ }
+
++static TRIM_PATTERNS: OnceLock<Vec<String>> = OnceLock::new();
++
++/// Reserves the custom trim pattern IDs for the life of the server, after the vanilla entries.
++pub fn install_trim_patterns<'a>(
++    patterns: impl IntoIterator<Item = &'a str>,
++) -> Result<(), &'static str> {
++    let mut names: Vec<_> = patterns
++        .into_iter()
++        .filter(|name| TrimPattern::from_name(name).is_none())
++        .map(str::to_owned)
++        .collect();
++    names.sort_unstable();
++    names.dedup();
++    TRIM_PATTERNS
++        .set(names)
++        .map_err(|_| "trim patterns already installed")
++}
++
++#[must_use]
++pub fn trim_pattern_id(name: &str) -> Option<usize> {
++    if let Some(pattern) = TrimPattern::from_name(name) {
++        return Some(pattern.id() as usize);
++    }
++    let name = if name.contains(':') {
++        Cow::Borrowed(name)
++    } else {
++        Cow::Owned(format!("minecraft:{name}"))
++    };
++    let index = TRIM_PATTERNS
++        .get()?
++        .binary_search_by(|id| id.as_str().cmp(&name))
++        .ok()?;
++    Some(TrimPattern::all().len() + index)
++}
++
+ impl DataComponentCodec<Self> for TrimImpl {
+     // ArmorTrim.STREAM_CODEC: two ByteBufCodecs.holder values, written as registry id + 1.
+     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+         let material = self.material_enum().ok_or_else(|| {
+             WritingError::Message(format!("Unknown trim material {:?}", self.material))
+         })?;
+-        let pattern = self.pattern_enum().ok_or_else(|| {
+-            WritingError::Message(format!("Unknown trim pattern {:?}", self.pattern))
+-        })?;
++        let pattern = self
++            .pattern
++            .extract_string()
++            .and_then(trim_pattern_id)
++            .ok_or_else(|| {
++                WritingError::Message(format!("Unknown trim pattern {:?}", self.pattern))
++            })?;
+         seq.write_var_int(&VarInt(material.id() as i32 + 1))?;
+-        seq.write_var_int(&VarInt(pattern.id() as i32 + 1))
++        seq.write_var_int(&VarInt(i32::try_from(pattern + 1).map_err(|_| {
++            WritingError::Message("Trim pattern id exceeds VarInt range".into())
++        })?))
+     }
+
+     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+         let material = read_holder_reference(seq, TrimMaterial::all(), "trim material")?;
+-        let pattern = read_holder_reference(seq, TrimPattern::all(), "trim pattern")?;
+-        Ok(Self::new(material, pattern))
++        let raw = seq.get_var_int()?.0;
++        let pattern = usize::try_from(raw)
++            .ok()
++            .and_then(|id| id.checked_sub(1))
++            .and_then(|id| {
++                if let Some(pattern) = TrimPattern::all().get(id) {
++                    return Some(pattern.asset_id());
++                }
++                TRIM_PATTERNS
++                    .get()?
++                    .get(id - TrimPattern::all().len())
++                    .map(String::as_str)
++            })
++            .ok_or_else(|| {
++                ReadingError::Message(format!("Unknown trim pattern reference {raw}"))
++            })?;
++        Ok(Self {
++            material: NbtTag::String(material.asset_id().into()),
++            pattern: NbtTag::String(pattern.into()),
++        })
+     }
+ }

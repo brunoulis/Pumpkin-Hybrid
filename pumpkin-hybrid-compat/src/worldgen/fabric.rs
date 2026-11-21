@@ -59,6 +59,27 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn discovers_trim_pattern_registries_by_resource_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("renamed.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        jar.start_file("fabric.mod.json", options).unwrap();
+        jar.write_all(br#"{"schemaVersion":1,"id":"armors","version":"1"}"#)
+            .unwrap();
+        jar.start_file("data/example/trim_pattern/armor/stripes.json", options)
+            .unwrap();
+        jar.write_all(br#"{"asset_id":"example:stripe_texture","decal":true,"description":{"translate":"armor.stripes"}}"#)
+            .unwrap();
+        jar.finish().unwrap();
+        let worldgen = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(
+            worldgen.trim_patterns["example:armor/stripes"]["asset_id"],
+            "example:stripe_texture"
+        );
+    }
+
+    #[test]
     fn discovers_structure_tags_from_a_data_only_fabric_jar() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("structures.jar");
@@ -889,6 +910,7 @@ pub struct FabricWorldgen {
     pub damage_types: BTreeMap<String, FabricDamageType>,
     pub damage_type_tags: Vec<TagDefinition>,
     pub dialogs: BTreeMap<String, FabricDialog>,
+    pub trim_patterns: BTreeMap<String, Value>,
     /// Filament block definitions by resource path, the order Filament registers them in.
     pub filament_blocks: BTreeMap<String, FilamentBlock>,
     pub filament_entities: BTreeMap<String, FilamentEntity>,
@@ -1190,6 +1212,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "damage_type/").is_some()
         || worldgen_resource_name(name, "tags/damage_type/").is_some()
         || worldgen_resource_name(name, "dialog/").is_some()
+        || worldgen_resource_name(name, "trim_pattern/").is_some()
         || worldgen_resource_name(name, "filament/block/").is_some()
         || worldgen_resource_name(name, "filament/decoration/").is_some()
         || worldgen_resource_name(name, "filament/entity/").is_some()
@@ -1491,6 +1514,22 @@ pub(crate) fn read_fabric_worldgen(
             let dialog = FabricDialog::parse(namespace, &read_resource(archive, &physical)?)
                 .map_err(|error| format!("{physical}: {error}"))?;
             result.dialogs.insert(format!("{namespace}:{key}"), dialog);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "trim_pattern/") {
+            let mut pattern: Value = read_json(archive, &physical)?;
+            if !pattern["asset_id"].as_str().is_some_and(valid_resource_id)
+                || !pattern.get("decal").is_none_or(Value::is_boolean)
+            {
+                return Err(format!("{physical}: asset_id o decal inválidos").into());
+            }
+            super::dialogs::text(&pattern["description"], "description")
+                .map_err(|error| format!("{physical}: {error}"))?;
+            let fields = pattern.as_object_mut().expect("pattern has an asset_id");
+            fields.entry("decal").or_insert(Value::Bool(false));
+            result
+                .trim_patterns
+                .insert(format!("{namespace}:{key}"), pattern);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "damage_type/") {

@@ -51,7 +51,7 @@ use pumpkin_core::data::datapack::{
     BuiltinDatapack, DatapackManager,
     recipe_loader::{
         parse_builtin_cooking_recipe, parse_builtin_crafting_recipe,
-        parse_builtin_stonecutting_recipe,
+        parse_builtin_smithing_trim_recipe, parse_builtin_stonecutting_recipe,
     },
 };
 use pumpkin_core::server::Server;
@@ -70,7 +70,7 @@ use pumpkin_nbt::{NbtCompound, tag::NbtTag};
 use pumpkin_util::loot_table::{LootEnchantmentOptions, parser::parse_loot_table_checked};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_world::generation::structure::template::StructureTemplate;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -606,6 +606,8 @@ async fn run() -> Result<()> {
     let mut time_resources = timelines::TimeResources::default();
     let mut damage_resources = damage_types::DamageResources::default();
     let mut dialog_jars = Vec::new();
+    let mut trim_patterns = HashMap::new();
+    let mut trim_assets = BTreeSet::new();
     let mut filament_jars = Vec::new();
     let mut filament_entity_jars = Vec::new();
     let mut filament_item_jars = Vec::new();
@@ -628,6 +630,17 @@ async fn run() -> Result<()> {
         damage_resources.add(&jar, worldgen.damage_types, worldgen.damage_type_tags)?;
         if !worldgen.dialogs.is_empty() {
             dialog_jars.push((jar.clone(), worldgen.dialogs));
+        }
+        for (id, pattern) in worldgen.trim_patterns {
+            let entry = pumpkin_data::registry::RegistryEntryData {
+                entry_id: id.clone(),
+                data: Some(pumpkin_core::data::datapack::dynamic_registry_loader::json_to_registry_nbt_bytes(&pattern)),
+            };
+            if trim_patterns.insert(id.clone(), entry).is_some() {
+                return Err(format!("{}: trim_pattern {id} duplicado", jar.display()).into());
+            }
+            let asset = pattern["asset_id"].as_str().expect("validated asset id");
+            trim_assets.insert((jar.clone(), asset.to_owned()));
         }
         if !worldgen.filament_blocks.is_empty() {
             filament_jars.push((jar.clone(), worldgen.filament_blocks));
@@ -806,6 +819,9 @@ async fn run() -> Result<()> {
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
     let mut filament = filament_blocks::register(filament_jars, &mut entities)?;
     let mut filament_pack = filament_entities::install(filament_entity_jars, &filament_models)?;
+    for (jar, asset) in trim_assets {
+        filament_pack.add_trim_textures(&asset, &jar)?;
+    }
     registry_tags::install_entity_types(entity_type_tag_jars)?;
     filament.items.extend(filament_items::register(
         filament_item_jars,
@@ -818,12 +834,18 @@ async fn run() -> Result<()> {
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
     registry_tags::install_items(item_tag_jars)?;
+    if !trim_patterns.is_empty() {
+        pumpkin_protocol::codec::data_component::install_trim_patterns(
+            trim_patterns.keys().map(String::as_str),
+        )?;
+    }
     let builtin_recipes = recipes
         .into_iter()
         .map(|(id, (jar, definition))| {
             parse_builtin_crafting_recipe(id.clone(), &definition)
                 .or_else(|| parse_builtin_cooking_recipe(id.clone(), &definition))
                 .or_else(|| parse_builtin_stonecutting_recipe(id.clone(), &definition))
+                .or_else(|| parse_builtin_smithing_trim_recipe(id.clone(), &definition))
                 .ok_or_else(|| {
                     format!(
                         "{}: recipe {id} tipo de receta o datos fuera del contrato",
@@ -849,6 +871,9 @@ async fn run() -> Result<()> {
     let dialogs = dialogs::compile(dialog_jars)?;
     if !dialogs.is_empty() {
         time_registries.insert("minecraft:dialog".to_owned(), dialogs);
+    }
+    if !trim_patterns.is_empty() {
+        time_registries.insert("minecraft:trim_pattern".to_owned(), trim_patterns);
     }
     let (damage_types, damage_type_tags) = damage_resources.compile()?;
     let dimensions = dimensions::load(

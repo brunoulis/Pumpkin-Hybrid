@@ -1677,6 +1677,16 @@ Fabric 26.3 y Pumpkin coincidieron en las pantallas, los títulos, el número de
 
 El inventario del JAR íntegro de Aria Backrooms ya supera sus diálogos y llega a `data/backrooms/filament/block/agoraphobia_enter.json`.
 
+### Patrones de armadura y recetas de herrería desde JARs Fabric
+
+El lector descubre `trim_pattern/` por la ruta del recurso. Pumpkin publica el patrón con su descripción, ID de textura e indicador `decal` en el registro Java 26.3. Los patrones de los JAR conservan sus IDs de red durante la recarga de datapacks. El componente `minecraft:trim` usa el ID de red al intercambiar una pila con el cliente y el nombre del patrón al guardar. La mesa de herrería toma el patrón de la receta `smithing_trim`, que se valida con los registros de ítems y etiquetas activos. [Parche del host aislado](experiments/fabric-trim-patterns.patch)
+
+Fabric usó Aria Backrooms 1.1.0 íntegro. Pumpkin usó un JAR de ensayo con `trim_pattern/smile.json`, `recipe/smile_trim.json`, la declaración de plantilla de Filament y sus recursos originales. Un cliente Java 26.3 puso en la mesa la plantilla, una pechera de diamante y un lingote de oro. La salida y el inventario mostraron el patrón `backrooms:smile` con material `minecraft:gold`. Los clientes de ambos servidores recibieron el mismo identificador de textura, descripción y valor de `decal`. El ZIP generado por Pumpkin incluyó las dos texturas de armadura y sus metadatos de animación originales. [JAR y hash](../../worldgen-artifacts.lock)
+
+Al reabrir el mundo, el cliente recuperó la pechera y un casco con el patrón vanilla `minecraft:rib` y cuarzo. Una acción creativa volvió a enviar la pechera al servidor. Pumpkin guardó `backrooms:smile` y `minecraft:gold` en la ranura de destino. El servidor reutilizó SimpleJoinMessages desde caché con `PATH` vacío y sin JVM. La prueba de registro también añade un datapack cuyo nombre ordenaría antes de un patrón de JAR y verifica que el ID de este último se conserva.
+
+El JAR íntegro supera ahora `data/backrooms/trim_pattern/smile.json`. El siguiente diagnóstico es `attributes.minecraft:audio/ambient_sounds` en `data/backrooms/worldgen/biome/agoraphobia.json`. Quedan fuera de este ensayo los materiales de armadura personalizados y la comparación visual del patrón renderizado.
+
 ## Avances que desbloquean recetas desde JARs Fabric
 
 El lector admite `rewards.recipes`, el disparador `minecraft:inventory_changed` con filtros por IDs de ítem, etiqueta y cantidad, y `minecraft:recipe_unlocked` con uno o varios IDs. El host usa los listeners de Pumpkin y concede las recompensas a través del recetario persistente. Una receta recién aprendida dispara el avance correspondiente después de liberar el bloqueo del recetario. Repetir el desbloqueo de una receta ya conocida no ejecuta ese disparador. [Parche del host aislado](experiments/java-advancement-recipe-rewards.patch)

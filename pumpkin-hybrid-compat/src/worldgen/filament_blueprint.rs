@@ -31,6 +31,27 @@ pub struct FilamentResourcePack {
 }
 
 impl FilamentResourcePack {
+    /// Includes the armor layers shipped beside a trim pattern, when the JAR supplies them.
+    pub fn add_trim_textures(&mut self, asset_id: &str, jar: &Path) -> Result<()> {
+        let (namespace, path) = item_asset_id(asset_id)?;
+        let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
+        for layer in ["humanoid", "humanoid_leggings"] {
+            let texture = format!("assets/{namespace}/textures/trims/entity/{layer}/{path}.png");
+            if archive.index_for_name(&texture).is_none() {
+                continue;
+            }
+            let metadata = format!("{texture}.mcmeta");
+            let bytes = read_resource_with_limit(&mut archive, &texture, MAX_ITEM_ASSET_BYTES)?;
+            self.add_item_asset(texture, bytes)?;
+            if archive.index_for_name(&metadata).is_some() {
+                let bytes =
+                    read_resource_with_limit(&mut archive, &metadata, MAX_ITEM_ASSET_BYTES)?;
+                self.add_item_asset(metadata, bytes)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Builds the modern item selector and includes the JAR's referenced model and textures.
     pub fn add_declared_item(&mut self, id: &str, model: &str, jar: &Path) -> Result<()> {
         let (namespace, path) = item_asset_id(id)?;
