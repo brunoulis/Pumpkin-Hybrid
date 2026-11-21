@@ -1,0 +1,113 @@
+diff --git a/crates/pumpkin-core/src/world/environment.rs b/crates/pumpkin-core/src/world/environment.rs
+--- a/crates/pumpkin-core/src/world/environment.rs
++++ b/crates/pumpkin-core/src/world/environment.rs
+@@ -229,8 +229,13 @@
+
+     /// Evaluates a float environment attribute at a position.
+     #[must_use]
+-    pub fn get_value_f32(&self, attribute: EnvironmentAttribute, _pos: &BlockPos) -> f32 {
+-        self.get_dimension_value_f32(attribute)
++    pub fn get_value_f32(&self, attribute: EnvironmentAttribute, pos: &BlockPos) -> f32 {
++        let angle = match attribute {
++            EnvironmentAttribute::VisualSunAngle => self.celestial_attributes(pos).sun_angle,
++            EnvironmentAttribute::VisualMoonAngle => self.celestial_attributes(pos).moon_angle,
++            _ => None,
++        };
++        angle.unwrap_or_else(|| self.get_dimension_value_f32(attribute))
+     }
+
+     /// Evaluates a `BedRule` environment attribute at a position.
+@@ -252,8 +257,18 @@
+
+     /// Evaluates the current `MoonPhase` at a position.
+     #[must_use]
+-    pub fn get_value_moon_phase(&self, _pos: &BlockPos) -> MoonPhase {
+-        self.get_dimension_value_moon_phase()
++    pub fn get_value_moon_phase(&self, pos: &BlockPos) -> MoonPhase {
++        self.celestial_attributes(pos)
++            .moon_phase
++            .unwrap_or_else(|| self.get_dimension_value_moon_phase())
++    }
++
++    fn celestial_attributes(
++        &self,
++        pos: &BlockPos,
++    ) -> pumpkin_data::biome_registry::CelestialAttributes {
++        pumpkin_data::biome_registry::celestial_attributes(self.world.get_biome(pos).id)
++            .unwrap_or_default()
+     }
+
+     /// Evaluates the current villager `Activity` at a position.
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -6,7 +6,7 @@
+     biome::{Biome, SpawnCosts, Spawner},
+     carver::CarverConfig,
+     dimension::BedRule,
+-    environment_attribute::EnvironmentAttribute,
++    environment_attribute::{EnvironmentAttribute, MoonPhase},
+     placed_feature::PlacedFeature,
+ };
+ use pumpkin_util::biome::Weather;
+@@ -20,6 +20,14 @@
+     pub spawn_rules: Option<SpawnRules>,
+     pub bed_rule: Option<BedRule>,
+     pub respawn_anchor_works: Option<bool>,
++    pub celestial: CelestialAttributes,
++}
++
++#[derive(Clone, Copy, Default, PartialEq)]
++pub struct CelestialAttributes {
++    pub sun_angle: Option<f32>,
++    pub moon_angle: Option<f32>,
++    pub moon_phase: Option<MoonPhase>,
+ }
+
+ #[derive(Default)]
+@@ -79,6 +87,7 @@
+     network: Vec<(String, Box<[u8]>)>,
+     spawn_rules: BTreeMap<u8, SpawnRules>,
+     bed_rules: BTreeMap<u8, BedRule>,
++    celestial: BTreeMap<u8, CelestialAttributes>,
+ }
+
+ // Vanilla biome ids are contiguous. Java's direct biome palette takes seven bits.
+@@ -126,6 +135,7 @@
+     let mut network = Vec::with_capacity(registrations.len());
+     let mut spawn_rules = BTreeMap::new();
+     let mut bed_rules = BTreeMap::new();
++    let mut celestial = BTreeMap::new();
+     for entry in registrations {
+         let base = entry
+             .name
+@@ -175,6 +185,9 @@
+         if let Some(rule) = entry.bed_rule {
+             bed_rules.insert(id, rule);
+         }
++        if entry.celestial != CelestialAttributes::default() {
++            celestial.insert(id, entry.celestial);
++        }
+         network.push((entry.name, entry.network_data));
+     }
+     let carver_overrides = (!builtin_carvers.is_empty() || !replacements.is_empty())
+@@ -188,6 +201,7 @@
+             network,
+             spawn_rules,
+             bed_rules,
++            celestial,
+         })
+         .map_err(|_| "custom biome registry already installed")
+ }
+@@ -248,6 +262,11 @@
+ }
+
+ #[must_use]
++pub fn celestial_attributes(biome_id: u8) -> Option<CelestialAttributes> {
++    CUSTOM.get()?.celestial.get(&biome_id).copied()
++}
++
++#[must_use]
+ pub fn spawn_cost<'a>(biome: &'a Biome, name: &str) -> Option<&'a SpawnCosts> {
+     CUSTOM
+         .get()

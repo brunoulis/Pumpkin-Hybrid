@@ -288,6 +288,18 @@ pub(super) fn install(
                 spawn_rules,
                 bed_rule: biome.bed_rule.as_ref().map(super::dimensions::compile_bed_rule).transpose()?,
                 respawn_anchor_works: biome.respawn_anchor_works,
+                celestial: pumpkin_data::biome_registry::CelestialAttributes {
+                    sun_angle: biome.sun_angle,
+                    moon_angle: biome.moon_angle,
+                    moon_phase: biome
+                        .moon_phase
+                        .as_deref()
+                        .map(|phase| {
+                            pumpkin_data::environment_attribute::MoonPhase::from_name(phase)
+                                .ok_or_else(|| format!("Fase lunar de bioma desconocida: {phase}"))
+                        })
+                        .transpose()?,
+                },
                 network_data: pumpkin_core::data::datapack::dynamic_registry_loader::json_to_registry_nbt_bytes(&biome.definition),
             });
         }
@@ -332,6 +344,7 @@ mod tests {
             spawn_rules,
             bed_rule: None,
             respawn_anchor_works: None,
+            celestial: biome_registry::CelestialAttributes::default(),
         };
         let rules = prepare_spawns(
             serde_json::from_value(json!({
@@ -353,6 +366,11 @@ mod tests {
         let bed_rule = pumpkin_data::dimension::Dimension::OVERWORLD.bed_rule;
         replacement.bed_rule = Some(bed_rule);
         replacement.respawn_anchor_works = Some(false);
+        replacement.celestial = biome_registry::CelestialAttributes {
+            sun_angle: Some(180.0),
+            moon_angle: Some(40.0),
+            moon_phase: Some(pumpkin_data::environment_attribute::MoonPhase::FullMoon),
+        };
         biome_registry::install(vec![
             registration("example:other", Vec::new(), None),
             replacement,
@@ -362,12 +380,20 @@ mod tests {
         let replacement = biome_registry::by_name("minecraft:end_barrens").unwrap();
         assert_eq!(replacement.id, id);
         assert_eq!(biome_registry::bed_rule(id), Some(bed_rule));
+        let celestial = biome_registry::celestial_attributes(id).unwrap();
+        assert_eq!(celestial.sun_angle, Some(180.0));
+        assert_eq!(celestial.moon_angle, Some(40.0));
+        assert_eq!(
+            celestial.moon_phase,
+            Some(pumpkin_data::environment_attribute::MoonPhase::FullMoon)
+        );
         assert_eq!(
             replacement.boolean_attributes,
             &[(pumpkin_data::environment_attribute::EnvironmentAttribute::GameplayRespawnAnchorWorks, false)],
         );
         let untouched = biome_registry::by_name("example:other").unwrap();
         assert_eq!(biome_registry::bed_rule(untouched.id), None);
+        assert!(biome_registry::celestial_attributes(untouched.id).is_none());
         assert_eq!(
             untouched.boolean_attributes,
             Biome::THE_VOID.boolean_attributes

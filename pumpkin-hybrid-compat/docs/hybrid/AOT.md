@@ -1265,7 +1265,15 @@ El lector admite las distancias de inicio y fin de la niebla submarina como valo
 
 Se copiaron intactas las definiciones `hadal_zone` y `level_7.7` de Aria Backrooms 1.1.0 a dos dimensiones planas de ensayo. La cámara del cliente estaba sumergida. El sondeo leyó el atributo recibido y calculó la distancia con el renderizador de niebla de Minecraft, compensando el factor de visión acuática del jugador. Fabric y Pumpkin coincidieron en 16 bloques y negro `#000000` en `hadal_zone`, y 96 bloques y azul `#3D57D5` en `level_7.7`. Coincidieron también al reabrir los mundos. Pumpkin reutilizó SimpleJoinMessages desde caché con `PATH` vacío y sin JVM. [JAR y hash](../../worldgen-artifacts.lock)
 
-El análisis del JAR íntegro llega a `minecraft:visual/moon_angle` en `level_0.1.json`. El brillo de estrellas, el factor de luz del cielo y el tinte de luz se comprobaron en el lector. Su representación visual requiere una prueba de cliente.
+El brillo de estrellas, el factor de luz del cielo y el tinte de luz se comprobaron en el lector. Su representación visual requiere una prueba de cliente.
+
+### Ángulos solares y lunares por bioma
+
+El lector conserva los ángulos del sol y la luna y la fase lunar declarados en el JAR. Acepta valores directos y capas `override`. El cliente recibe la definición original y evalúa los atributos del cielo. El motor aislado consulta primero el bioma para los ángulos posicionales y el brillo lunar. Cuando falta un valor, usa el de la dimensión. [Parche del host aislado](experiments/fabric-biome-celestial-attributes.patch)
+
+Se extrajeron los atributos originales de `level_0.1` y `the_torment` de Aria Backrooms 1.1.0 y se probaron en dimensiones planas. El cliente Java 26.3 leyó los mismos valores en el sondeo que usa el renderizador del cielo en Fabric y Pumpkin. En `level_0.1` midió 180° para el sol y para la luna. En `the_torment` midió 180° para el sol y 40° para la luna, con fase de luna llena. A mediodía, los sensores solares dieron potencia 0 en ambos biomas. El bioma de control sin esos atributos dio 15 en Fabric y 14 en Pumpkin. Todas las medidas se repitieron al reabrir los mundos. Pumpkin reutilizó SimpleJoinMessages desde caché AOT con `PATH` vacío y sin JVM.
+
+El análisis del JAR íntegro supera los ángulos y se detiene en el campo `spawn_costs` de `level_0.7500bc.json`. Queda por probar la transición visual entre biomas y el efecto del brillo lunar sobre el comportamiento de las entidades. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 

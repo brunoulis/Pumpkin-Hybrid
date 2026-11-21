@@ -16,6 +16,9 @@ pub struct FabricBiome {
     pub mob_spawns: Option<MobSpawns>,
     pub bed_rule: Option<super::DimensionBedRule>,
     pub respawn_anchor_works: Option<bool>,
+    pub sun_angle: Option<f32>,
+    pub moon_angle: Option<f32>,
+    pub moon_phase: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -63,20 +66,22 @@ fn is_hex_color(value: &Value, digits: usize) -> bool {
         .is_some_and(|hex| hex.len() == digits && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-fn float_attribute(value: &Value) -> bool {
-    let value = match value.as_object() {
+fn override_value(value: &Value) -> Option<&Value> {
+    match value.as_object() {
         Some(layer)
             if layer.len() == 2
                 && layer.get("modifier").and_then(Value::as_str) == Some("override") =>
         {
             layer.get("argument")
         }
-        Some(_) => return false,
+        Some(_) => None,
         None => Some(value),
-    };
-    value
-        .and_then(Value::as_f64)
-        .is_some_and(|number| (number as f32).is_finite())
+    }
+}
+
+fn float_attribute(value: &Value) -> Option<f32> {
+    let number = override_value(value)?.as_f64()? as f32;
+    number.is_finite().then_some(number)
 }
 
 impl FabricBiome {
@@ -116,6 +121,10 @@ impl FabricBiome {
         let mut mob_spawns = None;
         let mut bed_rule = None;
         let mut respawn_anchor_works = None;
+        let mut sun_angle = None;
+        let mut moon_angle = None;
+        let mut moon_phase = None;
+        let unsupported = || "fuera del contrato de atributos de bioma".into();
         for (key, value) in decoded.attributes {
             match key.as_str() {
                 "minecraft:visual/sky_color"
@@ -135,9 +144,28 @@ impl FabricBiome {
                 | "minecraft:visual/water_fog_end_distance"
                 | "minecraft:visual/sky_light_factor"
                 | "minecraft:visual/star_brightness"
-                    if float_attribute(&value) =>
+                    if float_attribute(&value).is_some() =>
                 {
                     Ok(())
+                }
+                "minecraft:visual/sun_angle" => float_attribute(&value)
+                    .map(|angle| sun_angle = Some(angle))
+                    .ok_or_else(unsupported),
+                "minecraft:visual/moon_angle" => float_attribute(&value)
+                    .map(|angle| moon_angle = Some(angle))
+                    .ok_or_else(unsupported),
+                "minecraft:visual/moon_phase" => {
+                    match override_value(&value).and_then(Value::as_str) {
+                        Some(
+                            phase @ ("full_moon" | "waning_gibbous" | "third_quarter"
+                            | "waning_crescent" | "new_moon" | "waxing_crescent"
+                            | "first_quarter" | "waxing_gibbous"),
+                        ) => {
+                            moon_phase = Some(phase.to_owned());
+                            Ok(())
+                        }
+                        _ => Err(unsupported()),
+                    }
                 }
                 "minecraft:audio/background_music" => ambient.register_music(value),
                 "minecraft:audio/ambient_sounds" => ambient.register_sounds(value),
@@ -151,7 +179,7 @@ impl FabricBiome {
                 "minecraft:gameplay/respawn_anchor_works" => serde_json::from_value(value)
                     .map(|works| respawn_anchor_works = Some(works))
                     .map_err(Into::into),
-                _ => Err("fuera del contrato de atributos de bioma".into()),
+                _ => Err(unsupported()),
             }
             .map_err(|error| format!("attributes.{key}: {error}"))?;
         }
@@ -165,6 +193,9 @@ impl FabricBiome {
             mob_spawns,
             bed_rule,
             respawn_anchor_works,
+            sun_angle,
+            moon_angle,
+            moon_phase,
         })
     }
 }
@@ -173,6 +204,34 @@ impl FabricBiome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_biome_celestial_overrides() {
+        let mut definition = json!({
+            "temperature": 0.5, "downfall": 0.5, "has_precipitation": false,
+            "effects": {"water_color": "#000000"}, "features": [], "carvers": [],
+            "attributes": {
+                "minecraft:visual/sun_angle": 180,
+                "minecraft:visual/moon_angle": {"modifier": "override", "argument": 40},
+                "minecraft:visual/moon_phase": "full_moon"
+            }
+        });
+        let biome = FabricBiome::parse("example:dark".into(), definition.clone()).unwrap();
+        assert_eq!(biome.sun_angle, Some(180.0));
+        assert_eq!(biome.moon_angle, Some(40.0));
+        assert_eq!(biome.moon_phase.as_deref(), Some("full_moon"));
+        assert_eq!(biome.definition, definition);
+
+        definition["attributes"]["minecraft:visual/moon_phase"] = json!("unknown_moon");
+        let error = FabricBiome::parse("example:dark".into(), definition)
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("attributes.minecraft:visual/moon_phase")
+        );
+    }
 
     #[test]
     fn preserves_underwater_fog_and_other_visual_layers() {
