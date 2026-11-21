@@ -50,6 +50,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - Java 26.3 resuelve las siete piezas del Dunk y las seis del Deathrat con el ZIP nativo activado localmente. Las piezas del Dunk siguieron su teletransporte y desaparecieron al retirarlo. [Prueba de la proyección](AOT.md#proyección-de-las-piezas-de-filament)
 - Dos clientes nuevos descargaron el ZIP generado por el puerto Java y resolvieron las 13 piezas sin instalar el paquete a mano. La consulta del estado del servidor siguió funcionando en ese puerto. [Prueba de la descarga](AOT.md#entrega-del-paquete-por-el-puerto-java)
 - El adaptador reproduce `idle` y `walk` desde el blueprint. El cliente midió las mismas amplitudes de reposo y marcha del Dunk con la IA activa en Fabric y Pumpkin, y comprobó el movimiento en Pumpkin tras reiniciar con SimpleJoinMessages sin JVM. [Prueba de las animaciones](AOT.md#animaciones-de-entidades-desde-el-blueprint-de-filament)
+- La caja de interacción del Dunk cambió de tamaño con la escala y redirigió el golpe del cliente al mob en Fabric y Pumpkin. En Pumpkin se retiró junto al mob y un golpe tardío mantuvo la conexión. [Prueba de interacción](AOT.md#cajas-de-interacción-de-entidades-de-filament)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -60,7 +61,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Comparar las entidades auxiliares de interacción de Filament con Fabric 26.3 e incorporar su proyección y enrutamiento al mob de Pumpkin. Después quedan la colisión, las variantes durante la partida y los ítems de Filament señalados por el inventario.
+**Siguiente contrato de implementación.** Observar en Fabric 26.3 cómo BIL ajusta el slime invisible que actúa como colisionador del mob. Comparar su posición, tamaño y efecto sobre el movimiento del jugador antes de añadirlo a la proyección de Pumpkin. Después quedan las variantes durante la partida y los ítems de Filament señalados por el inventario.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 

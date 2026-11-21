@@ -1,0 +1,179 @@
+diff --git a/crates/pumpkin-core/src/net/java/play/attack.rs b/crates/pumpkin-core/src/net/java/play/attack.rs
+--- a/crates/pumpkin-core/src/net/java/play/attack.rs
++++ b/crates/pumpkin-core/src/net/java/play/attack.rs
+@@ -7,7 +7,6 @@
+             return;
+         }
+         player.update_last_action_time();
+-        let entity_id = attack.entity_id;
+         let player_entity = &player.get_entity();
+         let world = player_entity.world.load_full();
+
+@@ -16,7 +15,11 @@
+             return;
+         }
+
+-        if entity_id.0 == player.entity_id() {
++        let entity_id = world
++            .entity_tracker
++            .java_interaction_owner(player, attack.entity_id.0)
++            .unwrap_or(attack.entity_id.0);
++        if entity_id == player.entity_id() {
+             self.try_kick(&TextComponent::translate_cross(
+                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+@@ -25,17 +28,13 @@
+             return;
+         }
+
+-        let player_target = world.get_player_by_id(entity_id.0);
++        let player_target = world.get_player_by_id(entity_id);
+         let target: Option<Arc<dyn EntityBase>> = player_target
+             .as_ref()
+             .map(|p| Arc::clone(p) as Arc<dyn EntityBase>)
+-            .or_else(|| world.get_entity_by_id(entity_id.0));
++            .or_else(|| world.get_entity_by_id(entity_id));
+         let Some(target) = target else {
+-            self.try_kick(&TextComponent::translate_cross(
+-                translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+-                translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+-                [],
+-            ));
++            // A client attack can arrive after the target was removed or unpaired.
+             return;
+         };
+         if !player.can_interact_with_entity(target.as_ref(), 1.0) {
+diff --git a/crates/pumpkin-core/src/net/java/play/interact.rs b/crates/pumpkin-core/src/net/java/play/interact.rs
+--- a/crates/pumpkin-core/src/net/java/play/interact.rs
++++ b/crates/pumpkin-core/src/net/java/play/interact.rs
+@@ -27,18 +27,22 @@
+
+         // Resolve the target entity for the event
+         let world = player_entity.world.load_full();
+-        let player_target = world.get_player_by_id(entity_id.0);
++        let target_id = world
++            .entity_tracker
++            .java_interaction_owner(player, entity_id.0)
++            .unwrap_or(entity_id.0);
++        let player_target = world.get_player_by_id(target_id);
+         let target: Option<Arc<dyn EntityBase>> = player_target
+             .as_ref()
+             .map(|p| Arc::clone(p) as Arc<dyn EntityBase>)
+-            .or_else(|| world.get_entity_by_id(entity_id.0));
++            .or_else(|| world.get_entity_by_id(target_id));
+
+         if let Some(target) = target {
+             if !player.can_interact_with_entity(target.as_ref(), 1.0) {
+                 return;
+             }
+             if player.gamemode.load() == GameMode::Spectator {
+-                player.camera_target_id.store(Some(entity_id.0));
++                player.camera_target_id.store(Some(target_id));
+                 player.try_send_client_packet(&CSetCamera::new(entity_id));
+                 return;
+             }
+@@ -60,7 +64,7 @@
+                                 return;
+                             }
+
+-                            if entity_id.0 == player.entity_id() {
++                            if target_id == player.entity_id() {
+                                 self.try_kick(&TextComponent::translate_cross(translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED, translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED, []));
+                                 return;
+                             }
+@@ -90,7 +94,7 @@
+                             {
+                                 let mut at_event = crate::plugin::api::events::player::player_interact_at_entity::PlayerInteractAtEntityEvent::new(
+                                     player.clone(),
+-                                    entity_id.0,
++                                    target_id,
+                                     pos.x,
+                                     pos.y,
+                                     pos.z,
+diff --git a/crates/pumpkin-core/src/world/entity_tracker.rs b/crates/pumpkin-core/src/world/entity_tracker.rs
+--- a/crates/pumpkin-core/src/world/entity_tracker.rs
++++ b/crates/pumpkin-core/src/world/entity_tracker.rs
+@@ -78,6 +78,9 @@
+ /// Client-only entities paired and removed alongside an owning entity.
+ pub trait JavaEntityProjection: Send + Sync {
+     fn part_ids(&self) -> std::ops::Range<i32>;
++    fn interaction_id(&self) -> Option<i32> {
++        None
++    }
+     fn spawn(&self, owner: &Entity, client: &JavaClient);
+     fn sync(&self, owner: &Entity, tracked: &TrackedEntity, world: &World);
+ }
+@@ -1158,6 +1161,7 @@
+
+ pub struct EntityTracker {
+     pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
++    java_interactions: DashMap<i32, i32>,
+ }
+
+ impl Default for EntityTracker {
+@@ -1171,12 +1175,22 @@
+     pub fn new() -> Self {
+         Self {
+             entity_map: DashMap::new(),
++            java_interactions: DashMap::new(),
+         }
+     }
+
+     #[must_use]
+     pub fn get_tracked_entity(&self, entity_id: i32) -> Option<Arc<TrackedEntity>> {
+         self.entity_map.get(&entity_id).map(|r| r.value().clone())
++    }
++
++    /// Resolves a projected interaction ID only for viewers of its owning entity.
++    pub fn java_interaction_owner(&self, player: &Player, id: i32) -> Option<i32> {
++        let owner_id = *self.java_interactions.get(&id)?;
++        let tracked = self.entity_map.get(&owner_id)?;
++        tracked
++            .is_seen_by(&player.gameprofile.id)
++            .then_some(owner_id)
+     }
+
+     #[must_use]
+@@ -1219,6 +1233,12 @@
+             update_interval,
+             track_deltas,
+         ));
++        if let Some(id) = entity
++            .java_projection()
++            .and_then(|projection| projection.interaction_id())
++        {
++            self.java_interactions.insert(id, entity_id);
++        }
+         self.entity_map.insert(entity_id, tracked.clone());
+
+         let players = world.players.load();
+@@ -1237,9 +1257,7 @@
+
+     /// Vanilla `PlayerList.respawn` -> viewers drop the dead entity, then spawn it fresh.
+     pub fn respawn_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
+-        if let Some((_, tracked)) = self.entity_map.remove(&entity.get_entity().entity_id) {
+-            tracked.broadcast_removed(world);
+-        }
++        self.untrack_entity(entity.get_entity().entity_id, world);
+         self.add_entity(entity, world);
+     }
+
+@@ -1283,7 +1301,18 @@
+             }
+         }
+
++        self.untrack_entity(entity_id, world);
++    }
++
++    fn untrack_entity(&self, entity_id: i32, world: &World) {
+         if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
++            if let Some(id) = tracked
++                .entity
++                .java_projection()
++                .and_then(|projection| projection.interaction_id())
++            {
++                self.java_interactions.remove(&id);
++            }
+             tracked.broadcast_removed(world);
+         }
+     }

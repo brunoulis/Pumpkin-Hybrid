@@ -20,7 +20,7 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
     packet::CURRENT_MC_VERSION,
-    tracked_data::{display, entity, item_display},
+    tracked_data::{display, entity, interaction, item_display},
 };
 use pumpkin_hybrid_compat::{
     Result,
@@ -167,15 +167,18 @@ impl Playback {
 struct Anchor {
     position: Vector3<f64>,
     yaw: f32,
+    size: [f32; 2],
 }
 
 impl Anchor {
     fn of(owner: &Entity) -> Self {
         let mut position = owner.pos.load();
-        position.y += f64::from(owner.height());
+        let dimensions = owner.entity_dimension.load();
+        position.y += f64::from(dimensions.height);
         Self {
             position,
             yaw: owner.body_yaw.load(),
+            size: [dimensions.width, dimensions.height],
         }
     }
 }
@@ -190,7 +193,7 @@ pub(super) struct Projection {
 impl Projection {
     pub(super) fn new(model: Arc<DisplayModel>) -> Self {
         Self {
-            first_id: Entity::reserve_ids(model.part_count),
+            first_id: Entity::reserve_ids(model.part_count + 1),
             model,
             playback: Mutex::new(Playback::default()),
             last_sent: Mutex::new((None, None)),
@@ -210,6 +213,41 @@ impl Projection {
             .unwrap_or_else(PoisonError::into_inner)
             .frame
     }
+
+    fn display_ids(&self) -> Range<i32> {
+        self.first_id + 1..self.first_id + 1 + self.model.part_count
+    }
+
+    fn hitbox_metadata(&self, [width, height]: [f32; 2]) -> Result<CSetEntityMetadata> {
+        let id = VarInt(self.first_id);
+        let mut buffer = Vec::with_capacity(15);
+        Metadata::new(interaction::WIDTH, width).write(&mut buffer, &CURRENT_MC_VERSION)?;
+        Metadata::new(interaction::HEIGHT, height).write(&mut buffer, &CURRENT_MC_VERSION)?;
+        buffer.push(255);
+        Ok(CSetEntityMetadata::new(id, buffer.into_boxed_slice()))
+    }
+
+    fn spawn_interaction(&self, owner: &Entity, client: &JavaClient, size: [f32; 2]) -> Result<()> {
+        let metadata = self.hitbox_metadata(size)?;
+        let id = VarInt(self.first_id);
+        let uuid = Uuid::from_u128(owner.entity_uuid.as_u128() ^ u128::from(self.first_id as u32));
+        send(
+            client,
+            &CSpawnEntity::new(
+                id,
+                uuid,
+                VarInt(i32::from(EntityType::INTERACTION.id)),
+                owner.pos.load(),
+                0.0,
+                0.0,
+                0.0,
+                VarInt(0),
+                Vector3::default(),
+            ),
+        );
+        send(client, &metadata);
+        Ok(())
+    }
 }
 
 fn send(client: &JavaClient, packet: &impl ClientPacket) {
@@ -220,7 +258,11 @@ fn send(client: &JavaClient, packet: &impl ClientPacket) {
 
 impl JavaEntityProjection for Projection {
     fn part_ids(&self) -> Range<i32> {
-        self.first_id..self.first_id + self.model.part_count
+        self.first_id..self.display_ids().end
+    }
+
+    fn interaction_id(&self) -> Option<i32> {
+        Some(self.first_id)
     }
 
     fn spawn(&self, owner: &Entity, client: &JavaClient) {
@@ -228,9 +270,12 @@ impl JavaEntityProjection for Projection {
             return;
         }
         let anchor = Anchor::of(owner);
+        if let Err(error) = self.spawn_interaction(owner, client, anchor.size) {
+            eprintln!("Filament interaction metadata: {error}");
+        }
         let poses = self.model.pose(self.frame());
         for ((id, metadata), (pose, rest)) in self
-            .part_ids()
+            .display_ids()
             .zip(&self.model.metadata)
             .zip(poses.iter().zip(&self.model.rest))
         {
@@ -274,8 +319,24 @@ impl JavaEntityProjection for Projection {
             std::mem::replace(&mut *last, (Some(anchor), frame))
         };
         let is_java = |player: &pumpkin_core::entity::player::Player| matches!(player.client.as_ref(), ClientPlatform::Java(client) if client.version.load() == CURRENT_MC_VERSION);
+        if previous_anchor.is_none_or(|previous| previous.size != anchor.size)
+            && let Ok(packet) = self.hitbox_metadata(anchor.size)
+        {
+            tracked.send_to_tracking_players_filtered(&packet, world, is_java);
+        }
+        if previous_anchor.is_none_or(|previous| previous.position != anchor.position) {
+            let packet = CEntityPositionSync::new(
+                VarInt(self.first_id),
+                owner.pos.load(),
+                Vector3::default(),
+                0.0,
+                0.0,
+                false,
+            );
+            tracked.send_to_tracking_players_filtered(&packet, world, is_java);
+        }
         if previous_anchor != Some(anchor) {
-            for id in self.part_ids() {
+            for id in self.display_ids() {
                 let packet = CEntityPositionSync::new(
                     VarInt(id),
                     anchor.position,
@@ -290,7 +351,7 @@ impl JavaEntityProjection for Projection {
         if previous_frame != frame {
             let previous = self.model.pose(previous_frame);
             let next = self.model.pose(frame);
-            for (id, (old, pose)) in self.part_ids().zip(previous.iter().zip(next)) {
+            for (id, (old, pose)) in self.display_ids().zip(previous.iter().zip(next)) {
                 if old != pose
                     && let Ok(packet) = animation_metadata(id, *pose, self.model.height)
                 {

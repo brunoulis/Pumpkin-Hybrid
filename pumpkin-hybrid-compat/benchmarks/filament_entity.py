@@ -142,8 +142,6 @@ def inspect_animation(server, log, client, output, client_dir):
 
     cmd("forceload add -8 -8 24 24", r"Marked")
     cmd("fill -8 200 -8 24 200 24 minecraft:stone", r"Filled|blocks filled|Successfully filled")
-    # The stroll goal stops being eligible once the mob idles without a nearby player.
-    cmd("gamemode creative PumpkinBench", r"Creative")
     cmd('data merge entity @e[type=backrooms:basic_dunk,tag=filament_probe_basic_dunk,limit=1] {NoAI:0b}',
         r"Modified entity data")
     deadline = time.monotonic() + 66
@@ -162,7 +160,38 @@ def inspect_animation(server, log, client, output, client_dir):
     raise RuntimeError(f"Missing AI-driven walk cycle. Log: {output}")
 
 
-def inspect_projection(client_command, port, folder, phase, server, log, digest, verify_animation):
+def inspect_interaction(server, log, client, output, client_dir):
+    selector = "@e[type=backrooms:basic_dunk,tag=filament_probe_basic_dunk,limit=1]"
+    response(server, log, "setblock 9 200 11 minecraft:stone", r"Changed|already")
+    response(server, log, "tp PumpkinBench 9.5 201 11.5 180 0", r"Teleported")
+
+    def hitbox(action, size):
+        offset = output.stat().st_size
+        (client_dir / "game/flight.action").write_text(action)
+        wait_for(client, output, lambda text: "FILAMENT_HITBOX_END" in text, 10, offset)
+        text = output.read_bytes()[offset:].decode(errors="replace")
+        assert f"FILAMENT_HITBOX {size}" in text, output
+
+    response(server, log, f"attribute {selector} minecraft:scale base set 1.5", r"(?i)set.*base value|base value.*set")
+    time.sleep(.25)
+    hitbox("hitbox", "1.500 0.750")
+    response(server, log, f"attribute {selector} minecraft:scale base set 1", r"(?i)set.*base value|base value.*set")
+    time.sleep(.25)
+    hitbox("attack", "1.000 0.500")
+    until = time.monotonic() + 5
+    while True:
+        health = response(server, log, f"data get entity {selector} Health", r"entity data: ([\d.]+)f")[1]
+        if float(health) == 9.0:
+            print("hitbox 1.500 x 0.750 after scaling, 1.000 x 0.500 after restoring; owner health",
+                  health, flush=True)
+            return
+        if time.monotonic() >= until:
+            raise RuntimeError(f"Expected 9 health on the owning mob, got {health}. Log: {log}")
+        time.sleep(.1)
+
+
+def inspect_projection(client_command, port, folder, phase, server, log, digest,
+                       verify_animation, verify_interaction):
     client_dir = folder / f"client-{phase}"
     player = "PumpkinBench"
     def cmd(line, pattern):
@@ -205,20 +234,21 @@ def inspect_projection(client_command, port, folder, phase, server, log, digest,
             parts = {name: tuple(map(float, (x, y, z))) for name, x, y, z, baked in entries}
             if len(parts) != len(entries) or any(baked != "true" for *_, baked in entries):
                 raise RuntimeError(f"Duplicate or unbaked projection. Log: {output}")
-            return parts
+            return parts, "FILAMENT_ATTACK_TARGET_PRESENT" in text
 
-        def expect(groups):
+        def expect(groups, removed_hitbox=False):
             deadline = time.monotonic() + 15
             while True:
-                parts = sample()
+                parts, hitbox_present = sample()
                 expected = {key: pos for keys, pos in groups for key in keys}
-                if parts.keys() == expected.keys() and all(
+                if (not removed_hitbox or not hitbox_present) and parts.keys() == expected.keys() and all(
                     max(abs(axis - target) for axis, target in zip(parts[key], pos, strict=True)) < 0.02
                     for key, pos in expected.items()
                 ):
                     return
                 if time.monotonic() >= deadline:
-                    raise RuntimeError(f"Unexpected projection positions {parts}. Log: {output}")
+                    raise RuntimeError(f"Unexpected projection {parts}, attacked hitbox present: "
+                                       f"{hitbox_present}. Log: {output}")
                 time.sleep(.1)
 
         rat_at = (deathrat, (10.5, 201.375, 8.5))
@@ -229,14 +259,25 @@ def inspect_projection(client_command, port, folder, phase, server, log, digest,
             cmd("setblock 9 200 8 minecraft:stone", r"Changed|already")
             cmd(f"tp {dunk_selector} 9.5 201 8.5", r"Teleported")
             expect(((dunk, (9.5, 201.5, 8.5)), rat_at))
+            if verify_interaction or verify_animation:
+                # Spectators cannot attack and do not keep the stroll goal active.
+                cmd(f"gamemode creative {player}", r"Creative")
+            if verify_interaction:
+                inspect_interaction(server, log, client, output, client_dir)
             if verify_animation:
                 inspect_animation(server, log, client, output, client_dir)
             cmd(f"kill {dunk_selector}", r"Killed")
-            expect((rat_at,))
+            expect((rat_at,), removed_hitbox=verify_interaction)
+            if verify_interaction:
+                offset = output.stat().st_size
+                (client_dir / "game/flight.action").write_text("late-attack")
+                wait_for(client, output, lambda text: "FILAMENT_LATE_ATTACK_CONNECTED" in text, 10, offset)
+                cmd("list", r"PumpkinBench")
+                print(phase, "late attack after hitbox removal left the client connected", flush=True)
             print(phase, "Dunk parts follow movement and removal", flush=True)
 
 
-def exercise(launcher, host, folder, reference_pack, client_command, verify_animation):
+def exercise(launcher, host, folder, reference_pack, client_command, verify_animation, verify_interaction):
     port = free_port()
     command = [launcher, "run-content-aot", folder, host, str(port)]
     saved_uuids = {}
@@ -298,7 +339,8 @@ def exercise(launcher, host, folder, reference_pack, client_command, verify_anim
                 if phase == "cold":
                     cmd("setblock 8 201 12 minecraft:stone", r"Changed|already")
                     cmd("setworldspawn 8 202 12", r"Set .*spawn")
-                inspect_projection(client_command, port, folder, phase, server, log, digest, verify_animation)
+                inspect_projection(client_command, port, folder, phase, server, log, digest,
+                                   verify_animation, verify_interaction)
             cmd("save-all flush", r"Saved")
 
 
@@ -309,9 +351,10 @@ def main():
     for option in ("aria-jar", "plugin-jar", "reference-pack", "client-command"):
         parser.add_argument(f"--{option}", type=lambda path: Path(path).resolve())
     parser.add_argument("--animation", action="store_true", help="sample idle and AI-driven walk in the client")
+    parser.add_argument("--interaction", action="store_true", help="attack the projected interaction in the client")
     args = parser.parse_args()
-    if args.animation and args.client_command is None:
-        parser.error("--animation requires --client-command")
+    if (args.animation or args.interaction) and args.client_command is None:
+        parser.error("--animation and --interaction require --client-command")
     args.work.mkdir()
     source = artifact("worldgen-artifacts.lock", "aria-backrooms", args.aria_jar, args.work)
     plugin = artifact("content-artifacts.lock", "simple-join-messages", args.plugin_jar, args.work)
@@ -329,7 +372,8 @@ def main():
                 probe.writestr(path, original.read(path))
         probe.writestr("fabric.mod.json", '{"schemaVersion":1,"id":"entity_probe","version":"1.0"}')
     shutil.copy2(plugin, native / "plugins")
-    exercise(args.launcher, args.host, native, args.reference_pack, args.client_command, args.animation)
+    exercise(args.launcher, args.host, native, args.reference_pack, args.client_command,
+             args.animation, args.interaction)
 
 
 if __name__ == "__main__":

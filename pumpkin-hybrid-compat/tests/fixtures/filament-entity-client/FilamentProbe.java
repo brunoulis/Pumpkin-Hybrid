@@ -7,13 +7,17 @@ import java.nio.file.Path;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.Interaction;
 
 public final class FilamentProbe implements ClientModInitializer {
     private boolean ready;
     private int animationTicks;
+    private Integer attackedHitbox;
+    private int lateAttackTicks;
 
     @Override
     public void onInitializeClient() {
@@ -26,12 +30,33 @@ public final class FilamentProbe implements ClientModInitializer {
                 client.player.connection.send(new ServerboundPlayerLoadedPacket());
                 System.out.println("FILAMENT_CLIENT_READY");
             }
+            if (lateAttackTicks > 0 && --lateAttackTicks == 0) {
+                System.out.println("FILAMENT_LATE_ATTACK_CONNECTED");
+            }
 
             boolean snapshot = false;
             try {
                 if (Files.isRegularFile(action)) {
-                    if (Files.readString(action).equals("animation")) {
+                    String request = Files.readString(action);
+                    if (request.equals("animation")) {
                         animationTicks = 80;
+                    } else if (request.equals("attack") || request.equals("hitbox")) {
+                        for (var entity : client.level.entitiesForRendering()) {
+                            if (!(entity instanceof Interaction target)
+                                || target.distanceToSqr(9.5, 201, 8.5) > 0.01) continue;
+                            var bounds = target.getBoundingBox();
+                            System.out.printf(java.util.Locale.ROOT, "FILAMENT_HITBOX %.3f %.3f%n",
+                                bounds.getXsize(), bounds.getYsize());
+                            if (request.equals("attack")) {
+                                attackedHitbox = target.getId();
+                                client.gameMode.attack(client.player, target);
+                            }
+                            break;
+                        }
+                        System.out.println("FILAMENT_HITBOX_END");
+                    } else if (request.equals("late-attack") && attackedHitbox != null) {
+                        client.player.connection.send(new ServerboundAttackPacket(attackedHitbox));
+                        lateAttackTicks = 20;
                     } else {
                         snapshot = true;
                     }
@@ -60,7 +85,12 @@ public final class FilamentProbe implements ClientModInitializer {
                         id, pos.x, pos.z, pose.m31(), pose.m12());
                 }
             }
-            if (snapshot) System.out.println("FILAMENT_END");
+            if (snapshot) {
+                if (attackedHitbox != null && client.level.getEntity(attackedHitbox) != null) {
+                    System.out.println("FILAMENT_ATTACK_TARGET_PRESENT");
+                }
+                System.out.println("FILAMENT_END");
+            }
             if (animationTicks > 0 && --animationTicks == 0) {
                 System.out.println("FILAMENT_ANIMATION_END");
             }

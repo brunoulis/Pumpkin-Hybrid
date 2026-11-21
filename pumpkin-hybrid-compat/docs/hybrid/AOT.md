@@ -1533,6 +1533,12 @@ Fabric 26.3 con Aria Backrooms 1.1.0 íntegro y Pumpkin con un JAR de ensayo que
 
 El compilador admite interpolación lineal, escalonada y Catmull–Rom, escala uniforme y modos `once`, `hold` y `loop`. La equivalencia en cliente se ha medido para las dos pistas del Dunk. Las expresiones MoLang, los efectos, los retardos, la escala no uniforme y los cambios de variante durante la partida quedan pendientes. Si la pista activa queda fuera del contrato, el host emite un diagnóstico al cargarla y usa la pose de reposo.
 
+#### Cajas de interacción de entidades de Filament
+
+La proyección crea un `minecraft:interaction` en los pies de cada mob con modelo animado y sincroniza el ancho y alto desde las dimensiones que calcula Pumpkin. El seguimiento del mob controla el envío y la retirada de la caja. El parche resuelve el ID visible para los jugadores que siguen a su dueño y utiliza el manejo de ataques e interacciones del motor, incluida la comprobación de alcance. Los ataques Java 26.3 cuyo objetivo se acaba de retirar se descartan como en vanilla. [Parche del motor aislado](experiments/filament-entity-interaction.patch)
+
+En Fabric 26.3 con Aria Backrooms 1.1.0 íntegro y en Pumpkin con el JAR de ensayo, un cliente Java 26.3 midió 1 × 0,5 bloques, 1,5 × 0,75 al cambiar `minecraft:scale` y 1 × 0,5 al restaurarla. El golpe a la caja redujo la salud del Dunk de 10 a 9 en ambos servidores. En Pumpkin se comprobó tras reiniciar con `PATH` vacío y SimpleJoinMessages desde la caché AOT. El cliente vio desaparecer la caja y las siete piezas al retirar al Dunk y siguió conectado tras enviar un golpe tardío al ID de la caja. Quedan por probar la selección con la mira, el clic derecho y la cámara en modo espectador. La entidad auxiliar de colisión de BIL queda pendiente. [Prueba con `--interaction`](../../benchmarks/filament_entity.py) · [Sonda de cliente](../../tests/fixtures/filament-entity-client/FilamentProbe.java)
+
 Quedan las animaciones en juego, la selección de variantes y las entidades auxiliares de interacción y colisión.
 
 #### Estados de los 88 bloques de Aria Backrooms
