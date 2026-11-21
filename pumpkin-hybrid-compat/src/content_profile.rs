@@ -621,6 +621,12 @@ impl ContentProfile {
                         .chain(worldgen.dialogs.into_keys().map(|id| ("dialog", id)))
                         .chain(
                             worldgen
+                                .filament_blocks
+                                .into_values()
+                                .map(|block| ("block", block.id)),
+                        )
+                        .chain(
+                            worldgen
                                 .structure_sets
                                 .into_iter()
                                 .map(|set| ("structure_set", set.name)),

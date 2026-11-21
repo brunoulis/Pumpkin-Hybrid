@@ -7,6 +7,7 @@ use super::features::{
     FabricConfiguredFeature, FeatureDefinition, FeaturePredicate, PlacedDefinition, bounds,
     deserialize_int_provider,
 };
+use super::filament::FilamentBlock;
 use super::functions::{FunctionPack, parse_function};
 use super::jigsaw_resources::{FabricProcessorList, FabricTemplatePool};
 use super::jigsaw_structure::FabricStructure;
@@ -691,6 +692,8 @@ pub struct FabricWorldgen {
     pub damage_types: BTreeMap<String, FabricDamageType>,
     pub damage_type_tags: Vec<TagDefinition>,
     pub dialogs: BTreeMap<String, FabricDialog>,
+    /// Filament block definitions by resource path, the order Filament registers them in.
+    pub filament_blocks: BTreeMap<String, FilamentBlock>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
     pub structures: BTreeMap<String, FabricStructure>,
@@ -983,6 +986,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "damage_type/").is_some()
         || worldgen_resource_name(name, "tags/damage_type/").is_some()
         || worldgen_resource_name(name, "dialog/").is_some()
+        || worldgen_resource_name(name, "filament/block/").is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/carver/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -1179,6 +1183,14 @@ pub(crate) fn read_fabric_worldgen(
                 registry.insert(id, value);
                 continue 'entries;
             }
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "filament/block/") {
+            let block = FilamentBlock::parse(&read_resource(archive, &physical)?)
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result
+                .filament_blocks
+                .insert(format!("{namespace}:filament/block/{key}"), block);
+            continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "dialog/") {
             let dialog = FabricDialog::parse(namespace, &read_resource(archive, &physical)?)

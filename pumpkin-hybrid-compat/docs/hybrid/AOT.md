@@ -1395,6 +1395,26 @@ En la referencia con el JAR íntegro de Aria Backrooms, un cliente Fabric 26.3 s
 
 El contrato nativo requiere conservar los IDs de Filament en la simulación y el guardado, y proyectar los estados y componentes al protocolo Java para un cliente sin esos mods. Los números de la tabla son observaciones de este conjunto de JAR. La prueba nativa debe verificar la asignación con el conjunto instalado, tanto al enviar chunks como al actualizar bloques e inventario. Queda comprobar el paquete de recursos que aporta los modelos y texturas. [Versiones y hashes](../../worldgen-artifacts.lock)
 
+#### Bloques completos de Filament sin JVM
+
+El lector acepta `filament/block/` de Filament 1.8 con sus modelos, tipos de modelo, propiedades y los comportamientos `filament:horizontal_facing` y `filament:flammable`, y rechaza campos y comportamientos desconocidos. El host registra cada definición como bloque dinámico de Pumpkin con su dureza, resistencia, herramienta, luz, oclusión, colisión, etiquetas, tabla de botín, sonido y color de `block_base`. La orientación se coloca con la dirección opuesta a la del jugador y la inflamabilidad usa las probabilidades de fuego de Pumpkin. La resistencia negativa se limita a cero, como en `Properties::explosionResistance` de vanilla.
+
+El host reproduce la asignación de Polymer 0.18.7. Filament registra los bloques en orden de recurso y pide un estado vanilla por modelo. Los modelos iguales comparten estado y los estados sin modelo se muestran como `test_block[mode=fail]`. Filament copia cada documento en un `java.util.HashMap`, así que el orden de las peticiones dentro de un bloque es el de iteración de ese mapa y no el del JSON. El host replica `String.hashCode` y el orden de los cubos del mapa. El motor recibe la tabla de proyección tras cerrar el registro y la aplica a la paleta de los chunks, a las actualizaciones de uno o varios bloques y a los eventos de rotura y cepillado. La paleta global del cliente se dimensiona con los estados vanilla cuando todos los dinámicos tienen proyección. Los estados sin proyección, como los de mods instalados en el cliente, se envían sin cambios. [Parche del host aislado](experiments/fabric-filament-blocks.patch)
+
+El JAR de ensayo contiene los 47 bloques originales de Aria Backrooms 1.1.0 de tipo `full_block`, copiados byte a byte. [Artefacto fijado](../../worldgen-artifacts.lock) La referencia cargó el JAR con Fabric 26.3, Filament 1.8.12 y Polymer 0.18.7. En ambos servidores se colocaron `void_stone`, `level_5_window`, `level_0_carpet` y `level_0_light` orientado al norte, al oeste y al este. Un cliente Fabric 26.3 sin Filament ni Polymer leyó los estados recibidos.
+
+| Bloque del servidor | Estado recibido por el cliente, igual en Fabric y Pumpkin |
+| --- | --- |
+| `backrooms:void_stone` | 737, `note_block[instrument=basedrum,note=3,powered=false]` |
+| `backrooms:level_5_window` | 711, `note_block[instrument=harp,note=15,powered=false]` |
+| `backrooms:level_0_light[facing=north]` | 703, `note_block[instrument=harp,note=11,powered=false]` |
+| `backrooms:level_0_light[facing=west]` y `[facing=east]` | 704, `note_block[instrument=harp,note=12,powered=true]` |
+| `backrooms:level_0_carpet` | 702, `note_block[instrument=harp,note=11,powered=true]` |
+
+Los dos primeros coinciden con la observación anterior del JAR íntegro. Las comprobaciones de servidor por ID y propiedad pasaron antes de guardar y al reabrir el mismo mundo en los dos servidores. Pumpkin ejecutó SimpleJoinMessages con la caché nativa compilada y después reutilizada, con `PATH` vacío y sin `libjvm` ni `libjli`.
+
+Quedan los otros tipos de modelo de Polymer (enredaderas, hojas, barrotes, cadenas, faroles, trampillas y sensores), los ítems de bloque, `filament:area_execute`, y las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa. El inventario del JAR íntegro supera los bloques completos y se detiene en `data/backrooms/filament/block/bars.json` por `filament:area_execute`.
+
 ### Avances al pisar un bloque
 
 El disparador `minecraft:location` admite `minecraft:entity_properties` con un predicado `minecraft:stepping_on` sobre el bloque. El selector admite un ID, una lista de IDs o una etiqueta de bloques. El host verifica los IDs al cargar el avance. Durante el disparo consulta el bloque de apoyo del jugador cuando está en el suelo y el chunk está cargado. Una lista vacía nunca concede el avance. [Parche del host aislado](experiments/fabric-stepping-on-advancements.patch)

@@ -14,6 +14,7 @@ mod dialogs;
 mod dimensions;
 mod energy;
 mod fabric_command;
+mod filament_blocks;
 mod generator;
 mod jigsaw;
 mod jigsaw_structures;
@@ -591,6 +592,7 @@ async fn run() -> Result<()> {
     let mut time_resources = timelines::TimeResources::default();
     let mut damage_resources = damage_types::DamageResources::default();
     let mut dialog_jars = Vec::new();
+    let mut filament_jars = Vec::new();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -609,6 +611,9 @@ async fn run() -> Result<()> {
         damage_resources.add(&jar, worldgen.damage_types, worldgen.damage_type_tags)?;
         if !worldgen.dialogs.is_empty() {
             dialog_jars.push((jar.clone(), worldgen.dialogs));
+        }
+        if !worldgen.filament_blocks.is_empty() {
+            filament_jars.push((jar.clone(), worldgen.filament_blocks));
         }
         if !worldgen.commands.is_empty() {
             fabric_commands.push(jar.clone());
@@ -750,6 +755,8 @@ async fn run() -> Result<()> {
     if let Some(jar) = &mining_jar {
         mining_portals::register(jar)?;
     }
+    // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
+    let client_states = filament_blocks::register(filament_jars)?;
     Item::freeze_dynamic_registry();
     register_dynamic_block_entities(entities)?;
     registry_tags::install_blocks(block_tag_jars)?;
@@ -808,6 +815,9 @@ async fn run() -> Result<()> {
     }
     advancements::install(advancement_jars)?;
     Block::freeze_dynamic_registry();
+    if !client_states.is_empty() {
+        pumpkin_data::client_states::install(client_states)?;
+    }
     let _world_lock = serve::prepare_world(
         &config.basic,
         (!play).then_some(reload),

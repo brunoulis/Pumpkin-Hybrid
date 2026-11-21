@@ -17,6 +17,7 @@ mod density;
 mod dialogs;
 mod fabric;
 mod features;
+pub mod filament;
 mod functions;
 pub mod jigsaw_resources;
 pub mod jigsaw_structure;

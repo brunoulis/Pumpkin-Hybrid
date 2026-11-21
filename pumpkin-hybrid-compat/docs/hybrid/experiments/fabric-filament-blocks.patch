@@ -1,0 +1,245 @@
+diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src/block_registry.rs
+--- a/crates/pumpkin-data/src/block_registry.rs
++++ b/crates/pumpkin-data/src/block_registry.rs
+@@ -1427,6 +1427,31 @@
+         Ok(updated)
+     }
+
++    /// Makes `block_key` burn like a vanilla block passed to `FireBlock::setFlammable`.
++    pub fn set_flammable(
++        &mut self,
++        block_key: &str,
++        spread_chance: u8,
++        burn_chance: u8,
++    ) -> Result<&'static Block, BlockRegistrationError> {
++        let index = *self
++            .by_key
++            .get(block_key)
++            .ok_or_else(|| BlockRegistrationError::UnknownBlock(block_key.to_string()))?;
++        if self.frozen {
++            return Err(BlockRegistrationError::Frozen);
++        }
++        // The states are shared, only the `Block` itself is replaced.
++        let mut updated = Block::clone(self.blocks[index]);
++        updated.flammable = Some(crate::blocks::Flammable {
++            spread_chance,
++            burn_chance,
++        });
++        let updated: &'static Block = Box::leak(Box::new(updated));
++        self.blocks[index] = updated;
++        Ok(updated)
++    }
++
+     /// Sets how placing `block_key` chooses its property values. Repeating the same rules is fine,
+     /// other rules are [`BlockRegistrationError::PlacementRulesChanged`].
+     pub fn set_placement_rules(
+@@ -1636,6 +1661,15 @@
+         item_id: u16,
+     ) -> Result<&'static Self, BlockRegistrationError> {
+         write_registry().link_item(block_key, item_id)
++    }
++
++    /// Sets the fire chances of a registered block, see [`DynamicBlockRegistry::set_flammable`].
++    pub fn set_dynamic_flammable(
++        block_key: &str,
++        spread_chance: u8,
++        burn_chance: u8,
++    ) -> Result<&'static Self, BlockRegistrationError> {
++        write_registry().set_flammable(block_key, spread_chance, burn_chance)
+     }
+
+     /// Sets the placement rules of a registered block, see
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -517,6 +517,8 @@
+ pub mod block_rotation;
+ #[cfg(feature = "block")]
+ pub mod block_state;
++#[cfg(feature = "block")]
++pub mod client_states;
+ #[cfg(feature = "block")]
+ mod blocks;
+
+diff --git a/crates/pumpkin-protocol/src/java/client/play/block_update.rs b/crates/pumpkin-protocol/src/java/client/play/block_update.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/block_update.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/block_update.rs
+@@ -37,7 +37,11 @@
+     ) -> Result<(), WritingError> {
+         let mut write = write;
+         write.write_block_pos(&self.location, version)?;
+-        write.write_var_int(&self.state_id)?;
++        // Registered states travel as the generated state clients know.
++        let state = u16::try_from(self.state_id.0).map_or(self.state_id.0, |state| {
++            i32::from(pumpkin_data::client_states::client_state(state))
++        });
++        write.write_var_int(&VarInt(state))?;
+
+         Ok(())
+     }
+diff --git a/crates/pumpkin-protocol/src/java/client/play/level_event.rs b/crates/pumpkin-protocol/src/java/client/play/level_event.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/level_event.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/level_event.rs
+@@ -56,7 +56,12 @@
+         let mut write = write;
+         write.write_i32_be(self.event)?;
+         write.write_block_pos(&self.location, version)?;
+-        write.write_i32_be(self.data)?;
++        // Block destroy and brush events carry a block state.
++        let data = match (self.event, u16::try_from(self.data)) {
++            (2001 | 3008, Ok(state)) => i32::from(pumpkin_data::client_states::client_state(state)),
++            _ => self.data,
++        };
++        write.write_i32_be(data)?;
+         write.write_bool(self.disable_relative_volume)?;
+
+         Ok(())
+diff --git a/crates/pumpkin-protocol/src/java/client/play/multi_block_update.rs b/crates/pumpkin-protocol/src/java/client/play/multi_block_update.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/multi_block_update.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/multi_block_update.rs
+@@ -74,7 +74,7 @@
+
+             for (pos, state_id) in &self.updates {
+                 let local_pos = pack_local_chunk_section(pos) as u64;
+-                let raw_state_id = state_id.as_u16();
++                let raw_state_id = pumpkin_data::client_states::client_state(state_id.as_u16());
+                 let packed = (u64::from(raw_state_id) << 12) | (local_pos & 0xFFF);
+                 write.write_var_long(&VarLong(packed as i64))?;
+             }
+@@ -91,7 +91,7 @@
+                 let packed_pos = (rel_x << 12) | (rel_z << 8) | rel_y;
+                 write.write_i16_be(packed_pos as i16)?;
+
+-                let raw_state_id = state_id.as_u16();
++                let raw_state_id = pumpkin_data::client_states::client_state(state_id.as_u16());
+                 write.write_i16_be(raw_state_id as i16)?;
+             }
+         } else {
+@@ -106,7 +106,7 @@
+                 let packed_pos = (rel_x << 12) | (rel_z << 8) | rel_y;
+                 write.write_i16_be(packed_pos as i16)?;
+
+-                let raw_state_id = state_id.as_u16();
++                let raw_state_id = pumpkin_data::client_states::client_state(state_id.as_u16());
+                 write.write_var_int(&VarInt(i32::from(raw_state_id)))?;
+             }
+         }
+diff --git a/crates/pumpkin-world/src/chunk/palette.rs b/crates/pumpkin-world/src/chunk/palette.rs
+--- a/crates/pumpkin-world/src/chunk/palette.rs
++++ b/crates/pumpkin-world/src/chunk/palette.rs
+@@ -1,5 +1,6 @@
+ use std::{collections::HashMap, hash::Hash};
+
++use pumpkin_data::client_states::client_state;
+ use pumpkin_data::{
+     BlockState, BlockStateId,
+     block_properties::{has_random_ticks, is_air, is_liquid},
+@@ -838,7 +839,7 @@
+         match self {
+             Self::Homogeneous(registry_id) => NetworkSerialization {
+                 bits_per_entry: 0,
+-                palette: NetworkPalette::Single(registry_id.as_u16()),
++                palette: NetworkPalette::Single(client_state(registry_id.as_u16())),
+                 packed_data: Box::new([]),
+             },
+             Self::Heterogeneous(data) => {
+@@ -856,7 +857,7 @@
+                                 let y = (current_idx + i) / (Self::SIZE * Self::SIZE);
+                                 let z = ((current_idx + i) / Self::SIZE) % Self::SIZE;
+                                 let x = (current_idx + i) % Self::SIZE;
+-                                let value = data.get(x, y, z).as_u16();
++                                let value = client_state(data.get(x, y, z).as_u16());
+                                 debug_assert!((1u32 << bits_per_entry) > u32::from(value));
+                                 acc |= (value as u64) << (bits_per_entry as u64 * i as u64);
+                             }
+@@ -877,7 +878,7 @@
+                     NetworkSerialization {
+                         bits_per_entry,
+                         palette: NetworkPalette::Indirect(
+-                            palette.iter().map(|v| v.as_u16()).collect(),
++                            palette.iter().map(|v| client_state(v.as_u16())).collect(),
+                         ),
+                         packed_data: packed,
+                     }
+@@ -1318,7 +1319,7 @@
+
+ /// Bits per entry of the global block palette, covering the generated and registered block states.
+ pub(crate) fn block_network_max_bits() -> u8 {
+-    global_palette_bits(BlockStateId::total_count())
++    global_palette_bits(pumpkin_data::client_states::client_state_count())
+ }
+
+ /// Bits per entry of the global block palette for `state_count` block states.
+diff --git a/crates/pumpkin-data/src/client_states.rs b/crates/pumpkin-data/src/client_states.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/src/client_states.rs
+@@ -0,0 +1,68 @@
++//! Generated block states that clients see in place of registered ones.
++//!
++//! A server-side mod can register blocks that clients without the mod do not know. The host maps
++//! each of their states to a generated state once the block registry is closed, and every packet
++//! that carries a block state sends the mapped one. Registered states without a mapping, such as
++//! those of mods the client has installed, are sent unchanged.
++
++use std::sync::OnceLock;
++
++use crate::block_state::BlockStateId;
++
++/// Client state by registered state, indexed from the first registered state.
++static PROJECTION: OnceLock<Box<[u16]>> = OnceLock::new();
++/// Whether every registered state has a mapping, so clients only need the generated ones.
++static COMPLETE: OnceLock<bool> = OnceLock::new();
++
++/// Maps registered states (`server`) to generated states (`client`). Call it once, after
++/// [`crate::Block::freeze_dynamic_registry`].
++pub fn install(pairs: impl IntoIterator<Item = (u16, u16)>) -> Result<(), String> {
++    let vanilla = BlockStateId::STATE_COUNT;
++    let total = BlockStateId::total_count();
++    let registered = usize::try_from(total - u32::from(vanilla)).map_err(|e| e.to_string())?;
++    let mut table: Vec<u16> = (0..registered).map(|i| vanilla + i as u16).collect();
++    let mut mapped = vec![false; registered];
++    for (server, client) in pairs {
++        if server < vanilla || u32::from(server) >= total {
++            return Err(format!("state {server} is not a registered block state"));
++        }
++        if client >= vanilla {
++            return Err(format!("state {client} is not a generated block state"));
++        }
++        let index = usize::from(server - vanilla);
++        if mapped[index] {
++            return Err(format!("state {server} is mapped twice"));
++        }
++        mapped[index] = true;
++        table[index] = client;
++    }
++    PROJECTION
++        .set(table.into_boxed_slice())
++        .map_err(|_| "client states already installed".to_owned())?;
++    let _ = COMPLETE.set(mapped.iter().all(|&m| m));
++    Ok(())
++}
++
++/// The state id a client receives for `state`.
++#[inline]
++#[must_use]
++pub fn client_state(state: u16) -> u16 {
++    let Some(offset) = state.checked_sub(BlockStateId::STATE_COUNT) else {
++        return state;
++    };
++    PROJECTION
++        .get()
++        .and_then(|table| table.get(usize::from(offset)))
++        .copied()
++        .unwrap_or(state)
++}
++
++/// Number of block states the client knows, which sizes the global palette.
++#[must_use]
++pub fn client_state_count() -> u32 {
++    if COMPLETE.get().copied().unwrap_or(false) {
++        u32::from(BlockStateId::STATE_COUNT)
++    } else {
++        BlockStateId::total_count()
++    }
++}
