@@ -1,0 +1,544 @@
+//! Converts the default pose's geometry and textures into Java resource-pack assets.
+
+use super::{filament_entity::FilamentModel, read_resource_with_limit, tags::valid_resource_id};
+use crate::{Result, jar_reader::JarReader};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::Path,
+};
+use zip::{CompressionMethod::Deflated, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+const MAX_BLUEPRINT_BYTES: u64 = 32 * 1024 * 1024;
+
+#[derive(Default)]
+pub struct FilamentResourcePack {
+    assets: BTreeMap<String, Vec<u8>>,
+    models: BTreeSet<String>,
+}
+
+impl FilamentResourcePack {
+    /// Bakes a referenced Animated Java blueprint once per pack.
+    pub fn add(&mut self, id: &str, jar: &Path, resource: &FilamentModel) -> Result<()> {
+        if self.models.contains(id) {
+            return Ok(());
+        }
+        let (_, path) = id.split_once(':').ok_or("modelo sin namespace")?;
+        if !safe_path(path) {
+            return Err(format!("ruta de modelo de Filament inválida {path:?}").into());
+        }
+        let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
+        let bytes = read_resource_with_limit(&mut archive, &resource.entry, MAX_BLUEPRINT_BYTES)?;
+        let blueprint: Blueprint = serde_json::from_slice(&bytes)?;
+        let assets = blueprint.bake(path)?;
+        if let Some((name, _)) = assets.iter().find(|(name, bytes)| {
+            self.assets
+                .get(*name)
+                .is_some_and(|previous| previous != *bytes)
+        }) {
+            return Err(format!("recurso de Filament en conflicto {name}").into());
+        }
+        self.assets.extend(assets);
+        self.models.insert(id.to_owned());
+        Ok(())
+    }
+
+    /// Writes a deterministic Java 26.3 resource pack next to the instance config.
+    pub fn write(self, path: &Path) -> Result<()> {
+        if self.assets.is_empty() {
+            return Ok(());
+        }
+        let directory = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        {
+            let mut zip = ZipWriter::new(file.as_file_mut());
+            let options = SimpleFileOptions::default().compression_method(Deflated);
+            zip.start_file("pack.mcmeta", options)?;
+            zip.write_all(&serde_json::to_vec(&json!({
+                "pack": {"description": "Pumpkin Hybrid Filament", "min_format": [97, 1], "max_format": 97}
+            }))?)?;
+            for (name, bytes) in self.assets {
+                zip.start_file(name, options)?;
+                zip.write_all(&bytes)?;
+            }
+            zip.finish()?;
+        }
+        file.persist(path)?;
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct Blueprint {
+    meta: Meta,
+    resolution: Resolution,
+    textures: Vec<Texture>,
+    elements: Vec<Cube>,
+    groups: Vec<Group>,
+    outliner: Vec<Child>,
+    #[serde(default)]
+    variants: VariantList,
+}
+
+#[derive(Default, Deserialize)]
+struct VariantList {
+    #[serde(default)]
+    list: Vec<Variant>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Variant {
+    name: String,
+    #[serde(default, alias = "texture_map")]
+    texture_map: BTreeMap<String, String>,
+    #[serde(default)]
+    affected_bones: Vec<AffectedBone>,
+    #[serde(default)]
+    affected_bones_is_a_whitelist: bool,
+}
+
+#[derive(Deserialize)]
+struct AffectedBone {
+    value: String,
+}
+
+struct BakedVariant<'a> {
+    name: String,
+    replacements: BTreeMap<String, String>,
+    affected: BTreeSet<&'a str>,
+    whitelist: bool,
+}
+
+impl<'a> BakedVariant<'a> {
+    fn compile(
+        variant: &'a Variant,
+        textures: &BTreeMap<String, (String, String)>,
+    ) -> Result<Self> {
+        let name = variant.name.to_ascii_lowercase();
+        if !safe_path(&name) || name.contains('/') {
+            return Err(format!("nombre de variante inválido {name:?}").into());
+        }
+        let mut replacements = BTreeMap::new();
+        for (from, to) in &variant.texture_map {
+            let (slot, _) = textures
+                .get(from)
+                .ok_or_else(|| format!("textura de variante ausente {from}"))?;
+            let (_, location) = textures
+                .get(to)
+                .ok_or_else(|| format!("textura de variante ausente {to}"))?;
+            if replacements
+                .insert(slot.clone(), location.clone())
+                .is_some()
+            {
+                return Err(format!("textura de variante repetida {slot}").into());
+            }
+        }
+        Ok(Self {
+            name,
+            replacements,
+            affected: variant
+                .affected_bones
+                .iter()
+                .map(|bone| bone.value.as_str())
+                .collect(),
+            whitelist: variant.affected_bones_is_a_whitelist,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Meta {
+    format: String,
+    format_version: String,
+}
+
+#[derive(Deserialize)]
+struct Resolution {
+    width: u32,
+    height: u32,
+}
+
+#[derive(Deserialize)]
+struct Texture {
+    uuid: String,
+    id: TextureId,
+    name: String,
+    source: String,
+    width: u32,
+    height: u32,
+    #[serde(default = "one")]
+    frame_time: u32,
+}
+
+const fn one() -> u32 {
+    1
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TextureId {
+    String(String),
+    Number(u32),
+}
+
+impl TextureId {
+    fn as_key(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::String(key) => key.as_str().into(),
+            Self::Number(key) => key.to_string().into(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Cube {
+    uuid: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    from: [f32; 3],
+    #[serde(default)]
+    to: [f32; 3],
+    #[serde(default)]
+    origin: [f32; 3],
+    #[serde(default)]
+    rotation: [f32; 3],
+    #[serde(default)]
+    inflate: f32,
+    #[serde(default)]
+    shade: bool,
+    #[serde(default)]
+    light_emission: u8,
+    #[serde(default)]
+    faces: BTreeMap<String, Face>,
+}
+
+#[derive(Deserialize)]
+struct Face {
+    uv: [f32; 4],
+    texture: Option<TextureId>,
+    cullface: Option<String>,
+    #[serde(default)]
+    rotation: u16,
+    #[serde(default)]
+    tintindex: i32,
+}
+
+#[derive(Deserialize)]
+struct Group {
+    uuid: String,
+    name: String,
+    origin: [f32; 3],
+    #[serde(default)]
+    export: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Child {
+    Element(String),
+    Bone(Bone),
+}
+
+#[derive(Deserialize)]
+struct Bone {
+    uuid: String,
+    children: Vec<Child>,
+}
+
+fn safe_path(path: &str) -> bool {
+    valid_resource_id(path)
+        && !path.contains(':')
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn texture_name(name: &str) -> Result<String> {
+    let name = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    let name = name.trim_end_matches(".png");
+    if !safe_path(name) {
+        return Err(format!("nombre de textura de Filament inválido {name:?}").into());
+    }
+    Ok(name.to_owned())
+}
+
+impl Blueprint {
+    fn bake(&self, model: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+        let version: Vec<_> = self
+            .meta
+            .format_version
+            .split('.')
+            .map(str::parse::<u32>)
+            .collect::<std::result::Result<_, _>>()?;
+        if self.meta.format != "animated-java:format/blueprint"
+            || !matches!(version.as_slice(), [1, minor, patch] if *minor > 10 || *minor == 10 && *patch >= 1)
+            || self.resolution.width == 0
+            || self.resolution.height == 0
+        {
+            return Err(format!(
+                "formato o resolución de blueprint fuera del contrato ({})",
+                self.meta.format_version
+            )
+            .into());
+        }
+
+        let mut assets = BTreeMap::new();
+        let mut textures = BTreeMap::new();
+        for texture in &self.textures {
+            let name = texture_name(&texture.name)?;
+            let key = texture.id.as_key();
+            if key.parse::<u32>().is_err() || texture.width == 0 || texture.height == 0 {
+                return Err(format!("metadatos de textura inválidos {name:?}").into());
+            }
+            let encoded = texture
+                .source
+                .strip_prefix("data:image/png;base64,")
+                .ok_or_else(|| format!("se esperaba una textura PNG embebida {name:?}"))?;
+            let png = BASE64_STANDARD.decode(encoded)?;
+            if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err(format!("textura PNG inválida {name:?}").into());
+            }
+            let path = format!("assets/bil/textures/item/{model}/{name}.png");
+            insert_asset(&mut assets, path.clone(), png)?;
+            if texture.height.is_multiple_of(texture.width) {
+                insert_asset(
+                    &mut assets,
+                    format!("{path}.mcmeta"),
+                    serde_json::to_vec(&json!({"animation": {"frametime": texture.frame_time}}))?,
+                )?;
+            }
+            let location = format!("bil:item/{model}/{name}");
+            for source in [texture.uuid.as_str(), key.as_ref()] {
+                if textures
+                    .insert(source.to_owned(), (key.to_string(), location.clone()))
+                    .is_some()
+                {
+                    return Err(format!("identificador de textura duplicado {source}").into());
+                }
+            }
+        }
+
+        let mut groups = BTreeMap::new();
+        for group in &self.groups {
+            if !safe_path(&group.uuid)
+                || group.uuid.contains('/')
+                || groups.insert(group.uuid.as_str(), group).is_some()
+            {
+                return Err(format!("ID de grupo inválido o duplicado {}", group.uuid).into());
+            }
+        }
+        let mut cubes = BTreeMap::new();
+        for element in &self.elements {
+            if cubes.insert(element.uuid.as_str(), element).is_some() {
+                return Err(format!("elemento duplicado {}", element.uuid).into());
+            }
+        }
+        let variants = self
+            .variants
+            .list
+            .iter()
+            .map(|variant| BakedVariant::compile(variant, &textures))
+            .collect::<Result<_>>()?;
+        let mut visit = Bake {
+            resolution: [self.resolution.width as f32, self.resolution.height as f32],
+            model,
+            textures,
+            variants,
+            groups,
+            cubes,
+            visited_groups: BTreeSet::new(),
+            visited_elements: BTreeSet::new(),
+            assets,
+        };
+        visit.visit(&self.outliner)?;
+        Ok(visit.assets)
+    }
+}
+
+fn insert_asset(
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    path: String,
+    bytes: Vec<u8>,
+) -> Result<()> {
+    if assets.insert(path.clone(), bytes).is_some() {
+        return Err(format!("recurso duplicado {path}").into());
+    }
+    Ok(())
+}
+
+struct Bake<'a> {
+    resolution: [f32; 2],
+    model: &'a str,
+    textures: BTreeMap<String, (String, String)>,
+    variants: Vec<BakedVariant<'a>>,
+    groups: BTreeMap<&'a str, &'a Group>,
+    cubes: BTreeMap<&'a str, &'a Cube>,
+    visited_groups: BTreeSet<&'a str>,
+    visited_elements: BTreeSet<&'a str>,
+    assets: BTreeMap<String, Vec<u8>>,
+}
+
+impl<'a> Bake<'a> {
+    fn visit(&mut self, nodes: &'a [Child]) -> Result<()> {
+        for entry in nodes {
+            let Child::Bone(node) = entry else {
+                continue;
+            };
+            let group = self
+                .groups
+                .get(node.uuid.as_str())
+                .ok_or_else(|| format!("grupo ausente {}", node.uuid))?;
+            if !self.visited_groups.insert(&node.uuid) {
+                return Err(format!("grupo repetido {}", node.uuid).into());
+            }
+            if group.export && group.name != "hitbox" {
+                self.bake_bone(node, group.origin)?;
+            }
+            self.visit(&node.children)?;
+        }
+        Ok(())
+    }
+
+    fn bake_bone(&mut self, node: &'a Bone, origin: [f32; 3]) -> Result<()> {
+        let mut cubes = Vec::new();
+        let mut low = [0.0f32; 3];
+        let mut high = [0.0f32; 3];
+        for child in &node.children {
+            let Child::Element(id) = child else {
+                continue;
+            };
+            let cube = self
+                .cubes
+                .get(id.as_str())
+                .ok_or_else(|| format!("elemento ausente {id}"))?;
+            if !self.visited_elements.insert(id) {
+                return Err(format!("elemento repetido {id}").into());
+            }
+            if cube.kind != "cube" {
+                continue;
+            }
+            let from = std::array::from_fn(|axis| cube.from[axis] - cube.inflate - origin[axis]);
+            let to = std::array::from_fn(|axis| cube.to[axis] + cube.inflate - origin[axis]);
+            for axis in 0..3 {
+                low[axis] = low[axis].min(from[axis]);
+                high[axis] = high[axis].max(to[axis]);
+            }
+            cubes.push((cube, from, to));
+        }
+        if cubes.is_empty() {
+            return Ok(());
+        }
+
+        let span = (0..3)
+            .map(|axis| high[axis] - low[axis])
+            .fold(0.0f32, f32::max);
+        let scale = (24.0 / span).min(1.0);
+        let mut textures = BTreeMap::new();
+        let mut elements = Vec::new();
+        for (cube, from, to) in cubes {
+            let mut faces = BTreeMap::new();
+            for (direction, face) in &cube.faces {
+                let Some(texture) = &face.texture else {
+                    continue;
+                };
+                let texture = texture.as_key();
+                let (key, location) = self
+                    .textures
+                    .get(texture.as_ref())
+                    .ok_or_else(|| format!("textura ausente {texture} en {}", cube.uuid))?;
+                textures.insert(key.as_str(), location.as_str());
+                let uv = std::array::from_fn::<_, 4, _>(|axis| {
+                    face.uv[axis] * 16.0 / self.resolution[axis % 2]
+                });
+                let mut json =
+                    json!({"texture": format!("#{key}"), "uv": uv, "tintindex": face.tintindex});
+                if face.rotation != 0 {
+                    json["rotation"] = json!(face.rotation);
+                }
+                if let Some(cull) = &face.cullface {
+                    json["cullface"] = json!(cull);
+                }
+                faces.insert(direction, json);
+            }
+            let coordinates = |local: [f32; 3]| local.map(|value| value * scale + 8.0);
+            let [x, y, z] = cube.rotation;
+            let local_origin = std::array::from_fn(|axis| cube.origin[axis] - origin[axis]);
+            let mut json = json!({
+                "from": coordinates(from), "to": coordinates(to), "faces": faces,
+                "rotation": {"x": x, "y": y, "z": z, "origin": coordinates(local_origin)}
+            });
+            if cube.shade {
+                json["shade"] = json!(true);
+            }
+            if cube.light_emission > 0 {
+                json["light_emission"] = json!(cube.light_emission);
+            }
+            elements.push(json);
+        }
+        let part = format!("{}_{}", self.model, node.uuid);
+        write_part(
+            &mut self.assets,
+            self.model,
+            &part,
+            &elements,
+            textures.clone(),
+        )?;
+        for variant in &self.variants {
+            if variant.affected.contains(node.uuid.as_str()) != variant.whitelist {
+                continue;
+            }
+            let mapped = textures
+                .iter()
+                .map(|(&slot, &base)| {
+                    (
+                        slot,
+                        variant.replacements.get(slot).map_or(base, String::as_str),
+                    )
+                })
+                .collect();
+            let part = format!("{part}_{}", variant.name);
+            write_part(&mut self.assets, self.model, &part, &elements, mapped)?;
+        }
+        Ok(())
+    }
+}
+
+fn write_part(
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    model: &str,
+    part: &str,
+    elements: &[serde_json::Value],
+    mut textures: BTreeMap<&str, &str>,
+) -> Result<()> {
+    if let Some((_, particle)) = textures.first_key_value() {
+        textures.insert("particle", *particle);
+    }
+    let location = format!("bil:item/{model}/{part}");
+    insert_asset(
+        assets,
+        format!("assets/bil/models/item/{model}/{part}.json"),
+        serde_json::to_vec(&json!({
+            "textures": textures, "elements": elements,
+            "display": {"head": {"rotation": [0, 180, 0]}}
+        }))?,
+    )?;
+    insert_asset(
+        assets,
+        format!("assets/bil/items/{model}_{part}.json"),
+        serde_json::to_vec(&json!({"model": {
+            "type": "minecraft:model", "model": location,
+            "tints": [{"type": "minecraft:dye", "default": 16777215}]
+        }}))?,
+    )?;
+    Ok(())
+}

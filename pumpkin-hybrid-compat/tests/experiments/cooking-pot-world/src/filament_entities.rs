@@ -19,7 +19,10 @@ use pumpkin_data::entity::{
 };
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_hybrid_compat::Result;
-use pumpkin_hybrid_compat::worldgen::filament_entity::{Category, FilamentEntity, Goal};
+use pumpkin_hybrid_compat::worldgen::filament_blueprint::FilamentResourcePack;
+use pumpkin_hybrid_compat::worldgen::filament_entity::{
+    Category, FilamentEntity, FilamentModel, Goal, ModelFormat,
+};
 use pumpkin_nbt::NbtCompound;
 use pumpkin_util::Difficulty;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -384,19 +387,29 @@ fn compile(declaration: FilamentEntity) -> Result<(EntityType, Arc<MobOptions>)>
     Ok((entity_type, options))
 }
 
-pub(super) fn install(jars: Vec<EntityJar>, models: &BTreeSet<String>) -> Result<()> {
+pub(super) fn install(
+    jars: Vec<EntityJar>,
+    models: &BTreeMap<String, (PathBuf, FilamentModel)>,
+) -> Result<FilamentResourcePack> {
+    let mut pack = FilamentResourcePack::default();
     let mut registrations = Vec::new();
     let mut factories = HashMap::<_, DynamicEntityFactory>::new();
     for (jar, entities) in jars {
         for (id, declaration) in entities {
             if let Some(animation) = &declaration.animation {
-                if !models.contains(&animation.model) {
+                let Some((model_jar, resource)) = models.get(&animation.model) else {
                     return Err(format!(
                         "{}: {id}: modelo {} ausente",
                         jar.display(),
                         animation.model
                     )
                     .into());
+                };
+                if resource.format == ModelFormat::AnimatedJavaBlueprint {
+                    pack.add(&animation.model, model_jar, resource)
+                        .map_err(|error| {
+                            format!("{}: {}: {error}", model_jar.display(), resource.entry)
+                        })?;
                 }
                 eprintln!(
                     "{}: {id}: proyección animada pendiente ({})",
@@ -416,5 +429,5 @@ pub(super) fn install(jars: Vec<EntityJar>, models: &BTreeSet<String>) -> Result
         install_dynamic_entity_types(registrations)?;
         install_dynamic_entity_factories(factories)?;
     }
-    Ok(())
+    Ok(pack)
 }

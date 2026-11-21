@@ -603,7 +603,7 @@ async fn run() -> Result<()> {
     let mut dialog_jars = Vec::new();
     let mut filament_jars = Vec::new();
     let mut filament_entity_jars = Vec::new();
-    let mut filament_models = std::collections::BTreeSet::new();
+    let mut filament_models = BTreeMap::new();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -629,7 +629,11 @@ async fn run() -> Result<()> {
         if !worldgen.filament_entities.is_empty() {
             filament_entity_jars.push((jar.clone(), worldgen.filament_entities));
         }
-        filament_models.extend(worldgen.filament_models.into_keys());
+        for (id, model) in worldgen.filament_models {
+            if filament_models.insert(id.clone(), (jar.clone(), model)).is_some() {
+                return Err(format!("{}: modelo de Filament duplicado {id}", jar.display()).into());
+            }
+        }
         if !worldgen.commands.is_empty() {
             fabric_commands.push(jar.clone());
         }
@@ -787,7 +791,7 @@ async fn run() -> Result<()> {
     }
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
     let filament = filament_blocks::register(filament_jars, &mut entities)?;
-    filament_entities::install(filament_entity_jars, &filament_models)?;
+    let filament_pack = filament_entities::install(filament_entity_jars, &filament_models)?;
     if !filament.items.is_empty() {
         pumpkin_data::client_items::install(filament.items)?;
     }
@@ -857,6 +861,7 @@ async fn run() -> Result<()> {
         (!play).then_some(reload),
         &dimensions.entries,
     )?;
+    filament_pack.write(Path::new("filament-resource-pack.zip"))?;
 
     let _ = rustls::crypto::ring::default_provider().install_default();
     pumpkin_core::init_logger(&config.advanced);

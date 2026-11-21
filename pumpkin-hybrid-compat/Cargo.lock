@@ -2609,6 +2609,7 @@ dependencies = [
 name = "pumpkin-hybrid-compat"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cafebabe",
  "cranelift-codegen",
  "cranelift-frontend",
