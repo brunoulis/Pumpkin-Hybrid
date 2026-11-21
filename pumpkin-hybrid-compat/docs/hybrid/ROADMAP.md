@@ -43,7 +43,8 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - La variante `on_shelf` mostró el mismo modelo y transformación en Fabric y Pumpkin, también tras reiniciar. [Prueba del modo sobre estante](AOT.md#modo-de-presentación-sobre-estante)
 - El lector de Filament interpreta las cajas de `vending_machine.json` y calcula una huella para cada orientación. [Pruebas de geometría](AOT.md#huella-de-las-decoraciones-de-varios-bloques)
 - El adaptador de Filament usa la escritura conjunta. Con la huella original y el contenedor básico, la máquina funciona en Pumpkin con un inventario persistente desde ambos bloques, rotura conjunta y recuperación de agua. [Prueba de la decoración](AOT.md#decoraciones-de-varios-bloques-en-pumpkin)
-- La definición original de la máquina activa la ira de piglins y recibe objetos de una tolva en Fabric y Pumpkin. La lectura del JAR íntegro llega a la primera definición de entidad de Filament. [Prueba con el contenedor original](AOT.md#configuración-original-del-contenedor-de-filament)
+- La definición original de la máquina activa la ira de piglins y recibe objetos de una tolva en Fabric y Pumpkin. [Prueba con el contenedor original](AOT.md#configuración-original-del-contenedor-de-filament)
+- El lector descubre las 37 entidades y los 29 modelos de Aria Backrooms. La referencia de Fabric conserva los atributos y la proyección de `basic_dunk` tras reiniciar. El análisis del JAR completo llega a `blue_almond_water.json`. [Pruebas del inventario](AOT.md#entidades-y-recursos-de-animación-de-filament)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -54,7 +55,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Leer las definiciones de entidad que Filament incluye en el JAR. Empezar con `basic_dunk` para comprobar el identificador, los atributos, la presentación `block_display` y la persistencia frente a Fabric. Aria Backrooms contiene 37 definiciones de entidad.
+**Siguiente contrato de implementación.** Conectar el registro de entidades de Filament al motor aislado. Usar el ID de la definición para invocar y recuperar un Dunk con sus atributos originales. Compilar la presentación de su modelo y contrastar la proyección y la persistencia con Fabric. El inventario también señala los ítems de Filament como contrato pendiente.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 

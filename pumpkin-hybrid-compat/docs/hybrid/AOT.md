@@ -1487,7 +1487,15 @@ Se extrajo `vending_machine.json` sin modificar ni un byte. En Fabric 26.3 y Pum
 
 Tras reiniciar, ambas partes abrieron el mismo inventario de 54 ranuras y conservaron los 11 diamantes de la ranura 53. Romper la parte superior retiró ambos bloques. Pumpkin reutilizó el módulo nativo de SimpleJoinMessages con `PATH` vacío. El ensayo comprobó la ausencia de `libjvm` y `libjli` en los dos arranques.
 
-La inspección del JAR íntegro alcanza `data/backrooms/filament/entity/basic_dunk.json`, la primera definición de entidad de Filament que señala el inventario. Quedan los contenedores con `purge` o `can_pickup` activados, las animaciones y el formato de texto de Filament.
+Quedan los contenedores con `purge` o `can_pickup` activados, las animaciones y el formato de texto de Filament.
+
+#### Entidades y recursos de animación de Filament
+
+El lector de JAR recoge las entidades por su ID declarativo. Conserva el tipo visible, las dimensiones, los atributos, la categoría, las metas, los sonidos y las referencias de animación. Indexa los archivos de modelo por namespace y nombre base, y conserva la entrada física del JAR seleccionada por el overlay. El inventario detecta definiciones duplicadas. Un JAR de ensayo con los recursos originales permitió inventariar las 37 entidades y 29 modelos. Las 32 declaraciones de animación apuntaron a un modelo presente.
+
+En Fabric 26.3, el JAR íntegro registró `backrooms:basic_dunk`. Un cliente comprobó que, al volver a abrir el mundo, la entidad conservó 10 puntos de salud, alcance de seguimiento 25, velocidad 0,2 y daño de ataque 5. Antes y después del reinicio, el cliente recibió el mismo `block_display`, siete `item_display` con los mismos identificadores de modelo, una entidad `interaction` y un slime invisible.
+
+El host de Pumpkin señala explícitamente que el registro y la ejecución de estas entidades están pendientes. El inventario del JAR completo avanza a `data/backrooms/filament/item/blue_almond_water.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 #### Estados de los 88 bloques de Aria Backrooms
 

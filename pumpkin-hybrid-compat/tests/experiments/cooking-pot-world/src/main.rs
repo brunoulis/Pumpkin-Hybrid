@@ -623,6 +623,13 @@ async fn run() -> Result<()> {
         if !worldgen.filament_blocks.is_empty() {
             filament_jars.push((jar.clone(), worldgen.filament_blocks));
         }
+        if let Some(id) = worldgen.filament_entities.keys().next() {
+            return Err(format!(
+                "{}: el host aún no puede registrar la entidad Filament {id}",
+                jar.display()
+            )
+            .into());
+        }
         if !worldgen.commands.is_empty() {
             fabric_commands.push(jar.clone());
         }
