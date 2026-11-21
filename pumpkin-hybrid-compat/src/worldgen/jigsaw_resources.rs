@@ -50,7 +50,27 @@ pub enum FabricProcessor {
         #[serde(rename = "name")]
         _name: Option<String>,
     },
+    #[serde(rename = "minecraft:gravity")]
+    Gravity {
+        #[serde(default = "world_surface_wg")]
+        heightmap: String,
+        #[serde(default)]
+        offset: i32,
+    },
 }
+
+fn world_surface_wg() -> String {
+    "WORLD_SURFACE_WG".into()
+}
+
+const HEIGHTMAPS: [&str; 6] = [
+    "WORLD_SURFACE_WG",
+    "WORLD_SURFACE",
+    "OCEAN_FLOOR_WG",
+    "OCEAN_FLOOR",
+    "MOTION_BLOCKING",
+    "MOTION_BLOCKING_NO_LEAVES",
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,14 +98,28 @@ pub enum ProcessorPredicate {
     BlockMatch { block: String },
     #[serde(rename = "minecraft:random_block_match")]
     RandomBlockMatch { block: String, probability: f32 },
+    #[serde(rename = "minecraft:height_match")]
+    HeightMatch {
+        min_inclusive: i32,
+        max_inclusive: i32,
+    },
 }
 
 impl FabricProcessorList {
     pub(super) fn validate(&mut self) -> Result<()> {
-        for FabricProcessor::Rule { rules, .. } in &mut self.processors {
-            for rule in rules {
-                rule.input_predicate.validate()?;
-                rule.location_predicate.validate()?;
+        for processor in &mut self.processors {
+            match processor {
+                FabricProcessor::Rule { rules, .. } => {
+                    for rule in rules {
+                        rule.input_predicate.validate()?;
+                        rule.location_predicate.validate()?;
+                    }
+                }
+                FabricProcessor::Gravity { heightmap, .. } => {
+                    if !HEIGHTMAPS.contains(&heightmap.as_str()) {
+                        return Err(format!("gravity: heightmap {heightmap} desconocido").into());
+                    }
+                }
             }
         }
         Ok(())
@@ -95,7 +129,7 @@ impl FabricProcessorList {
 impl ProcessorPredicate {
     fn validate(&mut self) -> Result<()> {
         match self {
-            Self::AlwaysTrue {} => {}
+            Self::AlwaysTrue {} | Self::HeightMatch { .. } => {}
             Self::BlockMatch { block } => *block = resource_id(block)?,
             Self::RandomBlockMatch { block, probability } => {
                 if !(0.0..=1.0).contains(probability) {
@@ -198,6 +232,30 @@ impl FabricTemplatePool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_gravity_and_height_match_from_aria_level_7_7() {
+        let mut list = serde_json::from_value::<FabricProcessorList>(json!([
+            {"processor_type":"minecraft:gravity","heightmap":"OCEAN_FLOOR","offset":0},
+            {"processor_type":"minecraft:gravity"},
+            {"processor_type":"minecraft:rule","rules":[{
+                "location_predicate":{"predicate_type":"minecraft:always_true"},
+                "input_predicate":{"predicate_type":"minecraft:height_match","min_inclusive":1000,"max_inclusive":1088},
+                "output_state":"minecraft:air"
+            }]}
+        ]))
+        .unwrap();
+        list.validate().unwrap();
+        assert!(matches!(
+            &list.processors[1],
+            FabricProcessor::Gravity { heightmap, offset: 0 } if heightmap == "WORLD_SURFACE_WG"
+        ));
+        let mut bad = serde_json::from_value::<FabricProcessorList>(
+            json!([{"processor_type":"minecraft:gravity","heightmap":"SURFACE"}]),
+        )
+        .unwrap();
+        assert!(bad.validate().is_err());
+    }
 
     #[test]
     fn reads_inline_processor_lists_in_both_fabric_forms() {

@@ -22,7 +22,7 @@ use pumpkin_world::generation::structure::{
     },
     template::{
         StructureProcessor, all_template_names,
-        processor::{PosRuleTest, ProcessorRule, RuleTest},
+        processor::{HeightmapType, PosRuleTest, ProcessorRule, RuleTest},
     },
 };
 
@@ -48,20 +48,34 @@ fn compile_processors(definition: FabricProcessorList) -> Result<Arc<[StructureP
     definition
         .processors
         .into_iter()
-        .map(|FabricProcessor::Rule { rules, .. }| {
-            let rules = rules
-                .into_iter()
-                .map(|rule| {
-                    Ok(ProcessorRule {
-                        input_predicate: predicate(rule.input_predicate)?,
-                        location_predicate: predicate(rule.location_predicate)?,
-                        position_predicate: PosRuleTest::AlwaysTrue,
-                        output_state: super::material::block_state(rule.output_state)?,
-                        block_entity_modifier: None,
+        .map(|processor| match processor {
+            FabricProcessor::Rule { rules, .. } => {
+                let rules = rules
+                    .into_iter()
+                    .map(|rule| {
+                        Ok(ProcessorRule {
+                            input_predicate: predicate(rule.input_predicate)?,
+                            location_predicate: predicate(rule.location_predicate)?,
+                            position_predicate: PosRuleTest::AlwaysTrue,
+                            output_state: super::material::block_state(rule.output_state)?,
+                            block_entity_modifier: None,
+                        })
                     })
-                })
-                .collect::<Result<_>>()?;
-            Ok(StructureProcessor::Rule(rules))
+                    .collect::<Result<_>>()?;
+                Ok(StructureProcessor::Rule(rules))
+            }
+            FabricProcessor::Gravity { heightmap, offset } => Ok(StructureProcessor::Gravity {
+                heightmap: match heightmap.as_str() {
+                    "WORLD_SURFACE" => HeightmapType::WorldSurface,
+                    "OCEAN_FLOOR_WG" => HeightmapType::OceanFloorWg,
+                    "OCEAN_FLOOR" => HeightmapType::OceanFloor,
+                    "MOTION_BLOCKING" => HeightmapType::MotionBlocking,
+                    "MOTION_BLOCKING_NO_LEAVES" => HeightmapType::MotionBlockingNoLeaves,
+                    // The reader rejects any other name.
+                    _ => HeightmapType::WorldSurfaceWg,
+                },
+                offset,
+            }),
         })
         .collect::<Result<Arc<[_]>>>()
 }
@@ -78,6 +92,13 @@ fn predicate(definition: ProcessorPredicate) -> Result<RuleTest> {
         ProcessorPredicate::RandomBlockMatch { block, probability } => RuleTest::RandomBlockMatch {
             block: block_id(&block)?,
             probability,
+        },
+        ProcessorPredicate::HeightMatch {
+            min_inclusive,
+            max_inclusive,
+        } => RuleTest::HeightMatch {
+            min_inclusive,
+            max_inclusive,
         },
     })
 }

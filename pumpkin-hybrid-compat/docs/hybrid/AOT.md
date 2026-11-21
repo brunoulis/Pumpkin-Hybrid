@@ -1339,7 +1339,13 @@ Los elementos simples y de legado aceptan el ID de una lista registrada, una mat
 
 El control usó la lista vacía del pool `agoraphobia` y conservó un bloque de oro en cuatro posiciones. Los otros casos aplicaron dos reglas consecutivas, primero de oro a esmeralda y después de esmeralda a diamante. Fabric y Pumpkin devolvieron los mismos cuatro bloques de diamante para cada una de las tres formas de declarar la lista. Los estados y las posiciones se conservaron al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM.
 
-El inventario del JAR íntegro supera la lista inline vacía y se detiene en el procesador `minecraft:gravity` de `data/backrooms/worldgen/template_pool/level_7.7.json`. El pool también contiene reglas `height_match` que dependen de la altura resultante. [JAR y hash](../../worldgen-artifacts.lock)
+### Gravedad y altura en procesadores jigsaw
+
+El procesador `minecraft:gravity` coloca cada bloque sobre el mapa de alturas indicado, más el desplazamiento y su altura dentro de la plantilla. Sin `heightmap` se usa `WORLD_SURFACE_WG`. La regla `minecraft:height_match` compara la altura del bloque ya movido por los procesadores anteriores. Pumpkin procesa todos los bloques de la plantilla antes de colocar el primero, como vanilla, para que la gravedad lea el terreno sin las piezas nuevas. [Parche del host aislado](experiments/fabric-jigsaw-gravity.patch)
+
+Con semilla 881, una plantilla de oro y esmeralda se generó en cinco dimensiones con terreno en Y 23 y mar hasta Y 47. Con `OCEAN_FLOOR` las piezas bajaron del Y 42 al 24 bajo el agua. Con el mapa por defecto y desplazamiento 2 quedaron en Y 50 sobre el mar. Una regla `height_match` hasta Y 40 convirtió en diamante las piezas ya movidas. Sin gravedad, la regla de Y 40 a 50 convirtió las piezas en su altura original. La lista íntegra de `level_7.7` de Aria dejó las piezas en el fondo sin aplicar su regla de Y 1000 a 1088. Fabric y Pumpkin coincidieron en estados y coordenadas en los cinco casos, también al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM.
+
+El inventario del JAR íntegro supera ahora todos los pools jigsaw y se detiene en el atributo `minecraft:gameplay/sky_light_level` de `data/backrooms/dimension_type/level_7.8.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 
