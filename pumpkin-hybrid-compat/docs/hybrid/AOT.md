@@ -1525,6 +1525,14 @@ El host ofrece el ZIP generado durante la conexión Java 26.3. Forma la URL con 
 
 En dos arranques con SimpleJoinMessages sin JVM, dos clientes nuevos descargaron el mismo ZIP por HTTP y resolvieron los 13 modelos del Dunk y del Deathrat. El registro de descarga del cliente confirmó el puerto del juego, la ruta y el SHA-1. La prueba también comprobó la descarga exacta, `HEAD`, una ruta inexistente y una consulta de estado de Minecraft cuyo primer byte coincide con el de `GET`. Sin JAR de Filament, la consulta de estado siguió funcionando y el servidor dejó de ofrecer el ZIP de una ejecución anterior. [Prueba reproducible](../../benchmarks/filament_entity.py)
 
+#### Animaciones de entidades desde el blueprint de Filament
+
+El crate de compatibilidad lee los nombres de `idle_animation` y `walk_animation` de la declaración de entidad. Convierte las pistas numéricas del blueprint a poses a 20 Hz al cargar el JAR. El host elige la pista mediante el desplazamiento horizontal de la entidad, conserva su posición al alternar y envía los cambios de transformación por pieza al cliente Java. El adaptador usa los nombres y la jerarquía de cada blueprint.
+
+Fabric 26.3 con Aria Backrooms 1.1.0 íntegro y Pumpkin con un JAR de ensayo que conserva los recursos originales del Dunk y el Deathrat se probaron con la misma sonda Java 26.3. En ambos, la traslación vertical de la pieza del cuerpo llegó a −0,615 en reposo. Tras activar la IA, el Dunk se desplazó más de medio bloque y el componente `m12` de la pata delantera recorrió de −0,38268 a +0,38268. El suelo continuo y un jugador cercano en creativo mantienen al mob en condiciones de iniciar su objetivo de paseo. La prueba de Pumpkin midió las poses tras reiniciar con `PATH` vacío y SimpleJoinMessages desde la caché AOT. En ambos arranques, el cliente descargó el paquete y el servidor funcionó sin JVM. [Prueba con `--animation`](../../benchmarks/filament_entity.py) · [Sonda de cliente](../../tests/fixtures/filament-entity-client/FilamentProbe.java)
+
+El compilador admite interpolación lineal, escalonada y Catmull–Rom, escala uniforme y modos `once`, `hold` y `loop`. La equivalencia en cliente se ha medido para las dos pistas del Dunk. Las expresiones MoLang, los efectos, los retardos, la escala no uniforme y los cambios de variante durante la partida quedan pendientes. Si la pista activa queda fuera del contrato, el host emite un diagnóstico al cargarla y usa la pose de reposo.
+
 Quedan las animaciones en juego, la selección de variantes y las entidades auxiliares de interacción y colisión.
 
 #### Estados de los 88 bloques de Aria Backrooms

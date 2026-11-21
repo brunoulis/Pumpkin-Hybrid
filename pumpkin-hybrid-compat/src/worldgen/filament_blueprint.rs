@@ -1,5 +1,6 @@
 //! Converts the default pose's geometry and textures into Java resource-pack assets.
 
+use super::filament_animation::{AnimationClip, ClipSource, PartPose};
 use super::{filament_entity::FilamentModel, read_resource_with_limit, tags::valid_resource_id};
 use crate::{Result, jar_reader::JarReader};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -18,7 +19,7 @@ const MAX_BLUEPRINT_BYTES: u64 = 32 * 1024 * 1024;
 #[derive(Default)]
 pub struct FilamentResourcePack {
     assets: BTreeMap<String, Vec<u8>>,
-    models: BTreeMap<String, Arc<[BlueprintPart]>>,
+    models: BTreeMap<String, Arc<BlueprintModel>>,
 }
 
 impl FilamentResourcePack {
@@ -28,7 +29,7 @@ impl FilamentResourcePack {
         id: &str,
         jar: &Path,
         resource: &FilamentModel,
-    ) -> Result<Arc<[BlueprintPart]>> {
+    ) -> Result<Arc<BlueprintModel>> {
         if let Some(parts) = self.models.get(id) {
             return Ok(parts.clone());
         }
@@ -39,7 +40,7 @@ impl FilamentResourcePack {
         let mut archive = ZipArchive::new(JarReader::open(jar)?)?;
         let bytes = read_resource_with_limit(&mut archive, &resource.entry, MAX_BLUEPRINT_BYTES)?;
         let blueprint: Blueprint = serde_json::from_slice(&bytes)?;
-        let CompiledBlueprint { assets, parts } = blueprint.bake(path)?;
+        let (assets, model) = blueprint.bake(path)?;
         if let Some((name, _)) = assets.iter().find(|(name, bytes)| {
             self.assets
                 .get(*name)
@@ -48,7 +49,7 @@ impl FilamentResourcePack {
             return Err(format!("recurso de Filament en conflicto {name}").into());
         }
         self.assets.extend(assets);
-        let parts: Arc<[BlueprintPart]> = parts.into();
+        let parts = Arc::new(model);
         self.models.insert(id.to_owned(), parts.clone());
         Ok(parts)
     }
@@ -84,31 +85,52 @@ impl FilamentResourcePack {
 /// Item model and the assembled rest pose in Filament's model space.
 pub struct BlueprintPart {
     pub item_model: String,
+    pub pose: PartPose,
+}
+
+pub struct BlueprintModel {
+    pub parts: Vec<BlueprintPart>,
+    nodes: Vec<BlueprintNode>,
+    clips: Vec<serde_json::Value>,
+}
+
+impl BlueprintModel {
+    pub fn compile_clip(&self, name: &str) -> Result<AnimationClip> {
+        let source = self
+            .clips
+            .iter()
+            .find(|clip| clip.get("name").and_then(serde_json::Value::as_str) == Some(name))
+            .ok_or_else(|| format!("animación {name} ausente del blueprint"))?;
+        let clip: ClipSource = serde_json::from_value(source.clone())?;
+        clip.bake(&self.nodes, self.parts.len())
+            .map_err(|error| format!("animación {name}: {error}").into())
+    }
+}
+
+pub(super) struct BlueprintNode {
+    pub id: String,
+    pub parent: Option<usize>,
+    pub offset: [f32; 3],
+    pub rotation: [f32; 3],
+    pub part_scale: Option<f32>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RestPose {
     pub translation: [f32; 3],
-    /// Quaternion in protocol order (x, y, z, w).
     pub rotation: [f32; 4],
     pub scale: f32,
 }
 
-struct CompiledBlueprint {
-    assets: BTreeMap<String, Vec<u8>>,
-    parts: Vec<BlueprintPart>,
-}
-
-#[derive(Clone, Copy)]
-struct RestPose {
-    translation: [f32; 3],
-    rotation: [f32; 4],
-}
-
 impl RestPose {
     // BIL faces the root along the opposite model axis.
-    const ROOT: Self = Self {
+    pub(super) const ROOT: Self = Self {
         translation: [0.0; 3],
         rotation: [0.0, 1.0, 0.0, 0.0],
+        scale: 1.0,
     };
 
-    fn child(self, offset: [f32; 3], euler: [f32; 3]) -> Self {
+    pub(super) fn child(self, offset: [f32; 3], euler: [f32; 3]) -> Self {
         let [(sx, cx), (sy, cy), (sz, cz)] =
             euler.map(|degrees| (degrees.to_radians() * 0.5).sin_cos());
         // Blockbench applies Z, then Y, then X in its local transform.
@@ -120,15 +142,26 @@ impl RestPose {
         ];
         let [x, y, z, w] = self.rotation;
         let [i, j, k, r] = local;
-        let rotated = rotate(self.rotation, offset);
+        let rotated = rotate(self.rotation, offset.map(|value| value * self.scale));
         Self {
             translation: std::array::from_fn(|axis| self.translation[axis] + rotated[axis]),
+            scale: self.scale,
             rotation: [
                 w * i + x * r + y * k - z * j,
                 w * j - x * k + y * r + z * i,
                 w * k + x * j - y * i + z * r,
                 w * r - x * i - y * j - z * k,
             ],
+        }
+    }
+}
+
+impl RestPose {
+    pub(super) fn part(self, geometry_scale: f32) -> PartPose {
+        PartPose {
+            translation: self.translation,
+            rotation: self.rotation,
+            scale: self.scale * geometry_scale,
         }
     }
 }
@@ -154,6 +187,8 @@ struct Blueprint {
     outliner: Vec<Child>,
     #[serde(default)]
     variants: VariantList,
+    #[serde(default)]
+    animations: Vec<serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -345,7 +380,8 @@ fn texture_name(name: &str) -> Result<String> {
 }
 
 impl Blueprint {
-    fn bake(&self, model: &str) -> Result<CompiledBlueprint> {
+    fn bake(mut self, model: &str) -> Result<(BTreeMap<String, Vec<u8>>, BlueprintModel)> {
+        let clips = std::mem::take(&mut self.animations);
         let version: Vec<_> = self
             .meta
             .format_version
@@ -432,12 +468,17 @@ impl Blueprint {
             visited_elements: BTreeSet::new(),
             assets,
             parts: Vec::new(),
+            nodes: Vec::new(),
         };
-        visit.visit(&self.outliner, [0.0; 3], RestPose::ROOT)?;
-        Ok(CompiledBlueprint {
-            assets: visit.assets,
-            parts: visit.parts,
-        })
+        visit.visit(&self.outliner, [0.0; 3], RestPose::ROOT, None)?;
+        Ok((
+            visit.assets,
+            BlueprintModel {
+                parts: visit.parts,
+                nodes: visit.nodes,
+                clips,
+            },
+        ))
     }
 }
 
@@ -463,10 +504,17 @@ struct Bake<'a> {
     visited_elements: BTreeSet<&'a str>,
     assets: BTreeMap<String, Vec<u8>>,
     parts: Vec<BlueprintPart>,
+    nodes: Vec<BlueprintNode>,
 }
 
 impl<'a> Bake<'a> {
-    fn visit(&mut self, nodes: &'a [Child], origin: [f32; 3], parent: RestPose) -> Result<()> {
+    fn visit(
+        &mut self,
+        nodes: &'a [Child],
+        origin: [f32; 3],
+        parent: RestPose,
+        parent_index: Option<usize>,
+    ) -> Result<()> {
         for entry in nodes {
             let Child::Bone(node) = entry else {
                 continue;
@@ -481,10 +529,20 @@ impl<'a> Bake<'a> {
             }
             let offset = std::array::from_fn(|axis| (group.origin[axis] - origin[axis]) / 16.0);
             let rest = parent.child(offset, group.rotation);
+            let before = self.parts.len();
             if group.export && group.name != "hitbox" {
                 self.bake_bone(node, group.origin, rest)?;
             }
-            self.visit(&node.children, group.origin, rest)?;
+            let part_scale = self.parts.get(before).map(|part| part.pose.scale);
+            let index = self.nodes.len();
+            self.nodes.push(BlueprintNode {
+                id: node.uuid.clone(),
+                parent: parent_index,
+                offset,
+                rotation: group.rotation,
+                part_scale,
+            });
+            self.visit(&node.children, group.origin, rest, Some(index))?;
         }
         Ok(())
     }
@@ -568,9 +626,7 @@ impl<'a> Bake<'a> {
         let part = format!("{}_{}", self.model, node.uuid);
         self.parts.push(BlueprintPart {
             item_model: format!("bil:{}_{part}", self.model),
-            translation: rest.translation,
-            rotation: rest.rotation,
-            scale: scale.recip(),
+            pose: rest.part(scale.recip()),
         });
         write_part(
             &mut self.assets,

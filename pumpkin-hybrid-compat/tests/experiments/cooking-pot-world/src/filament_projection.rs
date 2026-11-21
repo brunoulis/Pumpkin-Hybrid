@@ -22,7 +22,13 @@ use pumpkin_data::{
     packet::CURRENT_MC_VERSION,
     tracked_data::{display, entity, item_display},
 };
-use pumpkin_hybrid_compat::{Result, worldgen::filament_blueprint::BlueprintPart};
+use pumpkin_hybrid_compat::{
+    Result,
+    worldgen::{
+        filament_animation::{AnimationClip, PartPose},
+        filament_blueprint::BlueprintPart,
+    },
+};
 use pumpkin_protocol::{
     ClientPacket,
     codec::{item_stack_seralizer::ItemStackSerializer, var_int::VarInt},
@@ -38,10 +44,17 @@ const INTERPOLATION_TICKS: i32 = 2;
 pub(super) struct DisplayModel {
     metadata: Vec<Box<[u8]>>,
     part_count: i32,
+    rest: Vec<PartPose>,
+    clips: [Option<AnimationClip>; 2],
+    height: f32,
 }
 
 impl DisplayModel {
-    pub(super) fn compile(parts: &[BlueprintPart], [width, height]: [f32; 2]) -> Result<Arc<Self>> {
+    pub(super) fn compile(
+        parts: &[BlueprintPart],
+        [width, height]: [f32; 2],
+        clips: [Option<AnimationClip>; 2],
+    ) -> Result<Arc<Self>> {
         let metadata = parts
             .iter()
             .map(|part| {
@@ -51,9 +64,6 @@ impl DisplayModel {
                 });
                 item.set_data_component(DyedColorImpl { rgb: -1 });
 
-                let [x, y, z] = part.translation;
-                let [qx, qy, qz, qw] = part.rotation;
-                let scale = part.scale;
                 let v = &CURRENT_MC_VERSION;
                 let mut buffer = Vec::new();
                 Metadata::new(entity::DATA_SHARED_FLAGS_ID, INVISIBLE).write(&mut buffer, v)?;
@@ -61,18 +71,7 @@ impl DisplayModel {
                     .write(&mut buffer, v)?;
                 Metadata::new(display::TELEPORT_DURATION, VarInt(INTERPOLATION_TICKS))
                     .write(&mut buffer, v)?;
-                Metadata::new(
-                    display::TRANSLATION,
-                    Vector3fSerializer(x, y - (height - 0.01), z),
-                )
-                .write(&mut buffer, v)?;
-                Metadata::new(display::SCALE, Vector3fSerializer(scale, scale, scale))
-                    .write(&mut buffer, v)?;
-                Metadata::new(
-                    display::LEFT_ROTATION,
-                    QuaternionfSerializer(qx, qy, qz, qw),
-                )
-                .write(&mut buffer, v)?;
+                write_pose(&mut buffer, part.pose, height)?;
                 Metadata::new(display::WIDTH, width * 2.0).write(&mut buffer, v)?;
                 Metadata::new(display::HEIGHT, -height - 1.0).write(&mut buffer, v)?;
                 Metadata::new(item_display::ITEM, ItemStackSerializer::from(item))
@@ -85,7 +84,82 @@ impl DisplayModel {
         Ok(Arc::new(Self {
             metadata,
             part_count: i32::try_from(parts.len())?,
+            rest: parts.iter().map(|part| part.pose).collect(),
+            clips,
+            height,
         }))
+    }
+    fn pose(&self, frame: Option<(usize, usize)>) -> &[PartPose] {
+        frame
+            .and_then(|(clip, tick)| self.clips[clip].as_ref()?.frame(tick))
+            .unwrap_or(&self.rest)
+    }
+}
+
+fn write_pose(buffer: &mut Vec<u8>, pose: PartPose, height: f32) -> Result<()> {
+    let [x, y, z] = pose.translation;
+    let [qx, qy, qz, qw] = pose.rotation;
+    let scale = pose.scale;
+    let version = &CURRENT_MC_VERSION;
+    Metadata::new(
+        display::TRANSLATION,
+        Vector3fSerializer(x, y - (height - 0.01), z),
+    )
+    .write(&mut *buffer, version)?;
+    Metadata::new(display::SCALE, Vector3fSerializer(scale, scale, scale))
+        .write(&mut *buffer, version)?;
+    Metadata::new(
+        display::LEFT_ROTATION,
+        QuaternionfSerializer(qx, qy, qz, qw),
+    )
+    .write(buffer, version)?;
+    Ok(())
+}
+
+fn animation_metadata(id: i32, pose: PartPose, height: f32) -> Result<CSetEntityMetadata> {
+    let mut buffer = Vec::with_capacity(50);
+    Metadata::new(
+        display::DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID,
+        VarInt(0),
+    )
+    .write(&mut buffer, &CURRENT_MC_VERSION)?;
+    write_pose(&mut buffer, pose, height)?;
+    buffer.push(255);
+    Ok(CSetEntityMetadata::new(
+        VarInt(id),
+        buffer.into_boxed_slice(),
+    ))
+}
+
+#[derive(Default)]
+struct Playback {
+    previous_position: Option<Vector3<f64>>,
+    walk_speed: f32,
+    ticks: [usize; 2],
+    frame: Option<(usize, usize)>,
+}
+
+impl Playback {
+    fn advance(&mut self, position: Vector3<f64>, clips: &[Option<AnimationClip>; 2]) {
+        let previous = self.previous_position.replace(position).unwrap_or(position);
+        let delta = position - previous;
+        let distance = delta.x.hypot(delta.z) as f32;
+        let target = (distance * 4.0).min(1.0);
+        self.walk_speed += (target - self.walk_speed) * 0.4;
+
+        let index = usize::from(self.walk_speed > 0.02);
+        let Some(clip) = &clips[index] else {
+            self.frame = None;
+            return;
+        };
+        let tick = self.ticks[index];
+        if clip.frame(tick).is_some() {
+            self.frame = Some((index, tick));
+            self.ticks[index] = tick.saturating_add(1);
+        } else {
+            self.frame = None;
+            self.ticks[index] = 0;
+        }
     }
 }
 
@@ -109,7 +183,8 @@ impl Anchor {
 pub(super) struct Projection {
     model: Arc<DisplayModel>,
     first_id: i32,
-    last_anchor: Mutex<Option<Anchor>>,
+    playback: Mutex<Playback>,
+    last_sent: Mutex<(Option<Anchor>, Option<(usize, usize)>)>,
 }
 
 impl Projection {
@@ -117,8 +192,23 @@ impl Projection {
         Self {
             first_id: Entity::reserve_ids(model.part_count),
             model,
-            last_anchor: Mutex::new(None),
+            playback: Mutex::new(Playback::default()),
+            last_sent: Mutex::new((None, None)),
         }
+    }
+
+    pub(super) fn advance(&self, owner: &Entity) {
+        self.playback
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .advance(owner.pos.load(), &self.model.clips);
+    }
+
+    fn frame(&self) -> Option<(usize, usize)> {
+        self.playback
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .frame
     }
 }
 
@@ -138,7 +228,12 @@ impl JavaEntityProjection for Projection {
             return;
         }
         let anchor = Anchor::of(owner);
-        for (id, metadata) in self.part_ids().zip(&self.model.metadata) {
+        let poses = self.model.pose(self.frame());
+        for ((id, metadata), (pose, rest)) in self
+            .part_ids()
+            .zip(&self.model.metadata)
+            .zip(poses.iter().zip(&self.model.rest))
+        {
             // Stable for every viewer of this mob, with no separately saved entity.
             let uuid = Uuid::from_u128(owner.entity_uuid.as_u128() ^ u128::from(id as u32));
             let packet = CSpawnEntity::new(
@@ -157,6 +252,11 @@ impl JavaEntityProjection for Projection {
                 client,
                 &CSetEntityMetadata::new(VarInt(id), metadata.clone()),
             );
+            if pose != rest
+                && let Ok(packet) = animation_metadata(id, *pose, self.model.height)
+            {
+                send(client, &packet);
+            }
         }
     }
 
@@ -165,27 +265,38 @@ impl JavaEntityProjection for Projection {
             return;
         }
         let anchor = Anchor::of(owner);
-        {
+        let frame = self.frame();
+        let (previous_anchor, previous_frame) = {
             let mut last = self
-                .last_anchor
+                .last_sent
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if last.replace(anchor) == Some(anchor) {
-                return;
+            std::mem::replace(&mut *last, (Some(anchor), frame))
+        };
+        let is_java = |player: &pumpkin_core::entity::player::Player| matches!(player.client.as_ref(), ClientPlatform::Java(client) if client.version.load() == CURRENT_MC_VERSION);
+        if previous_anchor != Some(anchor) {
+            for id in self.part_ids() {
+                let packet = CEntityPositionSync::new(
+                    VarInt(id),
+                    anchor.position,
+                    Vector3::default(),
+                    anchor.yaw,
+                    0.0,
+                    false,
+                );
+                tracked.send_to_tracking_players_filtered(&packet, world, is_java);
             }
         }
-        for id in self.part_ids() {
-            let packet = CEntityPositionSync::new(
-                VarInt(id),
-                anchor.position,
-                Vector3::default(),
-                anchor.yaw,
-                0.0,
-                false,
-            );
-            tracked.send_to_tracking_players_filtered(&packet, world, |player| {
-                matches!(player.client.as_ref(), ClientPlatform::Java(client) if client.version.load() == CURRENT_MC_VERSION)
-            });
+        if previous_frame != frame {
+            let previous = self.model.pose(previous_frame);
+            let next = self.model.pose(frame);
+            for (id, (old, pose)) in self.part_ids().zip(previous.iter().zip(next)) {
+                if old != pose
+                    && let Ok(packet) = animation_metadata(id, *pose, self.model.height)
+                {
+                    tracked.send_to_tracking_players_filtered(&packet, world, is_java);
+                }
+            }
         }
     }
 }

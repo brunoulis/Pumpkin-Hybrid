@@ -116,7 +116,53 @@ def verify_game_status(port):
             assert "players" in json.loads(stream.read(size))
 
 
-def inspect_projection(client_command, port, folder, phase, server, log, digest):
+def sample_animation(client, output, client_dir):
+    offset = output.stat().st_size
+    (client_dir / "game/flight.action").write_text("animation")
+    wait_for(client, output, lambda text: "FILAMENT_ANIMATION_END" in text, 20, offset)
+    text = output.read_bytes()[offset:].decode(errors="replace")
+    poses = {}
+    for name, x, z, y, rotation in re.findall(
+        r"FILAMENT_POSE bil:basic_dunk_basic_dunk_(\S+) (\S+) (\S+) (\S+) (\S+)", text
+    ):
+        poses.setdefault(name, []).append(tuple(map(float, (x, z, y, rotation))))
+    return poses
+
+
+def inspect_animation(server, log, client, output, client_dir):
+    def cmd(line, pattern):
+        return response(server, log, line, pattern)
+
+    body = "ceb4b461-a636-8d6b-ad1d-5ce7f8741b2b"
+    front_leg = "9fe3a13c-8be4-f7ff-b969-9edf2979ea37"
+    poses = sample_animation(client, output, client_dir)
+    idle = [row[2] for row in poses.get(body, [])]
+    if not any(abs(value + 0.615) < 0.012 for value in idle):
+        raise RuntimeError(f"Missing the idle body pose. Log: {output}")
+
+    cmd("forceload add -8 -8 24 24", r"Marked")
+    cmd("fill -8 200 -8 24 200 24 minecraft:stone", r"Filled|blocks filled|Successfully filled")
+    # The stroll goal stops being eligible once the mob idles without a nearby player.
+    cmd("gamemode creative PumpkinBench", r"Creative")
+    cmd('data merge entity @e[type=backrooms:basic_dunk,tag=filament_probe_basic_dunk,limit=1] {NoAI:0b}',
+        r"Modified entity data")
+    deadline = time.monotonic() + 66
+    positions = []
+    leg = []
+    while time.monotonic() < deadline:
+        poses = sample_animation(client, output, client_dir)
+        rows = poses.get(front_leg, [])
+        positions.extend((row[0], row[1]) for row in rows)
+        leg.extend(row[3] for row in rows)
+        if positions and leg and max(leg) > 0.35 and min(leg) < -0.35:
+            x, z = positions[0]
+            if any((px - x) ** 2 + (pz - z) ** 2 > 0.25 for px, pz in positions):
+                print(f"idle body {min(idle):.5f}; AI walking leg {min(leg):.5f} to {max(leg):.5f}", flush=True)
+                return
+    raise RuntimeError(f"Missing AI-driven walk cycle. Log: {output}")
+
+
+def inspect_projection(client_command, port, folder, phase, server, log, digest, verify_animation):
     client_dir = folder / f"client-{phase}"
     player = "PumpkinBench"
     def cmd(line, pattern):
@@ -183,12 +229,14 @@ def inspect_projection(client_command, port, folder, phase, server, log, digest)
             cmd("setblock 9 200 8 minecraft:stone", r"Changed|already")
             cmd(f"tp {dunk_selector} 9.5 201 8.5", r"Teleported")
             expect(((dunk, (9.5, 201.5, 8.5)), rat_at))
+            if verify_animation:
+                inspect_animation(server, log, client, output, client_dir)
             cmd(f"kill {dunk_selector}", r"Killed")
             expect((rat_at,))
             print(phase, "Dunk parts follow movement and removal", flush=True)
 
 
-def exercise(launcher, host, folder, reference_pack, client_command):
+def exercise(launcher, host, folder, reference_pack, client_command, verify_animation):
     port = free_port()
     command = [launcher, "run-content-aot", folder, host, str(port)]
     saved_uuids = {}
@@ -250,7 +298,7 @@ def exercise(launcher, host, folder, reference_pack, client_command):
                 if phase == "cold":
                     cmd("setblock 8 201 12 minecraft:stone", r"Changed|already")
                     cmd("setworldspawn 8 202 12", r"Set .*spawn")
-                inspect_projection(client_command, port, folder, phase, server, log, digest)
+                inspect_projection(client_command, port, folder, phase, server, log, digest, verify_animation)
             cmd("save-all flush", r"Saved")
 
 
@@ -260,7 +308,10 @@ def main():
         parser.add_argument(f"--{option}", type=lambda path: Path(path).resolve(), required=True)
     for option in ("aria-jar", "plugin-jar", "reference-pack", "client-command"):
         parser.add_argument(f"--{option}", type=lambda path: Path(path).resolve())
+    parser.add_argument("--animation", action="store_true", help="sample idle and AI-driven walk in the client")
     args = parser.parse_args()
+    if args.animation and args.client_command is None:
+        parser.error("--animation requires --client-command")
     args.work.mkdir()
     source = artifact("worldgen-artifacts.lock", "aria-backrooms", args.aria_jar, args.work)
     plugin = artifact("content-artifacts.lock", "simple-join-messages", args.plugin_jar, args.work)
@@ -278,7 +329,7 @@ def main():
                 probe.writestr(path, original.read(path))
         probe.writestr("fabric.mod.json", '{"schemaVersion":1,"id":"entity_probe","version":"1.0"}')
     shutil.copy2(plugin, native / "plugins")
-    exercise(args.launcher, args.host, native, args.reference_pack, args.client_command)
+    exercise(args.launcher, args.host, native, args.reference_pack, args.client_command, args.animation)
 
 
 if __name__ == "__main__":

@@ -244,6 +244,12 @@ impl Mob for FilamentMob {
         }
     }
 
+    fn post_tick(&self) {
+        if let Some(projection) = &self.projection {
+            projection.advance(self.get_entity());
+        }
+    }
+
     fn mob_java_projection(&self) -> Option<&dyn JavaEntityProjection> {
         self.projection
             .as_ref()
@@ -440,16 +446,34 @@ pub(super) fn install(
             } else {
                 None
             };
+            let model = if let (Some(blueprint), Some(animation)) = (
+                blueprint.filter(|model| !model.parts.is_empty()),
+                &declaration.animation,
+            ) {
+                let clip = |name: Option<&str>| {
+                    name.and_then(|name| match blueprint.compile_clip(name) {
+                        Ok(clip) => Some(clip),
+                        Err(error) => {
+                            eprintln!("{}: {id}: {error}", jar.display());
+                            None
+                        }
+                    })
+                };
+                let clips = [
+                    clip(animation.idle_animation.as_deref()),
+                    clip(animation.walk_animation.as_deref()),
+                ];
+                Some(
+                    DisplayModel::compile(&blueprint.parts, declaration.properties.size, clips)
+                        .map_err(|error| {
+                            format!("{}: proyección de Filament {id}: {error}", jar.display())
+                        })?,
+                )
+            } else {
+                None
+            };
             let (entity_type, options) = compile(declaration)
                 .map_err(|error| format!("{}: entidad Filament {id}: {error}", jar.display()))?;
-            let model = blueprint
-                .filter(|parts| !parts.is_empty())
-                .map(|parts| {
-                    DisplayModel::compile(&parts, entity_type.dimension).map_err(|error| {
-                        format!("{}: proyección de Filament {id}: {error}", jar.display())
-                    })
-                })
-                .transpose()?;
             let factory: DynamicEntityFactory = Box::new(move |entity| {
                 let projection = model.as_ref().map(|model| Projection::new(model.clone()));
                 FilamentMob::spawn(entity, options.clone(), projection)
