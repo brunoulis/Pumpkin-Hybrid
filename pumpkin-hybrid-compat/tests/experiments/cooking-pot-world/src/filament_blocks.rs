@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+use pumpkin_core::block::entities::DynamicBlockEntityRegistration;
 use pumpkin_data::block_registry::{
     BlockDrops, BlockRegistration, PlacementRule, PlacementSource, PropertyDefinition,
     PropertyKind, ShapeDefinition,
@@ -506,6 +507,7 @@ fn item_name(id: &str) -> String {
 /// Registers the blocks and their items.
 pub(super) fn register(
     jars: Vec<(PathBuf, BTreeMap<String, FilamentBlock>)>,
+    entities: &mut Vec<DynamicBlockEntityRegistration>,
 ) -> Result<ClientView> {
     let mut definitions: BTreeMap<String, (PathBuf, FilamentBlock)> = BTreeMap::new();
     for (jar, blocks) in jars {
@@ -527,6 +529,7 @@ pub(super) fn register(
     let total = definitions.len();
     let mut areas: HashMap<BlockId, AreaExecute> = HashMap::new();
     let mut decorations: HashMap<BlockId, (Decoration, &'static Item)> = HashMap::new();
+    let mut containers = Vec::new();
     for (path, (jar, definition)) in definitions {
         let fail =
             |error: Box<dyn std::error::Error>| format!("{}: {path}: {error}", jar.display());
@@ -615,6 +618,9 @@ pub(super) fn register(
             areas.insert(block.id, area);
         }
         if let Some(decoration) = definition.decoration {
+            if let Some(container) = &decoration.container {
+                containers.push((block, container.clone()));
+            }
             decorations.insert(block.id, (decoration, item));
         }
     }
@@ -626,6 +632,7 @@ pub(super) fn register(
         println!("Decoraciones Filament: {}", decorations.len());
     }
     super::filament_areas::install(areas, decorations)?;
+    super::filament_containers::register(containers, entities)?;
     Ok(view)
 }
 

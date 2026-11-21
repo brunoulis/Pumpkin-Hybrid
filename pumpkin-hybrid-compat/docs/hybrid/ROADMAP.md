@@ -37,7 +37,8 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - El lector admite los 78 predicados originales de Aria Backrooms. Fabric y Pumpkin coincidieron en dos predicados `looking_at` con entidades vanilla, también tras reiniciar. [Prueba de mirada](AOT.md#predicados-sobre-la-entidad-que-mira-el-jugador)
 - Los barrotes de ensayo reproducen las cuatro orientaciones que Polymer envía al cliente. La definición original concede el avance de proximidad en Fabric y Pumpkin, incluidos los barrotes recuperados del guardado. [Prueba de proximidad](AOT.md#comandos-de-proximidad-de-filament)
 - Los 88 archivos de bloque originales de Aria Backrooms se registran en un JAR de ensayo. El cliente ve los mismos 101 estados que con Fabric y Polymer y los bloques se conservan al reiniciar sin JVM. [Comparación de los 88 bloques](AOT.md#estados-de-los-88-bloques-de-aria-backrooms)
-- Fabric y Pumpkin coincidieron en la colocación y la rotura de `dying_window`, las entidades que ve el cliente y la ejecución de una función de proximidad de ensayo tras reiniciar. El inventario del JAR íntegro llega a `data/backrooms/filament/decoration/item_returner.json`. [Prueba de la ventana](AOT.md#ventana-de-filament-colocada-desde-el-cliente)
+- Fabric y Pumpkin coincidieron en la colocación y la rotura de `dying_window`, las entidades que ve el cliente y la ejecución de una función de proximidad de ensayo tras reiniciar. [Prueba de la ventana](AOT.md#ventana-de-filament-colocada-desde-el-cliente)
+- El cliente colocó `item_returner`, abrió «Inventory Return» y recuperó 11 diamantes de la última de sus 54 ranuras al reabrir el mundo. El inventario del JAR íntegro llega a `data/backrooms/filament/decoration/manilla_room_chair.json`. [Prueba del contenedor](AOT.md#contenedores-en-decoraciones-de-filament)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -48,7 +49,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Cargar `item_returner` desde el JAR. Comparar con Fabric la inferencia del tamaño y la presentación, la interacción que abre el contenedor y la persistencia de su inventario.
+**Siguiente contrato de implementación.** Cargar las decoraciones que declaran `block_resource` y `filament:seat`. Comprobar que el cliente puede sentarse en `manilla_room_chair`, levantarse y volver a usarla al reabrir el mundo.
 
 ## 0. Evidencia y diseño
 

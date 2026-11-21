@@ -1437,7 +1437,15 @@ El host registra desde el JAR decoraciones de un solo bloque con tamaño explíc
 
 Una prueba usó la definición de `dying_window` y el avance de rotura originales de Aria Backrooms. La función de proximidad se sustituyó por un contador para comprobar su ejecución. Un cliente 26.3 colocó la ventana sobre piedra y, tras reiniciar, Fabric y Pumpkin mostraron un solo `item_display` de papel con el modelo `backrooms:dying_window` y una zona interactiva de 1 × 2. El contador volvió a aumentar. Al atacar la zona, ambos concedieron el avance y retiraron la ventana y las dos entidades de presentación. Pumpkin ejecutó SimpleJoinMessages sin JVM.
 
-El ensayo cubre la colocación sobre el suelo y el guardado de cada servidor. Quedan las pruebas de pared, techo y agua, la interacción con el botón derecho, los contenedores, los asientos y el paquete de recursos. El inventario íntegro llega a `data/backrooms/filament/decoration/item_returner.json`. [JAR y hash](../../worldgen-artifacts.lock)
+El ensayo cubre la colocación sobre el suelo y el guardado de cada servidor. Quedan las pruebas de pared, techo y agua, las interacciones propias de la ventana, los asientos y el paquete de recursos. [JAR y hash](../../worldgen-artifacts.lock)
+
+#### Contenedores en decoraciones de Filament
+
+El adaptador lee el nombre y el tamaño de `container` desde el JAR. Cuando faltan el tamaño visual y el modo de presentación, aplica la zona de interacción y el modo `fixed` por defecto de Filament. Un clic Java sobre la zona abre el menú de inventario de Pumpkin. El servidor conserva las ranuras en el bloque, bajo `Container.Items`, y reconstruye el inventario al cargarlo. El envío del chunk omite la entidad interna cuando el protocolo muestra el bloque como aire o agua. Admite la cuadrícula de una a seis filas y el menú de cinco ranuras. [Parche del host aislado](experiments/fabric-decoration-containers.patch)
+
+Un JAR de ensayo conservó el archivo original de `backrooms:item_returner`. El cliente 26.3 colocó la decoración, abrió «Inventory Return» y movió 11 diamantes a la última de sus 54 ranuras. En Fabric y Pumpkin, al reabrir el mismo mundo, el menú conservó el nombre, las seis filas y los 11 diamantes en esa ranura. Pumpkin ejecutó SimpleJoinMessages sin JVM.
+
+Quedan las opciones avanzadas de Filament, como la paginación, la transferencia de contenido al recoger el bloque y las animaciones. La lectura del JAR íntegro avanza a `data/backrooms/filament/decoration/manilla_room_chair.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 #### Estados de los 88 bloques de Aria Backrooms
 

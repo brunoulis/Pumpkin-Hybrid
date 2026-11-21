@@ -189,7 +189,7 @@ struct RawDecoration {
     id: String,
     #[serde(default)]
     block_tags: Vec<String>,
-    size: [f32; 2],
+    size: Option<[f32; 2]>,
     item_resource: Resource,
     properties: serde_json::Map<String, Value>,
     #[serde(default)]
@@ -216,13 +216,22 @@ pub struct DecorationPlacement {
 
 #[derive(Debug)]
 pub struct Decoration {
-    pub size: [f32; 2],
+    pub size: Option<[f32; 2]>,
     pub scale: [f32; 3],
     pub glow: bool,
     pub waterlogged: bool,
     pub placement: DecorationPlacement,
     pub break_execute: Option<BreakExecute>,
     pub drops: bool,
+    pub allow_adventure_mode: bool,
+    pub container: Option<DecorationContainer>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecorationContainer {
+    pub name: String,
+    pub size: u8,
 }
 
 /// Fire chances of `filament:flammable`.
@@ -306,6 +315,7 @@ impl FilamentBlock {
                 .ok_or("placement requerido")?,
         )?;
         match raw.properties.remove("display") {
+            None => {}
             Some(Value::String(display)) if display == "fixed" => {}
             _ => return Err("display de decoración fuera del contrato: se requiere fixed".into()),
         }
@@ -316,12 +326,18 @@ impl FilamentBlock {
             .transpose()?
             .unwrap_or([1.0; 3]);
         let glow = decoration_flag(&mut raw.properties, "glow")?;
-        let drops = decoration_flag(&mut raw.properties, "drops")?;
-        decoration_flag(&mut raw.properties, "allow_adventure_mode")?;
+        let drops = raw
+            .properties
+            .remove("drops")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or(true);
+        let allow_adventure_mode = decoration_flag(&mut raw.properties, "allow_adventure_mode")?;
         decoration_flag(&mut raw.properties, "use_item_particles")?;
         if raw
             .size
             .iter()
+            .flatten()
             .chain(&scale)
             .any(|value| !value.is_finite() || *value <= 0.0)
         {
@@ -347,6 +363,15 @@ impl FilamentBlock {
         let break_execute = remove_behaviour(&mut raw.behaviour, "break_execute")
             .map(serde_json::from_value)
             .transpose()?;
+        let container: Option<DecorationContainer> =
+            remove_behaviour(&mut raw.behaviour, "container")
+                .map(serde_json::from_value)
+                .transpose()?;
+        if let Some(container) = &container
+            && !matches!(container.size, 5 | 9 | 18 | 27 | 36 | 45 | 54)
+        {
+            return Err("tamaño de contenedor de decoración fuera del contrato".into());
+        }
         let mut block = Self::from_raw(Raw {
             id: raw.id,
             block_tags: raw.block_tags,
@@ -367,6 +392,8 @@ impl FilamentBlock {
             placement,
             break_execute,
             drops,
+            allow_adventure_mode,
+            container,
         });
         Ok(block)
     }

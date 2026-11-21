@@ -28,9 +28,8 @@ impl Visuals {
         definition: &Decoration,
         item: &'static Item,
     ) -> Self {
-        let props = Block::from_state_id(state)
-            .properties(state)
-            .map(|props| props.to_props());
+        let block = Block::from_state_id(state);
+        let props = block.properties(state).map(|props| props.to_props());
         let property = |name| {
             props
                 .as_deref()?
@@ -53,7 +52,11 @@ impl Visuals {
             _ => 180.0,
         };
         let center = position.to_centered_f64();
-        let [width, height] = definition.size;
+        let [display_width, display_height] = definition.size.unwrap_or([1.0, 1.0]);
+        let ceiling = direction.y < 0.0;
+        let [width, height] = definition
+            .size
+            .unwrap_or([1.0, if ceiling { 1.0 } else { 0.5 }]);
         let display = ItemDisplayEntity::new(Entity::new(
             world.clone(),
             center,
@@ -70,8 +73,8 @@ impl Visuals {
         display
             .display
             .set_scale(Vector3::new(x * 0.5, y * 0.5, z * 0.5));
-        display.display.set_display_width(width * 3.0);
-        display.display.set_display_height(height * 3.0);
+        display.display.set_display_width(display_width * 3.0);
+        display.display.set_display_height(display_height * 3.0);
         if definition.glow {
             display.display.set_brightness((15 << 20) | (15 << 4));
         }
@@ -86,7 +89,6 @@ impl Visuals {
                 direction.z * offset,
             )
         } else {
-            let ceiling = direction.y < 0.0;
             display.display.set_translation(Vector3::new(
                 0.0,
                 if ceiling { 0.5 } else { -0.5 },
@@ -110,11 +112,27 @@ impl Visuals {
                 0.0,
             )
         };
-        let hitbox = InteractionEntity::new(Entity::new(
+        let entity = Entity::new(
             world.clone(),
             center + hitbox_offset,
             &EntityType::INTERACTION,
-        ));
+        );
+        let hitbox = if definition.container.is_some() {
+            let allow_adventure_mode = definition.allow_adventure_mode;
+            InteractionEntity::with_interaction_handler(
+                entity,
+                Some(Box::new(move |player| {
+                    super::filament_containers::use_at(
+                        player,
+                        position,
+                        block,
+                        allow_adventure_mode,
+                    )
+                })),
+            )
+        } else {
+            InteractionEntity::new(entity)
+        };
         hitbox.init_data_tracker();
         hitbox.entity.save_to_chunk.store(false, Relaxed);
         hitbox.set_width(width);
