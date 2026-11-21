@@ -45,6 +45,7 @@ use pumpkin_core::data::datapack::{
     },
 };
 use pumpkin_core::server::Server;
+use pumpkin_core::world::loot::ItemModifier;
 use pumpkin_core::world::{BlockFlags, World};
 use pumpkin_data::Block;
 use pumpkin_data::block_properties::CampfireLikeProperties;
@@ -587,6 +588,7 @@ async fn run() -> Result<()> {
     let mut biome_jars = Vec::new();
     let mut carver_jars = Vec::new();
     let mut loot_tables = HashMap::new();
+    let mut item_modifiers = HashMap::new();
     let mut recipes = BTreeMap::new();
     let mut time_resources = timelines::TimeResources::default();
     let mut damage_resources = damage_types::DamageResources::default();
@@ -636,6 +638,16 @@ async fn run() -> Result<()> {
                 .is_some()
             {
                 return Err(format!("{}: structure_template {id} duplicada", jar.display()).into());
+            }
+        }
+        for (id, definition) in worldgen.item_modifiers {
+            let modifier = ItemModifier::compile(definition)
+                .map_err(|error| format!("{}: item_modifier {id}: {error}", jar.display()))?;
+            if item_modifiers
+                .insert(id.clone(), Arc::new(modifier))
+                .is_some()
+            {
+                return Err(format!("{}: item_modifier {id} duplicado", jar.display()).into());
             }
         }
         for (id, definition) in worldgen.loot_tables {
@@ -849,6 +861,7 @@ async fn run() -> Result<()> {
                         .collect(),
                     function_tags,
                     loot_tables,
+                    item_modifiers,
                     structure_templates,
                     processor_lists,
                     template_pools,

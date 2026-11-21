@@ -1417,9 +1417,15 @@ El lector acepta `minecraft:inventory_changed` sin `conditions`, sin `items` o c
 
 Un JAR de ensayo conservó el avance original `backrooms:reset_repair_cost` y usó una función de marcador para observar su ejecución. Fabric 26.3 y Pumpkin completaron los criterios sin filtro al recibir papel. El avance original siguió pendiente al cambiar el inventario fuera del bioma permitido y al entrar en el bioma. Recibir un palo dentro del bioma lo concedió una vez. Un avance de ensayo con el mismo filtro revocó su propia concesión y volvió a dispararse al vaciar el inventario. Tras reiniciar se conservaron el avance original y los contadores de ambas funciones. Pumpkin ejecutó SimpleJoinMessages sin JVM en los dos arranques.
 
-El análisis del JAR íntegro supera `reset_repair_cost.json` y alcanza `data/backrooms/advancement/use_check/bed.json`, cuyo disparador es `minecraft:slept_in_bed`. La función original que modifica el componente de coste de reparación queda pendiente en el host nativo. [Versiones y hashes](../../worldgen-artifacts.lock)
+El análisis del JAR íntegro supera `reset_repair_cost.json` y alcanza `data/backrooms/advancement/use_check/bed.json`, cuyo disparador es `minecraft:slept_in_bed`. La prueba posterior del host nativo ejecuta la [función original que modifica el coste de reparación](#modificadores-de-ítem-declarados-en-un-jar). [Versiones y hashes](../../worldgen-artifacts.lock)
 
 En la referencia Fabric con el JAR íntegro, un pico conservó el coste de reparación de 9 en el Overworld. En `backrooms:level_0`, dos picos con costes iniciales de 9 y 13 quedaron con coste 0. La función original aplica el modificador de ítems y revoca el avance al terminar para que pueda dispararse de nuevo.
+
+#### Modificadores de ítem declarados en un JAR
+
+El lector descubre `data/<namespace>/item_modifier/<ruta>.json` y el host compila los modificadores `set_components` para coste de reparación, daño y modelo de ítem. Admite condiciones de bioma y dimensión y de ítems equipados. El comando `/item modify` evalúa la condición con la posición y la entidad de origen del comando, y aplica el cambio a la ranura indicada. Los modificadores aportados por JAR se compilan antes de arrancar el mundo. [Parche del host aislado](experiments/fabric-item-modifiers.patch)
+
+El JAR de ensayo conservó byte por byte el avance, la función y el modificador `backrooms:reset_repair_cost`. Una etiqueta de ensayo delimitó el bioma permitido. En Fabric 26.3 y Pumpkin, un pico conservó su coste inicial de 9 fuera del bioma y volvió a 0 dentro con costes iniciales de 9 y 13. La función original revocó el avance, y el cliente recibió el coste y conservó el dato personalizado del pico, también tras reiniciar. Otro modificador cambió el modelo del pico al comprobar la mano principal de la entidad que ejecutaba el comando. La variante para bloques pasó de coste 9 a 2 en un pico guardado en un cofre en ambos servidores. En Pumpkin, SimpleJoinMessages funcionó con un módulo nativo sin JVM en ambos arranques. [JAR y hash](../../worldgen-artifacts.lock)
 
 ### Avances al dormir y consumir un objeto
 

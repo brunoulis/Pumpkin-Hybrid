@@ -1,0 +1,458 @@
+diff --git a/crates/pumpkin-core/src/command/commands/item.rs b/crates/pumpkin-core/src/command/commands/item.rs
+--- a/crates/pumpkin-core/src/command/commands/item.rs
++++ b/crates/pumpkin-core/src/command/commands/item.rs
+@@ -15,14 +15,25 @@
+ use crate::command::argument_types::core::integer::IntegerArgumentType;
+ use crate::command::argument_types::entity::EntityArgumentType;
++use crate::command::argument_types::identifier::IdentifierArgumentType;
+ use crate::command::argument_types::item::ItemStackArgumentType;
+ use crate::command::argument_types::slot::SlotArgumentType;
+ use crate::command::context::command_context::CommandContext;
++use crate::command::errors::command_syntax_error::CommandSyntaxError;
+ use crate::command::errors::error_types::CommandErrorType;
+ use crate::command::node::dispatcher::CommandDispatcher;
+ use crate::command::node::{CommandExecutor, CommandExecutorResult};
+ use crate::entity::{EntityBase, mob::equipment::get_equipment_slot_for_item};
++use crate::world::loot::LootContextParameters;
+
+ const DESCRIPTION: &str = "Modifies items in block or entity inventories.";
+ const PERMISSION: &str = "minecraft:command.item";
++const ERROR_MODIFIER: CommandErrorType<1> = CommandErrorType::new(
++    translation::java::COMMAND_UNKNOWN_COMMAND,
++    translation::java::COMMAND_UNKNOWN_COMMAND,
++);
++const ERROR_NO_CHANGES: CommandErrorType<0> = CommandErrorType::new(
++    translation::java::COMMANDS_ITEM_TARGET_NO_CHANGES,
++    translation::java::COMMANDS_ITEM_TARGET_NO_CHANGES,
++);
+
+ const ERROR_NOT_CONTAINER: CommandErrorType<3> = CommandErrorType::new(
+@@ -303,4 +314,80 @@
+ }
+
++struct ModifyItem {
++    block: bool,
++}
++
++impl CommandExecutor for ModifyItem {
++    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
++        let id = IdentifierArgumentType::get(context, "modifier")?;
++        let modifier = context
++            .server()
++            .datapack_manager
++            .resolve_item_modifier(&id.to_string())
++            .map_err(|error| {
++                CommandSyntaxError::create_without_context(
++                    &ERROR_MODIFIER,
++                    TextComponent::text(format!("{id}: {error}")),
++                )
++            })?;
++        let slot = SlotArgumentType::get(context, "slots")?;
++        let world = context.source.world();
++        let params = LootContextParameters {
++            world: Some(world),
++            position: Some(context.source.position),
++            this_entity: context.source.entity.as_deref(),
++            ..Default::default()
++        };
++
++        let changed = if self.block {
++            let pos = BlockPosArgumentType::get_loaded_block_pos(context, "target")?;
++            let block_entity = world.get_block_entity(&pos).ok_or_else(|| {
++                ERROR_NOT_CONTAINER.create_without_context(
++                    TextComponent::text(pos.0.x.to_string()),
++                    TextComponent::text(pos.0.y.to_string()),
++                    TextComponent::text(pos.0.z.to_string()),
++                )
++            })?;
++            let inventory = block_entity.get_inventory().ok_or_else(|| {
++                ERROR_NOT_CONTAINER.create_without_context(
++                    TextComponent::text(pos.0.x.to_string()),
++                    TextComponent::text(pos.0.y.to_string()),
++                    TextComponent::text(pos.0.z.to_string()),
++                )
++            })?;
++            if slot >= inventory.size() {
++                return Err(ERROR_NO_SUCH_SLOT
++                    .create_without_context(TextComponent::text(slot.to_string())));
++            }
++            let mut stack = inventory.get_stack(slot);
++            if modifier.apply(&mut stack, &params) {
++                inventory.set_stack(slot, stack);
++                1
++            } else {
++                0
++            }
++        } else {
++            let targets = EntityArgumentType::get_entities(context, "target")?;
++            targets
++                .iter()
++                .filter(|target| {
++                    let target = target.as_ref();
++                    entity_item(target, slot).is_some_and(|mut stack| {
++                        modifier.apply(&mut stack, &params) && set_entity_item(target, slot, &stack)
++                    })
++                })
++                .count() as i32
++        };
++        if changed == 0 {
++            return Err(ERROR_NO_CHANGES.create_without_context());
++        }
++        context.source.send_feedback(
++            TextComponent::text(format!("Modified {changed} item stack(s)")),
++            true,
++        );
++        Ok(changed)
++    }
++}
++
+ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistry) {
+     registry.register_permission_or_panic(Permission::new(
+@@ -349,5 +436,42 @@
+         command("item", DESCRIPTION)
+             .requires(PERMISSION)
+-            .then(literal("replace").then(block_node).then(entity_node)),
++            .then(literal("replace").then(block_node).then(entity_node))
++            .then(
++                literal("modify")
++                    .then(
++                        literal("block").then(
++                            argument("target", BlockPosArgumentType).then(
++                                argument(
++                                    "slots",
++                                    ClientParsed::new(
++                                        SlotArgumentType,
++                                        JavaClientArgumentType::SlotSource,
++                                    ),
++                                )
++                                .then(
++                                    argument("modifier", IdentifierArgumentType)
++                                        .executes(ModifyItem { block: true }),
++                                ),
++                            ),
++                        ),
++                    )
++                    .then(
++                        literal("entity").then(
++                            argument("target", EntityArgumentType::Entities).then(
++                                argument(
++                                    "slots",
++                                    ClientParsed::new(
++                                        SlotArgumentType,
++                                        JavaClientArgumentType::SlotSource,
++                                    ),
++                                )
++                                .then(
++                                    argument("modifier", IdentifierArgumentType)
++                                        .executes(ModifyItem { block: false }),
++                                ),
++                            ),
++                        ),
++                    ),
++            ),
+     );
+ }
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -37,5 +37,5 @@
+ use crate::server::Server;
+ use crate::server::recipe::RecipeManager;
+-use crate::world::loot::LootTableHandle;
++use crate::world::loot::{ItemModifier, LootTableHandle};
+
+ use self::context_provider_loader::ContextProviderRegistry;
+@@ -96,4 +96,5 @@
+     pub function_tags: HashMap<String, Vec<String>>,
+     pub loot_tables: HashMap<String, Arc<DynamicLootTable>>,
++    pub item_modifiers: HashMap<String, Arc<ItemModifier>>,
+     pub structure_templates: HashMap<String, Arc<[u8]>>,
+     pub processor_lists:
+@@ -462,6 +463,22 @@
+             .read()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        let mut names: Vec<_> = guard.keys().cloned().collect();
++        let mut names: Vec<_> = guard
++            .keys()
++            .chain(self.builtin.item_modifiers.keys())
++            .cloned()
++            .collect();
+         names.sort_unstable();
++        names.dedup();
+         names
++    }
++
++    pub fn resolve_item_modifier(&self, id: &str) -> Result<Arc<ItemModifier>, String> {
++        if let Some(definition) = self.get_item_modifier(id) {
++            return ItemModifier::compile(definition).map(Arc::new);
++        }
++        self.builtin
++            .item_modifiers
++            .get(id)
++            .cloned()
++            .ok_or_else(|| format!("unknown item modifier {id}"))
+     }
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -16,4 +16,6 @@
+
+ mod generation;
++mod item_modifier;
+ mod predicates;
++pub use item_modifier::ItemModifier;
+ pub(crate) use predicates::matches_nbt_compound;
+diff --git a/crates/pumpkin-core/src/world/loot/item_modifier.rs b/crates/pumpkin-core/src/world/loot/item_modifier.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-core/src/world/loot/item_modifier.rs
+@@ -0,0 +1,249 @@
++use pumpkin_data::{
++    data_component::DataComponent,
++    data_component_impl::{DataComponentImpl, read_data},
++    item_stack::ItemStack,
++};
++use serde::Deserialize;
++use serde_json::Value;
++use std::collections::BTreeMap;
++
++use super::{LootContextParameters, LootEntityTarget, predicates};
++
++#[derive(Deserialize)]
++#[serde(tag = "type", deny_unknown_fields)]
++enum Definition {
++    #[serde(rename = "minecraft:set_components", alias = "set_components")]
++    SetComponents {
++        components: BTreeMap<String, Value>,
++        condition: Option<Condition>,
++    },
++}
++
++#[derive(Deserialize)]
++#[serde(tag = "type", deny_unknown_fields)]
++enum Condition {
++    #[serde(rename = "minecraft:location_check", alias = "location_check")]
++    LocationCheck { predicate: Value },
++    #[serde(rename = "minecraft:entity_properties", alias = "entity_properties")]
++    EntityProperties {
++        #[serde(rename = "entity")]
++        _entity: Subject,
++        predicate: Value,
++    },
++}
++
++#[derive(Deserialize)]
++enum Subject {
++    #[serde(rename = "this")]
++    This,
++}
++
++pub struct ItemModifier {
++    components: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
++    condition: Option<Condition>,
++}
++
++impl ItemModifier {
++    pub fn compile(definition: Value) -> Result<Self, String> {
++        let Definition::SetComponents {
++            components,
++            condition,
++        } = serde_json::from_value(definition).map_err(|error| error.to_string())?;
++        if let Some(condition) = &condition {
++            condition.validate()?;
++        }
++        let mut patch = Vec::with_capacity(components.len());
++        for (name, value) in components {
++            let id = name.strip_prefix('!').unwrap_or(&name);
++            let component = DataComponent::try_from_name(id)
++                .filter(|component| {
++                    matches!(
++                        component,
++                        DataComponent::Damage
++                            | DataComponent::RepairCost
++                            | DataComponent::ItemModel
++                    )
++                })
++                .ok_or_else(|| format!("unsupported item modifier component {id}"))?;
++            if patch.iter().any(|(existing, _)| *existing == component) {
++                return Err(format!("duplicate item component {id}"));
++            }
++            let value = if name.starts_with('!') {
++                if !value.as_object().is_some_and(serde_json::Map::is_empty) {
++                    return Err(format!("{name} requires an empty object"));
++                }
++                None
++            } else {
++                let valid = match component {
++                    DataComponent::ItemModel => value.as_str().is_some_and(valid_id),
++                    _ => value
++                        .as_i64()
++                        .is_some_and(|n| (0..=i64::from(i32::MAX)).contains(&n)),
++                };
++                if !valid {
++                    return Err(format!("invalid item component {id}"));
++                }
++                let data = predicates::json_to_nbt(&value)
++                    .and_then(|tag| read_data(component, &tag))
++                    .ok_or_else(|| format!("invalid item component {id}"))?;
++                Some(data)
++            };
++            patch.push((component, value));
++        }
++        Ok(Self {
++            components: patch,
++            condition,
++        })
++    }
++
++    pub fn apply(&self, stack: &mut ItemStack, context: &LootContextParameters<'_>) -> bool {
++        if stack.is_empty() || !self.condition.as_ref().is_none_or(|c| c.matches(context)) {
++            return false;
++        }
++        let mut changed = false;
++        for (component, data) in &self.components {
++            let before = stack.get_data_component_by_id(*component);
++            if component_eq(before, data.as_deref()) {
++                continue;
++            }
++            changed = true;
++            let default = stack
++                .item
++                .components
++                .iter()
++                .find_map(|(id, value)| (id == component).then_some(*value));
++            if component_eq(default, data.as_deref()) {
++                stack.patch.retain(|(id, _)| id != component);
++            } else if let Some(entry) = stack.patch.iter_mut().find(|(id, _)| id == component) {
++                entry.1.clone_from(data);
++            } else {
++                stack.patch.push((*component, data.clone()));
++            }
++        }
++        changed
++    }
++}
++
++fn component_eq(
++    left: Option<&dyn DataComponentImpl>,
++    right: Option<&dyn DataComponentImpl>,
++) -> bool {
++    match (left, right) {
++        (Some(left), Some(right)) => left.equal(right),
++        (None, None) => true,
++        _ => false,
++    }
++}
++
++impl Condition {
++    fn validate(&self) -> Result<(), String> {
++        match self {
++            Self::LocationCheck { predicate } => {
++                let fields = predicate
++                    .as_object()
++                    .ok_or("location_check requires an object")?;
++                for (name, value) in fields {
++                    let valid = match name.as_str() {
++                        "biomes" => valid_selectors(value),
++                        "dimension" => value.as_str().is_some_and(valid_id),
++                        _ => false,
++                    };
++                    if !valid {
++                        return Err(format!("unsupported location_check field {name}"));
++                    }
++                }
++            }
++            Self::EntityProperties { predicate, .. } => {
++                let fields = predicate
++                    .as_object()
++                    .ok_or("entity_properties requires an object")?;
++                let slots = fields
++                    .get("minecraft:slots")
++                    .or_else(|| fields.get("slots"))
++                    .and_then(Value::as_object)
++                    .filter(|_| fields.len() == 1)
++                    .ok_or("entity_properties requires a slot predicate")?;
++                for (name, value) in slots {
++                    let valid = matches!(
++                        name.as_str(),
++                        "weapon.mainhand"
++                            | "weapon.offhand"
++                            | "armor.head"
++                            | "armor.chest"
++                            | "armor.legs"
++                            | "armor.feet"
++                    ) && value.as_object().is_some_and(|item| item.len() == 1)
++                        && value.get("items").is_some_and(valid_selectors);
++                    if !valid {
++                        return Err(format!("unsupported item modifier slot predicate {name}"));
++                    }
++                }
++            }
++        }
++        Ok(())
++    }
++
++    fn matches(&self, context: &LootContextParameters<'_>) -> bool {
++        match self {
++            Self::LocationCheck { predicate } => {
++                predicates::matches_location([0; 3], predicate, context)
++            }
++            Self::EntityProperties { predicate, .. } => {
++                predicates::matches_entity(LootEntityTarget::This, predicate, context)
++            }
++        }
++    }
++}
++
++fn valid_id(id: &str) -> bool {
++    pumpkin_util::identifier::Identifier::parse(id).is_ok()
++}
++
++fn valid_selectors(value: &Value) -> bool {
++    match value {
++        Value::String(id) => valid_id(id.strip_prefix('#').unwrap_or(id)),
++        Value::Array(ids) => ids.iter().all(|id| id.as_str().is_some_and(valid_id)),
++        _ => false,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use pumpkin_data::{
++        data_component_impl::{DamageImpl, RepairCostImpl},
++        item::Item,
++    };
++    use serde_json::json;
++
++    #[test]
++    fn applies_components_without_changing_other_data() {
++        let modifier = ItemModifier::compile(json!({
++            "type":"minecraft:set_components", "components":{"minecraft:repair_cost":0}
++        }))
++        .unwrap();
++        let mut stack = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
++        stack.set_data_component(RepairCostImpl { cost: 9 });
++        stack.set_data_component(DamageImpl { damage: 3 });
++        assert!(modifier.apply(&mut stack, &LootContextParameters::default()));
++        assert_eq!(
++            stack.get_data_component::<RepairCostImpl>().unwrap().cost,
++            0
++        );
++        assert_eq!(stack.get_data_component::<DamageImpl>().unwrap().damage, 3);
++        assert!(!modifier.apply(&mut stack, &LootContextParameters::default()));
++        assert!(
++            ItemModifier::compile(json!({
++                "type":"minecraft:set_components", "components":{"minecraft:repair_cost":-1}
++            }))
++            .is_err()
++        );
++        assert!(
++            ItemModifier::compile(json!({
++                "type":"minecraft:set_components", "components":{"minecraft:repair_cost":0},
++                "condition":{"type":"minecraft:location_check","predicate":{"unsupported":true}}
++            }))
++            .is_err()
++        );
++    }
++}

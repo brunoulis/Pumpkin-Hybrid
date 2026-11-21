@@ -234,6 +234,30 @@ mod tests {
     }
 
     #[test]
+    fn discovers_item_modifiers_in_a_fabric_jar() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("mod.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        jar.start_file("fabric.mod.json", options).unwrap();
+        jar.write_all(br#"{"schemaVersion":1,"id":"example","version":"1"}"#)
+            .unwrap();
+        jar.start_file("data/example/item_modifier/tools/reset.json", options)
+            .unwrap();
+        jar.write_all(
+            br#"{"type":"minecraft:set_components","components":{"minecraft:repair_cost":0}}"#,
+        )
+        .unwrap();
+        jar.finish().unwrap();
+
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(
+            pack.item_modifiers["example:tools/reset"]["components"]["minecraft:repair_cost"],
+            0
+        );
+    }
+
+    #[test]
     fn discovers_loot_tables_by_resource_id_and_checks_the_context() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("loot.jar");
@@ -684,6 +708,7 @@ pub struct FabricWorldgen {
     pub biomes: Vec<FabricBiome>,
     pub carvers: BTreeMap<String, FabricCarver>,
     pub loot_tables: BTreeMap<String, Value>,
+    pub item_modifiers: BTreeMap<String, Value>,
     pub recipes: BTreeMap<String, Value>,
     pub world_clocks: BTreeMap<String, Value>,
     pub timelines: BTreeMap<String, Value>,
@@ -976,6 +1001,7 @@ fn worldgen_entry(name: &str) -> bool {
         || resource_name(name, "structure/", ".nbt").is_some()
         || worldgen_resource_name(name, "advancement/").is_some()
         || worldgen_resource_name(name, LOOT_PREFIX).is_some()
+        || worldgen_resource_name(name, "item_modifier/").is_some()
         || worldgen_resource_name(name, "recipe/").is_some()
         || worldgen_resource_name(name, "world_clock/").is_some()
         || worldgen_resource_name(name, "timeline/").is_some()
@@ -1106,6 +1132,22 @@ pub(crate) fn read_fabric_worldgen(
             "data/c/worldgen/biome_colors.json" | "data/c/worldgen/structure_icons.json"
         ) || worldgen_resource_name(&name, "worldgen/configured_surface_builder/").is_some()
         {
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "item_modifier/") {
+            let modifier: Value = read_json(archive, &physical)?;
+            if !modifier
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "set_components" | "minecraft:set_components"))
+            {
+                return Err(
+                    format!("{physical}: tipo de modificador de ítem fuera del contrato").into(),
+                );
+            }
+            result
+                .item_modifiers
+                .insert(format!("{namespace}:{key}"), modifier);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, LOOT_PREFIX) {
