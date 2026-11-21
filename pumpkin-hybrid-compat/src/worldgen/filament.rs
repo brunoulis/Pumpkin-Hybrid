@@ -8,6 +8,7 @@ use crate::Result;
 use serde::Deserialize;
 use serde::de::{MapAccess, Visitor};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// A Polymer block model: the model and its rotation, compared as a whole by Polymer.
@@ -190,6 +191,7 @@ struct RawDecoration {
     #[serde(default)]
     block_tags: Vec<String>,
     size: Option<[f32; 2]>,
+    blocks: Option<Vec<DecorationBox>>,
     block_resource: Option<Resource>,
     item_resource: Resource,
     properties: serde_json::Map<String, Value>,
@@ -218,6 +220,7 @@ pub struct DecorationPlacement {
 #[derive(Debug)]
 pub struct Decoration {
     pub size: Option<[f32; 2]>,
+    pub footprint: Option<DecorationFootprint>,
     pub scale: [f32; 3],
     pub display: DecorationDisplay,
     pub glow: bool,
@@ -228,6 +231,87 @@ pub struct Decoration {
     pub allow_adventure_mode: bool,
     pub container: Option<DecorationContainer>,
     pub seats: Vec<DecorationSeat>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecorationBox {
+    origin: [f64; 3],
+    size: [f64; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DecorationFacing {
+    South,
+    West,
+    North,
+    East,
+}
+
+#[derive(Debug)]
+pub struct DecorationFootprint {
+    offsets: [Vec<[i32; 3]>; 4],
+}
+
+impl DecorationFootprint {
+    /// Part 0 is always the root. Rotation preserves the index of every part.
+    #[must_use]
+    pub fn offsets(&self, facing: DecorationFacing) -> &[[i32; 3]] {
+        &self.offsets[facing as usize]
+    }
+
+    fn from_boxes(boxes: Vec<DecorationBox>, states_per_part: usize) -> Result<Self> {
+        const MAX_OFFSET: f64 = 30_000_000.0;
+        let max_parts = u16::MAX as usize / states_per_part;
+
+        let mut offsets = Vec::new();
+        let mut seen = BTreeSet::new();
+        for DecorationBox { origin, size } in boxes {
+            if origin
+                .iter()
+                .any(|v| v.fract() != 0.0 || v.abs() >= MAX_OFFSET)
+                || size.iter().any(|v| v.fract() != 0.0 || *v < 1.0)
+            {
+                return Err(
+                    "se requieren cajas de decoración de coordenadas enteras y tamaño positivo"
+                        .into(),
+                );
+            }
+            let [width, height, depth] = size.map(|value| value as usize);
+            let volume = width
+                .checked_mul(height)
+                .and_then(|area| area.checked_mul(depth));
+            if volume.is_none_or(|volume| volume > max_parts - offsets.len()) {
+                return Err("demasiados bloques para el registro de estados de decoración".into());
+            }
+            let [ox, oy, oz] = origin.map(|value| value as i32);
+            for x in 0..width as i32 {
+                for y in 0..height as i32 {
+                    for z in 0..depth as i32 {
+                        let offset = [ox + x, oy + y, oz + z];
+                        if !seen.insert(offset) {
+                            return Err("las cajas de decoración se solapan".into());
+                        }
+                        offsets.push(offset);
+                    }
+                }
+            }
+        }
+        let root = offsets
+            .iter()
+            .position(|&offset| offset == [0, 0, 0])
+            .ok_or("la huella de decoración debe ocupar su bloque de origen")?;
+        offsets[..=root].rotate_right(1);
+        // Filament rotates by the visual yaw plus 180 degrees and negates X after rotation.
+        Ok(Self {
+            offsets: [
+                offsets.iter().map(|&[x, y, z]| [-x, y, z]).collect(),
+                offsets.iter().map(|&[x, y, z]| [-z, y, -x]).collect(),
+                offsets.iter().map(|&[x, y, z]| [x, y, -z]).collect(),
+                offsets.iter().map(|&[x, y, z]| [z, y, x]).collect(),
+            ],
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -434,8 +518,15 @@ impl FilamentBlock {
             behaviour: raw.behaviour,
         })?;
         block.horizontal_facing |= rotating.is_some();
+        let facings = if block.horizontal_facing { 4 } else { 1 };
+        let fluids = if waterlogged.is_some() { 2 } else { 1 };
+        let footprint = raw
+            .blocks
+            .map(|boxes| DecorationFootprint::from_boxes(boxes, 6 * facings * fluids))
+            .transpose()?;
         block.decoration = Some(Decoration {
             size: raw.size,
+            footprint,
             scale,
             display,
             glow,
@@ -659,6 +750,69 @@ mod tests {
                 "facing=west"
             ]
         );
+    }
+
+    #[test]
+    fn compiles_decoration_footprints_in_all_four_orientations() {
+        let block = FilamentBlock::parse_decoration(
+            br#"{"id":"example:machine",
+                "blocks":[{"origin":[0,0,0],"size":[1,2,1]},
+                          {"origin":[1,1,0],"size":[2,1,1]}],
+                "item_resource":{"models":{"default":"example:block/machine"}},
+                "properties":{"placement":{"floor":true,"wall":false,"ceiling":false}},
+                "behaviour":{"filament:horizontal_facing":{}}}"#,
+        )
+        .unwrap();
+        let decoration = block.decoration.unwrap();
+        let footprint = decoration.footprint.unwrap();
+        assert_eq!(
+            footprint.offsets(DecorationFacing::South),
+            &[[0, 0, 0], [0, 1, 0], [-1, 1, 0], [-2, 1, 0]]
+        );
+        assert_eq!(
+            footprint.offsets(DecorationFacing::West),
+            &[[0, 0, 0], [0, 1, 0], [0, 1, -1], [0, 1, -2]]
+        );
+        assert_eq!(
+            footprint.offsets(DecorationFacing::North),
+            &[[0, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]]
+        );
+        assert_eq!(
+            footprint.offsets(DecorationFacing::East),
+            &[[0, 0, 0], [0, 1, 0], [0, 1, 1], [0, 1, 2]]
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_oversized_decoration_footprints() {
+        let cube = |origin, size| DecorationBox { origin, size };
+        let compile = |boxes| DecorationFootprint::from_boxes(boxes, 48);
+        assert_eq!(
+            compile(vec![cube([1.0, 0.0, 0.0], [1.0; 3])])
+                .unwrap_err()
+                .to_string(),
+            "la huella de decoración debe ocupar su bloque de origen"
+        );
+        assert_eq!(
+            compile(vec![cube([0.0; 3], [1.0; 3]), cube([0.0; 3], [1.0; 3])])
+                .unwrap_err()
+                .to_string(),
+            "las cajas de decoración se solapan"
+        );
+        assert_eq!(
+            compile(vec![cube([0.0; 3], [12.0; 3])])
+                .unwrap_err()
+                .to_string(),
+            "demasiados bloques para el registro de estados de decoración"
+        );
+        for invalid_size in [[0.0, 1.0, 1.0], [1.0, 1.5, 1.0]] {
+            assert_eq!(
+                compile(vec![cube([0.0; 3], invalid_size)])
+                    .unwrap_err()
+                    .to_string(),
+                "se requieren cajas de decoración de coordenadas enteras y tamaño positivo"
+            );
+        }
     }
 
     #[test]

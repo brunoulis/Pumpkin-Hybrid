@@ -1461,7 +1461,11 @@ Quedan por comprobar con cliente las decoraciones con varios asientos y la coloc
 
 El adaptador lee `properties.display` desde el JAR. Para `on_shelf` envía el modo Java 26.3 correspondiente y aplica la escala declarada sin los desplazamientos y giros del modo `fixed`. Fabric y Pumpkin mostraron al cliente `backrooms:manilla_room_chair_sideways` con el mismo modelo, modo `ON_SHELF`, traslado local cero y escala `(1, 1, 1)`, también después de reiniciar. Pumpkin cargó SimpleJoinMessages en ambos arranques y reutilizó el módulo nativo sin JVM.
 
-El inventario del JAR íntegro llega ahora a `data/backrooms/filament/decoration/vending_machine.json`. La definición declara una ocupación de dos bloques en altura y un contenedor de 54 ranuras con opciones adicionales. [JAR y hash](../../worldgen-artifacts.lock)
+#### Huella de las decoraciones de varios bloques
+
+El lector expande las cajas enteras de `blocks` en posiciones relativas. Reserva el índice 0 para el origen y conserva los índices al girar la huella en las cuatro orientaciones horizontales. Rechaza cajas solapadas, dimensiones fraccionarias, huellas sin origen y conjuntos que excederían la capacidad del registro de estados. Las pruebas ejercitan una huella asimétrica y comprueban los desplazamientos de cada bloque.
+
+El análisis del JAR íntegro de Aria Backrooms ya lee las cajas de `vending_machine.json` y señala la primera opción pendiente de su contenedor, `anger_piglins`. En un ensayo que redujo las opciones del contenedor a nombre y tamaño, el host rechazó explícitamente la colocación de la huella. Quedan la colocación conjunta, el enlace con el inventario principal y la rotura de la decoración completa. [JAR y hash](../../worldgen-artifacts.lock)
 
 #### Estados de los 88 bloques de Aria Backrooms
 

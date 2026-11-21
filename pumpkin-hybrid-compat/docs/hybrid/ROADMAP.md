@@ -40,7 +40,8 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - Fabric y Pumpkin coincidieron en la colocación y la rotura de `dying_window`, las entidades que ve el cliente y la ejecución de una función de proximidad de ensayo tras reiniciar. [Prueba de la ventana](AOT.md#ventana-de-filament-colocada-desde-el-cliente)
 - El cliente colocó `item_returner`, abrió «Inventory Return» y recuperó 11 diamantes de la última de sus 54 ranuras al reabrir el mundo. [Prueba del contenedor](AOT.md#contenedores-en-decoraciones-de-filament)
 - Fabric y Pumpkin coincidieron en el montaje, el desmontaje y la reutilización de la silla original de Filament. [Prueba del asiento](AOT.md#asientos-de-filament-desde-el-jar)
-- La variante `on_shelf` mostró el mismo modelo y transformación en Fabric y Pumpkin, también tras reiniciar. El inventario del JAR íntegro llega a `vending_machine.json`. [Prueba del modo sobre estante](AOT.md#modo-de-presentación-sobre-estante)
+- La variante `on_shelf` mostró el mismo modelo y transformación en Fabric y Pumpkin, también tras reiniciar. [Prueba del modo sobre estante](AOT.md#modo-de-presentación-sobre-estante)
+- El lector de Filament interpreta las cajas de `vending_machine.json` y calcula una huella para cada orientación. La lectura del JAR íntegro llega a la opción de contenedor `anger_piglins`. [Pruebas de geometría](AOT.md#huella-de-las-decoraciones-de-varios-bloques)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -51,9 +52,9 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Leer las decoraciones de varios bloques y las opciones de su contenedor. Comparar con Fabric la colocación y rotura de `vending_machine`, el acceso al inventario desde ambos bloques y la conservación del contenido tras reiniciar. Volver a analizar el JAR íntegro.
+**Siguiente contrato de implementación.** Conectar la huella al ciclo de colocación, interacción y rotura de Pumpkin. La colocación debe comprobar todos los destinos antes de cambiar el mundo, y la partida guardada debe conservar el vínculo de cada bloque con el inventario principal. Completar las opciones del contenedor y repetir la prueba con el cliente. Volver a analizar el JAR íntegro.
 
-La referencia Fabric 26.3 ya rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Desde el bloque superior abrió «Vending Machine» y recuperó los 11 diamantes de la ranura 53 al reabrir el mundo. Romper el bloque superior retiró ambos bloques. Quedan la implementación en Pumpkin y la comparación del acceso desde el bloque inferior.
+La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 
 ## 0. Evidencia y diseño
 

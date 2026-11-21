@@ -398,6 +398,13 @@ fn base_block(id: &str) -> Result<&'static Block> {
 }
 
 fn registration(block: &FilamentBlock) -> Result<BlockRegistration> {
+    if block
+        .decoration
+        .as_ref()
+        .is_some_and(|deco| deco.footprint.is_some())
+    {
+        return Err("el host aún no puede colocar una huella de decoración".into());
+    }
     let properties = &block.properties;
     let base = base_block(&properties.block_base)?;
     let (namespace, path) = block.id.split_once(':').expect("namespaced id");
