@@ -1495,7 +1495,11 @@ El lector de JAR recoge las entidades por su ID declarativo. Conserva el tipo vi
 
 En Fabric 26.3, el JAR íntegro registró `backrooms:basic_dunk`. Un cliente comprobó que, al volver a abrir el mundo, la entidad conservó 10 puntos de salud, alcance de seguimiento 25, velocidad 0,2 y daño de ataque 5. Antes y después del reinicio, el cliente recibió el mismo `block_display`, siete `item_display` con los mismos identificadores de modelo, una entidad `interaction` y un slime invisible.
 
-El host de Pumpkin señala explícitamente que el registro y la ejecución de estas entidades están pendientes. El inventario del JAR completo avanza a `data/backrooms/filament/item/blue_almond_water.json`. [JAR y hash](../../worldgen-artifacts.lock)
+El motor aislado admite un registro de tipos dinámicos con namespace. `/summon`, los selectores por tipo y la carga de NBT consultan el mismo ID persistente. Los paquetes de aparición Java usan el tipo vanilla que se declare para el cliente. La tabla vanilla y sus IDs conservan su orden. [Parche del motor aislado](experiments/dynamic-entity-types.patch)
+
+La prueba de integración invocó `fixture:pig` con `/summon`, lo encontró con `execute if entity` y lo reconstruyó a partir de NBT con el mismo ID y UUID. El paquete Java usó el ID vanilla del cerdo. La prueba del registro también comprobó que dos tipos de distinto namespace tienen IDs internos distintos y que las búsquedas numéricas de red rechazan esos IDs internos. Los casos existentes de `/summon cat` y de invocación con NBT siguieron pasando.
+
+El host aún rechaza las declaraciones de entidades de Filament. El siguiente paso es convertir las propiedades del JAR en el descriptor y la fábrica del motor, y probar los atributos, las metas, la proyección del modelo y el reinicio. El inventario del JAR completo avanza a `data/backrooms/filament/item/blue_almond_water.json`. [JAR y hash](../../worldgen-artifacts.lock)
 
 #### Estados de los 88 bloques de Aria Backrooms
 

@@ -45,6 +45,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - El adaptador de Filament usa la escritura conjunta. Con la huella original y el contenedor básico, la máquina funciona en Pumpkin con un inventario persistente desde ambos bloques, rotura conjunta y recuperación de agua. [Prueba de la decoración](AOT.md#decoraciones-de-varios-bloques-en-pumpkin)
 - La definición original de la máquina activa la ira de piglins y recibe objetos de una tolva en Fabric y Pumpkin. [Prueba con el contenedor original](AOT.md#configuración-original-del-contenedor-de-filament)
 - El lector descubre las 37 entidades y los 29 modelos de Aria Backrooms. La referencia de Fabric conserva los atributos y la proyección de `basic_dunk` tras reiniciar. El análisis del JAR completo llega a `blue_almond_water.json`. [Pruebas del inventario](AOT.md#entidades-y-recursos-de-animación-de-filament)
+- El motor aislado incorpora el registro de tipos con namespace, consulta desde comandos y conservación del ID en NBT. Queda conectar las definiciones de Filament. [Parche del motor](experiments/dynamic-entity-types.patch)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -55,7 +56,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Conectar el registro de entidades de Filament al motor aislado. Usar el ID de la definición para invocar y recuperar un Dunk con sus atributos originales. Compilar la presentación de su modelo y contrastar la proyección y la persistencia con Fabric. El inventario también señala los ítems de Filament como contrato pendiente.
+**Siguiente contrato de implementación.** Conectar el lector de Filament con el registro dinámico del motor aislado. Construir la entidad con sus atributos y metas declaradas en el JAR, y comprobar su invocación y reaparición después de reiniciar. Compilar el modelo a partir del blueprint y comparar lo que recibe el cliente con Fabric. Usar `basic_dunk` como caso de prueba. El inventario también señala los ítems de Filament como contrato pendiente.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 
