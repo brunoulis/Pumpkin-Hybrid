@@ -1533,6 +1533,12 @@ Fabric 26.3 con Aria Backrooms 1.1.0 íntegro y Pumpkin con un JAR de ensayo que
 
 El compilador admite interpolación lineal, escalonada y Catmull–Rom, escala uniforme y modos `once`, `hold` y `loop`. La equivalencia en cliente se ha medido para las dos pistas del Dunk. Las expresiones MoLang, los efectos, los retardos, la escala no uniforme y los cambios de variante durante la partida quedan pendientes. Si la pista activa queda fuera del contrato, el host emite un diagnóstico al cargarla y usa la pose de reposo.
 
+#### Tinte de daño de entidades de Filament
+
+El adaptador toma el estado de daño de la entidad simulada por Pumpkin. Prepara los metadatos de color al cargar las piezas del blueprint y envía los cambios al cliente cuando comienza o termina el tinte. Cada pieza conserva su identificador de modelo y sus transformaciones durante el golpe.
+
+Con el JAR íntegro en Fabric 26.3 y los recursos originales del Dunk en el JAR de ensayo de Pumpkin, la sonda registró en cada una de sus siete piezas la transición blanco → `0xff7e7e` → blanco al aplicar un punto de daño. La sonda verificó los identificadores exactos del paquete y una muestra por pieza y tick del cliente. En Pumpkin, la prueba se realizó tras reiniciar con `PATH` vacío y SimpleJoinMessages desde caché AOT, junto con las comprobaciones de animación, colisión e interacción. Quedan por medir la secuencia con daño letal y el aspecto durante una conexión en mitad del golpe. [Prueba con `--hurt-tint`](../../benchmarks/filament_entity.py)
+
 #### Cajas de interacción de entidades de Filament
 
 La proyección crea un `minecraft:interaction` en los pies de cada mob con modelo animado y sincroniza el ancho y alto desde las dimensiones que calcula Pumpkin. El seguimiento del mob controla el envío y la retirada de la caja. El parche resuelve el ID visible para los jugadores que siguen a su dueño y utiliza el manejo de ataques e interacciones del motor, incluida la comprobación de alcance. Los ataques Java 26.3 cuyo objetivo se acaba de retirar se descartan como en vanilla. [Parche del motor aislado](experiments/filament-entity-interaction.patch)

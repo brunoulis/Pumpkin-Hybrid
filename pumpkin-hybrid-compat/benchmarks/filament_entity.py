@@ -1,6 +1,7 @@
 """Compare native Filament entity persistence and generated resource-pack assets."""
 
 import argparse
+from itertools import groupby
 from hashlib import sha1
 from http.client import HTTPConnection
 import json
@@ -227,8 +228,34 @@ def inspect_collision(server, log, client, output, client_dir):
     response(server, log, "gamemode creative PumpkinBench", r"Creative")
 
 
-def inspect_projection(client_command, port, folder, phase, server, log, digest,
-                       verify_animation, verify_interaction, verify_collision):
+def inspect_hurt_tint(server, log, client, output, client_dir, dunk_models):
+    selector = "@e[type=backrooms:basic_dunk,tag=filament_probe_basic_dunk,limit=1]"
+    offset = output.stat().st_size
+    (client_dir / "game/flight.action").write_text("dye")
+    wait_for(client, output, lambda text: re.search(r"FILAMENT_DYE \d+ bil:basic_dunk_", text), 15, offset)
+    response(server, log, f"damage {selector} 1 minecraft:generic", r"(?i)applied.*damage|damaged")
+    wait_for(client, output, lambda text: "FILAMENT_DYE_END" in text, 20, offset)
+    text = output.read_bytes()[offset:].decode(errors="replace")
+    colors = {}
+    for tick, model, color in re.findall(r"FILAMENT_DYE (\d+) (bil:basic_dunk_basic_dunk_\S+) (\S+)", text):
+        colors.setdefault(model, []).append((int(tick), color))
+    if colors.keys() != dunk_models:
+        raise RuntimeError(f"Expected {dunk_models}, got {colors.keys()}. Log: {output}")
+    durations = []
+    for model, samples in colors.items():
+        if [tick for tick, _ in samples] != list(range(60, 0, -1)):
+            raise RuntimeError(f"Expected one sample per tick for {model}. Log: {output}")
+        stages = [(value, len(list(rows))) for value, rows in groupby(color for _, color in samples)]
+        if [value for value, _ in stages] != ["ffffffff", "ff7e7e", "ffffffff"]:
+            raise RuntimeError(f"Unexpected tint transitions for {model}: {stages}. Log: {output}")
+        durations.append(stages[1][1])
+    if min(durations) < 6 or max(durations) > 14:
+        raise RuntimeError(f"Unexpected tint duration in client ticks: {durations}. Log: {output}")
+    print(f"seven unchanged models tinted ff7e7e for {min(durations)}–{max(durations)} client ticks", flush=True)
+    response(server, log, f"data merge entity {selector} {{Health:10f}}", r"Modified entity data")
+
+
+def inspect_projection(client_command, port, folder, phase, server, log, digest, args):
     client_dir = folder / f"client-{phase}"
     player = "PumpkinBench"
     def cmd(line, pattern):
@@ -296,18 +323,20 @@ def inspect_projection(client_command, port, folder, phase, server, log, digest,
             cmd("setblock 9 200 8 minecraft:stone", r"Changed|already")
             cmd(f"tp {dunk_selector} 9.5 201 8.5", r"Teleported")
             expect(((dunk, (9.5, 201.5, 8.5)), rat_at))
-            if verify_interaction or verify_animation or verify_collision:
+            if args.interaction or args.animation or args.collision:
                 # Spectators cannot attack and do not keep the stroll goal active.
                 cmd(f"gamemode creative {player}", r"Creative")
-            if verify_collision:
+            if args.collision:
                 inspect_collision(server, log, client, output, client_dir)
-            if verify_interaction:
+            if args.hurt_tint:
+                inspect_hurt_tint(server, log, client, output, client_dir, dunk)
+            if args.interaction:
                 inspect_interaction(server, log, client, output, client_dir)
-            if verify_animation:
+            if args.animation:
                 inspect_animation(server, log, client, output, client_dir)
             cmd(f"kill {dunk_selector}", r"Killed")
-            expect((rat_at,), removed_auxiliaries=verify_interaction or verify_collision)
-            if verify_interaction:
+            expect((rat_at,), removed_auxiliaries=args.interaction or args.collision)
+            if args.interaction:
                 offset = output.stat().st_size
                 (client_dir / "game/flight.action").write_text("late-attack")
                 wait_for(client, output, lambda text: "FILAMENT_LATE_ATTACK_CONNECTED" in text, 10, offset)
@@ -316,10 +345,9 @@ def inspect_projection(client_command, port, folder, phase, server, log, digest,
             print(phase, "Dunk parts follow movement and removal", flush=True)
 
 
-def exercise(launcher, host, folder, reference_pack, client_command,
-             verify_animation, verify_interaction, verify_collision):
+def exercise(args, folder):
     port = free_port()
-    command = [launcher, "run-content-aot", folder, host, str(port)]
+    command = [args.launcher, "run-content-aot", folder, args.host, str(port)]
     saved_uuids = {}
     for phase in ("cold", "warm"):
         log = folder / f"{phase}.log"
@@ -330,8 +358,8 @@ def exercise(launcher, host, folder, reference_pack, client_command,
             digest = verify_delivery(folder, port)
             verify_game_status(port)
             print(phase, "pack served on the game port", digest, flush=True)
-            if reference_pack is not None:
-                count = compare_pack(folder / "filament-resource-pack.zip", reference_pack)
+            if args.reference_pack is not None:
+                count = compare_pack(folder / "filament-resource-pack.zip", args.reference_pack)
                 print(phase, count, "assets match Polymer", flush=True)
             maps = Path(f"/proc/{server.pid}/maps").read_text()
             cache = "compilado" if phase == "cold" else "reutilizado"
@@ -375,12 +403,11 @@ def exercise(launcher, host, folder, reference_pack, client_command,
                     raise RuntimeError(f"Expected the same UUID for {name} after restarting. Log: {log}")
                 saved_uuids[name] = uuid
                 print(phase, name, uuid, attributes, flush=True)
-            if client_command is not None:
+            if args.client_command is not None:
                 if phase == "cold":
                     cmd("setblock 8 201 12 minecraft:stone", r"Changed|already")
                     cmd("setworldspawn 8 202 12", r"Set .*spawn")
-                inspect_projection(client_command, port, folder, phase, server, log, digest,
-                                   verify_animation, verify_interaction, verify_collision)
+                inspect_projection(args.client_command, port, folder, phase, server, log, digest, args)
             cmd("save-all flush", r"Saved")
 
 
@@ -393,9 +420,10 @@ def main():
     parser.add_argument("--animation", action="store_true", help="sample idle and AI-driven walk in the client")
     parser.add_argument("--interaction", action="store_true", help="attack the projected interaction in the client")
     parser.add_argument("--collision", action="store_true", help="measure the mounted collider and player movement")
+    parser.add_argument("--hurt-tint", action="store_true", help="record item display colors before and after damage")
     args = parser.parse_args()
-    if (args.animation or args.interaction or args.collision) and args.client_command is None:
-        parser.error("--animation, --interaction and --collision require --client-command")
+    if (args.animation or args.interaction or args.collision or args.hurt_tint) and args.client_command is None:
+        parser.error("client checks require --client-command")
     args.work.mkdir()
     source = artifact("worldgen-artifacts.lock", "aria-backrooms", args.aria_jar, args.work)
     plugin = artifact("content-artifacts.lock", "simple-join-messages", args.plugin_jar, args.work)
@@ -413,8 +441,7 @@ def main():
                 probe.writestr(path, original.read(path))
         probe.writestr("fabric.mod.json", '{"schemaVersion":1,"id":"entity_probe","version":"1.0"}')
     shutil.copy2(plugin, native / "plugins")
-    exercise(args.launcher, args.host, native, args.reference_pack, args.client_command,
-             args.animation, args.interaction, args.collision)
+    exercise(args, native)
 
 
 if __name__ == "__main__":

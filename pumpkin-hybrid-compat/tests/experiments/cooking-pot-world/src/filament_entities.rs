@@ -246,7 +246,9 @@ impl Mob for FilamentMob {
 
     fn post_tick(&self) {
         if let Some(projection) = &self.projection {
-            projection.advance(self.get_entity());
+            let living = &self.mob.living_entity;
+            let hurt = living.was_hurt_recently() || living.death_time.load(Relaxed) > 0;
+            projection.advance(self.get_entity(), hurt);
         }
     }
 

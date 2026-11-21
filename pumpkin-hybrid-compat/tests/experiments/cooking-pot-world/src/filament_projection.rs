@@ -44,6 +44,7 @@ use uuid::Uuid;
 const INVISIBLE: i8 = 0x20;
 const HEAD_CONTEXT: u8 = 5;
 const INTERPOLATION_TICKS: i32 = 2;
+const HURT_COLOR: i32 = 0xff7e7e;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Collider {
@@ -89,11 +90,16 @@ impl Collider {
 }
 
 pub(super) struct DisplayModel {
-    metadata: Vec<Box<[u8]>>,
+    parts: Vec<DisplayPart>,
     part_count: i32,
     rest: Vec<PartPose>,
     clips: [Option<AnimationClip>; 2],
     height: f32,
+}
+
+struct DisplayPart {
+    spawn_metadata: Box<[u8]>,
+    tint_metadata: [Box<[u8]>; 2],
 }
 
 impl DisplayModel {
@@ -102,7 +108,7 @@ impl DisplayModel {
         [width, height]: [f32; 2],
         clips: [Option<AnimationClip>; 2],
     ) -> Result<Arc<Self>> {
-        let metadata = parts
+        let display_parts = parts
             .iter()
             .map(|part| {
                 let mut item = ItemStack::new(1, &Item::LEATHER_HORSE_ARMOR);
@@ -121,15 +127,27 @@ impl DisplayModel {
                 write_pose(&mut buffer, part.pose, height)?;
                 Metadata::new(display::WIDTH, width * 2.0).write(&mut buffer, v)?;
                 Metadata::new(display::HEIGHT, -height - 1.0).write(&mut buffer, v)?;
-                Metadata::new(item_display::ITEM, ItemStackSerializer::from(item))
-                    .write(&mut buffer, v)?;
+                let mut normal = Vec::new();
+                Metadata::new(item_display::ITEM, ItemStackSerializer::from(item.clone()))
+                    .write(&mut normal, v)?;
+                buffer.extend_from_slice(&normal);
                 Metadata::new(item_display::ITEM_DISPLAY, HEAD_CONTEXT).write(&mut buffer, v)?;
                 buffer.push(255);
-                Ok(buffer.into_boxed_slice())
+                normal.push(255);
+
+                item.set_data_component(DyedColorImpl { rgb: HURT_COLOR });
+                let mut hurt = Vec::new();
+                Metadata::new(item_display::ITEM, ItemStackSerializer::from(item))
+                    .write(&mut hurt, v)?;
+                hurt.push(255);
+                Ok(DisplayPart {
+                    spawn_metadata: buffer.into_boxed_slice(),
+                    tint_metadata: [normal.into_boxed_slice(), hurt.into_boxed_slice()],
+                })
             })
             .collect::<Result<_>>()?;
         Ok(Arc::new(Self {
-            metadata,
+            parts: display_parts,
             part_count: i32::try_from(parts.len())?,
             rest: parts.iter().map(|part| part.pose).collect(),
             clips,
@@ -183,7 +201,13 @@ struct Playback {
     previous_position: Option<Vector3<f64>>,
     walk_speed: f32,
     ticks: [usize; 2],
+    visual: VisualState,
+}
+
+#[derive(Clone, Copy, Default)]
+struct VisualState {
     frame: Option<(usize, usize)>,
+    hurt: bool,
 }
 
 impl Playback {
@@ -196,15 +220,15 @@ impl Playback {
 
         let index = usize::from(self.walk_speed > 0.02);
         let Some(clip) = &clips[index] else {
-            self.frame = None;
+            self.visual.frame = None;
             return;
         };
         let tick = self.ticks[index];
         if clip.frame(tick).is_some() {
-            self.frame = Some((index, tick));
+            self.visual.frame = Some((index, tick));
             self.ticks[index] = tick.saturating_add(1);
         } else {
-            self.frame = None;
+            self.visual.frame = None;
             self.ticks[index] = 0;
         }
     }
@@ -234,7 +258,7 @@ pub(super) struct Projection {
     model: Arc<DisplayModel>,
     first_id: i32,
     playback: Mutex<Playback>,
-    last_sent: Mutex<(Option<Anchor>, Option<(usize, usize)>)>,
+    last_sent: Mutex<(Option<Anchor>, VisualState)>,
 }
 
 impl Projection {
@@ -243,22 +267,29 @@ impl Projection {
             first_id: Entity::reserve_ids(model.part_count + 2),
             model,
             playback: Mutex::new(Playback::default()),
-            last_sent: Mutex::new((None, None)),
+            last_sent: Mutex::default(),
         }
     }
 
-    pub(super) fn advance(&self, owner: &Entity) {
-        self.playback
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .advance(owner.pos.load(), &self.model.clips);
+    pub(super) fn advance(&self, owner: &Entity, hurt: bool) {
+        let mut playback = self.playback.lock().unwrap_or_else(PoisonError::into_inner);
+        playback.advance(owner.pos.load(), &self.model.clips);
+        playback.visual.hurt = hurt;
     }
 
-    fn frame(&self) -> Option<(usize, usize)> {
+    fn visual(&self) -> VisualState {
         self.playback
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .frame
+            .visual
+    }
+
+    fn tint_packets(&self, hurt: bool) -> impl Iterator<Item = CSetEntityMetadata> + '_ {
+        self.display_ids()
+            .zip(&self.model.parts)
+            .map(move |(id, part)| {
+                CSetEntityMetadata::new(VarInt(id), part.tint_metadata[usize::from(hurt)].clone())
+            })
     }
 
     fn display_ids(&self) -> Range<i32> {
@@ -332,10 +363,11 @@ impl JavaEntityProjection for Projection {
         if let Err(error) = self.spawn_auxiliaries(owner, client, anchor.size) {
             eprintln!("Filament auxiliary entity metadata: {error}");
         }
-        let poses = self.model.pose(self.frame());
-        for ((id, metadata), (pose, rest)) in self
+        let visual = self.visual();
+        let poses = self.model.pose(visual.frame);
+        for ((id, part), (pose, rest)) in self
             .display_ids()
-            .zip(&self.model.metadata)
+            .zip(&self.model.parts)
             .zip(poses.iter().zip(&self.model.rest))
         {
             // Stable for every viewer of this mob, with no separately saved entity.
@@ -354,12 +386,27 @@ impl JavaEntityProjection for Projection {
             send(client, &packet);
             send(
                 client,
-                &CSetEntityMetadata::new(VarInt(id), metadata.clone()),
+                &CSetEntityMetadata::new(VarInt(id), part.spawn_metadata.clone()),
             );
             if pose != rest
                 && let Ok(packet) = animation_metadata(id, *pose, self.model.height)
             {
                 send(client, &packet);
+            }
+        }
+        // Tracker updates can arrive before a new viewer has all the projected pieces.
+        // Reconcile after spawning every piece and keep packet callbacks outside the lock.
+        let mut hurt = self.visual().hurt;
+        if visual.hurt || hurt {
+            loop {
+                for packet in self.tint_packets(hurt) {
+                    send(client, &packet);
+                }
+                let current = self.visual().hurt;
+                if current == hurt {
+                    break;
+                }
+                hurt = current;
             }
         }
         self.last_sent
@@ -375,17 +422,17 @@ impl JavaEntityProjection for Projection {
             *self
                 .last_sent
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = (None, None);
+                .unwrap_or_else(PoisonError::into_inner) = (None, VisualState::default());
             return;
         }
         let anchor = Anchor::of(owner);
-        let frame = self.frame();
-        let (previous_anchor, previous_frame) = {
+        let visual = self.visual();
+        let (previous_anchor, previous_visual) = {
             let mut last = self
                 .last_sent
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            std::mem::replace(&mut *last, (Some(anchor), frame))
+            std::mem::replace(&mut *last, (Some(anchor), visual))
         };
         let is_java = |player: &pumpkin_core::entity::player::Player| matches!(player.client.as_ref(), ClientPlatform::Java(client) if client.version.load() == CURRENT_MC_VERSION);
         if previous_anchor.is_none_or(|previous| previous.size != anchor.size) {
@@ -433,9 +480,14 @@ impl JavaEntityProjection for Projection {
                 tracked.send_to_tracking_players_filtered(&packet, world, is_java);
             }
         }
-        if previous_frame != frame {
-            let previous = self.model.pose(previous_frame);
-            let next = self.model.pose(frame);
+        if previous_visual.hurt != visual.hurt {
+            for packet in self.tint_packets(visual.hurt) {
+                tracked.send_to_tracking_players_filtered(&packet, world, is_java);
+            }
+        }
+        if previous_visual.frame != visual.frame {
+            let previous = self.model.pose(previous_visual.frame);
+            let next = self.model.pose(visual.frame);
             for (id, (old, pose)) in self.display_ids().zip(previous.iter().zip(next)) {
                 if old != pose
                     && let Ok(packet) = animation_metadata(id, *pose, self.model.height)

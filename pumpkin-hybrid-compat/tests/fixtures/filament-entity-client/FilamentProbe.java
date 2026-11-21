@@ -18,6 +18,7 @@ import net.minecraft.world.entity.monster.cubemob.Slime;
 public final class FilamentProbe implements ClientModInitializer {
     private boolean ready;
     private int animationTicks;
+    private int dyeTicks;
     private Integer attackedHitbox;
     private int lateAttackTicks;
     private int collisionTicks;
@@ -44,6 +45,8 @@ public final class FilamentProbe implements ClientModInitializer {
                     String request = Files.readString(action);
                     if (request.equals("animation")) {
                         animationTicks = 80;
+                    } else if (request.equals("dye")) {
+                        dyeTicks = 60;
                     } else if (request.equals("attack") || request.equals("hitbox")) {
                         for (var entity : client.level.entitiesForRendering()) {
                             if (!(entity instanceof Interaction target)
@@ -92,7 +95,7 @@ public final class FilamentProbe implements ClientModInitializer {
                     System.out.println("FILAMENT_COLLISION_END");
                 }
             }
-            if (!snapshot && animationTicks == 0) return;
+            if (!snapshot && animationTicks == 0 && dyeTicks == 0) return;
 
             var models = client.getModelManager();
             for (var entity : client.level.entitiesForRendering()) {
@@ -111,6 +114,11 @@ public final class FilamentProbe implements ClientModInitializer {
                     System.out.printf(java.util.Locale.ROOT, "FILAMENT_POSE %s %.5f %.5f %.5f %.5f%n",
                         id, pos.x, pos.z, pose.m31(), pose.m12());
                 }
+                if (dyeTicks > 0) {
+                    var color = display.getSlot(0).get().get(DataComponents.DYED_COLOR);
+                    System.out.printf("FILAMENT_DYE %d %s %s%n", dyeTicks, id,
+                        color == null ? "none" : Integer.toHexString(color.rgb()));
+                }
             }
             if (snapshot) {
                 if ((attackedHitbox != null && client.level.getEntity(attackedHitbox) != null)
@@ -121,6 +129,9 @@ public final class FilamentProbe implements ClientModInitializer {
             }
             if (animationTicks > 0 && --animationTicks == 0) {
                 System.out.println("FILAMENT_ANIMATION_END");
+            }
+            if (dyeTicks > 0 && --dyeTicks == 0) {
+                System.out.println("FILAMENT_DYE_END");
             }
         });
     }
