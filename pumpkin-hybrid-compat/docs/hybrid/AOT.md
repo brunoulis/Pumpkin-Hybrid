@@ -1283,11 +1283,17 @@ Para comprobar el arranque se importaron `spawners` y `spawn_costs` del bioma `l
 
 ### Excavadores de cuevas desde JARs Fabric
 
-El lector descubre carvers `minecraft:cave`, valida sus proveedores de altura, grosor y número de túneles, y conserva sus huellas igual que para los cañones. El host carga la configuración en el excavador de cuevas de Pumpkin.
+El lector descubre carvers `minecraft:cave`, valida sus proveedores de altura, grosor y número de puntos de inicio, y conserva sus huellas igual que para los cañones. El host carga la configuración en el excavador de cuevas de Pumpkin.
 
 Se copió intacto `data/backrooms/worldgen/carver/cave.json` del JAR de Aria Backrooms 1.1.0 a una dimensión de ensayo de piedra del End. Una segunda dimensión con la misma semilla 881 usó el mismo terreno y una lista de excavadores vacía. Se compararon los chunks `(0,0)`, `(0,3)`, `(1,4)` y `(-3,-4)` en las dos dimensiones. Fabric 26.3 y Pumpkin excavaron los mismos 4.205 bloques de los 262.144 comparados. El guardado de Pumpkin se conservó bloque por bloque al reabrir con SimpleJoinMessages desde caché y sin JVM.
 
-El análisis del JAR íntegro supera el carver y se detiene en el tipo `minecraft:disk` de `data/backrooms/worldgen/feature/deep_eye.json`. [JAR y hash](../../worldgen-artifacts.lock)
+### Discos de bloques desde JARs Fabric
+
+El host convierte los discos `minecraft:disk` en configuraciones del generador de Pumpkin. Aplica los límites de Java 26.3 de ocho bloques de radio y cuatro de media altura. Reutiliza los proveedores de estado y los predicados de bloques. El lector también admite predicados de fluidos en las reglas del proveedor.
+
+El ensayo copió intactos los recursos de configuración y colocación de `backrooms:deep_eye` de Aria Backrooms 1.1.0. Fabric y Pumpkin generaron dos dimensiones de piedra con semilla 881. Una actuó como control sin la feature. Se compararon las 128 capas de los 49 chunks de cada dimensión. Los dos servidores sustituyeron los mismos 7.493 bloques de piedra por agua y coincidieron en los 3.211.264 bloques examinados. Pumpkin volvió a cargar esos chunks sin JVM y reutilizó la caché AOT de SimpleJoinMessages.
+
+El JAR íntegro supera el inventario de discos y se detiene en `minecraft:huge_red_mushroom` de `data/backrooms/worldgen/feature/level_8jungle_mushroom.json`. Quedan por probar en partida los discos con materiales de Filament y reglas de fluido. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 

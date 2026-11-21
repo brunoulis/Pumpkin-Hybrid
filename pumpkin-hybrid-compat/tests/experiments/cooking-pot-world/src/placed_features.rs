@@ -34,7 +34,8 @@ use pumpkin_world::{
         block_predicate::{
             AllOfBlockPredicate, AnyOfBlockPredicate, BlockPredicate,
             InsideWorldBoundsBlockPredicate, MatchingBlockTagPredicate,
-            MatchingBlocksBlockPredicate, MatchingBlocksWrapper, NotBlockPredicate,
+            MatchingBlocksBlockPredicate, MatchingBlocksWrapper, MatchingFluidsBlockPredicate,
+            NotBlockPredicate,
             OffsetBlocksBlockPredicate, ReplaceableBlockPredicate, SolidBlockPredicate,
             WouldSurviveBlockPredicate,
         },
@@ -51,6 +52,7 @@ use pumpkin_world::{
             features::{
                 block_column::{BlockColumnFeature, Layer},
                 chorus_plant::ChorusPlantFeature,
+                disk::DiskFeature,
                 geode::GeodeFeature,
                 multiface_growth::MultifaceGrowthFeature,
                 netherrack_replace_blobs::ReplaceBlobsFeature,
@@ -299,6 +301,35 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
             offset: relative,
             blocks,
         } => block_set(blocks, offset(*relative), sources),
+        FeaturePredicate::MatchingFluids {
+            offset: relative,
+            fluids,
+        } => {
+            let name = |id: &str| -> Result<String> {
+                Fluid::from_registry_key(id.strip_prefix("minecraft:").unwrap_or(id))
+                    .map(|fluid| fluid.name.to_owned())
+                    .ok_or_else(|| format!("fluido {id} desconocido").into())
+            };
+            let fluids = match fluids {
+                BlockSet::One(id) if id.starts_with('#') => {
+                    let tag = &id[1..];
+                    let members = get_tag_values(RegistryKey::Fluid, tag)
+                        .ok_or_else(|| format!("etiqueta de fluidos #{tag} desconocida"))?;
+                    sources.push_str(&digest(serde_json::to_vec(members)?.as_slice())?);
+                    MatchingBlocksWrapper::Multiple(
+                        members.iter().map(|member| (*member).to_owned()).collect(),
+                    )
+                }
+                BlockSet::One(id) => MatchingBlocksWrapper::Single(name(id)?),
+                BlockSet::Many(ids) => MatchingBlocksWrapper::Multiple(
+                    ids.iter().map(|id| name(id)).collect::<Result<Vec<_>>>()?,
+                ),
+            };
+            Ok(BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
+                offset: offset(*relative),
+                fluids,
+            }))
+        }
         FeaturePredicate::MatchingBlockTag {
             offset: relative,
             tag,
@@ -729,6 +760,17 @@ impl Compiler<'_> {
     ) -> Result<ConfiguredFeature> {
         Ok(match definition {
             FeatureDefinition::ChorusPlant {} => ConfiguredFeature::ChorusPlant(ChorusPlantFeature),
+            FeatureDefinition::Disk {
+                state_provider: provider,
+                target,
+                radius,
+                half_height,
+            } => ConfiguredFeature::Disk(DiskFeature {
+                state_provider: state_provider(provider, &mut sources.hash)?,
+                target: block_predicate(target, &mut sources.hash)?,
+                radius: radius.clone(),
+                half_height: i32::from(*half_height),
+            }),
             FeatureDefinition::Geode(definition) => {
                 ConfiguredFeature::Geode(Box::new(geode(definition, &mut sources.hash)?))
             }

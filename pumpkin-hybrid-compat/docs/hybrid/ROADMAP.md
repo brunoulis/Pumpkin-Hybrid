@@ -64,6 +64,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - Fabric y Pumpkin coincidieron en los valores del cielo para `level_0.1` y `the_torment` y en la señal de los sensores solares al compararlos con un bioma de control. La prueba se repitió tras reabrir. [Prueba del cielo](AOT.md#ángulos-solares-y-lunares-por-bioma)
 - El lector reproduce el tratamiento de los campos antiguos del bioma en Java 26.3. Pumpkin cargó y recuperó el bioma de ensayo `level_0.7500bc` con SimpleJoinMessages sin JVM. [Prueba del bioma](AOT.md#campos-antiguos-en-biomas-de-java-263)
 - El excavador original de Aria abrió los mismos huecos en Fabric y Pumpkin. Se compararon ocho chunks de ensayo bloque por bloque y se reabrió el mundo de Pumpkin sin JVM. [Prueba de cuevas](AOT.md#excavadores-de-cuevas-desde-jars-fabric)
+- La configuración y la colocación originales de `deep_eye` sustituyeron los mismos bloques por agua en Fabric y Pumpkin. Se verificaron los chunks guardados después de reabrir sin JVM. [Prueba de discos](AOT.md#discos-de-bloques-desde-jars-fabric)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -74,7 +75,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** El inventario del JAR íntegro supera el excavador de cuevas y se detiene en la feature `minecraft:disk` de `data/backrooms/worldgen/feature/deep_eye.json`. Cargar la configuración desde el JAR y verificar la colocación de sus bloques contra Fabric. Quedan también los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
+**Siguiente contrato de implementación.** El inventario del JAR íntegro supera los excavadores y los discos. Se detiene en la feature `minecraft:huge_red_mushroom` de `data/backrooms/worldgen/feature/level_8jungle_mushroom.json`. Aplicar el predicado de suelo y los proveedores de tallo y copa del JAR al generador de Pumpkin. Comparar la forma y los estados de bloques con Fabric. Quedan también los cuatro ítems que ejecutan funciones al interactuar y el que lanza un proyectil mediante `filament:snowball`.
 
 La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 

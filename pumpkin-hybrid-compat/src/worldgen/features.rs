@@ -27,6 +27,14 @@ pub struct FabricConfiguredFeature {
 pub enum FeatureDefinition {
     #[serde(rename = "minecraft:chorus_plant", alias = "chorus_plant")]
     ChorusPlant {},
+    #[serde(rename = "minecraft:disk", alias = "disk")]
+    Disk {
+        state_provider: StateProvider,
+        target: FeaturePredicate,
+        #[serde(deserialize_with = "deserialize_int_provider")]
+        radius: IntProvider,
+        half_height: u8,
+    },
     #[serde(rename = "minecraft:geode", alias = "geode")]
     Geode(Box<GeodeDefinition>),
     #[serde(rename = "minecraft:multiface_growth", alias = "multiface_growth")]
@@ -382,6 +390,12 @@ pub enum FeaturePredicate {
         offset: [i32; 3],
         blocks: BlockSet,
     },
+    #[serde(rename = "minecraft:matching_fluids", alias = "matching_fluids")]
+    MatchingFluids {
+        #[serde(default)]
+        offset: [i32; 3],
+        fluids: BlockSet,
+    },
     #[serde(rename = "minecraft:matching_block_tag", alias = "matching_block_tag")]
     MatchingBlockTag {
         #[serde(default)]
@@ -429,7 +443,11 @@ impl FeaturePredicate {
                 }
                 return Ok(());
             }
-            Self::MatchingBlocks { offset, blocks } => {
+            Self::MatchingBlocks { offset, blocks }
+            | Self::MatchingFluids {
+                offset,
+                fluids: blocks,
+            } => {
                 blocks.validate()?;
                 offset
             }
@@ -655,6 +673,19 @@ impl FeatureDefinition {
     pub(super) fn validate(&mut self) -> Result<()> {
         match self {
             Self::ChorusPlant {} | Self::NoOp(_) => {}
+            Self::Disk {
+                state_provider,
+                target,
+                radius,
+                half_height,
+            } => {
+                bounds(radius, "radius", 0, 8)?;
+                if *half_height > 4 {
+                    return Err("disk: half_height fuera de 0..=4".into());
+                }
+                state_provider.validate()?;
+                target.validate()?;
+            }
             Self::Geode(definition) => definition.validate()?,
             Self::MultifaceGrowth(definition) => {
                 definition.block = resource_id(&definition.block)?;
@@ -808,6 +839,28 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_disk_providers_and_enforces_the_java_radius() {
+        let mut json = json!({
+            "type": "minecraft:disk",
+            "state_provider": {"id": "minecraft:water"},
+            "target": {"type": "minecraft:matching_blocks", "blocks": ["sand", "stone"]},
+            "radius": {"type": "minecraft:constant", "value": 8},
+            "half_height": 4
+        });
+        let mut feature = serde_json::from_value::<FeatureDefinition>(json.clone()).unwrap();
+        feature.validate().unwrap();
+        json["radius"]["value"] = json!(9);
+        let mut feature = serde_json::from_value::<FeatureDefinition>(json).unwrap();
+        assert!(
+            feature
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .starts_with("radius:")
+        );
+    }
 
     #[test]
     fn accepts_the_original_lava_spring_fluid_state() {
