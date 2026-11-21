@@ -1467,6 +1467,10 @@ El lector expande las cajas enteras de `blocks` en posiciones relativas. Reserva
 
 El análisis del JAR íntegro de Aria Backrooms ya lee las cajas de `vending_machine.json` y señala la primera opción pendiente de su contenedor, `anger_piglins`. En un ensayo que redujo las opciones del contenedor a nombre y tamaño, el host rechazó explícitamente la colocación de la huella. Quedan la colocación conjunta, el enlace con el inventario principal y la rotura de la decoración completa. [JAR y hash](../../worldgen-artifacts.lock)
 
+El host aislado ya dispone de una operación de sustitución conjunta. Comprueba los estados de todos los destinos y mantiene cargados los chunks hasta terminar la escritura. Una discrepancia deja los bloques intactos. Las pruebas de chunks verificaron dos operaciones concurrentes sobre las mismas posiciones, el mapa de alturas y la caché de ticks aleatorios. La prueba en el mundo de Pumpkin también comprobó que un destino en un chunk sin cargar deja el otro destino intacto. Los efectos del mundo se notifican después de liberar los bloqueos. [Parche del host aislado](experiments/fabric-atomic-block-replacement.patch)
+
+Las suites del motor pasaron 313 pruebas de `pumpkin-world` y 883 de `pumpkin-core`. En la regresión, el cliente recibió el modo `on_shelf` en el primer arranque. Tras reiniciar, la comprobación por consola encontró la decoración guardada y el servidor reutilizó el ELF de SimpleJoinMessages sin JVM. La comprobación gráfica del reinicio quedó pendiente por un fallo de SDL al abrir la pantalla virtual.
+
 #### Estados de los 88 bloques de Aria Backrooms
 
 El registro usa los tipos de modelo de Polymer para enredaderas, hojas, cadenas, faroles, trampillas y sensores. Obtiene sus IDs del registro de Minecraft 26.3. Cuando una definición es virtual, comparte el estado vacío del tipo. Las enredaderas virtuales usan el último estado disponible de `twisting_vines` y los modelos visibles se asignan desde el principio de la lista.
