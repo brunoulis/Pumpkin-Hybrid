@@ -1,0 +1,90 @@
+diff --git a/crates/pumpkin-core/src/command/commands/place.rs b/crates/pumpkin-core/src/command/commands/place.rs
+--- a/crates/pumpkin-core/src/command/commands/place.rs
++++ b/crates/pumpkin-core/src/command/commands/place.rs
+@@ -367,7 +367,10 @@
+                     block_pos,
+                     structure.use_expansion_hack.unwrap_or(false),
+                     structure.project_start_to_heightmap.is_some(),
+-                    &MaxDistance::new(structure.max_distance_from_center.unwrap_or(128)),
++                    &MaxDistance::for_structure(
++                        key,
++                        structure.max_distance_from_center.unwrap_or(128),
++                    ),
+                     DimensionPadding::ZERO,
+                     LiquidSettings::ApplyWaterlog,
+                     &pool_alias_lookup,
+diff --git a/crates/pumpkin-data/src/structure_registry.rs b/crates/pumpkin-data/src/structure_registry.rs
+--- a/crates/pumpkin-data/src/structure_registry.rs
++++ b/crates/pumpkin-data/src/structure_registry.rs
+@@ -5,6 +5,7 @@
+ pub struct Registration {
+     pub structure: Structure,
+     pub biomes: Vec<u16>,
++    pub jigsaw_vertical_limit: i32,
+ }
+
+ static REGISTRY: OnceLock<BTreeMap<String, Registration>> = OnceLock::new();
+@@ -83,3 +84,9 @@
+         .and_then(|registry| registry.get(name))
+         .map_or(&[], |entry| entry.biomes.as_slice())
+ }
++
++
++#[must_use]
++pub fn jigsaw_vertical_limit(name: &str) -> Option<i32> {
++    REGISTRY.get()?.get(name).map(|entry| entry.jigsaw_vertical_limit)
++}
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -1048,9 +1048,13 @@
+             .and_then(|s| s.project_start_to_heightmap)
+             .is_some();
+
+-        let max_distance = structure
++        let horizontal_limit = structure
+             .and_then(|s| s.max_distance_from_center)
+             .unwrap_or(80); // Vanilla default is 80
++        let max_distance = context.structure_key.map_or_else(
++            || MaxDistance::new(horizontal_limit),
++            |key| MaxDistance::for_structure(key, horizontal_limit),
++        );
+
+         let liquid_settings =
+             structure
+@@ -1108,7 +1112,7 @@
+             start_pos,
+             use_expansion_hack,
+             project_start_to_heightmap,
+-            &MaxDistance::new(max_distance),
++            &max_distance,
+             dimension_padding,
+             liquid_settings,
+             &pool_alias_lookup,
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+@@ -1,4 +1,4 @@
+-use pumpkin_data::{Mirror, Rotation};
++use pumpkin_data::{Mirror, Rotation, structure_registry, structures::StructureKeys};
+
+ use crate::generation::structure::{
+     piece::StructurePieceType,
+@@ -49,6 +49,17 @@
+         Self {
+             horizontal,
+             vertical: 384, // Default Y_SIZE (min_y to max_y)
++        }
++    }
++
++    #[must_use]
++    pub fn for_structure(key: StructureKeys, horizontal: i32) -> Self {
++        match key {
++            StructureKeys::Dynamic(name) => Self {
++                horizontal,
++                vertical: structure_registry::jigsaw_vertical_limit(name).unwrap_or(horizontal),
++            },
++            _ => Self::new(horizontal),
+         }
+     }
+ }

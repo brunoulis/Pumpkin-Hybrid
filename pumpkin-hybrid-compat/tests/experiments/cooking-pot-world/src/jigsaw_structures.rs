@@ -78,8 +78,10 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
             max_inclusive: max_inclusive.into(),
         }),
     };
+    let (horizontal, vertical) = definition.max_distance_from_center.axes();
     Ok(Registration {
         biomes,
+        jigsaw_vertical_limit: vertical,
         structure: Structure {
             biomes: "",
             step: match definition.step {
@@ -112,7 +114,7 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
                     SurfaceHeightmap::WorldSurfaceWg => "WORLD_SURFACE_WG",
                 }
             }),
-            max_distance_from_center: Some(definition.max_distance_from_center),
+            max_distance_from_center: Some(horizontal),
             liquid_settings: definition.liquid_settings.map(|setting| match setting {
                 LiquidSettings::ApplyWaterlogging => "apply_waterlogging",
                 LiquidSettings::IgnoreWaterlogging => "ignore_waterlogging",

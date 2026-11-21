@@ -1327,7 +1327,13 @@ Las estructuras jigsaw de JARs Fabric se registran con el paso de decoración de
 
 Con semilla 881, dos dimensiones de ensayo usaron la misma pieza de losa y una decoración que la reemplaza por hormigón rojo durante `raw_generation`. En cuatro coordenadas por dimensión, Fabric y Pumpkin coincidieron en el resultado. Cuando la estructura se programó en `raw_generation`, la decoración encontró la losa y la reemplazó. Cuando se programó en `surface_structures`, la losa apareció después de la decoración y se conservó. Los estados y posiciones coincidieron al reabrir Pumpkin con el plugin en caché y sin JVM.
 
-El inventario del JAR íntegro supera `empty.json` y se detiene en `max_distance_from_center` de `data/backrooms/worldgen/structure/level_7.7.json`. Esa estructura distingue los límites horizontal y vertical de la expansión jigsaw. [JAR y hash](../../worldgen-artifacts.lock)
+### Límites horizontal y vertical de estructuras jigsaw
+
+El lector acepta un límite común o un objeto con límites independientes. Cuando el objeto omite el límite vertical, Java 26.3 usa 4.064 bloques. El host aplica los límites de cada estructura registrada durante la generación de chunks y al colocarla mediante comando. [Parche del host aislado](experiments/fabric-jigsaw-axis-limits.patch)
+
+Con semilla 881, se usó una estructura de ensayo con una pieza central de oro, una extensión horizontal de esmeralda y una extensión vertical de diamante. Un límite común de dos bloques descartó ambas extensiones. Con un solo eje ampliado a ocho bloques apareció únicamente su extensión. Al omitir el límite vertical y ampliar el horizontal aparecieron ambas. Fabric y Pumpkin coincidieron en los estados y las coordenadas de los cuatro casos. Pumpkin conservó los bloques al reabrir con SimpleJoinMessages en caché y sin JVM.
+
+El inventario del JAR íntegro supera `max_distance_from_center` de `level_7.7.json` y se detiene en el campo `processors` del pool `agoraphobia`, que usa una lista inline. [JAR y hash](../../worldgen-artifacts.lock)
 
 ## Audio y partículas ambientales de biomas Fabric
 

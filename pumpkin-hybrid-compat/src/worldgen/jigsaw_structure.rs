@@ -25,7 +25,7 @@ pub struct JigsawStructure {
     pub start_height: StartHeight,
     pub project_start_to_heightmap: Option<SurfaceHeightmap>,
     pub dimension_padding: Option<i32>,
-    pub max_distance_from_center: i32,
+    pub max_distance_from_center: JigsawDistance,
     pub use_expansion_hack: bool,
     pub liquid_settings: Option<LiquidSettings>,
 }
@@ -35,6 +35,35 @@ pub struct JigsawStructure {
 pub enum LiquidSettings {
     ApplyWaterlogging,
     IgnoreWaterlogging,
+}
+
+const MAX_VERTICAL_DISTANCE: i32 = 4064;
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum JigsawDistance {
+    Uniform(i32),
+    Axes {
+        horizontal: i32,
+        #[serde(default = "default_vertical_distance")]
+        vertical: i32,
+    },
+}
+
+fn default_vertical_distance() -> i32 {
+    MAX_VERTICAL_DISTANCE
+}
+
+impl JigsawDistance {
+    pub const fn axes(&self) -> (i32, i32) {
+        match *self {
+            Self::Uniform(distance) => (distance, distance),
+            Self::Axes {
+                horizontal,
+                vertical,
+            } => (horizontal, vertical),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -112,7 +141,9 @@ impl FabricStructure {
         } else {
             116
         };
-        if !(1..=max_distance).contains(&structure.max_distance_from_center)
+        let (horizontal, vertical) = structure.max_distance_from_center.axes();
+        if !(1..=max_distance).contains(&horizontal)
+            || !(1..=MAX_VERTICAL_DISTANCE).contains(&vertical)
             || structure
                 .dimension_padding
                 .is_some_and(|value| !(0..=2032).contains(&value))
@@ -160,6 +191,30 @@ impl FabricStructure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_independent_jigsaw_distances_and_checks_their_limits() {
+        let mut json = serde_json::json!({
+            "type": "minecraft:jigsaw", "biomes": "minecraft:plains", "step": "raw_generation",
+            "start_pool": "minecraft:empty", "start_height": {"absolute": 0}, "size": 1,
+            "terrain_adaptation": "beard_thin", "use_expansion_hack": false,
+            "max_distance_from_center": {"horizontal": 116, "vertical": 4064}
+        });
+        let parse = |json| serde_json::from_value::<FabricStructure>(json).unwrap();
+        parse(json.clone()).validate().unwrap();
+        for (value, expected) in [
+            (serde_json::json!(13), (13, 13)),
+            (serde_json::json!({"horizontal":13}), (13, 4064)),
+            (serde_json::json!({"horizontal":13,"vertical":2}), (13, 2)),
+        ] {
+            let distance: JigsawDistance = serde_json::from_value(value).unwrap();
+            assert_eq!(distance.axes(), expected);
+        }
+        json["max_distance_from_center"]["vertical"] = 4065.into();
+        assert!(parse(json.clone()).validate().is_err());
+        json["max_distance_from_center"] = serde_json::json!({"horizontal":117});
+        assert!(parse(json).validate().is_err());
+    }
 
     #[test]
     fn reads_jigsaw_structures_in_raw_generation() {
