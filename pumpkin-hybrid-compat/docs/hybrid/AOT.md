@@ -1603,7 +1603,7 @@ Pumpkin repitió los cuatro viajes y conservó el jugador en `level_2` al reabri
 - `execute if biome` en un chunk sin cargar devolvía llanuras, y Aria sacaba al jugador de su dimensión al reconectar. Ahora consulta la fuente de biomas, como `getUncachedNoiseBiome`. [Parche](experiments/vanilla-unloaded-chunk-biome.patch)
 - Un teletransporte a otra dimensión desde una función terminaba después del tick, y el tick siguiente aún veía al jugador en la dimensión anterior. Ahora el hilo del tick espera el cambio, como `changeDimension`. [Parche](experiments/vanilla-synchronous-dimension-teleport.patch)
 
-Quedan diferencias. Pumpkin deja al jugador una altura por encima tras `tp ~ 16 ~` en `level_0`, `level_1` y `level_2`, porque los bloques junto a la llegada no coinciden con Fabric: en `level_0`, por ejemplo, `(2, 16, 0)` y `(1, 15, 1)` son sólidos en Pumpkin y aire en Fabric. Es una diferencia de generación de esas dimensiones, todavía pendiente. El objeto del botín de regreso es aleatorio en ambos servidores, y el cliente de Fabric no cae en chunks que aún no ha recibido. El cliente se conectó con la aceptación del paquete de recursos ya configurada en `servers.dat`.
+Tras corregir los límites de altura de las piezas jigsaw, descritos más abajo, la llegada a `level_0` y a `level_2` coincide con Fabric en posición y en los bloques que la rodean. El objeto del botín de regreso es aleatorio en ambos servidores, y el cliente de Fabric no cae en chunks que aún no ha recibido. El cliente se conectó con la aceptación del paquete de recursos ya configurada en `servers.dat`.
 
 ### Orden de las estructuras que se solapan en un chunk
 
@@ -1615,7 +1615,7 @@ El orden no explica la diferencia de `level_0`. En la capa de altura 16 del chun
 
 El origen de `backrooms:level_0` en el chunk `(0, 0)` coincidía con Fabric: la plantilla `level_0_start` con giro de 180 grados en la caja `(-14, 15, -14)` a `(0, 20, 0)`. Fabric le añadió 34 piezas, y Pumpkin ninguna. Vanilla limita las piezas jigsaw con la altura de la dimensión, que en `level_0` va de 0 a 63. Pumpkin usaba la altura del ruido, de 0 a 15, que solo debe recortar los proveedores de altura, así que ninguna pieza de 15 a 20 cabía. Ahora el muestreador de altura del ruido da los límites de la dimensión, como el `LevelHeightAccessor` del chunk. [Parche del host aislado](experiments/vanilla-jigsaw-world-limits.patch)
 
-Con el cambio, 170 de las 256 posiciones de esa capa coinciden con Fabric, y las filas 10 a 15 coinciden enteras. Las filas 2 a 9 siguen macizas en Pumpkin. Las 317 pruebas de `pumpkin-world` siguen pasando. La pieza que deja esas filas es el siguiente contrato.
+Con el cambio, las 57 estructuras que alcanzan el chunk `(0, 0)` tienen en Pumpkin las mismas piezas, en el mismo orden, que Fabric guarda en el chunk, y las 256 posiciones de la capa de altura 16 y la columna de 12 a 15 coinciden. La consulta espera a que el chunk termine de generarse, porque `forceload` genera en segundo plano en Pumpkin y de inmediato en Fabric. Las 317 pruebas de `pumpkin-world` siguen pasando.
 
 ## Audio y partículas ambientales de biomas Fabric
 
