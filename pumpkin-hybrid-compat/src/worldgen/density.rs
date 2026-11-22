@@ -452,6 +452,7 @@ pub enum Binary {
     Min,
     Max,
     Sub,
+    Div,
 }
 
 #[derive(Clone, Copy)]
@@ -515,6 +516,12 @@ pub struct OldBlendedNoise {
 
 pub enum DensityNode {
     Constant(f32),
+    FindTopSurface {
+        density: usize,
+        upper_bound: usize,
+        lower_bound: i32,
+        cell_height: i32,
+    },
     Gradient(Gradient),
     Binary(Binary, usize, usize),
     Unary(Unary, usize),
@@ -616,6 +623,24 @@ fn builtin_base_noise(id: &str) -> Option<Value> {
     }))
 }
 
+/// Vanilla 26.3 overworld shaping functions, copied minified from the server datapack.
+fn vanilla_overworld(id: &str) -> Option<Value> {
+    let source = match id.strip_prefix("minecraft:overworld/")? {
+        "offset" => include_str!("density/vanilla_overworld/offset.json"),
+        "factor" => include_str!("density/vanilla_overworld/factor.json"),
+        "jaggedness" => include_str!("density/vanilla_overworld/jaggedness.json"),
+        "depth" => include_str!("density/vanilla_overworld/depth.json"),
+        "ridges_folded" => include_str!("density/vanilla_overworld/ridges_folded.json"),
+        "sloped_cheese" => include_str!("density/vanilla_overworld/sloped_cheese.json"),
+        "preliminary_surface_level" => {
+            include_str!("density/vanilla_overworld/preliminary_surface_level.json")
+        }
+        "chunk_surface_level" => include_str!("density/vanilla_overworld/chunk_surface_level.json"),
+        _ => return None,
+    };
+    Some(serde_json::from_str(source).expect("bundled vanilla density function"))
+}
+
 fn builtin_climate_density(id: &str) -> Option<Value> {
     let (noise, cache) = match id {
         "minecraft:overworld/continents" => ("minecraft:continentalness", true),
@@ -666,6 +691,7 @@ impl<'a> DensityCompiler<'a> {
             None => {
                 builtin = builtin_climate_density(&id)
                     .or_else(|| builtin_base_noise(&id))
+                    .or_else(|| vanilla_overworld(&id))
                     .or_else(|| vanilla_veins::density(&id));
                 builtin.as_ref()
             }
@@ -739,6 +765,7 @@ impl<'a> DensityCompiler<'a> {
             "mul" => Some(Binary::Mul),
             "min" => Some(Binary::Min),
             "max" => Some(Binary::Max),
+            "div" => Some(Binary::Div),
             _ => None,
         };
         if let Some(op) = binary {
@@ -821,6 +848,24 @@ impl<'a> DensityCompiler<'a> {
                     when_out_of_range: self.compile(&when_out_of_range, depth)?,
                 }
             }
+            SpecialOperator::FindTopSurface {
+                density,
+                upper_bound,
+                lower_bound,
+                cell_height,
+            } => {
+                if !(-4064..=4062).contains(&lower_bound) || cell_height < 1 {
+                    return Err(
+                        "find_top_surface: lower_bound o cell_height fuera del codec".into(),
+                    );
+                }
+                Node::FindTopSurface {
+                    density: self.compile(&density, depth)?,
+                    upper_bound: self.compile(&upper_bound, depth)?,
+                    lower_bound,
+                    cell_height,
+                }
+            }
             SpecialOperator::Slice {
                 input,
                 axis,
@@ -840,8 +885,11 @@ impl<'a> DensityCompiler<'a> {
                 cell_size_xz,
                 cell_size_y,
             } => {
-                if !matches!(cell_size_xz, 4 | 8 | 16) || !matches!(cell_size_y, 4 | 8 | 16) {
-                    return Err("tamaño de celda fuera del contrato 4, 8 o 16".into());
+                // shortcut: vanilla takes any positive size; the engine's cells divide 16.
+                if !matches!(cell_size_xz, 1 | 2 | 4 | 8 | 16)
+                    || !matches!(cell_size_y, 1 | 2 | 4 | 8 | 16)
+                {
+                    return Err("tamaño de celda fuera del contrato 1, 2, 4, 8 o 16".into());
                 }
                 Node::Interpolated {
                     input: self.compile(&input, depth)?,
@@ -985,6 +1033,12 @@ enum SpecialOperator {
         axis: Axis,
         coordinate: i32,
     },
+    FindTopSurface {
+        density: Value,
+        upper_bound: Value,
+        lower_bound: i32,
+        cell_height: i32,
+    },
     Interpolated {
         input: Value,
         cell_size_xz: i32,
@@ -1116,6 +1170,13 @@ mod tests {
         DensityCompiler::new(&registry).compile(&source, 0).unwrap();
         for id in ["overworld", "nether", "end"] {
             let id = format!("minecraft:{id}/base_3d_noise");
+            DensityCompiler::new(&registry)
+                .compile(&json!(id), 0)
+                .unwrap();
+        }
+        // The 26.3 surface chain: interpolated(16, 1), find_top_surface, div, offset and factor.
+        for id in ["chunk_surface_level", "sloped_cheese"] {
+            let id = format!("minecraft:overworld/{id}");
             DensityCompiler::new(&registry)
                 .compile(&json!(id), 0)
                 .unwrap();

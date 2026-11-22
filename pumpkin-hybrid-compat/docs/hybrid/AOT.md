@@ -1405,6 +1405,16 @@ La prueba usó dos dimensiones con `min_y` 0, una de 1.088 bloques con ruido de 
 
 Con este cambio, `level_7` supera el rango vertical. El host se detiene en `backrooms:level_7_sea_floor`, que referencia la función vanilla `minecraft:overworld/offset`.
 
+### Funciones vanilla de forma del Overworld
+
+Los ajustes `level_7` y `level_7.8` de Aria referencian `minecraft:overworld/offset`, `minecraft:overworld/preliminary_surface_level` y `minecraft:overworld/chunk_surface_level`. El lector ya resolvía las funciones de clima, pero no las de forma. Ahora incluye, minificados y sin cambios, los ocho archivos del datapack 26.3 de esa cadena: `offset`, `factor`, `jaggedness`, `depth`, `ridges_folded`, `sloped_cheese`, `preliminary_surface_level` y `chunk_surface_level`. [Archivos](../../src/worldgen/density/vanilla_overworld)
+
+Esas funciones usan operadores nuevos en 26.3. El compilador admite ahora `div` y `find_top_surface` y los pasa a los componentes que el motor ya usa en su Overworld. También acepta celdas de interpolación de 1, 2, 4, 8 y 16 bloques, porque `chunk_surface_level` interpola con celdas de 16 por 1. Vanilla admite cualquier tamaño positivo, pero las celdas del motor deben dividir 16.
+
+La prueba usó dos dimensiones de 384 bloques con el bioma fijo `minecraft:the_void` y semilla 20261119. Una tenía como `final_density` la función `sloped_cheese` del Overworld. La otra era sólida por debajo de `chunk_surface_level`, que encadena `find_top_surface`, `div`, `offset` y `factor`. Fabric y Pumpkin coincidieron en las posiciones de 34.380 y 28.204 bloques sólidos del chunk (1, 1), y en los mapas de alturas guardados. Los resultados se repitieron al reiniciar Fabric y al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM.
+
+Con este cambio, las densidades de `level_7` se compilan. El host se detiene en su regla de materiales, cuyo `vertical_gradient` usa la semilla `backrooms:void_stone`.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

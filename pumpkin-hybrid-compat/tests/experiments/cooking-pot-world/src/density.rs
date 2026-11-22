@@ -4,9 +4,9 @@ use pumpkin_data::{
     noise_router::{
         Axis, BaseMultiNoiseRouter, BaseNoiseFunctionComponent as Component, BaseNoiseRouter,
         BaseNoiseRouters, BaseSurfaceEstimator, BaseVeinRouter, BinaryData, BinaryOperation,
-        ClampData, DistanceMetric, DistanceToPointData, GradientData, InterpolatedNoiseSamplerData,
-        NoiseData, RangeChoiceData, ShiftedNoiseData, SplinePoint, SplineRepr, Tiling, UnaryData,
-        UnaryOperation, WrapperType,
+        ClampData, DistanceMetric, DistanceToPointData, FindTopSurfaceData, GradientData,
+        InterpolatedNoiseSamplerData, NoiseData, RangeChoiceData, ShiftedNoiseData, SplinePoint,
+        SplineRepr, Tiling, UnaryData, UnaryOperation, WrapperType,
     },
     noise_settings::{GenerationShapeConfig, NoiseSettings},
 };
@@ -223,6 +223,19 @@ fn lower_stack(
         .into_iter()
         .map(|node| match node {
             DensityNode::Constant(value) => Component::Constant { value },
+            DensityNode::FindTopSurface {
+                density,
+                upper_bound,
+                lower_bound,
+                cell_height,
+            } => Component::FindTopSurface {
+                density_index: density,
+                upper_bound_index: upper_bound,
+                data: Box::leak(Box::new(FindTopSurfaceData {
+                    lower_bound,
+                    cell_height,
+                })),
+            },
             DensityNode::Gradient(gradient) => Component::Gradient {
                 data: Box::leak(Box::new(GradientData {
                     axis: axis(gradient.axis),
@@ -247,6 +260,7 @@ fn lower_stack(
                         Binary::Mul => BinaryOperation::Mul,
                         Binary::Min => BinaryOperation::Min,
                         Binary::Max => BinaryOperation::Max,
+                        Binary::Div => BinaryOperation::Div,
                     },
                 })),
             },
