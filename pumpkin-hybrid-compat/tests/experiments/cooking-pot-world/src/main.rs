@@ -823,7 +823,9 @@ async fn run() -> Result<()> {
     }
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
     let mut filament = filament_blocks::register(filament_jars, &mut entities)?;
-    let mut filament_pack = filament_entities::install(filament_entity_jars, &filament_models)?;
+    let (mut filament_pack, filament_entity_tags) =
+        filament_entities::install(filament_entity_jars, &filament_models)?;
+    entity_type_tag_jars.push((PathBuf::from("filament"), filament_entity_tags));
     let biome_sounds = biome_jars
         .iter()
         .flat_map(|(_, biomes)| biomes)

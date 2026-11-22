@@ -1471,6 +1471,16 @@ Los ítems de los seis cofres y los cinco archivos de mapa coincidieron en Fabri
 
 Con este cambio, el botín de Aria se carga entero. El arranque se detiene en la entidad Filament `backrooms:blue_swindlebird`, cuyas etiquetas, comportamientos o propiedades quedan fuera del contrato.
 
+### Etiquetas de entidades Filament
+
+Aria declara `entity_tags` en 22 de sus 37 entidades Filament: `minecraft:fall_damage_immune`, `arthropod`, `undead` e `ignores_poison_and_regen`. Filament añade cada entidad a esas etiquetas de `entity_type` mientras vanilla las carga, con un mixin del cargador de etiquetas. El host las rechazaba. Ahora las añade a las etiquetas de entidad junto con las de los JAR de datos, así que también llegan a las etiquetas que las incluyen, como `sensitive_to_bane_of_arthropods` e `inverted_healing_and_harm`.
+
+La prueba creó dos entidades a partir de `blue_swindlebird` de Aria, sin movimiento propio ni modelo: una con las cuatro etiquetas y otra sin ninguna. Cayeron seis bloques sobre una plataforma. En Fabric y en Pumpkin, la primera perteneció a las cuatro etiquetas y a las dos que las contienen y no recibió daño de caída; la segunda no perteneció a ninguna. Pumpkin repitió el resultado al reabrir con SimpleJoinMessages en caché y sin JVM.
+
+La entidad sin etiquetas perdió 3 puntos de vida en Fabric y 2 en Pumpkin. Un cerdo vanilla dio la misma diferencia de un punto tras caer seis, siete y ocho bloques, así que es un fallo anterior del daño por caída del motor, no de las etiquetas.
+
+Con este cambio, `blue_swindlebird` solo queda fuera del contrato por su movimiento en vuelo.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

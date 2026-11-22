@@ -77,6 +77,16 @@ pub(super) fn valid_resource_id(id: &str) -> bool {
 }
 
 impl TagDefinition {
+    /// A tag that adds `members` to `name`, as Filament's tag loader mixin does.
+    #[must_use]
+    pub fn appending(name: String, members: Vec<String>) -> Self {
+        Self {
+            name,
+            replace: false,
+            values: members.into_iter().map(TagEntry::Id).collect(),
+        }
+    }
+
     pub(super) fn set_name(&mut self, name: String, registry: &str) -> Result<()> {
         if self.replace {
             return Err(

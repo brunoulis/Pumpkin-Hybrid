@@ -21,6 +21,7 @@ use pumpkin_data::entity::{
 };
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_hybrid_compat::Result;
+use pumpkin_hybrid_compat::worldgen::TagDefinition;
 use pumpkin_hybrid_compat::worldgen::filament_blueprint::FilamentResourcePack;
 use pumpkin_hybrid_compat::worldgen::filament_entity::{
     Category, FilamentEntity, FilamentModel, Goal, ModelFormat,
@@ -324,8 +325,7 @@ fn compile(declaration: FilamentEntity) -> Result<(EntityType, Arc<MobOptions>)>
         )
         .into());
     }
-    if !declaration.entity_tags.is_empty()
-        || !declaration.behaviour.is_empty()
+    if !declaration.behaviour.is_empty()
         || declaration.movement.is_some()
         || declaration.spawn.is_some()
         || properties.food.is_some()
@@ -412,10 +412,13 @@ fn compile(declaration: FilamentEntity) -> Result<(EntityType, Arc<MobOptions>)>
     Ok((entity_type, options))
 }
 
+/// Registers the Filament entities. Also returns the entity type tags they join, which
+/// Filament appends while vanilla loads `tags/entity_type`.
 pub(super) fn install(
     jars: Vec<EntityJar>,
     models: &BTreeMap<String, (PathBuf, FilamentModel)>,
-) -> Result<FilamentResourcePack> {
+) -> Result<(FilamentResourcePack, Vec<TagDefinition>)> {
+    let mut tags = BTreeMap::<String, Vec<String>>::new();
     let mut pack = FilamentResourcePack::default();
     let mut registrations = Vec::new();
     let mut factories = HashMap::<_, DynamicEntityFactory>::new();
@@ -474,6 +477,9 @@ pub(super) fn install(
             } else {
                 None
             };
+            for tag in &declaration.entity_tags {
+                tags.entry(tag.clone()).or_default().push(id.clone());
+            }
             let (entity_type, options) = compile(declaration)
                 .map_err(|error| format!("{}: entidad Filament {id}: {error}", jar.display()))?;
             let factory: DynamicEntityFactory = Box::new(move |entity| {
@@ -488,5 +494,9 @@ pub(super) fn install(
         install_dynamic_entity_types(registrations)?;
         install_dynamic_entity_factories(factories)?;
     }
-    Ok(pack)
+    let tags = tags
+        .into_iter()
+        .map(|(name, members)| TagDefinition::appending(name, members))
+        .collect();
+    Ok((pack, tags))
 }
