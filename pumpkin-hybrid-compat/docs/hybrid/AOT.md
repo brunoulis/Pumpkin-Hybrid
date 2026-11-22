@@ -2693,4 +2693,8 @@ Badlands Biomes Dimension y Forest Biomes Dimension 0.0.2 dependen de Modified B
 
 Fabric y Pumpkin coincidieron en el viaje de ida y vuelta, en los archivos `portals.dat` y en el bioma de nueve puntos separados 800 bloques en cada dimensión. En Badlands aparecieron `badlands`, `wooded_badlands` y `eroded_badlands`, y en Forest `forest` y `birch_forest`. Las demás diferencias de las respuestas son mensajes de `forceload`, que Pumpkin escribe más tarde. Faltan el soporte de biomas de otros mods (`mod_support`) y el preset del Nether.
 
+### The Void Dimension
+
+The Void Dimension 0.0.1 genera un mundo plano con una capa de aire, el bioma `the_void` y `features` activado. Pumpkin no decoraba los mundos planos con las features de su bioma. El parche [`vanilla-flat-biome-features`](experiments/vanilla-flat-biome-features.patch) usa en ese caso la misma decoración que los demás generadores, con el orden de features del propio bioma. En `the_void` eso coloca `void_start_platform`. En los 49 puntos comparados, Fabric y Pumpkin colocaron la misma plataforma de piedra en Y=-61, de -8 a 24 en X y Z, con adoquín en el centro. El viaje de ida y vuelta coincidió en 617 de 619 respuestas y en los archivos `portals.dat`. La salida en el vacío usa la plataforma de reserva de vanilla. Los lagos de los mundos planos siguen fuera del contrato.
+
 Faltan estas partes de DimensionFixer: los activadores de avance adicionales, el radio de búsqueda, `is_flat`, las pasarelas del End y los mapas. Cuando varias configuraciones de WorldPortal coinciden, Pumpkin elige la primera por ID y Fabric una al azar con un orden que cambia en cada ejecución.

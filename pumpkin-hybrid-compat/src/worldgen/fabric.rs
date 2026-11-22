@@ -1928,7 +1928,9 @@ fn validate_flat_generator(generator: &Value) -> Result<()> {
                     })
                 })
             }),
-            "features" | "lakes" => value == false,
+            // Pumpkin decorates flat chunks with the biome features; lakes are not supported yet.
+            "features" => value.is_boolean(),
+            "lakes" => value == false,
             "structure_overrides" => {
                 let is_id = |value: &Value| value.as_str().is_some_and(valid_resource_id);
                 is_id(value) || value.as_array().is_some_and(|sets| sets.iter().all(is_id))

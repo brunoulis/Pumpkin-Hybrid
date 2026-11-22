@@ -1,0 +1,186 @@
+diff --git a/crates/pumpkin-world/src/generation/generator/flat.rs b/crates/pumpkin-world/src/generation/generator/flat.rs
+--- a/crates/pumpkin-world/src/generation/generator/flat.rs
++++ b/crates/pumpkin-world/src/generation/generator/flat.rs
+@@ -33,6 +33,8 @@ pub struct FlatGenerator {
+     surface_height: i32,
+     ocean_floor_height: i32,
+     enabled_sets: FxHashSet<usize>,
++    /// Flat settings `features`: decorate chunks with the biome's features, in its own order.
++    features: Option<Vec<Vec<pumpkin_data::placed_feature::PlacedFeature>>>,
+     calculator: StructurePlacementCalculator,
+     pub(super) structure_cache: GlobalStructureCache,
+ }
+@@ -132,6 +134,7 @@ impl FlatGenerator {
+             surface_height,
+             ocean_floor_height,
+             enabled_sets,
++            features: None,
+             calculator: StructurePlacementCalculator::new(seed.0 as i64),
+             structure_cache,
+         }
+@@ -221,13 +224,21 @@ impl FlatGenerator {
+         chunk.stage = StagedChunkEnum::Carvers;
+     }
+
++    /// Enables the flat settings' `features`, which decorate chunks like other generators.
++    pub fn enable_features(&mut self) {
++        let biome = pumpkin_data::biome_registry::by_id(self.biome_id);
++        self.features = biome.and_then(|biome| {
++            crate::generation::feature_order::sort_features_per_step(&[biome]).ok()
++        });
++    }
++
+     pub fn step_to_features(
+         &self,
+         cache: &mut impl GenerationCache,
+         block_registry: &dyn WorldPortalExt,
+     ) {
+         let center = cache.get_center_chunk();
+-        if !center.structure_starts.is_empty() {
++        if self.features.is_none() && !center.structure_starts.is_empty() {
+             let population_seed = WorldgenRandom::get_population_seed(
+                 self.seed,
+                 start_block_x(center.x),
+@@ -244,6 +255,10 @@ impl FlatGenerator {
+             }
+         }
+
++        if let Some(order) = &self.features {
++            ProtoChunk::decorate(cache, block_registry, self.seed, Some(order));
++        }
++
+         let chunk = cache.get_center_chunk_mut();
+         let start_x = start_block_x(chunk.x);
+         let start_z = start_block_z(chunk.z);
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -1,5 +1,5 @@
+-use crate::generation::structure::reference_order::{chunk_key, long_set_order};
+ use crate::generation::structure::placement::GlobalStructureCache;
++use crate::generation::structure::reference_order::{chunk_key, long_set_order};
+ use std::sync::{Arc, LazyLock, Mutex};
+
+ use pumpkin_data::block_properties::is_air;
+@@ -1428,7 +1428,22 @@ impl ProtoChunk {
+         block_registry: &dyn WorldPortalExt,
+         generator: &VanillaGenerator,
+     ) {
+-        let random_config = &generator.random_config;
++        Self::decorate(
++            cache,
++            block_registry,
++            generator.random_config.seed,
++            generator.feature_order.as_ref(),
++        );
++    }
++
++    /// Vanilla `ChunkGenerator.applyBiomeDecoration`: structures and placed features per step,
++    /// each feature seeded from its index in the biome source's feature order.
++    pub(crate) fn decorate<T: GenerationCache>(
++        cache: &mut T,
++        block_registry: &dyn WorldPortalExt,
++        seed: u64,
++        feature_order: Option<&Vec<Vec<pumpkin_data::placed_feature::PlacedFeature>>>,
++    ) {
+         let (center_x, center_z, min_y, generation_min_y, generation_height) = {
+             let chunk = cache.get_center_chunk();
+             (
+@@ -1460,7 +1475,7 @@ impl ProtoChunk {
+         let origin_pos = BlockPos::new(start_block_x, min_y, start_block_z);
+
+         let population_seed =
+-            WorldgenRandom::get_population_seed(random_config.seed, start_block_x, start_block_z);
++            WorldgenRandom::get_population_seed(seed, start_block_x, start_block_z);
+
+         for chunk_x in center_x - 1..=center_x + 1 {
+             for chunk_z in center_z - 1..=center_z + 1 {
+@@ -1479,10 +1494,10 @@ impl ProtoChunk {
+                 block_registry,
+                 step,
+                 population_seed,
+-                random_config.seed as i64,
++                seed as i64,
+             );
+
+-            let selected = match &generator.feature_order {
++            let selected = match feature_order {
+                 Some(order) => {
+                     select_ordered_features(possible_biomes.iter().copied(), step, order)
+                 }
+@@ -1603,7 +1618,9 @@ impl ProtoChunk {
+                     center_chunk
+                         .structure_references
+                         .iter()
+-                        .position(|(id, collector)| *id == structure_key && Arc::ptr_eq(collector, task))
++                        .position(|(id, collector)| {
++                            *id == structure_key && Arc::ptr_eq(collector, task)
++                        })
+                         .unwrap_or(usize::MAX)
+                 };
+                 tasks.sort_by_cached_key(rank);
+@@ -1873,7 +1890,10 @@ impl ProtoChunk {
+             starts.sort_by_key(|start| (start.1, start.2));
+             let keys = starts.iter().map(|start| chunk_key(start.1, start.2));
+             for chunk in long_set_order(keys) {
+-                if let Some(start) = starts.iter().find(|start| chunk_key(start.1, start.2) == chunk) {
++                if let Some(start) = starts
++                    .iter()
++                    .find(|start| chunk_key(start.1, start.2) == chunk)
++                {
+                     ordered.push((key, start.3.clone()));
+                 }
+             }
+@@ -1965,9 +1985,8 @@ fn noise_structure_start(
+     let mut biomes = None;
+     move |key, chunk_x, chunk_z| {
+         let sampler = heights.get_or_insert_with(|| NoiseHeightSampler::new(generator));
+-        let biomes = biomes.get_or_insert_with(|| {
+-            MultiNoiseSampler::generate(&generator.base_router.multi_noise)
+-        });
++        let biomes = biomes
++            .get_or_insert_with(|| MultiNoiseSampler::generate(&generator.base_router.multi_noise));
+         let context = StructureGeneratorContext {
+             seed,
+             chunk_x,
+diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.rs
+--- a/crates/pumpkin-world/src/level.rs
++++ b/crates/pumpkin-world/src/level.rs
+@@ -205,6 +205,7 @@ impl Level {
+         let main_folder = &level_folder.root_folder;
+
+         let mut is_flat = false;
++        let mut flat_features = false;
+         let mut flat_layers = Vec::new();
+         let mut flat_biome = "minecraft:plains".to_string();
+         let mut generator_settings_name: Option<String> = None;
+@@ -237,6 +238,7 @@ impl Level {
+                             .map(|p| p.settings)
+                     });
+                 if let Some(flat_settings) = flat_settings {
++                    flat_features = flat_settings.features;
+                     flat_layers = flat_settings.to_flat_layers();
+                     structure_overrides = flat_settings.structure_overrides_vec();
+                     flat_biome = flat_settings.biome;
+@@ -251,7 +253,7 @@ impl Level {
+         let dim_min_y = dimension.min_y;
+         let dim_height = dimension.height;
+         let seed = Seed(seed as u64);
+-        let world_gen: Arc<WorldGenerator> = Arc::from(get_world_gen_with_all_settings(
++        let mut world_gen = get_world_gen_with_all_settings(
+             seed,
+             dimension,
+             is_flat,
+@@ -260,7 +262,11 @@ impl Level {
+             generator_settings_name.as_deref(),
+             biome_source.as_ref(),
+             structure_overrides.as_deref(),
+-        ));
++        );
++        if flat_features && let WorldGenerator::Flat(flat) = world_gen.as_mut() {
++            flat.enable_features();
++        }
++        let world_gen: Arc<WorldGenerator> = Arc::from(world_gen);
+         if let Some(cache) = world_gen.global_structure_cache() {
+             cache.ensure_strongholds_generated();
+         }
