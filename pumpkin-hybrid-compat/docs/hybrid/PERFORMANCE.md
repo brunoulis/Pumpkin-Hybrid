@@ -322,7 +322,7 @@ Pumpkin usó la mitad de memoria que Fabric. En esta partida gastó más CPU y m
 | Aria sin funciones de tick | 2,51 | 1,3 | 517,5 | 801,6 |
 | Aria íntegra, en `level_0` | 3,40 | 2,30 | 532,3 | 1.072,9 |
 
-El contenido de Aria no cuesta más en Pumpkin que en Fabric: sus dimensiones y su contenido no añaden tiempo medible al tick de Pumpkin, y sus funciones añaden unos 0,9 ms frente a 1,0 ms en Fabric. La diferencia de unos 1,5 ms por tick ya existe sin mods, así que está en el tick base del motor y no en la capa de compatibilidad. Perfilar ese tick requiere un perfilador de muestreo, que no está instalado en este equipo.
+El contenido de Aria no cuesta más en Pumpkin que en Fabric: sus dimensiones y su contenido no añaden tiempo medible al tick de Pumpkin, y sus funciones añaden unos 0,9 ms frente a 1,0 ms en Fabric. La diferencia de unos 1,5 ms por tick sin mods no venía del motor: Fabric corría con distancias de visión y simulación de 5 chunks, y Pumpkin con sus valores por defecto, 16 y 10. [Distancias iguales](#distancias-iguales)
 
 ### Dos jugadores, arranque y caché
 
@@ -340,4 +340,20 @@ La medición con un jugador en `level_0` se repitió en tres rondas, alternando 
 | Pumpkin, módulo reutilizado | 503,0 a 539,6, media 527,0 | 15,9 a 16,1, media 16,0 | 3,27 a 3,39, media 3,31 |
 
 Los valores de una sola ejecución se repiten: Pumpkin usa menos de la mitad de memoria, unos 4 puntos más de CPU y 1,1 ms más por tick. La variación de Pumpkin entre rondas es menor que la de Fabric.
+
+### Distancias iguales
+
+Las mediciones anteriores de esta sección no eran equivalentes. El `server.properties` de Fabric fija la distancia de visión y la de simulación en 5 chunks. Pumpkin arrancaba con sus valores por defecto: visión 16 y simulación 10. Así, Pumpkin hacía ticks aleatorios en 441 chunks frente a 121 y mantenía cargados 1.089 frente a 121. Un perfil por muestreo del hilo de tick sin mods, tomado con `eu-stack` porque `perf` no está instalado, situaba casi la mitad del tick en `Level::get_tick_data`, que elige los bloques de los ticks aleatorios.
+
+El banco escribe ahora en `pumpkin.toml` `view_distance = 5` y `simulation_distance = 5` dentro de `[networking.java]`, los mismos valores que Fabric. Se repitieron las mediciones de Pumpkin con un jugador, el mismo host optimizado y un límite de memoria de 5 GiB. Las cifras de Fabric son las de las tablas anteriores.
+
+| Un jugador, distancias 5 y 5 | Pumpkin, RSS (MiB) | Fabric, RSS (MiB) | Pumpkin, CPU (%) | Fabric, CPU (%) | Pumpkin, MSPT | Fabric, MSPT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sin mods | 201,8 | 737,7 | 6,9 | 5,1 | 1,16 | 1,0 |
+| Aria sin funciones de tick | 323,8 | 801,6 | 10,5 | 4,1 | 1,35 | 1,3 |
+| Aria íntegra en `level_0`, tres rondas | 369,9 a 384,2, media 379,3 | 1.082,4 a 1.153,5, media 1.127,2 | 14,4 a 14,6, media 14,5 | 10,3 a 14,6, media 11,9 | 2,67 a 2,69, media 2,68 | 2,2 a 2,3, media 2,23 |
+
+Las cifras de Pumpkin son las de la reapertura con el módulo AOT reutilizado. En las tres rondas, P95 quedó entre 3,09 y 3,24 ms y P99 entre 3,41 y 4,13 ms. En las aperturas en frío el MSPT fue de 2,69 a 2,74 ms.
+
+Con las mismas distancias, Pumpkin usa entre un 60 % y un 73 % menos de memoria que Fabric. Sin mods y sin las funciones de Aria, su tick iguala al de Fabric. La diferencia que queda, unos 0,45 ms, la causan las funciones de tick de Aria: cuestan unos 1,3 ms en Pumpkin frente a 0,9 ms en Fabric. Pumpkin vuelve a analizar cada línea de una función cada vez que la ejecuta, mientras que Minecraft las analiza una sola vez al cargar el datapack. Pumpkin sigue usando más CPU que Fabric, que reparte el trabajo en menos hilos.
 
