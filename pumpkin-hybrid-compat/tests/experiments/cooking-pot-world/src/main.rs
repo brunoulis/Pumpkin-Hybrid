@@ -11,6 +11,7 @@ mod command_blocker;
 mod damage_types;
 mod density;
 mod dialogs;
+mod dimension_fixer;
 mod dimensions;
 mod energy;
 mod fabric_command;
@@ -552,6 +553,11 @@ async fn run() -> Result<()> {
         // The WorldPortal JAR itself only carries Mixins; its behaviour is native.
         args.next().ok_or(usage)?;
     }
+    let dimension_fixer = args.next_if(|arg| arg == "--dimension-fixer").is_some();
+    if dimension_fixer {
+        // Like WorldPortal, DimensionFixer's JAR only carries Mixins.
+        args.next().ok_or(usage)?;
+    }
     let mut terrain_jars = Vec::new();
     while args.next_if(|arg| arg == "--worldgen").is_some() {
         terrain_jars.push(PathBuf::from(args.next().ok_or(usage)?));
@@ -619,6 +625,7 @@ async fn run() -> Result<()> {
     let mut filament_item_jars = Vec::new();
     let mut filament_models = BTreeMap::new();
     let mut world_portal_configs = BTreeMap::new();
+    let mut dimension_alias_data = BTreeMap::new();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -650,6 +657,7 @@ async fn run() -> Result<()> {
             trim_assets.insert((jar.clone(), asset.to_owned()));
         }
         world_portal_configs.extend(worldgen.world_portals);
+        dimension_alias_data.extend(worldgen.dimension_aliases);
         if !worldgen.filament_blocks.is_empty() {
             filament_jars.push((jar.clone(), worldgen.filament_blocks));
         }
@@ -907,6 +915,21 @@ async fn run() -> Result<()> {
         time_registries.insert("minecraft:trim_pattern".to_owned(), trim_patterns);
     }
     let (damage_types, damage_type_tags) = damage_resources.compile()?;
+    if dimension_fixer {
+        let mut levels: BTreeMap<String, String> = [
+            "minecraft:overworld",
+            "minecraft:the_nether",
+            "minecraft:the_end",
+        ]
+        .into_iter()
+        .map(|id| (id.to_owned(), id.to_owned()))
+        .collect();
+        for definition in &custom_dimensions {
+            levels.insert(definition.name.clone(), definition.type_name.clone());
+        }
+        let levels: Vec<_> = levels.into_iter().collect();
+        dimension_fixer::install(&levels, std::mem::take(&mut dimension_alias_data))?;
+    }
     let dimensions = dimensions::load(
         mining_jar.as_deref(),
         custom_dimensions,

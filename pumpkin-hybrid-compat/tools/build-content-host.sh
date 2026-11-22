@@ -168,6 +168,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-item-predicate
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-sky-light-edge-occlusion.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-function-parse-cache.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-world-portal-hooks.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-dimension-fixer.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2

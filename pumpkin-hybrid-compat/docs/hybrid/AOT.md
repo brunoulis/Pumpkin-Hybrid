@@ -2660,4 +2660,16 @@ El ensayo también encontró tres diferencias de Pumpkin con vanilla, que el mis
 
 En una instancia con Desert Dimension, WorldPortal y DimensionFixer publicados, Fabric y Pumpkin coincidieron en 43 de las 45 respuestas del ensayo, en frío y al reabrir con el módulo AOT reutilizado. El portal se encendió, el cerdo llegó al desierto, la salida se construyó en las mismas coordenadas (de 2,64,0 a 3,66,0, eje X) con las mismas esquinas, y un segundo cerdo volvió al Overworld por ella. Las dos respuestas restantes son mensajes de la espera de `forceload` y de `save-all`. Los cuatro archivos `portals.dat` coincidieron en contenido, y `worldportal-common.toml` byte a byte.
 
-Faltan el modo horizontal de WorldPortal y el comportamiento de DimensionFixer: los alias de dimensión en predicados y avances, el radio de búsqueda, `is_flat` y su archivo de configuración. Cuando varias configuraciones coinciden, Pumpkin elige la primera por ID y Fabric una al azar con un orden que cambia en cada ejecución.
+### Amplified Dimension, Superflat Dimension y DimensionFixer
+
+Amplified Dimension 0.0.2 y Superflat Dimension 0.0.2 usan la misma plantilla con otras esquinas. Con WorldPortal y DimensionFixer publicados, Fabric y Pumpkin coincidieron en 27 de 29 y 39 de 41 respuestas, y en todos los archivos `portals.dat`. En los dos casos un cerdo viajó a la dimensión, la salida se construyó en las mismas coordenadas y un segundo cerdo volvió al Overworld. Las diferencias son las mismas dos líneas de registro.
+
+El parche [`fabric-dimension-fixer`](experiments/fabric-dimension-fixer.patch) aplica los alias de DimensionFixer a los predicados `location_check` y a las condiciones de ubicación de los avances. Con la configuración por defecto, cualquier mundo de tipo `minecraft:overworld` u `overworld_caves` cuenta como el Overworld, y lo mismo para el Nether y el End. Los alias de `dimensionfixer/alias/` de los JAR se unen a esos. En Superflat Dimension, cuyo JAR añade su tipo propio al alias del Overworld, un predicado de dimensión `minecraft:overworld` se cumplió en `superflatdimension:overworld` y uno del Nether no, igual que en Fabric. `config/dimensionfixer-common.toml` se escribe con los mismos bytes.
+
+Superflat Dimension sacó a la luz otras tres diferencias de Pumpkin con vanilla en la búsqueda de sitio para un portal:
+
+- La altura mínima de un mundo con generador plano venía de los ajustes de ruido y valía 0. Vanilla toma `Level.getMinY` del tipo de dimensión.
+- `getHeight` devuelve el primer bloque libre sobre el último que bloquea el movimiento, uno más que el mapa de alturas de Pumpkin.
+- Vanilla lee el fondo del mundo como altura de una columna cuyo chunk no está cargado, y la búsqueda carga los chunks al leer sus bloques. Así la primera columna de cada chunk nuevo nunca alberga el portal. Pumpkin cargaba antes los chunks de alrededor. Ahora la búsqueda anota qué chunks estaban cargados y cuáles va leyendo. Un viaje vanilla del Overworld a un Nether plano construyó la salida en las mismas coordenadas que Fabric, y antes quedaba un bloque al oeste.
+
+Faltan el modo horizontal de WorldPortal y estas partes de DimensionFixer: los activadores de avance adicionales, el radio de búsqueda, `is_flat`, las pasarelas del End y los mapas. Cuando varias configuraciones de WorldPortal coinciden, Pumpkin elige la primera por ID y Fabric una al azar con un orden que cambia en cada ejecución.

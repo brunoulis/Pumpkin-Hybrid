@@ -86,6 +86,8 @@ pub(super) struct ContentPlan {
     pub commands: Vec<PathBuf>,
     /// WorldPortal JAR whose portals the host runs natively.
     pub world_portal: Option<PathBuf>,
+    /// DimensionFixer JAR whose aliases the host applies natively.
+    pub dimension_fixer: Option<PathBuf>,
 }
 
 struct InstalledMods {
@@ -463,6 +465,7 @@ impl ContentProfile {
             terrain,
             commands,
             world_portal: runtimes.get("worldportal").cloned(),
+            dimension_fixer: runtimes.get("dimensionfixer").cloned(),
         })
     }
 

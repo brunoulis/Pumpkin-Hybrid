@@ -1,0 +1,21 @@
+
+[aliases]
+
+	[aliases."minecraft:overworld"]
+		dimension_types = ["minecraft:overworld", "minecraft:overworld_caves"]
+		dimensions = []
+
+	[aliases."minecraft:the_nether"]
+		dimension_types = ["minecraft:the_nether"]
+		dimensions = []
+
+	[aliases."minecraft:the_end"]
+		dimension_types = ["minecraft:the_end"]
+		dimensions = []
+
+[tweaks]
+
+	[tweaks."dimensionfixer:dimension"]
+		fix_portal_search_radius = true
+		override_flat_check = true
+

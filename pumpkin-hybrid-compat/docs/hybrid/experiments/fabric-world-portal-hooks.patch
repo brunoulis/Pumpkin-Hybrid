@@ -403,7 +403,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
      ) -> Option<TeleportTransition> {
          match self {
              Self::End => {
-@@ -196,8 +198,25 @@ impl PortalType {
+@@ -196,12 +198,35 @@ impl PortalType {
                      BlockPos::new(clamped_x, pos.y.floor() as i32, clamped_z);
                  let source_portal_axis = source_portal.map_or(HorizontalAxis::X, |p| p.axis);
 
@@ -431,8 +431,21 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
 
                  if exit_portal.is_none() {
                      let center_chunk =
-@@ -215,6 +234,9 @@ impl PortalType {
+                         Vector2::new(approximate_exit_pos.0.x >> 4, approximate_exit_pos.0.z >> 4);
++                    // The site search depends on which chunks vanilla already has loaded.
++                    let loaded: rustc_hash::FxHashSet<_> = (-2..=2)
++                        .flat_map(|dx| (-2..=2).map(move |dz| (dx, dz)))
++                        .map(|(dx, dz)| Vector2::new(center_chunk.x + dx, center_chunk.y + dz))
++                        .filter(|chunk| dest_world.level.is_chunk_loaded(chunk))
++                        .collect();
+                     for dx in -1..=1 {
+                         for dz in -1..=1 {
+                             let chunk_pos = Vector2::new(center_chunk.x + dx, center_chunk.y + dz);
+@@ -213,8 +238,12 @@ impl PortalType {
+                         &dest_world,
+                         approximate_exit_pos,
                          source_portal_axis,
++                        loaded,
                      ) {
                          NetherPortal::build_portal_frame(&dest_world, build_pos, axis, is_fallback);
 +                        if let Some(extension) = extension {
@@ -441,7 +454,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
                          exit_portal = Some(PortalSearchResult {
                              lower_corner: build_pos,
                              axis,
-@@ -224,6 +246,7 @@ impl PortalType {
+@@ -224,6 +253,7 @@ impl PortalType {
                      }
                  }
 
@@ -449,7 +462,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
                  let (final_pos, yaw) = exit_portal.map_or_else(
                      || (approximate_exit_pos.0.to_f64(), None),
                      |exit_portal| {
-@@ -249,6 +272,19 @@ impl PortalType {
+@@ -249,6 +279,19 @@ impl PortalType {
                      },
                  );
 
@@ -469,7 +482,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
                  Some(TeleportTransition {
                      new_world: dest_world,
                      position: final_pos,
-@@ -274,6 +310,8 @@ pub struct PortalProcessor {
+@@ -274,6 +317,8 @@ pub struct PortalProcessor {
      pub inside_portal_this_tick: bool,
      pub destination_world: Arc<World>,
      pub source_portal: Option<SourcePortalInfo>,
@@ -478,7 +491,7 @@ diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/s
  }
 
  impl PortalProcessor {
-@@ -289,6 +327,7 @@ impl PortalProcessor {
+@@ -289,6 +334,7 @@ impl PortalProcessor {
              inside_portal_this_tick: true,
              destination_world,
              source_portal: None,
@@ -521,7 +534,22 @@ diff --git a/crates/pumpkin-core/src/world/portal/nether.rs b/crates/pumpkin-cor
                  let is_better = match &best {
                      None => true,
                      Some((_, best_dist, best_y)) => {
-@@ -622,90 +640,59 @@ impl NetherPortal {
+@@ -593,10 +611,14 @@ impl NetherPortal {
+     }
+
+     #[allow(clippy::too_many_lines)]
++    /// `loaded` lists the chunks that were loaded before the search. Vanilla `getHeight` reads
++    /// the bottom of the world in a chunk that is not loaded yet, and the search loads chunks as
++    /// it reads their blocks, so the first column of each new chunk finds no site.
+     pub fn find_safe_location(
+         world: &Arc<World>,
+         target_pos: BlockPos,
+         axis: HorizontalAxis,
++        mut loaded: rustc_hash::FxHashSet<Vector2<i32>>,
+     ) -> Option<(BlockPos, HorizontalAxis, bool)> {
+         tracing::debug!(
+             "Finding safe location for portal in {:?} around {:?}",
+@@ -622,90 +644,68 @@ impl NetherPortal {
              BlockDirection::South // Fixed: positive Z direction
          };
 
@@ -574,9 +602,18 @@ diff --git a/crates/pumpkin-core/src/world/portal/nether.rs b/crates/pumpkin-cor
 +            {
 +                continue;
 +            }
-+            let height = world
-+                .get_heightmap_height(ChunkHeightmapType::MotionBlocking, check_x, check_z)
-+                .min(top_y_limit);
++            // Vanilla `getHeight` is the first free block above the top motion-blocking one, or
++            // the bottom of the world while the chunk is not loaded.
++            let chunk = Vector2::new(check_x >> 4, check_z >> 4);
++            let height = if loaded.contains(&chunk) {
++                (world.get_heightmap_height(ChunkHeightmapType::MotionBlocking, check_x, check_z)
++                    + 1)
++                .min(top_y_limit)
++            } else {
++                min_y.min(top_y_limit)
++            };
++            // Reading the column's blocks loads its chunk.
++            loaded.insert(chunk);
 +            let mut y = height;
 +            while y >= min_y {
 +                let replaceable = |y: i32| {
@@ -592,14 +629,14 @@ diff --git a/crates/pumpkin-core/src/world/portal/nether.rs b/crates/pumpkin-cor
 +                    let depth = first_empty - y;
 +                    if y + 4 <= top_y_limit && (depth <= 0 || depth >= 3) {
 +                        let floor_pos = BlockPos(Vector3::new(check_x, y, check_z));
-+                        if Self::is_valid_portal_pos(world, floor_pos, axis, 0) {
++                        if Self::can_host_frame(world, floor_pos, axis, 0, &mut loaded) {
 +                            let dist = f64::from(target_pos.0.squared_distance_to(
 +                                floor_pos.0.x,
 +                                floor_pos.0.y,
 +                                floor_pos.0.z,
 +                            ));
-+                            if Self::is_valid_portal_pos(world, floor_pos, axis, -1)
-+                                && Self::is_valid_portal_pos(world, floor_pos, axis, 1)
++                            if Self::can_host_frame(world, floor_pos, axis, -1, &mut loaded)
++                                && Self::can_host_frame(world, floor_pos, axis, 1, &mut loaded)
 +                                && full.is_none_or(|(_, best)| best > dist)
 +                            {
 +                                full = Some((floor_pos, dist));
@@ -658,7 +695,66 @@ diff --git a/crates/pumpkin-core/src/world/portal/nether.rs b/crates/pumpkin-cor
          }
 
          // Vanilla: clamp between max(bottomY, 70) and topYLimit - 9
-@@ -974,3 +961,54 @@ mod tests {
+@@ -723,36 +723,27 @@ impl NetherPortal {
+         ))
+     }
+
+-    const fn is_valid_portal_air(state: &BlockState) -> bool {
+-        state.replaceable() && !state.is_liquid()
+-    }
+-
+-    fn is_valid_portal_pos(
++    /// Vanilla `PortalForcer.canHostFrame`, marking the chunks it reads as loaded.
++    fn can_host_frame(
+         world: &Arc<World>,
+         floor_pos: BlockPos,
+         axis: HorizontalAxis,
+         perpendicular_offset: i32,
++        loaded: &mut rustc_hash::FxHashSet<Vector2<i32>>,
+     ) -> bool {
+-        let direction = if axis == HorizontalAxis::X {
+-            BlockDirection::East
++        let (direction, perpendicular) = if axis == HorizontalAxis::X {
++            (BlockDirection::East, BlockDirection::South)
+         } else {
+-            BlockDirection::South // Fixed: positive Z direction
++            (BlockDirection::South, BlockDirection::West)
+         };
+-        let perpendicular = if axis == HorizontalAxis::X {
+-            BlockDirection::South // Fixed: East.rotateYClockwise()
+-        } else {
+-            BlockDirection::West // Fixed: South.rotateYClockwise()
+-        };
+-
+         for portal_dir in -1..3 {
+             for height in -1..4 {
+                 let pos = floor_pos
+                     .offset_dir(direction.to_offset(), portal_dir)
+                     .offset_dir(perpendicular.to_offset(), perpendicular_offset)
+                     .offset_dir(BlockDirection::Up.to_offset(), height);
+-
++                loaded.insert(Vector2::new(pos.0.x >> 4, pos.0.z >> 4));
+                 let state = world.get_block_state(&pos);
+-
+                 if height < 0 {
+                     if !state.is_solid_block() {
+                         return false;
+@@ -762,10 +753,13 @@ impl NetherPortal {
+                 }
+             }
+         }
+-
+         true
+     }
+
++    const fn is_valid_portal_air(state: &BlockState) -> bool {
++        state.replaceable() && !state.is_liquid()
++    }
++
+     pub fn build_portal_frame(
+         world: &Arc<World>,
+         lower_corner: BlockPos,
+@@ -974,3 +968,54 @@ mod tests {
          );
      }
  }

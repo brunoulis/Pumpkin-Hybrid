@@ -1,0 +1,88 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -420,7 +420,9 @@ impl LocationPredicate {
+             let Some(dim) = dimension else {
+                 return false;
+             };
+-            if !matches_id(expected_dim, dim) {
++            if !matches_id(expected_dim, dim)
++                && !crate::world::dimension_aliases::matches(dim, expected_dim)
++            {
+                 return false;
+             }
+         }
+diff --git a/after/crates/pumpkin-core/src/world/dimension_aliases.rs b/crates/pumpkin-core/src/world/dimension_aliases.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-core/src/world/dimension_aliases.rs
+@@ -0,0 +1,29 @@
++use std::collections::{HashMap, HashSet};
++use std::sync::OnceLock;
++
++/// Levels that count as another dimension for predicates, as DimensionFixer's aliases do:
++/// alias id -> level ids.
++static ALIASES: OnceLock<HashMap<String, HashSet<String>>> = OnceLock::new();
++
++/// Installs the alias table before starting the server.
++pub fn install(aliases: HashMap<String, HashSet<String>>) -> Result<(), &'static str> {
++    ALIASES
++        .set(aliases)
++        .map_err(|_| "dimension aliases already installed")
++}
++
++/// Whether `level` is an alias of the dimension `expected` (an id, `minecraft:` by default).
++#[must_use]
++pub fn matches(level: &str, expected: &str) -> bool {
++    let Some(aliases) = ALIASES.get() else {
++        return false;
++    };
++    let expected = if expected.contains(':') {
++        std::borrow::Cow::Borrowed(expected)
++    } else {
++        std::borrow::Cow::Owned(format!("minecraft:{expected}"))
++    };
++    aliases
++        .get(expected.as_ref())
++        .is_some_and(|levels| levels.contains(level))
++}
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -950,6 +950,7 @@ pub(super) fn matches_location(
+                 let dim_name = &world.dimension.minecraft_name;
+                 name.strip_prefix("minecraft:").unwrap_or(name)
+                     == dim_name.strip_prefix("minecraft:").unwrap_or(dim_name)
++                    || crate::world::dimension_aliases::matches(dim_name, name)
+             }),
+             _ => false,
+         },
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -189,6 +189,7 @@ pub mod block_placer;
+ pub mod border;
+ pub mod bossbar;
+ pub mod custom_bossbar;
++pub mod dimension_aliases;
+ pub mod dragon_fight;
+ pub mod end_podium;
+ pub mod entity_tracker;
+@@ -409,6 +410,7 @@ impl World {
+     ) -> Self {
+         // TODO
+         let generation_settings = NoiseSettings::from_dimension(&dimension);
++        let min_y = dimension.min_y;
+
+         // Load portal POI from disk (PoiStorage::new automatically loads from disk if files exist)
+         let portal_poi = portal::PortalPoiStorage::new(level.level_folder.poi_folder.clone());
+@@ -500,7 +502,8 @@ impl World {
+             weather: std::sync::Mutex::new(Weather::new()),
+             block_registry,
+             sea_level: generation_settings.sea_level,
+-            min_y: i32::from(generation_settings.shape.min_y),
++            // Vanilla `Level.getMinY` comes from the dimension type, also for flat generators.
++            min_y,
+             synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
+             unsent_block_changes: std::sync::Mutex::new(HashMap::new()),
+             portal_poi: std::sync::Mutex::new(portal_poi),

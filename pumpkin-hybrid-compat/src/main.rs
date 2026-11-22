@@ -246,6 +246,9 @@ fn execute() -> Result<()> {
             if let Some(jar) = &plan.world_portal {
                 process.arg("--world-portal").arg(jar);
             }
+            if let Some(jar) = &plan.dimension_fixer {
+                process.arg("--dimension-fixer").arg(jar);
+            }
             for jar in &plan.terrain {
                 process.arg("--worldgen").arg(jar);
             }
