@@ -1,0 +1,474 @@
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -676,6 +676,15 @@ impl Generator<'_, '_> {
+                     continue;
+                 }
+                 match kind {
++                    LootFunctionKind::EditComponents(edits) => {
++                        for edit in edits.iter() {
++                            super::item_modifier::apply_component_edit(
++                                stack.item,
++                                &mut stack.patch,
++                                edit,
++                            );
++                        }
++                    }
+                     LootFunctionKind::SetEnchantments { levels, add } => {
+                         self.set_enchantments(&mut stack, levels, *add);
+                     }
+diff --git a/crates/pumpkin-core/src/world/loot/item_modifier.rs b/crates/pumpkin-core/src/world/loot/item_modifier.rs
+--- a/crates/pumpkin-core/src/world/loot/item_modifier.rs
++++ b/crates/pumpkin-core/src/world/loot/item_modifier.rs
+@@ -1,8 +1,11 @@
+ use pumpkin_data::{
+     data_component::DataComponent,
+     data_component_impl::{DataComponentImpl, read_data},
++    item::Item,
+     item_stack::ItemStack,
+ };
++use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
++use pumpkin_util::loot_table::LootComponentEdit;
+ use serde::Deserialize;
+ use serde_json::Value;
+ use std::collections::BTreeMap;
+@@ -102,28 +105,113 @@ impl ItemModifier {
+         }
+         let mut changed = false;
+         for (component, data) in &self.components {
+-            let before = stack.get_data_component_by_id(*component);
+-            if component_eq(before, data.as_deref()) {
+-                continue;
+-            }
+-            changed = true;
+-            let default = stack
+-                .item
+-                .components
+-                .iter()
+-                .find_map(|(id, value)| (id == component).then_some(*value));
+-            if component_eq(default, data.as_deref()) {
+-                stack.patch.retain(|(id, _)| id != component);
+-            } else if let Some(entry) = stack.patch.iter_mut().find(|(id, _)| id == component) {
+-                entry.1.clone_from(data);
+-            } else {
+-                stack.patch.push((*component, data.clone()));
+-            }
++            changed |= set_component(stack.item, &mut stack.patch, *component, data);
+         }
+         changed
+     }
+ }
+
++type Patch = Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>;
++
++/// The component an item stack with this patch has, including the item's default.
++fn current<'a>(
++    item: &'static Item,
++    patch: &'a Patch,
++    component: DataComponent,
++) -> Option<&'a dyn DataComponentImpl> {
++    patch.iter().find(|(id, _)| *id == component).map_or_else(
++        || {
++            item.components
++                .iter()
++                .find_map(|(id, value)| (*id == component).then_some(*value))
++        },
++        |(_, data)| data.as_deref(),
++    )
++}
++
++/// Sets `component` to `data` (`None` removes it), keeping the patch minimal against the
++/// item's default. Returns whether the stack changed.
++fn set_component(
++    item: &'static Item,
++    patch: &mut Patch,
++    component: DataComponent,
++    data: &Option<Box<dyn DataComponentImpl>>,
++) -> bool {
++    if component_eq(current(item, patch, component), data.as_deref()) {
++        return false;
++    }
++    let default = item
++        .components
++        .iter()
++        .find_map(|(id, value)| (*id == component).then_some(*value));
++    if component_eq(default, data.as_deref()) {
++        patch.retain(|(id, _)| *id != component);
++    } else if let Some(entry) = patch.iter_mut().find(|(id, _)| *id == component) {
++        entry.1.clone_from(data);
++    } else {
++        patch.push((component, data.clone()));
++    }
++    true
++}
++
++/// The component data a loot edit produces from the current one; the outer `None` means the
++/// registry cannot decode it.
++fn edited(
++    edit: &LootComponentEdit,
++    component: DataComponent,
++    current: Option<NbtTag>,
++) -> Option<Option<Box<dyn DataComponentImpl>>> {
++    let tag = match edit {
++        LootComponentEdit::Set(_, None) => return Some(None),
++        LootComponentEdit::Set(_, Some(value)) => predicates::json_to_nbt(value)?,
++        LootComponentEdit::Merge(_, value) => {
++            let NbtTag::Compound(addition) = predicates::json_to_nbt(value)? else {
++                return None;
++            };
++            let mut base = match current {
++                Some(NbtTag::Compound(base)) => base,
++                _ => NbtCompound::new(),
++            };
++            base.merge(&addition);
++            NbtTag::Compound(base)
++        }
++        LootComponentEdit::Append(_, value) => {
++            let NbtTag::List(addition) = predicates::json_to_nbt(value)? else {
++                return None;
++            };
++            let mut lines = match current {
++                Some(NbtTag::List(lines)) => lines,
++                _ => Vec::new(),
++            };
++            lines.extend(addition);
++            NbtTag::List(lines)
++        }
++    };
++    read_data(component, &tag).map(Some)
++}
++
++/// Whether the registry can apply `edit` to an item without the component.
++#[must_use]
++pub fn valid_component_edit(edit: &LootComponentEdit) -> bool {
++    DataComponent::try_from_name(edit.component())
++        .is_some_and(|component| edited(edit, component, None).is_some())
++}
++
++/// Applies a loot function's component edit to a stack's patch.
++pub(super) fn apply_component_edit(
++    item: &'static Item,
++    patch: &mut Patch,
++    edit: &LootComponentEdit,
++) {
++    let Some(component) = DataComponent::try_from_name(edit.component()) else {
++        return;
++    };
++    let before = current(item, patch, component).map(DataComponentImpl::write_data);
++    if let Some(data) = edited(edit, component, before) {
++        set_component(item, patch, component, &data);
++    }
++}
++
+ fn component_eq(
+     left: Option<&dyn DataComponentImpl>,
+     right: Option<&dyn DataComponentImpl>,
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -17,7 +17,7 @@ use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
+ mod generation;
+ mod item_modifier;
+ mod predicates;
+-pub use item_modifier::ItemModifier;
++pub use item_modifier::{ItemModifier, valid_component_edit};
+ pub(crate) use predicates::matches_nbt_compound;
+
+ #[derive(Default, Clone)]
+diff --git a/crates/pumpkin-data/src/data_component_impl/food.rs b/crates/pumpkin-data/src/data_component_impl/food.rs
+--- a/crates/pumpkin-data/src/data_component_impl/food.rs
++++ b/crates/pumpkin-data/src/data_component_impl/food.rs
+@@ -646,7 +646,14 @@ impl DataComponentImpl for PotionContentsImpl {
+     fn write_data(&self) -> NbtTag {
+         let mut compound = NbtCompound::new();
+         if let Some(potion_id) = self.potion_id {
+-            compound.put_int("potion", potion_id);
++            // Vanilla saves the potion by name and cannot load a raw id.
++            match u8::try_from(potion_id)
++                .ok()
++                .and_then(crate::potion::Potion::from_id)
++            {
++                Some(potion) => compound.put_string("potion", format!("minecraft:{}", potion.name)),
++                None => compound.put_int("potion", potion_id),
++            }
+         }
+         if let Some(color) = self.custom_color {
+             compound.put_int("custom_color", color);
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -3,7 +3,8 @@ use serde_json::Value;
+ use super::{
+     DynamicLootCondition as Condition, DynamicLootEntry as Entry,
+     DynamicLootEntryKind as EntryKind, DynamicLootFunction as Function, DynamicLootPool as Pool,
+-    DynamicLootTable as Table, LootBonusFormula, LootEnchantmentOptions, LootEntityTarget,
++    DynamicLootTable as Table, LootBonusFormula, LootComponentEdit, LootEnchantmentOptions,
++    LootEntityTarget,
+     LootFunctionKind, LootNumberProvider, LootStewEffect,
+ };
+
+@@ -25,6 +26,7 @@ pub fn parse_condition_with_predicates(
+         predicates,
+         checked: false,
+         validate_enchantments: None,
++        validate_component: None,
+     }
+     .condition(value, 0)
+ }
+@@ -44,6 +46,7 @@ pub fn parse_loot_table_with_predicates(
+         predicates,
+         checked: false,
+         validate_enchantments: None,
++        validate_component: None,
+     }
+     .table(&serde_json::from_str::<Value>(json).ok()?)
+ }
+@@ -54,11 +57,13 @@ pub fn parse_loot_table_checked(
+     value: &Value,
+     predicates: &impl Fn(&str) -> Option<Value>,
+     validate_enchantments: fn(&LootEnchantmentOptions) -> bool,
++    validate_component: fn(&LootComponentEdit) -> bool,
+ ) -> Option<Table> {
+     Parser {
+         predicates,
+         checked: true,
+         validate_enchantments: Some(validate_enchantments),
++        validate_component: Some(validate_component),
+     }
+     .table(value)
+ }
+@@ -67,6 +72,72 @@ struct Parser<'a, R> {
+     predicates: &'a R,
+     checked: bool,
+     validate_enchantments: Option<fn(&LootEnchantmentOptions) -> bool>,
++    validate_component: Option<fn(&LootComponentEdit) -> bool>,
++}
++
++/// The component edits of an item modifier function, or `None` outside the supported forms.
++fn component_edits(kind: &str, function: &Value) -> Option<Vec<LootComponentEdit>> {
++    use std::borrow::Cow::Borrowed;
++    let edit = match kind {
++        "set_components" => {
++            return function
++                .get("components")?
++                .as_object()?
++                .iter()
++                .map(|(name, value)| match name.strip_prefix('!') {
++                    Some(id) => value
++                        .as_object()
++                        .is_some_and(serde_json::Map::is_empty)
++                        .then(|| LootComponentEdit::Set(id.to_owned().into(), None)),
++                    None => Some(LootComponentEdit::Set(
++                        name.clone().into(),
++                        Some(value.clone()),
++                    )),
++                })
++                .collect();
++        }
++        "set_name" => {
++            let target = match function
++                .get("target")
++                .map_or(Some("custom_name"), Value::as_str)?
++            {
++                "custom_name" => "minecraft:custom_name",
++                "item_name" => "minecraft:item_name",
++                _ => return None,
++            };
++            LootComponentEdit::Set(Borrowed(target), Some(function.get("name")?.clone()))
++        }
++        "set_lore" => {
++            let lore = function.get("lore")?.clone();
++            match function.get("mode").and_then(Value::as_str)? {
++                "append" => LootComponentEdit::Append(Borrowed("minecraft:lore"), lore),
++                "replace_all" => LootComponentEdit::Set(Borrowed("minecraft:lore"), Some(lore)),
++                _ => return None,
++            }
++        }
++        "set_custom_data" => {
++            let tag = function.get("tag")?;
++            if !tag.is_object() {
++                return None;
++            }
++            LootComponentEdit::Merge(Borrowed("minecraft:custom_data"), tag.clone())
++        }
++        "set_potion" => LootComponentEdit::Merge(
++            Borrowed("minecraft:potion_contents"),
++            serde_json::json!({"potion": function.get("id")?.as_str()?}),
++        ),
++        "set_fireworks" => {
++            if function.get("explosions").is_some() {
++                return None;
++            }
++            LootComponentEdit::Merge(
++                Borrowed("minecraft:fireworks"),
++                serde_json::json!({"flight_duration": function.get("flight_duration")?.as_i64()?}),
++            )
++        }
++        _ => return None,
++    };
++    Some(vec![edit])
+ }
+
+ fn kind(value: &Value) -> &str {
+@@ -619,6 +690,16 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                         only_compatible,
+                     }
+                 }
++                kind @ ("set_components" | "set_name" | "set_lore" | "set_custom_data"
++                | "set_potion" | "set_fireworks") => {
++                    let edits = component_edits(kind, function)?;
++                    if let Some(validate) = self.validate_component
++                        && !edits.iter().all(validate)
++                    {
++                        return None;
++                    }
++                    LootFunctionKind::EditComponents(edits.into())
++                }
+                 "set_stew_effect" => {
+                     LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
+                 }
+@@ -699,10 +780,15 @@ mod enchantment_tests {
+             }]
+         });
+         let parse = |value: &Value| {
+-            parse_loot_table_checked(value, &|_| None, |options| {
+-                matches!(options, LootEnchantmentOptions::Enchantments(names)
+-                if names.iter().all(|name| name == "minecraft:fortune"))
+-            })
++            parse_loot_table_checked(
++                value,
++                &|_| None,
++                |options| {
++                    matches!(options, LootEnchantmentOptions::Enchantments(names)
++                    if names.iter().all(|name| name == "minecraft:fortune"))
++                },
++                |_| true,
++            )
+         };
+         let parsed = parse(&table).unwrap();
+         let pool = &parsed.pools[0];
+@@ -732,12 +818,17 @@ mod enchantment_tests {
+             })
+         };
+         let parse = |options| {
+-            parse_loot_table_checked(&table(options), &|_| None, |options| match options {
+-                LootEnchantmentOptions::Tag(tag) => tag == "minecraft:on_random_loot",
+-                LootEnchantmentOptions::Enchantments(names) => {
+-                    names.iter().all(|name| name == "minecraft:mending")
+-                }
+-            })
++            parse_loot_table_checked(
++                &table(options),
++                &|_| None,
++                |options| match options {
++                    LootEnchantmentOptions::Tag(tag) => tag == "minecraft:on_random_loot",
++                    LootEnchantmentOptions::Enchantments(names) => {
++                        names.iter().all(|name| name == "minecraft:mending")
++                    }
++                },
++                |_| true,
++            )
+         };
+         assert!(parse(json!("#on_random_loot")).is_some());
+         assert!(parse(json!(["minecraft:mending"])).is_some());
+@@ -745,4 +836,48 @@ mod enchantment_tests {
+         assert!(parse(json!(["minecraft:mending", "minecraft:unknown"])).is_none());
+         assert!(parse(json!(["#minecraft:on_random_loot"])).is_none());
+     }
++
++    #[test]
++    fn reads_the_item_component_functions_as_edits() {
++        let function = |modifier: Value| {
++            let table = json!({"pools": [{"rolls": 1, "entries": [{
++                "type": "minecraft:item", "name": "minecraft:potion", "modifier": modifier
++            }]}]});
++            let parsed = parse_loot_table_checked(
++                &table,
++                &|_| None,
++                |_| true,
++                |edit| edit.component() != "minecraft:unknown",
++            )?;
++            match &parsed.pools[0].entries[0].functions[0].kind {
++                LootFunctionKind::EditComponents(edits) => Some(edits.to_vec()),
++                _ => None,
++            }
++        };
++        let set = |id: &'static str, value| LootComponentEdit::Set(id.into(), value);
++        let edits = function(json!({"function": "set_components", "components": {
++            "minecraft:item_model": "example:map", "!minecraft:lore": {}
++        }}))
++        .unwrap();
++        assert_eq!(edits.len(), 2);
++        assert!(edits.contains(&set("minecraft:lore", None)));
++        assert!(edits.contains(&set("minecraft:item_model", Some(json!("example:map")))));
++        assert_eq!(
++            function(json!({"function": "set_potion", "id": "minecraft:regeneration"})),
++            Some(vec![LootComponentEdit::Merge(
++                "minecraft:potion_contents".into(),
++                json!({"potion": "minecraft:regeneration"})
++            )])
++        );
++        assert_eq!(
++            function(json!({"function": "set_lore", "mode": "append", "lore": ["a"]})),
++            Some(vec![LootComponentEdit::Append("minecraft:lore".into(), json!(["a"]))])
++        );
++        assert!(function(json!({"function": "set_lore", "mode": "insert", "lore": []})).is_none());
++        assert!(function(json!({"function": "set_custom_data", "tag": "{a:1}"})).is_none());
++        assert!(
++            function(json!({"function": "set_components", "components": {"minecraft:unknown": 1}}))
++                .is_none()
++        );
++    }
+ }
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -101,8 +101,30 @@ pub enum LootEnchantmentOptions {
+     Enchantments(Cow<'static, [Cow<'static, str>]>),
+ }
+
++/// One item component change made by `set_components`, `set_name`, `set_lore`,
++/// `set_custom_data`, `set_potion` or `set_fireworks`. Values are the component's JSON form.
++#[derive(Clone, Debug, PartialEq)]
++pub enum LootComponentEdit {
++    /// Replaces the component, or removes it with `None`.
++    Set(Cow<'static, str>, Option<serde_json::Value>),
++    /// Merges a compound into the current component, as `CompoundTag.merge` does.
++    Merge(Cow<'static, str>, serde_json::Value),
++    /// Appends list entries to the current component.
++    Append(Cow<'static, str>, serde_json::Value),
++}
++
++impl LootComponentEdit {
++    #[must_use]
++    pub fn component(&self) -> &str {
++        match self {
++            Self::Set(id, _) | Self::Merge(id, _) | Self::Append(id, _) => id,
++        }
++    }
++}
++
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum LootFunctionKind {
++    EditComponents(Cow<'static, [LootComponentEdit]>),
+     SetCount {
+         count: LootNumberProvider,
+         add: bool,
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -220,10 +220,14 @@ impl Generator {
+     }
+
+     fn functions(&mut self, functions: &[DynamicLootFunction]) -> TokenStream {
++        // shortcut: component edits hold JSON that cannot live in a static, so the generated
++        // vanilla tables keep dropping them as before; host tables keep them.
+         let functions: Vec<_> = functions
+             .iter()
++            .filter(|function| !matches!(function.kind, LootFunctionKind::EditComponents(_)))
+             .map(|function| {
+                 let kind = match function.kind {
++                    LootFunctionKind::EditComponents(_) => unreachable!("filtered above"),
+                     LootFunctionKind::SetCount { count, add } => {
+                         let count = number_tokens(count);
+                         quote! { LootFunctionKind::SetCount { count: #count, add: #add } }

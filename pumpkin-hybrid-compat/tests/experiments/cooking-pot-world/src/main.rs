@@ -712,6 +712,7 @@ async fn run() -> Result<()> {
                         .iter()
                         .all(|name| pumpkin_data::Enchantment::from_name(name).is_some()),
                 },
+                pumpkin_core::world::loot::valid_component_edit,
             )
             .ok_or_else(|| {
                 format!(

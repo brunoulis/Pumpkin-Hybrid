@@ -1425,6 +1425,24 @@ La prueba usó un gradiente de Y=−30 a Y=10 que coloca oro sobre el ruido `min
 
 Con este cambio, los cuatro ajustes de ruido de Aria se compilan. El arranque se detiene en la tabla de botín `backrooms:arrow/blue_almond_water`, fuera del contrato de botín.
 
+### Funciones de botín sobre componentes de ítem
+
+Aria usa en 33 entradas de botín seis funciones que cambian componentes del ítem: `set_components`, `set_name`, `set_lore`, `set_custom_data`, `set_potion` y `set_fireworks`. El lector de botín no las admitía y el perfil rechazaba la tabla. Ahora cada función se convierte en ediciones de componente que el motor aplica al generar el botín. [Parche del host aislado](experiments/fabric-loot-component-functions.patch)
+
+Hay tres tipos de edición:
+
+- Fijar o retirar un componente, como hacen `set_components`, `set_name` y `set_lore` con `replace_all`.
+- Fusionar un compuesto con el componente actual, como `CompoundTag.merge`. Así funcionan `set_custom_data`, `set_potion` y `set_fireworks` sin explosiones, que conservan el resto del componente.
+- Añadir líneas al final, como `set_lore` con `append`.
+
+El perfil comprueba al cargar que el registro de Pumpkin sepa decodificar cada componente. `set_lore` con `insert` o `replace_section`, `set_custom_data` con un SNBT en texto y `set_fireworks` con explosiones siguen fuera del contrato. Las tablas vanilla generadas siguen sin esas funciones, porque sus datos JSON no caben en una tabla estática.
+
+El host también escribía `potion_contents` con el id numérico de la poción, que vanilla no puede leer. Ahora lo guarda por nombre, como vanilla.
+
+La prueba llenó seis cofres con `/loot insert` desde tablas de prueba. Dos eran tablas sin cambios de Aria, `arrow/liquid_pain` y `entity/empress_deathmoth`. Las otras combinaban dos `set_potion` con un `custom_color` intermedio, dos líneas de lore añadidas, dos fusiones de `custom_data` anidado, `set_fireworks` con `set_name`, la retirada `!minecraft:max_stack_size` y `item_name`. Los `Items` guardados de los seis cofres coincidieron en Fabric y en Pumpkin, en frío y al reabrir con SimpleJoinMessages en caché y sin JVM. Pumpkin aún escribe los campos de efecto con su valor por defecto y una lista de explosiones vacía, que vanilla omite y lee igual. La comparación descarta solo esas dos diferencias.
+
+Con este cambio, las tablas de flechas, pociones y mapas de Aria superan el contrato de botín, salvo `colony_map` y `exit_map`, que usan `exploration_map`.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.
