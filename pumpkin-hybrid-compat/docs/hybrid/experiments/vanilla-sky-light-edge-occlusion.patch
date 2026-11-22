@@ -77,6 +77,55 @@ diff --git a/crates/pumpkin-data/src/block_state.rs b/crates/pumpkin-data/src/bl
      #[test]
      fn waterlogged_flag_matches_properties() {
          for raw in 0..BlockStateId::STATE_COUNT {
+diff --git a/crates/pumpkin-world/src/lighting/engine.rs b/crates/pumpkin-world/src/lighting/engine.rs
+--- a/crates/pumpkin-world/src/lighting/engine.rs
++++ b/crates/pumpkin-world/src/lighting/engine.rs
+@@ -694,6 +694,9 @@ impl SkyLightPropagator {
+                         }
+
+                         let mut light: i32 = 15;
++                        // Vanilla `ChunkSkyLightSources`: the column stays a 15 source down to the
++                        // first edge that occludes, such as a block dampening light.
++                        let mut above = BlockStateId::AIR.to_state();
+                         for y in (bottom_y..=top_y).rev() {
+                             let local_y_proto = y - bottom_y;
+                             let state_id = c.get_block_state_raw(
+@@ -716,7 +719,11 @@ impl SkyLightPropagator {
+                                 last_opacity
+                             };
+
+-                            light = light.saturating_sub(opacity);
++                            let state = state_id.to_state();
++                            if light != 15 || above.sky_edge_occluded(state) {
++                                light = light.saturating_sub(opacity);
++                            }
++                            above = state;
+                             let light_val = if light <= 0 { 0 } else { light as u8 };
+                             let section_idx = (local_y_proto >> 4) as usize;
+                             let local_y = (y & 15) as usize;
+@@ -747,6 +754,9 @@ impl SkyLightPropagator {
+                         }
+
+                         let mut light: i32 = 15;
++                        // Vanilla `ChunkSkyLightSources`: the column stays a 15 source down to the
++                        // first edge that occludes, such as a block dampening light.
++                        let mut above = BlockStateId::AIR.to_state();
+                         for y in (bottom_y..=top_y).rev() {
+                             let section_idx = ((y - bottom_y) >> 4) as usize;
+                             let local_y = (y & 15) as usize;
+@@ -766,7 +776,11 @@ impl SkyLightPropagator {
+                                 }
+                             };
+
+-                            light = light.saturating_sub(opacity);
++                            let state = state_id.to_state();
++                            if light != 15 || above.sky_edge_occluded(state) {
++                                light = light.saturating_sub(opacity);
++                            }
++                            above = state;
+                             let light_val = if light <= 0 { 0 } else { light as u8 };
+
+                             if section_idx < light_engine.sky_light.len() {
 diff --git a/crates/pumpkin-world/src/lighting/runtime.rs b/crates/pumpkin-world/src/lighting/runtime.rs
 --- a/crates/pumpkin-world/src/lighting/runtime.rs
 +++ b/crates/pumpkin-world/src/lighting/runtime.rs
