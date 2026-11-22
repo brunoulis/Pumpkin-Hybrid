@@ -1382,11 +1382,24 @@ pub(crate) fn read_fabric_worldgen(
             }
         };
         let non_resource = {
-            let mut entries = archive.file_names().filter(|name| {
+            let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+            // A service whose interface lives in this JAR is only loaded by this JAR's code,
+            // which `inert_fabric::verify` has just checked.
+            let own_service = |name: &str| {
+                has_initializer
+                    && name
+                        .strip_prefix("META-INF/services/")
+                        .is_some_and(|service| {
+                            names.contains(&format!("{}.class", service.replace('.', "/")))
+                        })
+            };
+            let mut entries = names.iter().filter(|name| {
                 name.ends_with(".jar")
                     || name.ends_with(".class")
                         && (!has_initializer || name.starts_with("META-INF/versions/"))
-                    || name.starts_with("META-INF/services/") && !name.ends_with('/')
+                    || name.starts_with("META-INF/services/")
+                        && !name.ends_with('/')
+                        && !own_service(name)
             });
             entries
                 .next()

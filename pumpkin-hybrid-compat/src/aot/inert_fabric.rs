@@ -1,5 +1,6 @@
 use super::bytecode::{code_body, read_entry};
 use crate::Result;
+use cafebabe::constant_pool::{LiteralConstant, Loadable};
 use cafebabe::{
     ClassAccessFlags, ClassFile, MethodAccessFlags, MethodInfo, ParseOptions, bytecode::Opcode,
 };
@@ -48,9 +49,27 @@ pub(crate) fn verify_resource_wrapper(
         ))
 }
 
+/// Entrypoints that Fabric Loader never runs on a dedicated server: client initializers,
+/// ModMenu screens (ModMenu is a client mod) and data generators (only run by `runDatagen`).
+pub(crate) fn server_ignores(key: &str) -> bool {
+    matches!(key, "client" | "modmenu" | "fabric-datagen")
+}
+
 pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -> Result<bool> {
     let mut remaining = 32;
-    let has_initializer = match metadata.get("entrypoints") {
+    let server_entrypoints = metadata
+        .get("entrypoints")
+        .map(|entrypoints| match entrypoints {
+            Value::Object(entrypoints) => Value::Object(
+                entrypoints
+                    .iter()
+                    .filter(|(key, _)| !server_ignores(key))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            ),
+            other => other.clone(),
+        });
+    let has_initializer = match server_entrypoints.as_ref() {
         None => false,
         Some(Value::Object(entrypoints)) if entrypoints.is_empty() => false,
         Some(Value::Object(entrypoints)) if entrypoints.len() == 1 => {
@@ -140,7 +159,6 @@ fn verify_method(
         || class
             .access_flags
             .intersects(ClassAccessFlags::INTERFACE | ClassAccessFlags::ABSTRACT)
-        || class.methods.iter().any(|method| method.name == "<clinit>")
         || (initializer
             && !matches!(class.interfaces.as_slice(), [interface] if &**interface == INITIALIZER))
         || (!initializer && !class.interfaces.is_empty())
@@ -151,6 +169,7 @@ fn verify_method(
         )
         .into());
     }
+    verify_static_init(jar, &class, remaining)?;
     if initializer && !is_empty_constructor(method(&class, "<init>", false)?)? {
         return Err(
             format!("{name}.<init>{EMPTY_SIGNATURE}: se requiere un constructor vacío").into(),
@@ -182,6 +201,202 @@ fn verify_method(
         }
     }
     Ok(())
+}
+
+/// Accepts a static initializer only when nothing it does can be observed: it stores constants,
+/// loggers, static fields of classes with such initializers, and the provider that the
+/// MultiLoader template's `Services.load` returns, into this class's own static fields.
+fn verify_static_init(
+    jar: &mut ZipArchive<impl Read + Seek>,
+    class: &ClassFile<'_>,
+    remaining: &mut u8,
+) -> Result<()> {
+    let owner = &*class.this_class;
+    let mut initializers = class
+        .methods
+        .iter()
+        .filter(|method| method.name == "<clinit>");
+    let Some(initializer) = initializers.next() else {
+        return Ok(());
+    };
+    let reject = |offset: usize| -> crate::Result<()> {
+        Err(
+            format!("{owner}.<clinit>: inicialización estática con efectos en offset {offset}")
+                .into(),
+        )
+    };
+    if initializers.next().is_some() {
+        return reject(0);
+    }
+    let body = instructions(initializer)?;
+    let Some(((_, Opcode::Return), mut rest)) = body.split_last() else {
+        return reject(0);
+    };
+    while let Some(((offset, _), _)) = rest.split_first() {
+        let offset = *offset;
+        let consumed = match rest {
+            [(_, Opcode::Invokestatic(call)), ..]
+                if call.class_name == "com/mojang/logging/LogUtils"
+                    && call.name_and_type.name == "getLogger"
+                    && call.name_and_type.descriptor == "()Lorg/slf4j/Logger;" =>
+            {
+                1
+            }
+            [
+                (
+                    _,
+                    Opcode::Ldc(
+                        Loadable::LiteralConstant(LiteralConstant::String(_))
+                        | Loadable::ClassInfo(_),
+                    ),
+                ),
+                (_, Opcode::Invokestatic(call)),
+                ..,
+            ] if call.class_name == "org/slf4j/LoggerFactory"
+                && call.name_and_type.name == "getLogger"
+                && matches!(
+                    &*call.name_and_type.descriptor,
+                    "(Ljava/lang/String;)Lorg/slf4j/Logger;"
+                        | "(Ljava/lang/Class;)Lorg/slf4j/Logger;"
+                ) =>
+            {
+                2
+            }
+            [
+                (
+                    _,
+                    Opcode::Ldc(Loadable::LiteralConstant(
+                        LiteralConstant::String(_) | LiteralConstant::Integer(_),
+                    )),
+                ),
+                ..,
+            ] => 1,
+            [
+                (_, Opcode::Ldc(Loadable::ClassInfo(service))),
+                (_, Opcode::Invokestatic(call)),
+                (_, Opcode::Checkcast(cast)),
+                ..,
+            ] if call.class_name == owner
+                && call.name_and_type.descriptor == "(Ljava/lang/Class;)Ljava/lang/Object;"
+                && matches!(cast, cafebabe::constant_pool::ObjectArrayType::BinaryName(name) if name == service) =>
+            {
+                verify_service_load(jar, class, &call.name_and_type.name)?;
+                verify_service_provider(jar, service, remaining)?;
+                3
+            }
+            [(_, Opcode::Getstatic(field)), ..] if field.class_name != owner => {
+                let bytes = read_entry(jar, &format!("{}.class", field.class_name), 256 * 1024)
+                    .map_err(|error| format!("{owner}.<clinit>: {error}"))?;
+                let other = cafebabe::parse_class_with_options(&bytes, &ParseOptions::default())
+                    .map_err(|error| format!("{}: {error}", field.class_name))?;
+                *remaining = remaining
+                    .checked_sub(1)
+                    .ok_or_else(|| format!("{owner}.<clinit>: demasiadas clases inicializadas"))?;
+                verify_static_init(jar, &other, remaining)?;
+                1
+            }
+            _ => return reject(offset),
+        };
+        let Some((_, Opcode::Putstatic(target))) = rest.get(consumed) else {
+            return reject(offset);
+        };
+        if target.class_name != owner {
+            return reject(offset);
+        }
+        rest = &rest[consumed + 1..];
+    }
+    Ok(())
+}
+
+/// The `Services.load` method of the MultiLoader template: the first provider of the service,
+/// or an exception when there is none, and a debug log line.
+fn verify_service_load(
+    jar: &mut ZipArchive<impl Read + Seek>,
+    class: &ClassFile<'_>,
+    name: &str,
+) -> Result<()> {
+    let _ = jar;
+    let owner = &*class.this_class;
+    let reject = || format!("{owner}.{name}: carga de servicio fuera de la plantilla MultiLoader");
+    let mut candidates = class.methods.iter().filter(|method| {
+        method.name == name
+            && method.descriptor.to_string() == "(Ljava/lang/Class;)Ljava/lang/Object;"
+    });
+    let method = candidates.next().ok_or_else(reject)?;
+    if candidates.next().is_some() || !method.access_flags.contains(MethodAccessFlags::STATIC) {
+        return Err(reject().into());
+    }
+    let is = |member: &cafebabe::constant_pool::MemberRef<'_>,
+              class: &str,
+              name: &str,
+              descriptor: &str| {
+        member.class_name == class
+            && member.name_and_type.name == name
+            && member.name_and_type.descriptor == descriptor
+    };
+    let ok = matches!(instructions(method)?, [
+        (_, Opcode::Aload(0)),
+        (_, Opcode::Ldc(Loadable::ClassInfo(own))),
+        (_, Opcode::Invokevirtual(loader)),
+        (_, Opcode::Invokestatic(load)),
+        (_, Opcode::Invokevirtual(first)),
+        (_, Opcode::Aload(0)),
+        (_, Opcode::Invokedynamic(supplier)),
+        (_, Opcode::Invokevirtual(or_else)),
+        (_, Opcode::Astore(1)),
+        (_, Opcode::Getstatic(logger)),
+        (_, Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(_)))),
+        (_, Opcode::Aload(1)),
+        (_, Opcode::Aload(0)),
+        (_, Opcode::Invokeinterface(debug, 4)),
+        (_, Opcode::Aload(1)),
+        (_, Opcode::Areturn),
+    ] if own == owner
+        && is(loader, "java/lang/Class", "getClassLoader", "()Ljava/lang/ClassLoader;")
+        && is(load, "java/util/ServiceLoader", "load", "(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;")
+        && is(first, "java/util/ServiceLoader", "findFirst", "()Ljava/util/Optional;")
+        && supplier.name_and_type.descriptor == "(Ljava/lang/Class;)Ljava/util/function/Supplier;"
+        && is(or_else, "java/util/Optional", "orElseThrow", "(Ljava/util/function/Supplier;)Ljava/lang/Object;")
+        && logger.name_and_type.descriptor == "Lorg/slf4j/Logger;"
+        && is(debug, "org/slf4j/Logger", "debug", "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V"));
+    if ok { Ok(()) } else { Err(reject().into()) }
+}
+
+/// The single provider listed for a service, built with an empty constructor.
+fn verify_service_provider(
+    jar: &mut ZipArchive<impl Read + Seek>,
+    service: &str,
+    remaining: &mut u8,
+) -> Result<()> {
+    let path = format!("META-INF/services/{}", service.replace('/', "."));
+    let listing = read_entry(jar, &path, 4 * 1024)?;
+    let listing = std::str::from_utf8(&listing).map_err(|error| format!("{path}: {error}"))?;
+    let providers: Vec<_> = listing
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default().trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let [provider] = providers.as_slice() else {
+        return Err(format!("{path}: se requiere un único proveedor").into());
+    };
+    let name = provider.replace('.', "/");
+    let bytes = read_entry(jar, &format!("{name}.class"), 256 * 1024)?;
+    let class = cafebabe::parse_class_with_options(&bytes, &ParseOptions::default())
+        .map_err(|error| format!("{name}: {error}"))?;
+    if class.super_class.as_deref() != Some("java/lang/Object")
+        || !class.access_flags.contains(ClassAccessFlags::PUBLIC)
+        || class
+            .access_flags
+            .intersects(ClassAccessFlags::INTERFACE | ClassAccessFlags::ABSTRACT)
+        || !class
+            .interfaces
+            .iter()
+            .any(|interface| &**interface == service)
+        || !is_empty_constructor(method(&class, "<init>", false)?)?
+    {
+        return Err(format!("{name}: proveedor de servicio fuera del perfil").into());
+    }
+    verify_static_init(jar, &class, remaining)
 }
 
 fn is_empty_constructor(method: &MethodInfo<'_>) -> Result<bool> {
@@ -272,5 +487,55 @@ mod tests {
                 None => assert!(!result.unwrap()),
             }
         }
+    }
+
+    #[test]
+    fn ignores_entrypoints_a_dedicated_server_never_runs() {
+        let mut archive = ZipArchive::new(
+            zip::ZipWriter::new(Cursor::new(Vec::new()))
+                .finish()
+                .unwrap(),
+        )
+        .unwrap();
+        let client_only = serde_json::json!({"entrypoints": {
+            "client": ["fixture.Client"],
+            "modmenu": ["fixture.Menu"],
+            "fabric-datagen": ["fixture.Data"],
+        }});
+        assert!(!verify(&mut archive, &client_only).unwrap());
+        let custom = serde_json::json!({"entrypoints": {"client": ["fixture.Client"], "cardinal": ["fixture.Components"]}});
+        assert!(verify(&mut archive, &custom).is_err());
+        assert!(server_ignores("modmenu") && !server_ignores("main") && !server_ignores("server"));
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_INERT_MULTILOADER_JAR to Desert Dimension Fabric 0.0.2+26.1"]
+    fn accepts_the_multiloader_services_template_and_rejects_two_providers() {
+        let jar = std::env::var("PUMPKIN_INERT_MULTILOADER_JAR").expect("JAR path");
+        let bytes = std::fs::read(jar).unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+        let metadata: Value = serde_json::from_slice(
+            &read_entry(&mut archive, "fabric.mod.json", 64 * 1024).unwrap(),
+        )
+        .unwrap();
+        assert!(verify(&mut archive, &metadata).unwrap());
+
+        let mut source = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut copy = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..source.len() {
+            let mut entry = source.by_index(index).unwrap();
+            let name = entry.name().to_owned();
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut data).unwrap();
+            if name.starts_with("META-INF/services/") && !name.ends_with('/') {
+                data.extend_from_slice(b"\nfixture.SecondProvider\n");
+            }
+            copy.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            copy.write_all(&data).unwrap();
+        }
+        let mut archive = ZipArchive::new(copy.finish().unwrap()).unwrap();
+        let error = verify(&mut archive, &metadata).unwrap_err().to_string();
+        assert!(error.contains("se requiere un único proveedor"), "{error}");
     }
 }

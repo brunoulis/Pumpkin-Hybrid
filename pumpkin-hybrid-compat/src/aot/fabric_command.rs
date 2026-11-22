@@ -515,7 +515,9 @@ fn read_entrypoints(
         return Err("fabric.mod.json: se requiere un mod de servidor con schemaVersion 1".into());
     }
     for phase in points.keys() {
-        if !matches!(phase.as_str(), "main" | "server" | "client") {
+        if !matches!(phase.as_str(), "main" | "server")
+            && !super::inert_fabric::server_ignores(phase)
+        {
             return Err(format!(
                 "fabric.mod.json: entrypoints.{phase} fuera del contrato de comandos"
             )
