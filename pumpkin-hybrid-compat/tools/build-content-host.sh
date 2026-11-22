@@ -150,6 +150,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-fall-distance.
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-flying-stable-destination.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-entity-path-accuracy.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/filament-goal-hooks.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/filament-item-behaviours.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2

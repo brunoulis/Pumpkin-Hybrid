@@ -1,26 +1,35 @@
 //! Registers declarative Filament items before the Pumpkin item registry freezes.
 
 use super::filament_blocks::item_name;
+use pumpkin_core::command::CommandSender;
 use pumpkin_core::data::datapack::dynamic_registry_loader::json_to_nbt_tag;
+use pumpkin_core::entity::{
+    Entity, EntityBase, player::Player, projectile::snowball::SnowballEntity,
+};
+use pumpkin_core::item::{ItemBehaviour, items::install_dynamic_item_behaviours};
 use pumpkin_data::{
     client_items::ClientItem,
     data_component::DataComponent,
     data_component_impl::{
-        ConsumableImpl, ConsumeAnimation, ConsumeEffect, DataComponentImpl, FoodImpl, IdOr,
-        LoreImpl, StatusEffectInstance, UseCooldownImpl, UseRemainderImpl,
+        ConsumableImpl, ConsumeAnimation, ConsumeEffect, DamageImpl, DataComponentImpl, FoodImpl,
+        IdOr, LoreImpl, MaxDamageImpl, StatusEffectInstance, UseCooldownImpl, UseRemainderImpl,
     },
     effect::StatusEffect,
     item::Item,
     item_registry::ItemRegistration,
     sound::Sound,
 };
+use pumpkin_data::{entity::EntityType, sound::SoundCategory, statistic::StatisticCategory};
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::{filament_blueprint::FilamentResourcePack, filament_item::FilamentItem},
 };
+use pumpkin_util::Hand;
 use pumpkin_util::identifier::Identifier;
+use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::Arc;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -212,17 +221,262 @@ fn component(name: &str, value: Value) -> Result<(DataComponent, Box<dyn DataCom
     Ok(component)
 }
 
+/// Filament `filament:item_interact_execute` (`Execute`): runs commands when the item is used.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecuteConfig {
+    #[serde(default)]
+    consumes: bool,
+    command: Option<String>,
+    commands: Option<Vec<String>>,
+    #[serde(default)]
+    console: bool,
+    sound: Option<String>,
+    // Not a field of Filament's config; Gson ignores it.
+    #[serde(default, rename = "damages")]
+    _damages: bool,
+}
+
+/// Filament `filament:snowball`: throws the item as a snowball and runs commands where it hits.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnowballConfig {
+    #[serde(default = "inaccuracy")]
+    inaccuracy: f32,
+    #[serde(default = "power")]
+    power: f32,
+    #[serde(default)]
+    dispenser_support: bool,
+    hit_command: Option<String>,
+    hit_commands: Option<Vec<String>>,
+    entity_hit_command: Option<String>,
+    entity_hit_commands: Option<Vec<String>>,
+    #[serde(default = "at_hit")]
+    execute_at_hit: bool,
+}
+
+const fn inaccuracy() -> f32 {
+    1.0
+}
+
+const fn power() -> f32 {
+    1.5
+}
+
+const fn at_hit() -> bool {
+    true
+}
+
+fn command_list(list: Option<Vec<String>>, one: Option<String>) -> Option<Vec<String>> {
+    list.or_else(|| one.map(|command| vec![command]))
+}
+
+enum FilamentUse {
+    Execute {
+        commands: Vec<String>,
+        consumes: bool,
+        console: bool,
+        sound: Option<Sound>,
+    },
+    Snowball {
+        power: f32,
+        inaccuracy: f32,
+        hit: Option<Vec<String>>,
+        entity_hit: Option<Vec<String>>,
+        at_hit: bool,
+    },
+}
+
+/// Filament `ExecuteUtil`: the server source with the player as entity and position, every
+/// permission and no output; `console` also takes the player's rotation.
+fn run_as_player(
+    player: &Arc<Player>,
+    at: Option<Vector3<f64>>,
+    console: bool,
+    commands: &[String],
+) {
+    let world = player.world();
+    let Some(server) = world.server.upgrade() else {
+        return;
+    };
+    let mut source = CommandSender::Console
+        .into_source(&server)
+        .with_world(world.clone())
+        .with_entity(player.clone())
+        .with_position(at.unwrap_or_else(|| player.position()))
+        .with_silent();
+    if console {
+        let (yaw, pitch) = player.rotation();
+        source = source.with_rotation(Vector2::new(pitch, yaw));
+    }
+    let name = &player.gameprofile.name;
+    for command in commands {
+        let command = if console {
+            command.clone()
+        } else {
+            command.replace("${player}", name).replace("%player%", name)
+        };
+        server.run_command(source.clone(), command);
+    }
+}
+
+impl ItemBehaviour for FilamentUse {
+    fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
+        let mut stack = match hand {
+            Hand::Right => player.inventory.held_item(),
+            Hand::Left => player.inventory.off_hand_item(),
+        };
+        if stack.is_empty() || stack.item.id != item.id {
+            return;
+        }
+        let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id) else {
+            return;
+        };
+        let world = player.world();
+        match self {
+            Self::Execute {
+                commands,
+                consumes,
+                console,
+                sound,
+            } => {
+                run_as_player(&player_arc, None, *console, commands);
+                player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
+                if let Some(sound) = sound {
+                    world.play_sound_fine(
+                        *sound,
+                        SoundCategory::Neutral,
+                        &player.position(),
+                        1.0,
+                        1.0,
+                    );
+                }
+                if !*consumes {
+                    return;
+                }
+                // Filament shrinks the stack even in creative mode.
+                stack.decrement(1);
+            }
+            Self::Snowball {
+                power,
+                inaccuracy,
+                hit,
+                entity_hit,
+                at_hit,
+            } => {
+                let position = player.position();
+                world.play_sound_fine(
+                    Sound::EntitySnowballThrow,
+                    SoundCategory::Neutral,
+                    &position,
+                    0.5,
+                    0.4 / (rand::random::<f32>() * 0.4 + 0.8),
+                );
+                let entity = Entity::new(world.clone(), position, &EntityType::SNOWBALL);
+                let mut snowball = SnowballEntity::new_shot(entity, player.get_entity());
+                snowball
+                    .thrown
+                    .set_velocity_from(pitch, yaw, 0.0, *power, *inaccuracy);
+                let (hit, entity_hit, at_hit) = (hit.clone(), entity_hit.clone(), *at_hit);
+                snowball.on_hit_hook = Some(Arc::new(move |owner, pos, target| {
+                    let Some(owner) = owner.filter(|owner| owner.get_player().is_some()) else {
+                        return;
+                    };
+                    let Some(player) = owner
+                        .get_entity()
+                        .world
+                        .load()
+                        .get_player_by_uuid(owner.get_entity().entity_uuid)
+                    else {
+                        return;
+                    };
+                    let commands = match target {
+                        Some(target) => entity_hit.clone().or_else(|| hit.clone()).map(|list| {
+                            let uuid = target.get_entity().entity_uuid.to_string();
+                            list.iter()
+                                .map(|command| command.replace("%target%", &uuid))
+                                .collect()
+                        }),
+                        None => hit.clone(),
+                    };
+                    if let Some(commands) = commands {
+                        run_as_player(&player, at_hit.then_some(pos), false, &commands);
+                    }
+                }));
+                world.spawn_entity(Arc::new(snowball));
+                stack.decrement_unless_creative(player.gamemode.load(), 1);
+                player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
+            }
+        }
+        match hand {
+            Hand::Right => player.inventory.set_held_item(stack),
+            Hand::Left => player.inventory.set_stack_in_hand(Hand::Left, stack),
+        }
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn behaviour(name: &str, value: Value) -> Result<FilamentUse> {
+    Ok(match name.strip_prefix("filament:").unwrap_or(name) {
+        "item_interact_execute" | "execute" => {
+            let config: ExecuteConfig = serde_json::from_value(value)?;
+            FilamentUse::Execute {
+                commands: command_list(config.commands, config.command)
+                    .ok_or("item_interact_execute sin comandos fuera del contrato")?,
+                consumes: config.consumes,
+                console: config.console,
+                sound: config
+                    .sound
+                    .map(|sound| {
+                        Sound::from_name(sound.strip_prefix("minecraft:").unwrap_or(&sound))
+                            .ok_or_else(|| format!("sonido desconocido {sound}"))
+                    })
+                    .transpose()?,
+            }
+        }
+        "snowball" => {
+            let config: SnowballConfig = serde_json::from_value(value)?;
+            if config.dispenser_support
+                || !config.power.is_finite()
+                || !config.inaccuracy.is_finite()
+            {
+                return Err("snowball: dispensador o valores fuera del contrato".into());
+            }
+            FilamentUse::Snowball {
+                power: config.power,
+                inaccuracy: config.inaccuracy,
+                hit: command_list(config.hit_commands, config.hit_command),
+                entity_hit: command_list(config.entity_hit_commands, config.entity_hit_command),
+                at_hit: config.execute_at_hit,
+            }
+        }
+        _ => {
+            return Err(
+                format!("comportamiento de ítem de Filament fuera del contrato {name}").into(),
+            );
+        }
+    })
+}
+
 fn prepare(
     item: FilamentItem,
     source: &std::path::Path,
     pack: &mut FilamentResourcePack,
-) -> Result<(ItemRegistration, ClientItem)> {
-    if let Some(name) = item.behaviour.keys().next() {
-        return Err(format!("comportamiento de ítem de Filament fuera del contrato {name}").into());
+) -> Result<(ItemRegistration, ClientItem, Option<FilamentUse>)> {
+    let mut behaviours = item
+        .behaviour
+        .into_iter()
+        .map(|(name, value)| behaviour(&name, value).map_err(|error| format!("{name}: {error}")))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if behaviours.len() > 1 {
+        return Err("varios comportamientos de uso en un ítem fuera del contrato".into());
     }
+    let behaviour = behaviours.pop();
     let properties = item.properties;
-    if properties.durability.is_some()
-        || properties.fire_resistant
+    if properties.fire_resistant
         || properties.copy_tags
         || !properties.lore.is_empty()
         || item.display_name.is_some()
@@ -249,6 +503,19 @@ fn prepare(
     } else {
         Vec::new()
     };
+    // Filament's `durability` is vanilla `Item.Properties.durability`: max damage, no damage.
+    if let Some(durability) = properties.durability {
+        components
+            .retain(|(id, _)| !matches!(id, DataComponent::MaxDamage | DataComponent::Damage));
+        components.push((
+            DataComponent::MaxDamage,
+            MaxDamageImpl {
+                max_damage: durability,
+            }
+            .to_dyn(),
+        ));
+        components.push((DataComponent::Damage, DamageImpl { damage: 0 }.to_dyn()));
+    }
     let mut declared = Vec::new();
     for (name, value) in item.components {
         let (id, value) = component(&name, value).map_err(|error| format!("{name}: {error}"))?;
@@ -294,9 +561,13 @@ fn prepare(
     let registration = ItemRegistration {
         key: item.id,
         components,
-        max_stack_size: Some(properties.stack_size),
+        max_stack_size: Some(if properties.durability.is_some() {
+            1
+        } else {
+            properties.stack_size
+        }),
     };
-    Ok((registration, client))
+    Ok((registration, client, behaviour))
 }
 
 pub(super) fn register(
@@ -329,11 +600,19 @@ pub(super) fn register(
                 .map_err(|error| format!("{}: ítem {id}: {error}", jar.display()).into())
         })
         .collect::<Result<Vec<_>>>()?;
-    items
+    let mut behaviours: Vec<(u16, Arc<dyn ItemBehaviour>)> = Vec::new();
+    let registered = items
         .into_iter()
-        .map(|(registration, client)| {
+        .map(|(registration, client, behaviour)| {
             let item = Item::register_dynamic(registration)?;
+            if let Some(behaviour) = behaviour {
+                behaviours.push((item.id, Arc::new(behaviour)));
+            }
             Ok((item.id, client))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    if !behaviours.is_empty() {
+        install_dynamic_item_behaviours(behaviours)?;
+    }
+    Ok(registered)
 }

@@ -1531,6 +1531,21 @@ No se conectó ningún cliente a estas cuatro entidades. Queda sin comprobar que
 
 Con este cambio, las 37 entidades de Aria entran en el contrato. El arranque se detiene en el ítem `backrooms:firesalt`, cuyo comportamiento `filament:snowball` queda fuera del contrato.
 
+### Comportamientos de uso de ítems Filament
+
+Cinco ítems de Aria hacen algo al usarse. `hermes_device`, `laptop`, `squirt_gun` y `xenon_marble` usan `filament:item_interact_execute`, y `firesalt` usa `filament:snowball`. Pumpkin construye el registro de comportamientos de ítems al crear el servidor y no admitía añadidos del host. Un parche del motor añade un registro de comportamientos de ítems dinámicos, que el host instala antes de crear el servidor. También añade a la bola de nieve un aviso de impacto con el lanzador, el punto y la entidad alcanzada. [Parche del host aislado](experiments/filament-item-behaviours.patch)
+
+El host reproduce el código de Filament:
+
+- `item_interact_execute` ejecuta sus comandos con la fuente del servidor, con el jugador como entidad y en su posición, con todos los permisos y sin salida. Con `console` toma también su rotación. Cuenta el uso del ítem, reproduce el sonido configurado y, con `consumes`, gasta un ítem incluso en modo creativo, como Filament. Gson ignora `damages`, que no es un campo de Filament, y el host también.
+- `snowball` lanza una bola de nieve con la potencia y la imprecisión del ítem y gasta uno salvo en creativo. Al chocar con un bloque ejecuta `hit_command`, y al alcanzar una entidad ejecuta `entity_hit_command` o, si falta, `hit_command`, con `%target%` sustituido. Lo hace como el lanzador y en el punto de impacto si `execute_at_hit` está activo.
+
+La `durability` de Filament se traduce en `max_damage`, `damage` 0 y una pila de un solo ítem, como `Item.Properties.durability`.
+
+No se comparó con Fabric. Los cinco comportamientos dependen de que un jugador use el ítem, y no se conectó ningún cliente. La bola de nieve se muestra al cliente como una bola de nieve vanilla, no con el modelo del ítem.
+
+Con este cambio, los 35 ítems de Aria entran en el contrato. El arranque se detiene en la plantilla `backrooms:level_8/level_8hand`, cuyo estado `minecraft:red_concrete_stairs` queda fuera del contrato.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

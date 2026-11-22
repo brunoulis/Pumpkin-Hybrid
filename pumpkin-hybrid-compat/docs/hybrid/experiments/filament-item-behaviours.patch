@@ -1,0 +1,114 @@
+diff --git a/crates/pumpkin-core/src/entity/projectile/snowball.rs b/crates/pumpkin-core/src/entity/projectile/snowball.rs
+--- a/crates/pumpkin-core/src/entity/projectile/snowball.rs
++++ b/crates/pumpkin-core/src/entity/projectile/snowball.rs
+@@ -1,4 +1,5 @@
+ use crate::entity::projectile::owner::ProjectileOwner;
++use std::sync::Arc;
+
+ use crate::entity::projectile::ProjectileHit;
+ use crate::{
+@@ -13,8 +14,20 @@ const GRAVITY: f64 = 0.03;
+
+ pub struct SnowballEntity {
+     pub thrown: ThrownItemEntity,
++    /// Runs when it hits, with the thrower, the hit position and the entity hit, if any.
++    pub on_hit_hook: Option<SnowballHitHook>,
+ }
+
++/// A host reaction to a snowball hit, such as Filament's `hit_command`.
++pub type SnowballHitHook = Arc<
++    dyn Fn(
++            Option<Arc<dyn EntityBase>>,
++            pumpkin_util::math::vector3::Vector3<f64>,
++            Option<&Arc<dyn EntityBase>>,
++        ) + Send
++        + Sync,
++>;
++
+ impl SnowballEntity {
+     pub const fn new(entity: Entity) -> Self {
+         let thrown = ThrownItemEntity {
+@@ -23,12 +36,18 @@ impl SnowballEntity {
+             gravity: GRAVITY,
+         };
+
+-        Self { thrown }
++        Self {
++            thrown,
++            on_hit_hook: None,
++        }
+     }
+
+     pub fn new_shot(entity: Entity, shooter: &Entity) -> Self {
+         let thrown = ThrownItemEntity::new(entity, shooter, GRAVITY);
+-        Self { thrown }
++        Self {
++            thrown,
++            on_hit_hook: None,
++        }
+     }
+ }
+
+@@ -54,6 +73,15 @@ impl EntityBase for SnowballEntity {
+
+     fn on_hit(&self, hit: crate::entity::projectile::ProjectileHit) {
+         let world = self.get_entity().world.load();
++        if let Some(hook) = &self.on_hit_hook {
++            let (pos, target) = match &hit {
++                ProjectileHit::Entity {
++                    entity, hit_pos, ..
++                } => (*hit_pos, Some(entity)),
++                ProjectileHit::Block { hit_pos, .. } => (*hit_pos, None),
++            };
++            hook(self.thrown.owner.get(&world), pos, target);
++        }
+
+         if let ProjectileHit::Entity {
+             ref entity,
+diff --git a/crates/pumpkin-core/src/item/items/mod.rs b/crates/pumpkin-core/src/item/items/mod.rs
+--- a/crates/pumpkin-core/src/item/items/mod.rs
++++ b/crates/pumpkin-core/src/item/items/mod.rs
+@@ -106,6 +106,19 @@ use std::sync::Arc;
+ use swords::SwordItem;
+ use trident::TridentItem;
+
++/// Behaviours of items the embedding host registers, such as Filament items.
++static DYNAMIC_BEHAVIOURS: std::sync::OnceLock<Vec<(u16, Arc<dyn crate::item::ItemBehaviour>)>> =
++    std::sync::OnceLock::new();
++
++/// Installs host item behaviours before the server builds its item registry.
++pub fn install_dynamic_item_behaviours(
++    behaviours: Vec<(u16, Arc<dyn crate::item::ItemBehaviour>)>,
++) -> Result<(), String> {
++    DYNAMIC_BEHAVIOURS
++        .set(behaviours)
++        .map_err(|_| "dynamic item behaviours already installed".to_owned())
++}
++
+ #[must_use]
+ pub fn default_registry() -> Arc<ItemRegistry> {
+     let mut manager = ItemRegistry::default();
+@@ -168,5 +181,8 @@ pub fn default_registry() -> Arc<ItemRegistry> {
+     manager.register(ShieldItem);
+     manager.register(DebugStickItem);
+
++    for (id, behaviour) in DYNAMIC_BEHAVIOURS.get().into_iter().flatten() {
++        manager.register_dynamic(*id, behaviour.clone());
++    }
+     Arc::new(manager)
+ }
+diff --git a/crates/pumpkin-core/src/item/registry.rs b/crates/pumpkin-core/src/item/registry.rs
+--- a/crates/pumpkin-core/src/item/registry.rs
++++ b/crates/pumpkin-core/src/item/registry.rs
+@@ -33,6 +33,11 @@ impl ItemRegistry {
+         }
+     }
+
++    /// Adds the behaviour of one item a host registered at run time.
++    pub fn register_dynamic(&mut self, id: u16, behaviour: Arc<dyn ItemBehaviour>) {
++        self.items.insert(id, behaviour);
++    }
++
+     pub fn on_use(&self, stack: &ItemStack, player: &Player, hand: Hand) {
+         let (yaw, pitch) = player.rotation();
+         self.on_use_with_rotation(stack, player, yaw, pitch, hand);
