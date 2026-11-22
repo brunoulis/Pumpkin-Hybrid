@@ -371,3 +371,12 @@ Con el mismo banco de pruebas, el mismo jugador y las mismas distancias, se repi
 
 Las cifras de Pumpkin son las de la reapertura con el módulo AOT reutilizado. En las aperturas en frío el MSPT fue de 1,90 a 2,00 ms. Con un jugador y la instancia íntegra de Aria, Pumpkin tarda ahora un 12 % menos por tick que Fabric y usa un 66 % menos de memoria. Sus P95 y P99 también son más bajos. Gasta algo más de CPU que Fabric.
 
+Con dos clientes Java en `level_0` se repitieron tres rondas alternadas de cada servidor, con las mismas distancias, el mismo host y un límite de memoria por ejecución. En las nueve ejecuciones los dos jugadores siguieron conectados y llegaron a `level_0`.
+
+| Aria íntegra, dos jugadores, tres rondas | RSS (MiB) | CPU (% de un núcleo) | MSPT (ms) | P95 (ms) | P99 (ms) |
+| --- | --- | --- | --- | --- | --- |
+| Fabric 26.3 | 1.066,0 a 1.097,0, media 1.085,3 | 12,0 a 12,5, media 12,3 | 2,4 a 2,6, media 2,53 | 2,9 a 3,4 | 3,2 a 10,5 |
+| Pumpkin, módulo AOT reutilizado | 383,5 a 398,7, media 389,9 | 14,3 a 14,5, media 14,4 | 2,17 a 2,30, media 2,23 | 2,54 a 2,85 | 2,77 a 3,79 |
+
+En las aperturas en frío Pumpkin tardó de 2,16 a 2,24 ms por tick. Con dos jugadores Pumpkin usa un 64 % menos de memoria que Fabric y tarda un 12 % menos por tick, con algo más de CPU. Las cifras de dos jugadores de la sección anterior se tomaron con distancias distintas y quedan sustituidas por estas.
+

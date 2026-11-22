@@ -9,7 +9,7 @@ Los porcentajes cuentan hitos verificados con el mismo peso y se redondean al en
 | Alcance | Progreso verificable | Criterio |
 | --- | --- | --- |
 | Mínimo del piloto Fabric 26.3 | **100 % (5 de 5)** | Filas de la 3 a la 7, con JAR publicados, acciones comprobadas y reinicio. |
-| Hoja de ruta del servidor híbrido | **62 % (8 de 13)** | Filas de la 1 a la 13. |
+| Hoja de ruta del servidor híbrido | **69 % (9 de 13)** | Filas de la 1 a la 13. |
 | Aria Backrooms en Pumpkin | **100 % (8 de 8)** | Referencia Fabric con JAR íntegro y análisis de sus 275 archivos de avances y 659 criterios. Los seis hitos de ejecución del mod se detallan debajo. |
 
 | Hito | Estado y evidencia |
@@ -25,10 +25,10 @@ Los porcentajes cuentan hitos verificados con el mismo peso y se redondean al en
 | 9. Compilador y contratos de ejecución generales | Pendiente. Ampliar despacho, inicialización de clases, objetos, excepciones, bibliotecas, sincronización, reflexión, carga dinámica y transformaciones Mixin. Extender el corpus con JAR ajenos al perfil de demostración e invalidar la caché por dependencias, mappings, ABI y opciones. |
 | 10. Cobertura de los cargadores | Pendiente. Ampliar Fabric y llevar los pilotos de Forge y NeoForge a más mods, con sus dependencias, eventos y registros. El perfil selecciona un cargador de mods por instancia. |
 | 11. Cobertura de plugins Java | Pendiente. Extender Bukkit, Spigot y Paper por versión y API. Verificar ciclos de vida, comandos, permisos, eventos y persistencia con los perfiles de mods. |
-| 12. Rendimiento del producto | Pendiente. Con las mismas distancias de visión y simulación que Fabric, la instancia íntegra de Aria con un jugador usa en Pumpkin un 66 % menos de memoria y 1,97 ms por tick frente a 2,23 ms, con algo más de CPU. Las funciones de datapack se analizan una vez, como en Minecraft. Sin mods, el tick iguala al de Fabric, y la caché AOT ocupa 15 KB. [Distancias iguales](PERFORMANCE.md#distancias-iguales) [Funciones](PERFORMANCE.md#funciones-analizadas-una-vez) Hay mediciones del piloto. Faltan comparaciones reproducibles de memoria, CPU, MSPT y percentiles con más jugadores y perfiles equivalentes, junto al coste de compilación y de la caché. [Mediciones](PERFORMANCE.md) |
+| 12. Rendimiento del producto | Verificado para la instancia íntegra de Aria con uno y dos jugadores, en tres rondas alternadas y con las mismas distancias de visión y simulación que Fabric. Pumpkin usa entre un 64 % y un 66 % menos de memoria y tarda un 12 % menos por tick que Fabric, con P99 más bajos y algo más de CPU. Sin mods, el tick iguala al de Fabric. Las funciones de datapack se analizan una vez, como en Minecraft. La caché AOT ocupa 15 KB y su compilación no alarga el arranque de forma medible. [Distancias iguales](PERFORMANCE.md#distancias-iguales) · [Funciones y dos jugadores](PERFORMANCE.md#funciones-analizadas-una-vez) · [Arranque y caché](PERFORMANCE.md#dos-jugadores-arranque-y-caché) |
 | 13. Actualización y publicación | Pendiente. La serie de 142 parches se aplicó sin conflictos sobre Pumpkin `5e4feec86`, 7 commits por delante de `f38758a86`, compiló desde cero y repitió con Aria la prueba de `/execute store` y `/locate`; la compilación ya parte de esa versión. Falta verificar la serie de parches con más actualizaciones de Pumpkin, automatizar las pruebas y publicación del paquete en CI y publicar la rama. El remoto HTTPS requiere credenciales. |
 
-El piloto y el recorrido de Aria Backrooms están cerrados. Quedan cinco hitos de la hoja de ruta, del 9 al 13.
+El piloto y el recorrido de Aria Backrooms están cerrados. Quedan cuatro hitos de la hoja de ruta: del 9 al 11 y el 13.
 
 ### Avances parciales de Aria Backrooms
 
