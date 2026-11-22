@@ -1,0 +1,1458 @@
+diff --git a/crates/pumpkin-world/src/chunk_system/chunk_state.rs b/crates/pumpkin-world/src/chunk_system/chunk_state.rs
+--- a/crates/pumpkin-world/src/chunk_system/chunk_state.rs
++++ b/crates/pumpkin-world/src/chunk_system/chunk_state.rs
+@@ -336,7 +336,7 @@ impl Chunk {
+             z: proto_chunk.z,
+             dirty: AtomicBool::new(true),
+             holds_unregistered_blocks: AtomicBool::new(false),
+-            block_ticks: ChunkTickScheduler::default(),
++            block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
+             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
+             pending_block_entities: Mutex::new(pending_block_entities),
+             status: proto_chunk.stage.into(),
+diff --git a/crates/pumpkin-world/src/generation/block_predicate.rs b/crates/pumpkin-world/src/generation/block_predicate.rs
+--- a/crates/pumpkin-world/src/generation/block_predicate.rs
++++ b/crates/pumpkin-world/src/generation/block_predicate.rs
+@@ -22,6 +22,7 @@ pub enum BlockPredicate {
+     AllOf(AllOfBlockPredicate),
+     Not(NotBlockPredicate),
+     Unobstructed(UnobstructedBlockPredicate),
++    VolumeMatch(VolumeMatchBlockPredicate),
+     AlwaysTrue,
+ }
+
+@@ -46,6 +47,7 @@ impl BlockPredicate {
+             Self::AllOf(predicate) => predicate.test(block_registry, chunk, pos),
+             Self::Not(predicate) => predicate.test(block_registry, chunk, pos),
+             Self::Unobstructed(predicate) => predicate.test(chunk, pos),
++            Self::VolumeMatch(predicate) => predicate.test(block_registry, chunk, pos),
+             Self::AlwaysTrue => true,
+         }
+     }
+@@ -70,6 +72,7 @@ impl BlockPredicate {
+             Self::AllOf(predicate) => predicate.test_world(block_registry, world, pos),
+             Self::Not(predicate) => predicate.test_world(block_registry, world, pos),
+             Self::Unobstructed(predicate) => predicate.test_world(world, pos),
++            Self::VolumeMatch(predicate) => predicate.test_world(block_registry, world, pos),
+             Self::AlwaysTrue => true,
+         }
+     }
+@@ -463,3 +466,43 @@ pub enum MatchingBlocksWrapper {
+     Single(String),
+     Multiple(Vec<String>),
+ }
++
++/// `VolumeMatchPredicate`: `predicate` holds at every offset from `min` to `max`, in x, z, y order.
++pub struct VolumeMatchBlockPredicate {
++    pub min: Vector3<i32>,
++    pub max: Vector3<i32>,
++    pub predicate: Box<BlockPredicate>,
++}
++
++impl VolumeMatchBlockPredicate {
++    fn offsets(&self) -> impl Iterator<Item = Vector3<i32>> + '_ {
++        (self.min.x..=self.max.x).flat_map(move |x| {
++            (self.min.z..=self.max.z)
++                .flat_map(move |z| (self.min.y..=self.max.y).map(move |y| Vector3::new(x, y, z)))
++        })
++    }
++
++    pub fn test<T: GenerationCache>(
++        &self,
++        block_registry: &dyn WorldPortalExt,
++        chunk: &T,
++        pos: &BlockPos,
++    ) -> bool {
++        self.offsets().all(|offset| {
++            self.predicate
++                .test(block_registry, chunk, &BlockPos(pos.0.add(&offset)))
++        })
++    }
++
++    pub fn test_world(
++        &self,
++        block_registry: Option<&dyn WorldPortalExt>,
++        world: &dyn BlockAccessor,
++        pos: &BlockPos,
++    ) -> bool {
++        self.offsets().all(|offset| {
++            self.predicate
++                .test_world(world, block_registry, &BlockPos(pos.0.add(&offset)))
++        })
++    }
++}
+diff --git a/crates/pumpkin-world/src/generation/block_state_provider.rs b/crates/pumpkin-world/src/generation/block_state_provider.rs
+--- a/crates/pumpkin-world/src/generation/block_state_provider.rs
++++ b/crates/pumpkin-world/src/generation/block_state_provider.rs
+@@ -26,6 +26,7 @@ pub enum BlockStateProvider {
+     Pillar(PillarBlockStateProvider),
+     RandomizedInt(RandomizedIntBlockStateProvider),
+     Rule(RuleBasedBlockStateProvider),
++    RandomBlock(RandomBlockStateProvider),
+ }
+
+ impl BlockStateProvider {
+@@ -44,6 +45,7 @@ impl BlockStateProvider {
+             Self::Pillar(provider) => Some(provider.get_with_random(random, pos)),
+             Self::RandomizedInt(provider) => provider.get_for_bonemeal(random, pos),
+             Self::Rule(_) => None,
++            Self::RandomBlock(provider) => provider.get(random),
+         }
+     }
+
+@@ -62,6 +64,9 @@ impl BlockStateProvider {
+             Self::DatapackNoise(provider) => provider.get(pos),
+             Self::Pillar(provider) => provider.get_with_random(random, pos),
+             Self::RandomizedInt(provider) => provider.get_state_for_world(world, random, pos),
++            Self::RandomBlock(provider) => provider
++                .get(random)
++                .unwrap_or_else(|| world.get_block_state(&pos)),
+             Self::Rule(provider) => {
+                 for rule in &provider.rules {
+                     if rule.if_true.test_world(world, None, &pos) {
+@@ -93,6 +98,9 @@ impl BlockStateProvider {
+             Self::Pillar(provider) => provider.get_with_random(random, pos),
+             Self::RandomizedInt(provider) => provider.get(random, pos, chunk, block_registry),
+             Self::Rule(provider) => provider.get(block_registry, chunk, random, pos),
++            Self::RandomBlock(provider) => provider
++                .get(random)
++                .unwrap_or_else(|| GenerationCache::get_block_state(chunk, &pos.0).to_state()),
+         }
+     }
+
+@@ -118,6 +126,7 @@ impl BlockStateProvider {
+     ) -> Option<&'static BlockState> {
+         match self {
+             Self::Rule(provider) => provider.get_optional(block_registry, chunk, random, pos),
++            Self::RandomBlock(provider) => provider.get(random),
+             _ => Some(self.get(random, pos, chunk, block_registry)),
+         }
+     }
+@@ -471,3 +480,17 @@ impl NoiseThresholdBlockStateProvider {
+         self.default_state
+     }
+ }
++
++/// `RandomBlockProvider`: the default state of a block picked with `nextInt(len)`.
++pub struct RandomBlockStateProvider {
++    pub blocks: Vec<&'static BlockState>,
++}
++
++impl RandomBlockStateProvider {
++    pub fn get(&self, random: &mut RandomGenerator) -> Option<&'static BlockState> {
++        if self.blocks.is_empty() {
++            return None;
++        }
++        Some(self.blocks[random.next_bounded_i32(self.blocks.len() as i32) as usize])
++    }
++}
+diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+@@ -63,6 +63,7 @@ use super::features::{
+     sculk_patch::SculkPatchFeature,
+     sea_pickle::SeaPickleFeature,
+     seagrass::SeagrassFeature,
++    sequence::SequenceFeature,
+     simple_block::SimpleBlockFeature,
+     simple_random_selector::SimpleRandomFeature,
+     single_block_pillar::SingleBlockPillarFeature,
+@@ -179,6 +180,7 @@ pub enum ConfiguredFeature {
+     ScatteredOre(ScatteredOreFeature),
+     RandomSelector(RandomFeature),
+     SimpleRandomSelector(SimpleRandomFeature),
++    Sequence(SequenceFeature),
+     WeightedRandomSelector(WeightedRandomFeature),
+     RandomBooleanSelector(RandomBooleanFeature),
+     Geode(Box<GeodeFeature>),
+@@ -352,6 +354,15 @@ impl ConfiguredFeature {
+                 random,
+                 pos,
+             ),
++            Self::Sequence(feature) => feature.generate(
++                chunk,
++                block_registry,
++                min_y,
++                height,
++                feature_name,
++                random,
++                pos,
++            ),
+             Self::WeightedRandomSelector(feature) => feature.generate(
+                 chunk,
+                 block_registry,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/mod.rs b/crates/pumpkin-world/src/generation/feature/features/mod.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/mod.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/mod.rs
+@@ -48,6 +48,7 @@ pub mod scattered_ore;
+ pub mod sculk;
+ pub mod sculk_patch;
+ pub mod sea_pickle;
++pub mod sequence;
+ pub mod seagrass;
+ pub mod simple_block;
+ pub mod simple_random_selector;
+diff --git a/after/crates/pumpkin-world/src/generation/feature/features/sequence.rs b/crates/pumpkin-world/src/generation/feature/features/sequence.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-world/src/generation/feature/features/sequence.rs
+@@ -0,0 +1,35 @@
++use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
++
++use crate::generation::proto_chunk::GenerationCache;
++use crate::{generation::feature::placed_features::PlacedFeatureWrapper, world::WorldPortalExt};
++
++/// `SequenceFeature`: places each feature at the same origin and stops at the first that fails.
++pub struct SequenceFeature {
++    pub features: Vec<PlacedFeatureWrapper>,
++}
++
++impl SequenceFeature {
++    #[expect(clippy::too_many_arguments)]
++    pub fn generate<T: GenerationCache>(
++        &self,
++        chunk: &mut T,
++        block_registry: &dyn WorldPortalExt,
++        min_y: i16,
++        height: u16,
++        feature_name: pumpkin_data::placed_feature::PlacedFeature,
++        random: &mut RandomGenerator,
++        pos: BlockPos,
++    ) -> bool {
++        self.features.iter().all(|feature| {
++            feature.generate(
++                chunk,
++                block_registry,
++                min_y,
++                height,
++                feature_name,
++                random,
++                pos,
++            )
++        })
++    }
++}
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/decorator/mod.rs b/crates/pumpkin-world/src/generation/feature/features/tree/decorator/mod.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/decorator/mod.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/decorator/mod.rs
+@@ -61,7 +61,14 @@ impl TreeDecorator {
+                 decorator.generate(chunk, random, foliage_positions, decorations);
+             }
+             Self::PaleMoss(decorator) => {
+-                decorator.generate(chunk, random, log_positions, foliage_positions, decorations);
++                decorator.generate(
++                    chunk,
++                    block_registry,
++                    random,
++                    log_positions,
++                    foliage_positions,
++                    decorations,
++                );
+             }
+             Self::CreakingHeart(decorator) => {
+                 decorator.generate(chunk, random, log_positions, decorations);
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/decorator/pale_moss.rs b/crates/pumpkin-world/src/generation/feature/features/tree/decorator/pale_moss.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/decorator/pale_moss.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/decorator/pale_moss.rs
+@@ -4,7 +4,9 @@ use pumpkin_util::{
+     random::{RandomGenerator, RandomImpl},
+ };
+
++use crate::generation::feature::configured_features::CONFIGURED_FEATURES;
+ use crate::generation::proto_chunk::GenerationCache;
++use crate::world::WorldPortalExt;
+
+ pub struct PaleMossTreeDecorator {
+     pub leaves_probability: f32,
+@@ -13,16 +15,44 @@ pub struct PaleMossTreeDecorator {
+ }
+
+ impl PaleMossTreeDecorator {
++    #[expect(clippy::too_many_arguments)]
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
++        block_registry: &dyn WorldPortalExt,
+         random: &mut RandomGenerator,
+         log_positions: &[BlockPos],
+         foliage_positions: &[BlockPos],
+         decorations: &mut Vec<BlockPos>,
+     ) {
+-        if log_positions.is_empty() {
++        // `Util.shuffledCopy` draws from the random even though only the lowest log is used.
++        let mut logs = log_positions.to_vec();
++        for i in (2..=logs.len()).rev() {
++            let j = random.next_bounded_i32(i as i32) as usize;
++            logs.swap(i - 1, j);
++        }
++        let Some(mut root) = logs.first().copied() else {
+             return;
++        };
++        for pos in &logs {
++            if pos.0.y < root.0.y {
++                root = *pos;
++            }
++        }
++        if random.next_f32() < self.ground_probability
++            && let Some(patch) = CONFIGURED_FEATURES
++                .get(&pumpkin_data::configured_feature::ConfiguredFeature::PaleMossPatch)
++        {
++            let (bottom, height) = (chunk.bottom_y(), chunk.height());
++            patch.generate(
++                chunk,
++                block_registry,
++                bottom,
++                height,
++                pumpkin_data::placed_feature::PlacedFeature::PaleMossPatch,
++                random,
++                root.up(),
++            );
+         }
+
+         for &pos in log_positions {
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/acacia.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/acacia.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/acacia.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/acacia.rs
+@@ -1,8 +1,8 @@
+ use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct AcaciaFoliagePlacer;
+@@ -17,7 +17,7 @@ impl AcaciaFoliagePlacer {
+         foliage_height: i32,
+         radius: i32,
+         _offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         FoliagePlacer::generate_square(
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/blob.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/blob.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/blob.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/blob.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct BlobFoliagePlacer {
+@@ -22,7 +22,7 @@ impl BlobFoliagePlacer {
+         foliage_height: i32,
+         radius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         for y in (offset - foliage_height..=offset).rev() {
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/bush.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/bush.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/bush.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/bush.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct BushFoliagePlacer {
+@@ -22,7 +22,7 @@ impl BushFoliagePlacer {
+         foliage_height: i32,
+         radius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         for y in (offset - foliage_height..=offset).rev() {
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/cherry.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/cherry.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/cherry.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/cherry.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct CherryFoliagePlacer {
+@@ -27,7 +27,7 @@ impl CherryFoliagePlacer {
+         foliage_height: i32,
+         leaf_radius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) {
+         let pos = node.center.up_height(offset);
+         let current_radius = leaf_radius + node.foliage_radius - 1;
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/dark_oak.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/dark_oak.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/dark_oak.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/dark_oak.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct DarkOakFoliagePlacer;
+@@ -20,7 +20,7 @@ impl DarkOakFoliagePlacer {
+         _foliage_height: i32,
+         radius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         let pos = node.center.up_height(offset);
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/fancy.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/fancy.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/fancy.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/fancy.rs
+@@ -1,9 +1,9 @@
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::square_f32;
+ use pumpkin_util::random::RandomGenerator;
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
+ use crate::generation::proto_chunk::GenerationCache;
+
+@@ -21,7 +21,7 @@ impl LargeOakFoliagePlacer {
+         foliage_height: i32,
+         radius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         for y in (offset - foliage_height..=offset).rev() {
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/jungle.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/jungle.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/jungle.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/jungle.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct JungleFoliagePlacer {
+@@ -22,7 +22,7 @@ impl JungleFoliagePlacer {
+         foliage_height: i32,
+         radius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         let height = if node.giant_trunk {
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/mega_pine.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/mega_pine.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/mega_pine.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/mega_pine.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct MegaPineFoliagePlacer {
+@@ -22,7 +22,7 @@ impl MegaPineFoliagePlacer {
+         foliage_height: i32,
+         radius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         let pos = node.center;
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/mod.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/mod.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/mod.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/mod.rs
+@@ -1,3 +1,4 @@
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use acacia::AcaciaFoliagePlacer;
+ use blob::BlobFoliagePlacer;
+ use bush::BushFoliagePlacer;
+@@ -19,7 +20,6 @@ use random_spread::RandomSpreadFoliagePlacer;
+ use spruce::SpruceFoliagePlacer;
+
+ use super::{TreeFeature, TreeNode};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub mod acacia;
+@@ -86,7 +86,7 @@ impl FoliagePlacer {
+         radius: i32,
+         y: i32,
+         giant_trunk: bool,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) {
+         let i = i32::from(giant_trunk);
+
+@@ -112,7 +112,7 @@ impl FoliagePlacer {
+         node: &TreeNode,
+         foliage_height: i32,
+         radius: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) {
+         let offset = self.offset.get(random);
+         if let FoliageType::Cherry(cherry) = &self.r#type {
+@@ -150,7 +150,7 @@ impl FoliagePlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         pos: BlockPos,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> bool {
+         let block = GenerationCache::get_block_state(chunk, &pos.0);
+         if OakLeavesLikeProperties::handles_block_id(block.to_block_id())
+@@ -161,9 +161,7 @@ impl FoliagePlacer {
+         if !TreeFeature::can_replace(block.to_state(), block.to_block_id()) {
+             return false;
+         }
+-        let mut block_state = foliage_provider
+-            .get_for_bonemeal(random, pos)
+-            .unwrap_or(pumpkin_data::Block::AIR.default_state);
++        let mut block_state = foliage_provider.get(chunk, random, &pos);
+         if block == pumpkin_data::Block::WATER.default_state.id || block.is_waterlogged() {
+             block_state = block_state.set_waterlogged(true).unwrap_or(block_state);
+         }
+@@ -183,7 +181,7 @@ impl FoliagePlacer {
+         chance: f32,
+         log_pos: BlockPos,
+         pos: BlockPos,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> bool {
+         if pos.manhattan_distance(log_pos) >= 7 || random.next_f32() > chance {
+             false
+@@ -206,7 +204,7 @@ impl FoliagePlacer {
+         radius: i32,
+         y: i32,
+         giant_trunk: bool,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+         hanging_leaves_chance: f32,
+         hanging_leaves_extension_chance: f32,
+     ) {
+@@ -301,7 +299,7 @@ impl FoliageType {
+         foliage_height: i32,
+         radius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         match self {
+             Self::Blob(blob) => blob.generate(
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/pine.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/pine.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/pine.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/pine.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct PineFoliagePlacer {
+@@ -22,7 +22,7 @@ impl PineFoliagePlacer {
+         foliage_height: i32,
+         iradius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         let mut radius = 0;
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/poplar.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/poplar.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/poplar.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/poplar.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::FoliagePlacer;
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct PoplarFoliagePlacer {
+@@ -23,7 +23,7 @@ impl PoplarFoliagePlacer {
+         foliage_height: i32,
+         leaf_radius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         let pos = node.center.up_height(offset);
+@@ -122,7 +122,7 @@ impl PoplarFoliagePlacer {
+         radius: i32,
+         y: i32,
+         giant_trunk: bool,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+         foliage_height: i32,
+         flipped: bool,
+     ) {
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/random_spread.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/random_spread.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/random_spread.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/random_spread.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::FoliagePlacer;
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct RandomSpreadFoliagePlacer {
+@@ -23,7 +23,7 @@ impl RandomSpreadFoliagePlacer {
+         foliage_height: i32,
+         radius: i32,
+         _offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         for _ in 0..self.leaf_placement_attempts {
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/spruce.rs b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/spruce.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/foliage/spruce.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/foliage/spruce.rs
+@@ -4,8 +4,8 @@ use pumpkin_util::{
+ };
+
+ use super::{FoliagePlacer, LeaveValidator};
+-use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+
+ pub struct SpruceFoliagePlacer {
+@@ -22,7 +22,7 @@ impl SpruceFoliagePlacer {
+         foliage_height: i32,
+         iradius: i32,
+         offset: i32,
+-        foliage_provider: &BlockStateProvider,
++        foliage_provider: &TreeStateProvider<'_>,
+     ) -> Vec<BlockPos> {
+         let mut foliage_positions = Vec::new();
+         let mut radius = random.next_bounded_i32(2);
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/mod.rs b/crates/pumpkin-world/src/generation/feature/features/tree/mod.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/mod.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/mod.rs
+@@ -19,6 +19,23 @@ pub mod foliage;
+ pub mod root;
+ pub mod trunk;
+
++/// A tree's trunk or foliage provider, read at each block like `BlockStateProvider.getState`.
++pub struct TreeStateProvider<'a> {
++    pub provider: &'a BlockStateProvider,
++    pub registry: &'a dyn WorldPortalExt,
++}
++
++impl TreeStateProvider<'_> {
++    pub fn get<T: GenerationCache>(
++        &self,
++        chunk: &T,
++        random: &mut RandomGenerator,
++        pos: &BlockPos,
++    ) -> &'static BlockState {
++        self.provider.get(random, *pos, chunk, self.registry)
++    }
++}
++
+ pub struct TreeFeature {
+     pub trunk_provider: BlockStateProvider,
+     pub trunk_placer: TrunkPlacer,
+@@ -310,11 +327,37 @@ impl TreeFeature {
+         if let Some(new_state) = Self::get_updated_edge_state(chunk, pos, direction) {
+             chunk.set_block_state(&pos.0, new_state);
+         }
++        Self::schedule_leaf_update(chunk, pos, neighbor_pos);
+         if let Some(new_neighbor_state) =
+             Self::get_updated_edge_state(chunk, neighbor_pos, direction.opposite())
+         {
+             chunk.set_block_state(&neighbor_pos.0, new_neighbor_state);
+         }
++        Self::schedule_leaf_update(chunk, neighbor_pos, pos);
++    }
++
++    /// `LeavesBlock.updateShape`: a leaf whose distance disagrees with `neighbor` gets a tick,
++    /// which recomputes it once the chunk is loaded.
++    fn schedule_leaf_update<T: GenerationCache>(chunk: &mut T, pos: BlockPos, neighbor: BlockPos) {
++        let (block, state) = chunk.get_block_and_state(&pos);
++        if !block.has_tag(&tag::Block::MINECRAFT_LEAVES)
++            || !OakLeavesLikeProperties::handles_block_id(block.id)
++        {
++            return;
++        }
++        let (n_block, n_state) = chunk.get_block_and_state(&neighbor);
++        let distance = if n_block.has_tag(&tag::Block::MINECRAFT_PREVENTS_NEARBY_LEAF_DECAY) {
++            1
++        } else if n_block.has_tag(&tag::Block::MINECRAFT_LEAVES)
++            && OakLeavesLikeProperties::handles_block_id(n_block.id)
++        {
++            OakLeavesLikeProperties::from_state_id(n_state.id).distance + 1
++        } else {
++            8
++        };
++        if distance != 1 || OakLeavesLikeProperties::from_state_id(state.id).distance != distance {
++            chunk.schedule_generation_block_tick(pos, block, 1);
++        }
+     }
+
+     fn get_updated_edge_state<T: GenerationCache>(
+@@ -443,7 +486,10 @@ impl TreeFeature {
+             Vec::new()
+         };
+
+-        let trunk_state = self.trunk_provider.get(random, pos, chunk, block_registry);
++        let trunk_state = TreeStateProvider {
++            provider: &self.trunk_provider,
++            registry: block_registry,
++        };
+
+         let (nodes, logs) = self.trunk_placer.generate(
+             block_registry,
+@@ -452,9 +498,13 @@ impl TreeFeature {
+             chunk,
+             random,
+             &self.below_trunk_provider,
+-            trunk_state,
++            &trunk_state,
+         );
+
++        let foliage_state = TreeStateProvider {
++            provider: &self.foliage_provider,
++            registry: block_registry,
++        };
+         let mut foliage_positions = Vec::new();
+         for node in nodes {
+             self.foliage_placer.generate(
+@@ -464,7 +514,7 @@ impl TreeFeature {
+                 &node,
+                 foliage_height,
+                 foliage_radius,
+-                &self.foliage_provider,
++                &foliage_state,
+             );
+         }
+         (logs, root_positions, foliage_positions)
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/bending.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/bending.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/bending.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/bending.rs
+@@ -1,4 +1,5 @@
+-use pumpkin_data::{BlockDirection, BlockState};
++use crate::generation::feature::features::tree::TreeStateProvider;
++use pumpkin_data::BlockDirection;
+ use pumpkin_util::{
+     math::{int_provider::IntProvider, position::BlockPos},
+     random::{RandomGenerator, RandomImpl},
+@@ -29,7 +30,7 @@ impl BendingTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_block: &BlockState,
++        trunk_block: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let direction = BlockDirection::random_horizontal(random);
+         let log_height = height as i32 - 1;
+@@ -52,7 +53,7 @@ impl BendingTrunkPlacer {
+                 pos = pos.offset(direction.to_offset());
+             }
+
+-            if TrunkPlacer::place(chunk, &pos, trunk_block) {
++            if TrunkPlacer::place(chunk, random, &pos, trunk_block) {
+                 trunk_poses.push(pos);
+             }
+
+@@ -70,7 +71,7 @@ impl BendingTrunkPlacer {
+         let dir_length = self.bend_length.get(random);
+
+         for _ in 0..=dir_length {
+-            if TrunkPlacer::place(chunk, &pos, trunk_block) {
++            if TrunkPlacer::place(chunk, random, &pos, trunk_block) {
+                 trunk_poses.push(pos);
+             }
+
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/cherry.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/cherry.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/cherry.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/cherry.rs
+@@ -6,6 +6,7 @@ use pumpkin_util::random::{RandomGenerator, RandomImpl};
+ use super::TrunkPlacer;
+ use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+ use crate::world::WorldPortalExt;
+ use pumpkin_data::block_properties::{Axis, PaleOakWoodLikeProperties};
+@@ -28,7 +29,7 @@ impl CherryTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_state: &BlockState,
++        trunk_state: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let mut logs = Vec::new();
+         if TrunkPlacer::set_dirt(
+@@ -68,7 +69,7 @@ impl CherryTrunkPlacer {
+
+         for y in 0..trunk_height {
+             let pos = start_pos.up_height(y as i32);
+-            if TrunkPlacer::place(chunk, &pos, trunk_state) {
++            if TrunkPlacer::place(chunk, random, &pos, trunk_state) {
+                 logs.push(pos);
+             }
+         }
+@@ -132,7 +133,7 @@ impl CherryTrunkPlacer {
+         origin: BlockPos,
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+-        trunk_state: &BlockState,
++        trunk_state: &TreeStateProvider<'_>,
+         branch_direction: BlockPos,
+         offset_from_origin: i32,
+         middle_continues_upwards: bool,
+@@ -161,11 +162,12 @@ impl CherryTrunkPlacer {
+         } else {
+             Axis::Z
+         };
+-        let sideways_state = Self::get_sideways_state(trunk_state.id, axis).to_state();
++        let sideways =
++            |state: &'static BlockState| Self::get_sideways_state(state.id, axis).to_state();
+
+         for _ in 0..steps_horizontally {
+             log_pos = log_pos.add(branch_direction.0.x, 0, branch_direction.0.z);
+-            if TrunkPlacer::place(chunk, &log_pos, sideways_state) {
++            if TrunkPlacer::place_with(chunk, random, &log_pos, trunk_state, sideways) {
+                 logs.push(log_pos);
+             }
+         }
+@@ -196,12 +198,12 @@ impl CherryTrunkPlacer {
+
+             if grow_vertically {
+                 log_pos = log_pos.up_height(vertical_direction);
+-                if TrunkPlacer::place(chunk, &log_pos, trunk_state) {
++                if TrunkPlacer::place(chunk, random, &log_pos, trunk_state) {
+                     logs.push(log_pos);
+                 }
+             } else {
+                 log_pos = log_pos.add(branch_direction.0.x, 0, branch_direction.0.z);
+-                if TrunkPlacer::place(chunk, &log_pos, sideways_state) {
++                if TrunkPlacer::place_with(chunk, random, &log_pos, trunk_state, sideways) {
+                     logs.push(log_pos);
+                 }
+             }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/dark_oak.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/dark_oak.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/dark_oak.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/dark_oak.rs
+@@ -1,4 +1,5 @@
+-use pumpkin_data::{BlockDirection, BlockState};
++use crate::generation::feature::features::tree::TreeStateProvider;
++use pumpkin_data::BlockDirection;
+ use pumpkin_util::{
+     math::position::BlockPos,
+     random::{RandomGenerator, RandomImpl},
+@@ -25,7 +26,7 @@ impl DarkOakTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_block: &BlockState,
++        trunk_block: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let below = start_pos.down();
+         let mut trunk_poses = Vec::new();
+@@ -81,16 +82,16 @@ impl DarkOakTrunkPlacer {
+             // Check if air or leaves at the main 2x2 position
+             let state = GenerationCache::get_block_state(chunk, &pos.0);
+             if TreeFeature::is_air_or_leaves(state.to_state(), state.to_block_id()) {
+-                if TrunkPlacer::try_place(chunk, &pos, trunk_block) {
++                if TrunkPlacer::try_place(chunk, random, &pos, trunk_block) {
+                     trunk_poses.push(pos);
+                 }
+-                if TrunkPlacer::try_place(chunk, &pos.east(), trunk_block) {
++                if TrunkPlacer::try_place(chunk, random, &pos.east(), trunk_block) {
+                     trunk_poses.push(pos.east());
+                 }
+-                if TrunkPlacer::try_place(chunk, &pos.south(), trunk_block) {
++                if TrunkPlacer::try_place(chunk, random, &pos.south(), trunk_block) {
+                     trunk_poses.push(pos.south());
+                 }
+-                if TrunkPlacer::try_place(chunk, &pos.east().south(), trunk_block) {
++                if TrunkPlacer::try_place(chunk, random, &pos.east().south(), trunk_block) {
+                     trunk_poses.push(pos.east().south());
+                 }
+             }
+@@ -116,7 +117,7 @@ impl DarkOakTrunkPlacer {
+                             ey - branch_y - 1,
+                             start_pos.0.z + oz,
+                         );
+-                        if TrunkPlacer::try_place(chunk, &pos, trunk_block) {
++                        if TrunkPlacer::try_place(chunk, random, &pos, trunk_block) {
+                             trunk_poses.push(pos);
+                         }
+                     }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/fancy.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/fancy.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/fancy.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/fancy.rs
+@@ -1,7 +1,7 @@
+ use core::f32;
+
+ use pumpkin_data::{
+-    Block, BlockState,
++    Block,
+     block_properties::{Axis, PaleOakWoodLikeProperties},
+ };
+ use pumpkin_util::{
+@@ -10,6 +10,7 @@ use pumpkin_util::{
+ };
+
+ use super::TrunkPlacer;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+ use crate::{
+     generation::{
+@@ -31,7 +32,7 @@ impl FancyTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_block: &BlockState,
++        trunk_block: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let j = height as i32 + 2;
+         let k = ((j as f64) * 0.618).floor() as i32;
+@@ -69,6 +70,7 @@ impl FancyTrunkPlacer {
+
+                 let (i, new_logs) = Self::make_or_check_branch(
+                     chunk,
++                    random,
+                     block_pos.0,
+                     block_pos_2.0,
+                     trunk_block,
+@@ -89,6 +91,7 @@ impl FancyTrunkPlacer {
+
+                 let (i, new_logs) = Self::make_or_check_branch(
+                     chunk,
++                    random,
+                     block_pos_3.0,
+                     block_pos.0,
+                     trunk_block,
+@@ -105,13 +108,14 @@ impl FancyTrunkPlacer {
+
+         let (_, new_logs) = Self::make_or_check_branch(
+             chunk,
++            random,
+             start_pos.0,
+             start_pos.up_height(k).0,
+             trunk_block,
+             true,
+         );
+         logs.extend_from_slice(&new_logs);
+-        Self::make_branches(chunk, j, start_pos.0, trunk_block, &list, &mut logs);
++        Self::make_branches(chunk, random, j, start_pos.0, trunk_block, &list, &mut logs);
+
+         let mut list_2: Vec<TreeNode> = Vec::new();
+         for branch_position in list {
+@@ -124,9 +128,10 @@ impl FancyTrunkPlacer {
+
+     fn make_or_check_branch<T: GenerationCache>(
+         chunk: &mut T,
++        random: &mut RandomGenerator,
+         start_pos: Vector3<i32>,
+         branch_pos: Vector3<i32>,
+-        trunk_provider: &BlockState,
++        trunk_provider: &TreeStateProvider<'_>,
+         make: bool,
+     ) -> (bool, Vec<BlockPos>) {
+         if !make && start_pos == branch_pos {
+@@ -153,15 +158,13 @@ impl FancyTrunkPlacer {
+                     (0.5f32 + j as f32 * h).floor() as i32,
+                 ));
+
+-                let block = GenerationCache::get_block_state(chunk, &block_pos_2.0);
+-
+-                if TreeFeature::can_replace(block.to_state(), block.to_block_id()) {
+-                    let axis = Self::get_log_axis(start_pos, block_pos_2.0);
+-                    let block = Block::from_state_id(trunk_provider.id);
+-                    let mut props = PaleOakWoodLikeProperties::from_state_id(trunk_provider.id);
++                let axis = Self::get_log_axis(start_pos, block_pos_2.0);
++                if TrunkPlacer::place_with(chunk, random, &block_pos_2, trunk_provider, |state| {
++                    let block = Block::from_state_id(state.id);
++                    let mut props = PaleOakWoodLikeProperties::from_state_id(state.id);
+                     props.axis = axis;
+-                    let state = props.to_state_id(block).to_state();
+-                    chunk.set_block_state(&block_pos_2.0, state);
++                    props.to_state_id(block).to_state()
++                }) {
+                     logs.push(block_pos_2);
+                 }
+             }
+@@ -186,9 +189,10 @@ impl FancyTrunkPlacer {
+
+     fn make_branches<T: GenerationCache>(
+         chunk: &mut T,
++        random: &mut RandomGenerator,
+         tree_height: i32,
+         start_pos: Vector3<i32>,
+-        trunk_provider: &BlockState,
++        trunk_provider: &TreeStateProvider<'_>,
+         branch_positions: &[BranchPosition],
+         logs: &mut Vec<BlockPos>,
+     ) {
+@@ -202,6 +206,7 @@ impl FancyTrunkPlacer {
+             }
+             let (_, new_logs) = Self::make_or_check_branch(
+                 chunk,
++                random,
+                 block_pos.0,
+                 branch_position.node.center.0,
+                 trunk_provider,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/forking.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/forking.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/forking.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/forking.rs
+@@ -1,10 +1,10 @@
+-use pumpkin_data::BlockState;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::random::{RandomGenerator, RandomImpl};
+
+ use super::TrunkPlacer;
+ use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+ use crate::world::WorldPortalExt;
+ use pumpkin_data::BlockDirection;
+@@ -21,7 +21,7 @@ impl ForkingTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_state: &BlockState,
++        trunk_state: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let mut nodes = Vec::new();
+         let mut logs = Vec::new();
+@@ -53,7 +53,7 @@ impl ForkingTrunkPlacer {
+             }
+
+             let pos = BlockPos::new(current_tx, yy, current_tz);
+-            if TrunkPlacer::place(chunk, &pos, trunk_state) {
++            if TrunkPlacer::place(chunk, random, &pos, trunk_state) {
+                 logs.push(pos);
+                 last_y = Some(yy + 1);
+             }
+@@ -84,7 +84,7 @@ impl ForkingTrunkPlacer {
+                     branch_tx += offset.x;
+                     branch_tz += offset.z;
+                     let pos = BlockPos::new(branch_tx, yyx, branch_tz);
+-                    if TrunkPlacer::place(chunk, &pos, trunk_state) {
++                    if TrunkPlacer::place(chunk, random, &pos, trunk_state) {
+                         logs.push(pos);
+                         branch_last_y = Some(yyx + 1);
+                     }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/giant.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/giant.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/giant.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/giant.rs
+@@ -1,4 +1,4 @@
+-use pumpkin_data::BlockState;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
+
+ use crate::generation::proto_chunk::GenerationCache;
+@@ -22,7 +22,7 @@ impl GiantTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_block: &BlockState,
++        trunk_block: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let below = start_pos.down();
+         let mut trunk_poses = Vec::new();
+@@ -58,7 +58,7 @@ impl GiantTrunkPlacer {
+         }
+         for y in 0..height {
+             let log_pos = start_pos.up_height(y as i32);
+-            if TrunkPlacer::try_place(chunk, &log_pos, trunk_block) {
++            if TrunkPlacer::try_place(chunk, random, &log_pos, trunk_block) {
+                 trunk_poses.push(log_pos);
+             }
+             if y >= height - 1 {
+@@ -66,15 +66,15 @@ impl GiantTrunkPlacer {
+             }
+
+             let log_pos_east = start_pos.east().up_height(y as i32);
+-            if TrunkPlacer::try_place(chunk, &log_pos_east, trunk_block) {
++            if TrunkPlacer::try_place(chunk, random, &log_pos_east, trunk_block) {
+                 trunk_poses.push(log_pos_east);
+             }
+             let log_pos_se = start_pos.east().south().up_height(y as i32);
+-            if TrunkPlacer::try_place(chunk, &log_pos_se, trunk_block) {
++            if TrunkPlacer::try_place(chunk, random, &log_pos_se, trunk_block) {
+                 trunk_poses.push(log_pos_se);
+             }
+             let log_pos_south = start_pos.south().up_height(y as i32);
+-            if TrunkPlacer::try_place(chunk, &log_pos_south, trunk_block) {
++            if TrunkPlacer::try_place(chunk, random, &log_pos_south, trunk_block) {
+                 trunk_poses.push(log_pos_south);
+             }
+         }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mega_jungle.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mega_jungle.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mega_jungle.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mega_jungle.rs
+@@ -1,4 +1,4 @@
+-use pumpkin_data::BlockState;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use pumpkin_util::{
+     math::{cos, position::BlockPos, sin},
+     random::{RandomGenerator, RandomImpl},
+@@ -28,7 +28,7 @@ impl MegaJungleTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_block: &BlockState,
++        trunk_block: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let (mut nodes, mut trunk_poses) = GiantTrunkPlacer::generate(
+             block_registry,
+@@ -54,7 +54,7 @@ impl MegaJungleTrunkPlacer {
+
+                 let block_pos = start_pos.add(j_val, i - 3 + l / 2, k_val);
+
+-                if TrunkPlacer::place(chunk, &block_pos, trunk_block) {
++                if TrunkPlacer::place(chunk, random, &block_pos, trunk_block) {
+                     trunk_poses.push(block_pos);
+                 }
+             }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mod.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mod.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mod.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mod.rs
+@@ -1,3 +1,4 @@
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use fancy::FancyTrunkPlacer;
+ use pumpkin_data::BlockState;
+ use pumpkin_util::{
+@@ -59,12 +60,25 @@ impl TrunkPlacer {
+
+     pub fn place<T: GenerationCache>(
+         chunk: &mut T,
++        random: &mut RandomGenerator,
++        pos: &BlockPos,
++        trunk_block: &TreeStateProvider<'_>,
++    ) -> bool {
++        Self::place_with(chunk, random, pos, trunk_block, |state| state)
++    }
++
++    /// Like `TrunkPlacer.placeLog`: the provider is read at `pos`, then `modifier` applies.
++    pub fn place_with<T: GenerationCache>(
++        chunk: &mut T,
++        random: &mut RandomGenerator,
+         pos: &BlockPos,
+-        trunk_block: &BlockState,
++        trunk_block: &TreeStateProvider<'_>,
++        modifier: impl Fn(&'static BlockState) -> &'static BlockState,
+     ) -> bool {
+         let block = GenerationCache::get_block_state(chunk, &pos.0);
+         if TreeFeature::can_replace(block.to_state(), block.to_block_id()) {
+-            chunk.set_block_state(&pos.0, trunk_block);
++            let state = modifier(trunk_block.get(chunk, random, pos));
++            chunk.set_block_state(&pos.0, state);
+             return true;
+         }
+         false
+@@ -72,12 +86,13 @@ impl TrunkPlacer {
+
+     pub fn try_place<T: GenerationCache>(
+         chunk: &mut T,
++        random: &mut RandomGenerator,
+         pos: &BlockPos,
+-        trunk_block: &BlockState,
++        trunk_block: &TreeStateProvider<'_>,
+     ) -> bool {
+         let block = GenerationCache::get_block_state(chunk, &pos.0);
+         if TreeFeature::can_replace_or_log(block.to_state(), block.to_block_id()) {
+-            return Self::place(chunk, pos, trunk_block);
++            return Self::place(chunk, random, pos, trunk_block);
+         }
+         false
+     }
+@@ -91,7 +106,7 @@ impl TrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_state: &BlockState,
++        trunk_state: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         self.r#type.generate(
+             block_registry,
+@@ -131,7 +146,7 @@ impl TrunkType {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_state: &BlockState,
++        trunk_state: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         match self {
+             Self::Straight(_) => StraightTrunkPlacer::generate(
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/poplar.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/poplar.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/poplar.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/poplar.rs
+@@ -1,5 +1,5 @@
+ use pumpkin_data::block_properties::{Axis, PaleOakWoodLikeProperties};
+-use pumpkin_data::{BlockDirection, BlockState, BlockStateId};
++use pumpkin_data::{BlockDirection, BlockStateId};
+ use pumpkin_util::math::int_provider::IntProvider;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::random::{RandomGenerator, RandomImpl};
+@@ -7,6 +7,7 @@ use pumpkin_util::random::{RandomGenerator, RandomImpl};
+ use super::TrunkPlacer;
+ use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+ use crate::world::WorldPortalExt;
+
+@@ -26,7 +27,7 @@ impl PoplarTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_state: &BlockState,
++        trunk_state: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let mut logs = Vec::new();
+         if TrunkPlacer::set_dirt(
+@@ -42,7 +43,7 @@ impl PoplarTrunkPlacer {
+
+         for y in 0..height as i32 {
+             let pos = start_pos.up_height(y);
+-            if TrunkPlacer::place(chunk, &pos, trunk_state) {
++            if TrunkPlacer::place(chunk, random, &pos, trunk_state) {
+                 logs.push(pos);
+             }
+
+@@ -56,9 +57,10 @@ impl PoplarTrunkPlacer {
+             for direction in directions.into_iter().take(branch_count) {
+                 let offset = direction.to_offset();
+                 let branch_pos = BlockPos(pos.0.add_raw(offset.x, 0, offset.z));
+-                let sideways_state =
+-                    Self::get_sideways_state(trunk_state.id, direction.to_axis()).to_state();
+-                if TrunkPlacer::place(chunk, &branch_pos, sideways_state) {
++                let axis = direction.to_axis();
++                if TrunkPlacer::place_with(chunk, random, &branch_pos, trunk_state, |state| {
++                    Self::get_sideways_state(state.id, axis).to_state()
++                }) {
+                     logs.push(branch_pos);
+                 }
+             }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/straight.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/straight.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/straight.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/straight.rs
+@@ -1,10 +1,10 @@
+-use pumpkin_data::BlockState;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::random::RandomGenerator;
+
+ use super::TrunkPlacer;
+ use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::TreeNode;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::proto_chunk::GenerationCache;
+ use crate::world::WorldPortalExt;
+
+@@ -20,7 +20,7 @@ impl StraightTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         below_trunk_provider: &BlockStateProvider,
+-        trunk_state: &BlockState,
++        trunk_state: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let mut logs = Vec::new();
+         if TrunkPlacer::set_dirt(
+@@ -34,7 +34,7 @@ impl StraightTrunkPlacer {
+         }
+         for i in 0..height {
+             let pos = start_pos.up_height(i as i32);
+-            if TrunkPlacer::place(chunk, &pos, trunk_state) {
++            if TrunkPlacer::place(chunk, random, &pos, trunk_state) {
+                 logs.push(pos);
+             }
+         }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/upwards_branching.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/upwards_branching.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/upwards_branching.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/upwards_branching.rs
+@@ -1,4 +1,3 @@
+-use pumpkin_data::BlockState;
+ use pumpkin_data::block_properties::HorizontalFacing;
+ use pumpkin_util::math::int_provider::IntProvider;
+ use pumpkin_util::math::position::BlockPos;
+@@ -6,6 +5,7 @@ use pumpkin_util::random::{RandomGenerator, RandomImpl};
+
+ use super::TrunkPlacer;
+ use crate::generation::block_state_provider::BlockStateProvider;
++use crate::generation::feature::features::tree::TreeStateProvider;
+ use crate::generation::feature::features::tree::{TreeFeature, TreeNode};
+ use crate::generation::proto_chunk::GenerationCache;
+ use crate::world::WorldPortalExt;
+@@ -29,14 +29,14 @@ impl UpwardsBranchingTrunkPlacer {
+         chunk: &mut T,
+         random: &mut RandomGenerator,
+         _below_trunk_provider: &BlockStateProvider,
+-        trunk_state: &BlockState,
++        trunk_state: &TreeStateProvider<'_>,
+     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
+         let mut nodes = Vec::new();
+         let mut logs = Vec::new();
+
+         for height_pos in 0..height as i32 {
+             let current_pos = start_pos.up_height(height_pos);
+-            if self.place_log_special(chunk, &current_pos, trunk_state) {
++            if self.place_log_special(chunk, random, &current_pos, trunk_state) {
+                 logs.push(current_pos);
+                 if height_pos < height as i32 - 1
+                     && random.next_f32() < self.place_branch_per_log_probability
+@@ -80,8 +80,8 @@ impl UpwardsBranchingTrunkPlacer {
+         _placer: &TrunkPlacer,
+         tree_height: u32,
+         chunk: &mut T,
+-        _random: &mut RandomGenerator,
+-        trunk_state: &BlockState,
++        random: &mut RandomGenerator,
++        trunk_state: &TreeStateProvider<'_>,
+         nodes: &mut Vec<TreeNode>,
+         logs: &mut Vec<BlockPos>,
+         current_pos: BlockPos,
+@@ -103,7 +103,7 @@ impl UpwardsBranchingTrunkPlacer {
+                 height_along_branch = placement_height;
+
+                 let pos = BlockPos::new(log_x, placement_height, log_z);
+-                if self.place_log_special(chunk, &pos, trunk_state) {
++                if self.place_log_special(chunk, random, &pos, trunk_state) {
+                     logs.push(pos);
+                     height_along_branch = placement_height + 1;
+                 }
+@@ -135,8 +135,9 @@ impl UpwardsBranchingTrunkPlacer {
+     fn place_log_special<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
++        random: &mut RandomGenerator,
+         pos: &BlockPos,
+-        trunk_state: &BlockState,
++        trunk_state: &TreeStateProvider<'_>,
+     ) -> bool {
+         let block = GenerationCache::get_block_state(chunk, &pos.0);
+         if TreeFeature::can_replace(block.to_state(), block.to_block_id())
+@@ -144,7 +145,7 @@ impl UpwardsBranchingTrunkPlacer {
+                 .can_grow_through
+                 .contains(&block.to_block_id().as_u16())
+         {
+-            chunk.set_block_state(&pos.0, trunk_state);
++            chunk.set_block_state(&pos.0, trunk_state.get(chunk, random, pos));
+             return true;
+         }
+         false
+diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+@@ -220,6 +220,10 @@ pub enum PlacementModifier {
+     RandomOffset(RandomOffsetPlacementModifier),
+     Offset(OffsetPlacementModifier),
+     FixedPlacement(Vec<BlockPos>),
++    /// `RandomChancePlacement`: keeps the position when `nextFloat() < chance`.
++    RandomChance(f32),
++    /// `RandomlySelectedPlacement`: applies one modifier picked with `nextInt(len)`.
++    RandomlySelected(Vec<PlacementModifier>),
+ }
+
+ impl PlacementModifier {
+@@ -263,6 +267,28 @@ impl PlacementModifier {
+             Self::RandomOffset(modifier) => modifier.get_positions(random, pos),
+             Self::Offset(modifier) => modifier.get_positions(random, pos),
+             Self::FixedPlacement(positions) => Box::new(positions.clone().into_iter()),
++            Self::RandomChance(chance) => {
++                if random.next_f32() < *chance {
++                    Box::new(std::iter::once(pos))
++                } else {
++                    Box::new(std::iter::empty())
++                }
++            }
++            Self::RandomlySelected(placements) => {
++                if placements.is_empty() {
++                    return Box::new(std::iter::empty());
++                }
++                let index = random.next_bounded_i32(placements.len() as i32) as usize;
++                placements[index].get_positions(
++                    chunk,
++                    block_registry,
++                    min_y,
++                    height,
++                    feature,
++                    random,
++                    pos,
++                )
++            }
+         }
+     }
+ }
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -85,6 +85,17 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
+             chunk.schedule_fluid_tick(pos.0.x, pos.0.y, pos.0.z, fluid);
+         }
+     }
++    /// `WorldGenRegion.scheduleTick`: kept in the proto chunk until it becomes a level chunk.
++    fn schedule_generation_block_tick(&mut self, pos: BlockPos, block: &'static Block, delay: u8) {
++        if let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4) {
++            chunk.block_ticks.push(ScheduledTick {
++                delay,
++                priority: TickPriority::Normal,
++                position: pos,
++                value: block,
++            });
++        }
++    }
+     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
+     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32;
+     fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32;
+@@ -169,6 +180,7 @@ pub struct ProtoChunk {
+     pub pending_block_entities: Vec<NbtCompound>,
+     pending_structure_entities: Vec<NbtCompound>,
+     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
++    pub block_ticks: Vec<ScheduledTick<&'static Block>>,
+     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
+     pub(crate) aquifer_sampler:
+         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
+@@ -296,6 +308,7 @@ impl ProtoChunk {
+             pending_block_entities: Vec::new(),
+             pending_structure_entities: Vec::new(),
+             fluid_ticks: Vec::new(),
++            block_ticks: Vec::new(),
+             surface_height_cache: FxHashMap::default(),
+             aquifer_sampler: None,
+         }

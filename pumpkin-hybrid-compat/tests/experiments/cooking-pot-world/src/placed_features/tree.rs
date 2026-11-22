@@ -11,13 +11,19 @@ use pumpkin_world::generation::feature::{
     features::tree::{
         TreeFeature,
         decorator::{
-            TreeDecorator, attached_to_leaves::AttachedToLeavesTreeDecorator,
-            pale_moss::PaleMossTreeDecorator, shelf_mushroom::ShelfMushroomTreeDecorator,
-            trunk_vine::TrunkVineTreeDecorator,
+            TreeDecorator, alter_ground::AlterGroundTreeDecorator,
+            attached_to_leaves::AttachedToLeavesTreeDecorator,
+            attached_to_logs::AttachedToLogsTreeDecorator, beehive::BeehiveTreeDecorator,
+            cocoa::CocoaTreeDecorator, creaking_heart::CreakingHeartTreeDecorator,
+            leave_vine::LeavesVineTreeDecorator, pale_moss::PaleMossTreeDecorator,
+            place_on_ground::PlaceOnGroundTreeDecorator,
+            shelf_mushroom::ShelfMushroomTreeDecorator, trunk_vine::TrunkVineTreeDecorator,
         },
         foliage::{
             FoliagePlacer, FoliageType, acacia::AcaciaFoliagePlacer, blob::BlobFoliagePlacer,
-            bush::BushFoliagePlacer, fancy::LargeOakFoliagePlacer, pine::PineFoliagePlacer,
+            bush::BushFoliagePlacer, cherry::CherryFoliagePlacer, dark_oak::DarkOakFoliagePlacer,
+            fancy::LargeOakFoliagePlacer, mega_pine::MegaPineFoliagePlacer,
+            pine::PineFoliagePlacer, poplar::PoplarFoliagePlacer,
         },
         root::{
             RootPlacer,
@@ -25,7 +31,8 @@ use pumpkin_world::generation::feature::{
         },
         trunk::{
             TrunkPlacer, TrunkType, bending::BendingTrunkPlacer, cherry::CherryTrunkPlacer,
-            forking::ForkingTrunkPlacer, giant::GiantTrunkPlacer, straight::StraightTrunkPlacer,
+            dark_oak::DarkOakTrunkPlacer, fancy::FancyTrunkPlacer, forking::ForkingTrunkPlacer,
+            giant::GiantTrunkPlacer, poplar::PoplarTrunkPlacer, straight::StraightTrunkPlacer,
         },
     },
     size::{FeatureSize, FeatureSizeType, TwoLayersFeatureSize},
@@ -47,6 +54,45 @@ fn attach_direction(direction: AttachmentDirection) -> BlockDirection {
 fn compile_decorator(decorator: &Decorator, sources: &mut String) -> Result<TreeDecorator> {
     Ok(match decorator {
         Decorator::TrunkVine {} => TreeDecorator::TrunkVine(TrunkVineTreeDecorator),
+        Decorator::LeaveVine { probability } => TreeDecorator::LeaveVine(LeavesVineTreeDecorator {
+            probability: *probability,
+        }),
+        Decorator::Cocoa { probability } => TreeDecorator::Cocoa(CocoaTreeDecorator {
+            probability: *probability,
+        }),
+        Decorator::Beehive { probability } => TreeDecorator::Beehive(BeehiveTreeDecorator {
+            probability: *probability,
+        }),
+        Decorator::CreakingHeart { probability } => {
+            TreeDecorator::CreakingHeart(CreakingHeartTreeDecorator {
+                probability: *probability,
+            })
+        }
+        Decorator::AlterGround { provider } => {
+            TreeDecorator::AlterGround(AlterGroundTreeDecorator {
+                provider: state_provider(provider, sources)?,
+            })
+        }
+        Decorator::AttachedToLogs {
+            probability,
+            block_provider,
+            directions,
+        } => TreeDecorator::AttachedToLogs(AttachedToLogsTreeDecorator {
+            probability: *probability,
+            block_provider: state_provider(block_provider, sources)?,
+            directions: directions.iter().copied().map(attach_direction).collect(),
+        }),
+        Decorator::PlaceOnGround {
+            tries,
+            radius,
+            height,
+            block_state_provider,
+        } => TreeDecorator::PlaceOnGround(PlaceOnGroundTreeDecorator {
+            tries: i32::from(*tries),
+            radius: i32::from(*radius),
+            height: i32::from(*height),
+            block_state_provider: state_provider(block_state_provider, sources)?,
+        }),
         Decorator::PaleMoss {
             ground_probability,
             trunk_probability,
@@ -126,6 +172,16 @@ pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Resu
         TrunkDefinition::Straight(_) => TrunkType::Straight(StraightTrunkPlacer),
         TrunkDefinition::Forking(_) => TrunkType::Forking(ForkingTrunkPlacer),
         TrunkDefinition::Giant(_) => TrunkType::Giant(GiantTrunkPlacer),
+        TrunkDefinition::Fancy(_) => TrunkType::Fancy(FancyTrunkPlacer),
+        TrunkDefinition::DarkOak(_) => TrunkType::DarkOak(DarkOakTrunkPlacer),
+        TrunkDefinition::Poplar {
+            trunk_height_above_branches,
+            branch_amount,
+            ..
+        } => TrunkType::Poplar(PoplarTrunkPlacer {
+            trunk_height_above_branches: trunk_height_above_branches.clone(),
+            branch_amount: branch_amount.clone(),
+        }),
         TrunkDefinition::Bending {
             min_height_for_leaves,
             bend_length,
@@ -153,6 +209,34 @@ pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Resu
     let (radius, offset) = definition.foliage_placer.size();
     let foliage = match &definition.foliage_placer {
         FoliageDefinition::Acacia { .. } => FoliageType::Acacia(AcaciaFoliagePlacer),
+        FoliageDefinition::DarkOak { .. } => FoliageType::DarkOak(DarkOakFoliagePlacer),
+        FoliageDefinition::MegaPine { crown_height, .. } => {
+            FoliageType::MegaPine(MegaPineFoliagePlacer {
+                crown_height: crown_height.clone(),
+            })
+        }
+        FoliageDefinition::Cherry {
+            height,
+            wide_bottom_layer_hole_chance,
+            corner_hole_chance,
+            hanging_leaves_chance,
+            hanging_leaves_extension_chance,
+            ..
+        } => FoliageType::Cherry(CherryFoliagePlacer {
+            height: height.clone(),
+            wide_bottom_layer_hole_chance: *wide_bottom_layer_hole_chance,
+            corner_hole_chance: *corner_hole_chance,
+            hanging_leaves_chance: *hanging_leaves_chance,
+            hanging_leaves_extension_chance: *hanging_leaves_extension_chance,
+        }),
+        FoliageDefinition::Poplar {
+            height,
+            side_hole_chance,
+            ..
+        } => FoliageType::Poplar(PoplarFoliagePlacer {
+            height: height.clone(),
+            side_hole_chance: *side_hole_chance,
+        }),
         FoliageDefinition::Blob { height, .. } => FoliageType::Blob(BlobFoliagePlacer {
             height: i32::from(*height),
         }),

@@ -1023,6 +1023,10 @@ pub enum Placement {
     Biome {},
     #[serde(rename = "minecraft:rarity_filter", alias = "rarity_filter")]
     RarityFilter { chance: u32 },
+    #[serde(rename = "minecraft:random_chance", alias = "random_chance")]
+    RandomChance { chance: f32 },
+    #[serde(rename = "minecraft:randomly_selected", alias = "randomly_selected")]
+    RandomlySelected { placements: Vec<Placement> },
     #[serde(rename = "minecraft:height_range", alias = "height_range")]
     HeightRange { height: HeightRange },
     #[serde(rename = "minecraft:heightmap", alias = "heightmap")]
@@ -1181,6 +1185,20 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
                     .into());
                 }
                 candidates *= max_count as u64;
+            }
+            Placement::RandomChance { chance } => {
+                if !(0.0..=1.0).contains(chance) {
+                    return Err("random_chance requiere una probabilidad dentro de 0..=1".into());
+                }
+            }
+            Placement::RandomlySelected { placements } => {
+                if placements.is_empty() {
+                    return Err("randomly_selected requiere al menos un modificador".into());
+                }
+                // shortcut: each option is bounded alone, not multiplied into the chain's candidates.
+                for option in placements {
+                    validate_placement(std::slice::from_mut(option))?;
+                }
             }
             Placement::RarityFilter { chance } => {
                 if !(1..=i32::MAX as u32).contains(chance) {

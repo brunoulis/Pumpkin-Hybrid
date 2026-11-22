@@ -27,6 +27,24 @@ pub enum TrunkDefinition {
     Straight(TrunkHeight),
     #[serde(rename = "minecraft:giant_trunk_placer", alias = "giant_trunk_placer")]
     Giant(TrunkHeight),
+    #[serde(rename = "minecraft:fancy_trunk_placer", alias = "fancy_trunk_placer")]
+    Fancy(TrunkHeight),
+    #[serde(
+        rename = "minecraft:dark_oak_trunk_placer",
+        alias = "dark_oak_trunk_placer"
+    )]
+    DarkOak(TrunkHeight),
+    #[serde(
+        rename = "minecraft:poplar_trunk_placer",
+        alias = "poplar_trunk_placer"
+    )]
+    Poplar {
+        base_height: u8,
+        height_rand_a: u8,
+        height_rand_b: u8,
+        trunk_height_above_branches: IntProvider,
+        branch_amount: IntProvider,
+    },
     #[serde(
         rename = "minecraft:forking_trunk_placer",
         alias = "forking_trunk_placer"
@@ -77,7 +95,11 @@ pub struct TrunkHeight {
 impl TrunkDefinition {
     pub fn heights(&self) -> TrunkHeight {
         match self {
-            Self::Straight(heights) | Self::Giant(heights) | Self::Forking(heights) => *heights,
+            Self::Straight(heights)
+            | Self::Giant(heights)
+            | Self::Forking(heights)
+            | Self::Fancy(heights)
+            | Self::DarkOak(heights) => *heights,
             Self::Bending {
                 base_height,
                 height_rand_a,
@@ -85,6 +107,12 @@ impl TrunkDefinition {
                 ..
             }
             | Self::Cherry {
+                base_height,
+                height_rand_a,
+                height_rand_b,
+                ..
+            }
+            | Self::Poplar {
                 base_height,
                 height_rand_a,
                 height_rand_b,
@@ -145,6 +173,46 @@ pub enum FoliageDefinition {
         radius: IntProvider,
         offset: IntProvider,
     },
+    #[serde(
+        rename = "minecraft:dark_oak_foliage_placer",
+        alias = "dark_oak_foliage_placer"
+    )]
+    DarkOak {
+        radius: IntProvider,
+        offset: IntProvider,
+    },
+    #[serde(
+        rename = "minecraft:mega_pine_foliage_placer",
+        alias = "mega_pine_foliage_placer"
+    )]
+    MegaPine {
+        radius: IntProvider,
+        offset: IntProvider,
+        crown_height: IntProvider,
+    },
+    #[serde(
+        rename = "minecraft:cherry_foliage_placer",
+        alias = "cherry_foliage_placer"
+    )]
+    Cherry {
+        radius: IntProvider,
+        offset: IntProvider,
+        height: IntProvider,
+        wide_bottom_layer_hole_chance: f32,
+        corner_hole_chance: f32,
+        hanging_leaves_chance: f32,
+        hanging_leaves_extension_chance: f32,
+    },
+    #[serde(
+        rename = "minecraft:poplar_foliage_placer",
+        alias = "poplar_foliage_placer"
+    )]
+    Poplar {
+        radius: IntProvider,
+        offset: IntProvider,
+        height: IntProvider,
+        side_hole_chance: f32,
+    },
 }
 
 impl FoliageDefinition {
@@ -154,7 +222,11 @@ impl FoliageDefinition {
             | Self::Bush { radius, offset, .. }
             | Self::Fancy { radius, offset, .. }
             | Self::Pine { radius, offset, .. }
-            | Self::Acacia { radius, offset } => (radius, offset),
+            | Self::Acacia { radius, offset }
+            | Self::DarkOak { radius, offset }
+            | Self::MegaPine { radius, offset, .. }
+            | Self::Cherry { radius, offset, .. }
+            | Self::Poplar { radius, offset, .. } => (radius, offset),
         }
     }
 }
@@ -181,11 +253,45 @@ fn one<T: From<u8>>() -> T {
     1.into()
 }
 
+fn two() -> u8 {
+    2
+}
+
+fn place_on_ground_tries() -> u16 {
+    128
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Decorator {
     #[serde(rename = "minecraft:trunk_vine", alias = "trunk_vine")]
     TrunkVine {},
+    #[serde(rename = "minecraft:leave_vine", alias = "leave_vine")]
+    LeaveVine { probability: f32 },
+    #[serde(rename = "minecraft:cocoa", alias = "cocoa")]
+    Cocoa { probability: f32 },
+    #[serde(rename = "minecraft:beehive", alias = "beehive")]
+    Beehive { probability: f32 },
+    #[serde(rename = "minecraft:creaking_heart", alias = "creaking_heart")]
+    CreakingHeart { probability: f32 },
+    #[serde(rename = "minecraft:alter_ground", alias = "alter_ground")]
+    AlterGround { provider: StateProvider },
+    #[serde(rename = "minecraft:attached_to_logs", alias = "attached_to_logs")]
+    AttachedToLogs {
+        probability: f32,
+        block_provider: StateProvider,
+        directions: Vec<AttachmentDirection>,
+    },
+    #[serde(rename = "minecraft:place_on_ground", alias = "place_on_ground")]
+    PlaceOnGround {
+        #[serde(default = "place_on_ground_tries")]
+        tries: u16,
+        #[serde(default = "two")]
+        radius: u8,
+        #[serde(default = "one")]
+        height: u8,
+        block_state_provider: StateProvider,
+    },
     #[serde(rename = "minecraft:pale_moss", alias = "pale_moss")]
     PaleMoss {
         ground_probability: f32,
@@ -258,12 +364,7 @@ fn probability(name: &str, value: f32) -> Result<()> {
 
 impl TreeDefinition {
     pub(super) fn validate(&mut self) -> Result<()> {
-        if !matches!(self.trunk_provider, StateProvider::Simple { .. }) {
-            return Err("tree: trunk_provider requiere un estado simple".into());
-        }
-        if matches!(self.foliage_provider, StateProvider::RuleBased { .. }) {
-            return Err("tree: foliage_provider requiere un proveedor sin reglas de bloque".into());
-        }
+        self.trunk_provider.validate()?;
         self.foliage_provider.validate()?;
         self.below_trunk_provider.validate()?;
         let heights = self.trunk_placer.heights();
@@ -312,11 +413,54 @@ impl TreeDefinition {
                 16,
             )?;
         }
+        if let TrunkDefinition::Poplar {
+            trunk_height_above_branches,
+            branch_amount,
+            ..
+        } = &self.trunk_placer
+        {
+            bounds(
+                trunk_height_above_branches,
+                "trunk_height_above_branches",
+                0,
+                32,
+            )?;
+            bounds(branch_amount, "branch_amount", 0, 4)?;
+        }
         let (radius, offset) = self.foliage_placer.size();
         bounds(radius, "radius", 0, 16)?;
         bounds(offset, "offset", 0, 16)?;
         match &self.foliage_placer {
             FoliageDefinition::Pine { height, .. } => bounds(height, "height", 0, 24)?,
+            FoliageDefinition::MegaPine { crown_height, .. } => {
+                bounds(crown_height, "crown_height", 0, 24)?;
+            }
+            FoliageDefinition::Cherry {
+                height,
+                wide_bottom_layer_hole_chance,
+                corner_hole_chance,
+                hanging_leaves_chance,
+                hanging_leaves_extension_chance,
+                ..
+            } => {
+                bounds(height, "height", 4, 16)?;
+                for (name, chance) in [
+                    ("wide_bottom_layer_hole_chance", wide_bottom_layer_hole_chance),
+                    ("corner_hole_chance", corner_hole_chance),
+                    ("hanging_leaves_chance", hanging_leaves_chance),
+                    ("hanging_leaves_extension_chance", hanging_leaves_extension_chance),
+                ] {
+                    probability(name, *chance)?;
+                }
+            }
+            FoliageDefinition::Poplar {
+                height,
+                side_hole_chance,
+                ..
+            } => {
+                bounds(height, "height", 0, 24)?;
+                probability("side_hole_chance", *side_hole_chance)?;
+            }
             FoliageDefinition::Blob { height, .. } if *height > 16 => {
                 return Err("tree: height de blob_foliage_placer supera 16".into());
             }
@@ -344,16 +488,47 @@ impl TreeDefinition {
         for decorator in &mut self.decorators {
             match decorator {
                 Decorator::TrunkVine {} => {}
+                Decorator::LeaveVine {
+                    probability: chance,
+                }
+                | Decorator::Cocoa {
+                    probability: chance,
+                }
+                | Decorator::Beehive {
+                    probability: chance,
+                }
+                | Decorator::CreakingHeart {
+                    probability: chance,
+                } => probability("decorator.probability", *chance)?,
+                Decorator::AlterGround { provider } => provider.validate()?,
+                Decorator::AttachedToLogs {
+                    probability: chance,
+                    block_provider,
+                    directions,
+                } => {
+                    probability("attached_to_logs", *chance)?;
+                    if directions.is_empty() {
+                        return Err("tree: attached_to_logs requiere direcciones".into());
+                    }
+                    block_provider.validate()?;
+                }
+                Decorator::PlaceOnGround {
+                    tries,
+                    radius,
+                    height,
+                    block_state_provider,
+                } => {
+                    if *tries == 0 || *radius > 16 || *height > 16 {
+                        return Err("tree: place_on_ground fuera del contrato de intentos o radios".into());
+                    }
+                    block_state_provider.validate()?;
+                }
                 Decorator::PaleMoss {
                     ground_probability,
                     trunk_probability,
                     leaves_probability,
                 } => {
-                    if *ground_probability != 0.0 {
-                        return Err(
-                            "tree: pale_moss requiere ground_probability igual a cero".into()
-                        );
-                    }
+                    probability("pale_moss.ground_probability", *ground_probability)?;
                     probability("pale_moss.trunk_probability", *trunk_probability)?;
                     probability("pale_moss.leaves_probability", *leaves_probability)?;
                 }

@@ -2706,3 +2706,25 @@ Higher Heights Ultimate 4064 para 26.3 es un datapack dentro de un JAR de Fabric
 El contrato de datos acepta ahora `min_y` y `height` dentro de esos límites, y `overworld_caves` como entrada de dimensión. El host aplica `min_y` al tipo vanilla y compara los números por valor, así que `ambient_light` entero o decimal da el mismo tipo. Pumpkin guardaba el fondo del mundo en `i8`, que no llega a la sección -127. El parche [`vanilla-tall-world-bottom`](experiments/vanilla-tall-world-bottom.patch) lo pasa a `i16` en la generación, los tallados, la búsqueda de biomas y la caché de generación, y corrige el desbordamiento del índice Y de sección al guardar un chunk.
 
 Con LEVEL_TYPE `minecraft:normal`, Fabric y Pumpkin coincidieron en 227 de 228 respuestas: bloques colocados en Y=2030 y -2031, el rechazo de Y=2032 y -2033, y la roca madre y la piedra cerca del fondo. La única diferencia es el mensaje de la espera de `forceload`. La plantilla de Fabric del ensayo usa un mundo plano, y sin ese ajuste la comparación no es válida.
+
+## Better Trees y los árboles de 26.3
+
+Better Trees 2.0.0 es un datapack en un JAR de Fabric que sustituye 45 árboles vanilla por versiones propias. Usa tipos de 26.3 que el contrato no aceptaba y que se comprobaron en el bytecode del servidor 26.3:
+
+- La feature `sequence` coloca cada feature en el mismo origen y se detiene en la primera que falla. `overlay` ya existía en el motor y ahora también en el contrato. Las dos aceptan una sola entrada o una lista, como `HolderSet`.
+- El predicado `volume_match` exige que su predicado se cumpla en cada posición de la caja de `min` a `max`, en orden x, z, y.
+- El proveedor `random_block` toma el estado por defecto de un bloque elegido con `nextInt` sobre la lista.
+- Los modificadores `random_chance`, que conserva la posición si `nextFloat()` es menor que la probabilidad, y `randomly_selected`, que aplica un modificador elegido con `nextInt`.
+- Los troncos `fancy`, `dark_oak` y `poplar`, los follajes `dark_oak`, `mega_pine`, `cherry` y `poplar`, y los decoradores `leave_vine`, `cocoa`, `beehive`, `creaking_heart`, `alter_ground`, `attached_to_logs` y `place_on_ground`. El motor ya los tenía para los árboles vanilla.
+- Una cadena en un campo de proveedor es una referencia al registro `worldgen/block_state_provider`. El contrato incluye los 8 proveedores vanilla, como `podzol_beneath_tree` y `mangrove_propagule`, y rechaza los demás nombres.
+
+El parche [`vanilla-tree-features`](experiments/vanilla-tree-features.patch) añade esos tipos al motor y corrige cuatro diferencias con vanilla que también afectan a los árboles vanilla:
+
+- El proveedor del tronco se evaluaba una vez por árbol. Vanilla lo evalúa en cada tronco, como `TrunkPlacer.placeLog`. Con un proveedor `rule_based`, que Better Trees usa en las ramas de la pícea gigante, el resultado cambia.
+- El follaje con un proveedor `rule_based` sin regla aplicable ponía aire. Vanilla deja el bloque que había.
+- El decorador `pale_moss` ignoraba `ground_probability`, que vale 0,8 en el roble pálido vanilla. Ahora baraja los troncos con `Util.shuffledCopy`, toma el más bajo y coloca `pale_moss_patch` encima.
+- Las hojas del borde de un árbol no programaban el tick de `LeavesBlock.updateShape`, y los chunks en generación no guardaban ticks de bloque. En el control vanilla, 581 de 2.694 hojas tenían una distancia mayor que la que dan sus vecinas. Con el parche no queda ninguna, igual que en Fabric.
+
+La comparación con Fabric lee los bloques de árbol de 3×3 chunks forzados del Overworld con la semilla 20261119. Dos ejecuciones de Fabric dieron el mismo chunk central. Dos de Pumpkin no, porque Pumpkin decora los chunks en paralelo y el orden decide qué árbol bloquea a otro en un bosque denso. Por eso la comparación es estadística. Con Better Trees, el chunk central coincidió bloque a bloque en 1.093 de 1.413 posiciones, más que el control vanilla. En los 9 chunks, Fabric generó 7.917 hojas de roble, 748 troncos de roble y 125 de abedul, y Pumpkin 8.880, 796 y 148. Sin el mod, los dos generan unas 2.500 hojas de roble. Las proporciones de hojas y troncos de Better Trees aparecen en los dos servidores. Fabric genera menos hojarasca que Pumpkin, 334 frente a 436.
+
+Quedan fuera los proveedores de estados con nombre propio de un mod y el proveedor vanilla `noise_threshold`, que solo usa `flower_plain`. El orden de decoración de vanilla no se reproduce.

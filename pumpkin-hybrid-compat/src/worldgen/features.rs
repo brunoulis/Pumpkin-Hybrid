@@ -100,6 +100,16 @@ pub enum FeatureDefinition {
         alias = "simple_random_selector"
     )]
     SimpleRandomSelector { features: Vec<PlacedSource> },
+    #[serde(rename = "minecraft:sequence", alias = "sequence")]
+    Sequence {
+        #[serde(deserialize_with = "placed_set")]
+        features: Vec<PlacedSource>,
+    },
+    #[serde(rename = "minecraft:overlay", alias = "overlay")]
+    Overlay {
+        #[serde(deserialize_with = "placed_set")]
+        features: Vec<PlacedSource>,
+    },
     #[serde(rename = "minecraft:template", alias = "template")]
     Template {
         templates: Vec<Weighted<TemplateEntry>>,
@@ -276,6 +286,22 @@ pub enum PlacedSource {
     Inline(PlacedDefinition),
 }
 
+/// A `HolderSet` of placed features: one entry or a list of them.
+fn placed_set<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<PlacedSource>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Set {
+        Many(Vec<PlacedSource>),
+        One(PlacedSource),
+    }
+    Ok(match Set::deserialize(deserializer)? {
+        Set::Many(entries) => entries,
+        Set::One(entry) => vec![entry],
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RandomFeatureEntry {
@@ -315,6 +341,8 @@ pub enum StateProvider {
         fallback: Option<Box<StateProvider>>,
         rules: Vec<StateRule>,
     },
+    #[serde(rename = "minecraft:random_block", alias = "random_block")]
+    RandomBlock { blocks: BlockSet },
     #[serde(rename = "minecraft:randomized_int", alias = "randomized_int")]
     RandomizedInt {
         property: String,
@@ -345,24 +373,24 @@ impl<'de> Deserialize<'de> for StateProvider {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        if matches!(
-            value.as_str(),
-            Some("minecraft:soil_beneath_tree" | "soil_beneath_tree")
-        ) {
-            Ok(Self::RuleBased {
-                fallback: None,
-                rules: vec![StateRule {
-                    if_true: FeaturePredicate::Not {
-                        predicate: Box::new(FeaturePredicate::MatchingBlockTag {
-                            offset: [0; 3],
-                            tag: "minecraft:cannot_replace_below_tree_trunk".into(),
-                        }),
-                    },
-                    then: Self::Simple {
-                        state: MaterialBlock::Name("minecraft:dirt".into()),
-                    },
-                }],
-            })
+        if let Some(name) = value.as_str() {
+            // 26.3 reads a bare string as a `worldgen/block_state_provider` reference.
+            static VANILLA: std::sync::LazyLock<serde_json::Map<String, serde_json::Value>> =
+                std::sync::LazyLock::new(|| {
+                    serde_json::from_str(include_str!("vanilla_state_providers.json"))
+                        .expect("vanilla state providers are valid JSON")
+                });
+            let id = if name.contains(':') {
+                name.to_owned()
+            } else {
+                format!("minecraft:{name}")
+            };
+            let Some(provider) = VANILLA.get(&id) else {
+                return Err(serde::de::Error::custom(format!(
+                    "proveedor de estados {id} fuera del contrato"
+                )));
+            };
+            Self::deserialize(provider.clone()).map_err(serde::de::Error::custom)
         } else if value.get("type").is_some() {
             Self::deserialize(value).map_err(serde::de::Error::custom)
         } else {
@@ -452,6 +480,13 @@ pub enum FeaturePredicate {
     AllOf { predicates: Vec<FeaturePredicate> },
     #[serde(rename = "minecraft:any_of", alias = "any_of")]
     AnyOf { predicates: Vec<FeaturePredicate> },
+    #[serde(rename = "minecraft:volume_match", alias = "volume_match")]
+    VolumeMatch {
+        min: [i32; 3],
+        max: [i32; 3],
+        #[serde(rename = "match")]
+        predicate: Box<FeaturePredicate>,
+    },
 }
 
 impl BlockSet {
@@ -482,6 +517,16 @@ impl FeaturePredicate {
                 offset
             }
             Self::Not { predicate } => return predicate.validate(),
+            Self::VolumeMatch {
+                min,
+                max,
+                predicate,
+            } => {
+                if min.iter().zip(max.iter()).any(|(low, high)| low > high) {
+                    return Err("volume_match requiere min menor o igual que max".into());
+                }
+                return predicate.validate();
+            }
             Self::AllOf { predicates } | Self::AnyOf { predicates } => {
                 for predicate in predicates {
                     predicate.validate()?;
@@ -630,6 +675,7 @@ impl StateProvider {
             };
         match self {
             Self::Simple { .. } => {}
+            Self::RandomBlock { blocks } => blocks.validate()?,
             Self::Weighted { entries } => {
                 validate_weights(entries.iter().map(|entry| entry.weight))?
             }
@@ -803,6 +849,11 @@ impl FeatureDefinition {
                     entry.validate()?;
                 }
             }
+            Self::Sequence { features } | Self::Overlay { features } => {
+                for entry in features {
+                    entry.validate()?;
+                }
+            }
             Self::Template { templates } => {
                 validate_weights(templates.iter().map(|entry| entry.weight))?;
                 for entry in templates {
@@ -877,7 +928,9 @@ impl FeatureDefinition {
                 }
                 default.visit_references(visit);
             }
-            Self::SimpleRandomSelector { features } => {
+            Self::SimpleRandomSelector { features }
+            | Self::Sequence { features }
+            | Self::Overlay { features } => {
                 for entry in features {
                     entry.visit_references(visit);
                 }
@@ -896,6 +949,39 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_better_trees_sequences_and_named_providers() {
+        // Better Trees 2.0.0: a one-entry sequence holder set and a volume_match filter.
+        let mut sequence = serde_json::from_value::<FeatureDefinition>(json!({
+            "type": "minecraft:sequence",
+            "features": {"feature": {"type": "minecraft:simple_block",
+                "to_place": "minecraft:podzol_beneath_tree"},
+                "placement": [{"type": "minecraft:block_predicate_filter", "predicate": {
+                    "type": "minecraft:volume_match", "min": [0, 0, 0], "max": [0, 5, 0],
+                    "match": {"type": "minecraft:matching_block_tag",
+                        "tag": "minecraft:replaceable_by_trees"}}}]}
+        }))
+        .unwrap();
+        sequence.validate().unwrap();
+        let FeatureDefinition::Sequence { features } = &sequence else {
+            panic!("sequence")
+        };
+        assert_eq!(features.len(), 1);
+        let random = serde_json::from_value::<StateProvider>(json!({
+            "type": "minecraft:random_block",
+            "blocks": ["minecraft:red_mushroom", "minecraft:brown_mushroom"]
+        }))
+        .unwrap();
+        assert!(matches!(random, StateProvider::RandomBlock { .. }));
+        assert!(serde_json::from_value::<StateProvider>(json!("minecraft:stone")).is_err());
+        let mut inverted = serde_json::from_value::<FeaturePredicate>(json!({
+            "type": "minecraft:volume_match", "min": [0, 1, 0], "max": [0, 0, 0],
+            "match": {"type": "minecraft:true"}
+        }))
+        .unwrap();
+        assert!(inverted.validate().is_err());
+    }
 
     #[test]
     fn validates_unobstructed_generation_predicates_with_offsets() {

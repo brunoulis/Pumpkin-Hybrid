@@ -34,14 +34,14 @@ use pumpkin_world::{
             AllOfBlockPredicate, AnyOfBlockPredicate, BlockPredicate,
             InsideWorldBoundsBlockPredicate, MatchingBlockTagPredicate,
             MatchingBlocksBlockPredicate, MatchingBlocksWrapper, MatchingFluidsBlockPredicate,
-            NotBlockPredicate,
-            OffsetBlocksBlockPredicate, ReplaceableBlockPredicate, SolidBlockPredicate,
-            UnobstructedBlockPredicate, WouldSurviveBlockPredicate,
+            NotBlockPredicate, OffsetBlocksBlockPredicate, ReplaceableBlockPredicate,
+            SolidBlockPredicate, UnobstructedBlockPredicate, VolumeMatchBlockPredicate,
+            WouldSurviveBlockPredicate,
         },
         block_state_provider::{
             BlockStateProvider, BlockStateRule, DatapackNoiseBlockStateProvider,
-            DatapackSlowPalette, RandomizedIntBlockStateProvider, RuleBasedBlockStateProvider,
-            SimpleStateProvider, WeightedBlockStateProvider,
+            DatapackSlowPalette, RandomBlockStateProvider, RandomizedIntBlockStateProvider,
+            RuleBasedBlockStateProvider, SimpleStateProvider, WeightedBlockStateProvider,
         },
         feature::{
             configured_features::{
@@ -56,9 +56,11 @@ use pumpkin_world::{
                 geode::GeodeFeature,
                 multiface_growth::MultifaceGrowthFeature,
                 netherrack_replace_blobs::ReplaceBlobsFeature,
+                overlay::OverlayFeature,
                 random_neighbor_spread::RandomNeighborSpreadFeature,
                 random_selector::{RandomFeature, RandomFeatureEntry},
                 replace_single_block::ReplaceSingleBlockFeature,
+                sequence::SequenceFeature,
                 simple_block::SimpleBlockFeature,
                 simple_random_selector::SimpleRandomFeature,
                 spring_feature::{BlockWrapper, SpringFeatureFeature},
@@ -116,6 +118,13 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
         Placement::RarityFilter { chance } => {
             PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance })
         }
+        Placement::RandomChance { chance } => PlacementModifier::RandomChance(chance),
+        Placement::RandomlySelected { placements } => PlacementModifier::RandomlySelected(
+            placements
+                .into_iter()
+                .map(|placement| modifier(placement, sources))
+                .collect::<Result<_>>()?,
+        ),
         Placement::HeightRange { height } => {
             let height = match height {
                 HeightRange::Constant { value } => HeightProvider::Constant(value.into()),
@@ -281,6 +290,15 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
         FeaturePredicate::Not { predicate } => Ok(BlockPredicate::Not(NotBlockPredicate {
             predicate: Box::new(block_predicate(predicate, sources)?),
         })),
+        FeaturePredicate::VolumeMatch {
+            min,
+            max,
+            predicate,
+        } => Ok(BlockPredicate::VolumeMatch(VolumeMatchBlockPredicate {
+            min: Vector3::new(min[0], min[1], min[2]),
+            max: Vector3::new(max[0], max[1], max[2]),
+            predicate: Box::new(block_predicate(predicate, sources)?),
+        })),
         FeaturePredicate::AllOf { predicates } => Ok(BlockPredicate::AllOf(AllOfBlockPredicate {
             predicates: predicates
                 .iter()
@@ -321,10 +339,12 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
                     ids.iter().map(|id| name(id)).collect::<Result<Vec<_>>>()?,
                 ),
             };
-            Ok(BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
-                offset: offset(*relative),
-                fluids,
-            }))
+            Ok(BlockPredicate::MatchingFluids(
+                MatchingFluidsBlockPredicate {
+                    offset: offset(*relative),
+                    fluids,
+                },
+            ))
         }
         FeaturePredicate::MatchingBlockTag {
             offset: relative,
@@ -350,6 +370,14 @@ fn state_provider(provider: &StateProvider, sources: &mut String) -> Result<Bloc
                         })
                     })
                     .collect::<Result<_>>()?,
+            })
+        }
+        StateProvider::RandomBlock { blocks } => {
+            BlockStateProvider::RandomBlock(RandomBlockStateProvider {
+                blocks: block_ids(blocks, sources)?
+                    .into_iter()
+                    .map(|id| id.to_block().default_state)
+                    .collect(),
             })
         }
         StateProvider::RuleBased { fallback, rules } => {
@@ -867,6 +895,20 @@ impl Compiler<'_> {
                         .collect::<Result<_>>()?,
                 })
             }
+            FeatureDefinition::Sequence { features } => {
+                ConfiguredFeature::Sequence(SequenceFeature {
+                    features: features
+                        .iter()
+                        .map(|entry| self.placed_source(entry, sources, depth + 1))
+                        .collect::<Result<_>>()?,
+                })
+            }
+            FeatureDefinition::Overlay { features } => ConfiguredFeature::Overlay(OverlayFeature {
+                features: features
+                    .iter()
+                    .map(|entry| self.placed_source(entry, sources, depth + 1))
+                    .collect::<Result<_>>()?,
+            }),
             FeatureDefinition::Template { templates } => {
                 ConfiguredFeature::Template(TemplateFeature {
                     templates: templates
