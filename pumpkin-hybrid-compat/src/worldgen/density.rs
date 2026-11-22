@@ -599,6 +599,20 @@ struct DensityCompiler<'a> {
     nodes: Vec<DensityNode>,
 }
 
+/// Vanilla 26.3 `data/minecraft/worldgen/density_function/*/base_3d_noise.json`.
+fn builtin_base_noise(id: &str) -> Option<Value> {
+    let (y_factor, y_scale, smear) = match id {
+        "minecraft:overworld/base_3d_noise" => (160.0, 0.125, 8.0),
+        "minecraft:nether/base_3d_noise" => (60.0, 0.375, 8.0),
+        "minecraft:end/base_3d_noise" => (160.0, 0.25, 4.0),
+        _ => return None,
+    };
+    Some(serde_json::json!({
+        "type": "minecraft:old_blended_noise", "xz_scale": 0.25, "xz_factor": 80.0,
+        "y_scale": y_scale, "y_factor": y_factor, "smear_scale_multiplier": smear,
+    }))
+}
+
 fn builtin_climate_density(id: &str) -> Option<Value> {
     let (noise, cache) = match id {
         "minecraft:overworld/continents" => ("minecraft:continentalness", true),
@@ -647,7 +661,9 @@ impl<'a> DensityCompiler<'a> {
         let expression = match self.registry.functions.get(&id) {
             Some(expression) => Some(expression),
             None => {
-                builtin = builtin_climate_density(&id).or_else(|| vanilla_veins::density(&id));
+                builtin = builtin_climate_density(&id)
+                    .or_else(|| builtin_base_noise(&id))
+                    .or_else(|| vanilla_veins::density(&id));
                 builtin.as_ref()
             }
         };
@@ -1095,6 +1111,12 @@ mod tests {
             "xz_factor":80.0, "y_factor":60.0, "smear_scale_multiplier":8.0
         });
         DensityCompiler::new(&registry).compile(&source, 0).unwrap();
+        for id in ["overworld", "nether", "end"] {
+            let id = format!("minecraft:{id}/base_3d_noise");
+            DensityCompiler::new(&registry)
+                .compile(&json!(id), 0)
+                .unwrap();
+        }
         for (field, outside) in [
             ("y_factor", 0.0),
             ("xz_scale", 1001.0),

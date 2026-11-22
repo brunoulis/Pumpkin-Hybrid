@@ -1375,6 +1375,14 @@ La prueba añadió a la de plantillas ausentes una copia del tipo `level_3.5` de
 
 Con este cambio, el inventario del JAR íntegro de Aria se completa. El host se detiene al compilar las densidades de `backrooms:backrooms_default`, que usa la función vanilla `minecraft:nether/base_3d_noise`.
 
+### Ruido base vanilla por nombre
+
+Los ajustes `backrooms_default` y `level_8` de Aria referencian por nombre la función vanilla `minecraft:nether/base_3d_noise`. El compilador ya admitía `old_blended_noise` escrito en línea, pero no las funciones vanilla con nombre. Ahora resuelve `minecraft:overworld/base_3d_noise`, `minecraft:nether/base_3d_noise` y `minecraft:end/base_3d_noise` con los parámetros de los archivos del datapack 26.3.
+
+La prueba usó tres dimensiones cuya `final_density` es cada una de esas referencias, con semilla 20261119. Fabric y Pumpkin coincidieron en las posiciones de 4.744, 12.449 y 12.110 bloques sólidos del chunk (1, 1) entre Y=−32 e Y=47. Los resultados se repitieron al reiniciar Fabric y al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM.
+
+Con este cambio, `backrooms_default` supera las densidades. El host se detiene en su regla de materiales, cuya condición `biome_is` usa la etiqueta `#backrooms:void`.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.
