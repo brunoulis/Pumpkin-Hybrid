@@ -1546,6 +1546,19 @@ No se comparó con Fabric. Los cinco comportamientos dependen de que un jugador 
 
 Con este cambio, los 35 ítems de Aria entran en el contrato. El arranque se detiene en la plantilla `backrooms:level_8/level_8hand`, cuyo estado `minecraft:red_concrete_stairs` queda fuera del contrato.
 
+### Agua en plantillas de la feature `template`
+
+La feature `level_8hand` de Aria coloca en las cuevas de `level_8` una plantilla con escaleras y losas de hormigón rojo, que admiten agua. Vanilla coloca las plantillas de la feature `minecraft:template` con `StructureTemplate.placeInWorld` y aplica el agua por defecto en dos pasos:
+
+- Un bloque que admite agua y cae sobre agua fuente queda empapado. Si no había agua fuente, queda pendiente.
+- Después, cada bloque pendiente toma el agua de una fuente vecina, arriba o en los cuatro lados, que la propia plantilla no haya puesto. Esto se repite mientras cambie algo.
+
+El host rechazaba esos estados. Ahora los admite, y un parche del motor aplica los dos pasos en la feature. Las entidades de bloque siguen fuera del contrato. [Parche del host aislado](experiments/vanilla-template-waterlogging.patch)
+
+La prueba usó la plantilla de Aria con piedra en lugar de su musgo Filament y rotación fija. La colocó seis veces por chunk en tres dimensiones con suelo de piedra hasta Y 40: una con mar hasta Y 64, otra hasta Y 50 y otra seca. Con semilla 20261119, Fabric y Pumpkin coincidieron en las 217 escaleras y losas de la dimensión sumergida y en las 217 de la seca, con su estado de agua. En la de mar hasta Y 50 coincidieron 217, pero Pumpkin conservó cuatro losas que en Fabric tapó la piedra de otra plantilla, colocada desde un chunk vecino. Es la diferencia del orden de colocación entre chunks, todavía pendiente, y no del agua. Pumpkin repitió los resultados al reabrir con SimpleJoinMessages en caché y sin JVM. La plantilla no tiene escaleras contiguas a la misma altura, así que la forma de las escaleras no dependía de sus vecinas. El cálculo de forma por vecinos de vanilla sigue sin aplicarse en esta feature.
+
+Con este cambio, la feature `level_8hand` entra en el contrato. El arranque se detiene en la dimensión `backrooms:agoraphobia`, cuya etiqueta `infiniburn` es propia del mod.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

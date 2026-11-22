@@ -1,0 +1,101 @@
+diff --git a/crates/pumpkin-world/src/generation/feature/features/template.rs b/crates/pumpkin-world/src/generation/feature/features/template.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/template.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/template.rs
+@@ -1,6 +1,6 @@
+ use std::sync::Arc;
+
+-use pumpkin_data::{BlockState, Mirror, Rotation};
++use pumpkin_data::{BlockState, BlockStateId, Mirror, Rotation};
+ use pumpkin_util::{
+     math::{
+         pool::{Pool, Weighted},
+@@ -45,6 +45,9 @@ impl TemplateFeature {
+
+         let (x, z) = rotation.rotate_offset(-template.size.x / 2, -template.size.z / 2);
+         let origin = pos.0 + Vector3::new(x, 0, z);
++        // Vanilla `StructureTemplate.placeInWorld` with its default `APPLY_WATERLOGGING`.
++        let mut to_fill = Vec::new();
++        let mut locked = Vec::new();
+         for &(relative, index) in &template.blocks {
+             let offset = StructureTemplate::transform_block_pos(
+                 relative,
+@@ -52,11 +55,75 @@ impl TemplateFeature {
+                 rotation,
+                 Vector3::new(0, 0, 0),
+             );
+-            chunk.set_block_state(
+-                &(origin + offset),
+-                template.palette[index][rotation as usize],
+-            );
++            let target = origin + offset;
++            let state = template.palette[index][rotation as usize];
++            let was_source = water_source(GenerationCache::get_block_state(chunk, &target));
++            chunk.set_block_state(&target, state);
++            if water_source(state.id) {
++                locked.push(target);
++            } else if let Some(wet) = state.set_waterlogged(true) {
++                if was_source {
++                    chunk.set_block_state(&target, wet);
++                } else {
++                    to_fill.push(target);
++                }
++            }
++        }
++        // Then water spreads into the dry ones from any source next to them that the template
++        // did not place, until nothing changes.
++        let sides = [
++            Vector3::new(0, 1, 0),
++            Vector3::new(0, 0, -1),
++            Vector3::new(1, 0, 0),
++            Vector3::new(0, 0, 1),
++            Vector3::new(-1, 0, 0),
++        ];
++        let mut filled = true;
++        while filled && !to_fill.is_empty() {
++            filled = false;
++            to_fill.retain(|target| {
++                let source = water_source(GenerationCache::get_block_state(chunk, target))
++                    || sides.iter().any(|side| {
++                        let neighbor = *target + *side;
++                        water_source(GenerationCache::get_block_state(chunk, &neighbor))
++                            && !locked.contains(&neighbor)
++                    });
++                if source
++                    && let Some(wet) =
++                        BlockState::from_id(GenerationCache::get_block_state(chunk, target))
++                            .set_waterlogged(true)
++                {
++                    chunk.set_block_state(target, wet);
++                    filled = true;
++                    return false;
++                }
++                true
++            });
+         }
+         true
+     }
+ }
++
++/// Whether the block holds a water source, as its vanilla fluid state reports.
++fn water_source(id: BlockStateId) -> bool {
++    use pumpkin_data::{BlockId, fluid::Fluid};
++    if id.is_waterlogged()
++        || matches!(
++            id.to_block_id(),
++            BlockId::KELP
++                | BlockId::KELP_PLANT
++                | BlockId::SEAGRASS
++                | BlockId::TALL_SEAGRASS
++                | BlockId::BUBBLE_COLUMN
++        )
++    {
++        return true;
++    }
++    Fluid::from_state_id(id).is_some_and(|fluid| {
++        fluid.id == Fluid::WATER.id
++            && fluid
++                .states
++                .iter()
++                .any(|state| state.block_state_id == id && state.is_source)
++    })
++}

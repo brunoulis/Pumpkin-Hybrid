@@ -59,10 +59,8 @@ pub(super) fn compile(id: &str, bytes: Option<&[u8]>) -> Result<(String, Arc<Tem
                     format!("template: estado de bloque desconocido {}", entry.name).into(),
                 );
             };
-            if none.block_entity_type != u16::MAX
-                || none.is_waterlogged()
-                || none.set_waterlogged(true).is_some()
-            {
+            // Waterloggable states follow vanilla's waterlogging when the feature places them.
+            if none.block_entity_type != u16::MAX {
                 return Err(format!(
                     "template: estado de bloque fuera del contrato {}",
                     entry.name
