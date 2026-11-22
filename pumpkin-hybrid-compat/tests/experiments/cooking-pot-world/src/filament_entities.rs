@@ -710,15 +710,31 @@ fn attributes(overrides: BTreeMap<String, f64>) -> Result<Vec<(Attributes, f64)>
     Ok(attrs.into_values().collect())
 }
 
-fn compile(declaration: FilamentEntity) -> Result<(EntityType, Arc<MobOptions>)> {
-    let properties = declaration.properties;
-    if declaration.entity_type != "minecraft:block_display" {
-        return Err(format!(
+/// The vanilla type clients see, as Polymer's `getPolymerEntityType` returns it: a block display
+/// carrying the model, or a living vanilla mob or mannequin shown with its own model.
+fn visual_type(declaration: &FilamentEntity) -> Result<&'static EntityType> {
+    let visual = EntityType::from_name(&declaration.entity_type).filter(|visual| {
+        visual.resource_name.starts_with("minecraft:") || !visual.resource_name.contains(':')
+    });
+    match visual {
+        Some(visual) if visual == &EntityType::BLOCK_DISPLAY => Ok(visual),
+        // shortcut: these show the vanilla model; a Filament animation on them is not projected.
+        Some(visual)
+            if declaration.animation.is_none()
+                && (visual.mob || visual == &EntityType::MANNEQUIN) =>
+        {
+            Ok(visual)
+        }
+        _ => Err(format!(
             "tipo visible de Filament no admitido {}",
             declaration.entity_type
         )
-        .into());
+        .into()),
     }
+}
+
+fn compile(declaration: FilamentEntity) -> Result<(EntityType, Arc<MobOptions>)> {
+    let properties = declaration.properties;
     if !declaration.behaviour.is_empty()
         || declaration.spawn.is_some()
         || properties.food.is_some()
@@ -908,6 +924,8 @@ pub(super) fn install(
                 })
                 .map(|config| (config.items, config.item_tags))
                 .unwrap_or_default();
+            let visual = visual_type(&declaration)
+                .map_err(|error| format!("{}: entidad Filament {id}: {error}", jar.display()))?;
             let (entity_type, options) = compile(declaration)
                 .map_err(|error| format!("{}: entidad Filament {id}: {error}", jar.display()))?;
             let factory: DynamicEntityFactory = Box::new(move |entity| {
@@ -916,7 +934,7 @@ pub(super) fn install(
             });
             tempt.insert(entity_type.resource_name, tempt_lists);
             factories.insert(entity_type.resource_name, factory);
-            registrations.push((entity_type, &EntityType::BLOCK_DISPLAY));
+            registrations.push((entity_type, visual));
         }
     }
     FILAMENT_IDS

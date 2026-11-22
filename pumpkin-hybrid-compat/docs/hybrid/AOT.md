@@ -1523,6 +1523,14 @@ La prueba solo comprobó `break_door_goal`. Un cazador con los objetivos de ataq
 
 Con este cambio, todos los objetivos de Aria entran en el contrato. El arranque se detiene en `backrooms:duller`, cuyo tipo visible es `minecraft:wither_skeleton`.
 
+### Tipos visibles de entidades Filament
+
+Polymer muestra al cliente cada entidad Filament con el tipo vanilla de su `entity_type`. Treinta y tres entidades de Aria usan `block_display`, que lleva el modelo animado. `duller` se muestra como `wither_skeleton`, `strangespider` como `cave_spider`, y `human` y `skin_stealer` como `mannequin`, en los cuatro casos sin animación y con el modelo vanilla. El host ahora registra cada entidad con su tipo Java visible. Admite `block_display`, cualquier mob vanilla y `mannequin`. Un tipo distinto de `block_display` con animación sigue fuera del contrato, porque el modelo no se proyectaría.
+
+No se conectó ningún cliente a estas cuatro entidades. Queda sin comprobar que los metadatos que envía Pumpkin encajen con esos tipos en el cliente.
+
+Con este cambio, las 37 entidades de Aria entran en el contrato. El arranque se detiene en el ítem `backrooms:firesalt`, cuyo comportamiento `filament:snowball` queda fuera del contrato.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.
