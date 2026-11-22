@@ -561,7 +561,10 @@ impl ContentProfile {
                     }
                     for (id, pool) in &worldgen.template_pools {
                         pool.visit_references(&mut |kind, target| {
-                            record_reference(id, kind, target)
+                            // Vanilla places a missing pool template as an empty one.
+                            if kind != "structure_template" {
+                                record_reference(id, kind, target);
+                            }
                         });
                     }
                     for dimension in &worldgen.dimensions {

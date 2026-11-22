@@ -1357,6 +1357,14 @@ Un detector de luz solar en la misma columna dio 0 en ambos servidores en la dim
 
 Con este cambio, el JAR íntegro de Aria supera los tipos de dimensión. Se detiene en el pool `level_0.5hospitalexit`, que referencia la plantilla `backrooms:level_0/level_0.5hopital_to_1`. El JAR no la incluye por una errata: el archivo se llama `level_0.5hospital_to_1.nbt`.
 
+### Plantillas ausentes en pools jigsaw
+
+Vanilla obtiene la plantilla de cada elemento de pool con `StructureTemplateManager.getOrCreate`. Si el archivo no existe, crea una plantilla vacía, sin bloques ni conectores, y la estructura sigue siendo válida. Antes Pumpkin rechazaba el mod entero. Ahora el perfil acepta la referencia y el host coloca una plantilla vacía en su lugar, como vanilla.
+
+La prueba copió sin cambios el pool `level_0.5hospitalexit` de Aria, su estructura y su conjunto de estructuras. Con semilla 881, `/locate` desde tres puntos devolvió las mismas posiciones en Fabric y Pumpkin: `[0, ~, 32]`, `[256, ~, -416]` y `[-912, ~, 480]`. En otra dimensión, un pool hijo con solo esa plantilla recurrió a su fallback, porque la plantilla vacía no tiene conectores. Los dos servidores colocaron oro, esmeralda y diamante en las mismas cuatro estructuras. Pumpkin repitió posiciones y bloques al reabrir con SimpleJoinMessages en caché y sin JVM.
+
+Con este cambio, el JAR íntegro de Aria supera todas las referencias de recursos. Se detiene en el tipo de dimensión `backrooms:level_3.5`, que ninguna dimensión usa.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

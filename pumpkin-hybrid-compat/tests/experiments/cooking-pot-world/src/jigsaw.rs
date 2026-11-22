@@ -21,7 +21,7 @@ use pumpkin_world::generation::structure::{
         jigsaw_placement::LiquidSettings as EngineLiquidSettings,
     },
     template::{
-        StructureProcessor, all_template_names,
+        StructureProcessor, StructureTemplate, all_template_names,
         processor::{HeightmapType, PosRuleTest, ProcessorRule, RuleTest},
     },
 };
@@ -160,11 +160,10 @@ fn single(
     templates: &HashMap<String, Arc<[u8]>>,
     processors: &ProcessorLists,
 ) -> Result<(PoolElementKind, JigsawProjection)> {
-    if !templates.contains_key(&element.location)
-        && !all_template_names().contains(&element.location.as_str())
-    {
-        return Err(format!("structure_template {} desconocida", element.location).into());
-    }
+    // Vanilla `getOrCreate` turns a missing template into an empty one instead of failing.
+    let resolved_template = (!templates.contains_key(&element.location)
+        && !all_template_names().contains(&element.location.as_str()))
+    .then(|| Arc::new(StructureTemplate::default()));
     let processors = match element.processors {
         ProcessorListSource::Named(name) => {
             if !processors.contains_key(&name) && StaticProcessorList::get(&name).is_none() {
@@ -177,7 +176,7 @@ fn single(
     Ok((
         PoolElementKind::Single {
             template: element.location,
-            resolved_template: None,
+            resolved_template,
             processors,
             legacy,
             liquid_override: element
@@ -196,8 +195,8 @@ fn single(
 
 #[cfg(test)]
 mod tests {
+    use super::StructureTemplate;
     use pumpkin_hybrid_compat::worldgen::fabric_worldgen;
-    use pumpkin_world::generation::structure::template::StructureTemplate;
     use std::path::PathBuf;
 
     #[test]
