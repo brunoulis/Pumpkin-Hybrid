@@ -1,0 +1,62 @@
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -363,12 +363,16 @@ impl VanillaGenerator {
+         let mut base_router = ProtoNoiseRouters::generate(base, &random_config);
+         if let Some(aquifer) = custom.and_then(|custom| custom.aquifer.as_ref()) {
+             base_router.noise.aquifer_exclusion = Some(aquifer.exclusion);
+-            base_router.aquifer_surface = aquifer.surface.as_ref().map(|surface| ProtoSurfaceEstimator {
+-                full_component_stack: ProtoNoiseRouters::generate_proto_stack(
+-                    surface.full_component_stack,
+-                    &random_config,
+-                ),
+-            });
++            base_router.aquifer_surface =
++                aquifer
++                    .surface
++                    .as_ref()
++                    .map(|surface| ProtoSurfaceEstimator {
++                        full_component_stack: ProtoNoiseRouters::generate_proto_stack(
++                            surface.full_component_stack,
++                            &random_config,
++                        ),
++                    });
+         }
+         let material_density = custom.map_or_else(Box::default, |custom| {
+             ProtoNoiseRouters::generate_proto_stack(custom.material_density, &random_config)
+@@ -387,17 +391,24 @@ impl VanillaGenerator {
+         use pumpkin_data::{biome::Biome, placed_feature::PlacedFeature};
+
+         let possible_biomes = biome_supplier.possible_biomes();
+-        let feature_order = if possible_biomes.iter().any(|&id| {
+-            pumpkin_data::biome_registry::by_id(id as u8).is_some_and(|biome| {
+-                (usize::from(biome.id) >= Biome::ALL.len()
+-                    && biome.features.iter().any(|step| !step.is_empty()))
+-                    || biome
+-                        .features
+-                        .iter()
+-                        .flat_map(|step| step.iter())
+-                        .any(|feature| matches!(feature, PlacedFeature::Dynamic(_)))
+-            })
+-        }) {
++        // Vanilla `FeatureSorter` orders the features of the biome source's own biomes, so a
++        // fixed or explicit source gets its own indices and decoration seeds.
++        let own_biomes = matches!(
++            biome_supplier,
++            ActiveBiomeSupplier::Fixed(_) | ActiveBiomeSupplier::Explicit(_)
++        );
++        let feature_order = if own_biomes
++            || possible_biomes.iter().any(|&id| {
++                pumpkin_data::biome_registry::by_id(id as u8).is_some_and(|biome| {
++                    (usize::from(biome.id) >= Biome::ALL.len()
++                        && biome.features.iter().any(|step| !step.is_empty()))
++                        || biome
++                            .features
++                            .iter()
++                            .flat_map(|step| step.iter())
++                            .any(|feature| matches!(feature, PlacedFeature::Dynamic(_)))
++                })
++            }) {
+             let biomes = match &biome_supplier {
+                 ActiveBiomeSupplier::Fixed(supplier) => vec![supplier.biome],
+                 ActiveBiomeSupplier::Explicit(parameters) => {
