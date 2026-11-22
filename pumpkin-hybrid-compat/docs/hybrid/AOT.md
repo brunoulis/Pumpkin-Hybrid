@@ -1443,6 +1443,34 @@ La prueba llenó seis cofres con `/loot insert` desde tablas de prueba. Dos eran
 
 Con este cambio, las tablas de flechas, pociones y mapas de Aria superan el contrato de botín, salvo `colony_map` y `exit_map`, que usan `exploration_map`.
 
+### Mapas de exploración y mapas persistentes
+
+Los mapas `colony_map` y `exit_map` de Aria usan `exploration_map` sobre un `minecraft:filled_map`. En 26.3 la función no comprueba el tipo de ítem. Busca la estructura sin reclamar más cercana de `destination` en un radio de 50 sectores y la reclama. Después aplica al ítem un mapa nuevo centrado en la rejilla de su escala, pinta la vista previa de biomas y añade la decoración `+`. Si no encuentra estructura, deja el ítem sin cambios. [Parche del host aislado](experiments/fabric-exploration-maps.patch)
+
+Faltaban varias piezas en el motor:
+
+- Los mapas solo vivían en memoria y se perdían al reiniciar. Ahora se guardan como en vanilla, en `data/minecraft/maps/<id>.dat` y `last_id.dat`, y se cargan al arrancar.
+- El centro del mapa no se ajustaba a la rejilla de `createFresh`. Ahora se ajusta, también en los mapas vacíos y en los de los cartógrafos.
+- `minecraft:map_decorations` era un componente vacío que descartaba sus datos. Ahora conserva sus entradas.
+- `/loot ... loot <tabla>` solo tenía posición de origen con un jugador como fuente. Ahora usa la posición de la fuente del comando, como el `ORIGIN` de vanilla.
+
+La búsqueda reutiliza la de `/locate` con el criterio de vanilla para mapas: en cada anillo cuenta el primer inicio válido de cada colocación y lo reclama al encontrarlo. La vista previa de biomas muestrea el bioma al nivel del mar sin generar chunks y marca los biomas de `#minecraft:water_on_map_outlines` en naranja y marrón, con el `Mth.sin` de tabla de vanilla. Hay dos diferencias conocidas:
+
+- Pumpkin no conserva inicios de estructura, así que guarda las reclamaciones en `data/pumpkin/claimed_structures.dat` y nunca las pierde. Vanilla las guarda en el chunk del inicio y pierde la de un chunk que ya estaba guardado y nada vuelve a marcar como modificado. En un ensayo, Fabric perdió así una reclamación al reiniciar.
+- Vanilla reclama antes la estructura que contiene el punto de origen. Pumpkin no tiene un índice de piezas de estructura y se salta ese paso, que solo cuenta para botín generado dentro de una estructura buscada.
+
+La prueba copió sin cambios la estructura y el conjunto de la salida `level_0.5hospital` de Aria y su tabla `exit_map`, con una etiqueta de prueba como destino. Desde el mismo origen se generaron, con semilla 881:
+
+- dos `exit_map`, que apuntaron a salidas distintas;
+- uno con `skip_existing_chunks` desactivado, que volvió a la más cercana;
+- uno con una etiqueta vacía, que dejó el ítem sin mapa;
+- un mapa de monumento oceánico en el Overworld;
+- otro `exit_map` tras reiniciar.
+
+Los ítems de los seis cofres y los cinco archivos de mapa coincidieron en Fabric y Pumpkin: ids, centros, escalas, decoraciones y `last_id`. El mapa de monumento coincidió en sus 16.384 píxeles, 7.764 de ellos pintados. Pumpkin reabrió el mundo con SimpleJoinMessages en caché y sin JVM.
+
+Con este cambio, el botín de Aria se carga entero. El arranque se detiene en la entidad Filament `backrooms:blue_swindlebird`, cuyas etiquetas, comportamientos o propiedades quedan fuera del contrato.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

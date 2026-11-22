@@ -1,0 +1,883 @@
+diff --git a/crates/pumpkin-core/src/command/commands/loot.rs b/crates/pumpkin-core/src/command/commands/loot.rs
+--- a/crates/pumpkin-core/src/command/commands/loot.rs
++++ b/crates/pumpkin-core/src/command/commands/loot.rs
+@@ -409,7 +409,8 @@ impl CommandExecutor for LootExecutor {
+
+                 let params = LootContextParameters {
+                     world: Some(context.world()),
+-                    position: context.source.as_player().map(|p| p.position()),
++                    // Vanilla's ORIGIN is the command source's position, for every source.
++                    position: Some(context.source.position),
+                     ..Default::default()
+                 };
+                 let seed: i64 = rand::random();
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -562,6 +562,15 @@ impl Server {
+         }
+
+         server.worlds.store(Arc::new(worlds_vec));
++        let next_map_id = server.map_manager.load(&world_path, |name| {
++            server
++                .worlds
++                .load()
++                .iter()
++                .find(|world| world.dimension.minecraft_name == name)
++                .map(|world| world.dimension.clone())
++        });
++        server.map_id.fetch_max(next_map_id, Ordering::SeqCst);
+
+         info!("All worlds loaded successfully.");
+
+@@ -786,6 +795,13 @@ impl Server {
+         self.save_scoreboard()
+             .map_err(|error| format!("Failed to save scoreboard.dat: {error}"))?;
+
++        self.map_manager
++            .save(
++                &self.basic_config.get_world_path(),
++                self.map_id.load(Ordering::SeqCst),
++            )
++            .map_err(|error| format!("Failed to save maps: {error}"))?;
++
+         self.save_command_storage()
+             .await
+             .map_err(|error| format!("Failed to save command storage: {error}"))?;
+@@ -1057,6 +1073,12 @@ impl Server {
+         if let Err(error) = self.save_scoreboard() {
+             error!("Failed to save scoreboard.dat: {error}");
+         }
++        if let Err(error) = self.map_manager.save(
++            &self.basic_config.get_world_path(),
++            self.map_id.load(Ordering::SeqCst),
++        ) {
++            error!("Failed to save maps: {error}");
++        }
+         if let Err(error) = self.save_command_storage().await {
+             error!("Failed to save command storage: {error}");
+         }
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -676,6 +676,29 @@ impl Generator<'_, '_> {
+                     continue;
+                 }
+                 match kind {
++                    LootFunctionKind::ExplorationMap {
++                        destination,
++                        decoration,
++                        zoom,
++                        search_radius,
++                        skip_existing_chunks,
++                    } => {
++                        if let (Some(world), Some(origin)) =
++                            (self.params.world, self.params.position)
++                            && stack.count > 0
++                        {
++                            crate::world::map::apply_exploration_map(
++                                world,
++                                origin,
++                                &mut stack.patch,
++                                destination,
++                                decoration,
++                                *zoom,
++                                *search_radius,
++                                *skip_existing_chunks,
++                            );
++                        }
++                    }
+                     LootFunctionKind::EditComponents(edits) => {
+                         for edit in edits.iter() {
+                             super::item_modifier::apply_component_edit(
+diff --git a/crates/pumpkin-core/src/world/map.rs b/crates/pumpkin-core/src/world/map.rs
+--- a/crates/pumpkin-core/src/world/map.rs
++++ b/crates/pumpkin-core/src/world/map.rs
+@@ -1,11 +1,20 @@
+ use crate::entity::player::Player;
+ use dashmap::DashMap;
+ use pumpkin_data::dimension::Dimension;
++use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+ use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+-use std::sync::{Arc, Mutex};
++use std::{
++    path::Path,
++    sync::{Arc, Mutex},
++};
+
+ pub struct MapManager {
+     pub maps: DashMap<i32, Arc<Mutex<MapData>>>,
++    /// Structure starts an exploration map already points at: dimension, structure, chunk.
++    // shortcut: vanilla counts these references in the chunk's structure start, and loses one
++    // when that chunk was already saved and nothing marks it dirty again. Pumpkin keeps no
++    // structure starts, so every claim goes to `data/pumpkin/claimed_structures.dat` and survives.
++    pub claimed_structures: dashmap::DashSet<(String, String, i32, i32)>,
+ }
+
+ impl Default for MapManager {
+@@ -19,6 +28,7 @@ impl MapManager {
+     pub fn new() -> Self {
+         Self {
+             maps: DashMap::new(),
++            claimed_structures: dashmap::DashSet::new(),
+         }
+     }
+
+@@ -40,6 +50,114 @@ impl MapManager {
+         self.maps.insert(id, map.clone());
+         map
+     }
++
++    /// Writes every map to `data/minecraft/maps/<id>.dat` and the last id to `last_id.dat`,
++    /// as vanilla `MapItemSavedData` and `MapIndex` do.
++    pub fn save(&self, world: &Path, next_id: i32) -> std::io::Result<()> {
++        use pumpkin_world::world_info::MAXIMUM_SUPPORTED_WORLD_DATA_VERSION as VERSION;
++        if self.maps.is_empty() {
++            return Ok(());
++        }
++        let folder = world.join("data/minecraft/maps");
++        let write = |name: String, data: NbtCompound| {
++            let mut root = NbtCompound::new();
++            root.put_compound("data", data);
++            root.put_int("DataVersion", VERSION);
++            let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)
++                .map_err(std::io::Error::other)?;
++            // Written beside the target and renamed, so a crash never leaves half a file.
++            std::fs::create_dir_all(&folder)?;
++            let path = folder.join(name);
++            let partial = path.with_extension("dat_new");
++            std::fs::write(&partial, bytes)?;
++            std::fs::rename(partial, path)
++        };
++        for entry in &self.maps {
++            let data = entry
++                .value()
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .to_nbt();
++            write(format!("{}.dat", entry.key()), data)?;
++        }
++        let mut index = NbtCompound::new();
++        index.put_int("map", next_id - 1);
++        write("last_id.dat".into(), index)?;
++        let claimed = self
++            .claimed_structures
++            .iter()
++            .map(|entry| {
++                let (dimension, structure, x, z) = entry.key();
++                let mut claim = NbtCompound::new();
++                claim.put_string("dimension", dimension.clone());
++                claim.put_string("structure", structure.clone());
++                claim.put_int("x", *x);
++                claim.put_int("z", *z);
++                NbtTag::Compound(claim)
++            })
++            .collect();
++        let mut data = NbtCompound::new();
++        data.put("claimed", NbtTag::List(claimed));
++        let mut root = NbtCompound::new();
++        root.put_compound("data", data);
++        root.put_int("DataVersion", VERSION);
++        let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)
++            .map_err(std::io::Error::other)?;
++        let path = world.join("data/pumpkin/claimed_structures.dat");
++        std::fs::create_dir_all(world.join("data/pumpkin"))?;
++        let partial = path.with_extension("dat_new");
++        std::fs::write(&partial, bytes)?;
++        std::fs::rename(partial, path)
++    }
++
++    /// Loads the saved maps. Returns the id after the last one used, from `last_id.dat`.
++    pub fn load(&self, world: &Path, dimension: impl Fn(&str) -> Option<Dimension>) -> i32 {
++        let folder = world.join("data/minecraft/maps");
++        let read = |path: &Path| {
++            let file = std::fs::File::open(path).ok()?;
++            pumpkin_nbt::nbt_compress::read_gzip_compound_tag(file)
++                .ok()?
++                .get_compound("data")
++                .cloned()
++        };
++        let next = read(&folder.join("last_id.dat"))
++            .and_then(|index| index.get_int("map"))
++            .map_or(0, |last| last + 1);
++        if let Some(NbtTag::List(claims)) = read(&world.join("data/pumpkin/claimed_structures.dat"))
++            .and_then(|data| data.get("claimed").cloned())
++        {
++            for claim in claims {
++                if let NbtTag::Compound(claim) = claim
++                    && let (Some(dimension), Some(structure), Some(x), Some(z)) = (
++                        claim.get_string("dimension"),
++                        claim.get_string("structure"),
++                        claim.get_int("x"),
++                        claim.get_int("z"),
++                    )
++                {
++                    self.claimed_structures
++                        .insert((dimension.into(), structure.into(), x, z));
++                }
++            }
++        }
++        let Ok(entries) = std::fs::read_dir(&folder) else {
++            return next;
++        };
++        for entry in entries.flatten() {
++            let path = entry.path();
++            let Some(id) = path
++                .file_stem()
++                .and_then(|stem| stem.to_str())
++                .and_then(|stem| stem.parse::<i32>().ok())
++            else {
++                continue;
++            };
++            if let Some(map) = read(&path).and_then(|data| MapData::from_nbt(&data, &dimension)) {
++                self.maps.insert(id, Arc::new(Mutex::new(map)));
++            }
++        }
++        next
++    }
+ }
+
+ pub struct MapData {
+@@ -52,24 +170,78 @@ pub struct MapData {
+     pub decorations: Vec<MapDecoration>,
+     pub dirty: bool,
+     pub fully_updated: bool,
++    pub tracking_position: bool,
++    pub unlimited_tracking: bool,
+ }
+
+ impl MapData {
++    /// A map whose center snaps to its scale's 128-pixel grid, as vanilla `createFresh` does.
+     #[must_use]
+     pub fn new(dimension: Dimension, x: i32, z: i32, scale: i8) -> Self {
++        let size = 128 << scale;
++        let snap = |origin: i32| (origin + 64).div_euclid(size) * size + size / 2 - 64;
+         Self {
+             scale,
+             locked: false,
+             dimension,
+-            center_x: x,
+-            center_z: z,
++            center_x: snap(x),
++            center_z: snap(z),
+             colors: Box::new([0; 128 * 128]),
+             decorations: Vec::new(),
+             dirty: true,
+             fully_updated: false,
++            tracking_position: true,
++            unlimited_tracking: false,
+         }
+     }
+
++    /// The `data` compound of a vanilla map file; fields at their default are omitted.
++    #[must_use]
++    pub fn to_nbt(&self) -> NbtCompound {
++        let mut data = NbtCompound::new();
++        data.put_string("dimension", self.dimension.minecraft_name.to_owned());
++        data.put_int("xCenter", self.center_x);
++        data.put_int("zCenter", self.center_z);
++        data.put_byte("scale", self.scale);
++        data.put(
++            "colors",
++            NbtTag::ByteArray(self.colors.iter().map(|&color| color as i8).collect()),
++        );
++        if !self.tracking_position {
++            data.put_bool("trackingPosition", false);
++        }
++        if self.unlimited_tracking {
++            data.put_bool("unlimitedTracking", true);
++        }
++        if self.locked {
++            data.put_bool("locked", true);
++        }
++        data
++    }
++
++    fn from_nbt(data: &NbtCompound, dimension: impl Fn(&str) -> Option<Dimension>) -> Option<Self> {
++        let mut map = Self::new(
++            dimension(data.get_string("dimension")?)?,
++            0,
++            0,
++            data.get_byte("scale").unwrap_or(0).clamp(0, 4),
++        );
++        map.center_x = data.get_int("xCenter")?;
++        map.center_z = data.get_int("zCenter")?;
++        if let Some(colors) = data.get_byte_array("colors")
++            && colors.len() == 128 * 128
++        {
++            for (pixel, &color) in map.colors.iter_mut().zip(colors) {
++                *pixel = color as u8;
++            }
++        }
++        map.tracking_position = data.get_bool("trackingPosition").unwrap_or(true);
++        map.unlimited_tracking = data.get_bool("unlimitedTracking").unwrap_or(false);
++        map.locked = data.get_bool("locked").unwrap_or(false);
++        map.fully_updated = true;
++        Some(map)
++    }
++
+     pub fn set_color(&mut self, x: usize, z: usize, color: u8) {
+         if x < 128 && z < 128 {
+             let idx = z * 128 + x;
+@@ -132,6 +304,206 @@ impl MapData {
+     }
+ }
+
++/// Vanilla `ExplorationMapFunction.run` on a loot stack generated in `world` at `origin`:
++/// finds the nearest unclaimed `destination` structure and points a new map at it.
++#[expect(clippy::too_many_arguments)]
++pub(crate) fn apply_exploration_map(
++    world: &crate::world::World,
++    origin: pumpkin_util::math::vector3::Vector3<f64>,
++    patch: &mut Vec<(
++        pumpkin_data::data_component::DataComponent,
++        Option<Box<dyn pumpkin_data::data_component_impl::DataComponentImpl>>,
++    )>,
++    destination: &str,
++    decoration: &str,
++    zoom: i8,
++    search_radius: i32,
++    skip_existing: bool,
++) {
++    use pumpkin_data::data_component::DataComponent;
++    use pumpkin_data::data_component_impl::{
++        DataComponentImpl, MapDecorationEntry, MapDecorationsImpl, MapIdImpl,
++    };
++    use pumpkin_data::structures::StructureKeys;
++    use pumpkin_data::tag::{RegistryKey, get_tag_values};
++    use pumpkin_world::generation::generator::structure_finder::find_map_structure;
++
++    let wanted: Vec<StructureKeys> = match destination.strip_prefix('#') {
++        Some(tag) => get_tag_values(RegistryKey::WorldgenStructure, tag)
++            .map(|names| {
++                names
++                    .iter()
++                    .filter_map(|name| StructureKeys::from_name(name))
++                    .collect()
++            })
++            .unwrap_or_default(),
++        None => StructureKeys::from_name(destination).into_iter().collect(),
++    };
++    let Some(server) = world.server.upgrade() else {
++        return;
++    };
++    let world_gen = world.level.world_gen.load_full();
++    let sets: Vec<_> = pumpkin_data::structure_sets::all()
++        .enumerate()
++        .filter_map(|(index, set)| {
++            let keys: Vec<_> = wanted
++                .iter()
++                .copied()
++                .filter(|key| {
++                    set.structures.iter().any(|entry| entry.structure == *key)
++                        && world_gen.can_locate_structure(index, *key)
++                })
++                .collect();
++            (!keys.is_empty()).then_some((set, keys))
++        })
++        .collect();
++    let searches: Vec<_> = sets
++        .iter()
++        .map(|(set, keys)| (*set, keys.as_slice()))
++        .collect();
++    let dimension = world.dimension.minecraft_name;
++    let name = |key: StructureKeys| match key {
++        StructureKeys::Dynamic(id) => id.to_owned(),
++        _ => format!("minecraft:{}", key.to_name()),
++    };
++    // shortcut: vanilla first claims the wanted structure around `origin`; without an index of
++    // structure pieces that claim is skipped, which only matters for loot inside such a structure.
++    let Some((target, _)) = find_map_structure(
++        BlockPos::floored_v(origin),
++        &searches,
++        search_radius,
++        &world_gen,
++        &mut |key, x, z| {
++            !skip_existing
++                || server.map_manager.claimed_structures.insert((
++                    dimension.to_owned(),
++                    name(key),
++                    x,
++                    z,
++                ))
++        },
++    ) else {
++        return;
++    };
++
++    let id = server.next_map_id();
++    let map =
++        server
++            .map_manager
++            .create_map(id, world.dimension.clone(), target.0.x, target.0.z, zoom);
++    {
++        let mut map = map
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        map.unlimited_tracking = true;
++        let sea_level = match world_gen.as_ref() {
++            pumpkin_world::generation::generator::WorldGenerator::Noise(generator) => {
++                generator.settings.sea_level
++            }
++            _ => 63,
++        };
++        render_biome_preview(&mut map, &world_gen, sea_level);
++    }
++
++    let mut decorations = patch
++        .iter()
++        .find(|(component, _)| *component == DataComponent::MapDecorations)
++        .and_then(|(_, data)| data.as_ref())
++        .and_then(|data| data.as_any().downcast_ref::<MapDecorationsImpl>().cloned())
++        .unwrap_or(MapDecorationsImpl::EMPTY);
++    decorations.with(MapDecorationEntry {
++        key: "+".into(),
++        kind: decoration.to_owned().into(),
++        x: f64::from(target.0.x),
++        z: f64::from(target.0.z),
++        rotation: 180.0,
++    });
++    patch.retain(|(component, _)| {
++        !matches!(
++            component,
++            DataComponent::MapId | DataComponent::MapDecorations
++        )
++    });
++    patch.push((DataComponent::MapId, Some(MapIdImpl { id }.to_dyn())));
++    patch.push((DataComponent::MapDecorations, Some(decorations.to_dyn())));
++}
++
++/// Vanilla `Mth.sin`, read from its 65536-entry table.
++fn mth_sin(value: f32) -> f32 {
++    let index = ((value * 10430.378) as i32) & 0xFFFF;
++    (f64::from(index) * std::f64::consts::PI * 2.0 / 65536.0).sin() as f32
++}
++
++/// Vanilla `MapItem.renderBiomePreviewMap`: outlines water biomes in orange and brown.
++fn render_biome_preview(
++    map: &mut MapData,
++    world_gen: &pumpkin_world::generation::generator::WorldGenerator,
++    sea_level: i32,
++) {
++    use pumpkin_data::tag::{RegistryKey, get_tag_ids};
++    use pumpkin_world::generation::generator::biome_finder::biome_sampler;
++    const ORANGE: u8 = 15;
++    const BROWN: u8 = 26;
++    const LOW: u8 = 0;
++    const NORMAL: u8 = 1;
++    const HIGH: u8 = 2;
++    const LOWEST: u8 = 3;
++
++    let watery_ids = get_tag_ids(
++        RegistryKey::WorldgenBiome,
++        "minecraft:water_on_map_outlines",
++    )
++    .unwrap_or_default();
++    let scale = 1 << map.scale;
++    let start_x = map.center_x / scale - 64;
++    let start_z = map.center_z / scale - 64;
++    let mut sample = biome_sampler(world_gen);
++    let mut watery = vec![false; 128 * 128];
++    for row in 0..128 {
++        for column in 0..128 {
++            let pos = BlockPos::new(
++                (start_x + column) * scale,
++                sea_level,
++                (start_z + row) * scale,
++            );
++            watery[(row * 128 + column) as usize] =
++                sample(pos).is_some_and(|biome| watery_ids.contains(&u16::from(biome.id)));
++        }
++    }
++    let is_watery = |x: i32, z: i32| watery[(z * 128 + x) as usize];
++    for mx in 1..127 {
++        for mz in 1..127 {
++            let water = (-1..2)
++                .flat_map(|dx| (-1..2).map(move |dz| (dx, dz)))
++                .filter(|&(dx, dz)| (dx != 0 || dz != 0) && is_watery(mx + dx, mz + dz))
++                .count();
++            let mut brightness = LOWEST;
++            let mut color = 0;
++            if is_watery(mx, mz) {
++                color = ORANGE;
++                if water > 7 && mz % 2 == 0 {
++                    brightness = match (mx + (mth_sin(mz as f32) * 7.0) as i32) / 8 % 5 {
++                        0 | 4 => LOW,
++                        1 | 3 => NORMAL,
++                        2 => HIGH,
++                        _ => brightness,
++                    };
++                } else if water > 7 {
++                    color = 0;
++                } else if water > 1 {
++                    brightness = if water > 5 { NORMAL } else { LOW };
++                }
++            } else if water > 0 {
++                color = BROWN;
++                brightness = if water > 3 { NORMAL } else { LOWEST };
++            }
++            if color != 0 {
++                map.set_color(mx as usize, mz as usize, color * 4 + brightness);
++            }
++        }
++    }
++}
++
+ #[derive(Clone)]
+ pub struct MapDecoration {
+     pub icon_type: i32,
+@@ -198,3 +570,22 @@ pub fn resolve_map_post_processing(
+     stack.set_data_component(MapIdImpl { id: new_id });
+     true
+ }
++
++#[cfg(test)]
++mod exploration_tests {
++    use super::*;
++
++    #[test]
++    fn centers_snap_like_vanilla_create_fresh() {
++        // Fabric 26.3 centered these exploration maps at (192, 192), (-320, -320) and (320, 1088).
++        for (x, z, scale, center) in [
++            (0, 32, 2, (192, 192)),
++            (-224, -208, 2, (-320, -320)),
++            (240, 1168, 1, (320, 1088)),
++        ] {
++            let map = MapData::new(Dimension::OVERWORLD, x, z, scale);
++            assert_eq!((map.center_x, map.center_z), center);
++        }
++        assert!((mth_sin(1.0) - 1f32.sin()).abs() < 1e-3);
++    }
++}
+diff --git a/crates/pumpkin-data/src/data_component_impl/utility.rs b/crates/pumpkin-data/src/data_component_impl/utility.rs
+--- a/crates/pumpkin-data/src/data_component_impl/utility.rs
++++ b/crates/pumpkin-data/src/data_component_impl/utility.rs
+@@ -462,17 +462,66 @@ impl DataComponentImpl for MapIdImpl {
+     default_impl!(MapId);
+ }
+
+-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+-pub struct MapDecorationsImpl;
++/// One `minecraft:map_decorations` entry: a decoration type at world coordinates.
++#[derive(Clone, Debug, PartialEq)]
++pub struct MapDecorationEntry {
++    pub key: Cow<'static, str>,
++    pub kind: Cow<'static, str>,
++    pub x: f64,
++    pub z: f64,
++    pub rotation: f32,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct MapDecorationsImpl {
++    pub entries: Cow<'static, [MapDecorationEntry]>,
++}
+ impl MapDecorationsImpl {
+-    pub const fn read_data(_data: &NbtTag) -> Option<Self> {
+-        Some(Self)
++    pub const EMPTY: Self = Self {
++        entries: Cow::Borrowed(&[]),
++    };
++
++    #[must_use]
++    pub fn read_data(data: &NbtTag) -> Option<Self> {
++        let entries = data
++            .extract_compound()?
++            .child_tags
++            .iter()
++            .map(|(key, entry)| {
++                let entry = entry.extract_compound()?;
++                Some(MapDecorationEntry {
++                    key: key.to_string().into(),
++                    kind: entry.get_string("type")?.to_owned().into(),
++                    x: entry.get_double("x")?,
++                    z: entry.get_double("z")?,
++                    rotation: entry.get_float("rotation")?,
++                })
++            })
++            .collect::<Option<Vec<_>>>()?;
++        Some(Self {
++            entries: entries.into(),
++        })
++    }
++
++    /// Adds or replaces the entry with this key, like vanilla `MapDecorations.withDecoration`.
++    pub fn with(&mut self, entry: MapDecorationEntry) {
++        let entries = self.entries.to_mut();
++        entries.retain(|existing| existing.key != entry.key);
++        entries.push(entry);
+     }
+ }
+ impl DataComponentImpl for MapDecorationsImpl {
+-    // TAG_End would close the surrounding components compound and corrupt the chunk.
+     fn write_data(&self) -> NbtTag {
+-        NbtTag::Compound(NbtCompound::new())
++        let mut compound = NbtCompound::new();
++        for entry in self.entries.iter() {
++            let mut tag = NbtCompound::new();
++            tag.put_string("type", entry.kind.to_string());
++            tag.put_double("x", entry.x);
++            tag.put_double("z", entry.z);
++            tag.put_float("rotation", entry.rotation);
++            compound.put_compound(&entry.key, tag);
++        }
++        NbtTag::Compound(compound)
+     }
+     default_impl!(MapDecorations);
+ }
+diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
+--- a/crates/pumpkin-data/src/item_stack/mod.rs
++++ b/crates/pumpkin-data/src/item_stack/mod.rs
+@@ -1362,9 +1362,17 @@ mod tests {
+     #[test]
+     fn map_decorations_survives_item_stack_nbt_roundtrip() {
+         let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
++        let mut decorations = MapDecorationsImpl::EMPTY;
++        decorations.with(crate::data_component_impl::MapDecorationEntry {
++            key: "+".into(),
++            kind: "minecraft:target_x".into(),
++            x: 0.0,
++            z: 64.0,
++            rotation: 180.0,
++        });
+         stack.patch.push((
+             DataComponent::MapDecorations,
+-            Some(MapDecorationsImpl.to_dyn()),
++            Some(decorations.clone().to_dyn()),
+         ));
+
+         let compound = stack.to_nbt().expect("stack saves");
+@@ -1376,10 +1384,10 @@ mod tests {
+             .get_compound("components")
+             .expect("components compound should survive");
+
+-        assert!(matches!(
+-            components.get("minecraft:map_decorations"),
+-            Some(NbtTag::Compound(_))
+-        ));
++        let saved = components
++            .get("minecraft:map_decorations")
++            .expect("decorations survive");
++        assert_eq!(MapDecorationsImpl::read_data(saved), Some(decorations));
+     }
+
+     // ── damage_item ───────────────────────────────────────────────
+diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -2575,7 +2575,7 @@ impl DataComponentCodec<Self> for MapDecorationsImpl {
+     }
+
+     fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+-        Ok(Self)
++        Ok(Self::EMPTY)
+     }
+ }
+
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -700,6 +700,33 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                     }
+                     LootFunctionKind::EditComponents(edits.into())
+                 }
++                "exploration_map" => {
++                    let field = |name| function.get(name);
++                    let id = |value: &str| {
++                        let (tag, name) = value
++                            .strip_prefix('#')
++                            .map_or(("", value), |name| ("#", name));
++                        let name = if name.contains(':') {
++                            name.to_owned()
++                        } else {
++                            format!("minecraft:{name}")
++                        };
++                        format!("{tag}{name}")
++                    };
++                    LootFunctionKind::ExplorationMap {
++                        destination: id(field("destination")?.as_str()?).into(),
++                        decoration: id(field("decoration")
++                            .map_or(Some("minecraft:mansion"), Value::as_str)?)
++                        .into(),
++                        zoom: i8::try_from(field("zoom").map_or(Some(2), Value::as_i64)?).ok()?,
++                        search_radius: i32::try_from(
++                            field("search_radius").map_or(Some(50), Value::as_i64)?,
++                        )
++                        .ok()?,
++                        skip_existing_chunks: field("skip_existing_chunks")
++                            .map_or(Some(true), Value::as_bool)?,
++                    }
++                }
+                 "set_stew_effect" => {
+                     LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
+                 }
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -125,6 +125,15 @@ impl LootComponentEdit {
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum LootFunctionKind {
+     EditComponents(Cow<'static, [LootComponentEdit]>),
++    /// Vanilla `exploration_map`: points the stack at the nearest unclaimed structure.
++    ExplorationMap {
++        /// A structure id, or a `#tag`.
++        destination: Cow<'static, str>,
++        decoration: Cow<'static, str>,
++        zoom: i8,
++        search_radius: i32,
++        skip_existing_chunks: bool,
++    },
+     SetCount {
+         count: LootNumberProvider,
+         add: bool,
+diff --git a/crates/pumpkin-world/src/generation/generator/biome_finder.rs b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+--- a/crates/pumpkin-world/src/generation/generator/biome_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+@@ -54,6 +54,40 @@ pub fn find_closest_biome_3d(
+     }
+ }
+
++/// Samples the biome vanilla `Level.getBiome` reports at a block, including the biome zoom,
++/// without generating chunks. One sampler serves many positions.
++#[must_use]
++pub fn biome_sampler(
++    world_gen: &WorldGenerator,
++) -> Box<dyn FnMut(BlockPos) -> Option<&'static Biome> + '_> {
++    match world_gen {
++        WorldGenerator::Flat(flat) => {
++            let name = flat.biome.strip_prefix("minecraft:").unwrap_or(&flat.biome);
++            let biome = pumpkin_data::biome_registry::by_name(name).unwrap_or(&Biome::PLAINS);
++            Box::new(move |_| Some(biome))
++        }
++        WorldGenerator::Noise(generator) => {
++            let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
++            Box::new(move |pos: BlockPos| {
++                let quart = crate::generation::biome::get_biome_blend(
++                    generator.settings.shape.min_y,
++                    generator.settings.shape.height,
++                    generator.biome_mixer_seed,
++                    pos.0.x,
++                    pos.0.y,
++                    pos.0.z,
++                );
++                Some(
++                    generator
++                        .biome_supplier
++                        .biome(quart.x, quart.y, quart.z, &mut sampler),
++                )
++            })
++        }
++        WorldGenerator::Custom(_) => Box::new(|_| None),
++    }
++}
++
+ fn find_in_noise_world(
+     generator: &VanillaGenerator,
+     origin: BlockPos,
+diff --git a/crates/pumpkin-world/src/generation/generator/structure_finder.rs b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+--- a/crates/pumpkin-world/src/generation/generator/structure_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+@@ -131,6 +131,7 @@ pub fn find_nearest_structure_start(
+         max_search_radius,
+         generator,
+         false,
++        &mut |_, _, _| true,
+     )
+ }
+
+@@ -142,7 +143,27 @@ pub fn find_nearest_structure_start_in_sets(
+     max_search_radius: i32,
+     generator: &WorldGenerator,
+ ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+-    search_structure_starts(origin, searches, max_search_radius, generator, true)
++    search_structure_starts(
++        origin,
++        searches,
++        max_search_radius,
++        generator,
++        true,
++        &mut |_, _, _| true,
++    )
++}
++
++/// Vanilla `findNearestMapStructure` with `createReference`: a start found in `(chunk_x,
++/// chunk_z)` only counts when `claim` accepts it, and `claim` records the reference.
++#[must_use]
++pub fn find_map_structure(
++    origin: BlockPos,
++    searches: &[(&StructureSet, &[pumpkin_data::structures::StructureKeys])],
++    max_search_radius: i32,
++    generator: &WorldGenerator,
++    claim: &mut dyn FnMut(pumpkin_data::structures::StructureKeys, i32, i32) -> bool,
++) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
++    search_structure_starts(origin, searches, max_search_radius, generator, true, claim)
+ }
+
+ #[expect(clippy::too_many_lines)]
+@@ -152,6 +173,7 @@ fn search_structure_starts(
+     max_search_radius: i32,
+     generator: &WorldGenerator,
+     first_in_each_placement: bool,
++    accept: &mut dyn FnMut(pumpkin_data::structures::StructureKeys, i32, i32) -> bool,
+ ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+     let WorldGenerator::Noise(noise_generator) = generator else {
+         return None;
+@@ -171,6 +193,7 @@ fn search_structure_starts(
+                     && nearest_ring
+                         .as_ref()
+                         .is_none_or(|(best, _)| candidate.0.distance_sq < best.distance_sq)
++                    && accept(candidate.1, x, z)
+                 {
+                     nearest_ring = Some(candidate);
+                 }
+@@ -215,7 +238,8 @@ fn search_structure_starts(
+                         noise_generator,
+                         chunk_x,
+                         chunk_z,
+-                    ) {
++                    ) && accept(candidate.1, chunk_x, chunk_z)
++                    {
+                         if nearest
+                             .as_ref()
+                             .is_none_or(|(best, _): &(FoundStructure, _)| {
+diff --git a/tools/pumpkin-codegen/src/item.rs b/tools/pumpkin-codegen/src/item.rs
+--- a/tools/pumpkin-codegen/src/item.rs
++++ b/tools/pumpkin-codegen/src/item.rs
+@@ -1021,7 +1021,7 @@ impl ToTokens for ItemComponents {
+             tokens.extend(quote! { (Lore, &LoreImpl { lines: Vec::new() }), });
+         }
+         if self.map_decorations.is_some() {
+-            tokens.extend(quote! { (MapDecorations, &MapDecorationsImpl), });
++            tokens.extend(quote! { (MapDecorations, &MapDecorationsImpl::EMPTY), });
+         }
+         if let Some(charge) = self.minimum_attack_charge {
+             let charge = float_literal(charge);
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -220,14 +220,21 @@ impl Generator {
+     }
+
+     fn functions(&mut self, functions: &[DynamicLootFunction]) -> TokenStream {
+-        // shortcut: component edits hold JSON that cannot live in a static, so the generated
+-        // vanilla tables keep dropping them as before; host tables keep them.
++        // shortcut: component edits hold JSON that cannot live in a static, and exploration maps
++        // were never applied to the generated vanilla tables; both stay dropped there as before.
+         let functions: Vec<_> = functions
+             .iter()
+-            .filter(|function| !matches!(function.kind, LootFunctionKind::EditComponents(_)))
++            .filter(|function| {
++                !matches!(
++                    function.kind,
++                    LootFunctionKind::EditComponents(_) | LootFunctionKind::ExplorationMap { .. }
++                )
++            })
+             .map(|function| {
+                 let kind = match function.kind {
+-                    LootFunctionKind::EditComponents(_) => unreachable!("filtered above"),
++                    LootFunctionKind::EditComponents(_) | LootFunctionKind::ExplorationMap { .. } => {
++                        unreachable!("filtered above")
++                    }
+                     LootFunctionKind::SetCount { count, add } => {
+                         let count = number_tokens(count);
+                         quote! { LootFunctionKind::SetCount { count: #count, add: #add } }
