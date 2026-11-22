@@ -1477,9 +1477,15 @@ Aria declara `entity_tags` en 22 de sus 37 entidades Filament: `minecraft:fall_d
 
 La prueba creó dos entidades a partir de `blue_swindlebird` de Aria, sin movimiento propio ni modelo: una con las cuatro etiquetas y otra sin ninguna. Cayeron seis bloques sobre una plataforma. En Fabric y en Pumpkin, la primera perteneció a las cuatro etiquetas y a las dos que las contienen y no recibió daño de caída; la segunda no perteneció a ninguna. Pumpkin repitió el resultado al reabrir con SimpleJoinMessages en caché y sin JVM.
 
-La entidad sin etiquetas perdió 3 puntos de vida en Fabric y 2 en Pumpkin. Un cerdo vanilla dio la misma diferencia de un punto tras caer seis, siete y ocho bloques, así que es un fallo anterior del daño por caída del motor, no de las etiquetas.
+La entidad sin etiquetas perdió 3 puntos de vida en Fabric y 2 en Pumpkin. Un cerdo vanilla dio la misma diferencia de un punto tras caer seis, siete y ocho bloques, así que es un fallo anterior del daño por caída del motor, no de las etiquetas. Se corrigió después; véase la sección siguiente.
 
 Con este cambio, `blue_swindlebird` solo queda fuera del contrato por su movimiento en vuelo.
+
+### Distancia de caída del último tick
+
+Vanilla `Entity.checkFallDamage` suma a la distancia de caída el descenso del tick antes de comprobar si la entidad toca el suelo, así que el tick del aterrizaje cuenta. Pumpkin solo sumaba en los ticks en el aire, y todos los mobs y jugadores recibían un punto menos de daño por caída. Ahora suma primero, como vanilla. [Parche del host aislado](experiments/vanilla-fall-distance.patch)
+
+La prueba soltó un cerdo vanilla, un mob Filament sin etiquetas y otro con `minecraft:fall_damage_immune` desde 6, 7, 8 y 12 bloques sobre una plataforma. Fabric y Pumpkin dejaron la misma vida en los doce casos: 7, 6, 5 y 1 al cerdo, 3, 2 y 1 al mob sin etiquetas, que murió en la caída de 12, y 6 en todos los casos al mob inmune. Pumpkin repitió los resultados al reabrir con SimpleJoinMessages en caché y sin JVM.
 
 ## Audio y partículas ambientales de biomas Fabric
 
