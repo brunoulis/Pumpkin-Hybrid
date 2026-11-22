@@ -107,9 +107,8 @@ pub(super) fn link_dimension_types(
             return Err(format!("dimension_type {} duplicado", dimension.type_name).into());
         }
     }
-    if let Some(id) = types.keys().next() {
-        return Err(format!("tipo de dimensión sin referencia {id}").into());
-    }
+    // shortcut: types no dimension uses are dropped instead of sent to the client registry;
+    // nothing reads them until a mod creates dimensions at runtime.
     Ok(())
 }
 

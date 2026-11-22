@@ -464,7 +464,6 @@ impl ContentProfile {
         let mut sources = BTreeMap::new();
         let mut biome_carvers = Vec::new();
         let mut resource_references = Vec::new();
-        let mut unused_dimension_types = BTreeSet::new();
         let mut noise = NoiseRegistry::default();
         let mut functions = FunctionPack::default();
         let mut noise_dimensions = Vec::new();
@@ -570,8 +569,19 @@ impl ContentProfile {
                     for dimension in &worldgen.dimensions {
                         record_reference(&dimension.name, "dimension_type", &dimension.type_name);
                     }
-                    unused_dimension_types
-                        .extend(worldgen.standalone_dimension_types.keys().cloned());
+                    // Vanilla parses every dimension type, used or not, and needs its tag and clock.
+                    let types = worldgen.standalone_dimension_types.iter().chain(
+                        worldgen.dimensions.iter().filter_map(|dimension| {
+                            Some((&dimension.type_name, dimension.properties.as_ref()?))
+                        }),
+                    );
+                    for (id, properties) in types {
+                        let tag = properties.infiniburn.trim_start_matches('#');
+                        record_reference(id, "block_tag", tag);
+                        if let Some(clock) = &properties.default_clock {
+                            record_reference(id, "world_clock", clock);
+                        }
+                    }
                     for biome in &worldgen.biomes {
                         for feature in biome.features.iter().flatten() {
                             if feature.contains(':') && !feature.starts_with("minecraft:") {
@@ -613,6 +623,12 @@ impl ContentProfile {
                                 .item_modifiers
                                 .into_keys()
                                 .map(|id| ("item_modifier", id)),
+                        )
+                        .chain(
+                            worldgen
+                                .block_tags
+                                .into_iter()
+                                .map(|tag| ("block_tag", tag.name)),
                         )
                         .chain(
                             worldgen
@@ -703,7 +719,10 @@ impl ContentProfile {
                             .flatten()
                         }));
                     for (kind, key) in keys {
-                        if let Some(previous) = sources.insert((kind, key.clone()), path.clone()) {
+                        // Tags from several JARs merge in vanilla.
+                        if let Some(previous) = sources.insert((kind, key.clone()), path.clone())
+                            && kind != "block_tag"
+                        {
                             return Err(format!(
                                 "{PROFILE}: {kind} {key} se repite en {} y {}",
                                 previous.display(),
@@ -750,9 +769,6 @@ impl ContentProfile {
             }
         }
         for (path, owner, kind, target) in resource_references {
-            if kind == "dimension_type" {
-                unused_dimension_types.remove(&target);
-            }
             if !sources.contains_key(&(kind, target.clone())) {
                 return Err(format!(
                     "{PROFILE}: {}: {owner} requiere {kind} {target}",
@@ -760,14 +776,6 @@ impl ContentProfile {
                 )
                 .into());
             }
-        }
-        if let Some(id) = unused_dimension_types.into_iter().next() {
-            let path = &sources[&("dimension_type", id.clone())];
-            return Err(format!(
-                "{PROFILE}: {}: tipo de dimensión sin referencia {id}",
-                path.display()
-            )
-            .into());
         }
         functions
             .resolve_tags()
@@ -2141,7 +2149,11 @@ mod tests {
                         serde_json::json!({
                             "min_y":0,"height":height,"logical_height":256,"coordinate_scale":1,
                             "has_skylight":true,"has_ceiling":false,"ambient_light":0,
-                            "infiniburn":"#minecraft:infiniburn_overworld",
+                            "infiniburn":if entry.contains("orphan") {
+                                "#quiz:missing"
+                            } else {
+                                "#minecraft:infiniburn_overworld"
+                            },
                             "monster_spawn_light_level":0,"monster_spawn_block_light_limit":0
                         })
                     },
@@ -2177,16 +2189,17 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(error.contains("height") && error.contains(entry), "{error}");
+        // Vanilla keeps a dimension type that no dimension uses as a plain registry entry.
         write("data/quiz/dimension_type/island.json", 384);
+        profile.resolve(scratch.path(), None, false).unwrap();
+        // Like Fabric, an unused type still needs the tag it names.
+        write("data/quiz/dimension_type/orphan.json", 384);
         let error = profile
             .resolve(scratch.path(), None, false)
             .err()
             .unwrap()
             .to_string();
-        assert!(
-            error.contains("tipo de dimensión sin referencia"),
-            "{error}"
-        );
+        assert!(error.contains("requiere block_tag quiz:missing"), "{error}");
     }
 
     #[test]

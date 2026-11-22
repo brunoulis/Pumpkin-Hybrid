@@ -1365,6 +1365,16 @@ La prueba copió sin cambios el pool `level_0.5hospitalexit` de Aria, su estruct
 
 Con este cambio, el JAR íntegro de Aria supera todas las referencias de recursos. Se detiene en el tipo de dimensión `backrooms:level_3.5`, que ninguna dimensión usa.
 
+### Tipos de dimensión sin usar
+
+Aria declara el tipo `backrooms:level_3.5`, pero su dimensión `level_3.5` usa el tipo `level_3`. Antes Pumpkin rechazaba cualquier tipo que ninguna dimensión usara. Vanilla lo carga como una entrada más del registro, pero lo valida igual que uno usado. Si falta la etiqueta de bloques de `infiniburn` o el reloj de `default_clock`, Fabric rechaza el datapack. Fabric también descarta una etiqueta que nombra un bloque inexistente.
+
+Ahora el perfil acepta los tipos sin usar. Para todo tipo, usado o no, exige que existan su etiqueta `infiniburn` y su reloj `default_clock`. Las etiquetas de bloques pueden repetirse entre JAR, porque vanilla las fusiona. El host descarta los tipos sin usar en lugar de enviarlos al registro del cliente. Ninguna dimensión los lee, salvo que un mod cree dimensiones durante la partida.
+
+La prueba añadió a la de plantillas ausentes una copia del tipo `level_3.5` de Aria, sin dimensión que lo use. Con su reloj y una etiqueta `infiniburn` de bloques vanilla, Fabric y Pumpkin arrancaron y dieron las mismas posiciones de `/locate` y los mismos bloques, también al reabrir Pumpkin sin JVM. Sin la etiqueta ni el reloj, los dos servidores rechazaron el mod. Fabric informó de la etiqueta que falta y Pumpkin de la misma referencia.
+
+Con este cambio, el inventario del JAR íntegro de Aria se completa. El host se detiene al compilar las densidades de `backrooms:backrooms_default`, que usa la función vanilla `minecraft:nether/base_3d_noise`.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.
