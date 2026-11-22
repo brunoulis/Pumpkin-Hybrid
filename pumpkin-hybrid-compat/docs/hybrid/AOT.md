@@ -1619,6 +1619,10 @@ Con el mismo cliente, en `level_0`, se invocaron sin IA `backrooms:strangespider
 
 La comprobación de esos recuentos usa `[count=1]`. Vanilla lo admite como pseudocomponente y pseudopredicado, con un entero o `{min, max}`, y Pumpkin lo rechazaba como componente desconocido. Ahora lo admite. [Parche del host aislado](experiments/vanilla-item-predicate-count.patch)
 
+### Avances y combate de Aria con un cliente
+
+Con el cliente en `level_0`, poner `backrooms:void_stone` bajo sus pies concedió en ambos servidores el avance `backrooms:objects/void_stone`, cuyo criterio es `minecraft:stepping_on`. Recibir una canica de xenón concedió `backrooms:objects/xenon_marble`, por `minecraft:inventory_changed`. Con una espada de hierro, el cliente atacó a un `backrooms:strangespider` sin IA, y la salud bajó de 15 a 9 en Fabric y en Pumpkin.
+
 ### Orden de las estructuras que se solapan en un chunk
 
 Vanilla guarda en cada chunk las referencias de una estructura en un `LongOpenHashSet` de fastutil. `createReferences` añade los chunks de origen recorriendo x y, dentro, z. `applyBiomeDecoration` coloca los orígenes en el orden en que recorre ese conjunto, así que un origen posterior sobrescribe a uno anterior. Pumpkin colocaba primero el origen del propio chunk y después los demás por regiones de colocación. Un parche del motor reproduce la tabla de fastutil, con su mezcla, su sondeo lineal, su crecimiento y su recorrido, y coloca los orígenes en ese orden. Tres ensayos con radios de 1, 2 y 8 chunks dieron el mismo orden que fastutil 8.5.18. Las 317 pruebas de `pumpkin-world` siguen pasando. [Parche del host aislado](experiments/vanilla-structure-reference-order.patch)
