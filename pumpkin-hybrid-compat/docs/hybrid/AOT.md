@@ -1607,7 +1607,9 @@ Tras corregir los límites de altura de las piezas jigsaw, descritos más abajo,
 
 ### Tipos visibles e ítems de Aria con un cliente
 
-Con el mismo cliente, en `level_0`, se invocaron sin IA `backrooms:strangespider`, `backrooms:human`, `backrooms:skin_stealer` y `backrooms:duller`. En Fabric y en Pumpkin el cliente mostró las mismas entidades vanilla, `cave_spider`, dos `mannequin` y `wither_skeleton`, y siguió conectado. Usar `backrooms:xenon_marble` lo gastó en ambos servidores. Usar `backrooms:laptop` abrió en ambos el diálogo `backrooms:wiki`, que el cliente mostró como `MultiButtonDialogScreen`, y subió la cordura. La subida medida fue de 219 y 162 puntos, porque las funciones de tick de Aria la reducen entre ambas lecturas. La bola de fuego de `backrooms:firesalt` no se comprobó.
+Con el mismo cliente, en `level_0`, se invocaron sin IA `backrooms:strangespider`, `backrooms:human`, `backrooms:skin_stealer` y `backrooms:duller`. En Fabric y en Pumpkin el cliente mostró las mismas entidades vanilla, `cave_spider`, dos `mannequin` y `wither_skeleton`, y siguió conectado. Usar `backrooms:xenon_marble` lo gastó en ambos servidores. Usar `backrooms:laptop` abrió en ambos el diálogo `backrooms:wiki`, que el cliente mostró como `MultiButtonDialogScreen`, y subió la cordura. La subida medida fue de 219 y 162 puntos, porque las funciones de tick de Aria la reducen entre ambas lecturas. Con dos `backrooms:gray_almond_water` en la otra mano, la pistola de agua dio en ambos servidores una `tipped_arrow` y gastó una. Mirando hacia abajo, `backrooms:firesalt` lanzó su bola de nieve. Al chocar, la función de Aria invocó en `level_0` una dinamita sin mecha, y en ambos servidores la explosión quitó el bloque bajo el jugador y quedó una sal de fuego.
+
+La comprobación de esos recuentos usa `[count=1]`. Vanilla lo admite como pseudocomponente y pseudopredicado, con un entero o `{min, max}`, y Pumpkin lo rechazaba como componente desconocido. Ahora lo admite. [Parche del host aislado](experiments/vanilla-item-predicate-count.patch)
 
 ### Orden de las estructuras que se solapan en un chunk
 

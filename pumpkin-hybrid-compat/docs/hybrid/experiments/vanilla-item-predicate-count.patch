@@ -1,0 +1,106 @@
+diff --git a/crates/pumpkin-command/src/argument_types/item_predicate.rs b/crates/pumpkin-command/src/argument_types/item_predicate.rs
+--- a/crates/pumpkin-command/src/argument_types/item_predicate.rs
++++ b/crates/pumpkin-command/src/argument_types/item_predicate.rs
+@@ -13,6 +13,7 @@ use crate::argument_types::nbt_path::compare_nbt_compounds;
+ use crate::context::command_context::CommandContext;
+ use crate::errors::command_syntax_error::CommandSyntaxError;
+ use crate::errors::error_types::CommandErrorType;
++use crate::argument_types::FromStringReader;
+ use crate::snbt::SnbtParser;
+ use crate::string_reader::StringReader;
+ use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+@@ -62,6 +63,8 @@ enum ComponentCheck {
+     Present(DataComponent),
+     Exact(DataComponent, Box<dyn DataComponentImpl>),
+     CustomData(NbtCompound),
++    /// Vanilla's `count` pseudo-component and pseudo-predicate: an int range on the stack size.
++    Count(Option<i32>, Option<i32>),
+ }
+
+ impl ComponentItemPredicate {
+@@ -88,6 +91,10 @@ impl ComponentCheck {
+                 || expected.child_tags.is_empty(),
+                 |data| compare_nbt_compounds(expected, &data.data),
+             ),
++            Self::Count(min, max) => {
++                let count = i32::from(stack.item_count);
++                min.is_none_or(|min| count >= min) && max.is_none_or(|max| count <= max)
++            }
+         }
+     }
+ }
+@@ -139,6 +146,28 @@ static UNSUPPORTED_SUBPREDICATE: crate::errors::error_types::LiteralCommandError
+         "Unsupported item component sub-predicate",
+     );
+
++static EXPECTED_COUNT_RANGE: crate::errors::error_types::LiteralCommandErrorType =
++    crate::errors::error_types::LiteralCommandErrorType::new(
++        "Expected an integer or a range for minecraft:count",
++    );
++
++/// `MinMaxBounds.Ints.CODEC`: an integer, or a compound with optional `min` and `max`.
++fn read_count_range(reader: &mut StringReader) -> Result<ComponentCheck, CommandSyntaxError> {
++    let int = |tag: Option<&NbtTag>| match tag {
++        None => Some(None),
++        Some(NbtTag::Int(value)) => Some(Some(*value)),
++        Some(_) => None,
++    };
++    let range = match SnbtParser::parse_for_commands(reader)? {
++        NbtTag::Int(value) => Some((Some(value), Some(value))),
++        NbtTag::Compound(range) => int(range.get("min")).zip(int(range.get("max"))),
++        _ => None,
++    };
++    range
++        .map(|(min, max)| ComponentCheck::Count(min, max))
++        .ok_or_else(|| EXPECTED_COUNT_RANGE.create(reader))
++}
++
+ static EXPECTED_CUSTOM_DATA: crate::errors::error_types::LiteralCommandErrorType =
+     crate::errors::error_types::LiteralCommandErrorType::new(
+         "Expected a compound for minecraft:custom_data",
+@@ -151,6 +180,21 @@ fn read_component_test(reader: &mut StringReader) -> Result<ComponentTest, Comma
+         reader.skip();
+         reader.skip_whitespace();
+     }
++    let start = reader.cursor();
++    if pumpkin_util::identifier::Identifier::from_reader(reader)
++        .is_ok_and(|id| id.to_string() == "minecraft:count")
++    {
++        reader.skip_whitespace();
++        let check = if matches!(reader.peek(), Some('=' | '~')) {
++            reader.skip();
++            reader.skip_whitespace();
++            read_count_range(reader)?
++        } else {
++            ComponentCheck::Count(None, None)
++        };
++        return Ok(ComponentTest { negate, check });
++    }
++    reader.set_cursor(start);
+     let component = read_component_type(reader)?;
+     reader.skip_whitespace();
+     let check = match reader.peek() {
+@@ -321,6 +365,23 @@ mod tests {
+         assert!(!parse("*[!custom_data~{}]").unwrap().test(&plain));
+     }
+
++    #[test]
++    fn count_pseudo_component_matches_stack_size() {
++        let stack = ItemStack::new(3, &Item::STONE);
++        for (input, expected) in [
++            ("stone[count=3]", true),
++            ("stone[count=2]", false),
++            ("stone[count~{min:2}]", true),
++            ("stone[minecraft:count={min:4}]", false),
++            ("stone[count={max:3}]", true),
++            ("stone[count]", true),
++            ("stone[!count=3]", false),
++        ] {
++            assert_eq!(parse(input).unwrap().test(&stack), expected, "{input}");
++        }
++        assert!(parse("stone[count=\"x\"]").is_err());
++    }
++
+     #[test]
+     fn rejects_unimplemented_or_malformed_predicates() {
+         for invalid in [
