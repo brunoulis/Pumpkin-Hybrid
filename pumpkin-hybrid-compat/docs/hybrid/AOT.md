@@ -1487,6 +1487,16 @@ Vanilla `Entity.checkFallDamage` suma a la distancia de caída el descenso del t
 
 La prueba soltó un cerdo vanilla, un mob Filament sin etiquetas y otro con `minecraft:fall_damage_immune` desde 6, 7, 8 y 12 bloques sobre una plataforma. Fabric y Pumpkin dejaron la misma vida en los doce casos: 7, 6, 5 y 1 al cerdo, 3, 2 y 1 al mob sin etiquetas, que murió en la caída de 12, y 6 en todos los casos al mob inmune. Pumpkin repitió los resultados al reabrir con SimpleJoinMessages en caché y sin JVM.
 
+### Movimiento en vuelo de entidades Filament
+
+Once entidades de Aria declaran `movement` con `movement_type` y `navigation_type` de tipo `flying`. Filament les asigna el `FlyingMoveControl(maxTurn, hoversInPlace)` y la `FlyingPathNavigation` de vanilla. El host ahora lee `movement` y monta en el mob los mismos controles de Pumpkin que usan los loros. Admite los tipos de movimiento `default` y `flying`, el salto `default` y las navegaciones `ground` y `flying`. Las demás variantes y `pathfindingMalus` siguen fuera del contrato.
+
+Hacía falta también un cambio del motor. Vanilla `FlyingPathNavigation.isStableDestination` exige que el propio bloque sostenga a la entidad. Pumpkin heredaba la regla de tierra, un bloque sólido debajo, así que un volador aceptaba destinos que vanilla descarta. [Parche del host aislado](experiments/vanilla-flying-stable-destination.patch)
+
+La prueba creó dos entidades a partir de `blue_swindlebird` de Aria con paseo `water_avoiding_random_stroll_goal`, una con su movimiento en vuelo y otra sin él, sobre una plataforma. Recibían un punto de daño cada tres segundos para que no se quedaran inactivas sin jugadores. Durante 40 segundos, en Fabric y en Pumpkin, la de tierra se desplazó y la voladora no se movió ni activó `NoGravity`. En vanilla el paseo de tierra no encuentra destinos válidos para un volador, y antes del cambio Pumpkin sí los encontraba. Pumpkin repitió el resultado al reabrir con SimpleJoinMessages en caché y sin JVM.
+
+Con este cambio, las once entidades voladoras de Aria entran en el contrato. El arranque se detiene en `backrooms:camo_crawler`, que usa `melee_attack_goal`.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

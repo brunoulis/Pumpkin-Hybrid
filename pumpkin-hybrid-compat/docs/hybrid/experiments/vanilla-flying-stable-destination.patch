@@ -1,0 +1,28 @@
+diff --git a/crates/pumpkin-core/src/entity/ai/pathfinder/mod.rs b/crates/pumpkin-core/src/entity/ai/pathfinder/mod.rs
+--- a/crates/pumpkin-core/src/entity/ai/pathfinder/mod.rs
++++ b/crates/pumpkin-core/src/entity/ai/pathfinder/mod.rs
+@@ -1433,6 +1433,12 @@ impl FlyingPathNavigation {
+ }
+
+ impl PathNavigationTrait for FlyingPathNavigation {
++    /// Vanilla `FlyingPathNavigation`: the block itself must hold an entity up
++    /// (`entityCanStandOn`), unlike the ground rule of a solid block below.
++    fn is_stable_destination(&self, world: &World, pos: &BlockPos) -> bool {
++        crate::entity::spawn_util::is_face_full_up(world.get_block_state(pos))
++    }
++
+     fn set_progress(&mut self, goal: NavigatorGoal) {
+         self.inner.set_progress(goal);
+     }
+diff --git a/crates/pumpkin-core/src/entity/spawn_util.rs b/crates/pumpkin-core/src/entity/spawn_util.rs
+--- a/crates/pumpkin-core/src/entity/spawn_util.rs
++++ b/crates/pumpkin-core/src/entity/spawn_util.rs
+@@ -53,7 +53,7 @@ impl SpawnStrategy {
+     }
+ }
+
+-fn is_face_full_up(state: &BlockState) -> bool {
++pub(crate) fn is_face_full_up(state: &BlockState) -> bool {
+     state.is_full_cube()
+         || state.get_block_collision_shapes().any(|shape| {
+             shape.max.y >= 1.0

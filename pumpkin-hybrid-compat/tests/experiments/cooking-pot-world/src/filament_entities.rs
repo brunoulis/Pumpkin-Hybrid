@@ -7,10 +7,12 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use super::filament_projection::{DisplayModel, Projection};
 use pumpkin_core::entity::ai::brain::BrainState;
+use pumpkin_core::entity::ai::control::flying_move_control::FlyingMoveControl;
 use pumpkin_core::entity::ai::goal::{
     look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal,
     wander_around::WanderAroundGoal,
 };
+use pumpkin_core::entity::ai::pathfinder::Navigator;
 use pumpkin_core::entity::mob::{Mob, MobEntity};
 use pumpkin_core::entity::r#type::{DynamicEntityFactory, install_dynamic_entity_factories};
 use pumpkin_core::entity::{Entity, EntityBase};
@@ -73,6 +75,45 @@ struct MobOptions {
     no_physics: bool,
     can_be_leashed: bool,
     despawn_when_far_away: bool,
+    movement: Movement,
+}
+
+/// Filament `movement`: the move control and navigation `FilamentMob` installs.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Movement {
+    movement_type: MovementType,
+    jump_type: JumpType,
+    navigation_type: NavigationType,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum MovementType {
+    #[default]
+    Default,
+    /// Vanilla `FlyingMoveControl(mob, maxTurn, hoversInPlace)`.
+    Flying {
+        #[serde(rename = "maxTurn")]
+        max_turn: i32,
+        #[serde(rename = "hoversInPlace")]
+        hovers_in_place: bool,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum JumpType {
+    #[default]
+    Default,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum NavigationType {
+    #[default]
+    Ground,
+    Flying,
 }
 
 enum MobGoal {
@@ -163,8 +204,23 @@ impl FilamentMob {
     ) -> Arc<dyn EntityBase> {
         entity.invulnerable.store(options.invulnerable, Relaxed);
         entity.no_physics.store(options.no_physics, Relaxed);
-        let mob = MobEntity::new(entity);
+        let mut mob = MobEntity::new(entity);
         mob.set_can_pick_up_loot(options.can_pick_up_loot);
+        if let MovementType::Flying {
+            max_turn,
+            hovers_in_place,
+        } = options.movement.movement_type
+        {
+            *mob.move_control
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Box::new(FlyingMoveControl::new(max_turn, hovers_in_place));
+        }
+        if matches!(options.movement.navigation_type, NavigationType::Flying) {
+            *mob.navigator
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Navigator::flying();
+        }
         let instance = Arc::new(Self {
             mob,
             options,
@@ -326,7 +382,6 @@ fn compile(declaration: FilamentEntity) -> Result<(EntityType, Arc<MobOptions>)>
         .into());
     }
     if !declaration.behaviour.is_empty()
-        || declaration.movement.is_some()
         || declaration.spawn.is_some()
         || properties.food.is_some()
         || properties.offspring.is_some()
@@ -373,6 +428,12 @@ fn compile(declaration: FilamentEntity) -> Result<(EntityType, Arc<MobOptions>)>
         no_physics: properties.no_physics,
         can_be_leashed: properties.can_be_leashed,
         despawn_when_far_away: properties.despawn_when_far_away,
+        movement: declaration
+            .movement
+            .map(|movement| serde_json::from_value(serde_json::Value::Object(movement)))
+            .transpose()
+            .map_err(|error| format!("movimiento de Filament fuera del contrato: {error}"))?
+            .unwrap_or_default(),
     });
     let [_, height] = properties.size;
     let mob_category = category(properties.category);
