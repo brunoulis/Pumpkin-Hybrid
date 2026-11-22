@@ -1609,7 +1609,13 @@ Quedan diferencias. Pumpkin deja al jugador una altura por encima tras `tp ~ 16 
 
 Vanilla guarda en cada chunk las referencias de una estructura en un `LongOpenHashSet` de fastutil. `createReferences` añade los chunks de origen recorriendo x y, dentro, z. `applyBiomeDecoration` coloca los orígenes en el orden en que recorre ese conjunto, así que un origen posterior sobrescribe a uno anterior. Pumpkin colocaba primero el origen del propio chunk y después los demás por regiones de colocación. Un parche del motor reproduce la tabla de fastutil, con su mezcla, su sondeo lineal, su crecimiento y su recorrido, y coloca los orígenes en ese orden. Tres ensayos con radios de 1, 2 y 8 chunks dieron el mismo orden que fastutil 8.5.18. Las 317 pruebas de `pumpkin-world` siguen pasando. [Parche del host aislado](experiments/vanilla-structure-reference-order.patch)
 
-El orden no explica la diferencia de `level_0`. En la capa de altura 16 del chunk `(0, 0)`, Fabric genera una cuadrícula de salas con columnas cada cuatro bloques. Pumpkin genera ocho filas macizas y otra distribución de muros. La causa está en la elección o el origen de las piezas jigsaw de `backrooms:level_0`, y es el siguiente contrato.
+El orden no explica la diferencia de `level_0`. En la capa de altura 16 del chunk `(0, 0)`, Fabric genera una cuadrícula de salas con columnas cada cuatro bloques, y Pumpkin generaba ocho filas macizas y otra distribución de muros.
+
+### Límites de altura de las piezas jigsaw
+
+El origen de `backrooms:level_0` en el chunk `(0, 0)` coincidía con Fabric: la plantilla `level_0_start` con giro de 180 grados en la caja `(-14, 15, -14)` a `(0, 20, 0)`. Fabric le añadió 34 piezas, y Pumpkin ninguna. Vanilla limita las piezas jigsaw con la altura de la dimensión, que en `level_0` va de 0 a 63. Pumpkin usaba la altura del ruido, de 0 a 15, que solo debe recortar los proveedores de altura, así que ninguna pieza de 15 a 20 cabía. Ahora el muestreador de altura del ruido da los límites de la dimensión, como el `LevelHeightAccessor` del chunk. [Parche del host aislado](experiments/vanilla-jigsaw-world-limits.patch)
+
+Con el cambio, 170 de las 256 posiciones de esa capa coinciden con Fabric, y las filas 10 a 15 coinciden enteras. Las filas 2 a 9 siguen macizas en Pumpkin. Las 317 pruebas de `pumpkin-world` siguen pasando. La pieza que deja esas filas es el siguiente contrato.
 
 ## Audio y partículas ambientales de biomas Fabric
 

@@ -1,0 +1,17 @@
+diff --git a/crates/pumpkin-world/src/generation/structure/height_sampler.rs b/crates/pumpkin-world/src/generation/structure/height_sampler.rs
+--- a/crates/pumpkin-world/src/generation/structure/height_sampler.rs
++++ b/crates/pumpkin-world/src/generation/structure/height_sampler.rs
+@@ -124,6 +124,13 @@ impl<'a> NoiseHeightSampler<'a> {
+ }
+
+ impl HeightSampler for NoiseHeightSampler<'_> {
++    // Vanilla bounds jigsaw geometry by the chunk's `LevelHeightAccessor`, the whole dimension,
++    // not by the noise shape that clips height providers.
++    fn world_height_limits(&self) -> Option<(i32, i32)> {
++        let dimension = &self.generator.dimension;
++        Some((dimension.min_y, dimension.min_y + dimension.height - 1))
++    }
++
+     fn estimate_height(&mut self, block_x: i32, block_z: i32) -> i32 {
+         let key = (block_x, block_z);
+         if let Some(height) = self.heights.get(&key) {
