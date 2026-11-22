@@ -1,0 +1,238 @@
+diff --git a/crates/pumpkin-core/src/command/commands/bossbar.rs b/crates/pumpkin-core/src/command/commands/bossbar.rs
+--- a/crates/pumpkin-core/src/command/commands/bossbar.rs
++++ b/crates/pumpkin-core/src/command/commands/bossbar.rs
+@@ -116,7 +116,7 @@ fn bossbar_prefix(title: TextComponent, namespace: String) -> TextComponent {
+         .hover_event(HoverEvent::show_text(TextComponent::text(namespace)))
+ }
+
+-fn handle_bossbar_error(error: BossbarUpdateError) -> CommandSyntaxError {
++pub(super) fn handle_bossbar_error(error: BossbarUpdateError) -> CommandSyntaxError {
+     match error {
+         BossbarUpdateError::InvalidResourceLocation(location) => {
+             ERROR_UNKNOWN_BOSSBAR.create_without_context(TextComponent::text(location))
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -40,8 +40,11 @@ use crate::command::argument_types::resource_key::{
+ use crate::command::argument_types::resource_or_tag::{ResourceOrTag, ResourceOrTagArgument};
+ use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
+ use crate::command::argument_types::slot::SlotsArgumentType;
++use crate::command::argument_types::core::double::DoubleArgumentType;
++use crate::command::commands::bossbar::{BossbarIdArgumentType, handle_bossbar_error};
+ use crate::command::commands::data::{
+-    BlockDataAccessor, DataAccessor, EntityDataAccessor, StorageDataAccessor,
++    BlockDataAccessor, DataAccessor, EntityDataAccessor, StorageDataAccessor, TargetKind,
++    make_target_arg,
+ };
+ use crate::command::commands::item::entity_item;
+ use crate::command::context::command_context::CommandContext;
+@@ -58,7 +61,9 @@ use crate::command::node::{
+ };
+ use crate::entity::EntityBase;
+ use crate::entity::r#type::from_type;
++use crate::server::Server;
+ use crate::world::World;
++use crate::world::custom_bossbar::BossbarUpdateError;
+ use crate::world::scoreboard::{NoTarget, Scoreboard, ScoreboardObjective, ScoreboardTarget};
+ use crate::world::stopwatches::Stopwatches;
+ use pumpkin_data::translation;
+@@ -575,6 +580,145 @@ fn score_store(store_result: bool) -> LiteralArgumentBuilder {
+     ))
+ }
+
++/// `execute store <result|success> <block|entity|storage>`: vanilla's `storeData`.
++struct StoreData {
++    accessor: Box<dyn DataAccessor>,
++    path: NbtPath,
++    tag: fn(f64) -> NbtTag,
++    scale: f64,
++    store_result: bool,
++}
++
++impl ReturnValueCallable for StoreData {
++    fn call(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
++        // Vanilla ignores a failed write, such as a path that does not fit the data.
++        let _ = self.write(stored_amount(result, self.store_result));
++        Ok(())
++    }
++}
++
++impl StoreData {
++    fn write(&self, value: i32) -> Result<(), CommandSyntaxError> {
++        let mut root = NbtTag::Compound(self.accessor.get_data()?);
++        self.path
++            .set(&mut root, (self.tag)(f64::from(value) * self.scale))?;
++        let NbtTag::Compound(data) = root else {
++            unreachable!("the root stays a compound");
++        };
++        self.accessor.set_data(&data)
++    }
++}
++
++/// Java narrows `(byte)`/`(short)` casts through `int`, so out-of-range values wrap.
++const STORE_TYPES: [(&str, fn(f64) -> NbtTag); 6] = [
++    ("int", |value| NbtTag::Int(value as i32)),
++    ("float", |value| NbtTag::Float(value as f32)),
++    ("short", |value| NbtTag::Short(value as i32 as i16)),
++    ("long", |value| NbtTag::Long(value as i64)),
++    ("double", NbtTag::Double),
++    ("byte", |value| NbtTag::Byte(value as i32 as i8)),
++];
++
++fn store_data(
++    context: &CommandContext,
++    kind: TargetKind,
++    tag: fn(f64) -> NbtTag,
++    store_result: bool,
++) -> RedirectModifierResult {
++    let callback: ReturnValueCallback = Arc::new(StoreData {
++        accessor: kind.access(context, "target")?,
++        path: context.get_argument::<NbtPath>("path")?.clone(),
++        tag,
++        scale: DoubleArgumentType::get(context, "scale")?,
++        store_result,
++    });
++    let source = context
++        .source
++        .as_ref()
++        .clone()
++        .merge_command_result_taker(&ResultValueTaker(vec![callback]));
++    Ok(vec![Arc::new(source)])
++}
++
++fn data_store(kind: TargetKind, name: &'static str, store_result: bool) -> LiteralArgumentBuilder {
++    let mut path = argument("path", NbtPathArgumentType);
++    for (type_name, tag) in STORE_TYPES {
++        path = path.then(
++            literal(type_name).then(
++                argument("scale", DoubleArgumentType::any()).redirect_with_modifier(
++                    Redirection::Root,
++                    RedirectModifier::Custom(Arc::new(move |context| {
++                        store_data(context, kind, tag, store_result)
++                    })),
++                ),
++            ),
++        );
++    }
++    literal(name).then(make_target_arg(kind, "target").then(path))
++}
++
++/// `execute store <result|success> bossbar <id> <value|max>`: vanilla's `storeValue`.
++struct StoreBossbar {
++    server: Arc<Server>,
++    id: String,
++    max: bool,
++    store_result: bool,
++}
++
++impl ReturnValueCallable for StoreBossbar {
++    fn call(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
++        let value = stored_amount(result, self.store_result);
++        let mut bossbars = self.server.bossbars.lock().unwrap();
++        // An unchanged value is not an error for vanilla's setter.
++        let _ = if self.max {
++            bossbars.update_max(&self.server, self.id.clone(), value)
++        } else {
++            bossbars.update_value(&self.server, self.id.clone(), value)
++        };
++        Ok(())
++    }
++}
++
++fn bossbar_store(store_result: bool) -> LiteralArgumentBuilder {
++    let mut id = argument("id", BossbarIdArgumentType);
++    for (name, max) in [("value", false), ("max", true)] {
++        id = id.then(literal(name).redirect_with_modifier(
++            Redirection::Root,
++            RedirectModifier::Custom(Arc::new(move |context| {
++                let id = BossbarIdArgumentType::get(context, "id")?;
++                let server = context.server().clone();
++                if !server.bossbars.lock().unwrap().has_bossbar(&id) {
++                    return Err(handle_bossbar_error(
++                        BossbarUpdateError::InvalidResourceLocation(id),
++                    ));
++                }
++                let callback: ReturnValueCallback = Arc::new(StoreBossbar {
++                    server,
++                    id,
++                    max,
++                    store_result,
++                });
++                let source = context
++                    .source
++                    .as_ref()
++                    .clone()
++                    .merge_command_result_taker(&ResultValueTaker(vec![callback]));
++                Ok(vec![Arc::new(source)])
++            })),
++        ));
++    }
++    literal("bossbar").then(id)
++}
++
++fn store_targets(store_result: bool) -> LiteralArgumentBuilder {
++    literal(if store_result { "result" } else { "success" })
++        .then(score_store(store_result))
++        .then(bossbar_store(store_result))
++        .then(data_store(TargetKind::Block, "block", store_result))
++        .then(data_store(TargetKind::Entity, "entity", store_result))
++        .then(data_store(TargetKind::Storage, "storage", store_result))
++}
++
+ struct ConditionalExecutor(fn(&CommandContext) -> RedirectModifierResult);
+
+ impl CommandExecutor for ConditionalExecutor {
+@@ -1901,8 +2045,8 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
+         )
+         .then(
+             literal("store")
+-                .then(literal("result").then(score_store(true)))
+-                .then(literal("success").then(score_store(false))),
++                .then(store_targets(true))
++                .then(store_targets(false)),
+         );
+
+     let execute_node_id = dispatcher.register(builder);
+@@ -2006,6 +2150,42 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn store_registers_data_and_bossbar_targets() {
++        let mut dispatcher = CommandDispatcher::new();
++        let registry = PermissionRegistry::default();
++        register(&mut dispatcher, &registry);
++        crate::command::commands::time::register(&mut dispatcher, &registry);
++        let source = Arc::new(CommandSource::dummy());
++        for target in [
++            "storage quiz:data this.ID int 1",
++            "entity @s Health float 0.5",
++            "block 0 64 0 Items[0].count byte 1",
++            "storage quiz:data value double 2.5",
++        ] {
++            let input = format!("execute store result {target} run time query daytime");
++            let parsed = dispatcher.parse_input(&input, &source);
++            assert!(parsed.errors.is_empty(), "{input}: {:?}", parsed.errors);
++            assert_eq!(parsed.reader.remaining_length(), 0, "{input}");
++        }
++        let input = "execute store success bossbar quiz:bar max run time query daytime";
++        let parsed = dispatcher.parse_input(input, &source);
++        assert_eq!(parsed.reader.remaining_length(), 0, "{input}");
++    }
++
++    #[test]
++    fn store_types_cast_like_java() {
++        let tag = |name: &str, value: f64| {
++            let (_, tag) = STORE_TYPES.iter().find(|(type_name, _)| *type_name == name).unwrap();
++            tag(value)
++        };
++        assert_eq!(tag("byte", 200.0), NbtTag::Byte(-56));
++        assert_eq!(tag("short", 70000.0), NbtTag::Short(4464));
++        assert_eq!(tag("int", 1e12), NbtTag::Int(i32::MAX));
++        assert_eq!(tag("int", -2.7), NbtTag::Int(-2));
++        assert_eq!(tag("double", 2.5), NbtTag::Double(2.5));
++    }
++
+     #[test]
+     fn score_store_writes_result_values_to_every_resolved_holder() {
+         let mut scoreboard = Scoreboard::new();

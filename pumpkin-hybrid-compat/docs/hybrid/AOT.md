@@ -1565,9 +1565,23 @@ Las dimensiones de Aria declaran `#backrooms:infiniburn_backrooms`. Vanilla acep
 
 La instancia real de Aria incluye Filament 1.8.12, Polymer 0.18.7 y Fabric API. Filament y Polymer son bibliotecas Java, y el perfil las rechazaba. El host ya reimplementa lo que hacen en el servidor: Filament carga bloques, decoraciones, ítems y entidades, y Polymer los muestra al cliente como contenido vanilla. Ahora el perfil acepta esos dos JAR exactos, identificados por su hash en el [inventario fijado](../../worldgen-artifacts.lock), y no ejecuta su código. Los datos propios de Filament son una receta igual que la de tinte de armaduras de vanilla y una etiqueta de ítems vacía, así que el host no los carga.
 
-Con semilla 881, la instancia con los cuatro JAR y SimpleJoinMessages arrancó sin JVM y con `PATH` vacío en la reapertura. En compilación de depuración estuvo lista en 27,9 s en frío y en 27,7 s en caliente, ya con el módulo AOT reutilizado. La memoria residente fue de 284 y 280 MiB tras 20 s. `/locate structure #backrooms:exit` dio las mismas salidas en ambas ejecuciones en `level_0`, `level_1` y `level_7`. No se comparó con Fabric el comportamiento del fuego ni las posiciones de esas salidas.
+Con semilla 881, la instancia con los cuatro JAR y SimpleJoinMessages arrancó sin JVM y con `PATH` vacío en la reapertura. En compilación de depuración estuvo lista en 27,9 s en frío y en 27,7 s en caliente, ya con el módulo AOT reutilizado. La memoria residente fue de 284 y 280 MiB tras 20 s. `/locate structure #backrooms:exit` dio las mismas salidas en ambas ejecuciones en `level_0`, `level_1` y `level_7`. No se comparó con Fabric el comportamiento del fuego. Las posiciones de esas salidas se compararon después, en la prueba de `/execute store`.
 
 El arranque ejecuta la función de carga de Aria. Pumpkin rechaza su línea `execute store result storage`, porque `/execute store` solo admite marcadores. Aria usa ese destino al viajar entre dimensiones, en el dispositivo Hermes y en la intensidad del parpadeo de luces, y usa el destino `bossbar` en la barra del jefe.
+
+### `/execute store` hacia almacenamiento, entidades, bloques y barras de jefe
+
+Pumpkin ya admitía `execute store result|success score`. Un parche del motor añade los destinos `block`, `entity` y `storage`, con ruta NBT, tipo y escala, y el destino `bossbar` con `value` o `max`, como `ExecuteCommand.storeData` y `storeValue` de vanilla. El valor se multiplica por la escala y se convierte como en Java: `byte` y `short` pasan por `int`, así que los valores fuera de rango dan la vuelta. Igual que vanilla, un fallo al escribir el valor se ignora, y un bloque sin entidad de bloque o una barra inexistente rechazan el comando antes de ejecutarlo. [Parche del host aislado](experiments/vanilla-execute-store-data.patch)
+
+La prueba usó la instancia de Aria con Filament, Polymer y Fabric API y semilla 20261119. Envió 39 comandos por consola a Fabric 26.3 y a Pumpkin, en frío y al reabrir con el módulo AOT reutilizado y un mundo nuevo. Fabric y Pumpkin guardaron los mismos valores:
+
+- `44b` y `24464s` para 300 en `byte` y 300 × 300 en `short`, `150d` con escala 0,5 en `double`, `30f` con escala 0,1 en `float` y `-900L` con escala −3 en `long`.
+- `1` con `success`, `300` en la ruta anidada `nest.deep` y `0` y `0b` para un marcador inexistente.
+- 300 como máximo y como valor de una barra de jefe, y el mismo error para una barra inexistente.
+- `3f` en la salud de un cerdo con escala 0,01 y `300` en `cooking_total_time` de un horno. Un bloque sin entidad de bloque dio el mismo error.
+- `40` en `backrooms:flickering distance`, que escribe la función de carga de Aria.
+
+`/locate structure #backrooms:exit` dio las mismas salidas en `level_0`, `level_1` y `level_7`: `[0, ~, 48]`, `[2672, ~, 1680]` y `[80, ~, 16]`. La plantilla Fabric de las pruebas desactiva `generate-structures`, y la prueba la activó. Los textos difieren en tres detalles ya conocidos de Pumpkin: escribe el nombre del objetivo sin corchetes, omite `.0` en los decimales enteros y no informa del tiempo de búsqueda.
 
 ## Audio y partículas ambientales de biomas Fabric
 
