@@ -1,0 +1,117 @@
+diff --git a/crates/pumpkin-core/src/entity/ai/goal/melee_attack.rs b/crates/pumpkin-core/src/entity/ai/goal/melee_attack.rs
+--- a/crates/pumpkin-core/src/entity/ai/goal/melee_attack.rs
++++ b/crates/pumpkin-core/src/entity/ai/goal/melee_attack.rs
+@@ -2,7 +2,6 @@ use super::{Controls, Goal};
+
+ use crate::entity::EntityBase;
+ use crate::entity::ai::goal::revenge::MobFilter;
+-use crate::entity::ai::pathfinder::NavigatorGoal;
+ use crate::entity::mob::Mob;
+ use crate::entity::predicate::EntityPredicate;
+ use crate::plugin::api::events::entity::entity_target::TargetReason;
+@@ -127,11 +126,14 @@ impl Goal for MeleeAttackGoal {
+             let steered = mob.get_mob_entity().steered();
+             let mut navigator = steered.navigator();
+             let target_pos = target.get_entity().pos.load();
+-            navigator.set_progress(NavigatorGoal {
+-                current_progress: mob.get_entity().pos.load(),
+-                destination: target_pos,
+-                speed: self.speed,
+-            });
++            // Vanilla `moveTo(path to the target entity)`, which ends in its block.
++            if let Some(target_living) = target.get_living_entity() {
++                navigator.move_to_entity(
++                    target_living,
++                    self.speed,
++                    &mob.get_mob_entity().living_entity,
++                );
++            }
+             self.last_target_position = Some(target_pos);
+         }
+         self.update_countdown_ticks = 0;
+@@ -186,11 +188,13 @@ impl Goal for MeleeAttackGoal {
+             let dist_sq = mob_pos.squared_distance_to_vec(&current_target_pos);
+             let steered = mob.get_mob_entity().steered();
+             let mut navigator = steered.navigator();
+-            navigator.set_progress(NavigatorGoal {
+-                current_progress: mob_pos,
+-                destination: current_target_pos,
+-                speed: self.speed,
+-            });
++            if let Some(target_living) = target.get_living_entity() {
++                navigator.move_to_entity(
++                    target_living,
++                    self.speed,
++                    &mob.get_mob_entity().living_entity,
++                );
++            }
+             self.last_target_position = Some(current_target_pos);
+             self.update_countdown_ticks = 4 + mob.get_random().random_range(0..7);
+             if dist_sq > 1024.0 {
+diff --git a/crates/pumpkin-core/src/entity/ai/pathfinder/mod.rs b/crates/pumpkin-core/src/entity/ai/pathfinder/mod.rs
+--- a/crates/pumpkin-core/src/entity/ai/pathfinder/mod.rs
++++ b/crates/pumpkin-core/src/entity/ai/pathfinder/mod.rs
+@@ -1270,11 +1270,11 @@ impl PathNavigationTrait for GroundPathNavigation {
+         true
+     }
+
++    /// Vanilla `moveTo(Entity, speed)`: a path to the entity's own block (accuracy 0), not
++    /// the accuracy 1 of a coordinate goal, which stops one block short.
+     fn move_to_entity(&mut self, target: &LivingEntity, speed: f64, entity: &LivingEntity) -> bool {
+-        let p = entity.entity.pos.load();
+-        let target_pos = target.entity.pos.load();
+-        self.set_progress(NavigatorGoal::new(p, target_pos, speed));
+-        true
++        let path = self.create_path(entity, target.entity.pos.load(), 0);
++        self.move_to_path(path, speed, entity)
+     }
+
+     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
+@@ -1576,11 +1576,11 @@ impl PathNavigationTrait for FlyingPathNavigation {
+         true
+     }
+
++    /// Vanilla `moveTo(Entity, speed)`: a path to the entity's own block (accuracy 0), not
++    /// the accuracy 1 of a coordinate goal, which stops one block short.
+     fn move_to_entity(&mut self, target: &LivingEntity, speed: f64, entity: &LivingEntity) -> bool {
+-        let p = entity.entity.pos.load();
+-        let target_pos = target.entity.pos.load();
+-        self.set_progress(NavigatorGoal::new(p, target_pos, speed));
+-        true
++        let path = self.create_path(entity, target.entity.pos.load(), 0);
++        self.move_to_path(path, speed, entity)
+     }
+
+     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
+@@ -1878,11 +1878,11 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
+         true
+     }
+
++    /// Vanilla `moveTo(Entity, speed)`: a path to the entity's own block (accuracy 0), not
++    /// the accuracy 1 of a coordinate goal, which stops one block short.
+     fn move_to_entity(&mut self, target: &LivingEntity, speed: f64, entity: &LivingEntity) -> bool {
+-        let p = entity.entity.pos.load();
+-        let target_pos = target.entity.pos.load();
+-        self.set_progress(NavigatorGoal::new(p, target_pos, speed));
+-        true
++        let path = self.create_path(entity, target.entity.pos.load(), 0);
++        self.move_to_path(path, speed, entity)
+     }
+
+     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
+@@ -2445,11 +2445,11 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
+         true
+     }
+
++    /// Vanilla `moveTo(Entity, speed)`: a path to the entity's own block (accuracy 0), not
++    /// the accuracy 1 of a coordinate goal, which stops one block short.
+     fn move_to_entity(&mut self, target: &LivingEntity, speed: f64, entity: &LivingEntity) -> bool {
+-        let p = entity.entity.pos.load();
+-        let target_pos = target.entity.pos.load();
+-        self.set_progress(NavigatorGoal::new(p, target_pos, speed));
+-        true
++        let path = self.create_path(entity, target.entity.pos.load(), 0);
++        self.move_to_path(path, speed, entity)
+     }
+
+     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {

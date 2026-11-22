@@ -9,7 +9,8 @@ use super::filament_projection::{DisplayModel, Projection};
 use pumpkin_core::entity::ai::brain::BrainState;
 use pumpkin_core::entity::ai::control::flying_move_control::FlyingMoveControl;
 use pumpkin_core::entity::ai::goal::{
-    look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal,
+    active_target::ActiveTargetGoal, look_around::RandomLookAroundGoal,
+    look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal,
     wander_around::WanderAroundGoal,
 };
 use pumpkin_core::entity::ai::pathfinder::Navigator;
@@ -120,6 +121,49 @@ enum MobGoal {
     LookAtPlayer(LookAtPlayer),
     LookAround,
     WaterAvoidingStroll(WaterAvoidingStroll),
+    MeleeAttack(MeleeAttack),
+    NearestAttackableTarget(NearestAttackableTarget),
+}
+
+/// Filament `melee_attack_goal`: vanilla `MeleeAttackGoal(mob, speed, followingTargetEvenIfNotSeen)`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct MeleeAttack {
+    speed_modifier: f32,
+    following_target_even_if_not_seen: bool,
+}
+
+impl Default for MeleeAttack {
+    fn default() -> Self {
+        Self {
+            speed_modifier: 1.0,
+            following_target_even_if_not_seen: false,
+        }
+    }
+}
+
+/// Filament `nearest_attackable_target_goal`, a target goal on the target selector.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NearestAttackableTarget {
+    target: String,
+    #[serde(default = "ten")]
+    random_interval: i32,
+    #[serde(default = "yes")]
+    must_see: bool,
+    #[serde(default = "yes")]
+    must_reach: bool,
+    // Filament reads but never uses it in this goal.
+    #[serde(default, rename = "speed_modifier")]
+    _speed_modifier: f32,
+}
+
+const fn ten() -> i32 {
+    10
+}
+
+const fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -184,6 +228,23 @@ impl MobGoal {
                 }
                 Self::WaterAvoidingStroll(config)
             }
+            "melee_attack_goal" => {
+                let config: MeleeAttack = serde_json::from_value(parameters)?;
+                if !config.speed_modifier.is_finite() || config.speed_modifier < 0.0 {
+                    return Err("melee_attack_goal: valores fuera del contrato".into());
+                }
+                Self::MeleeAttack(config)
+            }
+            "nearest_attackable_target_goal" => {
+                let mut config: NearestAttackableTarget = serde_json::from_value(parameters)?;
+                if !config.target.contains(':') {
+                    config.target = format!("minecraft:{}", config.target);
+                }
+                if config.random_interval < 0 {
+                    return Err("nearest_attackable_target_goal: intervalo negativo".into());
+                }
+                Self::NearestAttackableTarget(config)
+            }
             _ => return Err(format!("meta de Filament no admitida: {}", goal.kind).into()),
         };
         Ok((priority, kind))
@@ -244,6 +305,29 @@ impl FilamentMob {
                 MobGoal::LookAround => instance
                     .mob
                     .add_goal(*priority, RandomLookAroundGoal::default()),
+                MobGoal::MeleeAttack(config) => instance.mob.add_goal(
+                    *priority,
+                    MeleeAttackGoal::new(
+                        f64::from(config.speed_modifier),
+                        config.following_target_even_if_not_seen,
+                    ),
+                ),
+                MobGoal::NearestAttackableTarget(config) => {
+                    // Checked after registration, so every target type exists by now.
+                    let target = EntityType::from_name(&config.target)
+                        .expect("Filament target types are checked at load");
+                    instance.mob.add_target_goal(
+                        *priority,
+                        ActiveTargetGoal::new(
+                            &instance.mob,
+                            target,
+                            config.random_interval,
+                            config.must_see,
+                            config.must_reach,
+                            None::<fn(&_, &_) -> bool>,
+                        ),
+                    );
+                }
                 MobGoal::WaterAvoidingStroll(config) => instance.mob.add_goal(
                     *priority,
                     WanderAroundGoal::water_avoiding_with_probability(
@@ -480,6 +564,7 @@ pub(super) fn install(
     models: &BTreeMap<String, (PathBuf, FilamentModel)>,
 ) -> Result<(FilamentResourcePack, Vec<TagDefinition>)> {
     let mut tags = BTreeMap::<String, Vec<String>>::new();
+    let mut targets = BTreeSet::new();
     let mut pack = FilamentResourcePack::default();
     let mut registrations = Vec::new();
     let mut factories = HashMap::<_, DynamicEntityFactory>::new();
@@ -541,6 +626,18 @@ pub(super) fn install(
             for tag in &declaration.entity_tags {
                 tags.entry(tag.clone()).or_default().push(id.clone());
             }
+            targets.extend(declaration.goals.iter().filter_map(|goal| {
+                (goal.kind == "nearest_attackable_target_goal")
+                    .then(|| goal.parameters.get("target")?.as_str())
+                    .flatten()
+                    .map(|target| {
+                        if target.contains(':') {
+                            target.to_owned()
+                        } else {
+                            format!("minecraft:{target}")
+                        }
+                    })
+            }));
             let (entity_type, options) = compile(declaration)
                 .map_err(|error| format!("{}: entidad Filament {id}: {error}", jar.display()))?;
             let factory: DynamicEntityFactory = Box::new(move |entity| {
@@ -554,6 +651,14 @@ pub(super) fn install(
     if !registrations.is_empty() {
         install_dynamic_entity_types(registrations)?;
         install_dynamic_entity_factories(factories)?;
+    }
+    for target in targets {
+        if EntityType::from_name(&target).is_none() {
+            return Err(format!(
+                "nearest_attackable_target_goal: tipo de entidad desconocido {target}"
+            )
+            .into());
+        }
     }
     let tags = tags
         .into_iter()

@@ -1497,6 +1497,16 @@ La prueba creó dos entidades a partir de `blue_swindlebird` de Aria con paseo `
 
 Con este cambio, las once entidades voladoras de Aria entran en el contrato. El arranque se detiene en `backrooms:camo_crawler`, que usa `melee_attack_goal`.
 
+### Objetivos de ataque de entidades Filament
+
+Aria usa `nearest_attackable_target_goal` en 22 entidades y `melee_attack_goal` en 19. Filament los traduce al `MeleeAttackGoal(mob, speed, followingTargetEvenIfNotSeen)` de vanilla y a una copia de `NearestAttackableTargetGoal` en el selector de objetivos, con `random_interval`, `must_see` y `must_reach`. El host ahora los monta con los objetivos equivalentes de Pumpkin. El tipo atacado se resuelve al crear el mob y se valida tras registrar las entidades, porque puede ser otra entidad Filament, como `backrooms:scit`.
+
+El ataque no llegaba a golpear por un fallo del motor. Vanilla persigue al objetivo con `moveTo(entity)`, una ruta de precisión 0 que termina en el bloque del objetivo. Pumpkin usaba la precisión 1 de un destino en coordenadas y paraba un bloque antes. Con dos entidades de 0,5 de ancho quedaba a 1,33 bloques, fuera del alcance vanilla de 1,328. Ahora `move_to_entity` busca la ruta de precisión 0 en todas las navegaciones, y `MeleeAttackGoal` la usa como vanilla. [Parche del host aislado](experiments/vanilla-entity-path-accuracy.patch)
+
+La prueba puso, sobre una plataforma, un cazador con los dos objetivos de Aria apuntando a una entidad víctima de 1.000 puntos de vida, otra entidad sin objetivos y una segunda víctima. Durante 20 segundos la víctima tuvo la misma vida cada segundo en Fabric y en Pumpkin: perdió 3, el daño de ataque, en el primero y nada más. La segunda víctima no perdió vida. Pumpkin repitió la secuencia al reabrir con SimpleJoinMessages en caché y sin JVM.
+
+Con este cambio, el arranque se detiene en `backrooms:clump`, que usa `break_door_goal`.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.
