@@ -282,10 +282,13 @@ fn vanilla_dimension_for_settings(settings: &str) -> Option<&'static str> {
 impl NoiseSettings {
     pub fn compile(&self, registry: &NoiseRegistry) -> Result<CompiledNoiseRouter> {
         let shape = &self.noise;
+        // shortcut: the engine stores the noise min_y as i8, so it stops at -128 instead of
+        // vanilla's -2032; widen GenerationShapeConfig when a mod needs a deeper floor.
         if shape.min_y % 16 != 0
-            || !(16..=384).contains(&shape.height)
+            || !(16..=4064).contains(&shape.height)
             || !shape.height.is_multiple_of(16)
             || i32::from(shape.min_y) + i32::from(shape.height) <= 0
+            || i32::from(shape.min_y) + i32::from(shape.height) > 2032
         {
             return Err("rango vertical de los ajustes de ruido fuera del contrato".into());
         }

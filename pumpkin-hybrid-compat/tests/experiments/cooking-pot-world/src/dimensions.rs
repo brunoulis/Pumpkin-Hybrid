@@ -261,7 +261,8 @@ pub(super) fn load(
             if properties.min_y < -128
                 || properties.min_y > 112
                 || properties.min_y % 16 != 0
-                || !(16..=384).contains(&properties.height)
+                || !(16..=4064).contains(&properties.height)
+                || properties.min_y + properties.height > 2032
                 || properties.height % 16 != 0
                 || !(0..=properties.height).contains(&properties.logical_height)
                 || !(0.00001..=30_000_000.0).contains(&properties.coordinate_scale)

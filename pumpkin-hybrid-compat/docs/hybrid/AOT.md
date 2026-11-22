@@ -1391,6 +1391,20 @@ La prueba usó el ruido `minecraft:nether/base_3d_noise` y el bioma fijo `minecr
 
 Con este cambio, `backrooms_default` y `level_8` se compilan. El host se detiene en `backrooms:level_7`, cuyo rango vertical queda fuera del contrato del perfil.
 
+### Dimensiones de más de 384 bloques
+
+El tipo `level_7` de Aria mide 1.088 bloques y su ruido 1.024. El perfil limitaba ambos a 384. Ahora acepta los límites de vanilla: altura de hasta 4.064, múltiplos de 16 y `min_y + height` hasta 2.032. El mínimo del ruido sigue entre −128 y 112, porque el generador del motor lo guarda en un `i8`. [Parche del host aislado](experiments/fabric-tall-dimensions.patch)
+
+El motor tenía tres límites fijos para mundos altos:
+
+- Los mapas de alturas usaban siempre 9 bits por columna, que solo llegan a 511. Vanilla usa `ceil(log2(height + 1))` bits: 7 en una dimensión de 80 bloques y 11 en una de 1.088. Ahora el ancho depende de la altura del chunk. Si un mapa cargado tiene otra longitud, se recalcula al cargar, como hace vanilla con `primeHeightmaps`. Antes se descartaba y quedaba vacío.
+- La máscara de secciones con ticks aleatorios era un `u32`. Ahora es un `u64`, y las secciones desde la 64 se muestrean siempre, sin el atajo de la máscara.
+- Las máscaras de luz del paquete de chunk cabían en un solo `long`, es decir, en 62 secciones. Ahora tienen tantos `long` como hagan falta.
+
+La prueba usó dos dimensiones con `min_y` 0, una de 1.088 bloques con ruido de 1.024 y superficie en Y 1.000, y otra de 80 bloques con superficie en Y 40. Con semilla 20261119, Fabric y Pumpkin coincidieron en los 10.240 bloques sólidos de las secciones muestreadas del chunk (1, 1). Los mapas `WORLD_SURFACE`, `MOTION_BLOCKING` y `MOTION_BLOCKING_NO_LEAVES` guardados coincidieron long a long: 52 longs en la dimensión alta y 29 en la baja. Pumpkin no guarda `OCEAN_FLOOR`, que Fabric sí guarda; esa diferencia es anterior. Los resultados se repitieron al reiniciar Fabric y al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM. No se conectó ningún cliente a la dimensión alta.
+
+Con este cambio, `level_7` supera el rango vertical. El host se detiene en `backrooms:level_7_sea_floor`, que referencia la función vanilla `minecraft:overworld/offset`.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

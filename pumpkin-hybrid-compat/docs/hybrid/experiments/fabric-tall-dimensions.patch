@@ -1,0 +1,508 @@
+diff --git a/crates/pumpkin-core/src/net/java/chunk_data/light.rs b/crates/pumpkin-core/src/net/java/chunk_data/light.rs
+--- a/crates/pumpkin-core/src/net/java/chunk_data/light.rs
++++ b/crates/pumpkin-core/src/net/java/chunk_data/light.rs
+@@ -170,46 +170,67 @@ pub fn light_data_from_chunk(
+         })
+     } else {
+         let num_sections = light_engine.sky_light.len();
+-        let mut sky_light_empty_mask = 0u64;
+-        let mut block_light_empty_mask = 0u64;
+-        let mut sky_light_mask = 0u64;
+-        let mut block_light_mask = 0u64;
++        // One bit per light section: the world sections plus one below and one above.
++        let empty = vec![0i64; (num_sections + 2).div_ceil(64)];
++        let mut sky_light_empty_mask = empty.clone();
++        let mut block_light_empty_mask = empty.clone();
++        let mut sky_light_mask = empty.clone();
++        let mut block_light_mask = empty;
++        let set = |mask: &mut [i64], bit: usize| mask[bit / 64] |= 1 << (bit % 64);
+
+         let mut sky_light_arrays = Vec::new();
+         let mut block_light_arrays = Vec::new();
+
+-        sky_light_empty_mask |= 1 << 0;
+-        block_light_empty_mask |= 1 << 0;
++        set(&mut sky_light_empty_mask, 0);
++        set(&mut block_light_empty_mask, 0);
+
+         for section_index in 0..num_sections {
+             let bit_index = section_index + 1;
+
+             if let LightContainer::Full(data) = &light_engine.sky_light[section_index] {
+-                sky_light_mask |= 1 << bit_index;
++                set(&mut sky_light_mask, bit_index);
+                 sky_light_arrays.push(data.to_vec());
+             } else {
+-                sky_light_empty_mask |= 1 << bit_index;
++                set(&mut sky_light_empty_mask, bit_index);
+             }
+
+             if let LightContainer::Full(data) = &light_engine.block_light[section_index] {
+-                block_light_mask |= 1 << bit_index;
++                set(&mut block_light_mask, bit_index);
+                 block_light_arrays.push(data.to_vec());
+             } else {
+-                block_light_empty_mask |= 1 << bit_index;
++                set(&mut block_light_empty_mask, bit_index);
+             }
+         }
+
+-        sky_light_empty_mask |= 1 << (num_sections + 1);
+-        block_light_empty_mask |= 1 << (num_sections + 1);
++        set(&mut sky_light_empty_mask, num_sections + 1);
++        set(&mut block_light_empty_mask, num_sections + 1);
+
+         Ok(LightData {
+             trust_edges: true,
+-            sky_light_mask: BitSet::from_u64(sky_light_mask),
+-            block_light_mask: BitSet::from_u64(block_light_mask),
+-            empty_sky_light_mask: BitSet::from_u64(sky_light_empty_mask),
+-            empty_block_light_mask: BitSet::from_u64(block_light_empty_mask),
++            sky_light_mask: BitSet::from_longs(sky_light_mask),
++            block_light_mask: BitSet::from_longs(block_light_mask),
++            empty_sky_light_mask: BitSet::from_longs(sky_light_empty_mask),
++            empty_block_light_mask: BitSet::from_longs(block_light_empty_mask),
+             sky_light_arrays,
+             block_light_arrays,
+         })
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn light_masks_cover_every_section_of_a_tall_world() {
++        let chunk = ChunkData::empty(0, 0);
++        *chunk.light_engine.lock().unwrap() = pumpkin_world::chunk::ChunkLight {
++            sky_light: vec![LightContainer::Empty(0); 68].into_boxed_slice(),
++            block_light: vec![LightContainer::Empty(0); 68].into_boxed_slice(),
++        };
++        let data = light_data_from_chunk(&chunk, JavaMinecraftVersion::V_1_18).unwrap();
++        // 68 world sections plus the two edges: bits 0..=69 in two longs.
++        assert_eq!(&*data.empty_sky_light_mask.0, &[-1, 0b11_1111]);
++        assert_eq!(&*data.sky_light_mask.0, &[0, 0]);
++    }
++}
+diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
+--- a/crates/pumpkin-world/src/chunk/format/mod.rs
++++ b/crates/pumpkin-world/src/chunk/format/mod.rs
+@@ -425,34 +425,26 @@ impl ChunkData {
+             count: block_palettes.len(),
+             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
+             random_tick_sections: RwLock::new(random_tick_sections),
+-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
++            randomly_ticking_mask: std::sync::atomic::AtomicU64::new(randomly_ticking_mask),
+             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
+             min_y,
+         };
+
+-        let heightmaps = root_tag.get_compound("Heightmaps").map_or(
++        // shortcut: the height comes from the stored sections, which can differ from the
++        // dimension's near a power of two; such maps are then recomputed, not lost.
++        let heightmaps = root_tag.get_compound("Heightmaps").map(|h_compound| {
++            let map = |name| {
++                h_compound
++                    .get_long_array(name)
++                    .map(|a| a.to_vec().into_boxed_slice())
++            };
+             ChunkHeightmaps {
+-                world_surface: None,
+-                motion_blocking: None,
+-                motion_blocking_no_leaves: None,
+-            },
+-            // A heightmap of the wrong length is dropped rather than stored:
+-            // every reader indexes it by column and would run off the end.
+-            |h_compound| ChunkHeightmaps {
+-                world_surface: h_compound
+-                    .get_long_array("WORLD_SURFACE")
+-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
+-                    .map(|a| a.to_vec().into_boxed_slice()),
+-                motion_blocking: h_compound
+-                    .get_long_array("MOTION_BLOCKING")
+-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
+-                    .map(|a| a.to_vec().into_boxed_slice()),
+-                motion_blocking_no_leaves: h_compound
+-                    .get_long_array("MOTION_BLOCKING_NO_LEAVES")
+-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
+-                    .map(|a| a.to_vec().into_boxed_slice()),
+-            },
+-        );
++                world_surface: map("WORLD_SURFACE"),
++                motion_blocking: map("MOTION_BLOCKING"),
++                motion_blocking_no_leaves: map("MOTION_BLOCKING_NO_LEAVES"),
++                ..ChunkHeightmaps::for_height(section.count as i32 * 16)
++            }
++        });
+         let mut block_ticks = Vec::new();
+         if let Some(list) = root_tag.get_list("block_ticks") {
+             for tag in list {
+@@ -516,9 +508,11 @@ impl ChunkData {
+         // must not be written back.
+         let holds_unregistered_blocks = holds_unregistered_blocks(unresolved_blocks, position);
+
++        // A map of the wrong length is recomputed rather than stored:
++        // every reader indexes it by column and would run off the end.
+         Ok(Self {
+             section,
+-            heightmap: std::sync::Mutex::new(heightmaps),
++            heightmap: std::sync::Mutex::default(),
+             x: position.x,
+             z: position.y,
+             // This chunk is read from disk, so it has not been modified
+@@ -533,7 +527,8 @@ impl ChunkData {
+             blending_data: None,
+             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
+             custom_data: std::sync::Mutex::new(custom_data),
+-        })
++        }
++        .prime_heightmaps(heightmaps))
+     }
+
+     #[allow(clippy::too_many_lines)]
+@@ -980,6 +975,8 @@ impl ChunkData {
+             world_surface: read_heightmap(&mut buf, (flags & (1 << 1)) != 0)?,
+             motion_blocking: read_heightmap(&mut buf, (flags & (1 << 2)) != 0)?,
+             motion_blocking_no_leaves: read_heightmap(&mut buf, (flags & (1 << 3)) != 0)?,
++            // This format only stores 9-bit maps; other heights are recomputed on load.
++            ..ChunkHeightmaps::for_height(384)
+         };
+
+         if buf.remaining() < 2 {
+@@ -1047,7 +1044,7 @@ impl ChunkData {
+             count: block_palettes.len(),
+             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
+             random_tick_sections: RwLock::new(random_tick_sections),
+-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
++            randomly_ticking_mask: std::sync::atomic::AtomicU64::new(randomly_ticking_mask),
+             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
+             min_y,
+         };
+@@ -1181,7 +1178,7 @@ impl ChunkData {
+
+         Ok(Self {
+             section,
+-            heightmap: std::sync::Mutex::new(heightmaps),
++            heightmap: std::sync::Mutex::default(),
+             x: position.x,
+             z: position.y,
+             dirty: AtomicBool::new(false),
+@@ -1195,7 +1192,8 @@ impl ChunkData {
+             blending_data: None,
+             inhabited_time: AtomicU64::new(inhabited_time),
+             custom_data: std::sync::Mutex::new(custom_data),
+-        })
++        }
++        .prime_heightmaps(Some(heightmaps)))
+     }
+
+     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
+diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/chunk/mod.rs
+--- a/crates/pumpkin-world/src/chunk/mod.rs
++++ b/crates/pumpkin-world/src/chunk/mod.rs
+@@ -107,6 +107,13 @@ pub struct ChunkEntityData {
+     pub dirty: AtomicBool,
+ }
+
++/// The `randomly_ticking_mask` bit of a section. Sections from 64 up have none and are always
++/// sampled, which only skips the shortcut in worlds taller than 1024 blocks.
++#[must_use]
++pub const fn tick_bit(section: usize) -> u64 {
++    if section < 64 { 1 << section } else { 0 }
++}
++
+ /// Represents pure block data for a chunk.
+ /// Subchunks are vertical portions of a chunk. They are 16 blocks tall.
+ /// There are currently 24 subchunks per chunk.
+@@ -117,7 +124,7 @@ pub struct ChunkSections {
+     pub count: usize,
+     pub block_sections: RwLock<Box<[BlockPalette]>>,
+     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
+-    pub randomly_ticking_mask: std::sync::atomic::AtomicU32,
++    pub randomly_ticking_mask: std::sync::atomic::AtomicU64,
+     pub biome_sections: RwLock<Box<[BiomePalette]>>,
+     pub min_y: i32,
+ }
+@@ -204,37 +211,72 @@ pub struct ChunkHeightmaps {
+     pub world_surface: Option<Box<[i64]>>,
+     pub motion_blocking: Option<Box<[i64]>>,
+     pub motion_blocking_no_leaves: Option<Box<[i64]>>,
++    /// Bits per column, `ceil(log2(height + 1))` as in vanilla `Heightmap`.
++    pub bits: u32,
+ }
+
+ impl ChunkHeightmaps {
+-    /// Longs a heightmap occupies: 256 columns of 9 bits, 7 columns per long.
++    /// Longs a heightmap occupies in a 384-block world: 256 columns of 9 bits, 7 columns per long.
+     pub const LONGS: usize = 37;
+
++    /// An empty heightmap set for a world `height` blocks tall.
++    #[must_use]
++    pub const fn for_height(height: i32) -> Self {
++        Self {
++            world_surface: None,
++            motion_blocking: None,
++            motion_blocking_no_leaves: None,
++            bits: (height as u32 + 1).next_power_of_two().trailing_zeros(),
++        }
++    }
++
++    /// Longs each heightmap occupies with this bit width.
++    #[must_use]
++    pub const fn longs(&self) -> usize {
++        256usize.div_ceil(64 / self.bits as usize)
++    }
++
++    /// Keeps the loaded maps only when all three have this width's length.
++    #[must_use]
++    pub fn complete(self) -> Option<Self> {
++        let longs = self.longs();
++        [
++            &self.world_surface,
++            &self.motion_blocking,
++            &self.motion_blocking_no_leaves,
++        ]
++        .iter()
++        .all(|map| map.as_ref().is_some_and(|map| map.len() == longs))
++        .then_some(self)
++    }
++
+     pub fn set(&mut self, heightmap: ChunkHeightmapType, x: i32, z: i32, height: i32, min_y: i32) {
++        let (bits, longs) = (self.bits as usize, self.longs());
+         let data = match heightmap {
+             ChunkHeightmapType::WorldSurface => &mut self.world_surface,
+             ChunkHeightmapType::MotionBlocking => &mut self.motion_blocking,
+             ChunkHeightmapType::MotionBlockingNoLeaves => &mut self.motion_blocking_no_leaves,
+         };
+
+-        let data = data.get_or_insert_with(|| vec![0; Self::LONGS].into_boxed_slice());
++        let data = data.get_or_insert_with(|| vec![0; longs].into_boxed_slice());
+
+         let local_x = (x & 15) as usize;
+         let local_z = (z & 15) as usize;
+         let column_idx = local_z * 16 + local_x;
+
+         // In Minecraft 1.16+, height is stored as (y - min_y + 1). 0 means below min_y.
+-        // It uses 9 bits per value, packed such that they do not cross u64 boundaries.
+-        // 64 / 9 = 7 values per u64.
++        // Values are packed so that they do not cross u64 boundaries.
+         let val = (height - min_y + 1).max(0) as u64;
+
+-        let array_idx = column_idx / 7;
+-        let shift = (column_idx % 7) * 9;
++        let per_long = 64 / bits;
++        let array_idx = column_idx / per_long;
++        let shift = (column_idx % per_long) * bits;
+
+-        let mask = 0x1FFu64 << shift;
++        let value_mask = (1u64 << bits) - 1;
++        let mask = value_mask << shift;
+
+         let mut current = data[array_idx] as u64;
+-        current = (current & !mask) | ((val & 0x1FF) << shift);
++        current = (current & !mask) | ((val & value_mask) << shift);
+         data[array_idx] = current as i64;
+     }
+
+@@ -254,11 +296,13 @@ impl ChunkHeightmaps {
+         let local_z = (z & 15) as usize;
+         let column_idx = local_z * 16 + local_x;
+
+-        let array_idx = column_idx / 7;
+-        let shift = (column_idx % 7) * 9;
++        let bits = self.bits as usize;
++        let per_long = 64 / bits;
++        let array_idx = column_idx / per_long;
++        let shift = (column_idx % per_long) * bits;
+
+         let current = data[array_idx] as u64;
+-        let val = (current >> shift) & 0x1FF;
++        let val = (current >> shift) & ((1u64 << bits) - 1);
+
+         (val as i32) + min_y - 1
+     }
+@@ -303,14 +347,10 @@ impl ChunkHeightmaps {
+     }
+ }
+
+-/// The Heightmap for a completely empty chunk
++/// The Heightmap for a completely empty chunk of a 384-block world
+ impl Default for ChunkHeightmaps {
+     fn default() -> Self {
+-        Self {
+-            motion_blocking: None,
+-            motion_blocking_no_leaves: None,
+-            world_surface: None,
+-        }
++        Self::for_height(384)
+     }
+ }
+
+@@ -318,7 +358,7 @@ impl ChunkSections {
+     #[must_use]
+     pub fn build_random_tick_sections_cache(
+         block_sections: &[BlockPalette],
+-    ) -> (Option<Box<[RandomTickSectionCache]>>, u32) {
++    ) -> (Option<Box<[RandomTickSectionCache]>>, u64) {
+         let mut mask = 0;
+         let mut has_ticks = false;
+         let cache = block_sections
+@@ -328,7 +368,7 @@ impl ChunkSections {
+                 let (random_ticking_block_count, random_ticking_fluid_count) =
+                     section.random_ticking_counts();
+                 if random_ticking_block_count > 0 || random_ticking_fluid_count > 0 {
+-                    mask |= 1 << i;
++                    mask |= tick_bit(i);
+                     has_ticks = true;
+                 }
+                 RandomTickSectionCache {
+@@ -357,7 +397,7 @@ impl ChunkSections {
+             count: num_sections,
+             block_sections: RwLock::new(block_sections),
+             random_tick_sections: RwLock::new(random_tick_sections),
+-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
++            randomly_ticking_mask: std::sync::atomic::AtomicU64::new(randomly_ticking_mask),
+             biome_sections: RwLock::new(biome_sections),
+             min_y,
+         }
+@@ -382,7 +422,7 @@ impl ChunkSections {
+             count,
+             block_sections: RwLock::new(block_sections),
+             random_tick_sections: RwLock::new(random_tick_sections),
+-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
++            randomly_ticking_mask: std::sync::atomic::AtomicU64::new(randomly_ticking_mask),
+             biome_sections: RwLock::new(biome_sections),
+             min_y,
+         }
+@@ -583,9 +623,9 @@ impl ChunkSections {
+                 .randomly_ticking_mask
+                 .load(std::sync::atomic::Ordering::Relaxed);
+             if random_tick_cache.is_randomly_ticking() {
+-                mask |= 1 << section_index;
++                mask |= tick_bit(section_index);
+             } else {
+-                mask &= !(1 << section_index);
++                mask &= !tick_bit(section_index);
+             }
+             self.randomly_ticking_mask
+                 .store(mask, std::sync::atomic::Ordering::Relaxed);
+@@ -949,7 +989,7 @@ impl ChunkData {
+     //TODO: Tracking heightmaps update.
+     pub fn calculate_heightmap(&self) -> ChunkHeightmaps {
+         let highest_non_empty_subchunk = self.get_highest_non_empty_subchunk();
+-        let mut heightmaps = ChunkHeightmaps::default();
++        let mut heightmaps = ChunkHeightmaps::for_height(self.section.count as i32 * 16);
+
+         for x in 0..16 {
+             for z in 0..16 {
+@@ -1012,6 +1052,22 @@ impl ChunkData {
+         }
+     }
+
++    /// Recomputes the heightmaps, as vanilla `Heightmap.primeHeightmaps` does, when the loaded
++    /// ones are missing or packed for another world height.
++    #[must_use]
++    pub fn prime_heightmaps(self, loaded: Option<ChunkHeightmaps>) -> Self {
++        let expected = ChunkHeightmaps::for_height(self.section.count as i32 * 16).bits;
++        let maps = loaded
++            .filter(|maps| maps.bits == expected)
++            .and_then(ChunkHeightmaps::complete)
++            .unwrap_or_else(|| self.calculate_heightmap());
++        *self
++            .heightmap
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner) = maps;
++        self
++    }
++
+     #[must_use]
+     pub fn get_highest_non_empty_subchunk(&self) -> usize {
+         self.section
+@@ -1044,7 +1100,36 @@ pub enum ChunkSerializingError {
+
+ #[cfg(test)]
+ mod tests {
+-    use super::ChunkSections;
++    #[test]
++    fn heightmaps_pack_columns_with_the_vanilla_width_for_each_world_height() {
++        for (height, bits, longs) in [(80, 7, 29), (384, 9, 37), (1088, 11, 52)] {
++            let mut maps = ChunkHeightmaps::for_height(height);
++            assert_eq!((maps.bits, maps.longs()), (bits, longs));
++            for (x, z) in [(0, 0), (15, 15), (7, 9)] {
++                maps.set(ChunkHeightmapType::WorldSurface, x, z, height - 1, 0);
++                assert_eq!(
++                    maps.get(ChunkHeightmapType::WorldSurface, x, z, 0),
++                    height - 1
++                );
++            }
++            assert_eq!(maps.get(ChunkHeightmapType::WorldSurface, 1, 0, 0), -1);
++            assert_eq!(maps.world_surface.as_ref().unwrap().len(), longs);
++        }
++        let chunk = ChunkData {
++            section: ChunkSections::new(68, 0),
++            ..ChunkData::empty(0, 0)
++        };
++        chunk
++            .section
++            .set_block_absolute_y(3, 1000, 4, Block::STONE.default_state.id);
++        let stale = ChunkHeightmaps::default();
++        let chunk = chunk.prime_heightmaps(Some(stale));
++        let maps = chunk.heightmap.lock().unwrap();
++        assert_eq!(maps.bits, 11);
++        assert_eq!(maps.get(ChunkHeightmapType::WorldSurface, 3, 4, 0), 1000);
++    }
++
++    use super::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkSections};
+     use crate::chunk::palette::BlockPalette;
+     use pumpkin_data::{Block, block_properties::has_random_ticks};
+
+diff --git a/crates/pumpkin-world/src/chunk_system/chunk_state.rs b/crates/pumpkin-world/src/chunk_system/chunk_state.rs
+--- a/crates/pumpkin-world/src/chunk_system/chunk_state.rs
++++ b/crates/pumpkin-world/src/chunk_system/chunk_state.rs
+@@ -239,8 +239,12 @@ impl Chunk {
+         ChunkSections::from_palettes(block_sections, biome_sections, dimension.min_y)
+     }
+
+-    fn build_level_heightmaps(proto_chunk: &ProtoChunk, min_y: i32) -> ChunkHeightmaps {
+-        let mut heightmaps = ChunkHeightmaps::default();
++    fn build_level_heightmaps(
++        proto_chunk: &ProtoChunk,
++        min_y: i32,
++        height: i32,
++    ) -> ChunkHeightmaps {
++        let mut heightmaps = ChunkHeightmaps::for_height(height);
+         for x in 0..16 {
+             for z in 0..16 {
+                 let source_index = x * 16 + z;
+@@ -299,7 +303,8 @@ impl Chunk {
+         let proto_chunk = *proto_chunk_box;
+
+         let sections = Self::build_level_sections(&proto_chunk, dimension);
+-        let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
++        let heightmaps =
++            Self::build_level_heightmaps(&proto_chunk, dimension.min_y, dimension.height);
+
+         // Move the light data instead of cloning it
+         // By taking ownership of proto_chunk, we can move the light data directly
+diff --git a/crates/pumpkin-world/src/level.rs b/crates/pumpkin-world/src/level.rs
+--- a/crates/pumpkin-world/src/level.rs
++++ b/crates/pumpkin-world/src/level.rs
+@@ -614,7 +614,7 @@ impl Level {
+
+                 // Use the bitmask to skip sections
+                 let mask = chunk.section.randomly_ticking_mask.load(Ordering::Relaxed);
+-                if mask != 0 {
++                if mask != 0 || section_count > 64 {
+                     let sections = chunk
+                         .section
+                         .block_sections
+@@ -623,7 +623,7 @@ impl Level {
+                     let min_y = chunk.section.min_y;
+
+                     for i in 0..section_count {
+-                        if (mask & (1 << i)) == 0 {
++                        if i < 64 && (mask & (1 << i)) == 0 {
+                             continue;
+                         }
+                         let y_base = min_y + (i as i32 * 16);
