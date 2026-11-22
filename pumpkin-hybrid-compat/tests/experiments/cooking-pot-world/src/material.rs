@@ -163,8 +163,11 @@ fn lower_condition(
             false_at_and_above,
         } => {
             let hash = md5::compute(random_name.as_bytes());
+            let random_lo = u64::from_be_bytes(hash[0..8].try_into().expect("MD5 first half"));
+            // Legacy random sources seed from the name's Java hash, not from the MD5 halves.
+            pumpkin_data::material_seeds::register(random_lo, &random_name);
             MaterialCondition::VerticalGradient(VerticalGradientMaterialCondition {
-                random_lo: u64::from_be_bytes(hash[0..8].try_into().expect("MD5 first half")),
+                random_lo,
                 random_hi: u64::from_be_bytes(hash[8..16].try_into().expect("MD5 second half")),
                 true_at_and_below: true_at_and_below.into(),
                 false_at_and_above: false_at_and_above.into(),

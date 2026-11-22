@@ -1415,6 +1415,16 @@ La prueba usó dos dimensiones de 384 bloques con el bioma fijo `minecraft:the_v
 
 Con este cambio, las densidades de `level_7` se compilan. El host se detiene en su regla de materiales, cuyo `vertical_gradient` usa la semilla `backrooms:void_stone`.
 
+### Semillas propias en gradientes verticales con aleatoriedad legacy
+
+Con `legacy_random_source`, vanilla deriva cada `vertical_gradient` del `String.hashCode` de Java de su `random_name`. Con la aleatoriedad moderna usa el MD5 del nombre. El motor solo conservaba el MD5 y resolvía el hash de Java con una tabla de tres nombres vanilla. Cualquier otro nombre recibía 0, por eso el perfil limitaba las semillas a esos tres. Aria usa `backrooms:void_stone`, `void_stone_floor` y `void_stone_roof` en sus cuatro ajustes de ruido, todos legacy.
+
+Ahora el host registra el hash de Java de cada nombre al compilar la regla, y el motor lo consulta cuando el nombre no está en su tabla. El perfil acepta cualquier semilla. [Parche del host aislado](experiments/fabric-legacy-gradient-seeds.patch)
+
+La prueba usó un gradiente de Y=−30 a Y=10 que coloca oro sobre el ruido `minecraft:nether/base_3d_noise`, con semilla 20261119. Hubo tres casos: `backrooms:void_stone` con aleatoriedad legacy, `minecraft:deepslate` con aleatoriedad legacy y `backrooms:void_stone` con aleatoriedad moderna. Fabric y Pumpkin colocaron oro y piedra en las mismas posiciones del chunk (1, 1) en los tres casos: 3.382, 3.396 y 318 bloques de oro. Las dos semillas legacy dieron resultados distintos entre sí, así que el hash del nombre cuenta. Los resultados se repitieron al reiniciar Fabric y al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM.
+
+Con este cambio, los cuatro ajustes de ruido de Aria se compilan. El arranque se detiene en la tabla de botín `backrooms:arrow/blue_almond_water`, fuera del contrato de botín.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

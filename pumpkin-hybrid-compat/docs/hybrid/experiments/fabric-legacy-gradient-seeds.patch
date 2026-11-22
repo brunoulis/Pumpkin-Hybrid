@@ -1,0 +1,73 @@
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -299,6 +299,7 @@ mod generated_tag;
+
+ #[cfg(feature = "tag")]
+ pub mod biome_tags;
++pub mod material_seeds;
+
+ #[cfg(all(feature = "tag", feature = "damage"))]
+ pub mod damage_type_tags;
+diff --git a/after/crates/pumpkin-data/src/material_seeds.rs b/crates/pumpkin-data/src/material_seeds.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/src/material_seeds.rs
+@@ -0,0 +1,45 @@
++//! Java `String.hashCode` of the vertical gradient random names a host adds to the material rules.
++//! Legacy random sources seed those gradients from that hash, which the MD5 halves do not keep.
++
++use std::{
++    collections::BTreeMap,
++    sync::{LazyLock, PoisonError, RwLock},
++};
++
++static SEEDS: LazyLock<RwLock<BTreeMap<u64, i32>>> = LazyLock::new(RwLock::default);
++
++/// The Java `String.hashCode` of `name`, over its UTF-16 code units.
++#[must_use]
++pub fn java_hash(name: &str) -> i32 {
++    name.encode_utf16().fold(0i32, |hash, unit| {
++        hash.wrapping_mul(31).wrapping_add(i32::from(unit))
++    })
++}
++
++/// Records the name behind the MD5 low half `random_lo` of a vertical gradient.
++pub fn register(random_lo: u64, name: &str) {
++    SEEDS
++        .write()
++        .unwrap_or_else(PoisonError::into_inner)
++        .insert(random_lo, java_hash(name));
++}
++
++/// The Java hash registered for `random_lo`, if a host added that gradient.
++#[must_use]
++pub fn get(random_lo: u64) -> Option<i32> {
++    SEEDS
++        .read()
++        .unwrap_or_else(PoisonError::into_inner)
++        .get(&random_lo)
++        .copied()
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn matches_the_vanilla_names_the_engine_already_knows() {
++        assert_eq!(super::java_hash("minecraft:bedrock_floor"), 2_042_456_806);
++        assert_eq!(super::java_hash("minecraft:bedrock_roof"), 343_340_730);
++        assert_eq!(super::java_hash("minecraft:deepslate"), -112_689_504);
++    }
++}
+diff --git a/crates/pumpkin-world/src/generation/surface/mod.rs b/crates/pumpkin-world/src/generation/surface/mod.rs
+--- a/crates/pumpkin-world/src/generation/surface/mod.rs
++++ b/crates/pumpkin-world/src/generation/surface/mod.rs
+@@ -633,7 +633,7 @@ pub fn test_vertical_gradient(
+             13544455532117611141 => 2042456806i32, // minecraft:bedrock_floor
+             10285458612719284684 => 343340730i32,  // minecraft:bedrock_roof
+             10411719568726253007 => -112689504i32, // minecraft:deepslate
+-            _ => 0i32,
++            other => pumpkin_data::material_seeds::get(other).unwrap_or(0),
+         };
+         let mut root = LegacyRand::from_seed(context.world_seed);
+         let root_seed = root.next_i64();
