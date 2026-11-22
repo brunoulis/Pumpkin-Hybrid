@@ -1,0 +1,715 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/fire/fire.rs b/crates/pumpkin-core/src/block/blocks/fire/fire.rs
+--- a/crates/pumpkin-core/src/block/blocks/fire/fire.rs
++++ b/crates/pumpkin-core/src/block/blocks/fire/fire.rs
+@@ -176,7 +176,10 @@ impl BlockBehaviour for FireBlock {
+
+         let dimension = &args.world.dimension;
+         // First lets check if we are in OverWorld or Nether, its not possible to place an Nether portal in other dimensions in Vanilla
+-        if (dimension == &Dimension::OVERWORLD || dimension == &Dimension::THE_NETHER)
++        if (dimension == &Dimension::OVERWORLD
++            || dimension == &Dimension::THE_NETHER
++            || crate::world::portal::extension::get()
++                .is_some_and(|extension| extension.lights_portals(args.world)))
+             && let Some(portal) =
+                 NetherPortal::get_new_portal(args.world, args.position, HorizontalAxis::X)
+         {
+diff --git a/crates/pumpkin-core/src/block/blocks/nether_portal.rs b/crates/pumpkin-core/src/block/blocks/nether_portal.rs
+--- a/crates/pumpkin-core/src/block/blocks/nether_portal.rs
++++ b/crates/pumpkin-core/src/block/blocks/nether_portal.rs
+@@ -65,6 +65,9 @@ impl BlockBehaviour for NetherPortalBlock {
+         {
+             return args.state_id;
+         }
++        if let Some(extension) = crate::world::portal::extension::get() {
++            extension.portal_broken(args.world, *args.position);
++        }
+         Block::AIR.default_state.id
+     }
+
+diff --git a/crates/pumpkin-core/src/entity/item.rs b/crates/pumpkin-core/src/entity/item.rs
+--- a/crates/pumpkin-core/src/entity/item.rs
++++ b/crates/pumpkin-core/src/entity/item.rs
+@@ -700,6 +700,9 @@ impl EntityBase for ItemEntity {
+         pitch: Option<f32>,
+         world: Arc<World>,
+     ) {
++        if crate::entity::teleport_across_worlds(&self.entity, position, yaw, pitch, &world) {
++            return;
++        }
+         self.entity.teleport(position, yaw, pitch, &world);
+         // Vanilla `ItemEntity.teleport`: merge at the destination, if the item lives in that world.
+         if Arc::ptr_eq(&self.entity.world.load(), &world) {
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -418,7 +418,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
+         pitch: Option<f32>,
+         world: Arc<World>,
+     ) {
+-        self.get_entity().teleport(position, yaw, pitch, &world);
++        if !teleport_across_worlds(self.get_entity(), position, yaw, pitch, &world) {
++            self.get_entity().teleport(position, yaw, pitch, &world);
++        }
+     }
+
+     fn is_pushed_by_fluids(&self) -> bool {
+@@ -3730,6 +3732,7 @@ impl Entity {
+                 let portal_type = portal_processor.portal_type;
+                 let dest_world_opt = portal_processor.destination_world.clone();
+                 let src_portal = portal_processor.source_portal.clone();
++                let route = portal_processor.route.clone();
+                 let entity_id = self.entity_id;
+                 let yaw = self.yaw.load();
+
+@@ -3744,6 +3747,7 @@ impl Entity {
+                                 dest_world_opt,
+                                 entity_arc.as_ref(),
+                                 src_portal.as_ref(),
++                                route.as_ref(),
+                             )
+                             .await;
+
+@@ -3863,7 +3867,32 @@ impl Entity {
+                 PortalType::Nether
+             };
+
++            let mut portal_world = portal_world;
++            let mut route = None;
++            if portal_type == PortalType::Nether
++                && world.get_block(&pos) == &pumpkin_data::Block::NETHER_PORTAL
++                && let Some(extension) = crate::world::portal::extension::get()
++            {
++                match extension.route(&world, pos) {
++                    crate::world::portal::extension::PortalChoice::Vanilla => {}
++                    crate::world::portal::extension::PortalChoice::Blocked => return,
++                    crate::world::portal::extension::PortalChoice::Route(chosen) => {
++                        let Some(destination) = server
++                            .worlds
++                            .load()
++                            .iter()
++                            .find(|world| world.dimension.minecraft_name == chosen.destination)
++                            .cloned()
++                        else {
++                            return;
++                        };
++                        portal_world = destination;
++                        route = Some(chosen);
++                    }
++                }
++            }
+             let mut new_manager = PortalProcessor::new(portal_type, pos, portal_world);
++            new_manager.route = route;
+
+             let (block, state) = world.get_block_and_state(&pos);
+             let source_axis = (block == &pumpkin_data::Block::NETHER_PORTAL).then(|| {
+@@ -6534,6 +6563,41 @@ impl Entity {
+     }
+ }
+
++/// Moves a non-player entity into another world as vanilla `Entity.teleportCrossDimension`
++/// does: a copy with the same data and UUID appears at the destination and the original is
++/// discarded. Returns `false` when `world` is the entity's own world.
++pub fn teleport_across_worlds(
++    entity: &Entity,
++    position: Vector3<f64>,
++    yaw: Option<f32>,
++    pitch: Option<f32>,
++    world: &Arc<World>,
++) -> bool {
++    let current = entity.world.load_full();
++    if Arc::ptr_eq(&current, world) {
++        return false;
++    }
++    let Some(original) = current.get_entity_by_id(entity.entity_id) else {
++        return true;
++    };
++    let mut data = NbtCompound::new();
++    original.write_nbt(&mut data);
++    let copy = r#type::from_type(entity.entity_type, position, world, entity.entity_uuid);
++    copy.read_nbt_non_mut(&data);
++    let moved = copy.get_entity();
++    moved.set_pos(position);
++    if let Some(yaw) = yaw {
++        moved.yaw.store(yaw);
++        moved.head_yaw.store(yaw);
++    }
++    if let Some(pitch) = pitch {
++        moved.set_pitch(pitch);
++    }
++    current.remove_entity(original.as_ref());
++    world.spawn_entity(copy);
++    true
++}
++
+ impl Entity {
+     pub(crate) fn base_tick(&self, caller: &dyn EntityBase) {
+         // Recomputed during movement/block-collision handling in the same tick.
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -307,6 +307,8 @@ pub struct World {
+     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
+     forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
++    /// Chunks holding a vanilla portal ticket and the ticks it has left.
++    portal_tickets: std::sync::Mutex<FxHashMap<Vector2<i32>, u32>>,
+     chunk_ticket_file: Option<Arc<tokio::sync::Mutex<ChunkTicketFile>>>,
+     /// Block entities indexed by chunk, so ticking only visits the currently
+     /// active chunks instead of scanning every loaded block entity each tick.
+@@ -517,6 +519,7 @@ impl World {
+             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
+             forced_chunks: std::sync::Mutex::new(forced_chunks),
+             game_test_forced_chunks: std::sync::Mutex::default(),
++            portal_tickets: std::sync::Mutex::default(),
+             chunk_ticket_file: chunk_ticket_file
+                 .map(|file| Arc::new(tokio::sync::Mutex::new(file))),
+             server,
+@@ -715,6 +718,13 @@ impl World {
+                 .iter()
+                 .copied(),
+         );
++        forced_chunks.extend(
++            self.portal_tickets
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .keys()
++                .flat_map(|&chunk| Self::portal_ticket_area(chunk)),
++        );
+         let mut active_chunks = self
+             .active_chunks
+             .write()
+@@ -807,7 +817,11 @@ impl World {
+             }
+             self.migrate_pending_block_entities(pos);
+             if let Some(extension) = block_tick_extension::get()
+-                && let Some(chunk) = self.level.loaded_chunks.get(&pos).map(|entry| entry.clone())
++                && let Some(chunk) = self
++                    .level
++                    .loaded_chunks
++                    .get(&pos)
++                    .map(|entry| entry.clone())
+             {
+                 extension.chunk_activated(self, &chunk);
+             }
+@@ -1915,6 +1929,7 @@ impl World {
+
+         self.flush_block_updates();
+         self.flush_synced_block_events();
++        self.tick_portal_tickets();
+         self.update_active_chunks();
+         self.poll_forced_entities();
+         self.process_poi_chunks();
+@@ -2432,8 +2447,12 @@ impl World {
+                                 .await
+                                 {
+                                     Ok(Ok(())) => {}
+-                                    Ok(Err(error)) => error!("Failed to autosave scoreboard.dat: {error}"),
+-                                    Err(error) => error!("Scoreboard autosave task failed: {error}"),
++                                    Ok(Err(error)) => {
++                                        error!("Failed to autosave scoreboard.dat: {error}")
++                                    }
++                                    Err(error) => {
++                                        error!("Scoreboard autosave task failed: {error}")
++                                    }
+                                 }
+                                 if let Some(server) = world.server.upgrade()
+                                     && let Err(error) = server.save_command_storage().await
+@@ -5062,6 +5081,77 @@ impl World {
+         sleeping_player_count >= required_sleeping
+     }
+
++    /// Chunks a portal ticket keeps entity-ticking: vanilla ticket level 30 reaches one chunk out.
++    fn portal_ticket_area(chunk: Vector2<i32>) -> [Vector2<i32>; 9] {
++        std::array::from_fn(|i| {
++            Vector2::new(chunk.x + i as i32 % 3 - 1, chunk.y + i as i32 / 3 - 1)
++        })
++    }
++
++    /// Vanilla `Entity.placePortalTicket`: a 300-tick ticket of radius 3 at a portal exit.
++    pub fn place_portal_ticket(&self, position: BlockPos) {
++        let chunk = Vector2::new(position.0.x >> 4, position.0.z >> 4);
++        if self
++            .portal_tickets
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .insert(chunk, 300)
++            .is_some()
++        {
++            return;
++        }
++        {
++            let mut loading = self
++                .level
++                .chunk_loading
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            loading.add_ticket(chunk, ChunkLoading::get_level_from_simulation_distance(3));
++            loading.send_change();
++        }
++        let area = Self::portal_ticket_area(chunk);
++        self.mark_entity_chunks_watched(&area);
++        self.forced_entity_loads
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .pending
++            .extend(area);
++    }
++
++    fn tick_portal_tickets(&self) {
++        let expired: Vec<_> = {
++            let mut tickets = self
++                .portal_tickets
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            let expired = tickets
++                .iter()
++                .filter(|(_, left)| **left <= 1)
++                .map(|(chunk, _)| *chunk)
++                .collect();
++            tickets.retain(|_, left| {
++                *left -= 1;
++                *left > 0
++            });
++            expired
++        };
++        if expired.is_empty() {
++            return;
++        }
++        let mut loading = self
++            .level
++            .chunk_loading
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        for chunk in expired {
++            loading.remove_ticket(chunk, ChunkLoading::get_level_from_simulation_distance(3));
++            for watched in Self::portal_ticket_area(chunk) {
++                self.level.mark_chunk_as_not_watched(watched);
++            }
++        }
++        loading.send_change();
++    }
++
+     fn mark_entity_chunks_watched(&self, chunks: &[Vector2<i32>]) {
+         self.with_entity_snapshot(|| self.level.mark_chunks_as_newly_watched(chunks));
+     }
+@@ -6900,7 +6990,11 @@ impl World {
+     /// biome source's biome (`getUncachedNoiseBiome`) instead of a placeholder.
+     /// shortcut: builds a sampler per unloaded lookup; cache one per world before using it on hot paths.
+     pub fn command_biome(&self, position: &BlockPos) -> &'static Biome {
+-        if self.level.loaded_chunks.contains_key(&position.chunk_position()) {
++        if self
++            .level
++            .loaded_chunks
++            .contains_key(&position.chunk_position())
++        {
+             return self.get_biome(position);
+         }
+         let generator = self.level.world_gen.load();
+diff --git a/after/crates/pumpkin-core/src/world/portal/extension.rs b/crates/pumpkin-core/src/world/portal/extension.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-core/src/world/portal/extension.rs
+@@ -0,0 +1,74 @@
++use std::any::Any;
++use std::sync::{Arc, OnceLock};
++
++use pumpkin_data::block_properties::HorizontalAxis;
++use pumpkin_util::math::position::BlockPos;
++use pumpkin_util::math::vector3::Vector3;
++
++use super::super::World;
++
++/// Where a nether portal trip goes, chosen by a [`PortalExtension`] when the trip starts.
++#[derive(Clone)]
++pub struct PortalRoute {
++    /// Dimension id of the destination world.
++    pub destination: String,
++    /// Extension data handed back to the later callbacks of the same trip.
++    pub data: Arc<dyn Any + Send + Sync>,
++}
++
++pub enum PortalChoice {
++    /// Use the vanilla Overworld and Nether pairing.
++    Vanilla,
++    /// The portal leads nowhere.
++    Blocked,
++    Route(PortalRoute),
++}
++
++/// Lets a mod runtime change where nether portals lead, as Fabric mods do with Mixins.
++pub trait PortalExtension: Send + Sync {
++    /// Whether fire lights nether portals in this world, besides the Overworld and the Nether.
++    fn lights_portals(&self, world: &World) -> bool;
++    /// Chooses the destination of a trip through the nether portal block at `entry`.
++    fn route(&self, world: &Arc<World>, entry: BlockPos) -> PortalChoice;
++    /// Whether an existing portal found at the destination may be used as the exit.
++    fn accepts_exit(
++        &self,
++        world: &World,
++        route: Option<&PortalRoute>,
++        lower_corner: BlockPos,
++        axis: HorizontalAxis,
++        width: u32,
++        height: u32,
++    ) -> bool;
++    /// Runs after a new exit portal frame was built.
++    fn exit_built(
++        &self,
++        world: &Arc<World>,
++        route: Option<&PortalRoute>,
++        lower_corner: BlockPos,
++        axis: HorizontalAxis,
++    );
++    /// Runs once the exit position of a trip is known.
++    fn arrived(
++        &self,
++        from: &World,
++        to: &Arc<World>,
++        route: Option<&PortalRoute>,
++        position: Vector3<f64>,
++    );
++    /// A nether portal block became air through a shape update.
++    fn portal_broken(&self, world: &World, position: BlockPos);
++}
++
++static EXTENSION: OnceLock<Box<dyn PortalExtension>> = OnceLock::new();
++
++/// Installs the portal extension before starting the server.
++pub fn install(extension: Box<dyn PortalExtension>) -> Result<(), &'static str> {
++    EXTENSION
++        .set(extension)
++        .map_err(|_| "portal extension already installed")
++}
++
++pub(crate) fn get() -> Option<&'static dyn PortalExtension> {
++    EXTENSION.get().map(Box::as_ref)
++}
+diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/src/world/portal/mod.rs
+--- a/crates/pumpkin-core/src/world/portal/mod.rs
++++ b/crates/pumpkin-core/src/world/portal/mod.rs
+@@ -11,6 +11,7 @@ use pumpkin_world::world::BlockFlags;
+ use super::World;
+
+ pub mod end;
++pub mod extension;
+ pub mod nether;
+ pub mod poi;
+
+@@ -75,6 +76,7 @@ impl PortalType {
+         dest_world: Arc<World>,
+         caller: &dyn crate::entity::EntityBase,
+         source_portal: Option<&SourcePortalInfo>,
++        route: Option<&extension::PortalRoute>,
+     ) -> Option<TeleportTransition> {
+         match self {
+             Self::End => {
+@@ -196,8 +198,25 @@ impl PortalType {
+                     BlockPos::new(clamped_x, pos.y.floor() as i32, clamped_z);
+                 let source_portal_axis = source_portal.map_or(HorizontalAxis::X, |p| p.axis);
+
+-                let mut exit_portal =
+-                    NetherPortal::search_for_portal(&dest_world, approximate_exit_pos).await;
++                let extension = extension::get();
++                let mut exit_portal = NetherPortal::search_for_portal_where(
++                    &dest_world,
++                    approximate_exit_pos,
++                    |portal| {
++                        extension.is_none_or(|extension| {
++                            extension.accepts_exit(
++                                &dest_world,
++                                route,
++                                portal.lower_corner,
++                                portal.axis,
++                                portal.width,
++                                portal.height,
++                            )
++                        })
++                    },
++                )
++                .await;
++                let found_exit = exit_portal.as_ref().map(|portal| portal.lower_corner);
+
+                 if exit_portal.is_none() {
+                     let center_chunk =
+@@ -215,6 +234,9 @@ impl PortalType {
+                         source_portal_axis,
+                     ) {
+                         NetherPortal::build_portal_frame(&dest_world, build_pos, axis, is_fallback);
++                        if let Some(extension) = extension {
++                            extension.exit_built(&dest_world, route, build_pos, axis);
++                        }
+                         exit_portal = Some(PortalSearchResult {
+                             lower_corner: build_pos,
+                             axis,
+@@ -224,6 +246,7 @@ impl PortalType {
+                     }
+                 }
+
++                let has_exit = exit_portal.is_some();
+                 let (final_pos, yaw) = exit_portal.map_or_else(
+                     || (approximate_exit_pos.0.to_f64(), None),
+                     |exit_portal| {
+@@ -249,6 +272,19 @@ impl PortalType {
+                     },
+                 );
+
++                // Vanilla: a found exit holds the ticket at its position, a new one at the entity's.
++                if let Some(found) = found_exit {
++                    dest_world.place_portal_ticket(found);
++                } else if has_exit {
++                    dest_world.place_portal_ticket(BlockPos::new(
++                        final_pos.x.floor() as i32,
++                        final_pos.y.floor() as i32,
++                        final_pos.z.floor() as i32,
++                    ));
++                }
++                if let Some(extension) = extension {
++                    extension.arrived(current_level, &dest_world, route, final_pos);
++                }
+                 Some(TeleportTransition {
+                     new_world: dest_world,
+                     position: final_pos,
+@@ -274,6 +310,8 @@ pub struct PortalProcessor {
+     pub inside_portal_this_tick: bool,
+     pub destination_world: Arc<World>,
+     pub source_portal: Option<SourcePortalInfo>,
++    /// The route a [`extension::PortalExtension`] chose when the trip started.
++    pub route: Option<extension::PortalRoute>,
+ }
+
+ impl PortalProcessor {
+@@ -289,6 +327,7 @@ impl PortalProcessor {
+             inside_portal_this_tick: true,
+             destination_world,
+             source_portal: None,
++            route: None,
+         }
+     }
+
+diff --git a/crates/pumpkin-core/src/world/portal/nether.rs b/crates/pumpkin-core/src/world/portal/nether.rs
+--- a/crates/pumpkin-core/src/world/portal/nether.rs
++++ b/crates/pumpkin-core/src/world/portal/nether.rs
+@@ -495,6 +495,15 @@ impl NetherPortal {
+     pub async fn search_for_portal(
+         world: &Arc<World>,
+         target_pos: BlockPos,
++    ) -> Option<PortalSearchResult> {
++        Self::search_for_portal_where(world, target_pos, |_| true).await
++    }
++
++    /// Finds the closest valid portal that `accept` also allows.
++    pub async fn search_for_portal_where(
++        world: &Arc<World>,
++        target_pos: BlockPos,
++        accept: impl Fn(&PortalSearchResult) -> bool,
+     ) -> Option<PortalSearchResult> {
+         tracing::debug!(
+             "Searching for portal in {:?} around {:?}",
+@@ -566,6 +575,15 @@ impl NetherPortal {
+                 let dist = f64::from(target_pos.0.squared_distance_to(pos.0.x, pos.0.y, pos.0.z));
+                 let y = portal.lower_conor.0.y;
+
++                let candidate = PortalSearchResult {
++                    lower_corner: portal.lower_conor,
++                    axis: portal.axis,
++                    width: portal.width,
++                    height: portal.height,
++                };
++                if !accept(&candidate) {
++                    continue;
++                }
+                 let is_better = match &best {
+                     None => true,
+                     Some((_, best_dist, best_y)) => {
+@@ -622,90 +640,59 @@ impl NetherPortal {
+             BlockDirection::South // Fixed: positive Z direction
+         };
+
+-        let mut ideal_pos: Option<(BlockPos, HorizontalAxis, f64)> = None;
+-        let mut acceptable_pos: Option<(BlockPos, HorizontalAxis, f64)> = None;
+-
+-        for offset_x in -32..=32 {
+-            for offset_z in -32..=32 {
+-                let check_x = target_pos.0.x + offset_x;
+-                let check_z = target_pos.0.z + offset_z;
+-
+-                if !worldborder.contains_block(check_x, check_z) {
+-                    continue;
+-                }
+-
+-                let offset_pos = BlockPos(Vector3::new(check_x, 0, check_z))
+-                    .offset_dir(direction.to_offset(), 1);
+-                if !worldborder.contains_block(offset_pos.0.x, offset_pos.0.z) {
+-                    continue;
+-                }
+-
+-                let heightmap_y = world.get_heightmap_height(
+-                    ChunkHeightmapType::MotionBlocking,
+-                    check_x,
+-                    check_z,
+-                );
+-                let start_y = heightmap_y.min(top_y_limit);
+-
+-                let mut y = start_y;
+-                while y >= min_y {
+-                    let pos = BlockPos(Vector3::new(check_x, y, check_z));
+-                    let state = world.get_block_state(&pos);
+-
+-                    if Self::is_valid_portal_air(state) {
+-                        let mut bottom_y = y;
+-                        while bottom_y > min_y {
+-                            let below = BlockPos(Vector3::new(check_x, bottom_y - 1, check_z));
+-                            let below_state = world.get_block_state(&below);
+-                            if !Self::is_valid_portal_air(below_state) {
+-                                break;
++        // Vanilla `PortalForcer.createPortal`: a spiral of radius 16 on the entry axis only, keeping
++        // the first position at the smallest distance.
++        let mut full: Option<(BlockPos, f64)> = None;
++        let mut partial: Option<(BlockPos, f64)> = None;
++        for (check_x, check_z) in spiral_around(target_pos.0.x, target_pos.0.z, 16) {
++            let next =
++                BlockPos(Vector3::new(check_x, 0, check_z)).offset_dir(direction.to_offset(), 1);
++            if !worldborder.contains_block(check_x, check_z)
++                || !worldborder.contains_block(next.0.x, next.0.z)
++            {
++                continue;
++            }
++            let height = world
++                .get_heightmap_height(ChunkHeightmapType::MotionBlocking, check_x, check_z)
++                .min(top_y_limit);
++            let mut y = height;
++            while y >= min_y {
++                let replaceable = |y: i32| {
++                    Self::is_valid_portal_air(
++                        world.get_block_state(&BlockPos(Vector3::new(check_x, y, check_z))),
++                    )
++                };
++                if replaceable(y) {
++                    let first_empty = y;
++                    while y > min_y && replaceable(y - 1) {
++                        y -= 1;
++                    }
++                    let depth = first_empty - y;
++                    if y + 4 <= top_y_limit && (depth <= 0 || depth >= 3) {
++                        let floor_pos = BlockPos(Vector3::new(check_x, y, check_z));
++                        if Self::is_valid_portal_pos(world, floor_pos, axis, 0) {
++                            let dist = f64::from(target_pos.0.squared_distance_to(
++                                floor_pos.0.x,
++                                floor_pos.0.y,
++                                floor_pos.0.z,
++                            ));
++                            if Self::is_valid_portal_pos(world, floor_pos, axis, -1)
++                                && Self::is_valid_portal_pos(world, floor_pos, axis, 1)
++                                && full.is_none_or(|(_, best)| best > dist)
++                            {
++                                full = Some((floor_pos, dist));
+                             }
+-                            bottom_y -= 1;
+-                        }
+-
+-                        let air_height = y - bottom_y;
+-                        if air_height >= 3 && bottom_y + 4 <= top_y_limit {
+-                            let floor_pos = BlockPos(Vector3::new(check_x, bottom_y, check_z));
+-
+-                            for check_axis in [HorizontalAxis::X, HorizontalAxis::Z] {
+-                                if Self::is_valid_portal_pos(world, floor_pos, check_axis, 0) {
+-                                    let dist = f64::from(target_pos.0.squared_distance_to(
+-                                        floor_pos.0.x,
+-                                        floor_pos.0.y,
+-                                        floor_pos.0.z,
+-                                    ));
+-
+-                                    let is_ideal =
+-                                        Self::is_valid_portal_pos(world, floor_pos, check_axis, -1)
+-                                            && Self::is_valid_portal_pos(
+-                                                world, floor_pos, check_axis, 1,
+-                                            );
+-
+-                                    if is_ideal {
+-                                        if ideal_pos.as_ref().is_none_or(|p| dist < p.2) {
+-                                            ideal_pos = Some((floor_pos, check_axis, dist));
+-                                        }
+-                                    } else if ideal_pos.is_none()
+-                                        && acceptable_pos.as_ref().is_none_or(|p| dist < p.2)
+-                                    {
+-                                        acceptable_pos = Some((floor_pos, check_axis, dist));
+-                                    }
+-                                }
++                            if full.is_none() && partial.is_none_or(|(_, best)| best > dist) {
++                                partial = Some((floor_pos, dist));
+                             }
+                         }
+-                        y = bottom_y - 1;
+-                    } else {
+-                        y -= 1;
+                     }
+                 }
++                y -= 1;
+             }
+         }
+-
+-        if let Some((pos, result_axis, _)) = ideal_pos {
+-            return Some((pos, result_axis, false));
+-        }
+-        if let Some((pos, result_axis, _)) = acceptable_pos {
+-            return Some((pos, result_axis, false));
++        if let Some((pos, _)) = full.or(partial) {
++            return Some((pos, axis, false));
+         }
+
+         // Vanilla: clamp between max(bottomY, 70) and topYLimit - 9
+@@ -974,3 +961,54 @@ mod tests {
+         );
+     }
+ }
++
++/// Columns of vanilla `BlockPos.spiralAround(center, radius, EAST, SOUTH)`, in its order.
++fn spiral_around(x: i32, z: i32, radius: i32) -> impl Iterator<Item = (i32, i32)> {
++    const STEPS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
++    let legs = 4 * radius;
++    let (mut last_x, mut last_z) = (x, z + 1);
++    let (mut leg, mut leg_size, mut leg_index) = (-1i32, 0i32, 0i32);
++    std::iter::from_fn(move || {
++        let (dx, dz) = STEPS[((leg + 4) % 4) as usize];
++        last_x += dx;
++        last_z += dz;
++        if leg_index >= leg_size {
++            if leg >= legs {
++                return None;
++            }
++            leg += 1;
++            leg_index = 0;
++            leg_size = leg / 2 + 1;
++        }
++        leg_index += 1;
++        Some((last_x, last_z))
++    })
++}
++
++#[cfg(test)]
++mod spiral_tests {
++    #[test]
++    fn spiral_matches_vanilla_order() {
++        let first: Vec<_> = super::spiral_around(0, 0, 16).take(10).collect();
++        assert_eq!(
++            first,
++            [
++                (0, 0),
++                (1, 0),
++                (1, 1),
++                (0, 1),
++                (-1, 1),
++                (-1, 0),
++                (-1, -1),
++                (0, -1),
++                (1, -1),
++                (2, -1)
++            ]
++        );
++        let all: Vec<_> = super::spiral_around(0, 0, 2).collect();
++        assert_eq!(all.len(), 25);
++        assert_eq!(all.last(), Some(&(2, -2)));
++        let unique: std::collections::HashSet<_> = all.iter().collect();
++        assert_eq!(unique.len(), 25);
++    }
++}

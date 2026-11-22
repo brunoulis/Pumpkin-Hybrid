@@ -84,12 +84,16 @@ pub(super) struct ContentPlan {
     pub fabric_mods: Vec<dependencies::Mod>,
     pub terrain: Vec<PathBuf>,
     pub commands: Vec<PathBuf>,
+    /// WorldPortal JAR whose portals the host runs natively.
+    pub world_portal: Option<PathBuf>,
 }
 
 struct InstalledMods {
     known: BTreeMap<&'static str, PathBuf>,
     terrain: Vec<PathBuf>,
     commands: Vec<PathBuf>,
+    /// Pinned JARs the host implements natively, by role.
+    runtimes: BTreeMap<&'static str, PathBuf>,
 }
 
 impl ContentProfile {
@@ -282,6 +286,7 @@ impl ContentProfile {
             known: found,
             terrain,
             commands,
+            ..
         } = self.installed_mods(instance)?;
         if !terrain.is_empty()
             || !commands.is_empty()
@@ -346,6 +351,7 @@ impl ContentProfile {
             known: found,
             terrain,
             commands,
+            ..
         } = self.installed_mods(directory)?;
         if let Some(path) = terrain.first().or_else(|| commands.first()) {
             return Err(format!(
@@ -390,6 +396,7 @@ impl ContentProfile {
             known: mut found,
             terrain,
             commands,
+            runtimes,
         } = self.installed_mods(instance)?;
         let loader = Loader::from_mods(&found);
         if demo && loader != Loader::Fabric {
@@ -438,7 +445,8 @@ impl ContentProfile {
                                 .filter(|path| terrain.binary_search(path).is_err()),
                         )
                         .map(PathBuf::as_path),
-                ),
+                )
+                .chain(runtimes.values().map(PathBuf::as_path)),
         )?;
         Ok(ContentPlan {
             loader,
@@ -454,6 +462,7 @@ impl ContentProfile {
             fabric_mods,
             terrain,
             commands,
+            world_portal: runtimes.get("worldportal").cloned(),
         })
     }
 
@@ -467,9 +476,11 @@ impl ContentProfile {
         let mut noise = NoiseRegistry::default();
         let mut functions = FunctionPack::default();
         let mut noise_dimensions = Vec::new();
+        let mut runtimes = BTreeMap::new();
         for path in jars(instance, "mods")? {
             let hash = checksum(&instance.join(&path))?;
-            if pumpkin_hybrid_compat::worldgen::host_runtime(&hash).is_some() {
+            if let Some(role) = pumpkin_hybrid_compat::worldgen::host_runtime(&hash) {
+                runtimes.insert(role, path.clone());
                 continue;
             }
             let artifact = self
@@ -802,6 +813,7 @@ impl ContentProfile {
             known: found,
             terrain,
             commands,
+            runtimes,
         })
     }
 

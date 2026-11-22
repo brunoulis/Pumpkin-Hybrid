@@ -41,6 +41,7 @@ mod structure_sets;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
 mod timelines;
+mod world_portals;
 
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::block::entities::{
@@ -546,6 +547,11 @@ async fn run() -> Result<()> {
     } else {
         None
     };
+    let world_portal = args.next_if(|arg| arg == "--world-portal").is_some();
+    if world_portal {
+        // The WorldPortal JAR itself only carries Mixins; its behaviour is native.
+        args.next().ok_or(usage)?;
+    }
     let mut terrain_jars = Vec::new();
     while args.next_if(|arg| arg == "--worldgen").is_some() {
         terrain_jars.push(PathBuf::from(args.next().ok_or(usage)?));
@@ -612,6 +618,7 @@ async fn run() -> Result<()> {
     let mut filament_entity_jars = Vec::new();
     let mut filament_item_jars = Vec::new();
     let mut filament_models = BTreeMap::new();
+    let mut world_portal_configs = BTreeMap::new();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -642,6 +649,7 @@ async fn run() -> Result<()> {
             let asset = pattern["asset_id"].as_str().expect("validated asset id");
             trim_assets.insert((jar.clone(), asset.to_owned()));
         }
+        world_portal_configs.extend(worldgen.world_portals);
         if !worldgen.filament_blocks.is_empty() {
             filament_jars.push((jar.clone(), worldgen.filament_blocks));
         }
@@ -820,6 +828,9 @@ async fn run() -> Result<()> {
     }
     if let Some(jar) = &mining_jar {
         mining_portals::register(jar)?;
+    }
+    if world_portal {
+        world_portals::install(std::mem::take(&mut world_portal_configs))?;
     }
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
     let mut filament = filament_blocks::register(filament_jars, &mut entities)?;

@@ -483,6 +483,7 @@ pub async fn run(
             seed_demo(&world, demo);
         }
     }
+    crate::world_portals::open(&app.server)?;
     println!("FABRIC_EXPERIMENT_READY");
     app.start().await;
     Ok(())

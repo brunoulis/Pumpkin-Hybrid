@@ -2640,3 +2640,24 @@ Fabric Loader no ejecuta en un servidor dedicado los puntos de entrada `client`,
 El contrato de inicialización vacía acepta ahora un inicializador estático cuando sus efectos no son observables. Solo puede guardar en campos estáticos de su propia clase constantes, un logger de `LogUtils` o `LoggerFactory`, campos de otras clases cuyo inicializador cumple la misma regla y el proveedor que devuelve el método `Services.load` de la plantilla MultiLoader. Ese método debe coincidir instrucción por instrucción con la plantilla: el primer proveedor de `ServiceLoader`, una excepción si no hay ninguno y una línea de registro de nivel `debug`. El archivo `META-INF/services` debe nombrar un único proveedor público con constructor vacío. Los archivos de servicio cuya interfaz está en el mismo JAR ya no cuentan como código Java fuera del contrato de generación, porque solo los carga el código del JAR que se acaba de verificar.
 
 Con el mismo corpus local de 79 proyectos que ya estaba descargado, los nueve que pasaban siguen pasando y once avanzan una o dos etapas. Amplified Dimension, Desert Dimension y Superflat Dimension 0.0.2 superan su inicializador y se detienen en los datos de WorldPortal y DimensionFixer. Una prueba con el JAR publicado de Desert Dimension acepta la plantilla y rechaza una copia del JAR que declara un segundo proveedor.
+
+## Portales de WorldPortal con Desert Dimension
+
+WorldPortal 0.0.13 decide con Mixins adónde lleva un portal del Nether según los cuatro bloques de las esquinas del marco de obsidiana. Desert Dimension 0.0.2 declara uno con arenisca arriba y roca abajo que lleva a `desertdimension:overworld`. En Fabric 26.3 el registro avisa de que falta `UnifiedMixinConfigPlugin` con la versión de OrenoCommons que elige el Loader, pero los Mixins se aplican igualmente: un cerdo que entra en ese portal del Overworld aparece en el desierto.
+
+Pumpkin no ejecuta el JAR de WorldPortal. El host lo reconoce por su SHA-256 fijado y reproduce su comportamiento de forma nativa con el parche [`fabric-world-portal-hooks`](experiments/fabric-world-portal-hooks.patch):
+
+- Una extensión de portales elige el destino cuando empieza el viaje. Si las esquinas coinciden con una configuración de `worldportal/portal/`, el destino es el suyo. Si el portal está en el destino de esa configuración y tiene un enlace de vuelta, el destino es la dimensión de origen. Un portal sin configuración solo funciona en el Overworld y el Nether, como en la referencia.
+- El fuego enciende portales en cualquier dimensión mientras exista una configuración vertical, como `BaseFireBlockLMixin`.
+- En el destino solo se reutiliza un portal con las mismas cuatro esquinas. Un portal nuevo recibe esas esquinas. Un viaje vanilla no reutiliza un portal que coincida con una configuración.
+- `worldportal:portals` se guarda en `data/worldportal/portals.dat` de cada dimensión con el mismo formato NBT. `config/worldportal-common.toml` se escribe con los mismos bytes que en Fabric.
+
+El ensayo también encontró tres diferencias de Pumpkin con vanilla, que el mismo parche corrige:
+
+- Las entidades que no son jugadores no cambiaban de dimensión: el teletransporte movía la posición dentro del mundo de origen. Ahora se crea una copia con los mismos datos y UUID en el mundo de destino y se descarta la original, como `Entity.teleportCrossDimension`.
+- La búsqueda de sitio para un portal nuevo recorría un cuadrado de 65×65 en los dos ejes. Ahora sigue `PortalForcer.createPortal`: la espiral `BlockPos.spiralAround` de radio 16, el eje del portal de entrada, la regla de profundidad del hueco y la primera posición a la menor distancia.
+- Falta el ticket `portal` de 300 ticks y radio 3 que vanilla coloca en la salida. Sin él los chunks de la salida se descargaban en cuanto llegaba la entidad.
+
+En una instancia con Desert Dimension, WorldPortal y DimensionFixer publicados, Fabric y Pumpkin coincidieron en 43 de las 45 respuestas del ensayo, en frío y al reabrir con el módulo AOT reutilizado. El portal se encendió, el cerdo llegó al desierto, la salida se construyó en las mismas coordenadas (de 2,64,0 a 3,66,0, eje X) con las mismas esquinas, y un segundo cerdo volvió al Overworld por ella. Las dos respuestas restantes son mensajes de la espera de `forceload` y de `save-all`. Los cuatro archivos `portals.dat` coincidieron en contenido, y `worldportal-common.toml` byte a byte.
+
+Faltan el modo horizontal de WorldPortal y el comportamiento de DimensionFixer: los alias de dimensión en predicados y avances, el radio de búsqueda, `is_flat` y su archivo de configuración. Cuando varias configuraciones coinciden, Pumpkin elige la primera por ID y Fabric una al azar con un orden que cambia en cada ejecución.

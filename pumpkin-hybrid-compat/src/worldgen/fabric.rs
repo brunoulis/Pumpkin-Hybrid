@@ -923,6 +923,11 @@ pub struct FabricWorldgen {
     pub damage_type_tags: Vec<TagDefinition>,
     pub dialogs: BTreeMap<String, FabricDialog>,
     pub trim_patterns: BTreeMap<String, Value>,
+    /// WorldPortal configs from `worldportal/portal/`, keyed `<namespace>:<path>` like the mod.
+    pub world_portals: BTreeMap<String, Value>,
+    /// DimensionFixer data from `dimensionfixer/alias/` and `dimensionfixer/tweak/`.
+    pub dimension_aliases: BTreeMap<String, Value>,
+    pub dimension_tweaks: BTreeMap<String, Value>,
     /// Filament block definitions by resource path, the order Filament registers them in.
     pub filament_blocks: BTreeMap<String, FilamentBlock>,
     pub filament_entities: BTreeMap<String, FilamentEntity>,
@@ -1524,6 +1529,20 @@ pub(crate) fn read_fabric_worldgen(
                     read_json(archive, &physical)?
                 };
                 registry.insert(id, value);
+                continue 'entries;
+            }
+        }
+        for (prefix, target) in [
+            ("worldportal/portal/", &mut result.world_portals),
+            ("dimensionfixer/alias/", &mut result.dimension_aliases),
+            ("dimensionfixer/tweak/", &mut result.dimension_tweaks),
+        ] {
+            if let Some((namespace, key)) = worldgen_resource_name(&name, prefix) {
+                let value: Value = read_json(archive, &physical)?;
+                if !value.is_object() {
+                    return Err(format!("{physical}: se esperaba un objeto JSON").into());
+                }
+                target.insert(format!("{namespace}:{key}"), value);
                 continue 'entries;
             }
         }

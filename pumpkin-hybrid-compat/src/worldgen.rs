@@ -81,6 +81,10 @@ fn host_runtimes_match_only_their_pinned_jars() {
     assert_eq!(host_runtime(polymer), Some("polymer"));
     let aria = "c12698cecc587174dd42481840e9361d5882cb505f38112eee62818eed1ef222";
     assert_eq!(host_runtime(aria), None);
+    let worldportal = "5d1a1f919931db388d28315ff3c9905df1f80492d68d89ffff50c97dfc78b070";
+    assert_eq!(host_runtime(worldportal), Some("worldportal"));
+    let desert = "ce96c0cf2a981394e68a1b6e87f0ec75564a806e6f1320855cc83d6b12eea3ff";
+    assert_eq!(host_runtime(desert), None);
 }
 
 /// Pinned runtime libraries whose server behaviour the host reimplements.
@@ -92,7 +96,12 @@ pub fn host_runtime(hash: &str) -> Option<&'static str> {
             let mut fields = line.split_whitespace();
             Some((fields.next()?, fields.nth(1)?))
         })
-        .find(|&(role, pinned)| matches!(role, "filament" | "polymer") && pinned == hash)
+        .find(|&(role, pinned)| {
+            matches!(
+                role,
+                "filament" | "polymer" | "worldportal" | "dimensionfixer"
+            ) && pinned == hash
+        })
         .map(|(role, _)| role)
 }
 

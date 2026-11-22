@@ -243,6 +243,9 @@ fn execute() -> Result<()> {
             if let Some(mining) = plan.mining {
                 process.arg("--mining-dimensions").arg(mining);
             }
+            if let Some(jar) = &plan.world_portal {
+                process.arg("--world-portal").arg(jar);
+            }
             for jar in &plan.terrain {
                 process.arg("--worldgen").arg(jar);
             }

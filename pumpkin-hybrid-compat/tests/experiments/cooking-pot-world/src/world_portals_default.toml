@@ -1,0 +1,19 @@
+
+[portals]
+
+	[portals."worldportal:default"]
+		mode = "worldportal:default"
+		frame_bottom_right = "minecraft:iron_block"
+		frame_top_right = "minecraft:gold_block"
+		destination = "worldportal:dimension"
+		frame_bottom_left = "minecraft:gold_block"
+		frame_top_left = "minecraft:iron_block"
+
+	[portals."worldportal:horizontal"]
+		mode = "worldportal:default"
+		frame_bottom_right = "minecraft:iron_block"
+		frame_top_right = "minecraft:gold_block"
+		destination = "worldportal:dimension"
+		frame_bottom_left = "minecraft:gold_block"
+		frame_top_left = "minecraft:iron_block"
+
