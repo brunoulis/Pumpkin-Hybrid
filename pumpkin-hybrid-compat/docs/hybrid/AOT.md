@@ -2672,4 +2672,15 @@ Superflat Dimension sacó a la luz otras tres diferencias de Pumpkin con vanilla
 - `getHeight` devuelve el primer bloque libre sobre el último que bloquea el movimiento, uno más que el mapa de alturas de Pumpkin.
 - Vanilla lee el fondo del mundo como altura de una columna cuyo chunk no está cargado, y la búsqueda carga los chunks al leer sus bloques. Así la primera columna de cada chunk nuevo nunca alberga el portal. Pumpkin cargaba antes los chunks de alrededor. Ahora la búsqueda anota qué chunks estaban cargados y cuáles va leyendo. Un viaje vanilla del Overworld a un Nether plano construyó la salida en las mismas coordenadas que Fabric, y antes quedaba un bloque al oeste.
 
-Faltan el modo horizontal de WorldPortal y estas partes de DimensionFixer: los activadores de avance adicionales, el radio de búsqueda, `is_flat`, las pasarelas del End y los mapas. Cuando varias configuraciones de WorldPortal coinciden, Pumpkin elige la primera por ID y Fabric una al azar con un orden que cambia en cada ejecución.
+### Portales horizontales de WorldPortal
+
+Los tres JAR declaran también una configuración `worldportal:horizontal`: un anillo de obsidiana en el suelo con las mismas esquinas, que el fuego llena de bloques de portal del End. El parche [`fabric-world-portal-horizontal`](experiments/fabric-world-portal-horizontal.patch) añade a la extensión de portales el encendido del anillo, el viaje desde un portal del End rodeado de obsidiana como si fuera del Nether, su rotura cuando el anillo se abre y la búsqueda de salidas horizontales ya registradas. Esta última reproduce el error de WorldPortal que usa coordenadas de bloque como coordenadas de chunk, así que solo encuentra portales cerca del origen. Un portal del End de una fortaleza sigue el camino vanilla.
+
+En una instancia con Desert Dimension, Fabric y Pumpkin coincidieron en 29 de 31 respuestas. El anillo de 2×3 se encendió, el cerdo llegó al desierto sobre una salida horizontal en las mismas coordenadas (de 2,64,0 a 3,64,2) con las mismas esquinas, y un segundo cerdo volvió al Overworld por el portal de partida. Los archivos `portals.dat` coincidieron.
+
+El ensayo encontró dos diferencias más con vanilla, corregidas en Pumpkin:
+
+- `LivingEntity.getRelativePortalPosition` anula la profundidad de la posición relativa, así que una entidad viva sale siempre por el centro del portal. Pumpkin la conservaba. Con entradas en z=1,5, 2,0 y 2,8, Fabric dejó el cerdo en z=0,5, y Pumpkin ahora también.
+- `/data get` mostraba los `float` y `double` con el formato de Rust (`64d`). El parche [`vanilla-snbt-number-format`](experiments/vanilla-snbt-number-format.patch) usa el de `String.valueOf` de Java (`64.0d`, `1.0E7`), que es el que muestra vanilla.
+
+Faltan estas partes de DimensionFixer: los activadores de avance adicionales, el radio de búsqueda, `is_flat`, las pasarelas del End y los mapas. Cuando varias configuraciones de WorldPortal coinciden, Pumpkin elige la primera por ID y Fabric una al azar con un orden que cambia en cada ejecución.

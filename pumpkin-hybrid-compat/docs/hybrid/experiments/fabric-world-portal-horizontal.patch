@@ -1,0 +1,330 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/end_portal.rs b/crates/pumpkin-core/src/block/blocks/end_portal.rs
+--- a/crates/pumpkin-core/src/block/blocks/end_portal.rs
++++ b/crates/pumpkin-core/src/block/blocks/end_portal.rs
+@@ -2,6 +2,7 @@ use std::sync::Arc;
+
+ use crate::block::BlockBehaviour;
+ use crate::block::GetInsideCollisionShapeArgs;
++use crate::block::GetStateForNeighborUpdateArgs;
+ use crate::block::OnEntityCollisionArgs;
+ use crate::block::PlacedArgs;
+ use crate::block::entities::end_portal::EndPortalBlockEntity;
+@@ -19,6 +20,15 @@ impl BlockBehaviour for EndPortalBlock {
+     }
+
+     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
++        // WorldPortal floor portals use end portal blocks inside an obsidian ring.
++        if crate::world::portal::extension::get()
++            .is_some_and(|extension| extension.floor_portal(args.world, *args.position))
++        {
++            args.entity
++                .get_entity()
++                .try_use_floor_portal(args.world.clone(), *args.position);
++            return;
++        }
+         let target_world =
+             if args.world.dimension.minecraft_name == Dimension::THE_END.minecraft_name {
+                 args.server.get_world_from_dimension(&Dimension::OVERWORLD)
+@@ -33,6 +43,18 @@ impl BlockBehaviour for EndPortalBlock {
+             .try_use_portal(target_world, *args.position);
+     }
+
++    fn get_state_for_neighbor_update(
++        &self,
++        args: GetStateForNeighborUpdateArgs<'_>,
++    ) -> pumpkin_data::BlockStateId {
++        if crate::world::portal::extension::get()
++            .is_some_and(|extension| extension.floor_portal_updated(args.world, *args.position))
++        {
++            return pumpkin_data::Block::AIR.default_state.id;
++        }
++        args.state_id
++    }
++
+     fn placed(&self, args: PlacedArgs<'_>) {
+         let nbt = EndPortalBlockEntity::create_nbt(*args.position);
+         args.world.add_block_entity_nbt(*args.position, &nbt);
+diff --git a/crates/pumpkin-core/src/block/blocks/fire/fire.rs b/crates/pumpkin-core/src/block/blocks/fire/fire.rs
+--- a/crates/pumpkin-core/src/block/blocks/fire/fire.rs
++++ b/crates/pumpkin-core/src/block/blocks/fire/fire.rs
+@@ -186,6 +186,13 @@ impl BlockBehaviour for FireBlock {
+             portal.create(args.world);
+             return;
+         }
++        // shortcut: returns before vanilla's survival check, which only matters for fire that
++        // cannot stay on the floor's block; check it when floors of non-solid blocks matter.
++        if crate::world::portal::extension::get()
++            .is_some_and(|extension| extension.lights_floor(args.world, *args.position))
++        {
++            return;
++        }
+
+         args.world.schedule_block_tick(
+             args.block,
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -3733,6 +3733,7 @@ impl Entity {
+                 let dest_world_opt = portal_processor.destination_world.clone();
+                 let src_portal = portal_processor.source_portal.clone();
+                 let route = portal_processor.route.clone();
++                let floor_source = portal_processor.floor_source;
+                 let entity_id = self.entity_id;
+                 let yaw = self.yaw.load();
+
+@@ -3748,6 +3749,7 @@ impl Entity {
+                                 entity_arc.as_ref(),
+                                 src_portal.as_ref(),
+                                 route.as_ref(),
++                                floor_source,
+                             )
+                             .await;
+
+@@ -3818,6 +3820,16 @@ impl Entity {
+     }
+
+     pub fn try_use_portal(&self, portal_world: Arc<World>, pos: BlockPos) {
++        self.use_portal(portal_world, pos, false);
++    }
++
++    /// Uses a floor portal of a [`crate::world::portal::extension::PortalExtension`]: an end
++    /// portal block that travels like a nether portal, as WorldPortal's horizontal mode does.
++    pub fn try_use_floor_portal(&self, portal_world: Arc<World>, pos: BlockPos) {
++        self.use_portal(portal_world, pos, true);
++    }
++
++    fn use_portal(&self, portal_world: Arc<World>, pos: BlockPos, floor: bool) {
+         let mut portal_event =
+             crate::plugin::api::events::entity::entity_portal::EntityPortalEvent::new(
+                 self.entity_id,
+@@ -3859,8 +3871,9 @@ impl Entity {
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+         let world = self.world.load();
+         if manager.is_none() {
+-            let portal_type = if portal_world.dimension == Dimension::THE_END
+-                || self.world.load().dimension == Dimension::THE_END
++            let portal_type = if !floor
++                && (portal_world.dimension == Dimension::THE_END
++                    || self.world.load().dimension == Dimension::THE_END)
+             {
+                 PortalType::End
+             } else {
+@@ -3869,8 +3882,10 @@ impl Entity {
+
+             let mut portal_world = portal_world;
+             let mut route = None;
++            let entry_block = world.get_block(&pos);
+             if portal_type == PortalType::Nether
+-                && world.get_block(&pos) == &pumpkin_data::Block::NETHER_PORTAL
++                && (entry_block == &pumpkin_data::Block::NETHER_PORTAL
++                    || floor && entry_block == &pumpkin_data::Block::END_PORTAL)
+                 && let Some(extension) = crate::world::portal::extension::get()
+             {
+                 match extension.route(&world, pos) {
+@@ -3911,6 +3926,18 @@ impl Entity {
+                     height: portal.height(),
+                 });
+             }
++            if floor {
++                // The floor rectangle along X and Z; WorldPortal measures entities on it.
++                let (lower_corner, width, height) =
++                    crate::world::portal::floor_rectangle(&world, pos);
++                new_manager.set_source_portal(SourcePortalInfo {
++                    lower_corner,
++                    axis: pumpkin_data::block_properties::HorizontalAxis::X,
++                    width,
++                    height,
++                });
++                new_manager.floor_source = true;
++            }
+
+             *manager = Some(new_manager);
+         } else if let Some(manager) = manager.as_mut() {
+diff --git a/crates/pumpkin-core/src/world/portal/extension.rs b/crates/pumpkin-core/src/world/portal/extension.rs
+--- a/crates/pumpkin-core/src/world/portal/extension.rs
++++ b/crates/pumpkin-core/src/world/portal/extension.rs
+@@ -40,13 +40,16 @@ pub trait PortalExtension: Send + Sync {
+         width: u32,
+         height: u32,
+     ) -> bool;
+-    /// Runs after a new exit portal frame was built.
++    /// Runs after a new exit portal site was chosen. For a vertical portal the engine has built
++    /// the frame; for a floor portal the extension builds it. `fallback` marks a site that
++    /// needed the vanilla platform.
+     fn exit_built(
+         &self,
+         world: &Arc<World>,
+         route: Option<&PortalRoute>,
+         lower_corner: BlockPos,
+         axis: HorizontalAxis,
++        fallback: bool,
+     );
+     /// Runs once the exit position of a trip is known.
+     fn arrived(
+@@ -58,6 +61,23 @@ pub trait PortalExtension: Send + Sync {
+     );
+     /// A nether portal block became air through a shape update.
+     fn portal_broken(&self, world: &World, position: BlockPos);
++    /// Fire placed where no nether portal formed; returns whether it lit a floor portal.
++    fn lights_floor(&self, world: &Arc<World>, fire: BlockPos) -> bool;
++    /// Whether the end portal block at `position` belongs to a floor portal of the extension.
++    fn floor_portal(&self, world: &World, position: BlockPos) -> bool;
++    /// A neighbour of an end portal block changed; returns whether the block turns into air.
++    fn floor_portal_updated(&self, world: &World, position: BlockPos) -> bool;
++    /// Whether a route leads to and from floor portals.
++    fn floor_route(&self, route: Option<&PortalRoute>) -> bool;
++    /// An existing floor portal to use as the exit of a floor route: lower corner, size along X
++    /// and size along Z.
++    fn floor_exit(
++        &self,
++        world: &World,
++        route: Option<&PortalRoute>,
++        target: BlockPos,
++        radius: i32,
++    ) -> Option<(BlockPos, u32, u32)>;
+ }
+
+ static EXTENSION: OnceLock<Box<dyn PortalExtension>> = OnceLock::new();
+diff --git a/crates/pumpkin-core/src/world/portal/mod.rs b/crates/pumpkin-core/src/world/portal/mod.rs
+--- a/crates/pumpkin-core/src/world/portal/mod.rs
++++ b/crates/pumpkin-core/src/world/portal/mod.rs
+@@ -77,6 +77,7 @@ impl PortalType {
+         caller: &dyn crate::entity::EntityBase,
+         source_portal: Option<&SourcePortalInfo>,
+         route: Option<&extension::PortalRoute>,
++        floor_source: bool,
+     ) -> Option<TeleportTransition> {
+         match self {
+             Self::End => {
+@@ -199,23 +200,42 @@ impl PortalType {
+                 let source_portal_axis = source_portal.map_or(HorizontalAxis::X, |p| p.axis);
+
+                 let extension = extension::get();
+-                let mut exit_portal = NetherPortal::search_for_portal_where(
+-                    &dest_world,
+-                    approximate_exit_pos,
+-                    |portal| {
+-                        extension.is_none_or(|extension| {
+-                            extension.accepts_exit(
+-                                &dest_world,
+-                                route,
+-                                portal.lower_corner,
+-                                portal.axis,
+-                                portal.width,
+-                                portal.height,
+-                            )
++                let floor_route = extension.is_some_and(|extension| extension.floor_route(route));
++                let mut exit_portal = if floor_route {
++                    let radius = if dest_world.dimension.has_ceiling {
++                        16
++                    } else {
++                        128
++                    };
++                    extension
++                        .and_then(|extension| {
++                            extension.floor_exit(&dest_world, route, approximate_exit_pos, radius)
+                         })
+-                    },
+-                )
+-                .await;
++                        .map(|(lower_corner, width, height)| PortalSearchResult {
++                            lower_corner,
++                            axis: HorizontalAxis::X,
++                            width,
++                            height,
++                        })
++                } else {
++                    NetherPortal::search_for_portal_where(
++                        &dest_world,
++                        approximate_exit_pos,
++                        |portal| {
++                            extension.is_none_or(|extension| {
++                                extension.accepts_exit(
++                                    &dest_world,
++                                    route,
++                                    portal.lower_corner,
++                                    portal.axis,
++                                    portal.width,
++                                    portal.height,
++                                )
++                            })
++                        },
++                    )
++                    .await
++                };
+                 let found_exit = exit_portal.as_ref().map(|portal| portal.lower_corner);
+
+                 if exit_portal.is_none() {
+@@ -240,9 +260,16 @@ impl PortalType {
+                         source_portal_axis,
+                         loaded,
+                     ) {
+-                        NetherPortal::build_portal_frame(&dest_world, build_pos, axis, is_fallback);
++                        if !floor_route {
++                            NetherPortal::build_portal_frame(
++                                &dest_world,
++                                build_pos,
++                                axis,
++                                is_fallback,
++                            );
++                        }
+                         if let Some(extension) = extension {
+-                            extension.exit_built(&dest_world, route, build_pos, axis);
++                            extension.exit_built(&dest_world, route, build_pos, axis, is_fallback);
+                         }
+                         exit_portal = Some(PortalSearchResult {
+                             lower_corner: build_pos,
+@@ -266,7 +293,16 @@ impl PortalType {
+                                     width: source.width,
+                                     height: source.height,
+                                 };
+-                                source_result.entity_pos_in_portal(pos, &dimensions)
++                                let relative = source_result.entity_pos_in_portal(pos, &dimensions);
++                                // WorldPortal drops the height of a floor portal's relative position.
++                                let up = if floor_source { 0.0 } else { relative.y };
++                                // Vanilla `LivingEntity.resetForwardDirectionOfRelativePortalPosition`.
++                                let forward = if caller.get_living_entity().is_some() {
++                                    0.0
++                                } else {
++                                    relative.z
++                                };
++                                Vector3::new(relative.x, up, forward)
+                             },
+                         );
+                         let target_pos =
+@@ -319,6 +355,27 @@ pub struct PortalProcessor {
+     pub source_portal: Option<SourcePortalInfo>,
+     /// The route a [`extension::PortalExtension`] chose when the trip started.
+     pub route: Option<extension::PortalRoute>,
++    /// The trip started on a floor portal, whose source rectangle lies along X and Z.
++    pub floor_source: bool,
++}
++
++/// The rectangle of identical end portal blocks around `pos` along X and Z, at most 21 wide:
++/// lower corner, size along X and size along Z.
++#[must_use]
++pub fn floor_rectangle(world: &World, pos: BlockPos) -> (BlockPos, u32, u32) {
++    let state = world.get_block_state_id(&pos);
++    let same = |x: i32, z: i32| world.get_block_state_id(&BlockPos::new(x, pos.0.y, z)) == state;
++    let reach = |dx: i32, dz: i32| {
++        (1..21)
++            .take_while(|step| same(pos.0.x + dx * step, pos.0.z + dz * step))
++            .count() as i32
++    };
++    let (west, east, north, south) = (reach(-1, 0), reach(1, 0), reach(0, -1), reach(0, 1));
++    (
++        BlockPos::new(pos.0.x - west, pos.0.y, pos.0.z - north),
++        (west + east + 1) as u32,
++        (north + south + 1) as u32,
++    )
+ }
+
+ impl PortalProcessor {
+@@ -335,6 +392,7 @@ impl PortalProcessor {
+             destination_world,
+             source_portal: None,
+             route: None,
++            floor_source: false,
+         }
+     }
+
