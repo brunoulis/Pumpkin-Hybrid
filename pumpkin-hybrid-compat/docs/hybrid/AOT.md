@@ -1383,6 +1383,14 @@ La prueba usó tres dimensiones cuya `final_density` es cada una de esas referen
 
 Con este cambio, `backrooms_default` supera las densidades. El host se detiene en su regla de materiales, cuya condición `biome_is` usa la etiqueta `#backrooms:void`.
 
+### Etiquetas de biomas en reglas de materiales
+
+En 26.3, la condición `minecraft:biome` admite en `biome_is` un bioma, una lista o una etiqueta `#namespace:nombre`. El lector solo admitía biomas sueltos. Ahora conserva la etiqueta y el host la expande con los miembros vanilla y los que añaden los mods instalados.
+
+La prueba usó el ruido `minecraft:nether/base_3d_noise` y el bioma fijo `minecraft:the_void`, con semilla 20261119. Una regla probaba primero una etiqueta del mod con `minecraft:plains` y después otra con `minecraft:the_void`. La otra regla probaba la etiqueta vanilla `#minecraft:is_end` y después una lista. Fabric y Pumpkin colocaron oro en las mismas 4.744 posiciones del chunk (1, 1), en las dos reglas. Los resultados se repitieron al reiniciar Fabric y al reabrir Pumpkin con SimpleJoinMessages en caché y sin JVM.
+
+Con este cambio, `backrooms_default` y `level_8` se compilan. El host se detiene en `backrooms:level_7`, cuyo rango vertical queda fuera del contrato del perfil.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.

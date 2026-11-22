@@ -16,9 +16,7 @@ use pumpkin_hybrid_compat::{
         SurfaceType,
     },
 };
-use pumpkin_util::{
-    math::vertical_surface_type::VerticalSurfaceType,
-};
+use pumpkin_util::math::vertical_surface_type::VerticalSurfaceType;
 use pumpkin_world::generation::generator::SurfaceRules;
 use std::collections::BTreeMap;
 
@@ -147,6 +145,10 @@ fn lower_rule(
     })
 }
 
+fn biome(id: &str) -> Result<&'static pumpkin_data::biome::Biome> {
+    biome_registry::by_name(id).ok_or_else(|| format!("bioma de material desconocido {id}").into())
+}
+
 fn lower_condition(
     condition: Condition,
     parameters: &BTreeMap<&str, DoublePerlinNoiseParameters>,
@@ -171,9 +173,17 @@ fn lower_condition(
         Condition::Biome { biome_is } => MaterialCondition::Biome(BiomeMaterialCondition {
             biome_is: biome_is
                 .iter()
-                .map(|id| {
-                    biome_registry::by_name(id)
-                        .ok_or_else(|| format!("bioma de material desconocido {id}").into())
+                .flat_map(|id| match id.strip_prefix('#') {
+                    // A tag expands to its members, vanilla and mod additions alike.
+                    Some(tag) => pumpkin_data::tag::get_tag_values(
+                        pumpkin_data::tag::RegistryKey::WorldgenBiome,
+                        tag,
+                    )
+                    .map_or_else(
+                        || vec![Err(format!("etiqueta de biomas desconocida {id}").into())],
+                        |names| names.iter().map(|name| biome(name)).collect(),
+                    ),
+                    None => vec![biome(id)],
                 })
                 .collect::<Result<Vec<_>>>()?
                 .leak(),

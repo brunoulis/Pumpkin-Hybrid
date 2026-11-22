@@ -406,7 +406,10 @@ impl MaterialRegistry {
             }
             MaterialCondition::Biome { biome_is } => {
                 for id in biome_is {
-                    *id = resource_id(id)?;
+                    *id = match id.strip_prefix('#') {
+                        Some(tag) => format!("#{}", resource_id(tag)?),
+                        None => resource_id(id)?,
+                    };
                 }
             }
             MaterialCondition::NoiseThreshold {
@@ -561,6 +564,10 @@ mod tests {
         assert!(matches!(
             catalog.condition(&json!({"type":"minecraft:biome","biome_is":"plains"}), &parameters).unwrap(),
             MaterialCondition::Biome { biome_is } if biome_is == ["minecraft:plains"]
+        ));
+        assert!(matches!(
+            catalog.condition(&json!({"type":"minecraft:biome","biome_is":"#void"}), &parameters).unwrap(),
+            MaterialCondition::Biome { biome_is } if biome_is == ["#minecraft:void"]
         ));
     }
 
