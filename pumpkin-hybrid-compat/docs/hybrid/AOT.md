@@ -1309,6 +1309,12 @@ El host usa el generador `blob_foliage_placer` de Pumpkin para los árboles decl
 
 Se copiaron intactas la configuración y la colocación de `backrooms:the_torment_tree` de Aria Backrooms 1.1.0 a una dimensión de piedra y se generó un control sin el árbol. Al comparar los 18 chunks centrales con semilla 881, Fabric y Pumpkin coincidieron en las ubicaciones de 452 troncos de roble pálido y 90 bloques de tierra. Tras reabrir con SimpleJoinMessages en caché y sin JVM, Pumpkin conservó esos bloques. En la comparación con Fabric, 1.970 hojas diferían en su estado `distance` y una posición tenía una hoja en Fabric y aire en Pumpkin. En el propio guardado de Pumpkin, 632 estados cambiaron entre ambos arranques, incluida esa posición.
 
+#### Estado `distance` de las hojas con los ticks detenidos
+
+Se repitió la comparación del árbol de The Torment con la configuración y la colocación intactas de Aria. El terreno fue el ruido sólido de `backrooms_default`, que coincide entre ambos servidores, y se usaron 36 chunks. Ambos servidores ejecutaron `tick freeze` antes de cargar los chunks, así que ningún tick programado cambió las hojas. Fabric y Pumpkin colocaron los 17.381 troncos y hojas en las mismas posiciones. Coincidió el estado de todas las hojas salvo 200.
+
+El guardado de 26.3 omite las propiedades con su valor por defecto, así que una hoja sin `distance` en la paleta tiene `distance` 7. Dos ejecuciones de Fabric con la misma semilla difirieron entre sí en 52 hojas, la mitad en bordes de chunk, porque el resultado depende del orden en que se decoran los chunks vecinos. 189 hojas difieren de Pumpkin en las dos ejecuciones de Fabric. Esa parte, y no el cálculo de una sola copa, es la diferencia que queda en el follaje.
+
 ### Búsqueda de emplazamiento sin obstrucciones durante la generación
 
 El lector admite `minecraft:unobstructed` con el desplazamiento opcional y lo conecta al predicado de generación de Pumpkin. Durante la generación de chunks, Java 26.3 evalúa `isUnobstructed` con el comportamiento predeterminado de `WorldGenRegion`, que permite continuar la búsqueda. La comparación cubre esa fase de generación.
