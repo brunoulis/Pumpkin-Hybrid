@@ -1605,6 +1605,10 @@ Pumpkin repitió los cuatro viajes y conservó el jugador en `level_2` al reabri
 
 Tras corregir los límites de altura de las piezas jigsaw, descritos más abajo, la llegada a `level_0` y a `level_2` coincide con Fabric en posición y en los bloques que la rodean. El objeto del botín de regreso es aleatorio en ambos servidores, y el cliente de Fabric no cae en chunks que aún no ha recibido. El cliente se conectó con la aceptación del paquete de recursos ya configurada en `servers.dat`.
 
+### Tipos visibles e ítems de Aria con un cliente
+
+Con el mismo cliente, en `level_0`, se invocaron sin IA `backrooms:strangespider`, `backrooms:human`, `backrooms:skin_stealer` y `backrooms:duller`. En Fabric y en Pumpkin el cliente mostró las mismas entidades vanilla, `cave_spider`, dos `mannequin` y `wither_skeleton`, y siguió conectado. Usar `backrooms:xenon_marble` lo gastó en ambos servidores. Usar `backrooms:laptop` abrió en ambos el diálogo `backrooms:wiki`, que el cliente mostró como `MultiButtonDialogScreen`, y subió la cordura. La subida medida fue de 219 y 162 puntos, porque las funciones de tick de Aria la reducen entre ambas lecturas. La bola de fuego de `backrooms:firesalt` no se comprobó.
+
 ### Orden de las estructuras que se solapan en un chunk
 
 Vanilla guarda en cada chunk las referencias de una estructura en un `LongOpenHashSet` de fastutil. `createReferences` añade los chunks de origen recorriendo x y, dentro, z. `applyBiomeDecoration` coloca los orígenes en el orden en que recorre ese conjunto, así que un origen posterior sobrescribe a uno anterior. Pumpkin colocaba primero el origen del propio chunk y después los demás por regiones de colocación. Un parche del motor reproduce la tabla de fastutil, con su mezcla, su sondeo lineal, su crecimiento y su recorrido, y coloca los orígenes en ese orden. Tres ensayos con radios de 1, 2 y 8 chunks dieron el mismo orden que fastutil 8.5.18. Las 317 pruebas de `pumpkin-world` siguen pasando. [Parche del host aislado](experiments/vanilla-structure-reference-order.patch)
