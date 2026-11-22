@@ -2,15 +2,15 @@
 
 Cada hito se verifica y queda en un commit de `feature/compat-runtime`. El compilador, el runtime y sus adaptadores se desarrollan en este crate independiente. Pumpkin conserva la simulación y el estado del mundo.
 
-## Estado al cierre del 21 de noviembre de 2026
+## Estado al cierre del 22 de noviembre de 2026
 
 Los porcentajes cuentan hitos verificados con el mismo peso y se redondean al entero más próximo. Cada fila de la tabla cuenta como un hito. El trabajo parcial cuenta como pendiente. La lista sirve para seguir las entregas del proyecto. La cobertura de cada JAR se consulta en la [matriz de compatibilidad](COMPATIBILITY.md).
 
 | Alcance | Progreso verificable | Criterio |
 | --- | --- | --- |
 | Mínimo del piloto Fabric 26.3 | **100 % (5 de 5)** | Filas de la 3 a la 7, con JAR publicados, acciones comprobadas y reinicio. |
-| Hoja de ruta del servidor híbrido | **54 % (7 de 13)** | Filas de la 1 a la 13. |
-| Aria Backrooms en Pumpkin | **25 % (2 de 8)** | Referencia Fabric con JAR íntegro y análisis de sus 275 archivos de avances y 659 criterios. Los seis hitos de ejecución del mod se detallan debajo. |
+| Hoja de ruta del servidor híbrido | **62 % (8 de 13)** | Filas de la 1 a la 13. |
+| Aria Backrooms en Pumpkin | **100 % (8 de 8)** | Referencia Fabric con JAR íntegro y análisis de sus 275 archivos de avances y 659 criterios. Los seis hitos de ejecución del mod se detallan debajo. |
 
 | Hito | Estado y evidencia |
 | --- | --- |
@@ -21,14 +21,14 @@ Los porcentajes cuentan hitos verificados con el mismo peso y se redondean al en
 | 5. Mod que añade dimensiones | Verificado para entrada y guardado de The Dreaming Realm desde su JAR publicado. [Prueba](AOT.md#entrada-a-dreaming-desde-una-cama) |
 | 6. Mod que cambia bloques vanilla | Verificado para Bedrock to Obsidian en el Overworld y el Nether. [Prueba](AOT.md#bedrock-to-obsidian-desde-el-jar-publicado) |
 | 7. Instalación desde una carpeta vacía | Verificado en Linux x86-64. Se instalaron mods y plugins, se conectó un cliente y se restauró la partida con caché caliente. [Prueba](AOT.md#instalación-desde-el-paquete-linux) |
-| 8. Aria Backrooms íntegro en Pumpkin | Pendiente. Lectura del resto de recursos, registros de Filament, arranque, partida y comparación con Fabric. |
+| 8. Aria Backrooms íntegro en Pumpkin | Verificado. La instancia con Filament, Polymer y Fabric API arranca sin JVM y un cliente Java hace en Pumpkin los viajes, los ítems, los avances, el combate y el coste de reparación como en Fabric. [Viajes](AOT.md#viajes-de-aria-con-un-cliente-real) · [Avances y combate](AOT.md#avances-y-combate-de-aria-con-un-cliente) · [Rendimiento](PERFORMANCE.md#instancia-íntegra-de-aria-con-un-jugador) |
 | 9. Compilador y contratos de ejecución generales | Pendiente. Ampliar despacho, inicialización de clases, objetos, excepciones, bibliotecas, sincronización, reflexión, carga dinámica y transformaciones Mixin. Extender el corpus con JAR ajenos al perfil de demostración e invalidar la caché por dependencias, mappings, ABI y opciones. |
 | 10. Cobertura de los cargadores | Pendiente. Ampliar Fabric y llevar los pilotos de Forge y NeoForge a más mods, con sus dependencias, eventos y registros. El perfil selecciona un cargador de mods por instancia. |
 | 11. Cobertura de plugins Java | Pendiente. Extender Bukkit, Spigot y Paper por versión y API. Verificar ciclos de vida, comandos, permisos, eventos y persistencia con los perfiles de mods. |
 | 12. Rendimiento del producto | Pendiente. Hay mediciones del piloto. Faltan comparaciones reproducibles de memoria, CPU, MSPT y percentiles con más jugadores y perfiles equivalentes, junto al coste de compilación y de la caché. [Mediciones](PERFORMANCE.md) |
 | 13. Actualización y publicación | Pendiente. Verificar la serie de parches con una actualización de Pumpkin, automatizar las pruebas y publicación del paquete en CI y publicar la rama. El remoto HTTPS requiere credenciales. |
 
-El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorrido específico de Aria Backrooms. Los avances parciales que siguen mantienen los porcentajes en 54 % y 25 %.
+El piloto y el recorrido de Aria Backrooms están cerrados. Quedan cinco hitos de la hoja de ruta, del 9 al 13.
 
 ### Avances parciales de Aria Backrooms
 
@@ -77,9 +77,9 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 
 ### Hitos de Aria Backrooms pendientes
 
-1. Incorporar los demás contratos de recursos que señale el inventario al comprobar el JAR íntegro. Los avances, daños, diálogos, modificadores de ítem y predicados ya se han comprobado por separado.
-2. Registrar las decoraciones de Filament y sus ítems. Completar las propiedades físicas de los bloques y el paquete de recursos. Extender los comandos de proximidad a las decoraciones y comparar los identificadores, lo que recibe el cliente y el guardado.
-3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia.
+1. Incorporar los demás contratos de recursos que señale el inventario al comprobar el JAR íntegro. Hecho: el inventario del JAR íntegro se completa y la instancia arranca.
+2. Registrar las decoraciones de Filament y sus ítems. Completar las propiedades físicas de los bloques y el paquete de recursos. Extender los comandos de proximidad a las decoraciones y comparar los identificadores, lo que recibe el cliente y el guardado. Hecho.
+3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia. Hecho: las 37 entidades entran en el contrato y un cliente ve sus tipos visibles.
 4. Arrancar el JAR íntegro en Pumpkin sin JVM con sus dependencias resueltas. Hecho: la instancia con Filament, Polymer y Fabric API arranca en frío y en caliente.
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes. Hecho: los viajes, el avance de `void_stone`, el combate, los ítems de uso y el coste de reparación coinciden con un cliente real.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente. Hecho con un jugador en `level_0`: Pumpkin usa la mitad de memoria que Fabric, y más CPU y tiempo por tick.
