@@ -303,3 +303,16 @@ La comparación usa los mismos parámetros de la prueba anterior y añade `--bas
 | Nueva | 256 | 125,6 | 1,1 | 0,22 | 0,27 | 0,30 |
 
 Con los hornos activos, el CPU bajó un 69 % y el tiempo medio por tick un 63 %. La prueba cubre cocción sin jugadores. SHA-256 del host nuevo `792b3c8769bbd6bb3b0d40a55e2e0f1de544623fb0a7a7e4c54cb5ae175c4edb`.
+
+## Instancia íntegra de Aria con un jugador
+
+La instancia de Aria con Filament, Polymer y Fabric API y el plugin SimpleJoinMessages se midió con un cliente Java 26.3 conectado. El jugador entró en `level_0` por un `backrooms:enterance_block` y quedó quieto. Tras 20 s de estabilización se tomaron 30 muestras por segundo de la memoria residente y la CPU de todo el árbol de procesos del servidor, y después `tick query`. Pumpkin usó un host optimizado con LTO fina y 16 unidades de compilación, porque la LTO completa del perfil de publicación supera la memoria de este equipo al enlazar. Se midió una ejecución de cada caso, con semilla 20261119 y un mundo nuevo.
+
+| Aria con un jugador en `level_0` | RSS (MiB) | CPU (% de un núcleo) | MSPT | P50 (ms) | P95 (ms) | P99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fabric 26.3 con Filament y Polymer | 1.072,9 | 11,4 | 2,30 | 2,3 | 2,7 | 3,0 |
+| Pumpkin, primer arranque | 505,6 | 16,1 | 3,41 | 3,27 | 4,25 | 9,77 |
+| Pumpkin, módulo AOT reutilizado | 532,3 | 16,1 | 3,40 | 3,37 | 4,05 | 4,77 |
+
+Pumpkin usó la mitad de memoria que Fabric. En esta partida gastó más CPU y más tiempo por tick que Fabric. Con el host sin optimizar, el tiempo por tick fue de 21,6 ms, así que esta medida exige el host optimizado. Queda pendiente perfilar qué parte del tick de Pumpkin cuesta más que en Fabric con Aria, por ejemplo las funciones de tick de Aria o las entidades de Filament.
+
