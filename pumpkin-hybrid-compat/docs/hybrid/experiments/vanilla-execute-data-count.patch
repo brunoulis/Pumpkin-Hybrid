@@ -1,0 +1,29 @@
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -1183,20 +1183,21 @@ fn check_data_matches(
+         let world = context.source.world().clone();
+         let accessor = BlockDataAccessor::new(pos, world)?;
+         let data = accessor.get_data()?;
+-        path.get(&NbtTag::Compound(data))?
++        path.count_matching(&NbtTag::Compound(data))
+     } else if is_entity {
+         let entity = EntityArgumentType::get_entity(context, "target")?;
+         let accessor = EntityDataAccessor::new(entity);
+         let data = accessor.get_data()?;
+-        path.get(&NbtTag::Compound(data))?
++        path.count_matching(&NbtTag::Compound(data))
+     } else {
+         let id = context.get_argument::<Identifier>("id")?;
+         let server = context.server().clone();
+         let accessor = StorageDataAccessor::new(id.clone(), server);
+         let data = accessor.get_data()?;
+-        path.get(&NbtTag::Compound(data))?
++        path.count_matching(&NbtTag::Compound(data))
+     };
+-    Ok(!tags.is_empty())
++    // Vanilla `checkMatchingData` counts matches; a path that finds nothing is no match, not an error.
++    Ok(tags > 0)
+ }
+
+ fn execute_if_data_block_modifier(

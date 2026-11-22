@@ -1,0 +1,26 @@
+diff --git a/crates/pumpkin-core/src/entity/effect/saturation.rs b/crates/pumpkin-core/src/entity/effect/saturation.rs
+--- a/crates/pumpkin-core/src/entity/effect/saturation.rs
++++ b/crates/pumpkin-core/src/entity/effect/saturation.rs
+@@ -13,7 +13,8 @@ impl MobEffect for SaturationMobEffect {
+         if let Some(entity) = world.get_entity_by_id(living.entity.entity_id)
+             && let Some(player) = entity.get_player()
+         {
+-            let hunger = amplifier + 1;
++            // Food and saturation are capped anyway, so saturating matches vanilla's int sum.
++            let hunger = amplifier.saturating_add(1);
+             player.hunger_manager.add_hunger(hunger);
+             player
+                 .hunger_manager
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -3964,7 +3964,8 @@ impl LivingEntity {
+         if !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_RESISTANCE)
+             && let Some(effect) = self.get_effect(&StatusEffect::RESISTANCE)
+         {
+-            let absorb_value = (effect.amplifier + 1) * 5;
++            // Vanilla works in int: resistance 255 gives a negative factor, so no damage.
++            let absorb_value = (i32::from(effect.amplifier) + 1) * 5;
+             let absorb = 25 - absorb_value;
+             let v = damage * absorb as f32;
+             let old_damage = damage;

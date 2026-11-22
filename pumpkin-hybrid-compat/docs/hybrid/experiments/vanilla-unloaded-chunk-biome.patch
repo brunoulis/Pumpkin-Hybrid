@@ -1,0 +1,43 @@
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -408,7 +408,7 @@ fn execute_if_biome_modifier(
+     let biome_arg = context.get_argument::<ResourceOrTag>("biome")?.clone();
+
+     if let Some(ref world) = context.source.world {
+-        let biome = world.get_biome(&pos);
++        let biome = world.command_biome(&pos);
+         let targets = biome_arg.biome_ids();
+
+         if targets.contains(&biome.id) {
+@@ -425,7 +425,7 @@ fn execute_unless_biome_modifier(
+     let biome_arg = context.get_argument::<ResourceOrTag>("biome")?.clone();
+
+     if let Some(ref world) = context.source.world {
+-        let biome = world.get_biome(&pos);
++        let biome = world.command_biome(&pos);
+         let targets = biome_arg.biome_ids();
+
+         if !targets.contains(&biome.id) {
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -6896,6 +6896,18 @@ impl World {
+         }
+     }
+
++    /// The biome commands test, like vanilla `Level.getBiome`: an unloaded chunk reports its
++    /// biome source's biome (`getUncachedNoiseBiome`) instead of a placeholder.
++    /// shortcut: builds a sampler per unloaded lookup; cache one per world before using it on hot paths.
++    pub fn command_biome(&self, position: &BlockPos) -> &'static Biome {
++        if self.level.loaded_chunks.contains_key(&position.chunk_position()) {
++            return self.get_biome(position);
++        }
++        let generator = self.level.world_gen.load();
++        pumpkin_world::generation::generator::biome_finder::biome_sampler(&generator)(*position)
++            .unwrap_or(&Biome::PLAINS)
++    }
++
+     pub fn schedule_block_tick(
+         &self,
+         block: &Block,

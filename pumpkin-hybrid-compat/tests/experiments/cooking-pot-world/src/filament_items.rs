@@ -232,9 +232,9 @@ struct ExecuteConfig {
     #[serde(default)]
     console: bool,
     sound: Option<String>,
-    // Not a field of Filament's config; Gson ignores it.
-    #[serde(default, rename = "damages")]
-    _damages: bool,
+    /// Filament `ExecuteInteractItem.Config.damages`: `hurtAndBreak(1)` when not consuming.
+    #[serde(default)]
+    damages: bool,
 }
 
 /// Filament `filament:snowball`: throws the item as a snowball and runs commands where it hits.
@@ -275,6 +275,7 @@ enum FilamentUse {
     Execute {
         commands: Vec<String>,
         consumes: bool,
+        damages: bool,
         console: bool,
         sound: Option<Sound>,
     },
@@ -337,6 +338,7 @@ impl ItemBehaviour for FilamentUse {
             Self::Execute {
                 commands,
                 consumes,
+                damages,
                 console,
                 sound,
             } => {
@@ -351,11 +353,23 @@ impl ItemBehaviour for FilamentUse {
                         1.0,
                     );
                 }
-                if !*consumes {
+                if !*consumes && !*damages {
                     return;
                 }
-                // Filament shrinks the stack even in creative mode.
-                stack.decrement(1);
+                // Filament acts on the item in hand after its commands, which may have changed it.
+                stack = match hand {
+                    Hand::Right => player.inventory.held_item(),
+                    Hand::Left => player.inventory.off_hand_item(),
+                };
+                if stack.is_empty() {
+                    return;
+                }
+                if *consumes {
+                    // Filament shrinks the stack even in creative mode.
+                    stack.decrement(1);
+                } else {
+                    player.damage_held_stack(&mut stack, 1, hand);
+                }
             }
             Self::Snowball {
                 power,
@@ -427,6 +441,7 @@ fn behaviour(name: &str, value: Value) -> Result<FilamentUse> {
                 commands: command_list(config.commands, config.command)
                     .ok_or("item_interact_execute sin comandos fuera del contrato")?,
                 consumes: config.consumes,
+                damages: config.damages,
                 console: config.console,
                 sound: config
                     .sound

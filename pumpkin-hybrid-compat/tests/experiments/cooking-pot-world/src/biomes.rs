@@ -170,6 +170,7 @@ pub(super) fn install(
     let mut registrations = Vec::new();
     for (jar, biomes) in jars {
         for biome in biomes {
+            let network_data = pumpkin_core::data::datapack::dynamic_registry_loader::json_to_registry_nbt_bytes(&biome.network_definition());
             if let Some(name) = biome.name.strip_prefix("minecraft:")
                 && Biome::from_name(name).is_none()
             {
@@ -314,7 +315,7 @@ pub(super) fn install(
                         })
                         .transpose()?,
                 },
-                network_data: pumpkin_core::data::datapack::dynamic_registry_loader::json_to_registry_nbt_bytes(&biome.definition),
+                network_data,
             });
         }
     }

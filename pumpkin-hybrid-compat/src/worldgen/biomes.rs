@@ -92,6 +92,25 @@ fn float_attribute(value: &Value) -> Option<f32> {
 }
 
 impl FabricBiome {
+    /// The definition the client receives. Like vanilla's biome network codec, it keeps only
+    /// synced attributes; the rest can name server-only content such as mod entity types.
+    pub fn network_definition(&self) -> Value {
+        const SYNCED_GAMEPLAY: [&str; 5] = [
+            "minecraft:gameplay/sky_light_level",
+            "minecraft:gameplay/water_evaporates",
+            "minecraft:gameplay/fast_lava",
+            "minecraft:gameplay/piglins_zombify",
+            "minecraft:gameplay/creaking_active",
+        ];
+        let mut definition = self.definition.clone();
+        if let Some(attributes) = definition.get_mut("attributes").and_then(Value::as_object_mut) {
+            attributes.retain(|key, _| {
+                !key.starts_with("minecraft:gameplay/") || SYNCED_GAMEPLAY.contains(&key.as_str())
+            });
+        }
+        definition
+    }
+
     pub(super) fn parse(name: String, definition: Value) -> Result<Self> {
         let decoded: Definition = serde_json::from_value(definition.clone())?;
         if !decoded.weather.temperature.is_finite()
@@ -211,6 +230,30 @@ impl FabricBiome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn network_definition_keeps_only_synced_attributes() {
+        let mut definition = json!({
+            "temperature": 0.5, "downfall": 0.5, "has_precipitation": false,
+            "attributes": {
+                "minecraft:gameplay/natural_mob_spawns": {
+                    "modifier": "overlay",
+                    "argument": {"spawns_by_category": {"monster": [{"type":"minecraft:phantom","weight":5,"count":1}]}}
+                },
+                "minecraft:gameplay/respawn_anchor_works": true,
+                "minecraft:visual/sky_color": "#123456"
+            },
+        });
+        definition["effects"] = json!({"water_color": 9995221});
+        definition["features"] = json!([]);
+        definition["carvers"] = json!([]);
+        let biome = FabricBiome::parse("quiz:spawny".to_owned(), definition).unwrap();
+        assert_eq!(
+            biome.network_definition()["attributes"],
+            json!({"minecraft:visual/sky_color": "#123456"})
+        );
+        assert!(biome.definition["attributes"]["minecraft:gameplay/natural_mob_spawns"].is_object());
+    }
 
     #[test]
     fn legacy_biome_fields_do_not_register_natural_mob_spawns() {

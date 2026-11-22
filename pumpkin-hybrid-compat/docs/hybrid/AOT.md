@@ -1537,7 +1537,7 @@ Cinco ítems de Aria hacen algo al usarse. `hermes_device`, `laptop`, `squirt_gu
 
 El host reproduce el código de Filament:
 
-- `item_interact_execute` ejecuta sus comandos con la fuente del servidor, con el jugador como entidad y en su posición, con todos los permisos y sin salida. Con `console` toma también su rotación. Cuenta el uso del ítem, reproduce el sonido configurado y, con `consumes`, gasta un ítem incluso en modo creativo, como Filament. Gson ignora `damages`, que no es un campo de Filament, y el host también.
+- `item_interact_execute` ejecuta sus comandos con la fuente del servidor, con el jugador como entidad y en su posición, con todos los permisos y sin salida. Con `console` toma también su rotación. Cuenta el uso del ítem, reproduce el sonido configurado y, con `consumes`, gasta un ítem incluso en modo creativo, como Filament. Sin `consumes`, `damages` resta un punto de durabilidad con `hurtAndBreak`, salvo en creativo. Ambos actúan sobre el ítem que queda en la mano tras los comandos.
 - `snowball` lanza una bola de nieve con la potencia y la imprecisión del ítem y gasta uno salvo en creativo. Al chocar con un bloque ejecuta `hit_command`, y al alcanzar una entidad ejecuta `entity_hit_command` o, si falta, `hit_command`, con `%target%` sustituido. Lo hace como el lanzador y en el punto de impacto si `execute_at_hit` está activo.
 
 La `durability` de Filament se traduce en `max_damage`, `damage` 0 y una pila de un solo ítem, como `Item.Properties.durability`.
@@ -1582,6 +1582,28 @@ La prueba usó la instancia de Aria con Filament, Polymer y Fabric API y semilla
 - `40` en `backrooms:flickering distance`, que escribe la función de carga de Aria.
 
 `/locate structure #backrooms:exit` dio las mismas salidas en `level_0`, `level_1` y `level_7`: `[0, ~, 48]`, `[2672, ~, 1680]` y `[80, ~, 16]`. La plantilla Fabric de las pruebas desactiva `generate-structures`, y la prueba la activó. Los textos difieren en tres detalles ya conocidos de Pumpkin: escribe el nombre del objetivo sin corchetes, omite `.0` en los decimales enteros y no informa del tiempo de búsqueda.
+
+### Viajes de Aria con un cliente real
+
+Un cliente Java 26.3 con Fabric Loader recorrió con la instancia de Aria los cuatro viajes del mod, en Fabric 26.3 y en Pumpkin, con semilla 20261119:
+
+- Entrar en un `backrooms:enterance_block`: la función de tick lleva al jugador a `level_0` a la altura 16, guarda su inventario en `backrooms:front_rooms_inv` y lo vacía.
+- Volver con `backrooms:exit_block` a la altura de los ojos: el jugador aparece en el Overworld sobre el suelo. Un `item_returner` en su posición contiene los tres diamantes, y el almacenamiento queda vacío.
+- Usar el dispositivo Hermes con sus marcadores: el jugador pasa a `level_1` en las coordenadas guardadas, y el dispositivo pierde un punto de durabilidad.
+- Poner `backrooms:level_2_enter` a la altura de los ojos: el jugador pasa a `level_2` a la altura 16.
+
+Pumpkin repitió los cuatro viajes y conservó el jugador en `level_2` al reabrir con SimpleJoinMessages en caché y sin JVM. La prueba corrigió estos fallos de Pumpkin:
+
+- El cliente rechazaba los biomas de Aria porque el host enviaba sus atributos de servidor, como `minecraft:gameplay/natural_mob_spawns` con entidades del mod. Ahora solo envía los atributos sincronizados de vanilla, es decir, los visuales, los de audio y cinco de juego.
+- Los iconos de los avances, los resultados del libro de recetas y los ingredientes viajaban con el identificador interno de los ítems de Filament, y el cliente se desconectaba. Ahora viajan como el ítem que el cliente conoce. [Iconos](experiments/filament-template-item-projection.patch) · [Recetas](experiments/filament-recipe-display-projection.patch)
+- Las criaturas de Filament que el cliente ve como `mannequin` recibían el byte de `Mob` en el campo 15, que en `Avatar` es la mano principal. Ahora solo reciben los campos de `LivingEntity`. [Parche](experiments/filament-mannequin-metadata.patch)
+- Resistencia 255 desbordaba el nivel del efecto y detenía el hilo del mundo. Ahora el cálculo se hace con enteros, como en vanilla, y Saturación también satura. [Parche](experiments/vanilla-effect-amplifier-overflow.patch)
+- `execute if data` y `unless data` fallaban con una ruta sin coincidencias. Ahora cuentan coincidencias como `checkMatchingData`. [Parche](experiments/vanilla-execute-data-count.patch)
+- El bioma de una altura fuera del chunk era el primero del registro, que es de Aria, y el mod devolvía al jugador a `level_0` desde la altura 10.000. Ahora se ajusta la altura al chunk como en `getNoiseBiome`. [Parche](experiments/vanilla-biome-height-clamp.patch)
+- `execute if biome` en un chunk sin cargar devolvía llanuras, y Aria sacaba al jugador de su dimensión al reconectar. Ahora consulta la fuente de biomas, como `getUncachedNoiseBiome`. [Parche](experiments/vanilla-unloaded-chunk-biome.patch)
+- Un teletransporte a otra dimensión desde una función terminaba después del tick, y el tick siguiente aún veía al jugador en la dimensión anterior. Ahora el hilo del tick espera el cambio, como `changeDimension`. [Parche](experiments/vanilla-synchronous-dimension-teleport.patch)
+
+Quedan diferencias. Pumpkin deja al jugador una altura por encima tras `tp ~ 16 ~` en `level_0`, `level_1` y `level_2`, porque los bloques junto a la llegada no coinciden con Fabric: en `level_0`, por ejemplo, `(2, 16, 0)` y `(1, 15, 1)` son sólidos en Pumpkin y aire en Fabric. Es una diferencia de generación de esas dimensiones, todavía pendiente. El objeto del botín de regreso es aleatorio en ambos servidores, y el cliente de Fabric no cae en chunks que aún no ha recibido. El cliente se conectó con la aceptación del paquete de recursos ya configurada en `servers.dat`.
 
 ## Audio y partículas ambientales de biomas Fabric
 

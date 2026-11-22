@@ -1,0 +1,86 @@
+diff --git a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/recipe_book_add.rs
+@@ -160,13 +160,26 @@ impl<'a> CRecipeBookAdd<'a> {
+     }
+ }
+
++/// The id clients know for `item`: a registered item travels as its projected client item.
++fn client_item_id(item: &Item) -> i32 {
++    Item::from_id(item.id)
++        .and_then(|item| pumpkin_data::client_items::project(&ItemStack::new(1, item)))
++        .map_or(item.id, |client| client.item.id) as i32
++}
++
+ fn write_item_slot_display(
+     write: &mut impl Write,
+     item: &Item,
+-    _version: JavaMinecraftVersion,
++    version: JavaMinecraftVersion,
+ ) -> Result<(), WritingError> {
++    // Clients only know a registered item through its projected stack, so send that stack.
++    if let Some(registered) = Item::from_id(item.id)
++        && pumpkin_data::client_items::project(&ItemStack::new(1, registered)).is_some()
++    {
++        return write_stack_slot_display(write, ItemStack::new(1, registered), version);
++    }
+     write.write_var_int(&VarInt(SLOT_DISPLAY_ITEM as i32))?;
+-    write.write_var_int(&VarInt(item.id as i32))?;
++    write.write_var_int(&VarInt(client_item_id(item)))?;
+     Ok(())
+ }
+
+@@ -313,7 +326,7 @@ pub(super) fn write_ingredient_holderset(
+             // 1 item -> VarInt(1 + 1) = VarInt(2)
+             write.write_var_int(&VarInt(2))?;
+             if let Some(item) = Item::from_registry_key(key) {
+-                write.write_var_int(&VarInt(item.id as i32))?;
++                write.write_var_int(&VarInt(client_item_id(item)))?;
+             } else {
+                 // Non-empty fallback item to prevent client UnsupportedOperationException
+                 write.write_var_int(&VarInt(0))?;
+@@ -323,7 +336,7 @@ pub(super) fn write_ingredient_holderset(
+             if let Some(items) = resolve_item_tag(tag, version) {
+                 write.write_var_int(&VarInt(items.len() as i32 + 1))?;
+                 for item in &items {
+-                    write.write_var_int(&VarInt(item.id as i32))?;
++                    write.write_var_int(&VarInt(client_item_id(item)))?;
+                 }
+             } else {
+                 let tag = tag.strip_prefix('#').unwrap_or(tag);
+@@ -341,7 +354,7 @@ pub(super) fn write_ingredient_holderset(
+                 .iter()
+                 .filter_map(|id| {
+                     let key = id.strip_prefix("minecraft:").unwrap_or(id);
+-                    Item::from_registry_key(key).map(|item| item.id as i32)
++                    Item::from_registry_key(key).map(client_item_id)
+                 })
+                 .collect();
+             if items.is_empty() {
+@@ -917,7 +930,7 @@ pub(super) fn write_dynamic_ingredient_holderset(
+             let key = id.strip_prefix("minecraft:").unwrap_or(id);
+             write.write_var_int(&VarInt(2))?;
+             if let Some(item) = Item::from_registry_key(key) {
+-                write.write_var_int(&VarInt(item.id as i32))?;
++                write.write_var_int(&VarInt(client_item_id(item)))?;
+             } else {
+                 write.write_var_int(&VarInt(0))?;
+             }
+@@ -926,7 +939,7 @@ pub(super) fn write_dynamic_ingredient_holderset(
+             if let Some(items) = resolve_item_tag(tag, version) {
+                 write.write_var_int(&VarInt(items.len() as i32 + 1))?;
+                 for item in &items {
+-                    write.write_var_int(&VarInt(item.id as i32))?;
++                    write.write_var_int(&VarInt(client_item_id(item)))?;
+                 }
+             } else {
+                 let tag = tag.strip_prefix('#').unwrap_or(tag);
+@@ -944,7 +957,7 @@ pub(super) fn write_dynamic_ingredient_holderset(
+                 .iter()
+                 .filter_map(|id| {
+                     let key = id.strip_prefix("minecraft:").unwrap_or(id);
+-                    Item::from_registry_key(key).map(|item| item.id as i32)
++                    Item::from_registry_key(key).map(client_item_id)
+                 })
+                 .collect();
+             if items.is_empty() {

@@ -1,0 +1,21 @@
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -8306,9 +8306,17 @@ impl EntityBase for Player {
+                 ),
+             );
+         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
++            let (done, finished) = std::sync::mpsc::sync_channel(1);
+             self.spawn_task(async move {
+                 player_arc.teleport_world(world, position, yaw, pitch).await;
++                let _ = done.send(());
+             });
++            // Vanilla changes dimension inside the command, so the next command or tick already
++            // sees the new world. Only the tick thread (outside tokio) can wait for the task.
++            // shortcut: bounded wait; a world change that needs this tick falls back to async.
++            if tokio::runtime::Handle::try_current().is_err() {
++                let _ = finished.recv_timeout(std::time::Duration::from_secs(1));
++            }
+         }
+     }
+

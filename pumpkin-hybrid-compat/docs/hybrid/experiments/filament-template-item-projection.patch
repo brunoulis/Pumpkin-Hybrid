@@ -1,0 +1,53 @@
+diff --git a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
+--- a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
++++ b/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs
+@@ -618,20 +618,23 @@ impl ItemStackSerializer<'_> {
+                 "Can't write empty item stack template".into(),
+             ));
+         }
+-        let (to_add, to_remove) = item_component_counts(self.0.as_ref());
+-        write.put_var_int(&VarInt::from(self.0.item.id))?;
+-        write.put_var_int(&VarInt::from(self.0.item_count))?;
++        // Advancement icons and other templates must also travel as items clients know.
++        let projected = pumpkin_data::client_items::project(self.0.as_ref());
++        let stack = projected.as_ref().unwrap_or(self.0.as_ref());
++        let (to_add, to_remove) = item_component_counts(stack);
++        write.put_var_int(&VarInt::from(stack.item.id))?;
++        write.put_var_int(&VarInt::from(stack.item_count))?;
+         write.put_var_int(&VarInt::from(to_add))?;
+         write.put_var_int(&VarInt::from(to_remove))?;
+
+-        for (id, data) in &self.0.patch {
++        for (id, data) in &stack.patch {
+             if let Some(data) = data {
+                 write.put_var_int(&encode_component_id(*id)?)?;
+                 serialize(*id, data.as_ref(), write)?;
+             }
+         }
+
+-        for (id, data) in &self.0.patch {
++        for (id, data) in &stack.patch {
+             if data.is_none() {
+                 write.put_var_int(&encode_component_id(*id)?)?;
+             }
+@@ -916,6 +919,20 @@ mod tests {
+             read.get_data_component::<RarityImpl>().unwrap().rarity,
+             Rarity::Epic
+         );
++
++        // Once projected for clients, templates (advancement icons) travel as the client item too.
++        pumpkin_data::client_items::install([(
++            item.id,
++            pumpkin_data::client_items::ClientItem {
++                item: &Item::PAPER,
++                model: "test_wire:ruby_sword".to_owned(),
++                name: "item.test_wire.ruby_sword".to_owned(),
++            },
++        )])
++        .unwrap();
++        let mut bytes = Vec::new();
++        ItemStackTemplateSerializer::from(stack).write(&mut bytes).unwrap();
++        assert_eq!(bytes.as_slice().get_var_int().unwrap().0, i32::from(Item::PAPER.id));
+     }
+
+     #[test]

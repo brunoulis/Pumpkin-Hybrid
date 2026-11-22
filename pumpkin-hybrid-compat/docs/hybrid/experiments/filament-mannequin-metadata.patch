@@ -1,0 +1,18 @@
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -4438,6 +4438,14 @@ impl Entity {
+         {
+             return false;
+         }
++        // A mob shown as a mannequin shares the living entity fields; from 15 on the client
++        // reads avatar fields, so mob flags there would break its entity data.
++        if self.entity_type.mob
++            && self.entity_type.java_type() == &EntityType::MANNEQUIN
++            && tracked.id.0 > pumpkin_data::tracked_data::living_entity::SLEEPING_POS_ID.id.0
++        {
++            return false;
++        }
+         // Sent by the tracker at end of tick, vanilla `sendDirtyEntityData`.
+         self.synched_data.set(tracked, value)
+     }

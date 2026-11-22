@@ -1,0 +1,51 @@
+diff --git a/crates/pumpkin-world/src/chunk/mod.rs b/crates/pumpkin-world/src/chunk/mod.rs
+--- a/crates/pumpkin-world/src/chunk/mod.rs
++++ b/crates/pumpkin-world/src/chunk/mod.rs
+@@ -466,18 +466,19 @@ impl ChunkSections {
+         y: i32,
+         relative_z: usize,
+     ) -> Option<u8> {
+-        let y = y - self.min_y;
+-        if y < 0 {
+-            None
+-        } else {
+-            let relative_y = y as usize;
+-            self.get_noise_biome(
+-                relative_y / BlockPalette::SIZE,
+-                relative_x >> 2 & 3,
+-                relative_y >> 2 & 3,
+-                relative_z >> 2 & 3,
+-            )
++        // Vanilla `getNoiseBiome` clamps the height into the chunk, so positions above or below
++        // it report the top or bottom biome.
++        let height = (self.count * BlockPalette::SIZE) as i32;
++        if height == 0 {
++            return None;
+         }
++        let relative_y = (y - self.min_y).clamp(0, height - 1) as usize;
++        self.get_noise_biome(
++            relative_y / BlockPalette::SIZE,
++            relative_x >> 2 & 3,
++            relative_y >> 2 & 3,
++            relative_z >> 2 & 3,
++        )
+     }
+
+     /// Gets the given block in the chunk
+@@ -1100,6 +1101,16 @@ pub enum ChunkSerializingError {
+
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn biome_lookups_clamp_into_the_chunk_height() {
++        let sections = super::ChunkSections::new(2, -16);
++        sections.set_relative_biome(0, 0, 0, 3);
++        sections.set_relative_biome(0, 7, 0, 5);
++        assert_eq!(sections.get_rough_biome_absolute_y(0, 10_000, 0), Some(5));
++        assert_eq!(sections.get_rough_biome_absolute_y(0, 15, 0), Some(5));
++        assert_eq!(sections.get_rough_biome_absolute_y(0, -9_999, 0), Some(3));
++    }
++
+     #[test]
+     fn heightmaps_pack_columns_with_the_vanilla_width_for_each_world_height() {
+         for (height, bits, longs) in [(80, 7, 29), (384, 9, 37), (1088, 11, 52)] {
