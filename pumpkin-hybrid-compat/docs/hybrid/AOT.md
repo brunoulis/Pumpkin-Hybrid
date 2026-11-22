@@ -1605,6 +1605,12 @@ Pumpkin repitió los cuatro viajes y conservó el jugador en `level_2` al reabri
 
 Quedan diferencias. Pumpkin deja al jugador una altura por encima tras `tp ~ 16 ~` en `level_0`, `level_1` y `level_2`, porque los bloques junto a la llegada no coinciden con Fabric: en `level_0`, por ejemplo, `(2, 16, 0)` y `(1, 15, 1)` son sólidos en Pumpkin y aire en Fabric. Es una diferencia de generación de esas dimensiones, todavía pendiente. El objeto del botín de regreso es aleatorio en ambos servidores, y el cliente de Fabric no cae en chunks que aún no ha recibido. El cliente se conectó con la aceptación del paquete de recursos ya configurada en `servers.dat`.
 
+### Orden de las estructuras que se solapan en un chunk
+
+Vanilla guarda en cada chunk las referencias de una estructura en un `LongOpenHashSet` de fastutil. `createReferences` añade los chunks de origen recorriendo x y, dentro, z. `applyBiomeDecoration` coloca los orígenes en el orden en que recorre ese conjunto, así que un origen posterior sobrescribe a uno anterior. Pumpkin colocaba primero el origen del propio chunk y después los demás por regiones de colocación. Un parche del motor reproduce la tabla de fastutil, con su mezcla, su sondeo lineal, su crecimiento y su recorrido, y coloca los orígenes en ese orden. Tres ensayos con radios de 1, 2 y 8 chunks dieron el mismo orden que fastutil 8.5.18. Las 317 pruebas de `pumpkin-world` siguen pasando. [Parche del host aislado](experiments/vanilla-structure-reference-order.patch)
+
+El orden no explica la diferencia de `level_0`. En la capa de altura 16 del chunk `(0, 0)`, Fabric genera una cuadrícula de salas con columnas cada cuatro bloques. Pumpkin genera ocho filas macizas y otra distribución de muros. La causa está en la elección o el origen de las piezas jigsaw de `backrooms:level_0`, y es el siguiente contrato.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.
