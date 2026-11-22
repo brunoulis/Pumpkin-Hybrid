@@ -314,5 +314,13 @@ La instancia de Aria con Filament, Polymer y Fabric API y el plugin SimpleJoinMe
 | Pumpkin, primer arranque | 505,6 | 16,1 | 3,41 | 3,27 | 4,25 | 9,77 |
 | Pumpkin, módulo AOT reutilizado | 532,3 | 16,1 | 3,40 | 3,37 | 4,05 | 4,77 |
 
-Pumpkin usó la mitad de memoria que Fabric. En esta partida gastó más CPU y más tiempo por tick que Fabric. Con el host sin optimizar, el tiempo por tick fue de 21,6 ms, así que esta medida exige el host optimizado. Queda pendiente perfilar qué parte del tick de Pumpkin cuesta más que en Fabric con Aria, por ejemplo las funciones de tick de Aria o las entidades de Filament.
+Pumpkin usó la mitad de memoria que Fabric. En esta partida gastó más CPU y más tiempo por tick que Fabric. Con el host sin optimizar, el tiempo por tick fue de 21,6 ms, así que esta medida exige el host optimizado. Para separar el coste de Aria del coste del motor se repitió la medición en dos variantes, con el mismo jugador y el mismo host optimizado. La primera quitó del JAR de Aria la etiqueta `minecraft:tick`, así que sus funciones de tick no se ejecutan y el jugador queda en el Overworld. La segunda arrancó sin mods, solo con Fabric API.
+
+| Jugador conectado | Pumpkin, MSPT | Fabric, MSPT | Pumpkin, RSS (MiB) | Fabric, RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Sin mods | 2,53 | 1,0 | 374,6 | 737,7 |
+| Aria sin funciones de tick | 2,51 | 1,3 | 517,5 | 801,6 |
+| Aria íntegra, en `level_0` | 3,40 | 2,30 | 532,3 | 1.072,9 |
+
+El contenido de Aria no cuesta más en Pumpkin que en Fabric: sus dimensiones y su contenido no añaden tiempo medible al tick de Pumpkin, y sus funciones añaden unos 0,9 ms frente a 1,0 ms en Fabric. La diferencia de unos 1,5 ms por tick ya existe sin mods, así que está en el tick base del motor y no en la capa de compatibilidad. Perfilar ese tick requiere un perfilador de muestreo, que no está instalado en este equipo.
 
