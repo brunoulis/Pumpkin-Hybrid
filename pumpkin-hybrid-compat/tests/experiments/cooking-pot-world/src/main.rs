@@ -30,6 +30,7 @@ mod jigsaw_structures;
 mod material;
 mod menu;
 mod mining_portals;
+mod modified_biome_source;
 mod placed_features;
 mod pot_food;
 mod pot_loot;
@@ -929,6 +930,9 @@ async fn run() -> Result<()> {
         }
         let levels: Vec<_> = levels.into_iter().collect();
         dimension_fixer::install(&levels, std::mem::take(&mut dimension_alias_data))?;
+    }
+    for definition in &mut custom_dimensions {
+        modified_biome_source::rewrite(&mut definition.generator)?;
     }
     let dimensions = dimensions::load(
         mining_jar.as_deref(),

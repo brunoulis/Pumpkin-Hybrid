@@ -99,7 +99,7 @@ pub fn host_runtime(hash: &str) -> Option<&'static str> {
         .find(|&(role, pinned)| {
             matches!(
                 role,
-                "filament" | "polymer" | "worldportal" | "dimensionfixer"
+                "filament" | "polymer" | "worldportal" | "dimensionfixer" | "modifiedbiomesource"
             ) && pinned == hash
         })
         .map(|(role, _)| role)

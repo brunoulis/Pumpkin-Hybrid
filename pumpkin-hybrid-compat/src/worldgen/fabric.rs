@@ -1973,6 +1973,22 @@ fn validate_noise_generator(generator: &Value) -> Result<()> {
             }
         }
         (Some("minecraft:the_end"), 1) => true,
+        // Modified Biome Source: a vanilla preset narrowed by biome tags, run by the host.
+        (Some("modifiedbiomesource:minecraft_multi_noise"), _) => {
+            source.iter().all(|(key, value)| match key.as_str() {
+                "type" => true,
+                "preset" => matches!(value.as_str(), Some("minecraft:overworld" | "overworld")),
+                "mod_support" => value.is_boolean(),
+                "allows" | "denies" => {
+                    value.is_null()
+                        || value
+                            .as_str()
+                            .is_some_and(|id| valid_resource_id(id.strip_prefix('#').unwrap_or(id)))
+                }
+                "fallback" => value.as_str().is_some_and(valid_resource_id),
+                _ => false,
+            }) && source.contains_key("preset")
+        }
         _ => false,
     };
     if !valid {
