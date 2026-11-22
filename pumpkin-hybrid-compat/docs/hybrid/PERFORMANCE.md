@@ -330,3 +330,14 @@ Con dos clientes Java en `level_0`, medidos igual que con uno, Fabric usó 1.092
 
 La instancia íntegra de Aria con SimpleJoinMessages estuvo lista en 14,8 s la primera vez, con el módulo compilado, y en 16,7 s y 14,3 s con el módulo reutilizado. Medido desde la primera línea del registro hasta `Done`, Fabric tardó entre 9 y 10 s, sin contar el arranque de la JVM antes de registrar. La caché AOT ocupó 15.379 bytes, porque Aria no contiene código Java y solo se compila el plugin. El coste de compilar y guardar la caché es despreciable en esta instancia, y el arranque de Pumpkin es más lento que el de Fabric.
 
+### Tres rondas con un jugador
+
+La medición con un jugador en `level_0` se repitió en tres rondas, alternando Fabric y Pumpkin, cada uno solo y con un límite de memoria. Pumpkin arrancó cada ronda en frío y después reabrió con el módulo AOT reutilizado.
+
+| Aria con un jugador, tres rondas | RSS (MiB) | CPU (% de un núcleo) | MSPT (ms) |
+| --- | --- | --- | --- |
+| Fabric 26.3 | 1.082,4 a 1.153,5, media 1.127,2 | 10,3 a 14,6, media 11,9 | 2,2 a 2,3, media 2,23 |
+| Pumpkin, módulo reutilizado | 503,0 a 539,6, media 527,0 | 15,9 a 16,1, media 16,0 | 3,27 a 3,39, media 3,31 |
+
+Los valores de una sola ejecución se repiten: Pumpkin usa menos de la mitad de memoria, unos 4 puntos más de CPU y 1,1 ms más por tick. La variación de Pumpkin entre rondas es menor que la de Fabric.
+
