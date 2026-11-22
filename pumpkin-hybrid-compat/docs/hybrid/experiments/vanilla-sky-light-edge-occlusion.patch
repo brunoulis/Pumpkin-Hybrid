@@ -1,0 +1,99 @@
+diff --git a/crates/pumpkin-data/src/block_state.rs b/crates/pumpkin-data/src/block_state.rs
+--- a/crates/pumpkin-data/src/block_state.rs
++++ b/crates/pumpkin-data/src/block_state.rs
+@@ -199,6 +199,46 @@ impl BlockState {
+     }
+
+     /// `isSuffocating()` in Java. Shulker boxes don't check whether their lid is open.
++    /// Vanilla `ChunkSkyLightSources.isEdgeOccluded` with `self` above `below`: sky light stops
++    /// when `below` dampens light or the touching faces of both occlusion shapes cover the face.
++    #[must_use]
++    pub fn sky_edge_occluded(&self, below: &Self) -> bool {
++        if below.opacity != 0 {
++            return true;
++        }
++        // Occlusion shapes are the block shapes of occluding states, without fluids.
++        let face = |state: &Self, top: bool| -> Vec<[f64; 4]> {
++            if !state.can_occlude() {
++                return Vec::new();
++            }
++            state
++                .outline_shapes
++                .iter()
++                .map(|&id| collision_shape(id))
++                .filter(|b| if top { b.max.y >= 1.0 - 1e-7 } else { b.min.y <= 1e-7 })
++                .map(|b| [b.min.x.max(0.0), b.min.z.max(0.0), b.max.x.min(1.0), b.max.z.min(1.0)])
++                .collect()
++        };
++        let mut rects = face(self, false);
++        rects.extend(face(below, true));
++        let mut xs = vec![0.0, 1.0];
++        let mut zs = vec![0.0, 1.0];
++        for r in &rects {
++            xs.extend([r[0], r[2]]);
++            zs.extend([r[1], r[3]]);
++        }
++        for axis in [&mut xs, &mut zs] {
++            axis.sort_by(f64::total_cmp);
++            axis.dedup();
++        }
++        xs.windows(2).all(|x| {
++            zs.windows(2).all(|z| {
++                let (cx, cz) = ((x[0] + x[1]) / 2.0, (z[0] + z[1]) / 2.0);
++                rects.iter().any(|r| r[0] <= cx && cx <= r[2] && r[1] <= cz && cz <= r[3])
++            })
++        })
++    }
++
+     #[must_use]
+     pub fn is_suffocating(&self) -> bool {
+         let block = self.id.to_block();
+@@ -473,6 +513,28 @@ mod tests {
+         assert!((actual - expected).abs() < 1.0e-6, "{actual} != {expected}");
+     }
+
++    #[test]
++    fn sky_edges_occlude_like_vanilla() {
++        let air = Block::AIR.default_state;
++        let slab = |top: bool| {
++            Block::OAK_SLAB
++                .states
++                .iter()
++                .find(|state| {
++                    !state.is_waterlogged()
++                        && state.get_block_outline_shapes().all(|b| {
++                            if top { b.min.y > 0.4 && b.max.y > 0.9 } else { b.max.y < 0.6 }
++                        })
++                })
++                .unwrap()
++        };
++        assert!(!air.sky_edge_occluded(Block::DAYLIGHT_DETECTOR.default_state));
++        assert!(air.sky_edge_occluded(Block::STONE.default_state));
++        assert!(!air.sky_edge_occluded(slab(false)));
++        assert!(air.sky_edge_occluded(slab(true)));
++        assert!(!air.sky_edge_occluded(air));
++    }
++
+     #[test]
+     fn waterlogged_flag_matches_properties() {
+         for raw in 0..BlockStateId::STATE_COUNT {
+diff --git a/crates/pumpkin-world/src/lighting/runtime.rs b/crates/pumpkin-world/src/lighting/runtime.rs
+--- a/crates/pumpkin-world/src/lighting/runtime.rs
++++ b/crates/pumpkin-world/src/lighting/runtime.rs
+@@ -312,10 +312,14 @@ impl DynamicLightEngine {
+             };
+
+             // Calculate new light level for neighbor
++            // Vanilla keeps sky sources going down through blocks without dampening whose
++            // touching faces leave light through, such as a daylight detector.
+             let new_light = if light_level == 15
+                 && dir == BlockDirection::Down
+-                && opacity == 0
+-                && !neighbor_state.can_occlude()
++                && !level
++                    .get_block_state(pos)
++                    .to_state()
++                    .sky_edge_occluded(neighbor_state)
+             {
+                 // Special case: Sky light at 15 propagates down as 15 through transparent blocks
+                 15
