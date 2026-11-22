@@ -150,6 +150,12 @@ fn valid_entity(predicate: &Value, depth: usize) -> bool {
                             .is_some_and(|criteria| criteria.values().all(Value::is_boolean)))
             }),
             "looking_at" => valid_entity(field, depth + 1),
+            "input" => members(field, |key, pressed| {
+                matches!(
+                    key,
+                    "forward" | "backward" | "left" | "right" | "jump" | "sneak" | "sprint"
+                ) && pressed.is_boolean()
+            }),
             _ => false,
         }),
         _ => false,

@@ -16,7 +16,29 @@ pub fn read_fabric_metadata<T: serde::de::DeserializeOwned>(
         return Err("fabric.mod.json excede 128 KiB".into());
     }
     let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    serde_json::from_slice(json).map_err(|error| format!("fabric.mod.json: {error}").into())
+    serde_json::from_slice(&escape_string_controls(json))
+        .map_err(|error| format!("fabric.mod.json: {error}").into())
+}
+
+/// Fabric Loader's Gson `JsonReader` keeps raw control characters inside strings; serde rejects them.
+fn escape_string_controls(json: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(json.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for &byte in json {
+        if in_string && !escaped && byte < 0x20 {
+            out.extend_from_slice(format!("\\u{byte:04x}").as_bytes());
+            continue;
+        }
+        out.push(byte);
+        if escaped {
+            escaped = false;
+        } else if in_string && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            in_string = !in_string;
+        }
+    }
+    out
 }
 
 /// Buffered JAR reads that retain read-ahead across seeks within the buffer.
@@ -78,6 +100,13 @@ impl Seek for JarReader {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn keeps_raw_newlines_in_descriptor_strings() {
+        let escaped = super::escape_string_controls(b"{\"d\": \"a\n\\\"b\tc\"}\n");
+        let value: serde_json::Value = serde_json::from_slice(&escaped).unwrap();
+        assert_eq!(value["d"], "a\n\"b\tc");
+    }
 
     #[test]
     fn short_absolute_and_relative_seeks_reuse_read_ahead() {

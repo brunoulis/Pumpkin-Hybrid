@@ -1,0 +1,729 @@
+diff --git a/crates/pumpkin-core/src/command/commands/data.rs b/crates/pumpkin-core/src/command/commands/data.rs
+--- a/crates/pumpkin-core/src/command/commands/data.rs
++++ b/crates/pumpkin-core/src/command/commands/data.rs
+@@ -139,6 +139,25 @@ fn java_number(value: f64, shortest: String) -> String {
+     )
+ }
+
++/// The iteration order of a vanilla `CompoundTag`, a Java `HashMap` that `data get` prints
++/// unsorted: by bucket of the spread `String.hashCode` in a table grown from 16.
++// shortcut: keys in one bucket stay alphabetical; vanilla keeps insertion order there.
++fn java_hash_map_order(keys: &mut [&Box<str>]) {
++    let mut capacity = 16usize;
++    while keys.len() > capacity / 4 * 3 {
++        capacity *= 2;
++    }
++    keys.sort_by_cached_key(|key| {
++        let hash = key.encode_utf16().fold(0u32, |hash, unit| {
++            hash.wrapping_mul(31).wrapping_add(u32::from(unit))
++        });
++        (
++            (hash ^ (hash >> 16)) as usize & (capacity - 1),
++            key.to_string(),
++        )
++    });
++}
++
+ #[must_use]
+ pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
+     let folded = TextComponent::text("<...>").color_named(NamedColor::Gray);
+@@ -202,7 +221,7 @@ pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
+         NbtTag::Compound(value) => {
+             let mut content = TextComponent::text("{");
+             let mut keys: Vec<&Box<str>> = value.child_tags.keys().collect();
+-            keys.sort();
++            java_hash_map_order(&mut keys);
+             for (index, key) in keys.into_iter().take(128).enumerate() {
+                 let tag = &value.child_tags[key];
+                 content = content
+@@ -1107,3 +1126,18 @@ mod java_number_tests {
+         assert_eq!(java_number(f64::NEG_INFINITY, String::new()), "-Infinity");
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn compound_keys_follow_java_hash_map_order() {
++        // Orders printed by `data get entity … equipment` on vanilla 26.3; `mainhand` and `head`
++        // share a bucket, so their vanilla order is insertion order and is not covered here.
++        for expected in [["head", "offhand"], ["count", "id"]] {
++            let boxed: Vec<Box<str>> = expected.iter().rev().map(|key| (*key).into()).collect();
++            let mut keys: Vec<&Box<str>> = boxed.iter().collect();
++            super::java_hash_map_order(&mut keys);
++            assert_eq!(keys.iter().map(|key| &***key).collect::<Vec<_>>(), expected);
++        }
++    }
++}
+diff --git a/crates/pumpkin-core/src/command/commands/function.rs b/crates/pumpkin-core/src/command/commands/function.rs
+--- a/crates/pumpkin-core/src/command/commands/function.rs
++++ b/crates/pumpkin-core/src/command/commands/function.rs
+@@ -28,6 +28,10 @@ static ERROR_UNKNOWN_FUNCTION: CommandErrorType<1> = CommandErrorType::new(
+     translation::java::ARGUMENTS_FUNCTION_UNKNOWN,
+     translation::java::ARGUMENTS_FUNCTION_UNKNOWN,
+ );
++static ERROR_NO_FUNCTIONS: CommandErrorType<1> = CommandErrorType::new(
++    translation::java::COMMANDS_FUNCTION_SCHEDULED_NO_FUNCTIONS,
++    translation::java::COMMANDS_FUNCTION_SCHEDULED_NO_FUNCTIONS,
++);
+
+ struct FunctionSuggestionProvider;
+
+@@ -72,6 +76,7 @@ impl CommandExecutor for FunctionExecutor {
+         let name_str = FunctionArgumentType::get(context, "name")?;
+         let server = context.server();
+         let arguments = self.arguments(context)?;
++        announce(&context.source, server, name_str)?;
+         let result = server.datapack_manager.execute_function_with(
+             server,
+             &context.source,
+@@ -91,6 +96,9 @@ impl CommandExecutor for FunctionExecutor {
+         };
+         let source = context.source.clone();
+         let server = context.server().clone();
++        if let Err(error) = announce(&source, &server, &name) {
++            return CommandProgress::Ready(Err(error));
++        }
+         let returning = context.returning;
+         CommandProgress::Waiting(Box::pin(async move {
+             let result = server
+@@ -127,48 +135,70 @@ impl FunctionExecutor {
+     }
+ }
+
+-fn report_result(
++/// `FunctionCommand`: "Running function" is sent before the functions run.
++fn announce(
+     source: &CommandSource,
++    server: &crate::server::Server,
+     name_str: &str,
+-    result: Result<(usize, Option<ReturnValue>), String>,
+-) -> CommandOutcome {
+-    let (executed_count, returned) = result.map_err(|error| {
+-        if error.starts_with("Unknown function") {
+-            ERROR_UNKNOWN_FUNCTION.create_without_context(TextComponent::text(name_str.to_owned()))
+-        } else {
+-            ERROR_INSTANTIATION.create_without_context(
+-                TextComponent::text(name_str.to_owned()),
+-                TextComponent::text(error),
+-            )
++) -> Result<(), CommandSyntaxError> {
++    let ids = server
++        .datapack_manager
++        .function_ids(name_str)
++        .map_err(|error| function_error(name_str, error))?;
++    let message = match ids.as_slice() {
++        [] => {
++            return Err(
++                ERROR_NO_FUNCTIONS.create_without_context(TextComponent::text(
++                    name_str.trim_start_matches('#').to_owned(),
++                )),
++            );
+         }
+-    })?;
++        [id] => TextComponent::translate_cross(
++            translation::java::COMMANDS_FUNCTION_SCHEDULED_SINGLE,
++            translation::java::COMMANDS_FUNCTION_SCHEDULED_SINGLE,
++            [TextComponent::text(id.clone())],
++        ),
++        _ => TextComponent::translate_cross(
++            translation::java::COMMANDS_FUNCTION_SCHEDULED_MULTIPLE,
++            translation::java::COMMANDS_FUNCTION_SCHEDULED_MULTIPLE,
++            [TextComponent::text(ids.join(", "))],
++        ),
++    };
++    source.send_feedback(message, true);
++    Ok(())
++}
+
+-    if name_str.starts_with('#') {
+-        source.send_feedback(
+-            TextComponent::translate_cross(
+-                translation::java::COMMANDS_FUNCTION_SUCCESS_MULTIPLE,
+-                translation::java::COMMANDS_FUNCTION_SUCCESS_MULTIPLE,
+-                [
+-                    TextComponent::text(executed_count.to_string()),
+-                    TextComponent::text(name_str.to_string()),
+-                ],
+-            ),
+-            true,
+-        );
++fn function_error(name_str: &str, error: String) -> CommandSyntaxError {
++    if error.starts_with("Unknown function") {
++        ERROR_UNKNOWN_FUNCTION.create_without_context(TextComponent::text(name_str.to_owned()))
+     } else {
++        ERROR_INSTANTIATION.create_without_context(
++            TextComponent::text(name_str.to_owned()),
++            TextComponent::text(error),
++        )
++    }
++}
++
++fn report_result(
++    source: &CommandSource,
++    name_str: &str,
++    result: Result<(usize, Option<ReturnValue>), String>,
++) -> CommandOutcome {
++    let (_, returned) = result.map_err(|error| function_error(name_str, error))?;
++    // `FULL_CONTEXT_CALLBACKS.signalResult`, only when a function returned a value.
++    if let Some(value) = returned {
+         source.send_feedback(
+             TextComponent::translate_cross(
+-                translation::java::COMMANDS_FUNCTION_SUCCESS_SINGLE,
+-                translation::java::COMMANDS_FUNCTION_SUCCESS_SINGLE,
++                translation::java::COMMANDS_FUNCTION_RESULT,
++                translation::java::COMMANDS_FUNCTION_RESULT,
+                 [
+-                    TextComponent::text(executed_count.to_string()),
+                     TextComponent::text(name_str.to_string()),
++                    TextComponent::text(value.result_value().to_string()),
+                 ],
+             ),
+             true,
+         );
+     }
+-
+     Ok(returned)
+ }
+
+diff --git a/crates/pumpkin-core/src/command/commands/item.rs b/crates/pumpkin-core/src/command/commands/item.rs
+--- a/crates/pumpkin-core/src/command/commands/item.rs
++++ b/crates/pumpkin-core/src/command/commands/item.rs
+@@ -31,10 +31,40 @@ const ERROR_MODIFIER: CommandErrorType<1> = CommandErrorType::new(
+     translation::java::COMMAND_UNKNOWN_COMMAND,
+     translation::java::COMMAND_UNKNOWN_COMMAND,
+ );
+-const ERROR_NO_CHANGES: CommandErrorType<0> = CommandErrorType::new(
+-    translation::java::COMMANDS_ITEM_TARGET_NO_CHANGES,
+-    translation::java::COMMANDS_ITEM_TARGET_NO_CHANGES,
++const ERROR_TARGET_FAILED: CommandErrorType<0> = CommandErrorType::new(
++    translation::java::COMMANDS_ITEM_TARGET_FAILED,
++    translation::java::COMMANDS_ITEM_TARGET_FAILED,
+ );
++const ERROR_TARGET_FAILED_KNOWN_ITEM: CommandErrorType<1> = CommandErrorType::new(
++    translation::java::COMMANDS_ITEM_TARGET_FAILED_KNOWN_ITEM,
++    translation::java::COMMANDS_ITEM_TARGET_FAILED_KNOWN_ITEM,
++);
++
++/// The slot argument as typed, which vanilla's slot errors print.
++fn slot_name(context: &CommandContext, argument: &str) -> String {
++    context
++        .arguments
++        .get(argument)
++        .and_then(|parsed| context.input.get(parsed.range.start..parsed.range.end))
++        .unwrap_or_default()
++        .to_string()
++}
++
++/// `ItemStack.getDisplayName`: the bracketed name with the item hover.
++fn item_display(stack: &ItemStack) -> TextComponent {
++    TextComponent::text("[")
++        .add_child(stack.item.translated_name())
++        .add_child(TextComponent::text("]"))
++        .hover_event(HoverEvent::ShowItem {
++            id: stack.item.registry_key.to_string().into(),
++            count: Some(i32::from(stack.item_count)),
++            components: None,
++        })
++}
++
++fn translated(key: &'static str, args: impl IntoIterator<Item = TextComponent>) -> TextComponent {
++    TextComponent::translate_cross(key, key, args.into_iter().collect::<Vec<_>>())
++}
+
+ const ERROR_NOT_CONTAINER: CommandErrorType<3> = CommandErrorType::new(
+     translation::java::COMMANDS_ITEM_TARGET_NOT_A_CONTAINER,
+@@ -56,7 +86,6 @@ impl CommandExecutor for BlockReplaceExecutor {
+         let pos = BlockPosArgumentType::get_loaded_block_pos(context, "target")?;
+         let slot = SlotArgumentType::get(context, "slots")?;
+         let parsed_stack = ItemStackArgumentType::get(context, "item")?;
+-        let item = parsed_stack.item;
+         let count = if self.has_count {
+             IntegerArgumentType::get(context, "count")?
+         } else {
+@@ -80,33 +109,23 @@ impl CommandExecutor for BlockReplaceExecutor {
+         })?;
+
+         if slot >= inventory.size() {
+-            return Err(
+-                ERROR_NO_SUCH_SLOT.create_without_context(TextComponent::text(slot.to_string()))
+-            );
++            return Err(ERROR_NO_SUCH_SLOT
++                .create_without_context(TextComponent::text(slot_name(context, "slots"))));
+         }
+
+         let mut item_stack = parsed_stack.clone();
+         item_stack.item_count = count as u8;
+-        inventory.set_stack(slot, item_stack);
+-
+-        let item_name = item.registry_key;
+-        let msg = TextComponent::translate_cross(
+-            translation::java::COMMANDS_ITEM_BLOCK_SET_SUCCESS,
+-            translation::java::COMMANDS_ITEM_BLOCK_SET_SUCCESS,
++        let msg = translated(
++            translation::java::COMMANDS_ITEM_BLOCK_REPLACE_SUCCESS_KNOWN_ITEM,
+             [
++                TextComponent::text("1"),
+                 TextComponent::text(pos.0.x.to_string()),
+                 TextComponent::text(pos.0.y.to_string()),
+                 TextComponent::text(pos.0.z.to_string()),
+-                TextComponent::text("[")
+-                    .add_child(item.translated_name())
+-                    .add_child(TextComponent::text("]"))
+-                    .hover_event(HoverEvent::ShowItem {
+-                        id: item_name.to_string().into(),
+-                        count: Some(count),
+-                        components: None,
+-                    }),
++                item_display(&item_stack),
+             ],
+         );
++        inventory.set_stack(slot, item_stack);
+         context.source.send_feedback(msg, true);
+
+         Ok(1)
+@@ -210,7 +229,7 @@ fn set_entity_item(target: &dyn EntityBase, slot: usize, stack: &ItemStack) -> b
+
+ enum EntityReplacement {
+     Item { has_count: bool },
+-    Copy,
++    Copy { modifier: bool },
+ }
+
+ impl CommandExecutor for EntityReplacement {
+@@ -227,71 +246,97 @@ impl CommandExecutor for EntityReplacement {
+                 };
+                 stack
+             }
+-            Self::Copy => {
++            Self::Copy { modifier } => {
+                 let source = EntityArgumentType::get_entity(context, "source")?;
+                 let slot = SlotArgumentType::get(context, "source_slot")?;
+-                entity_item(source.as_ref(), slot).ok_or_else(|| {
+-                    ERROR_SOURCE_SLOT.create_without_context(TextComponent::text(slot.to_string()))
+-                })?
++                let mut stack = entity_item(source.as_ref(), slot).ok_or_else(|| {
++                    ERROR_SOURCE_SLOT.create_without_context(TextComponent::text(slot_name(
++                        context,
++                        "source_slot",
++                    )))
++                })?;
++                if *modifier {
++                    let id = IdentifierArgumentType::get(context, "modifier")?;
++                    let modifier = context
++                        .server()
++                        .datapack_manager
++                        .resolve_item_modifier(&id.to_string())
++                        .map_err(|error| {
++                            CommandSyntaxError::create_without_context(
++                                &ERROR_MODIFIER,
++                                TextComponent::text(format!("{id}: {error}")),
++                            )
++                        })?;
++                    let params = LootContextParameters {
++                        world: Some(context.source.world()),
++                        position: Some(context.source.position),
++                        this_entity: context.source.entity.as_deref(),
++                        ..Default::default()
++                    };
++                    modifier.apply(&mut stack, &params);
++                }
++                stack
+             }
+         };
+-        if matches!(self, Self::Copy)
+-            && !item_stack.is_empty()
+-            && matches!(mojang_slot, 100..=102 | 105..=106)
+-            && equipment_slot(mojang_slot) != Some(get_equipment_slot_for_item(&item_stack))
+-        {
+-            return Err(ERROR_NO_SUCH_SLOT
+-                .create_without_context(TextComponent::text(mojang_slot.to_string())));
++        // Armor slots only take items that equip there, like `SlotAccess.forEquipmentSlot`.
++        let accepted = item_stack.is_empty()
++            || !matches!(mojang_slot, 100..=102 | 105..=106)
++            || equipment_slot(mojang_slot) == Some(get_equipment_slot_for_item(&item_stack));
++        // `CommandResponseTracker`: slots that exist, slots set, and the targets that took one.
++        let (mut selected, mut replaced, mut accepting) = (0, 0, Vec::new());
++        for target in &targets {
++            if entity_item(target.as_ref(), mojang_slot).is_none() {
++                continue;
++            }
++            selected += 1;
++            if accepted && set_entity_item(target.as_ref(), mojang_slot, &item_stack) {
++                replaced += 1;
++                accepting.push(target);
++            }
+         }
+-        let modified_count = targets
+-            .iter()
+-            .filter(|target| set_entity_item(target.as_ref(), mojang_slot, &item_stack))
+-            .count() as i32;
+-        let item = item_stack.item;
+-        let count = i32::from(item_stack.item_count);
+-
+-        if modified_count == 0 {
++        if selected == 0 {
+             return Err(ERROR_NO_SUCH_SLOT
+-                .create_without_context(TextComponent::text(mojang_slot.to_string())));
++                .create_without_context(TextComponent::text(slot_name(context, "slots"))));
+         }
+-
+-        let item_name = item.registry_key;
+-        let msg = if targets.len() == 1 {
+-            TextComponent::translate_cross(
+-                translation::java::COMMANDS_ITEM_ENTITY_SET_SUCCESS_SINGLE,
+-                translation::java::COMMANDS_ITEM_ENTITY_SET_SUCCESS_SINGLE,
++        let known_item = matches!(self, Self::Item { .. });
++        if accepting.is_empty() {
++            return Err(if known_item {
++                ERROR_TARGET_FAILED_KNOWN_ITEM.create_without_context(item_display(&item_stack))
++            } else {
++                ERROR_TARGET_FAILED.create_without_context()
++            });
++        }
++        let msg = match (accepting.as_slice(), known_item) {
++            ([target], false) => translated(
++                translation::java::COMMANDS_ITEM_ENTITY_REPLACE_SUCCESS_SINGLE,
+                 [
+-                    targets[0].as_ref().get_display_name(),
+-                    TextComponent::text("[")
+-                        .add_child(item.translated_name())
+-                        .add_child(TextComponent::text("]"))
+-                        .hover_event(HoverEvent::ShowItem {
+-                            id: item_name.to_string().into(),
+-                            count: Some(count),
+-                            components: None,
+-                        }),
++                    TextComponent::text(replaced.to_string()),
++                    target.get_display_name(),
+                 ],
+-            )
+-        } else {
+-            TextComponent::translate_cross(
+-                translation::java::COMMANDS_ITEM_ENTITY_SET_SUCCESS_MULTIPLE,
+-                translation::java::COMMANDS_ITEM_ENTITY_SET_SUCCESS_MULTIPLE,
++            ),
++            ([target], true) => translated(
++                translation::java::COMMANDS_ITEM_ENTITY_REPLACE_SUCCESS_SINGLE_KNOWN_ITEM,
+                 [
+-                    TextComponent::text(modified_count.to_string()),
+-                    TextComponent::text("[")
+-                        .add_child(item.translated_name())
+-                        .add_child(TextComponent::text("]"))
+-                        .hover_event(HoverEvent::ShowItem {
+-                            id: item_name.to_string().into(),
+-                            count: Some(count),
+-                            components: None,
+-                        }),
++                    TextComponent::text(replaced.to_string()),
++                    target.get_display_name(),
++                    item_display(&item_stack),
+                 ],
+-            )
++            ),
++            (_, false) => translated(
++                translation::java::COMMANDS_ITEM_ENTITY_REPLACE_SUCCESS_MULTIPLE,
++                [TextComponent::text(accepting.len().to_string())],
++            ),
++            (_, true) => translated(
++                translation::java::COMMANDS_ITEM_ENTITY_REPLACE_SUCCESS_MULTIPLE_KNOWN_ITEM,
++                [
++                    TextComponent::text(accepting.len().to_string()),
++                    item_display(&item_stack),
++                ],
++            ),
+         };
+         context.source.send_feedback(msg, true);
+
+-        Ok(modified_count)
++        Ok(replaced)
+     }
+ }
+
+@@ -339,7 +384,7 @@ impl CommandExecutor for ModifyItem {
+             ..Default::default()
+         };
+
+-        let changed = if self.block {
++        if self.block {
+             let pos = BlockPosArgumentType::get_loaded_block_pos(context, "target")?;
+             let block_entity = world.get_block_entity(&pos).ok_or_else(|| {
+                 ERROR_NOT_CONTAINER.create_without_context(
+@@ -355,37 +400,67 @@ impl CommandExecutor for ModifyItem {
+                     TextComponent::text(pos.0.z.to_string()),
+                 )
+             })?;
+-            if slot >= inventory.size() {
++            // `SlotSelector.NON_EMPTY_SLOTS`: an empty slot is not selected.
++            let mut stack = if slot < inventory.size() {
++                inventory.get_stack(slot)
++            } else {
++                ItemStack::EMPTY.clone()
++            };
++            if stack.is_empty() {
+                 return Err(ERROR_NO_SUCH_SLOT
+-                    .create_without_context(TextComponent::text(slot.to_string())));
++                    .create_without_context(TextComponent::text(slot_name(context, "slots"))));
+             }
+-            let mut stack = inventory.get_stack(slot);
+-            if modifier.apply(&mut stack, &params) {
+-                inventory.set_stack(slot, stack);
+-                1
+-            } else {
+-                0
++            modifier.apply(&mut stack, &params);
++            inventory.set_stack(slot, stack);
++            context.source.send_feedback(
++                translated(
++                    translation::java::COMMANDS_ITEM_BLOCK_MODIFY_SUCCESS,
++                    [
++                        TextComponent::text("1"),
++                        TextComponent::text(pos.0.x.to_string()),
++                        TextComponent::text(pos.0.y.to_string()),
++                        TextComponent::text(pos.0.z.to_string()),
++                    ],
++                ),
++                true,
++            );
++            return Ok(1);
++        }
++        let targets = EntityArgumentType::get_entities(context, "target")?;
++        // `CountingModifier` counts every slot set, whether the modifier changed it or not.
++        let (mut selected, mut modified, mut accepting) = (0, 0, Vec::new());
++        for target in &targets {
++            let Some(mut stack) = entity_item(target.as_ref(), slot).filter(|s| !s.is_empty())
++            else {
++                continue;
++            };
++            selected += 1;
++            modifier.apply(&mut stack, &params);
++            if set_entity_item(target.as_ref(), slot, &stack) {
++                modified += 1;
++                accepting.push(target);
+             }
+-        } else {
+-            let targets = EntityArgumentType::get_entities(context, "target")?;
+-            targets
+-                .iter()
+-                .filter(|target| {
+-                    let target = target.as_ref();
+-                    entity_item(target, slot).is_some_and(|mut stack| {
+-                        modifier.apply(&mut stack, &params) && set_entity_item(target, slot, &stack)
+-                    })
+-                })
+-                .count() as i32
+-        };
+-        if changed == 0 {
+-            return Err(ERROR_NO_CHANGES.create_without_context());
+         }
+-        context.source.send_feedback(
+-            TextComponent::text(format!("Modified {changed} item stack(s)")),
+-            true,
+-        );
+-        Ok(changed)
++        if selected == 0 {
++            return Err(ERROR_NO_SUCH_SLOT
++                .create_without_context(TextComponent::text(slot_name(context, "slots"))));
++        }
++        let msg = match accepting.as_slice() {
++            [] => return Err(ERROR_TARGET_FAILED.create_without_context()),
++            [target] => translated(
++                translation::java::COMMANDS_ITEM_ENTITY_MODIFY_SUCCESS_SINGLE,
++                [
++                    TextComponent::text(modified.to_string()),
++                    target.get_display_name(),
++                ],
++            ),
++            _ => translated(
++                translation::java::COMMANDS_ITEM_ENTITY_MODIFY_SUCCESS_MULTIPLE,
++                [TextComponent::text(accepting.len().to_string())],
++            ),
++        };
++        context.source.send_feedback(msg, true);
++        Ok(modified)
+     }
+ }
+
+@@ -424,7 +499,11 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
+                                     JavaClientArgumentType::SlotSource,
+                                 ),
+                             )
+-                            .executes(EntityReplacement::Copy),
++                            .executes(EntityReplacement::Copy { modifier: false })
++                            .then(
++                                argument("modifier", IdentifierArgumentType)
++                                    .executes(EntityReplacement::Copy { modifier: true }),
++                            ),
+                         ),
+                     ),
+                 ),
+diff --git a/crates/pumpkin-core/src/command/context/command_source.rs b/crates/pumpkin-core/src/command/context/command_source.rs
+--- a/crates/pumpkin-core/src/command/context/command_source.rs
++++ b/crates/pumpkin-core/src/command/context/command_source.rs
+@@ -74,6 +74,8 @@ impl CommandSource {
+
+     pub(crate) fn for_function(&self) -> Self {
+         let mut source = self.clone();
++        // Vanilla runs every function body with `withSuppressedOutput`.
++        source.silent = true;
+         source.command_result_taker = ResultValueTaker::new();
+         source.function_return = Some(Arc::new(FunctionFrame {
+             depth: self.function_depth() + 1,
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -1372,6 +1372,15 @@ impl DatapackManager {
+         Some(parsed)
+     }
+
++    /// The function ids `name` runs, in order: a function or the members of a function tag.
++    pub(crate) fn function_ids(&self, name: &str) -> Result<Vec<String>, String> {
++        Ok(self
++            .resolve_functions(name)?
++            .into_iter()
++            .map(|(id, _)| id)
++            .collect())
++    }
++
+     fn resolve_functions(&self, name: &str) -> Result<Vec<(String, Arc<[String]>)>, String> {
+         let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
+             let tags = self
+diff --git a/crates/pumpkin-core/src/world/loot/item_modifier.rs b/crates/pumpkin-core/src/world/loot/item_modifier.rs
+--- a/crates/pumpkin-core/src/world/loot/item_modifier.rs
++++ b/crates/pumpkin-core/src/world/loot/item_modifier.rs
+@@ -20,6 +20,13 @@ enum Definition {
+         components: BTreeMap<String, Value>,
+         condition: Option<Condition>,
+     },
++    #[serde(rename = "minecraft:set_count", alias = "set_count")]
++    SetCount {
++        count: Value,
++        #[serde(default)]
++        add: bool,
++        condition: Option<Condition>,
++    },
+ }
+
+ #[derive(Deserialize)]
+@@ -43,15 +50,39 @@ enum Subject {
+
+ pub struct ItemModifier {
+     components: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
++    /// `SetItemCountFunction`: the new count, added to the current one when `add` is set.
++    count: Option<(i32, bool)>,
+     condition: Option<Condition>,
+ }
+
+ impl ItemModifier {
+     pub fn compile(definition: Value) -> Result<Self, String> {
+-        let Definition::SetComponents {
+-            components,
+-            condition,
+-        } = serde_json::from_value(definition).map_err(|error| error.to_string())?;
++        let (components, condition) =
++            match serde_json::from_value(definition).map_err(|error| error.to_string())? {
++                Definition::SetComponents {
++                    components,
++                    condition,
++                } => (components, condition),
++                Definition::SetCount {
++                    count,
++                    add,
++                    condition,
++                } => {
++                    if let Some(condition) = &condition {
++                        condition.validate()?;
++                    }
++                    // shortcut: only a constant count, until a datapack needs a number provider.
++                    let count = count
++                        .as_i64()
++                        .and_then(|count| i32::try_from(count).ok())
++                        .ok_or("set_count requires a constant integer count")?;
++                    return Ok(Self {
++                        components: Vec::new(),
++                        count: Some((count, add)),
++                        condition,
++                    });
++                }
++            };
+         if let Some(condition) = &condition {
+             condition.validate()?;
+         }
+@@ -95,6 +126,7 @@ impl ItemModifier {
+         }
+         Ok(Self {
+             components: patch,
++            count: None,
+             condition,
+         })
+     }
+@@ -107,6 +139,15 @@ impl ItemModifier {
+         for (component, data) in &self.components {
+             changed |= set_component(stack.item, &mut stack.patch, *component, data);
+         }
++        if let Some((count, add)) = self.count {
++            let base = if add { i32::from(stack.item_count) } else { 0 };
++            // `ItemCommands.applyModifier` then calls `limitSize(getMaxStackSize())`.
++            let count = base
++                .saturating_add(count)
++                .clamp(0, i32::from(stack.get_max_stack_size())) as u8;
++            changed |= count != stack.item_count;
++            stack.item_count = count;
++        }
+         changed
+     }
+ }
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -297,6 +297,9 @@ fn match_type_specific(
+                 && obj
+                     .get("looking_at")
+                     .is_none_or(|look| matches_look_target(player, look, params))
++                && obj.get("input").is_none_or(|input| {
++                    matches_input(player.last_input.load(Ordering::Relaxed), input)
++                })
+         }
+         "lightning" => obj
+             .get("blocks_set_on_fire")
+@@ -305,6 +308,25 @@ fn match_type_specific(
+     }
+ }
+
++/// `InputPredicate`: each named key must match the last client input packet.
++fn matches_input(input: i8, predicate: &Value) -> bool {
++    predicate.as_object().is_some_and(|keys| {
++        keys.iter().all(|(key, expected)| {
++            let bit = match key.as_str() {
++                "forward" => 1,
++                "backward" => 2,
++                "left" => 4,
++                "right" => 8,
++                "jump" => 16,
++                "sneak" => 32,
++                "sprint" => 64,
++                _ => return false,
++            };
++            expected.as_bool() == Some(input & bit != 0)
++        })
++    })
++}
++
+ fn matches_look_target(
+     player: &crate::entity::player::Player,
+     predicate: &Value,
+diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
+--- a/crates/pumpkin-data/src/item_stack/mod.rs
++++ b/crates/pumpkin-data/src/item_stack/mod.rs
+@@ -965,7 +965,10 @@ impl ItemStack {
+                 tag.put(name.as_str(), NbtCompound::new());
+             }
+         }
+-        compound.put_compound("components", tag);
++        // `ItemStack.CODEC` leaves an empty component patch out.
++        if !tag.child_tags.is_empty() {
++            compound.put_compound("components", tag);
++        }
+         Some(compound)
+     }
+

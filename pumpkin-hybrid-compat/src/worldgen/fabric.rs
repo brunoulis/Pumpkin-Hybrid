@@ -1487,7 +1487,12 @@ pub(crate) fn read_fabric_worldgen(
             if !modifier
                 .get("type")
                 .and_then(Value::as_str)
-                .is_some_and(|kind| matches!(kind, "set_components" | "minecraft:set_components"))
+                .is_some_and(|kind| {
+                    matches!(
+                        kind.strip_prefix("minecraft:").unwrap_or(kind),
+                        "set_components" | "set_count"
+                    )
+                })
             {
                 return Err(
                     format!("{physical}: tipo de modificador de ítem fuera del contrato").into(),

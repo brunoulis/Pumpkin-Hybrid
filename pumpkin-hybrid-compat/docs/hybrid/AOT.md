@@ -2728,3 +2728,21 @@ El parche [`vanilla-tree-features`](experiments/vanilla-tree-features.patch) añ
 La comparación con Fabric lee los bloques de árbol de 3×3 chunks forzados del Overworld con la semilla 20261119. Dos ejecuciones de Fabric dieron el mismo chunk central. Dos de Pumpkin no, porque Pumpkin decora los chunks en paralelo y el orden decide qué árbol bloquea a otro en un bosque denso. Por eso la comparación es estadística. Con Better Trees, el chunk central coincidió bloque a bloque en 1.093 de 1.413 posiciones, más que el control vanilla. En los 9 chunks, Fabric generó 7.917 hojas de roble, 748 troncos de roble y 125 de abedul, y Pumpkin 8.880, 796 y 148. Sin el mod, los dos generan unas 2.500 hojas de roble. Las proporciones de hojas y troncos de Better Trees aparecen en los dos servidores. Fabric genera menos hojarasca que Pumpkin, 334 frente a 436.
 
 Quedan fuera los proveedores de estados con nombre propio de un mod y el proveedor vanilla `noise_threshold`, que solo usa `flower_plain`. El orden de decoración de vanilla no se reproduce.
+
+## Simple Vanilla Commands y las respuestas de `/item` y `/function`
+
+Simple Vanilla Commands 1.1 es un datapack en un JAR de Fabric con `/trigger sit`, `lay` y `hat`. Usa el modificador de ítem `set_count`, `item replace … from entity … <modificador>`, el campo `input` del predicado de jugador para detectar si se agacha y un `fabric.mod.json` con saltos de línea literales dentro de una cadena. Todo se comprobó en el servidor 26.3:
+
+- `set_count` suma o fija la cantidad, y después `ItemCommands` limita la pila a su tamaño máximo. Una cantidad de 0 vacía el espacio. El contrato acepta una cantidad constante.
+- `item replace … from entity` admite el modificador opcional que vanilla aplica a la copia de cada ítem.
+- `input` compara `forward`, `backward`, `left`, `right`, `jump`, `sneak` y `sprint` con el último paquete de entrada del cliente.
+- El lector de JSON de Fabric Loader, una copia de `JsonReader` de Gson, acepta caracteres de control dentro de las cadenas. El inventario los escapa antes de leer el descriptor.
+
+El parche [`vanilla-item-command-feedback`](experiments/vanilla-item-command-feedback.patch) añade esas piezas al motor y corrige cuatro diferencias de respuesta con vanilla:
+
+- `/item` responde como `CommandResponseTracker`. `modify` cuenta los espacios no vacíos en los que se pudo escribir, aunque el modificador no cambie nada. Un espacio de armadura que no acepta el ítem da "No targets accepted items into specified slots". Un espacio vacío da "The target does not have slot" con el nombre que se escribió.
+- `/function` escribe "Running function" antes de ejecutar y ejecuta el cuerpo sin mensajes, como `withSuppressedOutput`. Lo mismo vale para las funciones de tick, las programadas y las recompensas de avances. Si la función devuelve un valor, escribe "Function … returned …".
+- Una pila sin componentes se guarda sin `components: {}`, como `ItemStack.CODEC`.
+- `data get` escribe las claves de un compuesto en el orden de un `HashMap` de Java: por el cubo de `String.hashCode` en una tabla que crece desde 16.
+
+Con un soporte de armadura que lleva 5 bloques de piedra en la mano, Fabric y Pumpkin dieron las mismas respuestas a `function commands:commands/hat/equip`, a las variantes de `item modify` y `item replace` y a los errores. La pila bajó de 5 a 0 igual en los dos. Las respuestas de `data get … equipment` aún difieren en el orden de `mainhand` y `head`. Las dos claves caen en el mismo cubo y vanilla las ordena por inserción, un orden que el compuesto de Pumpkin no guarda. Quedan fuera los proveedores de número no constantes en `set_count`, la sintaxis completa de `/item` de 26.3 (`fill`, `override` y las fuentes de espacios) y el tope de permiso de nivel 2 dentro de las funciones.
