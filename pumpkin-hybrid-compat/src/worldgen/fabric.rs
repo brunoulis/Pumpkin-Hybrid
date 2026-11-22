@@ -945,6 +945,8 @@ pub struct FabricWorldgen {
 
 /// A vanilla dimension type with a different vertical range and the same environment.
 pub struct VanillaDimensionHeight {
+    /// A new bottom of the world; [`None`] keeps the vanilla one.
+    pub min_y: Option<i32>,
     pub height: i32,
     pub logical_height: i32,
     pub environment: Value,
@@ -955,6 +957,7 @@ impl VanillaDimensionHeight {
         let object = definition
             .as_object_mut()
             .ok_or("tipo de dimensión inválido")?;
+        let has_min_y = object.contains_key("min_y");
         let mut integer = |name: &str| {
             object
                 .remove(name)
@@ -962,15 +965,28 @@ impl VanillaDimensionHeight {
                 .and_then(|value| i32::try_from(value).ok())
                 .ok_or_else(|| format!("{name}: se requiere un entero"))
         };
+
+        let min_y = if has_min_y {
+            Some(integer("min_y")?)
+        } else {
+            None
+        };
         let height = integer("height")?;
         let logical_height = integer("logical_height")?;
-        if !(16..=384).contains(&height) || height % 16 != 0 {
-            return Err("height: se requiere un múltiplo de 16 entre 16 y 384".into());
+        // Vanilla `DimensionType` limits: 16 to 4064 blocks in steps of 16, between -2032 and 2032.
+        if !(16..=4064).contains(&height) || height % 16 != 0 {
+            return Err("height: se requiere un múltiplo de 16 entre 16 y 4064".into());
+        }
+        if let Some(min_y) = min_y
+            && (min_y % 16 != 0 || min_y < -2032 || min_y + height > 2032)
+        {
+            return Err("min_y: fuera de los límites de vanilla".into());
         }
         if !(0..=height).contains(&logical_height) {
             return Err("logical_height: fuera de la altura de la dimensión".into());
         }
         Ok(Self {
+            min_y,
             height,
             logical_height,
             environment: definition,
@@ -1244,7 +1260,11 @@ fn dimension_entry(name: &str) -> Option<(&str, &str, &str)> {
     .find_map(|(kind, prefix)| {
         let (namespace, key) = worldgen_resource_name(name, prefix)?;
         (!matches!(namespace, "." | "..")
-            && (namespace != "minecraft" || matches!(key, "overworld" | "the_nether" | "the_end")))
+            && (namespace != "minecraft"
+                || matches!(
+                    key,
+                    "overworld" | "overworld_caves" | "the_nether" | "the_end"
+                )))
         .then_some((namespace, kind, key))
     })
 }

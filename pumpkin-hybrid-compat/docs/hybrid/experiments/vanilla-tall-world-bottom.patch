@@ -1,0 +1,1180 @@
+diff --git a/crates/pumpkin-core/src/world/generation_cache.rs b/crates/pumpkin-core/src/world/generation_cache.rs
+--- a/crates/pumpkin-core/src/world/generation_cache.rs
++++ b/crates/pumpkin-core/src/world/generation_cache.rs
+@@ -93,8 +93,8 @@ impl HeightLimitView for WorldGenerationCache {
+         self.world.dimension.height as u16
+     }
+
+-    fn bottom_y(&self) -> i8 {
+-        self.world.dimension.min_y as i8
++    fn bottom_y(&self) -> i16 {
++        self.world.dimension.min_y as i16
+     }
+ }
+
+diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
+--- a/crates/pumpkin-world/src/chunk/format/mod.rs
++++ b/crates/pumpkin-world/src/chunk/format/mod.rs
+@@ -610,7 +610,7 @@ impl ChunkData {
+         let mut sections_list = Vec::new();
+         for i in 0..self.section.count {
+             let mut section_comp = NbtCompound::new();
+-            let y_val = i as i8 + min_section_y;
++            let y_val = (i as i32 + i32::from(min_section_y)) as i8;
+             section_comp.put_byte("Y", y_val);
+
+             // block_states
+diff --git a/crates/pumpkin-world/src/chunk_system/generation_cache.rs b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+--- a/crates/pumpkin-world/src/chunk_system/generation_cache.rs
++++ b/crates/pumpkin-world/src/chunk_system/generation_cache.rs
+@@ -183,7 +183,7 @@ impl HeightLimitView for Cache {
+         }
+     }
+
+-    fn bottom_y(&self) -> i8 {
++    fn bottom_y(&self) -> i16 {
+         let mid = ((self.size * self.size) >> 1) as usize;
+         match &self.chunks[mid] {
+             Chunk::Proto(chunk) => chunk.bottom_y(),
+diff --git a/crates/pumpkin-world/src/generation/biome.rs b/crates/pumpkin-world/src/generation/biome.rs
+--- a/crates/pumpkin-world/src/generation/biome.rs
++++ b/crates/pumpkin-world/src/generation/biome.rs
+@@ -6,7 +6,7 @@ use super::biome_coords;
+
+ // This blends biome boundaries, returning which biome to populate the surface on based on the seed
+ pub fn get_biome_blend(
+-    bottom_y: i8,
++    bottom_y: i16,
+     height: u16,
+     seed: i64,
+     x: i32,
+@@ -225,7 +225,7 @@ mod test {
+
+         let seed = hash_seed((-777i64) as u64);
+         for (i, (x, y, z, result_x, result_y, result_z)) in data.into_iter().enumerate() {
+-            let result = get_biome_blend(i8::MIN, u16::MAX, seed, x, y, z);
++            let result = get_biome_blend(i16::from(i8::MIN), u16::MAX, seed, x, y, z);
+             let expected = Vector3::new(result_x, result_y, result_z);
+             assert_eq!(
+                 result, expected,
+diff --git a/crates/pumpkin-world/src/generation/carver/canyon.rs b/crates/pumpkin-world/src/generation/carver/canyon.rs
+--- a/crates/pumpkin-world/src/generation/carver/canyon.rs
++++ b/crates/pumpkin-world/src/generation/carver/canyon.rs
+@@ -15,7 +15,7 @@ impl Carver for CanyonCarver {
+         random: &mut RandomGenerator,
+         chunk_pos: &Vector2<i32>,
+         carver_chunk_pos: &Vector2<i32>,
+-        min_gen_y: i8,
++        min_gen_y: i16,
+         gen_depth: u16,
+         legacy_random_source: bool,
+     ) {
+@@ -64,7 +64,7 @@ impl CanyonCarver {
+         config: &CarverConfig,
+         chunk_pos: Vector2<i32>,
+         output: &mut dyn CarverOutput,
+-        min_gen_y: i8,
++        min_gen_y: i16,
+         gen_depth: u16,
+         tunnel_seed: i64,
+         mut x: f64,
+diff --git a/crates/pumpkin-world/src/generation/carver/cave.rs b/crates/pumpkin-world/src/generation/carver/cave.rs
+--- a/crates/pumpkin-world/src/generation/carver/cave.rs
++++ b/crates/pumpkin-world/src/generation/carver/cave.rs
+@@ -1,6 +1,6 @@
+-use crate::generation::height_provider::BiasedToBottomHeightProvider;
+ use super::CarverOutput;
+ use super::{Carver, overworld_carve_state, place_carved_block};
++use crate::generation::height_provider::BiasedToBottomHeightProvider;
+ use pumpkin_data::carver::{CarverAdditionalConfig, CarverConfig, HeightProvider};
+ use pumpkin_util::math::vector2::Vector2;
+ use pumpkin_util::math::vector3::Vector3;
+@@ -17,7 +17,7 @@ impl Carver for CaveCarver {
+         random: &mut RandomGenerator,
+         chunk_pos: &Vector2<i32>,
+         carver_chunk_pos: &Vector2<i32>,
+-        min_gen_y: i8,
++        min_gen_y: i16,
+         gen_depth: u16,
+         legacy_random_source: bool,
+     ) {
+@@ -266,7 +266,12 @@ impl CaveCarver {
+     }
+ }
+
+-pub fn get_height(p: &HeightProvider, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
++pub fn get_height(
++    p: &HeightProvider,
++    random: &mut RandomGenerator,
++    min_y: i16,
++    height: u16,
++) -> i32 {
+     match p {
+         HeightProvider::Constant(anchor) => anchor.get_y(min_y as i16, height),
+         HeightProvider::BiasedToBottom {
+diff --git a/crates/pumpkin-world/src/generation/carver/mod.rs b/crates/pumpkin-world/src/generation/carver/mod.rs
+--- a/crates/pumpkin-world/src/generation/carver/mod.rs
++++ b/crates/pumpkin-world/src/generation/carver/mod.rs
+@@ -57,7 +57,7 @@ impl CarverBlockIds {
+ }
+
+ pub struct CarvingContext<'a> {
+-    pub min_y: i8,
++    pub min_y: i16,
+     pub height: u16,
+     pub random_config: &'a GlobalRandomConfig,
+     pub surface_noise: &'a DoublePerlinNoiseSampler,
+@@ -195,7 +195,7 @@ pub trait Carver {
+         random: &mut RandomGenerator,
+         chunk_pos: &Vector2<i32>,
+         carver_chunk_pos: &Vector2<i32>,
+-        min_gen_y: i8,
++        min_gen_y: i16,
+         gen_depth: u16,
+         legacy_random_source: bool,
+     );
+@@ -225,7 +225,7 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
+         .then(|| MultiNoiseSampler::generate(&generator.base_router.multi_noise));
+
+     let generation_shape = &generator.settings.shape;
+-    let min_gen_y = generation_shape.min_y;
++    let min_gen_y = i16::from(generation_shape.min_y);
+     let gen_depth = generation_shape.height;
+     let protected_blocks_on_top = 7;
+     let min_y = min_gen_y as i32 + 1;
+@@ -316,7 +316,7 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
+         });
+
+         let mut context = CarvingContext {
+-            min_y: generator.dimension.min_y as i8,
++            min_y: generator.dimension.min_y as i16,
+             height: generator.dimension.logical_height as u16,
+             random_config: &generator.random_config,
+             surface_noise: &generator.terrain_cache.surface_noise,
+@@ -528,7 +528,7 @@ fn with_carve_run_options<F>(
+         )
+     });
+     let mut context = CarvingContext {
+-        min_y: generator.dimension.min_y as i8,
++        min_y: generator.dimension.min_y as i16,
+         height: generator.dimension.logical_height as u16,
+         random_config: &generator.random_config,
+         surface_noise: &generator.terrain_cache.surface_noise,
+diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+@@ -19,9 +19,9 @@ use super::features::{
+         coral_claw::CoralClawFeature, coral_mushroom::CoralMushroomFeature,
+         coral_tree::CoralTreeFeature,
+     },
++    datapack_huge_mushroom::DatapackHugeMushroomFeature,
+     delta_feature::DeltaFeatureFeature,
+     desert_well::DesertWellFeature,
+-    datapack_huge_mushroom::DatapackHugeMushroomFeature,
+     disk::DiskFeature,
+     drip_stone::{
+         cluster::DripstoneClusterFeature, large::LargeDripstoneFeature,
+@@ -65,10 +65,10 @@ use super::features::{
+     seagrass::SeagrassFeature,
+     simple_block::SimpleBlockFeature,
+     simple_random_selector::SimpleRandomFeature,
+-    template::TemplateFeature,
+     single_block_pillar::SingleBlockPillarFeature,
+     spring_feature::SpringFeatureFeature,
+     stepped_column_cluster::SteppedColumnClusterFeature,
++    template::TemplateFeature,
+     tree::TreeFeature,
+     twisting_vines::TwistingVinesFeature,
+     underwater_magma::UnderwaterMagmaFeature,
+@@ -202,7 +202,7 @@ impl ConfiguredFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/bamboo.rs b/crates/pumpkin-world/src/generation/feature/features/bamboo.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/bamboo.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/bamboo.rs
+@@ -21,7 +21,7 @@ impl BambooFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/basalt_columns.rs b/crates/pumpkin-world/src/generation/feature/features/basalt_columns.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/basalt_columns.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/basalt_columns.rs
+@@ -22,7 +22,7 @@ impl BasaltColumnsFeature {
+         &self,
+         chunk: &mut T,
+         _block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height_limit: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/block_column.rs b/crates/pumpkin-world/src/generation/feature/features/block_column.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/block_column.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/block_column.rs
+@@ -28,7 +28,7 @@ impl BlockColumnFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/block_pile.rs b/crates/pumpkin-world/src/generation/feature/features/block_pile.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/block_pile.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/block_pile.rs
+@@ -18,7 +18,7 @@ impl BlockPileFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/bonus_chest.rs b/crates/pumpkin-world/src/generation/feature/features/bonus_chest.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/bonus_chest.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/bonus_chest.rs
+@@ -13,7 +13,7 @@ pub struct BonusChestFeature;
+ impl BonusChestFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/chorus_plant.rs b/crates/pumpkin-world/src/generation/feature/features/chorus_plant.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/chorus_plant.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/chorus_plant.rs
+@@ -17,7 +17,7 @@ pub struct ChorusPlantFeature;
+ impl ChorusPlantFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/coral/coral_mushroom.rs b/crates/pumpkin-world/src/generation/feature/features/coral/coral_mushroom.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/coral/coral_mushroom.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/coral/coral_mushroom.rs
+@@ -13,7 +13,7 @@ impl CoralMushroomFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/coral/coral_tree.rs b/crates/pumpkin-world/src/generation/feature/features/coral/coral_tree.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/coral/coral_tree.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/coral/coral_tree.rs
+@@ -13,7 +13,7 @@ impl CoralTreeFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/datapack_huge_mushroom.rs b/crates/pumpkin-world/src/generation/feature/features/datapack_huge_mushroom.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/datapack_huge_mushroom.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/datapack_huge_mushroom.rs
+@@ -32,7 +32,7 @@ impl DatapackHugeMushroomFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         random: &mut RandomGenerator,
+         origin: BlockPos,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/delta_feature.rs b/crates/pumpkin-world/src/generation/feature/features/delta_feature.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/delta_feature.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/delta_feature.rs
+@@ -17,7 +17,7 @@ impl DeltaFeatureFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/desert_well.rs b/crates/pumpkin-world/src/generation/feature/features/desert_well.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/desert_well.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/desert_well.rs
+@@ -18,7 +18,7 @@ impl DesertWellFeature {
+     #[expect(clippy::too_many_lines)]
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/disk.rs b/crates/pumpkin-world/src/generation/feature/features/disk.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/disk.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/disk.rs
+@@ -20,7 +20,7 @@ impl DiskFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/end_island.rs b/crates/pumpkin-world/src/generation/feature/features/end_island.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/end_island.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/end_island.rs
+@@ -11,7 +11,7 @@ pub struct EndIslandFeature;
+ impl EndIslandFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/end_platform.rs b/crates/pumpkin-world/src/generation/feature/features/end_platform.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/end_platform.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/end_platform.rs
+@@ -13,7 +13,7 @@ impl EndPlatformFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+         _block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
+         _random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/end_spike.rs b/crates/pumpkin-world/src/generation/feature/features/end_spike.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/end_spike.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/end_spike.rs
+@@ -131,7 +131,7 @@ impl EndSpikeFeature {
+         &self,
+         chunk: &mut T,
+         _block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         _random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/fallen_tree.rs b/crates/pumpkin-world/src/generation/feature/features/fallen_tree.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/fallen_tree.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/fallen_tree.rs
+@@ -26,7 +26,7 @@ impl FallenTreeFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/fill_layer.rs b/crates/pumpkin-world/src/generation/feature/features/fill_layer.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/fill_layer.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/fill_layer.rs
+@@ -12,7 +12,7 @@ impl FillLayerFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        min_y: i8,
++        min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         _random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/fossil.rs b/crates/pumpkin-world/src/generation/feature/features/fossil.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/fossil.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/fossil.rs
+@@ -46,7 +46,7 @@ impl FossilFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         random: &mut RandomGenerator,
+         pos: BlockPos,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/freeze_top_layer.rs b/crates/pumpkin-world/src/generation/feature/features/freeze_top_layer.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/freeze_top_layer.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/freeze_top_layer.rs
+@@ -13,7 +13,7 @@ pub struct FreezeTopLayerFeature;
+ impl FreezeTopLayerFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         _random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/geode.rs b/crates/pumpkin-world/src/generation/feature/features/geode.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/geode.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/geode.rs
+@@ -94,7 +94,7 @@ impl GeodeFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/glowstone_blob.rs b/crates/pumpkin-world/src/generation/feature/features/glowstone_blob.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/glowstone_blob.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/glowstone_blob.rs
+@@ -11,7 +11,7 @@ pub struct GlowstoneBlobFeature;
+ impl GlowstoneBlobFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/huge_brown_mushroom.rs b/crates/pumpkin-world/src/generation/feature/features/huge_brown_mushroom.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/huge_brown_mushroom.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/huge_brown_mushroom.rs
+@@ -37,7 +37,7 @@ impl HugeBrownMushroomFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/huge_fungus.rs b/crates/pumpkin-world/src/generation/feature/features/huge_fungus.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/huge_fungus.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/huge_fungus.rs
+@@ -25,7 +25,7 @@ impl HugeFungusFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/huge_red_mushroom.rs b/crates/pumpkin-world/src/generation/feature/features/huge_red_mushroom.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/huge_red_mushroom.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/huge_red_mushroom.rs
+@@ -14,7 +14,7 @@ impl HugeRedMushroomFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/ice_spike.rs b/crates/pumpkin-world/src/generation/feature/features/ice_spike.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/ice_spike.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/ice_spike.rs
+@@ -11,7 +11,7 @@ pub struct IceSpikeFeature;
+ impl IceSpikeFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/iceberg.rs b/crates/pumpkin-world/src/generation/feature/features/iceberg.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/iceberg.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/iceberg.rs
+@@ -17,7 +17,7 @@ impl IcebergFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/kelp.rs b/crates/pumpkin-world/src/generation/feature/features/kelp.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/kelp.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/kelp.rs
+@@ -12,7 +12,7 @@ impl KelpFeature {
+     #[allow(clippy::too_many_arguments)]
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/monster_room.rs b/crates/pumpkin-world/src/generation/feature/features/monster_room.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/monster_room.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/monster_room.rs
+@@ -20,7 +20,7 @@ impl DungeonFeature {
+     #[expect(clippy::too_many_lines)]
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/multiface_growth.rs b/crates/pumpkin-world/src/generation/feature/features/multiface_growth.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/multiface_growth.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/multiface_growth.rs
+@@ -21,7 +21,7 @@ impl MultifaceGrowthFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/nether_forest_vegetation.rs b/crates/pumpkin-world/src/generation/feature/features/nether_forest_vegetation.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/nether_forest_vegetation.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/nether_forest_vegetation.rs
+@@ -19,7 +19,7 @@ impl NetherForestVegetationFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/netherrack_replace_blobs.rs b/crates/pumpkin-world/src/generation/feature/features/netherrack_replace_blobs.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/netherrack_replace_blobs.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/netherrack_replace_blobs.rs
+@@ -19,7 +19,7 @@ impl ReplaceBlobsFeature {
+         &self,
+         chunk: &mut T,
+         _block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/ore.rs b/crates/pumpkin-world/src/generation/feature/features/ore.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/ore.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/ore.rs
+@@ -26,7 +26,7 @@ impl OreFeature {
+         &self,
+         chunk: &mut T,
+         _block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/overlay.rs b/crates/pumpkin-world/src/generation/feature/features/overlay.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/overlay.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/overlay.rs
+@@ -18,7 +18,7 @@ impl OverlayFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/projected_random_patchy_square.rs b/crates/pumpkin-world/src/generation/feature/features/projected_random_patchy_square.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/projected_random_patchy_square.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/projected_random_patchy_square.rs
+@@ -24,7 +24,7 @@ impl ProjectedRandomPatchySquareFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/random_boolean_selector.rs b/crates/pumpkin-world/src/generation/feature/features/random_boolean_selector.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/random_boolean_selector.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/random_boolean_selector.rs
+@@ -17,7 +17,7 @@ impl RandomBooleanFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/random_neighbor_spread.rs b/crates/pumpkin-world/src/generation/feature/features/random_neighbor_spread.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/random_neighbor_spread.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/random_neighbor_spread.rs
+@@ -27,7 +27,7 @@ impl RandomNeighborSpreadFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/random_patch.rs b/crates/pumpkin-world/src/generation/feature/features/random_patch.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/random_patch.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/random_patch.rs
+@@ -19,7 +19,7 @@ impl RandomPatchFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/random_selector.rs b/crates/pumpkin-world/src/generation/feature/features/random_selector.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/random_selector.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/random_selector.rs
+@@ -22,7 +22,7 @@ impl RandomFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/replace_single_block.rs b/crates/pumpkin-world/src/generation/feature/features/replace_single_block.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/replace_single_block.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/replace_single_block.rs
+@@ -11,7 +11,7 @@ impl ReplaceSingleBlockFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/root_system.rs b/crates/pumpkin-world/src/generation/feature/features/root_system.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/root_system.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/root_system.rs
+@@ -31,7 +31,7 @@ impl RootSystemFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+@@ -87,7 +87,7 @@ impl RootSystemFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/scattered_ore.rs b/crates/pumpkin-world/src/generation/feature/features/scattered_ore.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/scattered_ore.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/scattered_ore.rs
+@@ -20,7 +20,7 @@ impl ScatteredOreFeature {
+         &self,
+         chunk: &mut T,
+         _block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/sea_pickle.rs b/crates/pumpkin-world/src/generation/feature/features/sea_pickle.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/sea_pickle.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/sea_pickle.rs
+@@ -14,7 +14,7 @@ impl SeaPickleFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/seagrass.rs b/crates/pumpkin-world/src/generation/feature/features/seagrass.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/seagrass.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/seagrass.rs
+@@ -18,7 +18,7 @@ impl SeagrassFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/simple_random_selector.rs b/crates/pumpkin-world/src/generation/feature/features/simple_random_selector.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/simple_random_selector.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/simple_random_selector.rs
+@@ -16,7 +16,7 @@ impl SimpleRandomFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/single_block_pillar.rs b/crates/pumpkin-world/src/generation/feature/features/single_block_pillar.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/single_block_pillar.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/single_block_pillar.rs
+@@ -28,7 +28,7 @@ impl SingleBlockPillarFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/twisting_vines.rs b/crates/pumpkin-world/src/generation/feature/features/twisting_vines.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/twisting_vines.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/twisting_vines.rs
+@@ -16,7 +16,7 @@ impl TwistingVinesFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/underwater_magma.rs b/crates/pumpkin-world/src/generation/feature/features/underwater_magma.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/underwater_magma.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/underwater_magma.rs
+@@ -72,7 +72,7 @@ impl UnderwaterMagmaFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/vegetation_patch.rs b/crates/pumpkin-world/src/generation/feature/features/vegetation_patch.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/vegetation_patch.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/vegetation_patch.rs
+@@ -43,7 +43,7 @@ impl VegetationPatchFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+@@ -201,7 +201,7 @@ impl VegetationPatchFeature {
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+         random: &mut RandomGenerator,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         surface: &JavaBlockPosHashSet,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/vines.rs b/crates/pumpkin-world/src/generation/feature/features/vines.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/vines.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/vines.rs
+@@ -10,7 +10,7 @@ impl VinesFeature {
+     pub fn generate<T: GenerationCache>(
+         chunk: &mut T,
+         _block_registry: &dyn WorldPortalExt,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         _random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/void_start_platform.rs b/crates/pumpkin-world/src/generation/feature/features/void_start_platform.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/void_start_platform.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/void_start_platform.rs
+@@ -12,7 +12,7 @@ impl VoidStartPlatformFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         _random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/waterlogged_vegetation_patch.rs b/crates/pumpkin-world/src/generation/feature/features/waterlogged_vegetation_patch.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/waterlogged_vegetation_patch.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/waterlogged_vegetation_patch.rs
+@@ -21,7 +21,7 @@ impl WaterloggedVegetationPatchFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+@@ -99,7 +99,7 @@ impl WaterloggedVegetationPatchFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/weeping_vines.rs b/crates/pumpkin-world/src/generation/feature/features/weeping_vines.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/weeping_vines.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/weeping_vines.rs
+@@ -13,7 +13,7 @@ impl WeepingVinesFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
+-        _min_y: i8,
++        _min_y: i16,
+         _height: u16,
+         _feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/features/weighted_random_selector.rs b/crates/pumpkin-world/src/generation/feature/features/weighted_random_selector.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/weighted_random_selector.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/weighted_random_selector.rs
+@@ -22,7 +22,7 @@ impl WeightedRandomFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+@@ -59,7 +59,7 @@ impl PlacedFeatureWrapper {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         parent: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+@@ -123,7 +123,7 @@ impl PlacedFeature {
+         &self,
+         chunk: &mut T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature_name: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
+         random: &mut RandomGenerator,
+@@ -228,7 +228,7 @@ impl PlacementModifier {
+         &self,
+         chunk: &T,
+         block_registry: &dyn WorldPortalExt,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         feature: pumpkin_data::placed_feature::PlacedFeature,
+         random: &mut RandomGenerator,
+@@ -577,7 +577,7 @@ pub struct HeightRangePlacementModifier {
+ impl HeightRangePlacementModifier {
+     pub fn get_positions(
+         &self,
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         sea_level: i32,
+         random: &mut RandomGenerator,
+@@ -597,7 +597,7 @@ impl HeightmapPlacementModifier {
+     pub fn get_positions<T: GenerationCache>(
+         &self,
+         chunk: &T,
+-        min_y: i8,
++        min_y: i16,
+         _height: u16,
+         _random: &mut RandomGenerator,
+         pos: BlockPos,
+diff --git a/crates/pumpkin-world/src/generation/generator/biome_finder.rs b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+--- a/crates/pumpkin-world/src/generation/generator/biome_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+@@ -70,7 +70,7 @@ pub fn biome_sampler(
+             let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
+             Box::new(move |pos: BlockPos| {
+                 let quart = crate::generation::biome::get_biome_blend(
+-                    generator.settings.shape.min_y,
++                    i16::from(generator.settings.shape.min_y),
+                     generator.settings.shape.height,
+                     generator.biome_mixer_seed,
+                     pos.0.x,
+diff --git a/crates/pumpkin-world/src/generation/height_limit.rs b/crates/pumpkin-world/src/generation/height_limit.rs
+--- a/crates/pumpkin-world/src/generation/height_limit.rs
++++ b/crates/pumpkin-world/src/generation/height_limit.rs
+@@ -5,7 +5,7 @@ use super::section_coords;
+ pub trait HeightLimitView {
+     fn height(&self) -> u16;
+
+-    fn bottom_y(&self) -> i8;
++    fn bottom_y(&self) -> i16;
+
+     fn top_y(&self) -> u16 {
+         if self.bottom_y() >= 0 {
+@@ -54,7 +54,7 @@ impl HeightLimitView for ProtoChunk {
+         self.height()
+     }
+
+-    fn bottom_y(&self) -> i8 {
++    fn bottom_y(&self) -> i16 {
+         self.bottom_y()
+     }
+ }
+diff --git a/crates/pumpkin-world/src/generation/height_provider.rs b/crates/pumpkin-world/src/generation/height_provider.rs
+--- a/crates/pumpkin-world/src/generation/height_provider.rs
++++ b/crates/pumpkin-world/src/generation/height_provider.rs
+@@ -15,7 +15,13 @@ pub enum HeightProvider {
+ }
+
+ impl HeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
++    pub fn get(
++        &self,
++        random: &mut RandomGenerator,
++        min_y: i16,
++        height: u16,
++        sea_level: i32,
++    ) -> i32 {
+         match self {
+             Self::Constant(anchor) => anchor.resolve_y(i16::from(min_y), height, sea_level),
+             Self::BiasedToBottom(provider) => provider.get(random, min_y, height, sea_level),
+@@ -33,9 +39,19 @@ pub struct BiasedToBottomHeightProvider {
+ }
+
+ impl BiasedToBottomHeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
+-        let min = self.min_inclusive.resolve_y(i16::from(min_y), height, sea_level);
+-        let max = self.max_inclusive.resolve_y(i16::from(min_y), height, sea_level);
++    pub fn get(
++        &self,
++        random: &mut RandomGenerator,
++        min_y: i16,
++        height: u16,
++        sea_level: i32,
++    ) -> i32 {
++        let min = self
++            .min_inclusive
++            .resolve_y(i16::from(min_y), height, sea_level);
++        let max = self
++            .max_inclusive
++            .resolve_y(i16::from(min_y), height, sea_level);
+         let inner = i32::try_from(self.inner.get()).unwrap_or(i32::MAX);
+         let range = max - min + 1;
+         if range <= inner {
+@@ -54,9 +70,19 @@ pub struct VeryBiasedToBottomHeightProvider {
+ }
+
+ impl VeryBiasedToBottomHeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
+-        let min = self.min_inclusive.resolve_y(i16::from(min_y), height, sea_level);
+-        let max = self.max_inclusive.resolve_y(i16::from(min_y), height, sea_level);
++    pub fn get(
++        &self,
++        random: &mut RandomGenerator,
++        min_y: i16,
++        height: u16,
++        sea_level: i32,
++    ) -> i32 {
++        let min = self
++            .min_inclusive
++            .resolve_y(i16::from(min_y), height, sea_level);
++        let max = self
++            .max_inclusive
++            .resolve_y(i16::from(min_y), height, sea_level);
+         let inner = self.inner.map_or(1, std::num::NonZero::get) as i32;
+
+         if max - min - inner < 0 {
+@@ -76,9 +102,19 @@ pub struct UniformHeightProvider {
+ }
+
+ impl UniformHeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
+-        let min = self.min_inclusive.resolve_y(i16::from(min_y), height, sea_level);
+-        let max = self.max_inclusive.resolve_y(i16::from(min_y), height, sea_level);
++    pub fn get(
++        &self,
++        random: &mut RandomGenerator,
++        min_y: i16,
++        height: u16,
++        sea_level: i32,
++    ) -> i32 {
++        let min = self
++            .min_inclusive
++            .resolve_y(i16::from(min_y), height, sea_level);
++        let max = self
++            .max_inclusive
++            .resolve_y(i16::from(min_y), height, sea_level);
+
+         if min > max {
+             // TODO: investigate why min > max occurs (e.g. min=136, max=127)
+@@ -96,10 +132,20 @@ pub struct TrapezoidHeightProvider {
+ }
+
+ impl TrapezoidHeightProvider {
+-    pub fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16, sea_level: i32) -> i32 {
++    pub fn get(
++        &self,
++        random: &mut RandomGenerator,
++        min_y: i16,
++        height: u16,
++        sea_level: i32,
++    ) -> i32 {
+         let plateau = self.plateau.unwrap_or(0);
+-        let i = self.min_inclusive.resolve_y(i16::from(min_y), height, sea_level);
+-        let j = self.max_inclusive.resolve_y(i16::from(min_y), height, sea_level);
++        let i = self
++            .min_inclusive
++            .resolve_y(i16::from(min_y), height, sea_level);
++        let j = self
++            .max_inclusive
++            .resolve_y(i16::from(min_y), height, sea_level);
+
+         if i > j {
+             warn!("Empty height range");
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -159,9 +159,9 @@ pub struct ProtoChunk {
+     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
+
+     height: u16,
+-    bottom_y: i8,
++    bottom_y: i16,
+     generation_height: u16,
+-    generation_bottom_y: i8,
++    generation_bottom_y: i16,
+     sea_level: i32,
+     pub stage: StagedChunkEnum,
+     pub light: ChunkLight,
+@@ -221,16 +221,21 @@ impl ProtoChunk {
+     pub fn new(x: i32, z: i32, generator: &super::generator::WorldGenerator) -> Self {
+         let dimension = generator.dimension();
+         let height = dimension.height as u16;
+-        let bottom_y = dimension.min_y as i8;
++        let bottom_y = dimension.min_y as i16;
+         let section_count = (height as usize) / 16;
+
+         let (generation_height, generation_bottom_y, sea_level) = match generator {
+             super::generator::WorldGenerator::Noise(noise_gen) => {
+-                let shape = noise_gen
+-                    .settings
+-                    .shape
+-                    .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+-                (shape.height, shape.min_y, noise_gen.settings.sea_level)
++                let shape = noise_gen.settings.shape.trim_height(
++                    // Vanilla keeps the higher bottom; the noise bottom fits in an `i8`.
++                    bottom_y.max(i16::from(i8::MIN)) as i8,
++                    (dimension.min_y + dimension.height) as u16,
++                );
++                (
++                    shape.height,
++                    i16::from(shape.min_y),
++                    noise_gen.settings.sea_level,
++                )
+             }
+             super::generator::WorldGenerator::Flat(_)
+             | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
+@@ -475,7 +480,7 @@ impl ProtoChunk {
+     }
+
+     #[must_use]
+-    pub const fn bottom_y(&self) -> i8 {
++    pub const fn bottom_y(&self) -> i16 {
+         self.bottom_y
+     }
+
+@@ -485,7 +490,7 @@ impl ProtoChunk {
+     }
+
+     #[must_use]
+-    pub const fn generation_bottom_y(&self) -> i8 {
++    pub const fn generation_bottom_y(&self) -> i16 {
+         self.generation_bottom_y
+     }
+
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk_test/stage_parity.rs b/crates/pumpkin-world/src/generation/proto_chunk_test/stage_parity.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk_test/stage_parity.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk_test/stage_parity.rs
+@@ -328,7 +328,7 @@ impl crate::generation::height_limit::HeightLimitView for TestGridCache {
+     fn height(&self) -> u16 {
+         384
+     }
+-    fn bottom_y(&self) -> i8 {
++    fn bottom_y(&self) -> i16 {
+         -64
+     }
+ }
+diff --git a/crates/pumpkin-world/src/generation/surface/mod.rs b/crates/pumpkin-world/src/generation/surface/mod.rs
+--- a/crates/pumpkin-world/src/generation/surface/mod.rs
++++ b/crates/pumpkin-world/src/generation/surface/mod.rs
+@@ -35,7 +35,7 @@ pub mod rule;
+ pub mod terrain;
+
+ pub struct MaterialRuleContext<'a> {
+-    pub min_y: i8,
++    pub min_y: i16,
+     pub height: u16,
+     pub random_deriver: &'a XoroshiroSplitter,
+     pub legacy_random_source: bool,
+@@ -148,7 +148,7 @@ impl VeinContext<'_> {
+ impl<'a> MaterialRuleContext<'a> {
+     #[expect(clippy::too_many_arguments)]
+     pub const fn new(
+-        min_y: i8,
++        min_y: i16,
+         height: u16,
+         random_deriver: &'a XoroshiroSplitter,
+         legacy_random_source: bool,
+@@ -449,7 +449,9 @@ pub const fn test_above_y_material(
+         } else {
+             0
+         }
+-        >= condition.anchor.resolve_y(context.min_y as i16, context.height, context.sea_level)
++        >= condition
++            .anchor
++            .resolve_y(context.min_y as i16, context.height, context.sea_level)
+             + context.run_depth * condition.surface_depth_multiplier
+ }
+
+@@ -612,12 +614,16 @@ pub fn test_vertical_gradient(
+     condition: &VerticalGradientMaterialCondition,
+     context: &MaterialRuleContext,
+ ) -> bool {
+-    let true_at = condition
+-        .true_at_and_below
+-        .resolve_y(i16::from(context.min_y), context.height, context.sea_level);
+-    let false_at = condition
+-        .false_at_and_above
+-        .resolve_y(i16::from(context.min_y), context.height, context.sea_level);
++    let true_at = condition.true_at_and_below.resolve_y(
++        i16::from(context.min_y),
++        context.height,
++        context.sea_level,
++    );
++    let false_at = condition.false_at_and_above.resolve_y(
++        i16::from(context.min_y),
++        context.height,
++        context.sea_level,
++    );
+
+     let block_y = context.block_pos_y;
+     if block_y <= true_at {

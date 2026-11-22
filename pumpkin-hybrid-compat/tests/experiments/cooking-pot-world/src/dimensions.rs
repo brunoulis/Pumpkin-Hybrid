@@ -183,6 +183,7 @@ pub(super) fn load(
                 noise_fingerprint,
                 height.height,
                 height.logical_height,
+                height.min_y,
             ))?
         } else if let Some(properties) = shared_properties {
             serde_json::to_vec(&(definition, properties, noise_fingerprint))?
@@ -430,7 +431,9 @@ fn height_override(
         return Err(format!("{name}: tipo de dimensión inválido").into());
     };
     for field in tag.child_tags.keys().chain(environment.child_tags.keys()) {
-        if matches!(field.as_ref(), "height" | "logical_height") {
+        if matches!(field.as_ref(), "height" | "logical_height")
+            || field.as_ref() == "min_y" && override_height.min_y.is_some()
+        {
             continue;
         }
         if !tag
@@ -439,15 +442,14 @@ fn height_override(
             .zip(environment.child_tags.get(field))
             .is_some_and(|(original, actual)| same_environment(original, actual))
         {
-            return Err(format!("{name}: {field} difiere del tipo vanilla. El tipo independiente admite height y logical_height").into());
+            return Err(format!("{name}: {field} difiere del tipo vanilla. El tipo vanilla admite min_y, height y logical_height").into());
         }
     }
-    validate_generator(
-        &generator.generator,
-        dimension.min_y,
-        override_height.height,
-    )
-    .map_err(|error| format!("{name}: {error}"))?;
+    let min_y = override_height.min_y.unwrap_or(dimension.min_y);
+    validate_generator(&generator.generator, min_y, override_height.height)
+        .map_err(|error| format!("{name}: {error}"))?;
+    dimension.min_y = min_y;
+    tag.put_int("min_y", min_y);
     dimension.height = override_height.height;
     dimension.logical_height = override_height.logical_height;
     tag.put_int("height", dimension.height);
@@ -460,6 +462,18 @@ fn height_override(
         }),
         generator,
     })
+}
+
+fn number(tag: &NbtTag) -> Option<f64> {
+    match tag {
+        NbtTag::Byte(value) => Some(f64::from(*value)),
+        NbtTag::Short(value) => Some(f64::from(*value)),
+        NbtTag::Int(value) => Some(f64::from(*value)),
+        NbtTag::Long(value) => Some(*value as f64),
+        NbtTag::Float(value) => Some(f64::from(*value)),
+        NbtTag::Double(value) => Some(*value),
+        _ => None,
+    }
 }
 
 fn same_environment(original: &NbtTag, actual: &NbtTag) -> bool {
@@ -480,7 +494,18 @@ fn same_environment(original: &NbtTag, actual: &NbtTag) -> bool {
                     .zip(actual)
                     .all(|(left, right)| same_environment(left, right))
         }
-        (NbtTag::Float(left), NbtTag::Double(right)) => *left == *right as f32,
+        // The codec reads any JSON number into the field's type, so `0` equals vanilla's `0.0f`.
+        (left, right) if number(left).is_some() && number(right).is_some() => {
+            let (left_value, right_value) = (
+                number(left).unwrap_or_default(),
+                number(right).unwrap_or_default(),
+            );
+            if matches!(left, NbtTag::Float(_)) || matches!(right, NbtTag::Float(_)) {
+                left_value as f32 == right_value as f32
+            } else {
+                left_value == right_value
+            }
+        }
         (NbtTag::String(left), NbtTag::String(right))
             if left.len() == 7
                 && left.starts_with('#')
