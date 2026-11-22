@@ -75,6 +75,27 @@ pub fn mining_artifact() -> [&'static str; 4] {
     std::array::from_fn(|_| fields.next().expect("pinned mining dimension artifact"))
 }
 
+#[test]
+fn host_runtimes_match_only_their_pinned_jars() {
+    let polymer = "b18b0bb66fc8455fbf43f8a54e226952c630ab0cfee433e6585520c0e591538b";
+    assert_eq!(host_runtime(polymer), Some("polymer"));
+    let aria = "c12698cecc587174dd42481840e9361d5882cb505f38112eee62818eed1ef222";
+    assert_eq!(host_runtime(aria), None);
+}
+
+/// Pinned runtime libraries whose server behaviour the host reimplements.
+/// Filament's own data only repeats vanilla's armor dye recipe and adds an empty item tag.
+pub fn host_runtime(hash: &str) -> Option<&'static str> {
+    include_str!("../worldgen-artifacts.lock")
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?, fields.nth(1)?))
+        })
+        .find(|&(role, pinned)| matches!(role, "filament" | "polymer") && pinned == hash)
+        .map(|(role, _)| role)
+}
+
 #[derive(Serialize)]
 pub struct DimensionDefinition {
     pub name: String,

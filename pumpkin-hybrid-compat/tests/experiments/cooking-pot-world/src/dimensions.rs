@@ -248,10 +248,12 @@ pub(super) fn load(
             };
             let vanilla = Dimension::from_name(&definition.name).cloned();
             let vanilla_dragon_fight = vanilla.as_ref() == Some(&Dimension::THE_END);
-            let infiniburn = match properties.infiniburn.as_str() {
+            // The profile checks that the block tag exists; mod tags are as valid as vanilla ones.
+            let infiniburn: &'static str = match properties.infiniburn.as_str() {
                 "#minecraft:infiniburn_overworld" => "#minecraft:infiniburn_overworld",
                 "#minecraft:infiniburn_nether" => "#minecraft:infiniburn_nether",
                 "#minecraft:infiniburn_end" => "#minecraft:infiniburn_end",
+                tag if tag.starts_with('#') => Box::leak(tag.to_owned().into_boxed_str()),
                 _ => {
                     return Err(
                         format!("{}: etiqueta infiniburn desconocida", definition.name).into(),

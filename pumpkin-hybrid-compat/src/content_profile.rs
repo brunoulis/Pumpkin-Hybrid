@@ -469,6 +469,9 @@ impl ContentProfile {
         let mut noise_dimensions = Vec::new();
         for path in jars(instance, "mods")? {
             let hash = checksum(&instance.join(&path))?;
+            if pumpkin_hybrid_compat::worldgen::host_runtime(&hash).is_some() {
+                continue;
+            }
             let artifact = self
                 .content
                 .iter()

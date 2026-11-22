@@ -1,0 +1,13 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/fire/fire.rs b/crates/pumpkin-core/src/block/blocks/fire/fire.rs
+--- a/crates/pumpkin-core/src/block/blocks/fire/fire.rs
++++ b/crates/pumpkin-core/src/block/blocks/fire/fire.rs
+@@ -275,7 +275,8 @@ impl BlockBehaviour for FireBlock {
+             "#minecraft:infiniburn_end" => {
+                 block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_END)
+             }
+-            _ => false,
++            // A mod dimension names its own block tag.
++            other => block_below.is_tagged_with(other).unwrap_or(false),
+         };
+
+         let mut fire_props = FireProperties::from_state_id(block_state.id);
