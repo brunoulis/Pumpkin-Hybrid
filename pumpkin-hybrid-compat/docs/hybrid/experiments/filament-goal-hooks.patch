@@ -1,0 +1,104 @@
+diff --git a/crates/pumpkin-core/src/entity/ai/goal/revenge.rs b/crates/pumpkin-core/src/entity/ai/goal/revenge.rs
+--- a/crates/pumpkin-core/src/entity/ai/goal/revenge.rs
++++ b/crates/pumpkin-core/src/entity/ai/goal/revenge.rs
+@@ -28,8 +28,12 @@ pub struct RevengeGoal {
+     alarm_when: Option<MobFilter>,
+     continue_while: Option<MobFilter>,
+     alert_in_sight: bool,
++    alert_matching: Option<AlertMatch>,
+ }
+
++/// Which nearby entities a hurt mob alerts, when not just its own type.
++pub type AlertMatch = std::sync::Arc<dyn Fn(&dyn EntityBase) -> bool + Send + Sync>;
++
+ impl RevengeGoal {
+     #[must_use]
+     pub fn new(check_visibility: bool) -> Self {
+@@ -48,6 +52,7 @@ impl RevengeGoal {
+             alarm_when: None,
+             continue_while: None,
+             alert_in_sight: false,
++            alert_matching: None,
+         }
+     }
+
+@@ -92,6 +97,15 @@ impl RevengeGoal {
+         self
+     }
+
++    /// Alerts the nearby entities `matches` accepts instead of those of the mob's type,
++    /// like a goal whose `getEntitiesOfClass` covers several types.
++    #[must_use]
++    pub fn alerting_matching(mut self, matches: AlertMatch) -> Self {
++        self.alert_others = true;
++        self.alert_matching = Some(matches);
++        self
++    }
++
+     /// Others are only alerted while the mob can see the attacker.
+     #[must_use]
+     pub const fn alerting_in_sight(mut self) -> Self {
+@@ -104,7 +118,11 @@ impl RevengeGoal {
+         if self.alert_in_sight && !mob.has_line_of_sight(attacker.get_entity()) {
+             return;
+         }
+-        for other in goal_utils::nearby_same_type(mob) {
++        let others = match &self.alert_matching {
++            Some(matches) => goal_utils::nearby_matching(mob, |other| matches(other)),
++            None => goal_utils::nearby_same_type(mob),
++        };
++        for other in others {
+             let other_entity = other.get_entity();
+             let Some(other_mob) = other.get_mob() else {
+                 continue;
+diff --git a/crates/pumpkin-core/src/entity/ai/goal/tempt.rs b/crates/pumpkin-core/src/entity/ai/goal/tempt.rs
+--- a/crates/pumpkin-core/src/entity/ai/goal/tempt.rs
++++ b/crates/pumpkin-core/src/entity/ai/goal/tempt.rs
+@@ -91,6 +91,19 @@ impl TemptGoal {
+         }
+     }
+
++    /// Tempted by the items `predicate` accepts, walking a normal path.
++    #[must_use]
++    pub fn with_predicate(
++        speed: f64,
++        predicate: fn(&dyn Mob, &pumpkin_data::item_stack::ItemStack) -> bool,
++        can_scare: bool,
++    ) -> Self {
++        Self {
++            tempt_items: TemptItems::Predicate(predicate),
++            ..Self::new(speed, &[], can_scare)
++        }
++    }
++
+     #[must_use]
+     pub fn for_cube_mob(
+         speed: f64,
+diff --git a/crates/pumpkin-core/src/entity/ai/util/goal_utils.rs b/crates/pumpkin-core/src/entity/ai/util/goal_utils.rs
+--- a/crates/pumpkin-core/src/entity/ai/util/goal_utils.rs
++++ b/crates/pumpkin-core/src/entity/ai/util/goal_utils.rs
+@@ -73,6 +73,15 @@ const ALERT_RANGE_Y: f64 = 10.0;
+ /// Nearby mobs of the same type that are free to take over `mob`'s grievance.
+ /// Anchored on a unit cube at the mob's feet, so a wide hitbox does not widen the call.
+ pub fn nearby_same_type(mob: &dyn Mob) -> Vec<std::sync::Arc<dyn crate::entity::EntityBase>> {
++    let entity_type = mob.get_entity().entity_type;
++    nearby_matching(mob, |other| other.get_entity().entity_type == entity_type)
++}
++
++/// Mobs in the alert box around `mob` that pass `matches`, the mob itself excluded.
++pub fn nearby_matching(
++    mob: &dyn Mob,
++    matches: impl Fn(&dyn crate::entity::EntityBase) -> bool,
++) -> Vec<std::sync::Arc<dyn crate::entity::EntityBase>> {
+     use crate::entity::predicate::EntityPredicate;
+     use pumpkin_data::attributes::Attributes;
+     use pumpkin_util::math::boundingbox::BoundingBox;
+@@ -94,7 +103,7 @@ pub fn nearby_same_type(mob: &dyn Mob) -> Vec<std::sync::Arc<dyn crate::entity::
+         .filter(|other| {
+             let other_entity = other.get_entity();
+             other_entity.entity_id != entity.entity_id
+-                && other_entity.entity_type == entity.entity_type
++                && matches(other.as_ref())
+                 && EntityPredicate::ExceptSpectator.test(other_entity)
+         })
+         .collect()

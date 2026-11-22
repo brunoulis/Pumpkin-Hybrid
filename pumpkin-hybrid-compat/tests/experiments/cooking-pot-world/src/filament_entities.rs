@@ -9,11 +9,13 @@ use super::filament_projection::{DisplayModel, Projection};
 use pumpkin_core::entity::ai::brain::BrainState;
 use pumpkin_core::entity::ai::control::flying_move_control::FlyingMoveControl;
 use pumpkin_core::entity::ai::goal::{
-    active_target::ActiveTargetGoal, look_around::RandomLookAroundGoal,
-    look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal,
+    Controls, Goal as AiGoal, active_target::ActiveTargetGoal, break_door::BreakDoorGoal,
+    look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal,
+    melee_attack::MeleeAttackGoal, revenge::RevengeGoal, tempt::TemptGoal, to_goal_ticks,
     wander_around::WanderAroundGoal,
 };
 use pumpkin_core::entity::ai::pathfinder::Navigator;
+use pumpkin_core::entity::ai::util::land_random_pos;
 use pumpkin_core::entity::mob::{Mob, MobEntity};
 use pumpkin_core::entity::r#type::{DynamicEntityFactory, install_dynamic_entity_factories};
 use pumpkin_core::entity::{Entity, EntityBase};
@@ -31,7 +33,11 @@ use pumpkin_hybrid_compat::worldgen::filament_entity::{
 };
 use pumpkin_nbt::NbtCompound;
 use pumpkin_util::Difficulty;
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_world::chunk::ChunkHeightmapType;
+use pumpkin_world::poi::SectionPos;
+use rand::RngExt;
 use serde::Deserialize;
 
 type EntityJar = (PathBuf, BTreeMap<String, FilamentEntity>);
@@ -123,6 +129,160 @@ enum MobGoal {
     WaterAvoidingStroll(WaterAvoidingStroll),
     MeleeAttack(MeleeAttack),
     NearestAttackableTarget(NearestAttackableTarget),
+    BreakDoor(BreakDoor),
+    HurtByTarget(HurtByTarget),
+    StrollThroughVillage(i32),
+    Tempt(Tempt),
+}
+
+/// Filament `break_door_goal`: vanilla `BreakDoorGoal(mob, doorBreakTime, validDifficulties)`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BreakDoor {
+    #[serde(default = "default_door_break_time")]
+    door_break_time: i32,
+    valid_difficulties: Option<Vec<String>>,
+}
+
+const fn default_door_break_time() -> i32 {
+    240
+}
+
+/// Filament `hurt_by_target_goal`. Its `alert_others` lists the types it does not alert;
+/// every other Filament mob around is alerted.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HurtByTarget {
+    #[serde(default)]
+    ignore_from: Vec<String>,
+    alert_others: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrollThroughVillageConfig {
+    #[serde(default = "default_stroll_interval")]
+    interval: i32,
+}
+
+const fn default_stroll_interval() -> i32 {
+    100
+}
+
+/// Filament `tempt_goal`: vanilla `TemptGoal` with Filament's item and tag lists.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tempt {
+    #[serde(default = "one")]
+    speed_modifier: f32,
+    #[serde(default)]
+    can_scare: bool,
+    #[serde(default)]
+    items: Vec<String>,
+    #[serde(default)]
+    item_tags: Vec<String>,
+}
+
+const fn one() -> f32 {
+    1.0
+}
+
+/// Tempt items of every Filament entity type, read by the goal's plain function predicate.
+static TEMPT_ITEMS: std::sync::OnceLock<HashMap<&'static str, (Vec<String>, Vec<String>)>> =
+    std::sync::OnceLock::new();
+
+fn tempted_by(mob: &dyn Mob, stack: &pumpkin_data::item_stack::ItemStack) -> bool {
+    let Some((items, tags)) = TEMPT_ITEMS
+        .get()
+        .and_then(|all| all.get(mob.get_entity().entity_type.resource_name))
+    else {
+        return false;
+    };
+    let name = stack.item.resource_location();
+    items.iter().any(|item| *item == name)
+        || tags.iter().any(|tag| {
+            pumpkin_data::tag::get_tag_values(pumpkin_data::tag::RegistryKey::Item, tag)
+                .is_some_and(|members| members.iter().any(|member| *member == name))
+        })
+}
+
+/// Vanilla `StrollThroughVillageGoal`: at night, near a village, walks deeper into it.
+struct StrollThroughVillageGoal {
+    interval: i32,
+    wanted: Option<BlockPos>,
+}
+
+impl AiGoal for StrollThroughVillageGoal {
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        if entity.has_passengers()
+            || world.is_bright_outside()
+            || mob.get_random().random_range(0..self.interval) != 0
+            || !world.is_close_to_village(&entity.block_pos.load(), 6)
+        {
+            return false;
+        }
+        self.wanted = land_random_pos::get_pos_weighted(mob, 15, 7, |pos| {
+            -f64::from(world.sections_to_village(SectionPos::of(&pos)))
+        })
+        .map(|pos| BlockPos::floored_v(pos));
+        self.wanted.is_some()
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        let steered = mob.get_mob_entity().steered();
+        let navigator = steered.navigator();
+        self.wanted.is_some() && !navigator.is_done() && navigator.get_target_pos() == self.wanted
+    }
+
+    fn tick(&mut self, mob: &dyn Mob) {
+        let Some(wanted) = self.wanted else {
+            return;
+        };
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        let living = &mob.get_mob_entity().living_entity;
+        let position = entity.pos.load();
+        let center = wanted.to_centered_f64();
+        let target_center = Vector3::new(center.x, f64::from(wanted.0.y), center.z);
+        if !mob.get_mob_entity().steered().navigator().is_done()
+            || position.squared_distance_to_vec(&center) < 100.0
+        {
+            return;
+        }
+        let toward = (position - target_center) * 0.4 + target_center;
+        let step = (toward - position).normalize() * 10.0 + position;
+        let surface = |x: i32, z: i32| {
+            world.get_heightmap_height(ChunkHeightmapType::MotionBlockingNoLeaves, x, z) + 1
+        };
+        let target = BlockPos::floored_v(step);
+        let (x, z) = (target.0.x, target.0.z);
+        let steered = mob.get_mob_entity().steered();
+        let mut navigator = steered.navigator();
+        if !navigator.move_to_coords(
+            f64::from(x),
+            f64::from(surface(x, z)),
+            f64::from(z),
+            1.0,
+            living,
+        ) {
+            let pos = entity.block_pos.load();
+            let x = pos.0.x - 8 + mob.get_random().random_range(0..16);
+            let z = pos.0.z - 8 + mob.get_random().random_range(0..16);
+            navigator.move_to_coords(
+                f64::from(x),
+                f64::from(surface(x, z)),
+                f64::from(z),
+                1.0,
+                living,
+            );
+        }
+    }
+
+    fn controls(&self) -> Controls {
+        Controls::MOVE
+    }
 }
 
 /// Filament `melee_attack_goal`: vanilla `MeleeAttackGoal(mob, speed, followingTargetEvenIfNotSeen)`.
@@ -201,9 +361,11 @@ impl MobGoal {
         let parameters = serde_json::Value::Object(goal.parameters);
         let kind = match goal.kind.as_str() {
             "look_at_mob_goal" => {
-                let config: LookAtPlayer = serde_json::from_value(parameters)?;
-                if !matches!(config.target.as_str(), "player" | "minecraft:player")
-                    || !(0.0..=1.0).contains(&config.probability)
+                let mut config: LookAtPlayer = serde_json::from_value(parameters)?;
+                if !config.target.contains(':') {
+                    config.target = format!("minecraft:{}", config.target);
+                }
+                if !(0.0..=1.0).contains(&config.probability)
                     || !config.look_distance.is_finite()
                     || config.look_distance < 0.0
                 {
@@ -244,6 +406,34 @@ impl MobGoal {
                     return Err("nearest_attackable_target_goal: intervalo negativo".into());
                 }
                 Self::NearestAttackableTarget(config)
+            }
+            "break_door_goal" => {
+                let config: BreakDoor = serde_json::from_value(parameters)?;
+                for difficulty in config.valid_difficulties.iter().flatten() {
+                    difficulty_named(difficulty)?;
+                }
+                Self::BreakDoor(config)
+            }
+            "hurt_by_target_goal" => {
+                let config: HurtByTarget = serde_json::from_value(parameters)?;
+                if !config.ignore_from.is_empty() {
+                    return Err("hurt_by_target_goal: ignore_from fuera del contrato".into());
+                }
+                Self::HurtByTarget(config)
+            }
+            "stroll_through_village_goal" => {
+                let config: StrollThroughVillageConfig = serde_json::from_value(parameters)?;
+                if config.interval < 1 {
+                    return Err("stroll_through_village_goal: intervalo fuera de rango".into());
+                }
+                Self::StrollThroughVillage(config.interval)
+            }
+            "tempt_goal" => {
+                let config: Tempt = serde_json::from_value(parameters)?;
+                if !config.speed_modifier.is_finite() || config.speed_modifier < 0.0 {
+                    return Err("tempt_goal: valores fuera del contrato".into());
+                }
+                Self::Tempt(config)
             }
             _ => return Err(format!("meta de Filament no admitida: {}", goal.kind).into()),
         };
@@ -295,7 +485,8 @@ impl FilamentMob {
                         *priority,
                         LookAtEntityGoal::new(
                             Arc::downgrade(&mob),
-                            &EntityType::PLAYER,
+                            EntityType::from_name(&config.target)
+                                .expect("Filament target types are checked at load"),
                             config.look_distance,
                             config.probability,
                             config.only_horizontal,
@@ -328,6 +519,56 @@ impl FilamentMob {
                         ),
                     );
                 }
+                MobGoal::BreakDoor(config) => {
+                    let valid: Option<Vec<Difficulty>> =
+                        config.valid_difficulties.as_ref().map(|names| {
+                            names
+                                .iter()
+                                .map(|name| difficulty_named(name).expect("checked at load"))
+                                .collect()
+                        });
+                    instance.mob.add_goal(
+                        *priority,
+                        BreakDoorGoal::with_door_break_time(
+                            config.door_break_time,
+                            Arc::new(move |difficulty| {
+                                valid
+                                    .as_ref()
+                                    .is_none_or(|valid| valid.contains(&difficulty))
+                            }),
+                        ),
+                    );
+                }
+                MobGoal::HurtByTarget(config) => {
+                    let mut goal = RevengeGoal::new(true);
+                    if let Some(ignored) =
+                        config.alert_others.clone().filter(|list| !list.is_empty())
+                    {
+                        // shortcut: Filament alerts every mob of its Java class; all Filament
+                        // mobs are treated as one class here.
+                        goal = goal.alerting_matching(Arc::new(move |other| {
+                            let name = other.get_entity().entity_type.resource_name;
+                            FILAMENT_IDS.get().is_some_and(|ids| ids.contains(name))
+                                && !ignored.iter().any(|id| id == name)
+                        }));
+                    }
+                    instance.mob.add_target_goal(*priority, goal);
+                }
+                MobGoal::StrollThroughVillage(interval) => instance.mob.add_goal(
+                    *priority,
+                    StrollThroughVillageGoal {
+                        interval: to_goal_ticks(*interval).max(1),
+                        wanted: None,
+                    },
+                ),
+                MobGoal::Tempt(config) => instance.mob.add_goal(
+                    *priority,
+                    TemptGoal::with_predicate(
+                        f64::from(config.speed_modifier),
+                        tempted_by,
+                        config.can_scare,
+                    ),
+                ),
                 MobGoal::WaterAvoidingStroll(config) => instance.mob.add_goal(
                     *priority,
                     WanderAroundGoal::water_avoiding_with_probability(
@@ -403,6 +644,19 @@ impl Mob for FilamentMob {
         // The Java client receives a block display. Mob flags stay in the Rust simulation.
         None
     }
+}
+
+/// Resource names of every Filament entity type, for goals that match "any Filament mob".
+static FILAMENT_IDS: std::sync::OnceLock<BTreeSet<&'static str>> = std::sync::OnceLock::new();
+
+fn difficulty_named(name: &str) -> Result<Difficulty> {
+    Ok(match name {
+        "peaceful" => Difficulty::Peaceful,
+        "easy" => Difficulty::Easy,
+        "normal" => Difficulty::Normal,
+        "hard" => Difficulty::Hard,
+        _ => return Err(format!("dificultad desconocida {name}").into()),
+    })
 }
 
 fn category(declaration: Category) -> &'static MobCategory {
@@ -565,6 +819,7 @@ pub(super) fn install(
 ) -> Result<(FilamentResourcePack, Vec<TagDefinition>)> {
     let mut tags = BTreeMap::<String, Vec<String>>::new();
     let mut targets = BTreeSet::new();
+    let mut tempt = HashMap::new();
     let mut pack = FilamentResourcePack::default();
     let mut registrations = Vec::new();
     let mut factories = HashMap::<_, DynamicEntityFactory>::new();
@@ -627,37 +882,58 @@ pub(super) fn install(
                 tags.entry(tag.clone()).or_default().push(id.clone());
             }
             targets.extend(declaration.goals.iter().filter_map(|goal| {
-                (goal.kind == "nearest_attackable_target_goal")
-                    .then(|| goal.parameters.get("target")?.as_str())
-                    .flatten()
-                    .map(|target| {
-                        if target.contains(':') {
-                            target.to_owned()
-                        } else {
-                            format!("minecraft:{target}")
-                        }
-                    })
+                matches!(
+                    goal.kind.as_str(),
+                    "nearest_attackable_target_goal" | "look_at_mob_goal"
+                )
+                .then(|| goal.parameters.get("target")?.as_str())
+                .flatten()
+                .map(|target| {
+                    if target.contains(':') {
+                        target.to_owned()
+                    } else {
+                        format!("minecraft:{target}")
+                    }
+                })
             }));
+            let tempt_lists = declaration
+                .goals
+                .iter()
+                .find(|goal| goal.kind == "tempt_goal")
+                .and_then(|goal| {
+                    serde_json::from_value::<Tempt>(serde_json::Value::Object(
+                        goal.parameters.clone(),
+                    ))
+                    .ok()
+                })
+                .map(|config| (config.items, config.item_tags))
+                .unwrap_or_default();
             let (entity_type, options) = compile(declaration)
                 .map_err(|error| format!("{}: entidad Filament {id}: {error}", jar.display()))?;
             let factory: DynamicEntityFactory = Box::new(move |entity| {
                 let projection = model.as_ref().map(|model| Projection::new(model.clone()));
                 FilamentMob::spawn(entity, options.clone(), projection)
             });
+            tempt.insert(entity_type.resource_name, tempt_lists);
             factories.insert(entity_type.resource_name, factory);
             registrations.push((entity_type, &EntityType::BLOCK_DISPLAY));
         }
     }
+    FILAMENT_IDS
+        .set(tempt.keys().copied().collect())
+        .map_err(|_| "entidades Filament ya instaladas")?;
+    TEMPT_ITEMS
+        .set(tempt)
+        .map_err(|_| "entidades Filament ya instaladas")?;
     if !registrations.is_empty() {
         install_dynamic_entity_types(registrations)?;
         install_dynamic_entity_factories(factories)?;
     }
     for target in targets {
         if EntityType::from_name(&target).is_none() {
-            return Err(format!(
-                "nearest_attackable_target_goal: tipo de entidad desconocido {target}"
-            )
-            .into());
+            return Err(
+                format!("objetivo de Filament: tipo de entidad desconocido {target}").into(),
+            );
         }
     }
     let tags = tags

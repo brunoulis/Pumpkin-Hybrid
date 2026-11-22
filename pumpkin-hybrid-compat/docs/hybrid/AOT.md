@@ -1507,6 +1507,22 @@ La prueba puso, sobre una plataforma, un cazador con los dos objetivos de Aria a
 
 Con este cambio, el arranque se detiene en `backrooms:clump`, que usa `break_door_goal`.
 
+### Demás objetivos de entidades Filament
+
+El host monta ya el resto de objetivos que usa Aria:
+
+- `break_door_goal` es el `BreakDoorGoal` de vanilla, con `door_break_time` y `valid_difficulties`.
+- `hurt_by_target_goal` es el `RevengeGoal` de Pumpkin. En Filament, la lista `alert_others` nombra los tipos a los que no se avisa, y se avisa a todo mob cercano de su clase Java, es decir, a cualquier entidad Filament. Un parche del motor añade a `RevengeGoal` un criterio propio para elegir a quién avisar. [Parche del host aislado](experiments/filament-goal-hooks.patch)
+- `stroll_through_village_goal` es una copia del `StrollThroughVillageGoal` de vanilla: de noche y cerca de una aldea, el mob camina hacia su interior.
+- `tempt_goal` es el `TemptGoal` de Pumpkin, con los ítems y etiquetas de ítems de Filament, también etiquetas de mods como `backrooms:tempt/samantha`. El mismo parche añade un constructor con predicado.
+- `look_at_mob_goal` admite cualquier tipo como objetivo, como `backrooms:male_deathmoth`, y no solo al jugador.
+
+Los tipos objetivo se comprueban tras registrar las entidades.
+
+La prueba solo comprobó `break_door_goal`. Un cazador con los objetivos de ataque y `break_door_goal` quedó separado de su víctima por una puerta de roble, en dificultad difícil. Durante 70 segundos, ni en Fabric ni en Pumpkin se movió el cazador ni se rompió la puerta. Filament no activa `setCanOpenDoors` en la navegación, así que la puerta cerrada bloquea la ruta. Pumpkin repitió el resultado al reabrir con SimpleJoinMessages en caché y sin JVM. La prueba no ejerce el objetivo en sí. Tampoco se compararon con Fabric `hurt_by_target_goal`, `stroll_through_village_goal` ni `tempt_goal`, que necesitan atacantes, aldeas o jugadores.
+
+Con este cambio, todos los objetivos de Aria entran en el contrato. El arranque se detiene en `backrooms:duller`, cuyo tipo visible es `minecraft:wither_skeleton`.
+
 ## Audio y partículas ambientales de biomas Fabric
 
 El lector admite los sonidos de bucle, ambiente ocasional y adicionales de `minecraft:audio/ambient_sounds`. También admite listas de partículas simples y el modificador `append` de `minecraft:visual/ambient_particles`. El host valida las referencias con los registros de Pumpkin y transmite los atributos originales en el NBT del bioma. El cliente evalúa los efectos ambientales.
