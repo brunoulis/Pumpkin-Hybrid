@@ -357,3 +357,17 @@ Las cifras de Pumpkin son las de la reapertura con el módulo AOT reutilizado. E
 
 Con las mismas distancias, Pumpkin usa entre un 60 % y un 73 % menos de memoria que Fabric. Sin mods y sin las funciones de Aria, su tick iguala al de Fabric. La diferencia que queda, unos 0,45 ms, la causan las funciones de tick de Aria: cuestan unos 1,3 ms en Pumpkin frente a 0,9 ms en Fabric. Pumpkin vuelve a analizar cada línea de una función cada vez que la ejecuta, mientras que Minecraft las analiza una sola vez al cargar el datapack. Pumpkin sigue usando más CPU que Fabric, que reparte el trabajo en menos hilos.
 
+### Funciones analizadas una vez
+
+El parche `vanilla-function-parse-cache` guarda las líneas analizadas de cada función que se ejecuta desde la consola, como hace Minecraft al cargar un datapack, y reutiliza esa cadena de contextos con la fuente de cada llamada. Las funciones de tick y de carga se ejecutan desde la consola. La entrada se descarta cuando cambia el despachador de comandos o el cuerpo de la función. Las líneas de macro, las que no se pueden analizar y los comandos desactivados se siguen analizando en cada ejecución, así que sus errores se notifican como antes. Las funciones que llama un jugador también se analizan en cada ejecución, porque sus permisos deciden qué comandos se aceptan.
+
+Con el mismo banco de pruebas, el mismo jugador y las mismas distancias, se repitieron tres rondas de la instancia íntegra de Aria en `level_0`. En las seis ejecuciones el jugador llegó a `level_0` por el bloque de entrada.
+
+| Aria íntegra, un jugador, tres rondas | RSS (MiB) | CPU (% de un núcleo) | MSPT (ms) | P95 (ms) | P99 (ms) |
+| --- | --- | --- | --- | --- | --- |
+| Fabric 26.3 | 1.082,4 a 1.153,5, media 1.127,2 | 10,3 a 14,6, media 11,9 | 2,2 a 2,3, media 2,23 | 2,6 a 3,0 | 2,9 a 12,0 |
+| Pumpkin, análisis en cada ejecución | 369,9 a 384,2, media 379,3 | 14,4 a 14,6, media 14,5 | 2,67 a 2,69, media 2,68 | 3,09 a 3,24 | 3,41 a 4,13 |
+| Pumpkin, funciones analizadas una vez | 378,9 a 380,7, media 379,5 | 12,7 a 13,4, media 13,1 | 1,94 a 2,01, media 1,97 | 2,35 a 2,54 | 2,78 a 2,99 |
+
+Las cifras de Pumpkin son las de la reapertura con el módulo AOT reutilizado. En las aperturas en frío el MSPT fue de 1,90 a 2,00 ms. Con un jugador y la instancia íntegra de Aria, Pumpkin tarda ahora un 12 % menos por tick que Fabric y usa un 66 % menos de memoria. Sus P95 y P99 también son más bajos. Gasta algo más de CPU que Fabric.
+

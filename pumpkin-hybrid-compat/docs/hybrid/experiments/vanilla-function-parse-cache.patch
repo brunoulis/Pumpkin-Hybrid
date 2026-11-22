@@ -1,0 +1,227 @@
+diff --git a/crates/pumpkin-command/src/node/dispatcher.rs b/crates/pumpkin-command/src/node/dispatcher.rs
+--- a/crates/pumpkin-command/src/node/dispatcher.rs
++++ b/crates/pumpkin-command/src/node/dispatcher.rs
+@@ -553,6 +553,52 @@ impl<S: CommandSource> CommandDispatcher<S> {
+         }
+     }
+
++    /// Parses a command so it can be run many times, as Minecraft does with function lines.
++    /// Returns [`None`] when the command would fail before running; run it with
++    /// [`Self::handle_command`] then, so the error is reported as usual.
++    #[must_use]
++    pub fn parse_chain(&self, input: &str, source: &S) -> Option<ContextChain<'_, S>> {
++        let input = self.normalized_input(input);
++        if self.is_disabled(Self::command_name(input)) {
++            return None;
++        }
++        let parsed = self.parse(&mut StringReader::new(input), source);
++        if parsed.reader.peek().is_some() {
++            return None;
++        }
++        ContextChain::try_flatten(&parsed.context.build(input))
++    }
++
++    /// Runs a chain from [`Self::parse_chain`] with a new source, like [`Self::handle_command`].
++    pub fn handle_chain(&self, chain: &ContextChain<'_, S>, source: &S, input: &str) {
++        let input = self.normalized_input(input);
++        if self.is_disabled(Self::command_name(input)) {
++            return self.handle_command(source, input);
++        }
++        if let Err(error) = chain.execute_all(&Arc::new(source.clone()), self.consumer.as_ref()) {
++            Self::send_error_to_source(source, error, input);
++        }
++    }
++
++    /// Resumable form of [`Self::handle_chain`].
++    pub async fn handle_resumable_chain(
++        &self,
++        chain: &ContextChain<'_, S>,
++        source: &S,
++        input: &str,
++    ) {
++        let input = self.normalized_input(input);
++        if self.is_disabled(Self::command_name(input)) {
++            return self.handle_resumable_command(source, input).await;
++        }
++        if let Err(error) = chain
++            .execute_resumable(&Arc::new(source.clone()), self.consumer.as_ref())
++            .await
++        {
++            Self::send_error_to_source(source, error, input);
++        }
++    }
++
+     /// Runs a command and defers further work when a terminal command must wait.
+     pub async fn handle_resumable_command(&self, source: &S, input: &str) {
+         let input = self.normalized_input(input);
+@@ -1066,6 +1112,36 @@ mod test {
+         assert_eq!(result, Ok(1));
+     }
+
++    #[test]
++    fn parsed_chain_runs_again_without_parsing() {
++        use std::sync::atomic::{AtomicI32, Ordering};
++        static TOTAL: AtomicI32 = AtomicI32::new(0);
++        let mut dispatcher = CommandDispatcher::new();
++        let executor: fn(&CommandContext) -> CommandExecutorResult = |context| {
++            let amount: i32 = *context.get_argument("amount")?;
++            TOTAL.fetch_add(amount, Ordering::Relaxed);
++            Ok(amount)
++        };
++        dispatcher.register(
++            CommandArgumentBuilder::new("add", "Adds to a counter").then(
++                RequiredArgumentBuilder::new("amount", IntegerArgumentType::any())
++                    .executes(executor),
++            ),
++        );
++        let source = DummySource::dummy();
++        let chain = dispatcher.parse_chain("add 2", &source).expect("parses");
++        dispatcher.handle_chain(&chain, &source, "add 2");
++        dispatcher.handle_chain(&chain, &DummySource::dummy(), "add 2");
++        assert_eq!(TOTAL.load(Ordering::Relaxed), 4);
++        assert!(dispatcher.parse_chain("add two", &source).is_none());
++        assert!(dispatcher.parse_chain("add", &source).is_none());
++        assert!(dispatcher.parse_chain("missing", &source).is_none());
++
++        drop(chain);
++        dispatcher.disable_command("add");
++        assert!(dispatcher.parse_chain("add 2", &source).is_none());
++    }
++
+     #[test]
+     fn disabled_command_cannot_be_executed_directly() {
+         // Guards the `/execute run <command>` bypass: a disabled command must be
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -172,6 +172,51 @@ pub struct DatapackManager {
+     item_modifiers: RwLock<HashMap<String, serde_json::Value>>,
+     slot_sources: RwLock<HashMap<String, serde_json::Value>>,
+     tags: RwLock<HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>>,
++    /// Function lines run from the console, parsed once as Minecraft does when it loads them.
++    parsed_functions: std::sync::Mutex<HashMap<String, Arc<ParsedFunction>>>,
++}
++
++type Dispatcher = crate::command::CommandDispatcher;
++type Chain = pumpkin_command::context::command_context::ContextChain<'static, CommandSource>;
++
++/// The parsed lines of one function body. `None` marks a macro line or one that does not parse,
++/// which still runs through the dispatcher every time so its errors are reported as before.
++struct ParsedFunction {
++    // Declared first so it drops first: the chains borrow the tree of `dispatcher`.
++    chains: Box<[Option<Chain>]>,
++    lines: Arc<[String]>,
++    dispatcher: Arc<Dispatcher>,
++}
++
++impl ParsedFunction {
++    fn new(dispatcher: Arc<Dispatcher>, lines: Arc<[String]>, source: &CommandSource) -> Self {
++        let chains = lines
++            .iter()
++            .map(|line| {
++                if line.starts_with('$') {
++                    return None;
++                }
++                let chain = dispatcher.parse_chain(line, source)?;
++                // SAFETY: the chain only borrows `dispatcher.tree`, which lives on the heap
++                // behind the `Arc` stored next to it and is dropped after the chains.
++                Some(unsafe {
++                    std::mem::transmute::<
++                        pumpkin_command::context::command_context::ContextChain<'_, CommandSource>,
++                        Chain,
++                    >(chain)
++                })
++            })
++            .collect();
++        Self {
++            chains,
++            lines,
++            dispatcher,
++        }
++    }
++
++    fn is_current(&self, dispatcher: &Arc<Dispatcher>, lines: &Arc<[String]>) -> bool {
++        Arc::ptr_eq(&self.dispatcher, dispatcher) && Arc::ptr_eq(&self.lines, lines)
++    }
+ }
+
+ fn share_function_bodies(
+@@ -219,6 +264,7 @@ impl DatapackManager {
+             item_modifiers: RwLock::new(HashMap::new()),
+             slot_sources: RwLock::new(HashMap::new()),
+             tags: RwLock::new(HashMap::new()),
++            parsed_functions: std::sync::Mutex::new(HashMap::new()),
+         }
+     }
+
+@@ -1232,6 +1278,7 @@ impl DatapackManager {
+         let mut executed = 0;
+         let mut returned: Option<ReturnValue> = None;
+         for (id, lines) in functions {
++            let parsed = self.parsed_function(server, source, &id, &lines);
+             let mut body = FunctionBody::prepare(&id, lines, arguments, |line| {
+                 let dispatcher = server.command_dispatcher.load();
+                 let parsed = dispatcher.parse_input(line, source);
+@@ -1246,8 +1293,24 @@ impl DatapackManager {
+                 Ok(())
+             })?;
+             let call_source = source.for_function();
+-            while let Some(line) = body.next_line() {
+-                if resumable {
++            loop {
++                let index = body.next_line;
++                let Some(line) = body.next_line() else {
++                    break;
++                };
++                let chain = parsed
++                    .as_ref()
++                    .and_then(|parsed| parsed.chains[index].as_ref());
++                if let (Some(chain), Some(parsed)) = (chain, &parsed) {
++                    if resumable {
++                        parsed
++                            .dispatcher
++                            .handle_resumable_chain(chain, &call_source, line)
++                            .await;
++                    } else {
++                        parsed.dispatcher.handle_chain(chain, &call_source, line);
++                    }
++                } else if resumable {
+                     server
+                         .command_dispatcher
+                         .load_full()
+@@ -1280,6 +1343,35 @@ impl DatapackManager {
+         Ok((executed, returned))
+     }
+
++    /// Returns the parsed lines of a function run from the console. Other callers keep parsing
++    /// every line, because a player's permissions decide which commands parse.
++    fn parsed_function(
++        &self,
++        server: &Arc<Server>,
++        source: &CommandSource,
++        id: &str,
++        lines: &Arc<[String]>,
++    ) -> Option<Arc<ParsedFunction>> {
++        if !matches!(source.output, crate::command::CommandSender::Console) {
++            return None;
++        }
++        let dispatcher = server.command_dispatcher.load_full();
++        let mut cache = self
++            .parsed_functions
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if let Some(parsed) = cache.get(id)
++            && parsed.is_current(&dispatcher, lines)
++        {
++            return Some(parsed.clone());
++        }
++        // A fresh console source, so the cache keeps no entity or world of the caller alive.
++        let console = crate::command::CommandSender::Console.into_source(server);
++        let parsed = Arc::new(ParsedFunction::new(dispatcher, lines.clone(), &console));
++        cache.insert(id.to_string(), parsed.clone());
++        Some(parsed)
++    }
++
+     fn resolve_functions(&self, name: &str) -> Result<Vec<(String, Arc<[String]>)>, String> {
+         let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
+             let tags = self
