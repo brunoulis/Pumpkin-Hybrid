@@ -283,6 +283,26 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
                 offset: offset(*relative),
             }))
         }
+        FeaturePredicate::HasSturdyFace {
+            offset: relative,
+            direction,
+        } => {
+            use pumpkin_data::BlockDirection;
+            use pumpkin_hybrid_compat::worldgen::FaceDirection;
+            Ok(BlockPredicate::HasSturdyFace(
+                pumpkin_world::generation::block_predicate::HasSturdyFacePredicate {
+                    offset: offset(*relative),
+                    direction: match direction {
+                        FaceDirection::Down => BlockDirection::Down,
+                        FaceDirection::Up => BlockDirection::Up,
+                        FaceDirection::North => BlockDirection::North,
+                        FaceDirection::South => BlockDirection::South,
+                        FaceDirection::West => BlockDirection::West,
+                        FaceDirection::East => BlockDirection::East,
+                    },
+                },
+            ))
+        }
         FeaturePredicate::Unobstructed { offset: relative } => {
             Ok(BlockPredicate::Unobstructed(UnobstructedBlockPredicate {
                 offset: offset(*relative).offset,

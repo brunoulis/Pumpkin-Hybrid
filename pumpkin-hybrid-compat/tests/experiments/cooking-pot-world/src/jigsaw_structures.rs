@@ -144,7 +144,9 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
                 LiquidSettings::ApplyWaterlogging => "apply_waterlogging",
                 LiquidSettings::IgnoreWaterlogging => "ignore_waterlogging",
             }),
-            dimension_padding: definition.dimension_padding,
+            dimension_padding: definition
+                .dimension_padding
+                .map(pumpkin_hybrid_compat::worldgen::jigsaw_structure::DimensionPadding::sides),
             use_expansion_hack: Some(definition.use_expansion_hack),
             pool_aliases: &[],
             spawn_overrides: definition

@@ -6,7 +6,7 @@ use crate::Result;
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum FabricStructure {
-    #[serde(rename = "minecraft:jigsaw")]
+    #[serde(rename = "minecraft:jigsaw", alias = "jigsaw")]
     Jigsaw(JigsawStructure),
 }
 
@@ -24,7 +24,7 @@ pub struct JigsawStructure {
     pub size: i32,
     pub start_height: StartHeight,
     pub project_start_to_heightmap: Option<SurfaceHeightmap>,
-    pub dimension_padding: Option<i32>,
+    pub dimension_padding: Option<DimensionPadding>,
     pub max_distance_from_center: JigsawDistance,
     pub use_expansion_hack: bool,
     pub liquid_settings: Option<LiquidSettings>,
@@ -155,14 +155,14 @@ pub enum StartHeight {
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum HeightProvider {
-    #[serde(rename = "minecraft:constant")]
+    #[serde(rename = "minecraft:constant", alias = "constant")]
     Constant { value: VerticalAnchor },
-    #[serde(rename = "minecraft:uniform")]
+    #[serde(rename = "minecraft:uniform", alias = "uniform")]
     Uniform {
         min_inclusive: VerticalAnchor,
         max_inclusive: VerticalAnchor,
     },
-    #[serde(rename = "minecraft:trapezoid")]
+    #[serde(rename = "minecraft:trapezoid", alias = "trapezoid")]
     Trapezoid {
         min_inclusive: VerticalAnchor,
         max_inclusive: VerticalAnchor,
@@ -200,9 +200,10 @@ impl FabricStructure {
         let (horizontal, vertical) = structure.max_distance_from_center.axes();
         if !(1..=max_distance).contains(&horizontal)
             || !(1..=MAX_VERTICAL_DISTANCE).contains(&vertical)
-            || structure
-                .dimension_padding
-                .is_some_and(|value| !(0..=2032).contains(&value))
+            || structure.dimension_padding.is_some_and(|padding| {
+                let (bottom, top) = padding.sides();
+                !(0..=2032).contains(&bottom) || !(0..=2032).contains(&top)
+            })
         {
             return Err(
                 "jigsaw: max_distance_from_center o dimension_padding fuera de rango".into(),
@@ -302,5 +303,29 @@ mod tests {
         let anchor = pumpkin_util::y_offset::YOffset::from(anchor);
         assert_eq!(anchor.resolve_y(0, 128, 22), 17);
         assert_eq!(anchor.resolve_y(0, 128, 80), 75);
+    }
+}
+
+/// Vanilla `DimensionPadding.CODEC`: one number for both sides, or `bottom` and `top`.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum DimensionPadding {
+    Both(i32),
+    Sides {
+        #[serde(default)]
+        bottom: i32,
+        #[serde(default)]
+        top: i32,
+    },
+}
+
+impl DimensionPadding {
+    /// `(bottom, top)`.
+    #[must_use]
+    pub const fn sides(self) -> (i32, i32) {
+        match self {
+            Self::Both(padding) => (padding, padding),
+            Self::Sides { bottom, top } => (bottom, top),
+        }
     }
 }

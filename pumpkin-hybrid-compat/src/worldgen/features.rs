@@ -455,6 +455,18 @@ pub enum BlockSet {
     Many(Vec<String>),
 }
 
+/// A vanilla `Direction` by its serialized name.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FaceDirection {
+    Down,
+    Up,
+    North,
+    South,
+    West,
+    East,
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum FeaturePredicate {
@@ -474,6 +486,12 @@ pub enum FeaturePredicate {
     Unobstructed {
         #[serde(default)]
         offset: [i32; 3],
+    },
+    #[serde(rename = "minecraft:has_sturdy_face", alias = "has_sturdy_face")]
+    HasSturdyFace {
+        #[serde(default)]
+        offset: [i32; 3],
+        direction: FaceDirection,
     },
     #[serde(rename = "minecraft:would_survive", alias = "would_survive")]
     WouldSurvive {
@@ -544,6 +562,7 @@ impl FeaturePredicate {
             Self::Solid { offset }
             | Self::Replaceable { offset }
             | Self::Unobstructed { offset }
+            | Self::HasSturdyFace { offset, .. }
             | Self::InsideWorldBounds { offset } => offset,
             Self::WouldSurvive { offset, state } => {
                 resource_id(state.name())?;

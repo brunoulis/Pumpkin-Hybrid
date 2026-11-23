@@ -57,9 +57,9 @@ pub use fabric::{
     VanillaDimensionHeight, VerticalAnchor, fabric_worldgen,
 };
 pub use features::{
-    BlockSet, ColumnDirection, FabricConfiguredFeature, FeatureDefinition, FeaturePredicate,
-    FeatureSource, GeodeDefinition, MultifaceGrowth, PlacedDefinition, PlacedSource,
-    SpringFluidState, StateProvider, TemplateEntry, TemplateRotation, ore, tree,
+    BlockSet, ColumnDirection, FabricConfiguredFeature, FaceDirection, FeatureDefinition,
+    FeaturePredicate, FeatureSource, GeodeDefinition, MultifaceGrowth, PlacedDefinition,
+    PlacedSource, SpringFluidState, StateProvider, TemplateEntry, TemplateRotation, ore, tree,
 };
 pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};

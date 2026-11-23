@@ -44,42 +44,45 @@ impl<'de> Deserialize<'de> for ProcessorListSource {
 #[derive(Deserialize)]
 #[serde(tag = "processor_type", deny_unknown_fields)]
 pub enum FabricProcessor {
-    #[serde(rename = "minecraft:rule")]
+    #[serde(rename = "minecraft:rule", alias = "rule")]
     Rule {
         rules: Vec<ProcessorRule>,
         #[serde(rename = "name")]
         _name: Option<String>,
     },
-    #[serde(rename = "minecraft:gravity")]
+    #[serde(rename = "minecraft:gravity", alias = "gravity")]
     Gravity {
         #[serde(default = "world_surface_wg")]
         heightmap: String,
         #[serde(default)]
         offset: i32,
     },
-    #[serde(rename = "minecraft:block_rot")]
+    #[serde(rename = "minecraft:block_rot", alias = "block_rot")]
     BlockRot {
         integrity: f32,
         rottable_blocks: Option<BlockList>,
     },
-    #[serde(rename = "minecraft:block_age")]
+    #[serde(rename = "minecraft:block_age", alias = "block_age")]
     BlockAge { mossiness: f32 },
-    #[serde(rename = "minecraft:block_ignore")]
+    #[serde(rename = "minecraft:block_ignore", alias = "block_ignore")]
     BlockIgnore { blocks: Vec<MaterialBlock> },
-    #[serde(rename = "minecraft:protected_blocks")]
+    #[serde(rename = "minecraft:protected_blocks", alias = "protected_blocks")]
     ProtectedBlocks { value: String },
-    #[serde(rename = "minecraft:blackstone_replace")]
+    #[serde(rename = "minecraft:blackstone_replace", alias = "blackstone_replace")]
     BlackstoneReplace {},
-    #[serde(rename = "minecraft:jigsaw_replacement")]
+    #[serde(rename = "minecraft:jigsaw_replacement", alias = "jigsaw_replacement")]
     JigsawReplacement {},
-    #[serde(rename = "minecraft:lava_submerged_block")]
+    #[serde(
+        rename = "minecraft:lava_submerged_block",
+        alias = "lava_submerged_block"
+    )]
     LavaSubmergedBlock {},
-    #[serde(rename = "minecraft:capped")]
+    #[serde(rename = "minecraft:capped", alias = "capped")]
     Capped {
         limit: pumpkin_util::math::int_provider::IntProvider,
         delegate: Box<FabricProcessor>,
     },
-    #[serde(rename = "minecraft:nop")]
+    #[serde(rename = "minecraft:nop", alias = "nop")]
     Nop {},
 }
 
@@ -122,15 +125,15 @@ pub struct ProcessorRule {
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum BlockEntityModifier {
-    #[serde(rename = "minecraft:passthrough")]
+    #[serde(rename = "minecraft:passthrough", alias = "passthrough")]
     Passthrough {},
-    #[serde(rename = "minecraft:clear")]
+    #[serde(rename = "minecraft:clear", alias = "clear")]
     Clear {},
-    #[serde(rename = "minecraft:append_static")]
+    #[serde(rename = "minecraft:append_static", alias = "append_static")]
     AppendStatic {
         data: serde_json::Map<String, serde_json::Value>,
     },
-    #[serde(rename = "minecraft:append_loot")]
+    #[serde(rename = "minecraft:append_loot", alias = "append_loot")]
     AppendLoot { loot_table: String },
 }
 
@@ -139,9 +142,9 @@ pub enum BlockEntityModifier {
 #[serde(tag = "predicate_type", deny_unknown_fields)]
 pub enum PositionPredicate {
     #[default]
-    #[serde(rename = "minecraft:always_true")]
+    #[serde(rename = "minecraft:always_true", alias = "always_true")]
     AlwaysTrue,
-    #[serde(rename = "minecraft:linear_pos")]
+    #[serde(rename = "minecraft:linear_pos", alias = "linear_pos")]
     LinearPos {
         #[serde(default)]
         min_chance: f32,
@@ -152,7 +155,10 @@ pub enum PositionPredicate {
         #[serde(default)]
         max_dist: i32,
     },
-    #[serde(rename = "minecraft:axis_aligned_linear_pos")]
+    #[serde(
+        rename = "minecraft:axis_aligned_linear_pos",
+        alias = "axis_aligned_linear_pos"
+    )]
     AxisAlignedLinearPos {
         #[serde(default = "axis_y")]
         axis: String,
@@ -174,22 +180,25 @@ fn axis_y() -> String {
 #[derive(Deserialize)]
 #[serde(tag = "predicate_type", deny_unknown_fields)]
 pub enum ProcessorPredicate {
-    #[serde(rename = "minecraft:always_true")]
+    #[serde(rename = "minecraft:always_true", alias = "always_true")]
     AlwaysTrue {},
-    #[serde(rename = "minecraft:block_match")]
+    #[serde(rename = "minecraft:block_match", alias = "block_match")]
     BlockMatch { block: String },
-    #[serde(rename = "minecraft:random_block_match")]
+    #[serde(rename = "minecraft:random_block_match", alias = "random_block_match")]
     RandomBlockMatch { block: String, probability: f32 },
-    #[serde(rename = "minecraft:height_match")]
+    #[serde(rename = "minecraft:height_match", alias = "height_match")]
     HeightMatch {
         min_inclusive: i32,
         max_inclusive: i32,
     },
-    #[serde(rename = "minecraft:tag_match")]
+    #[serde(rename = "minecraft:tag_match", alias = "tag_match")]
     TagMatch { tag: String },
-    #[serde(rename = "minecraft:blockstate_match")]
+    #[serde(rename = "minecraft:blockstate_match", alias = "blockstate_match")]
     BlockStateMatch { block_state: MaterialBlock },
-    #[serde(rename = "minecraft:random_blockstate_match")]
+    #[serde(
+        rename = "minecraft:random_blockstate_match",
+        alias = "random_blockstate_match"
+    )]
     RandomBlockStateMatch {
         block_state: MaterialBlock,
         probability: f32,
@@ -342,24 +351,33 @@ pub struct WeightedPoolElement {
 #[derive(Deserialize)]
 #[serde(tag = "element_type", deny_unknown_fields)]
 pub enum PoolElement {
-    #[serde(rename = "minecraft:empty_pool_element")]
+    #[serde(rename = "minecraft:empty_pool_element", alias = "empty_pool_element")]
     Empty {
         #[serde(rename = "projection")]
         _projection: Option<Projection>,
     },
-    #[serde(rename = "minecraft:single_pool_element")]
+    #[serde(
+        rename = "minecraft:single_pool_element",
+        alias = "single_pool_element"
+    )]
     Single(TemplateElement),
-    #[serde(rename = "minecraft:legacy_single_pool_element")]
+    #[serde(
+        rename = "minecraft:legacy_single_pool_element",
+        alias = "legacy_single_pool_element"
+    )]
     LegacySingle(TemplateElement),
     /// `ListPoolElement`: every element placed together with the list's projection.
-    #[serde(rename = "minecraft:list_pool_element")]
+    #[serde(rename = "minecraft:list_pool_element", alias = "list_pool_element")]
     List {
         elements: Vec<PoolElement>,
         projection: Projection,
     },
     /// `FeaturePoolElement`: a placed feature at the element position. Inline placed
     /// features are hoisted into the jar's placed features at load, leaving a name.
-    #[serde(rename = "minecraft:feature_pool_element")]
+    #[serde(
+        rename = "minecraft:feature_pool_element",
+        alias = "feature_pool_element"
+    )]
     Feature {
         feature: serde_json::Value,
         projection: Projection,
@@ -459,6 +477,18 @@ impl FabricTemplatePool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_processor_types_without_a_namespace() {
+        // Vanilla reads these types as identifiers, so the `minecraft:` namespace is optional.
+        let list: FabricProcessorList = serde_json::from_str(r#"{"processors":[{
+            "processor_type":"rule","rules":[{
+              "input_predicate":{"predicate_type":"blockstate_match","block_state":"minecraft:stone"},
+              "location_predicate":{"predicate_type":"always_true"},
+              "output_state":"minecraft:mossy_cobblestone"}]}]}"#)
+        .unwrap();
+        assert_eq!(list.processors.len(), 1);
+    }
 
     #[test]
     fn reads_gravity_and_height_match_from_aria_level_7_7() {

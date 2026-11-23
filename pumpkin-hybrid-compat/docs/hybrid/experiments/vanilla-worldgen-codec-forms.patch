@@ -1,0 +1,190 @@
+diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-data/src/generated/structures.rs
+--- a/crates/pumpkin-data/src/generated/structures.rs
++++ b/crates/pumpkin-data/src/generated/structures.rs
+@@ -484,7 +484,8 @@ pub struct Structure {
+     pub project_start_to_heightmap: Option<&'static str>,
+     pub max_distance_from_center: Option<i32>,
+     pub liquid_settings: Option<&'static str>,
+-    pub dimension_padding: Option<i32>,
++    #[doc = r" Vanilla `DimensionPadding` as `(bottom, top)`."]
++    pub dimension_padding: Option<(i32, i32)>,
+     pub use_expansion_hack: Option<bool>,
+     pub pool_aliases: &'static [PoolAliasBinding],
+     pub spawn_overrides: &'static [SpawnOverride],
+@@ -1747,7 +1748,7 @@ impl Structure {
+         project_start_to_heightmap: None,
+         max_distance_from_center: Some(116i32),
+         liquid_settings: Some("ignore_waterlogging"),
+-        dimension_padding: Some(10i32),
++        dimension_padding: Some((10i32, 10i32)),
+         use_expansion_hack: Some(false),
+         pool_aliases: &[
+             PoolAliasBinding::RandomGroup {
+diff --git a/crates/pumpkin-util/src/math/float_provider.rs b/crates/pumpkin-util/src/math/float_provider.rs
+--- a/crates/pumpkin-util/src/math/float_provider.rs
++++ b/crates/pumpkin-util/src/math/float_provider.rs
+@@ -12,16 +12,16 @@ use syn::LitFloat;
+ #[serde(tag = "type")]
+ pub enum NormalFloatProvider {
+     /// Always returns the same constant value.
+-    #[serde(rename = "minecraft:constant")]
++    #[serde(rename = "minecraft:constant", alias = "constant")]
+     Constant(ConstantFloatProvider),
+     /// Returns uniformly distributed random values within a range [min, max).
+-    #[serde(rename = "minecraft:uniform")]
++    #[serde(rename = "minecraft:uniform", alias = "uniform")]
+     Uniform(UniformFloatProvider),
+     /// Returns values from a normal (Gaussian) distribution, clamped to a specified range.
+-    #[serde(rename = "minecraft:clamped_normal")]
++    #[serde(rename = "minecraft:clamped_normal", alias = "clamped_normal")]
+     ClampedNormal(ClampedNormalFloatProvider),
+     /// Returns values from a trapezoidal distribution (flat plateau with linear ramps).
+-    #[serde(rename = "minecraft:trapezoid")]
++    #[serde(rename = "minecraft:trapezoid", alias = "trapezoid")]
+     Trapezoid(TrapezoidFloatProvider),
+ }
+
+diff --git a/crates/pumpkin-util/src/math/int_provider.rs b/crates/pumpkin-util/src/math/int_provider.rs
+--- a/crates/pumpkin-util/src/math/int_provider.rs
++++ b/crates/pumpkin-util/src/math/int_provider.rs
+@@ -12,27 +12,30 @@ use syn::LitInt;
+ #[serde(tag = "type")]
+ pub enum NormalIntProvider {
+     /// Always returns the same constant value.
+-    #[serde(rename = "minecraft:constant")]
++    #[serde(rename = "minecraft:constant", alias = "constant")]
+     Constant(ConstantIntProvider),
+     /// Returns uniformly distributed random values within an inclusive range [min, max].
+-    #[serde(rename = "minecraft:uniform")]
++    #[serde(rename = "minecraft:uniform", alias = "uniform")]
+     Uniform(UniformIntProvider),
+     /// Returns values biased toward the lower end of the range (triangular distribution).
+-    #[serde(rename = "minecraft:biased_to_bottom")]
++    #[serde(rename = "minecraft:biased_to_bottom", alias = "biased_to_bottom")]
+     BiasedToBottom(BiasedToBottomIntProvider),
+     /// Returns values very biased toward the lower end of the range.
+-    #[serde(rename = "minecraft:very_biased_to_bottom")]
++    #[serde(
++        rename = "minecraft:very_biased_to_bottom",
++        alias = "very_biased_to_bottom"
++    )]
+     VeryBiasedToBottom(VeryBiasedToBottomIntProvider),
+     /// Wraps another provider and clamps its output to a specified range.
+-    #[serde(rename = "minecraft:clamped")]
++    #[serde(rename = "minecraft:clamped", alias = "clamped")]
+     Clamped(ClampedIntProvider),
+-    #[serde(rename = "minecraft:trapezoid")]
++    #[serde(rename = "minecraft:trapezoid", alias = "trapezoid")]
+     Trapezoid(TrapezoidIntProvider),
+     /// Returns values from a normal (Gaussian) distribution, clamped to a specified inclusive range.
+-    #[serde(rename = "minecraft:clamped_normal")]
++    #[serde(rename = "minecraft:clamped_normal", alias = "clamped_normal")]
+     ClampedNormal(ClampedNormalIntProvider),
+     /// Returns values from a weighted list where entries have different probabilities.
+-    #[serde(rename = "minecraft:weighted_list")]
++    #[serde(rename = "minecraft:weighted_list", alias = "weighted_list")]
+     WeightedList(WeightedListIntProvider),
+ }
+
+@@ -813,6 +816,18 @@ mod tests {
+     use super::*;
+     use crate::random::{RandomGenerator, get_seed};
+
++    /// Vanilla reads provider types as identifiers, so `uniform` means `minecraft:uniform`.
++    #[test]
++    fn provider_types_default_to_the_minecraft_namespace() {
++        for json in [
++            r#"{"type": "uniform", "min_inclusive": 1, "max_inclusive": 2}"#,
++            r#"{"type": "minecraft:uniform", "min_inclusive": 1, "max_inclusive": 2}"#,
++        ] {
++            let provider: IntProvider = serde_json::from_str(json).unwrap();
++            assert_eq!((provider.get_min(), provider.get_max()), (1, 2), "{json}");
++        }
++    }
++
+     #[test]
+     fn constant_int_provider() {
+         let mut random = RandomGenerator::Xoroshiro(
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -1078,13 +1078,10 @@ impl JigsawGenerator {
+                     _ => LiquidSettings::ApplyWaterlog,
+                 });
+
+-        let dimension_padding =
+-            structure
+-                .and_then(|s| s.dimension_padding)
+-                .map_or(DimensionPadding::ZERO, |dp| DimensionPadding {
+-                    top: dp,
+-                    bottom: dp,
+-                });
++        let dimension_padding = structure.and_then(|s| s.dimension_padding).map_or(
++            DimensionPadding::ZERO,
++            |(bottom, top)| DimensionPadding { top, bottom },
++        );
+
+         let use_expansion_hack = self.use_expansion_hack
+             || structure
+diff --git a/tools/pumpkin-codegen/src/structures.rs b/tools/pumpkin-codegen/src/structures.rs
+--- a/tools/pumpkin-codegen/src/structures.rs
++++ b/tools/pumpkin-codegen/src/structures.rs
+@@ -151,8 +151,8 @@ pub struct StructureStruct {
+     pub max_distance_from_center: Option<i32>,
+     /// Optional liquid settings.
+     pub liquid_settings: Option<String>,
+-    /// Optional dimension padding.
+-    pub dimension_padding: Option<i32>,
++    /// Optional dimension padding: vanilla `DimensionPadding`, a number or `{bottom, top}`.
++    pub dimension_padding: Option<DimensionPaddingJson>,
+     /// Critical for villages to appropriately truncate long village streets.
+     pub use_expansion_hack: Option<bool>,
+     /// Optional pool alias bindings (e.g. for Trial Chambers).
+@@ -386,8 +386,9 @@ impl ToTokens for StructureStruct {
+         } else {
+             quote!(None)
+         };
+-        let dimension_padding = if let Some(dp) = self.dimension_padding {
+-            quote!(Some(#dp))
++        let dimension_padding = if let Some(dp) = &self.dimension_padding {
++            let (bottom, top) = dp.sides();
++            quote!(Some((#bottom, #top)))
+         } else {
+             quote!(None)
+         };
+@@ -1151,7 +1152,8 @@ pub fn build() -> TokenStream {
+             pub project_start_to_heightmap: Option<&'static str>,
+             pub max_distance_from_center: Option<i32>,
+             pub liquid_settings: Option<&'static str>,
+-            pub dimension_padding: Option<i32>,
++            /// Vanilla `DimensionPadding` as `(bottom, top)`.
++            pub dimension_padding: Option<(i32, i32)>,
+             pub use_expansion_hack: Option<bool>,
+             pub pool_aliases: &'static [PoolAliasBinding],
+             pub spawn_overrides: &'static [SpawnOverride],
+@@ -1233,3 +1235,25 @@ pub fn build() -> TokenStream {
+         }
+     )
+ }
++
++/// Vanilla `DimensionPadding.CODEC`: one number for both sides, or `bottom` and `top`.
++#[derive(Deserialize, Clone, Copy, Debug)]
++#[serde(untagged)]
++pub enum DimensionPaddingJson {
++    Both(i32),
++    Sides {
++        #[serde(default)]
++        bottom: i32,
++        #[serde(default)]
++        top: i32,
++    },
++}
++
++impl DimensionPaddingJson {
++    const fn sides(self) -> (i32, i32) {
++        match self {
++            Self::Both(padding) => (padding, padding),
++            Self::Sides { bottom, top } => (bottom, top),
++        }
++    }
++}
