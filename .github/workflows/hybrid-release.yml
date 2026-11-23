@@ -1,0 +1,40 @@
+name: Pumpkin Hybrid bundle
+
+on:
+  push:
+    tags:
+      - "hybrid-*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ runner.temp }}/pumpkin-target
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Build the release bundle
+        id: bundle
+        run: |
+          archive=$(bash pumpkin-hybrid-compat/tools/build-content-host.sh "$RUNNER_TEMP/pumpkin-checkout" --bundle)
+          tar -tzf "$archive" | grep -F '/pumpkin-hybrid-content-host'
+          sha256sum "$archive" > "$archive.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pumpkin-hybrid-linux-x86_64
+          path: |
+            ${{ steps.bundle.outputs.archive }}
+            ${{ steps.bundle.outputs.archive }}.sha256
+      # Manual runs only keep the artifact; a hybrid-* tag also publishes a release.
+      - if: startsWith(github.ref, 'refs/tags/hybrid-')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            ${{ steps.bundle.outputs.archive }}
+            ${{ steps.bundle.outputs.archive }}.sha256
