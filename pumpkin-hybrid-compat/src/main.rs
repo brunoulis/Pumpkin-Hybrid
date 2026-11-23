@@ -262,8 +262,9 @@ fn execute() -> Result<()> {
             return Err(process.exec().into());
         }
         #[cfg(target_os = "linux")]
-        ["aot-general-compile", jar, out] => {
-            aot::general_compile(Path::new(jar), Path::new(out))?;
+        ["aot-general-compile", jar, out, libraries @ ..] => {
+            let libraries: Vec<&Path> = libraries.iter().map(Path::new).collect();
+            aot::general_compile(Path::new(jar), Path::new(out), &libraries)?;
         }
         #[cfg(target_os = "linux")]
         ["aot-general-run", out, cases] => {

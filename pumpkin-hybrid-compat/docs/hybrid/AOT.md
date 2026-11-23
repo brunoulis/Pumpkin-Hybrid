@@ -93,7 +93,7 @@ El lanzador comparte el cálculo SHA-256 del compilador. `check-content-aot` y e
 
 ### Frontend general de métodos primitivos
 
-`aot-general-compile <jar> <dir>` compila con Cranelift todos los métodos estáticos de un JAR cuyos parámetros y resultado son primitivos Java y cuyo cuerpo se limita a lo siguiente:
+`aot-general-compile <jar> <dir> [bibliotecas…]` compila con Cranelift todos los métodos estáticos de un JAR cuyos parámetros y resultado son primitivos Java y cuyo cuerpo se limita a lo siguiente:
 
 - constantes, locales e `iinc`, y aritmética de `int`, `long`, `float` y `double`;
 - conversiones, comparaciones `lcmp`/`fcmp`/`dcmp`, saltos y bucles, con valores en la pila entre bloques;
@@ -153,6 +153,14 @@ Las interfaces y `Object` también son tipos de referencia, del JAR o de fuera (
 El destino puede ser un método estático del JAR o un cuerpo privado que captura `this`. Las conversiones de *boxing* quedan fuera, y el método sintético existe mientras su destino se compila. La cabecera de un array guarda su etiqueta más uno, para que nunca coincida con el identificador de una clase. `dup_x1`, `dup_x2` y `dup2_x1` se admiten. Las formas de `pop2`, `dup2`, `dup_x2` y `dup2_x1` cuya forma depende de la categoría de una referencia se rechazan, porque las referencias comparten 64 bits con `long` y `double`. Los puntos de entrada reciben y devuelven primitivos, y solo `<clinit>` guarda objetos en campos estáticos (ver abajo). Así ningún objeto del área de una llamada sobrevive a ella: cada llamada exportada reserva un área de 1 MiB con `calloc`, la usa por desplazamiento y la libera al volver. Una referencia nula en un acceso o una llamada da el estado 2 (`NullPointerException`). Si los objetos de una llamada no caben en el área, el estado 3 marca el caso como fuera del frontend.
 
 `tests/fixtures/general-aot-objects` reúne puntos, una lista enlazada, campos estrechados, comparación de referencias, un acceso nulo y una lista mayor que el área. Ahora incluye también arrays de cada tipo, matrices, arrays de objetos y sus excepciones. Compilado con `javac --release 25`, sus 15 métodos coinciden con la JVM en los 702 casos comparados, 110 de ellos excepciones; 20 casos se descartan por no caber en el área. La prueba `runs_plain_objects_in_the_call_arena_like_java`, con `PUMPKIN_AOT_OBJECTS_JAR`, lo comprueba enlazado. En Minecraft el resultado no cambia (353 compilados y 307 iguales), porque sus clases con objetos tienen superclases o `<clinit>`.
+
+#### Bibliotecas
+
+`aot-general-compile <jar> <dir> [bibliotecas…]` lee también las clases de los JAR de biblioteca, que resuelven llamadas, campos, interfaces y lambdas. Solo se exportan los métodos del JAR principal, y una clase de ese JAR prevalece sobre la de una biblioteca con el mismo nombre.
+
+Un campo estático puede tener ahora como tipo una interfaz. Para ello, cada clase cuyo objeto podría guardar debe tener solo campos primitivos o ser inmutable (cadenas y lambdas). Así, una llamada posterior no puede dejar en el área permanente una referencia a su propia área. `Object`, `Cloneable` y `Serializable` siguen fuera, porque podrían guardar un array de referencias.
+
+`tests/fixtures/general-aot-library` tiene una biblioteca con una interfaz y una clase, al estilo de `Vector3fc` y `Vector3f` de joml, y una aplicación que guarda objetos de la biblioteca en campos estáticos de tipo interfaz desde su `<clinit>`. Sus dos métodos coinciden con la JVM en los 96 casos. La prueba `resolves_a_library_jar_and_exports_only_the_application`, con `PUMPKIN_AOT_LIBRARY_JARS`, comprueba que solo se exportan los métodos de la aplicación. Con joml, Minecraft no cambia: `Mth.<clinit>` llena sus tablas con `Math.sin`, que sigue fuera (ver abajo).
 
 #### Métodos estáticos de `java.lang`
 

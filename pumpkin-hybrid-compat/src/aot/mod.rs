@@ -263,8 +263,8 @@ pub fn print_execution(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Res
 /// Compiles every eligible static primitive method of a JAR (see `general`) into
 /// `<out>/module.so`, with `<out>/manifest.tsv` naming the symbol, class, method and descriptor.
 #[cfg(target_os = "linux")]
-pub fn general_compile(jar: &Path, out: &Path) -> Result<()> {
-    let compiled = general::compile_jar(jar)?;
+pub fn general_compile(jar: &Path, out: &Path, libraries: &[&Path]) -> Result<()> {
+    let compiled = general::compile_jars(jar, libraries)?;
     fs::create_dir_all(out)?;
     let object = out.join("module.o");
     fs::write(&object, &compiled.object)?;

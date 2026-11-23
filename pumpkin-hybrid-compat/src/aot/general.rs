@@ -722,10 +722,25 @@ fn static_fields(parsed: &[ClassFile<'_>], plain: &Plain) -> Statics {
             }
             let descriptor = &field.descriptor;
             let allowed = match (descriptor.dimensions, &descriptor.field_type) {
+                // Every class a value could have keeps no reference a later call could set:
+                // its fields are primitive, or it is immutable (strings and lambdas). `Object`
+                // and the array interfaces could hold an array of references.
                 (0, FieldType::Object(name)) => {
-                    plain.classes.get(&name.to_string()).is_some_and(|layout| {
-                        layout.fields.values().all(|(kind, ..)| *kind != Kind::Ref)
-                    })
+                    let name = name.as_ref();
+                    plain.is_reference(name)
+                        && !matches!(
+                            name,
+                            "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
+                        )
+                        && plain
+                            .classes
+                            .iter()
+                            .filter(|(class, _)| plain.is_a(class, name))
+                            .all(|(class, layout)| {
+                                class == strings::STRING
+                                    || plain.lambdas.values().any(|lambda| lambda.class == *class)
+                                    || layout.fields.values().all(|(kind, ..)| *kind != Kind::Ref)
+                            })
                 }
                 (0, _) => true,
                 (1, FieldType::Object(_)) => false,
@@ -3054,22 +3069,50 @@ impl Emitter<'_> {
 
 /// Compiles every eligible static primitive method of the classes in a JAR into one object.
 pub fn compile_jar(jar: &std::path::Path) -> Result<Compiled> {
+    compile_jars(jar, &[])
+}
+
+/// The classes of a JAR by name, without those already in `seen`.
+fn jar_classes(
+    jar: &std::path::Path,
+    seen: &mut BTreeSet<String>,
+    classes: &mut Vec<Vec<u8>>,
+) -> Result<()> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;
-    let mut classes = Vec::new();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let name = entry.name().to_owned();
-        if !name.ends_with(".class") || name.starts_with("META-INF/") {
+        let Some(class) = name.strip_suffix(".class") else {
+            continue;
+        };
+        if name.starts_with("META-INF/") || !seen.insert(class.to_owned()) {
             continue;
         }
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut entry, &mut bytes)?;
         classes.push(bytes);
     }
-    compile_classes(&classes)
+    Ok(())
 }
 
-pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
+/// Compiles a JAR with its libraries: their classes resolve calls and fields, and only the
+/// JAR's own methods are exported. A class of the JAR wins over a library's of the same name.
+pub fn compile_jars(jar: &std::path::Path, libraries: &[&std::path::Path]) -> Result<Compiled> {
+    let mut seen = BTreeSet::new();
+    let mut classes = Vec::new();
+    jar_classes(jar, &mut seen, &mut classes)?;
+    let own = seen.clone();
+    for library in libraries {
+        jar_classes(library, &mut seen, &mut classes)?;
+    }
+    compile_classes(&classes, Some(&own))
+}
+
+/// Compiles the classes; with `exported`, only methods of those classes become entry points.
+pub fn compile_classes(
+    classes: &[Vec<u8>],
+    exported: Option<&BTreeSet<String>>,
+) -> Result<Compiled> {
     let target = native::target()?;
     let mut module = native::new_module(target)?;
     let mut double = module.make_signature();
@@ -3229,10 +3272,11 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
         emitter.method(candidate, stacks, &ids, &plain, &statics, id)?;
         // Entry points take and return primitives, so no object outlives the call's arena.
         let primitive = |kind: &Kind| !matches!(kind, Kind::Ref | Kind::Void);
-        if !candidate
-            .method
-            .access_flags
-            .contains(MethodAccessFlags::STATIC)
+        if exported.is_some_and(|own| !own.contains(&candidate.class))
+            || !candidate
+                .method
+                .access_flags
+                .contains(MethodAccessFlags::STATIC)
             || !candidate.parameters.iter().all(primitive)
             || !primitive(&candidate.result)
         {
@@ -3353,6 +3397,43 @@ mod tests {
         assert_eq!(call("roundD", &[2.5_f64.to_bits() as i64]), (0, 3));
         assert_eq!(call("roundD", &[(-2.5_f64).to_bits() as i64]), (0, -2));
         assert_eq!(call("clamp", &[5, 10, 1]).0, 9, "IllegalArgumentException");
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_AOT_LIBRARY_JARS to app.jar:lib.jar of tests/fixtures/general-aot-library"]
+    fn resolves_a_library_jar_and_exports_only_the_application() {
+        type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+        let jars = std::env::var("PUMPKIN_AOT_LIBRARY_JARS").expect("PUMPKIN_AOT_LIBRARY_JARS");
+        let (app, lib) = jars.split_once(':').expect("app.jar:lib.jar");
+        let compiled =
+            super::compile_jars(std::path::Path::new(app), &[std::path::Path::new(lib)]).unwrap();
+        assert!(
+            compiled
+                .exports
+                .iter()
+                .all(|export| export.class == "app/Axes")
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let module = link(&compiled.object, directory.path());
+        let call = |name: &str, args: &[i64]| {
+            let export = compiled
+                .exports
+                .iter()
+                .find(|export| export.name == name)
+                .unwrap_or_else(|| panic!("{name} not compiled"));
+            // SAFETY: every export takes this ABI.
+            let entry: libloading::Symbol<'_, Entry> =
+                unsafe { module.get(export.symbol.as_bytes()) }.unwrap();
+            let mut out = 0;
+            // SAFETY: one slot per parameter.
+            let status = unsafe { entry(args.as_ptr(), &raw mut out) };
+            (status, out)
+        };
+        let float = |value: f32| i64::from(value.to_bits());
+        // (1 + 1) * SCALE[3] + 2 - Y.y, with the library's class behind an interface field.
+        assert_eq!(call("project", &[float(1.0), float(2.0)]), (0, float(4.0)));
+        assert_eq!(call("axis", &[0]), (0, 1));
+        assert_eq!(call("axis", &[1]), (0, 0));
     }
 
     #[test]
