@@ -58,6 +58,10 @@ public class Oracle {
                     return "exc:ArithmeticException";
                 } catch (NullPointerException e) {
                     return "exc:NullPointerException";
+                } catch (NegativeArraySizeException e) {
+                    return "exc:NegativeArraySizeException";
+                } catch (ArrayIndexOutOfBoundsException e) {
+                    return "exc:ArrayIndexOutOfBoundsException";
                 } catch (Throwable e) {
                     throw new RuntimeException(e);
                 }

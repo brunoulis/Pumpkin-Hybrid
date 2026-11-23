@@ -80,4 +80,65 @@ public final class Objects {
         Point b = (n & 1) == 0 ? a : new Point(n, n);
         return a == b;
     }
+
+    public static int sumTo(int n) {
+        int[] values = new int[n & 255];
+        for (int i = 0; i < values.length; i++) values[i] = i * i - n;
+        int sum = 0;
+        for (int value : values) sum += value;
+        return sum;
+    }
+
+    public static int narrowArrays(int v) {
+        byte[] b = new byte[2];
+        boolean[] z = new boolean[2];
+        char[] c = new char[1];
+        short[] s = new short[1];
+        b[1] = (byte) v;
+        z[1] = (v & 1) != 0;
+        c[0] = (char) v;
+        s[0] = (short) v;
+        return b[1] * 7 + (z[1] ? 3 : 5) + c[0] + s[0] * 11;
+    }
+
+    public static double wide(int n) {
+        long[] l = new long[3];
+        double[] d = new double[3];
+        for (int i = 0; i < 3; i++) { l[i] = (long) n << i; d[i] = n / (i + 1.5); }
+        return l[0] + l[1] + l[2] + d[0] * d[1] - d[2];
+    }
+
+    public static int grid(int n) {
+        int[][] cells = new int[3][];
+        for (int i = 0; i < 3; i++) {
+            cells[i] = new int[i + 1];
+            for (int j = 0; j <= i; j++) cells[i][j] = n * i + j;
+        }
+        return cells[2][2] - cells[1][0] + cells.length;
+    }
+
+    public static int points(int n) {
+        Point[] ps = new Point[4];
+        for (int i = 0; i < ps.length; i++) ps[i] = new Point(i, n - i);
+        int total = 0;
+        for (Point p : ps) total += p.dot(ps[0]);
+        return total;
+    }
+
+    /** Throws NegativeArraySizeException for negative n. */
+    public static int sized(int n) {
+        return new int[n % 100].length;
+    }
+
+    /** Throws ArrayIndexOutOfBoundsException outside 0..4. */
+    public static int index(int n) {
+        int[] values = {1, 2, 3, 4, 5};
+        return values[n];
+    }
+
+    /** Throws NullPointerException when n is odd. */
+    public static int nullArray(int n) {
+        int[] values = (n & 1) == 0 ? new int[n & 7] : null;
+        return values.length;
+    }
 }

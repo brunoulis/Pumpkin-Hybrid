@@ -320,6 +320,8 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
             0 => format!("ok:{:016x}", result as u64),
             1 => "exc:ArithmeticException".to_owned(),
             2 => "exc:NullPointerException".to_owned(),
+            4 => "exc:NegativeArraySizeException".to_owned(),
+            5 => "exc:ArrayIndexOutOfBoundsException".to_owned(),
             // The call's objects outgrew the arena: not a Java outcome.
             _ => "skip".to_owned(),
         };

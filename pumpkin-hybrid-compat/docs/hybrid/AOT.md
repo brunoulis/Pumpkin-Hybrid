@@ -134,9 +134,17 @@ El frontend también compila objetos de las clases simples del JAR. Una clase si
 - `aload`/`astore`, `aconst_null`, `ifnull`/`ifnonnull`, `if_acmp*` y `areturn`;
 - `return` en métodos `void`.
 
+También hay arrays de primitivos, de clases simples y de arrays de ellos: `newarray`, `anewarray`, `arraylength` y las cargas y almacenamientos de cada tipo, con su cabecera (longitud y tipo de elemento) en el mismo área. Se comprueban, como en la JVM:
+
+- el nulo (`NullPointerException`);
+- el índice (`ArrayIndexOutOfBoundsException`, estado 5);
+- el tamaño negativo (`NegativeArraySizeException`, estado 4).
+
+`bastore` guarda solo el bit bajo en un array `boolean`.
+
 Como esas clases no tienen subclases, la clase de un objeto es la estática y las llamadas de instancia se enlazan sin despacho dinámico. Los puntos de entrada reciben y devuelven primitivos, y nada guarda objetos en campos estáticos (`putstatic` sigue fuera). Así ningún objeto sobrevive a la llamada: cada llamada exportada reserva un área de 1 MiB con `calloc`, la usa por desplazamiento y la libera al volver. Una referencia nula en un acceso o una llamada da el estado 2 (`NullPointerException`). Si los objetos de una llamada no caben en el área, el estado 3 marca el caso como fuera del frontend.
 
-`tests/fixtures/general-aot-objects` reúne puntos, una lista enlazada, campos estrechados, comparación de referencias, un acceso nulo y una lista mayor que el área. Compilado con `javac --release 25`, sus 7 métodos coinciden con la JVM en los 316 casos comparados; 20 casos se descartan por no caber en el área. La prueba `runs_plain_objects_in_the_call_arena_like_java`, con `PUMPKIN_AOT_OBJECTS_JAR`, lo comprueba enlazado. En Minecraft el resultado no cambia (353 compilados y 307 iguales), porque sus clases con objetos tienen superclases o `<clinit>`.
+`tests/fixtures/general-aot-objects` reúne puntos, una lista enlazada, campos estrechados, comparación de referencias, un acceso nulo y una lista mayor que el área. Ahora incluye también arrays de cada tipo, matrices, arrays de objetos y sus excepciones. Compilado con `javac --release 25`, sus 15 métodos coinciden con la JVM en los 702 casos comparados, 110 de ellos excepciones; 20 casos se descartan por no caber en el área. La prueba `runs_plain_objects_in_the_call_arena_like_java`, con `PUMPKIN_AOT_OBJECTS_JAR`, lo comprueba enlazado. En Minecraft el resultado no cambia (353 compilados y 307 iguales), porque sus clases con objetos tienen superclases o `<clinit>`.
 
 Los métodos que la JVM no ejecutó no inicializaron su clase fuera del juego o pasaron de 2 s con algún caso. En Minecraft quedan fuera sobre todo las llamadas a clases con inicializador o de fuera del JAR (104), `getstatic` (44) y las llamadas a métodos no compilados (28). La prueba `compiles_and_runs_minecraft_math_like_java`, con `PUMPKIN_AOT_MC_JAR`, enlaza el módulo y comprueba `Mth` (incluida la excepción de `floorDiv` por cero).
 

@@ -73,6 +73,44 @@ impl Kind {
     }
 }
 
+/// A descriptor's kind: arrays of primitives or of plain classes, at any depth, are references.
+fn kind_of(descriptor: &cafebabe::descriptors::FieldDescriptor<'_>, plain: &Plain) -> Option<Kind> {
+    let element = Kind::of(&descriptor.field_type, plain)?;
+    Some(if descriptor.dimensions > 0 {
+        Kind::Ref
+    } else {
+        element
+    })
+}
+
+/// An array element: its size, how it loads and stores, and the tag in the array header.
+#[derive(Clone, Copy)]
+enum Element {
+    Boolean,
+    Byte,
+    Char,
+    Short,
+    Int,
+    Long,
+    Float,
+    Double,
+    Ref,
+}
+
+impl Element {
+    const fn size(self) -> i64 {
+        match self {
+            Self::Boolean | Self::Byte => 1,
+            Self::Char | Self::Short => 2,
+            Self::Int | Self::Float => 4,
+            Self::Long | Self::Double | Self::Ref => 8,
+        }
+    }
+}
+
+/// Array header: the length at offset 0 and the element tag at 4; elements start at 8.
+const ARRAY_HEADER: i32 = 8;
+
 /// A compiled method as the module exports it.
 #[derive(Clone, Debug)]
 pub struct Export {
@@ -230,12 +268,9 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
                 .fields
                 .iter()
                 .filter(|field| !field.access_flags.contains(FieldAccessFlags::STATIC))
-                .all(|field| {
-                    field.descriptor.dimensions == 0
-                        && match &field.descriptor.field_type {
-                            FieldType::Object(other) => current.contains(&other.to_string()),
-                            _ => true,
-                        }
+                .all(|field| match &field.descriptor.field_type {
+                    FieldType::Object(other) => current.contains(&other.to_string()),
+                    _ => true,
                 })
         });
         if names.len() == before {
@@ -263,15 +298,14 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             if field.access_flags.contains(FieldAccessFlags::STATIC) {
                 continue;
             }
-            let narrow = match field.descriptor.field_type {
-                FieldType::Boolean => Narrow::Boolean,
-                FieldType::Byte => Narrow::Byte,
-                FieldType::Char => Narrow::Char,
-                FieldType::Short => Narrow::Short,
+            let narrow = match (field.descriptor.dimensions, &field.descriptor.field_type) {
+                (0, FieldType::Boolean) => Narrow::Boolean,
+                (0, FieldType::Byte) => Narrow::Byte,
+                (0, FieldType::Char) => Narrow::Char,
+                (0, FieldType::Short) => Narrow::Short,
                 _ => Narrow::None,
             };
-            let kind =
-                Kind::of(&field.descriptor.field_type, &plain).expect("campo de clase simple");
+            let kind = kind_of(&field.descriptor, &plain).expect("campo de clase simple");
             fields.insert(field.name.to_string(), (kind, narrow, offset));
             offset += 8;
         }
@@ -572,6 +606,42 @@ fn step(
                 stack.push(returned);
             }
         }
+        Opcode::Newarray(_) => {
+            pop(stack, Int)?;
+            stack.push(Ref);
+        }
+        Opcode::Anewarray(element) if array_element_plain(element, context.plain) => {
+            pop(stack, Int)?;
+            stack.push(Ref);
+        }
+        Opcode::Arraylength => {
+            pop(stack, Ref)?;
+            stack.push(Int);
+        }
+        Opcode::Iaload
+        | Opcode::Baload
+        | Opcode::Caload
+        | Opcode::Saload
+        | Opcode::Laload
+        | Opcode::Faload
+        | Opcode::Daload
+        | Opcode::Aaload => {
+            pop(stack, Int)?;
+            pop(stack, Ref)?;
+            stack.push(array_access(opcode).1);
+        }
+        Opcode::Iastore
+        | Opcode::Bastore
+        | Opcode::Castore
+        | Opcode::Sastore
+        | Opcode::Lastore
+        | Opcode::Fastore
+        | Opcode::Dastore
+        | Opcode::Aastore => {
+            pop(stack, array_access(opcode).1)?;
+            pop(stack, Int)?;
+            pop(stack, Ref)?;
+        }
         Opcode::AconstNull | Opcode::Aload(_) => stack.push(Ref),
         Opcode::Astore(_) => pop(stack, Ref)?,
         Opcode::New(name) if context.plain.classes.contains_key(&name.to_string()) => {
@@ -599,6 +669,33 @@ fn step(
         other => return Err(opcode_name(other)),
     }
     Ok(())
+}
+
+/// `anewarray` of a plain class, or of arrays of primitives or plain classes.
+fn array_element_plain(
+    element: &cafebabe::constant_pool::ObjectArrayType<'_>,
+    plain: &Plain,
+) -> bool {
+    use cafebabe::constant_pool::ObjectArrayType;
+    match element {
+        ObjectArrayType::BinaryName(name) => plain.classes.contains_key(name.as_ref()),
+        ObjectArrayType::ArrayType(descriptor) => kind_of(descriptor, plain).is_some(),
+    }
+}
+
+/// The element of an array load or store and the kind it moves on the stack. `baload` serves
+/// byte and boolean arrays; the header tag tells them apart for `bastore`.
+const fn array_access(opcode: &Opcode<'_>) -> (Element, Kind) {
+    match opcode {
+        Opcode::Baload | Opcode::Bastore => (Element::Byte, Kind::Int),
+        Opcode::Caload | Opcode::Castore => (Element::Char, Kind::Int),
+        Opcode::Saload | Opcode::Sastore => (Element::Short, Kind::Int),
+        Opcode::Laload | Opcode::Lastore => (Element::Long, Kind::Long),
+        Opcode::Faload | Opcode::Fastore => (Element::Float, Kind::Float),
+        Opcode::Daload | Opcode::Dastore => (Element::Double, Kind::Double),
+        Opcode::Aaload | Opcode::Aastore => (Element::Ref, Kind::Ref),
+        _ => (Element::Int, Kind::Int),
+    }
 }
 
 fn opcode_name(opcode: &Opcode<'_>) -> String {
@@ -748,18 +845,17 @@ fn candidates<'a, 'bytes>(
         let parameters: Option<Vec<Kind>> = (!is_static)
             .then_some(Some(Kind::Ref))
             .into_iter()
-            .chain(method.descriptor.parameters.iter().map(|parameter| {
-                (parameter.dimensions == 0)
-                    .then(|| Kind::of(&parameter.field_type, plain))
-                    .flatten()
-            }))
+            .chain(
+                method
+                    .descriptor
+                    .parameters
+                    .iter()
+                    .map(|parameter| kind_of(parameter, plain)),
+            )
             .collect();
         let result = match &method.descriptor.return_type {
-            ReturnDescriptor::Return(field) if field.dimensions == 0 => {
-                Kind::of(&field.field_type, plain)
-            }
+            ReturnDescriptor::Return(field) => kind_of(field, plain),
             ReturnDescriptor::Void => Some(Kind::Void),
-            ReturnDescriptor::Return(_) => None,
         };
         let (Some(parameters), Some(result)) = (parameters, result) else {
             continue;
@@ -918,6 +1014,8 @@ const NULL_POINTER: i64 = 2;
 /// The call's objects did not fit in its arena: the case is outside the frontend, not Java.
 const ARENA_FULL: i64 = 3;
 const ARENA_BYTES: i64 = 1 << 20;
+const NEGATIVE_ARRAY_SIZE: i64 = 4;
+const ARRAY_INDEX: i64 = 5;
 
 fn java_signature(module: &ObjectModule, parameters: &[Kind], result: Kind) -> Signature {
     let mut signature = module.make_signature();
@@ -960,6 +1058,60 @@ fn throw(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind, code: i
     let code = builder.ins().iconst(types::I32, code);
     builder.ins().store(MemFlagsData::new(), code, status, 0);
     return_zero(builder, result);
+}
+
+/// Bump-allocates `size` zeroed bytes, rounded up to 8, in the call's arena.
+fn allocate(
+    builder: &mut FunctionBuilder<'_>,
+    arena: Value,
+    status: Value,
+    result: Kind,
+    size: Value,
+) -> Value {
+    let padded = builder.ins().iadd_imm_s(size, 7);
+    let size = builder.ins().band_imm_s(padded, -8);
+    let next = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), arena, 0);
+    let end = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), arena, 8);
+    let after = builder.ins().iadd(next, size);
+    let full = builder.ins().icmp(IntCC::UnsignedGreaterThan, after, end);
+    let full_block = builder.create_block();
+    let fits = builder.create_block();
+    builder.ins().brif(full, full_block, &[], fits, &[]);
+    builder.switch_to_block(full_block);
+    throw(builder, status, result, ARENA_FULL);
+    builder.switch_to_block(fits);
+    builder.ins().store(MemFlagsData::new(), after, arena, 0);
+    next
+}
+
+/// Java's array bounds check: the element's address for a valid `index`.
+fn element_address(
+    builder: &mut FunctionBuilder<'_>,
+    status: Value,
+    result: Kind,
+    array: Value,
+    index: Value,
+    element: Element,
+) -> Value {
+    let length = builder
+        .ins()
+        .load(types::I32, MemFlagsData::new(), array, 0);
+    let outside = builder
+        .ins()
+        .icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
+    let outside_block = builder.create_block();
+    let inside = builder.create_block();
+    builder.ins().brif(outside, outside_block, &[], inside, &[]);
+    builder.switch_to_block(outside_block);
+    throw(builder, status, result, ARRAY_INDEX);
+    builder.switch_to_block(inside);
+    let index = builder.ins().uextend(types::I64, index);
+    let offset = builder.ins().imul_imm_s(index, element.size());
+    builder.ins().iadd(array, offset)
 }
 
 /// Java's implicit null check before a field access or an instance call.
@@ -1445,19 +1597,105 @@ impl Emitter<'_> {
                 }
                 Opcode::New(name) => {
                     let size = i64::from(plain.classes[&name.to_string()].size);
-                    // Bump allocation in the call's zeroed arena.
-                    let next = b.ins().load(types::I64, MemFlagsData::new(), arena, 0);
-                    let end = b.ins().load(types::I64, MemFlagsData::new(), arena, 8);
-                    let after = b.ins().iadd_imm_s(next, size);
-                    let full = b.ins().icmp(IntCC::UnsignedGreaterThan, after, end);
-                    let full_block = b.create_block();
-                    let fits = b.create_block();
-                    b.ins().brif(full, full_block, &[], fits, &[]);
-                    b.switch_to_block(full_block);
-                    throw(&mut b, status, candidate.result, ARENA_FULL);
-                    b.switch_to_block(fits);
-                    b.ins().store(MemFlagsData::new(), after, arena, 0);
-                    stack.push(next);
+                    let size = b.ins().iconst(types::I64, size);
+                    stack.push(allocate(&mut b, arena, status, candidate.result, size));
+                }
+                Opcode::Newarray(_) | Opcode::Anewarray(_) => {
+                    use cafebabe::bytecode::PrimitiveArrayType as Primitive;
+                    let element = match opcode {
+                        Opcode::Newarray(Primitive::Boolean) => Element::Boolean,
+                        Opcode::Newarray(Primitive::Byte) => Element::Byte,
+                        Opcode::Newarray(Primitive::Char) => Element::Char,
+                        Opcode::Newarray(Primitive::Short) => Element::Short,
+                        Opcode::Newarray(Primitive::Int) => Element::Int,
+                        Opcode::Newarray(Primitive::Long) => Element::Long,
+                        Opcode::Newarray(Primitive::Float) => Element::Float,
+                        Opcode::Newarray(Primitive::Double) => Element::Double,
+                        _ => Element::Ref,
+                    };
+                    let count = pop(&mut stack)?;
+                    let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, count, 0);
+                    let negative_block = b.create_block();
+                    let sized = b.create_block();
+                    b.ins().brif(negative, negative_block, &[], sized, &[]);
+                    b.switch_to_block(negative_block);
+                    throw(&mut b, status, candidate.result, NEGATIVE_ARRAY_SIZE);
+                    b.switch_to_block(sized);
+                    let wide = b.ins().sextend(types::I64, count);
+                    let bytes = b.ins().imul_imm_s(wide, element.size());
+                    let total = b.ins().iadd_imm_s(bytes, i64::from(ARRAY_HEADER));
+                    let array = allocate(&mut b, arena, status, candidate.result, total);
+                    b.ins().store(MemFlagsData::new(), count, array, 0);
+                    let tag = b.ins().iconst(types::I32, element as i64);
+                    b.ins().store(MemFlagsData::new(), tag, array, 4);
+                    stack.push(array);
+                }
+                Opcode::Arraylength => {
+                    let array = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, array);
+                    stack.push(b.ins().load(types::I32, MemFlagsData::new(), array, 0));
+                }
+                Opcode::Iaload
+                | Opcode::Baload
+                | Opcode::Caload
+                | Opcode::Saload
+                | Opcode::Laload
+                | Opcode::Faload
+                | Opcode::Daload
+                | Opcode::Aaload => {
+                    let (element, kind) = array_access(opcode);
+                    let index = pop(&mut stack)?;
+                    let array = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, array);
+                    let address =
+                        element_address(&mut b, status, candidate.result, array, index, element);
+                    let flags = MemFlagsData::new();
+                    stack.push(match element {
+                        Element::Byte | Element::Boolean => {
+                            b.ins().sload8(types::I32, flags, address, ARRAY_HEADER)
+                        }
+                        Element::Char => b.ins().uload16(types::I32, flags, address, ARRAY_HEADER),
+                        Element::Short => b.ins().sload16(types::I32, flags, address, ARRAY_HEADER),
+                        _ => b.ins().load(kind.ty(), flags, address, ARRAY_HEADER),
+                    });
+                }
+                Opcode::Iastore
+                | Opcode::Bastore
+                | Opcode::Castore
+                | Opcode::Sastore
+                | Opcode::Lastore
+                | Opcode::Fastore
+                | Opcode::Dastore
+                | Opcode::Aastore => {
+                    // shortcut: `aastore` skips Java's `ArrayStoreException` check; only plain
+                    // objects and arrays exist and javac stores matching types. Check it once
+                    // arrays of interfaces or superclasses are compiled.
+                    let (element, _) = array_access(opcode);
+                    let value = pop(&mut stack)?;
+                    let index = pop(&mut stack)?;
+                    let array = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, array);
+                    let address =
+                        element_address(&mut b, status, candidate.result, array, index, element);
+                    let flags = MemFlagsData::new();
+                    match element {
+                        Element::Byte => {
+                            // `bastore` keeps only the low bit in a boolean array.
+                            let tag = b.ins().load(types::I32, flags, array, 4);
+                            let boolean =
+                                b.ins()
+                                    .icmp_imm_s(IntCC::Equal, tag, Element::Boolean as i64);
+                            let bit = b.ins().band_imm_s(value, 1);
+                            let value = b.ins().select(boolean, bit, value);
+                            b.ins().istore8(flags, value, address, ARRAY_HEADER);
+                        }
+                        Element::Char | Element::Short => {
+                            b.ins().istore16(flags, value, address, ARRAY_HEADER);
+                        }
+                        _ => {
+                            b.ins().store(flags, value, address, ARRAY_HEADER);
+                        }
+                    }
                 }
                 Opcode::Getfield(member) => {
                     let &(kind, _, offset) = field_of(plain, member).ok_or("campo")?;
@@ -1906,6 +2144,10 @@ mod tests {
         assert_eq!(call("npe", &[3]).0, 2, "NullPointerException");
         assert_eq!(call("same", &[2]), (0, 1));
         assert_eq!(call("same", &[3]), (0, 0));
+        assert_eq!(call("index", &[4]), (0, 5));
+        assert_eq!(call("index", &[5]).0, 5, "ArrayIndexOutOfBoundsException");
+        assert_eq!(call("sized", &[-3]).0, 4, "NegativeArraySizeException");
+        assert_eq!(call("grid", &[10]), (0, 2 * 10 + 2 - 10 + 3));
     }
 
     #[test]
