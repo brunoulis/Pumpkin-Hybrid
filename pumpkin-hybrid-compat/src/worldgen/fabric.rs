@@ -1196,6 +1196,15 @@ pub enum Placement {
         #[serde(default)]
         noise_offset: f64,
     },
+    #[serde(
+        rename = "minecraft:noise_threshold_count",
+        alias = "noise_threshold_count"
+    )]
+    NoiseThresholdCount {
+        noise_level: f64,
+        below_noise: i32,
+        above_noise: i32,
+    },
     #[serde(rename = "minecraft:in_square", alias = "in_square")]
     InSquare {},
     #[serde(rename = "minecraft:biome", alias = "biome")]
@@ -2274,6 +2283,13 @@ pub(crate) fn read_fabric_worldgen(
         if outside_worldgen_registries(&name) {
             continue;
         }
+        // shortcut: feature tags (only `can_spawn_from_bone_meal` has a use) are read and their
+        // additions unused, so bone meal on grass keeps the vanilla flower list; install them
+        // once the bone-meal list can hold pack-defined features.
+        if name.starts_with("data/") && name.contains("/tags/worldgen/feature/") {
+            read_json::<TagDefinition>(archive, &physical)?;
+            continue;
+        }
         return Err(format!("{physical}: recurso fuera del contrato de generación").into());
     }
     for (name, entry) in definitions {
@@ -2466,13 +2482,15 @@ const WORLDGEN_REGISTRIES: [&str; 17] = [
     "world_preset",
 ];
 
+/// A resource or tag under `worldgen/` for a folder that is not a 26.3 worldgen registry.
 fn outside_worldgen_registries(name: &str) -> bool {
-    let mut parts = name.splitn(5, '/');
-    matches!(
-        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some("data"), Some(_), Some("worldgen"), Some(registry), Some(_))
-            if !WORLDGEN_REGISTRIES.contains(&registry)
-    )
+    let parts: Vec<&str> = name.splitn(6, '/').collect();
+    let registry = match parts.as_slice() {
+        ["data", _, "worldgen", registry, _, ..] => registry,
+        ["data", _, "tags", "worldgen", registry, _, ..] => registry,
+        _ => return false,
+    };
+    !WORLDGEN_REGISTRIES.contains(registry)
 }
 
 #[cfg(test)]
@@ -2487,11 +2505,20 @@ mod worldgen_registry_tests {
         assert!(outside_worldgen_registries(
             "data/geophilic/worldgen/biome_overlays/b/c.json"
         ));
+        assert!(outside_worldgen_registries(
+            "data/geophilic/worldgen/configured_feature/_experimental/coal_and_iron.json"
+        ));
         assert!(!outside_worldgen_registries(
             "data/geophilic/worldgen/placed_feature/a.json"
         ));
         assert!(!outside_worldgen_registries(
             "data/geophilic/worldgen/feature/a.json"
+        ));
+        assert!(outside_worldgen_registries(
+            "data/minecraft/tags/worldgen/configured_feature/can_spawn_from_bone_meal.json"
+        ));
+        assert!(!outside_worldgen_registries(
+            "data/minecraft/tags/worldgen/feature/can_spawn_from_bone_meal.json"
         ));
         assert!(!outside_worldgen_registries(
             "data/geophilic/loot_table/a.json"

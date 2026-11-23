@@ -1,0 +1,74 @@
+diff --git a/crates/pumpkin-world/src/generation/block_state_provider.rs b/crates/pumpkin-world/src/generation/block_state_provider.rs
+--- a/crates/pumpkin-world/src/generation/block_state_provider.rs
++++ b/crates/pumpkin-world/src/generation/block_state_provider.rs
+@@ -23,6 +23,7 @@ pub enum BlockStateProvider {
+     NoiseProvider(NoiseBlockStateProvider),
+     DualNoise(DualNoiseBlockStateProvider),
+     DatapackNoise(Box<DatapackNoiseBlockStateProvider>),
++    DatapackNoiseThreshold(Box<DatapackNoiseThresholdBlockStateProvider>),
+     Pillar(PillarBlockStateProvider),
+     RandomizedInt(RandomizedIntBlockStateProvider),
+     Rule(RuleBasedBlockStateProvider),
+@@ -42,6 +43,7 @@ impl BlockStateProvider {
+             Self::Weighted(provider) => Some(provider.get(random)),
+             Self::DualNoise(provider) => Some(provider.get(pos)),
+             Self::DatapackNoise(provider) => Some(provider.get(pos)),
++            Self::DatapackNoiseThreshold(provider) => Some(provider.get(random, pos)),
+             Self::Pillar(provider) => Some(provider.get_with_random(random, pos)),
+             Self::RandomizedInt(provider) => provider.get_for_bonemeal(random, pos),
+             Self::Rule(_) => None,
+@@ -62,6 +64,7 @@ impl BlockStateProvider {
+             Self::NoiseProvider(provider) => provider.get(pos),
+             Self::DualNoise(provider) => provider.get(pos),
+             Self::DatapackNoise(provider) => provider.get(pos),
++            Self::DatapackNoiseThreshold(provider) => provider.get(random, pos),
+             Self::Pillar(provider) => provider.get_with_random(random, pos),
+             Self::RandomizedInt(provider) => provider.get_state_for_world(world, random, pos),
+             Self::RandomBlock(provider) => provider
+@@ -95,6 +98,7 @@ impl BlockStateProvider {
+             Self::Weighted(provider) => provider.get(random),
+             Self::DualNoise(provider) => provider.get(pos),
+             Self::DatapackNoise(provider) => provider.get(pos),
++            Self::DatapackNoiseThreshold(provider) => provider.get(random, pos),
+             Self::Pillar(provider) => provider.get_with_random(random, pos),
+             Self::RandomizedInt(provider) => provider.get(random, pos, chunk, block_registry),
+             Self::Rule(provider) => provider.get(block_registry, chunk, random, pos),
+@@ -333,6 +337,38 @@ impl DatapackNoiseBlockStateProvider {
+     }
+ }
+
++/// Vanilla `NoiseThresholdProvider` for a pack: the same noise as `DatapackNoise`.
++pub struct DatapackNoiseThresholdBlockStateProvider {
++    pub noise: NormalNoise,
++    pub scale: f32,
++    pub threshold: f32,
++    pub high_chance: f32,
++    pub default_state: &'static BlockState,
++    pub low_states: Vec<&'static BlockState>,
++    pub high_states: Vec<&'static BlockState>,
++}
++
++impl DatapackNoiseThresholdBlockStateProvider {
++    fn get(&self, random: &mut RandomGenerator, pos: BlockPos) -> &'static BlockState {
++        let scale = f64::from(self.scale);
++        let value = self.noise.get(
++            f64::from(pos.0.x) * scale,
++            f64::from(pos.0.y) * scale,
++            f64::from(pos.0.z) * scale,
++        );
++        let pick = |states: &[&'static BlockState], random: &mut RandomGenerator| {
++            states[random.next_bounded_i32(states.len() as i32) as usize]
++        };
++        if f64::from(value) < f64::from(self.threshold) {
++            return pick(&self.low_states, random);
++        }
++        if random.next_f32() < self.high_chance {
++            return pick(&self.high_states, random);
++        }
++        self.default_state
++    }
++}
++
+ impl DatapackSlowPalette {
+     fn sample(&self, pos: BlockPos) -> f32 {
+         self.noise.get(

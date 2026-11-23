@@ -16,8 +16,8 @@ use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
     worldgen::{
-        BuiltinCarver, CarverHeight, CarverKind, FabricBiome, FabricCarver, HeightDistribution, MobSpawns,
-        SpawnCategory, TemperatureModifier,
+        BuiltinCarver, CarverHeight, CarverKind, FabricBiome, FabricCarver, HeightDistribution,
+        MobSpawns, SpawnCategory, TemperatureModifier,
     },
 };
 use pumpkin_util::biome::{TemperatureModifier as EngineModifier, Weather};
@@ -170,7 +170,10 @@ pub(super) fn install(
     let mut registrations = Vec::new();
     for (jar, biomes) in jars {
         for biome in biomes {
-            let network_data = pumpkin_core::data::datapack::dynamic_registry_loader::json_to_registry_nbt_bytes(&biome.network_definition());
+            let network_data =
+                pumpkin_core::data::datapack::dynamic_registry_loader::json_to_registry_nbt_bytes(
+                    &biome.network_definition(),
+                );
             if let Some(name) = biome.name.strip_prefix("minecraft:")
                 && Biome::from_name(name).is_none()
             {
@@ -301,8 +304,30 @@ pub(super) fn install(
                 features,
                 carvers: biome_carvers,
                 spawn_rules,
-                bed_rule: biome.bed_rule.as_ref().map(super::dimensions::compile_bed_rule).transpose()?,
+                bed_rule: biome
+                    .bed_rule
+                    .as_ref()
+                    .map(super::dimensions::compile_bed_rule)
+                    .transpose()?,
                 respawn_anchor_works: biome.respawn_anchor_works,
+                boolean_attributes: biome
+                    .boolean_attributes
+                    .iter()
+                    .map(|(key, value)| {
+                        use pumpkin_data::environment_attribute::EnvironmentAttribute as Attribute;
+                        let attribute = match key.as_str() {
+                            "minecraft:gameplay/increased_fire_burnout" => {
+                                Attribute::GameplayIncreasedFireBurnout
+                            }
+                            "minecraft:gameplay/snow_golem_melts" => {
+                                Attribute::GameplaySnowGolemMelts
+                            }
+                            _ => Attribute::GameplayCanPillagerPatrolSpawn,
+                        };
+                        (attribute, *value)
+                    })
+                    .collect(),
+                creature_spawn_probability: biome.creature_spawn_probability,
                 celestial: pumpkin_data::biome_registry::CelestialAttributes {
                     sun_angle: biome.sun_angle,
                     moon_angle: biome.moon_angle,
@@ -359,6 +384,8 @@ mod tests {
             spawn_rules,
             bed_rule: None,
             respawn_anchor_works: None,
+            boolean_attributes: Vec::new(),
+            creature_spawn_probability: None,
             celestial: biome_registry::CelestialAttributes::default(),
         };
         let rules = prepare_spawns(

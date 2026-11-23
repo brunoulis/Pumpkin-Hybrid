@@ -59,7 +59,8 @@ pub use fabric::{
 pub use features::{
     BlockSet, ColumnDirection, FabricConfiguredFeature, FaceDirection, FeatureDefinition,
     FeaturePredicate, FeatureSource, GeodeDefinition, MultifaceGrowth, PlacedDefinition,
-    PlacedSource, SpringFluidState, StateProvider, TemplateEntry, TemplateRotation, ore, tree,
+    PlacedSource, SpringFluidState, StateProvider, TemplateEntry, TemplateRotation,
+    VegetationPatchConfig, ore, tree,
 };
 pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};

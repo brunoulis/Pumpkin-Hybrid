@@ -1,0 +1,189 @@
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -20,6 +20,9 @@ pub struct Registration {
+     pub spawn_rules: Option<SpawnRules>,
+     pub bed_rule: Option<BedRule>,
+     pub respawn_anchor_works: Option<bool>,
++    /// Other boolean gameplay attributes the biome sets, such as `snow_golem_melts`.
++    pub boolean_attributes: Vec<(EnvironmentAttribute, bool)>,
++    pub creature_spawn_probability: Option<f32>,
+     pub celestial: CelestialAttributes,
+ }
+
+@@ -162,15 +165,22 @@ pub fn install_with_carver_overrides(
+             weather: entry.weather,
+             features,
+             carvers: entry.carvers.leak(),
+-            boolean_attributes: entry.respawn_anchor_works.map_or(
+-                Biome::THE_VOID.boolean_attributes,
+-                |works| {
+-                    &*Box::leak(Box::new([(
+-                        EnvironmentAttribute::GameplayRespawnAnchorWorks,
+-                        works,
+-                    )]))
+-                },
+-            ),
++            boolean_attributes: {
++                let attributes: Vec<_> = entry
++                    .respawn_anchor_works
++                    .map(|works| (EnvironmentAttribute::GameplayRespawnAnchorWorks, works))
++                    .into_iter()
++                    .chain(entry.boolean_attributes)
++                    .collect();
++                if attributes.is_empty() {
++                    Biome::THE_VOID.boolean_attributes
++                } else {
++                    &*attributes.leak()
++                }
++            },
++            creature_spawn_probability: entry
++                .creature_spawn_probability
++                .unwrap_or(Biome::THE_VOID.creature_spawn_probability),
+             ..Biome::THE_VOID
+         };
+         if base.is_some() {
+diff --git a/crates/pumpkin-data/src/generated/configured_features_generated.rs b/crates/pumpkin-data/src/generated/configured_features_generated.rs
+--- a/crates/pumpkin-data/src/generated/configured_features_generated.rs
++++ b/crates/pumpkin-data/src/generated/configured_features_generated.rs
+@@ -2708,6 +2708,19 @@ fn build_configured_features()
+             barrier: BlockStateProvider::Simple(SimpleStateProvider {
+                 state: pumpkin_data::Block::STONE.default_state,
+             }),
++            can_place_feature: BlockPredicate::AlwaysTrue,
++            can_replace_with_air_or_fluid: BlockPredicate::Not(NotBlockPredicate {
++                predicate: Box::new(BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
++                    offset: OffsetBlocksBlockPredicate { offset: None },
++                    tag: pumpkin_data::tag::Block::MINECRAFT_FEATURES_CANNOT_REPLACE,
++                })),
++            }),
++            can_replace_with_barrier: BlockPredicate::Not(NotBlockPredicate {
++                predicate: Box::new(BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
++                    offset: OffsetBlocksBlockPredicate { offset: None },
++                    tag: pumpkin_data::tag::Block::MINECRAFT_LAVA_POOL_STONE_CANNOT_REPLACE,
++                })),
++            }),
+         }),
+     );
+     map . insert (pumpkin_data :: configured_feature :: ConfiguredFeature :: LargeBasaltColumns , ConfiguredFeature :: WeightedRandomSelector (WeightedRandomFeature { features : vec ! [WeightedRandomFeatureEntry { feature : PlacedFeatureWrapper :: Direct (PlacedFeature { feature : Feature :: Inlined (Box :: new (ConfiguredFeature :: SteppedColumnCluster (crate :: generation :: feature :: features :: stepped_column_cluster :: SteppedColumnClusterFeature { block : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: BASALT , properties : Some (props) , } . get_state () } }) , continue_through : BlockPredicate :: MatchingBlocks (MatchingBlocksBlockPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , blocks : MatchingBlocksWrapper :: Single ("minecraft:basalt" . to_string ()) , }) , can_replace : BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlocks (MatchingBlocksBlockPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , blocks : MatchingBlocksWrapper :: Single ("minecraft:lava" . to_string ()) , }) , BlockPredicate :: HeightRange (HeightRangeBlockPredicate { min_inclusive : YOffset :: AboveBottom (AboveBottom { above_bottom : 0i16 }) , max_inclusive : YOffset :: RelativeToSeaLevel (RelativeToSeaLevel { relative_to_sea_level : 0i16 }) , })] , })] , }) , cannot_place_on : pumpkin_data :: tag :: Block :: MINECRAFT_CANNOT_PLACE_BASALT_PILLAR_ON , cluster_reach : IntProvider :: Constant (5i32) , column_count : IntProvider :: Constant (50i32) , column_reach : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 2i32 , max_inclusive : 3i32 })) , height : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 5i32 , max_inclusive : 10i32 })) , }))) , placement : vec ! [] , }) , weight : 9i32 } , WeightedRandomFeatureEntry { feature : PlacedFeatureWrapper :: Direct (PlacedFeature { feature : Feature :: Inlined (Box :: new (ConfiguredFeature :: SteppedColumnCluster (crate :: generation :: feature :: features :: stepped_column_cluster :: SteppedColumnClusterFeature { block : BlockStateProvider :: Simple (SimpleStateProvider { state : { let mut props = std :: collections :: HashMap :: new () ; props . insert ("axis" . to_string () , "y" . to_string ()) ; BlockStateCodec { name : & pumpkin_data :: Block :: BASALT , properties : Some (props) , } . get_state () } }) , continue_through : BlockPredicate :: MatchingBlocks (MatchingBlocksBlockPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , blocks : MatchingBlocksWrapper :: Single ("minecraft:basalt" . to_string ()) , }) , can_replace : BlockPredicate :: AnyOf (AnyOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlockTag (MatchingBlockTagPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , tag : pumpkin_data :: tag :: Block :: MINECRAFT_AIR , }) , BlockPredicate :: AllOf (AllOfBlockPredicate { predicates : vec ! [BlockPredicate :: MatchingBlocks (MatchingBlocksBlockPredicate { offset : OffsetBlocksBlockPredicate { offset : None } , blocks : MatchingBlocksWrapper :: Single ("minecraft:lava" . to_string ()) , }) , BlockPredicate :: HeightRange (HeightRangeBlockPredicate { min_inclusive : YOffset :: AboveBottom (AboveBottom { above_bottom : 0i16 }) , max_inclusive : YOffset :: RelativeToSeaLevel (RelativeToSeaLevel { relative_to_sea_level : 0i16 }) , })] , })] , }) , cannot_place_on : pumpkin_data :: tag :: Block :: MINECRAFT_CANNOT_PLACE_BASALT_PILLAR_ON , cluster_reach : IntProvider :: Constant (8i32) , column_count : IntProvider :: Constant (15i32) , column_reach : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 2i32 , max_inclusive : 3i32 })) , height : IntProvider :: Object (NormalIntProvider :: Uniform (UniformIntProvider { min_inclusive : 5i32 , max_inclusive : 10i32 })) , }))) , placement : vec ! [] , }) , weight : 1i32 }] , total_weight : 10i32 , })) ;
+diff --git a/crates/pumpkin-world/src/generation/feature/features/lake.rs b/crates/pumpkin-world/src/generation/feature/features/lake.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/lake.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/lake.rs
+@@ -1,15 +1,22 @@
+-use pumpkin_data::{Block, BlockState, tag};
++use pumpkin_data::Block;
+ use pumpkin_util::{
+     math::position::BlockPos,
+     random::{RandomGenerator, RandomImpl},
+ };
+
+-use crate::generation::{block_state_provider::BlockStateProvider, proto_chunk::GenerationCache};
++use crate::generation::{
++    block_predicate::BlockPredicate, block_state_provider::BlockStateProvider,
++    proto_chunk::GenerationCache,
++};
+ use crate::world::WorldPortalExt;
+
++/// Vanilla `LakeFeature`: 26.3 reads what it may place over and replace from three predicates.
+ pub struct LakeFeature {
+     pub fluid: BlockStateProvider,
+     pub barrier: BlockStateProvider,
++    pub can_place_feature: BlockPredicate,
++    pub can_replace_with_air_or_fluid: BlockPredicate,
++    pub can_replace_with_barrier: BlockPredicate,
+ }
+
+ impl LakeFeature {
+@@ -79,6 +86,12 @@ impl LakeFeature {
+                         if yyx < 4 && !block_state.is_solid() && block_state != fluid_state {
+                             return false;
+                         }
++                        if !self
++                            .can_place_feature
++                            .test(block_registry, chunk, &check_pos)
++                        {
++                            return false;
++                        }
+                     }
+                 }
+             }
+@@ -91,9 +104,11 @@ impl LakeFeature {
+                 for yyx in 0..8 {
+                     if grid[(xx * 16 + zz) * 8 + yyx] {
+                         let place_pos = origin.add(xx as i32, yyx as i32, zz as i32);
+-                        let current_state =
+-                            GenerationCache::get_block_state(chunk, &place_pos.0).to_state();
+-                        if Self::can_replace_block(current_state) {
++                        if self.can_replace_with_air_or_fluid.test(
++                            block_registry,
++                            chunk,
++                            &place_pos,
++                        ) {
+                             let place_air = yyx >= 4;
+                             chunk.set_block_state(
+                                 &place_pos.0,
+@@ -125,10 +140,11 @@ impl LakeFeature {
+                             let block_state =
+                                 GenerationCache::get_block_state(chunk, &barrier_pos.0).to_state();
+                             if block_state.is_solid()
+-                                && !block_state
+-                                    .id
+-                                    .to_block_id()
+-                                    .has_tag(tag::Block::MINECRAFT_LAVA_POOL_STONE_CANNOT_REPLACE)
++                                && self.can_replace_with_barrier.test(
++                                    block_registry,
++                                    chunk,
++                                    &barrier_pos,
++                                )
+                             {
+                                 chunk.set_block_state(&barrier_pos.0, barrier_state);
+                             }
+@@ -155,9 +171,11 @@ impl LakeFeature {
+                         63,
+                     ) < 0.15
+                     {
+-                        let current_state =
+-                            GenerationCache::get_block_state(chunk, &freeze_pos.0).to_state();
+-                        if Self::can_replace_block(current_state) {
++                        if self.can_replace_with_air_or_fluid.test(
++                            block_registry,
++                            chunk,
++                            &freeze_pos,
++                        ) {
+                             chunk.set_block_state(&freeze_pos.0, Block::ICE.default_state);
+                         }
+                     }
+@@ -167,11 +185,4 @@ impl LakeFeature {
+
+         true
+     }
+-
+-    fn can_replace_block(state: &BlockState) -> bool {
+-        !state
+-            .id
+-            .to_block_id()
+-            .has_tag(tag::Block::MINECRAFT_FEATURES_CANNOT_REPLACE)
+-    }
+ }
+diff --git a/tools/pumpkin-codegen/src/configured_feature.rs b/tools/pumpkin-codegen/src/configured_feature.rs
+--- a/tools/pumpkin-codegen/src/configured_feature.rs
++++ b/tools/pumpkin-codegen/src/configured_feature.rs
+@@ -807,10 +807,18 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
+         "minecraft:lake" => {
+             let fluid = value_to_block_state_provider(&config["fluid"]);
+             let barrier = value_to_block_state_provider(&config["barrier"]);
++            let can_place_feature = value_to_block_predicate(&config["can_place_feature"]);
++            let can_replace_with_air_or_fluid =
++                value_to_block_predicate(&config["can_replace_with_air_or_fluid"]);
++            let can_replace_with_barrier =
++                value_to_block_predicate(&config["can_replace_with_barrier"]);
+             quote! {
+                 ConfiguredFeature::Lake(crate::generation::feature::features::lake::LakeFeature {
+                     fluid: #fluid,
+                     barrier: #barrier,
++                    can_place_feature: #can_place_feature,
++                    can_replace_with_air_or_fluid: #can_replace_with_air_or_fluid,
++                    can_replace_with_barrier: #can_replace_with_barrier,
+                 })
+             }
+         }

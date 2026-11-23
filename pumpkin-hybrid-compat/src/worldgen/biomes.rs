@@ -16,6 +16,9 @@ pub struct FabricBiome {
     pub mob_spawns: Option<MobSpawns>,
     pub bed_rule: Option<super::DimensionBedRule>,
     pub respawn_anchor_works: Option<bool>,
+    /// `increased_fire_burnout`, `snow_golem_melts` and `can_pillager_patrol_spawn`.
+    pub boolean_attributes: Vec<(String, bool)>,
+    pub creature_spawn_probability: Option<f32>,
     pub sun_angle: Option<f32>,
     pub moon_angle: Option<f32>,
     pub moon_phase: Option<String>,
@@ -86,6 +89,22 @@ fn override_value(value: &Value) -> Option<&Value> {
     }
 }
 
+/// A float the client evaluates: a number, or a vanilla float modifier over the dimension's value.
+fn client_float(value: &Value) -> bool {
+    let finite = |value: &Value| value.as_f64().is_some_and(f64::is_finite);
+    match value.as_object() {
+        Some(layer) => {
+            layer.len() == 2
+                && matches!(
+                    layer.get("modifier").and_then(Value::as_str),
+                    Some("override" | "add" | "subtract" | "multiply" | "minimum" | "maximum")
+                )
+                && layer.get("argument").is_some_and(finite)
+        }
+        None => finite(value),
+    }
+}
+
 fn float_attribute(value: &Value) -> Option<f32> {
     let number = override_value(value)?.as_f64()? as f32;
     number.is_finite().then_some(number)
@@ -103,7 +122,10 @@ impl FabricBiome {
             "minecraft:gameplay/creaking_active",
         ];
         let mut definition = self.definition.clone();
-        if let Some(attributes) = definition.get_mut("attributes").and_then(Value::as_object_mut) {
+        if let Some(attributes) = definition
+            .get_mut("attributes")
+            .and_then(Value::as_object_mut)
+        {
             attributes.retain(|key, _| {
                 !key.starts_with("minecraft:gameplay/") || SYNCED_GAMEPLAY.contains(&key.as_str())
             });
@@ -135,6 +157,12 @@ impl FabricBiome {
             return Err("el bioma requiere effects.water_color".into());
         }
         for (key, value) in &decoded.effects {
+            // `BiomeSpecialEffects.GrassColorModifier`: the client tints grass by it.
+            if key == "grass_color_modifier"
+                && matches!(value.as_str(), Some("none" | "dark_forest" | "swamp"))
+            {
+                continue;
+            }
             if !matches!(
                 key.as_str(),
                 "water_color" | "grass_color" | "foliage_color" | "dry_foliage_color"
@@ -147,6 +175,8 @@ impl FabricBiome {
         let mut mob_spawns = None;
         let mut bed_rule = None;
         let mut respawn_anchor_works = None;
+        let mut boolean_attributes = Vec::new();
+        let mut creature_spawn_probability = None;
         let mut sun_angle = None;
         let mut moon_angle = None;
         let mut moon_phase = None;
@@ -170,7 +200,7 @@ impl FabricBiome {
                 | "minecraft:visual/water_fog_end_distance"
                 | "minecraft:visual/sky_light_factor"
                 | "minecraft:visual/star_brightness"
-                    if float_attribute(&value).is_some() =>
+                    if client_float(&value) =>
                 {
                     Ok(())
                 }
@@ -205,6 +235,19 @@ impl FabricBiome {
                 "minecraft:gameplay/respawn_anchor_works" => serde_json::from_value(value)
                     .map(|works| respawn_anchor_works = Some(works))
                     .map_err(Into::into),
+                "minecraft:gameplay/increased_fire_burnout"
+                | "minecraft:gameplay/snow_golem_melts"
+                | "minecraft:gameplay/can_pillager_patrol_spawn" => serde_json::from_value(value)
+                    .map(|flag| boolean_attributes.push((key.clone(), flag)))
+                    .map_err(Into::into),
+                // Vanilla bounds it to `0..1` with `Codec.floatRange(0, 0.9999999)`.
+                "minecraft:gameplay/creature_world_gen_spawn_probability" => {
+                    float_attribute(&value)
+                        .filter(|chance| (0.0..1.0).contains(chance))
+                        .map(|chance| creature_spawn_probability = Some(chance))
+                        .ok_or_else(unsupported)
+                }
+                "minecraft:audio/music_volume" if client_float(&value) => Ok(()),
                 _ => Err(unsupported()),
             }
             .map_err(|error| format!("attributes.{key}: {error}"))?;
@@ -219,6 +262,8 @@ impl FabricBiome {
             mob_spawns,
             bed_rule,
             respawn_anchor_works,
+            boolean_attributes,
+            creature_spawn_probability,
             sun_angle,
             moon_angle,
             moon_phase,
@@ -230,6 +275,35 @@ impl FabricBiome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_26_3_biome_attribute_forms() {
+        let mut definition = json!({
+            "temperature": 0.8, "downfall": 0.9, "has_precipitation": true,
+            "attributes": {
+                "minecraft:visual/water_fog_end_distance": {"modifier": "multiply", "argument": 0.85},
+                "minecraft:audio/music_volume": 0.5,
+                "minecraft:gameplay/increased_fire_burnout": true,
+                "minecraft:gameplay/snow_golem_melts": true,
+                "minecraft:gameplay/creature_world_gen_spawn_probability": 0.07
+            },
+        });
+        definition["effects"] = json!({"water_color": "#617b64", "grass_color_modifier": "swamp"});
+        definition["features"] = json!([]);
+        definition["carvers"] = json!([]);
+        let biome = FabricBiome::parse("quiz:swampy".to_owned(), definition.clone()).unwrap();
+        assert_eq!(
+            biome.boolean_attributes,
+            [
+                ("minecraft:gameplay/increased_fire_burnout".to_owned(), true),
+                ("minecraft:gameplay/snow_golem_melts".to_owned(), true)
+            ]
+        );
+        assert_eq!(biome.creature_spawn_probability, Some(0.07));
+        definition["attributes"]["minecraft:visual/water_fog_end_distance"]["modifier"] =
+            json!("alpha_blend");
+        assert!(FabricBiome::parse("quiz:swampy".to_owned(), definition).is_err());
+    }
 
     #[test]
     fn network_definition_keeps_only_synced_attributes() {
@@ -252,7 +326,9 @@ mod tests {
             biome.network_definition()["attributes"],
             json!({"minecraft:visual/sky_color": "#123456"})
         );
-        assert!(biome.definition["attributes"]["minecraft:gameplay/natural_mob_spawns"].is_object());
+        assert!(
+            biome.definition["attributes"]["minecraft:gameplay/natural_mob_spawns"].is_object()
+        );
     }
 
     #[test]
@@ -420,8 +496,9 @@ mod tests {
             .unwrap();
         assert!(error.to_string().contains("min_delay"), "{error}");
 
+        // Float attributes take vanilla's float modifiers; `alpha_blend` is for colors only.
         let fog = "minecraft:visual/fog_end_distance";
-        definition["attributes"][fog]["modifier"] = json!("multiply");
+        definition["attributes"][fog]["modifier"] = json!("alpha_blend");
         let error = FabricBiome::parse("example:basin".into(), definition)
             .err()
             .unwrap();

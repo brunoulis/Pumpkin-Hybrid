@@ -51,7 +51,10 @@ fn attach_direction(direction: AttachmentDirection) -> BlockDirection {
     }
 }
 
-fn compile_decorator(decorator: &Decorator, sources: &mut String) -> Result<TreeDecorator> {
+pub(super) fn compile_decorator(
+    decorator: &Decorator,
+    sources: &mut String,
+) -> Result<TreeDecorator> {
     Ok(match decorator {
         Decorator::TrunkVine(_) => TreeDecorator::TrunkVine(TrunkVineTreeDecorator),
         Decorator::LeaveVine { probability } => TreeDecorator::LeaveVine(LeavesVineTreeDecorator {
@@ -249,13 +252,46 @@ pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Resu
         FoliageDefinition::Pine { height, .. } => FoliageType::Pine(PineFoliagePlacer {
             height: height.clone(),
         }),
+        FoliageDefinition::Spruce { trunk_height, .. } => FoliageType::Spruce(
+            pumpkin_world::generation::feature::features::tree::foliage::spruce::SpruceFoliagePlacer {
+                trunk_height: trunk_height.clone(),
+            },
+        ),
     };
-    let MinimumSize::TwoLayers {
-        limit,
-        lower_size,
-        upper_size,
-        min_clipped_height,
-    } = definition.minimum_size;
+    let (min_clipped_height, size) = match definition.minimum_size {
+        MinimumSize::TwoLayers {
+            limit,
+            lower_size,
+            upper_size,
+            min_clipped_height,
+        } => (
+            min_clipped_height,
+            FeatureSizeType::TwoLayersFeatureSize(TwoLayersFeatureSize {
+                limit,
+                lower_size,
+                upper_size,
+            }),
+        ),
+        MinimumSize::ThreeLayers {
+            limit,
+            upper_limit,
+            lower_size,
+            middle_size,
+            upper_size,
+            min_clipped_height,
+        } => (
+            min_clipped_height,
+            FeatureSizeType::ThreeLayersFeatureSize(
+                pumpkin_world::generation::feature::size::ThreeLayersFeatureSize {
+                    limit,
+                    upper_limit,
+                    lower_size,
+                    middle_size,
+                    upper_size,
+                },
+            ),
+        ),
+    };
     Ok(TreeFeature {
         trunk_provider: state_provider(&definition.trunk_provider, sources)?,
         trunk_placer: TrunkPlacer {
@@ -272,11 +308,7 @@ pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Resu
         },
         minimum_size: FeatureSize {
             min_clipped_height,
-            r#type: FeatureSizeType::TwoLayersFeatureSize(TwoLayersFeatureSize {
-                limit,
-                lower_size,
-                upper_size,
-            }),
+            r#type: size,
         },
         ignore_vines: definition.ignore_vines,
         decorators: definition

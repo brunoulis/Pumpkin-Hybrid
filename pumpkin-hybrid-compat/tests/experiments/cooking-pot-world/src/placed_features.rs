@@ -100,6 +100,17 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
                 count: IntProvider::Constant(i32::from(count)),
             })
         }
+        Placement::NoiseThresholdCount {
+            noise_level,
+            below_noise,
+            above_noise,
+        } => PlacementModifier::NoiseThresholdCount(
+            pumpkin_world::generation::feature::placed_features::NoiseThresholdCountPlacementModifier {
+                noise_level,
+                below_noise,
+                above_noise,
+            },
+        ),
         Placement::NoiseBasedCount {
             noise_to_count_ratio,
             noise_factor,
@@ -474,6 +485,35 @@ fn state_provider(provider: &StateProvider, sources: &mut String) -> Result<Bloc
             scale,
             states,
         } => cached_noise_provider(*seed, noise, *scale, states, None)?,
+        StateProvider::NoiseThreshold {
+            seed,
+            noise,
+            scale,
+            threshold,
+            high_chance,
+            default_state,
+            low_states,
+            high_states,
+        } => {
+            let states = |states: &[MaterialBlock]| {
+                states
+                    .iter()
+                    .cloned()
+                    .map(super::material::block_state)
+                    .collect::<Result<Vec<_>>>()
+            };
+            BlockStateProvider::DatapackNoiseThreshold(Box::new(
+                pumpkin_world::generation::block_state_provider::DatapackNoiseThresholdBlockStateProvider {
+                    noise: seed_noise(*seed, noise),
+                    scale: *scale,
+                    threshold: *threshold,
+                    high_chance: *high_chance,
+                    default_state: super::material::block_state(default_state.clone())?,
+                    low_states: states(low_states)?,
+                    high_states: states(high_states)?,
+                },
+            ))
+        }
         StateProvider::DualNoise {
             seed,
             noise,
@@ -606,11 +646,17 @@ fn block_wrapper(blocks: &BlockSet, sources: &mut String) -> Result<BlockWrapper
 }
 
 fn block_state_codec(value: MaterialBlock) -> Result<BlockStateCodec> {
-    let block = Block::from_state_id(super::material::block_state(value.clone())?.id);
-    let properties = match value {
-        MaterialBlock::Name(_) => None,
-        MaterialBlock::State { properties, .. } => Some(properties.into_iter().collect()),
-    };
+    let state = super::material::block_state(value)?;
+    let block = Block::from_state_id(state.id);
+    // Every property of the resolved state: the engine's `from_properties` needs the full set,
+    // while a pack may list only some, as vanilla `BlockState.CODEC` allows.
+    let properties = block.properties(state.id).map(|properties| {
+        properties
+            .to_props()
+            .into_iter()
+            .map(|property| (property.key_str().to_owned(), property.value_str().to_owned()))
+            .collect()
+    });
     Ok(BlockStateCodec {
         name: block,
         properties,
@@ -1076,20 +1122,87 @@ impl Compiler<'_> {
                     )?,
                 })
             }
-            FeatureDefinition::VegetationPatch {
-                replaceable,
-                ground_state,
-                vegetation_feature,
-                surface,
-                depth: patch_depth,
-                extra_bottom_block_chance,
-                vertical_range,
-                vegetation_chance,
-                xz_radius,
-                extra_edge_column_chance,
-            } => {
+            FeatureDefinition::Delta {
+                contents,
+                rim,
+                size,
+                rim_size,
+            } => ConfiguredFeature::DeltaFeature(
+                pumpkin_world::generation::feature::features::delta_feature::DeltaFeatureFeature {
+                    contents: super::material::block_state(contents.clone())?,
+                    rim: super::material::block_state(rim.clone())?,
+                    size: size.clone(),
+                    rim_size: rim_size.clone(),
+                },
+            ),
+            FeatureDefinition::FallenTree {
+                trunk_provider,
+                log_length,
+                stump_decorators,
+                log_decorators,
+            } => ConfiguredFeature::FallenTree(
+                pumpkin_world::generation::feature::features::fallen_tree::FallenTreeFeature {
+                    trunk_provider: state_provider(trunk_provider, &mut sources.hash)?,
+                    log_length: log_length.clone(),
+                    stump_decorators: stump_decorators
+                        .iter()
+                        .map(|decorator| tree::compile_decorator(decorator, &mut sources.hash))
+                        .collect::<Result<_>>()?,
+                    log_decorators: log_decorators
+                        .iter()
+                        .map(|decorator| tree::compile_decorator(decorator, &mut sources.hash))
+                        .collect::<Result<_>>()?,
+                },
+            ),
+            FeatureDefinition::Lake {
+                fluid,
+                barrier,
+                can_place_feature,
+                can_replace_with_air_or_fluid,
+                can_replace_with_barrier,
+            } => ConfiguredFeature::Lake(
+                pumpkin_world::generation::feature::features::lake::LakeFeature {
+                    fluid: state_provider(fluid, &mut sources.hash)?,
+                    barrier: state_provider(barrier, &mut sources.hash)?,
+                    can_place_feature: block_predicate(can_place_feature, &mut sources.hash)?,
+                    can_replace_with_air_or_fluid: block_predicate(
+                        can_replace_with_air_or_fluid,
+                        &mut sources.hash,
+                    )?,
+                    can_replace_with_barrier: block_predicate(
+                        can_replace_with_barrier,
+                        &mut sources.hash,
+                    )?,
+                },
+            ),
+            FeatureDefinition::BlockPile {
+                state_provider: provider,
+            } => ConfiguredFeature::BlockPile(
+                pumpkin_world::generation::feature::features::block_pile::BlockPileFeature {
+                    state_provider: state_provider(provider, &mut sources.hash)?,
+                },
+            ),
+            FeatureDefinition::Bamboo { probability } => ConfiguredFeature::Bamboo(
+                pumpkin_world::generation::feature::features::bamboo::BambooFeature {
+                    probability: *probability,
+                },
+            ),
+            FeatureDefinition::VegetationPatch(patch)
+            | FeatureDefinition::WaterloggedVegetationPatch(patch) => {
+                let pumpkin_hybrid_compat::worldgen::VegetationPatchConfig {
+                    replaceable,
+                    ground_state,
+                    vegetation_feature,
+                    surface,
+                    depth: patch_depth,
+                    extra_bottom_block_chance,
+                    vertical_range,
+                    vegetation_chance,
+                    xz_radius,
+                    extra_edge_column_chance,
+                } = patch;
                 use pumpkin_util::math::vertical_surface_type::VerticalSurfaceType;
-                ConfiguredFeature::VegetationPatch(VegetationPatchFeature {
+                let feature = VegetationPatchFeature {
                     replaceable: block_set(
                         replaceable,
                         OffsetBlocksBlockPredicate { offset: None },
@@ -1111,7 +1224,16 @@ impl Compiler<'_> {
                     vegetation_chance: *vegetation_chance,
                     xz_radius: xz_radius.clone(),
                     extra_edge_column_chance: *extra_edge_column_chance,
-                })
+                };
+                if matches!(definition, FeatureDefinition::WaterloggedVegetationPatch(_)) {
+                    ConfiguredFeature::WaterloggedVegetationPatch(
+                        pumpkin_world::generation::feature::features::waterlogged_vegetation_patch::WaterloggedVegetationPatchFeature {
+                            base: feature,
+                        },
+                    )
+                } else {
+                    ConfiguredFeature::VegetationPatch(feature)
+                }
             }
         })
     }

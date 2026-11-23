@@ -135,18 +135,41 @@ pub enum FeatureDefinition {
         prioritize_tip: bool,
     },
     #[serde(rename = "minecraft:vegetation_patch", alias = "vegetation_patch")]
-    VegetationPatch {
-        replaceable: BlockSet,
-        ground_state: StateProvider,
-        vegetation_feature: PlacedSource,
-        surface: VerticalSurfaceType,
-        depth: IntProvider,
-        extra_bottom_block_chance: f32,
-        vertical_range: u16,
-        vegetation_chance: f32,
-        xz_radius: IntProvider,
-        extra_edge_column_chance: f32,
+    VegetationPatch(VegetationPatchConfig),
+    #[serde(
+        rename = "minecraft:waterlogged_vegetation_patch",
+        alias = "waterlogged_vegetation_patch"
+    )]
+    WaterloggedVegetationPatch(VegetationPatchConfig),
+    #[serde(rename = "minecraft:delta_feature", alias = "delta_feature")]
+    Delta {
+        contents: MaterialBlock,
+        rim: MaterialBlock,
+        #[serde(deserialize_with = "deserialize_int_provider")]
+        size: IntProvider,
+        #[serde(deserialize_with = "deserialize_int_provider")]
+        rim_size: IntProvider,
     },
+    #[serde(rename = "minecraft:fallen_tree", alias = "fallen_tree")]
+    FallenTree {
+        trunk_provider: StateProvider,
+        #[serde(deserialize_with = "deserialize_int_provider")]
+        log_length: IntProvider,
+        stump_decorators: Vec<tree::Decorator>,
+        log_decorators: Vec<tree::Decorator>,
+    },
+    #[serde(rename = "minecraft:lake", alias = "lake")]
+    Lake {
+        fluid: StateProvider,
+        barrier: StateProvider,
+        can_place_feature: FeaturePredicate,
+        can_replace_with_air_or_fluid: FeaturePredicate,
+        can_replace_with_barrier: FeaturePredicate,
+    },
+    #[serde(rename = "minecraft:block_pile", alias = "block_pile")]
+    BlockPile { state_provider: StateProvider },
+    #[serde(rename = "minecraft:bamboo", alias = "bamboo")]
+    Bamboo { probability: f32 },
     #[serde(rename = "minecraft:root_system", alias = "root_system")]
     RootSystem(Box<RootSystemDefinition>),
     #[serde(rename = "minecraft:fossil", alias = "fossil")]
@@ -304,6 +327,22 @@ fn default_growth_chance() -> f32 {
     0.5
 }
 
+/// Vanilla `VegetationPatchConfiguration`, shared by the plain and waterlogged patches.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VegetationPatchConfig {
+    pub replaceable: BlockSet,
+    pub ground_state: StateProvider,
+    pub vegetation_feature: PlacedSource,
+    pub surface: VerticalSurfaceType,
+    pub depth: IntProvider,
+    pub extra_bottom_block_chance: f32,
+    pub vertical_range: u16,
+    pub vegetation_chance: f32,
+    pub xz_radius: IntProvider,
+    pub extra_edge_column_chance: f32,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlacedDefinition {
@@ -394,6 +433,17 @@ pub enum StateProvider {
         noise: NoiseParameters,
         scale: f32,
         states: Vec<MaterialBlock>,
+    },
+    #[serde(rename = "minecraft:noise_threshold", alias = "noise_threshold")]
+    NoiseThreshold {
+        seed: i64,
+        noise: NoiseParameters,
+        scale: f32,
+        threshold: f32,
+        high_chance: f32,
+        default_state: MaterialBlock,
+        low_states: Vec<MaterialBlock>,
+        high_states: Vec<MaterialBlock>,
     },
     #[serde(rename = "minecraft:dual_noise", alias = "dual_noise")]
     DualNoise {
@@ -763,6 +813,26 @@ impl StateProvider {
                 states,
                 ..
             } => validate_noise(noise, *scale, states)?,
+            Self::NoiseThreshold {
+                noise,
+                scale,
+                threshold,
+                high_chance,
+                low_states,
+                high_states,
+                ..
+            } => {
+                validate_noise(noise, *scale, low_states)?;
+                if high_states.is_empty()
+                    || !(-1.0..=1.0).contains(threshold)
+                    || !(0.0..=1.0).contains(high_chance)
+                {
+                    return Err(
+                        "noise_threshold fuera del contrato de umbral, probabilidad o estados"
+                            .into(),
+                    );
+                }
+            }
             Self::DualNoise {
                 noise,
                 scale,
@@ -880,6 +950,39 @@ impl FeatureDefinition {
                 bounds(y_offset, "y_offset", -16, 16)?;
             }
             Self::BlockBlob { can_place_on, .. } => can_place_on.validate()?,
+            Self::Delta { size, rim_size, .. } => {
+                bounds(size, "size", 0, 16)?;
+                bounds(rim_size, "rim_size", 0, 16)?;
+            }
+            Self::FallenTree {
+                trunk_provider,
+                log_length,
+                stump_decorators,
+                log_decorators,
+            } => {
+                trunk_provider.validate()?;
+                bounds(log_length, "log_length", 0, 16)?;
+                tree::validate_decorators(stump_decorators)?;
+                tree::validate_decorators(log_decorators)?;
+            }
+            Self::BlockPile { state_provider } => state_provider.validate()?,
+            Self::Lake {
+                fluid,
+                barrier,
+                can_place_feature,
+                can_replace_with_air_or_fluid,
+                can_replace_with_barrier,
+            } => {
+                fluid.validate()?;
+                barrier.validate()?;
+                can_place_feature.validate()?;
+                can_replace_with_air_or_fluid.validate()?;
+                can_replace_with_barrier.validate()?;
+            }
+            Self::Bamboo { probability } if !(0.0..=1.0).contains(probability) => {
+                return Err("bamboo: probability fuera de 0..=1".into());
+            }
+            Self::Bamboo { .. } => {}
             Self::Spring {
                 state,
                 valid_blocks,
@@ -942,18 +1045,28 @@ impl FeatureDefinition {
                     layer.provider.validate()?;
                 }
             }
-            Self::VegetationPatch {
+            Self::VegetationPatch(VegetationPatchConfig {
                 replaceable,
                 ground_state,
                 vegetation_feature,
                 depth,
-                xz_radius,
                 vertical_range,
                 extra_bottom_block_chance,
                 vegetation_chance,
                 extra_edge_column_chance,
                 ..
-            } => {
+            })
+            | Self::WaterloggedVegetationPatch(VegetationPatchConfig {
+                replaceable,
+                ground_state,
+                vegetation_feature,
+                depth,
+                vertical_range,
+                extra_bottom_block_chance,
+                vegetation_chance,
+                extra_edge_column_chance,
+                ..
+            }) => {
                 for probability in [
                     extra_bottom_block_chance,
                     vegetation_chance,
@@ -969,7 +1082,7 @@ impl FeatureDefinition {
                 replaceable.validate()?;
                 ground_state.validate()?;
                 bounds(depth, "depth", 1, 128)?;
-                bounds(xz_radius, "xz_radius", 0, 15)?;
+                // Vanilla reads `xz_radius` with the unbounded `IntProviders.CODEC`.
                 vegetation_feature.validate()?;
             }
             Self::Fossil {
@@ -1071,9 +1184,9 @@ impl FeatureDefinition {
 
     pub fn visit_references(&self, visit: &mut impl FnMut(&'static str, &str)) {
         match self {
-            Self::VegetationPatch {
-                vegetation_feature, ..
-            } => vegetation_feature.visit_references(visit),
+            Self::VegetationPatch(patch) | Self::WaterloggedVegetationPatch(patch) => {
+                patch.vegetation_feature.visit_references(visit);
+            }
             Self::RootSystem(root) => root.feature.visit_references(visit),
             Self::Fossil {
                 fossil_structures,

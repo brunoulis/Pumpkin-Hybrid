@@ -167,6 +167,15 @@ pub enum FoliageDefinition {
         height: IntProvider,
     },
     #[serde(
+        rename = "minecraft:spruce_foliage_placer",
+        alias = "spruce_foliage_placer"
+    )]
+    Spruce {
+        radius: IntProvider,
+        offset: IntProvider,
+        trunk_height: IntProvider,
+    },
+    #[serde(
         rename = "minecraft:acacia_foliage_placer",
         alias = "acacia_foliage_placer"
     )]
@@ -223,6 +232,7 @@ impl FoliageDefinition {
             | Self::Bush { radius, offset, .. }
             | Self::Fancy { radius, offset, .. }
             | Self::Pine { radius, offset, .. }
+            | Self::Spruce { radius, offset, .. }
             | Self::Acacia { radius, offset }
             | Self::DarkOak { radius, offset }
             | Self::MegaPine { radius, offset, .. }
@@ -244,6 +254,23 @@ pub enum MinimumSize {
         limit: u8,
         #[serde(default)]
         lower_size: u8,
+        #[serde(default = "one")]
+        upper_size: u8,
+        min_clipped_height: Option<u8>,
+    },
+    #[serde(
+        rename = "minecraft:three_layers_feature_size",
+        alias = "three_layers_feature_size"
+    )]
+    ThreeLayers {
+        #[serde(default = "one")]
+        limit: u8,
+        #[serde(default = "one")]
+        upper_limit: u8,
+        #[serde(default)]
+        lower_size: u8,
+        #[serde(default = "one")]
+        middle_size: u8,
         #[serde(default = "one")]
         upper_size: u8,
         min_clipped_height: Option<u8>,
@@ -434,6 +461,9 @@ impl TreeDefinition {
         bounds(offset, "offset", 0, 16)?;
         match &self.foliage_placer {
             FoliageDefinition::Pine { height, .. } => bounds(height, "height", 0, 24)?,
+            FoliageDefinition::Spruce { trunk_height, .. } => {
+                bounds(trunk_height, "trunk_height", 0, 24)?;
+            }
             FoliageDefinition::MegaPine { crown_height, .. } => {
                 bounds(crown_height, "crown_height", 0, 24)?;
             }
@@ -480,93 +510,38 @@ impl TreeDefinition {
             }
             _ => {}
         }
-        let MinimumSize::TwoLayers {
-            limit,
-            lower_size,
-            upper_size,
-            min_clipped_height,
-        } = self.minimum_size;
-        if limit > 81
-            || lower_size > 16
-            || upper_size > 16
-            || min_clipped_height.is_some_and(|h| h > 80)
-        {
+        let in_range = match self.minimum_size {
+            MinimumSize::TwoLayers {
+                limit,
+                lower_size,
+                upper_size,
+                min_clipped_height,
+            } => {
+                limit <= 81
+                    && lower_size <= 16
+                    && upper_size <= 16
+                    && min_clipped_height.is_none_or(|h| h <= 80)
+            }
+            MinimumSize::ThreeLayers {
+                limit,
+                upper_limit,
+                lower_size,
+                middle_size,
+                upper_size,
+                min_clipped_height,
+            } => {
+                limit <= 80
+                    && upper_limit <= 80
+                    && lower_size <= 16
+                    && middle_size <= 16
+                    && upper_size <= 16
+                    && min_clipped_height.is_none_or(|h| h <= 80)
+            }
+        };
+        if !in_range {
             return Err("tree: minimum_size fuera del rango de Minecraft".into());
         }
-        for decorator in &mut self.decorators {
-            match decorator {
-                Decorator::TrunkVine(_) => {}
-                Decorator::LeaveVine {
-                    probability: chance,
-                }
-                | Decorator::Cocoa {
-                    probability: chance,
-                }
-                | Decorator::Beehive {
-                    probability: chance,
-                }
-                | Decorator::CreakingHeart {
-                    probability: chance,
-                } => probability("decorator.probability", *chance)?,
-                Decorator::AlterGround { provider } => provider.validate()?,
-                Decorator::AttachedToLogs {
-                    probability: chance,
-                    block_provider,
-                    directions,
-                } => {
-                    probability("attached_to_logs", *chance)?;
-                    if directions.is_empty() {
-                        return Err("tree: attached_to_logs requiere direcciones".into());
-                    }
-                    block_provider.validate()?;
-                }
-                Decorator::PlaceOnGround {
-                    tries,
-                    radius,
-                    height,
-                    block_state_provider,
-                } => {
-                    if *tries == 0 || *radius > 16 || *height > 16 {
-                        return Err(
-                            "tree: place_on_ground fuera del contrato de intentos o radios".into(),
-                        );
-                    }
-                    block_state_provider.validate()?;
-                }
-                Decorator::PaleMoss {
-                    ground_probability,
-                    trunk_probability,
-                    leaves_probability,
-                } => {
-                    probability("pale_moss.ground_probability", *ground_probability)?;
-                    probability("pale_moss.trunk_probability", *trunk_probability)?;
-                    probability("pale_moss.leaves_probability", *leaves_probability)?;
-                }
-                Decorator::ShelfMushroom {
-                    probability: chance,
-                } => {
-                    probability("shelf_mushroom", *chance)?;
-                }
-                Decorator::AttachedToLeaves {
-                    probability: chance,
-                    exclusion_radius_xz,
-                    exclusion_radius_y,
-                    required_empty_blocks,
-                    block_provider,
-                    directions,
-                } => {
-                    probability("attached_to_leaves", *chance)?;
-                    if *exclusion_radius_xz > 16
-                        || *exclusion_radius_y > 16
-                        || !(1..=16).contains(required_empty_blocks)
-                        || directions.is_empty()
-                    {
-                        return Err("tree: attached_to_leaves fuera del contrato de radios, huecos o direcciones".into());
-                    }
-                    block_provider.validate()?;
-                }
-            }
-        }
+        validate_decorators(&mut self.decorators)?;
         if let Some(RootDefinition::Mangrove {
             trunk_offset_y,
             root_provider,
@@ -597,6 +572,85 @@ impl TreeDefinition {
         }
         Ok(())
     }
+}
+
+/// Validates tree decorators as vanilla `TreeDecorator.CODEC` bounds them.
+pub(crate) fn validate_decorators(decorators: &mut [Decorator]) -> Result<()> {
+    for decorator in decorators {
+        match decorator {
+            Decorator::TrunkVine(_) => {}
+            Decorator::LeaveVine {
+                probability: chance,
+            }
+            | Decorator::Cocoa {
+                probability: chance,
+            }
+            | Decorator::Beehive {
+                probability: chance,
+            }
+            | Decorator::CreakingHeart {
+                probability: chance,
+            } => probability("decorator.probability", *chance)?,
+            Decorator::AlterGround { provider } => provider.validate()?,
+            Decorator::AttachedToLogs {
+                probability: chance,
+                block_provider,
+                directions,
+            } => {
+                probability("attached_to_logs", *chance)?;
+                if directions.is_empty() {
+                    return Err("tree: attached_to_logs requiere direcciones".into());
+                }
+                block_provider.validate()?;
+            }
+            Decorator::PlaceOnGround {
+                tries,
+                radius,
+                height,
+                block_state_provider,
+            } => {
+                if *tries == 0 || *radius > 16 || *height > 16 {
+                    return Err(
+                        "tree: place_on_ground fuera del contrato de intentos o radios".into(),
+                    );
+                }
+                block_state_provider.validate()?;
+            }
+            Decorator::PaleMoss {
+                ground_probability,
+                trunk_probability,
+                leaves_probability,
+            } => {
+                probability("pale_moss.ground_probability", *ground_probability)?;
+                probability("pale_moss.trunk_probability", *trunk_probability)?;
+                probability("pale_moss.leaves_probability", *leaves_probability)?;
+            }
+            Decorator::ShelfMushroom {
+                probability: chance,
+            } => {
+                probability("shelf_mushroom", *chance)?;
+            }
+            Decorator::AttachedToLeaves {
+                probability: chance,
+                exclusion_radius_xz,
+                exclusion_radius_y,
+                required_empty_blocks,
+                block_provider,
+                directions,
+            } => {
+                probability("attached_to_leaves", *chance)?;
+                if *exclusion_radius_xz > 16
+                    || *exclusion_radius_y > 16
+                    || !(1..=16).contains(required_empty_blocks)
+                    || directions.is_empty()
+                {
+                    return Err("tree: attached_to_leaves fuera del contrato de radios, huecos o direcciones".into());
+                }
+                block_provider.validate()?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
