@@ -1,0 +1,652 @@
+//! `java.lang.String` in the general frontend. A string is an object of a reserved class id
+//! whose one field points at a `char[]` of UTF-16 units. Literals are module data, one per
+//! distinct text, so equal literals are the same reference as Java interns them.
+
+use super::{ARRAY_HEADER, Element, Emitter, Kind, OBJECT_HEADER, Value, throw};
+use crate::Result;
+use cafebabe::{
+    ClassFile,
+    bytecode::Opcode,
+    constant_pool::{BootstrapArgument, LiteralConstant, MemberRef, ReferenceKind},
+};
+use cranelift_codegen::ir::{
+    AbiParam, InstBuilder, MemFlagsData, UserFuncName, condcodes::IntCC, types,
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
+use std::collections::HashMap;
+
+pub(super) const STRING: &str = "java/lang/String";
+/// `StringIndexOutOfBoundsException`.
+pub(super) const STRING_INDEX: i64 = 8;
+const STRING_BYTES: i32 = 16;
+
+#[derive(Clone, Copy)]
+pub(super) enum StringCall {
+    Length,
+    IsEmpty,
+    CharAt,
+    HashCode,
+    Equals,
+}
+
+impl StringCall {
+    /// Arguments after the receiver, and the result.
+    pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
+        match self {
+            Self::Length | Self::IsEmpty | Self::HashCode => (&[], Kind::Int),
+            Self::CharAt => (&[Kind::Int], Kind::Int),
+            Self::Equals => (&[Kind::Ref], Kind::Int),
+        }
+    }
+}
+
+pub(super) fn string_call(member: &MemberRef<'_>) -> Option<StringCall> {
+    if member.class_name != STRING {
+        return None;
+    }
+    Some(
+        match (
+            member.name_and_type.name.as_ref(),
+            member.name_and_type.descriptor.as_ref(),
+        ) {
+            ("length", "()I") => StringCall::Length,
+            ("isEmpty", "()Z") => StringCall::IsEmpty,
+            ("charAt", "(I)C") => StringCall::CharAt,
+            ("hashCode", "()I") => StringCall::HashCode,
+            ("equals", "(Ljava/lang/Object;)Z") => StringCall::Equals,
+            _ => return None,
+        },
+    )
+}
+
+/// A piece of a `StringConcatFactory.makeConcatWithConstants` recipe.
+#[derive(Clone)]
+pub(super) enum Piece {
+    Text(Vec<u16>),
+    /// `int`, `short` and `byte` arguments.
+    Int,
+    Long,
+    Char,
+    Boolean,
+    Str,
+}
+
+impl Piece {
+    pub(super) const fn kind(&self) -> Option<Kind> {
+        match self {
+            Self::Text(_) => None,
+            Self::Int | Self::Char | Self::Boolean => Some(Kind::Int),
+            Self::Long => Some(Kind::Long),
+            Self::Str => Some(Kind::Ref),
+        }
+    }
+}
+
+fn utf16(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// Concatenations of strings, integers, `char` and `boolean`: other arguments would need
+/// `toString` or the floating-point formatting.
+pub(super) fn concat_sites(parsed: &[ClassFile<'_>]) -> HashMap<(String, u16), Vec<Piece>> {
+    use cafebabe::attributes::AttributeData;
+    let mut sites = HashMap::new();
+    for class in parsed {
+        let Some(entries) = class
+            .attributes
+            .iter()
+            .find_map(|attribute| match &attribute.data {
+                AttributeData::BootstrapMethods(entries) => Some(entries),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        for method in &class.methods {
+            let Ok(body) = super::unique_code_body(method) else {
+                continue;
+            };
+            let Some(code) = body.bytecode.as_ref() else {
+                continue;
+            };
+            for (_, opcode) in &code.opcodes {
+                let Opcode::Invokedynamic(call) = opcode else {
+                    continue;
+                };
+                let at = (class.this_class.to_string(), call.attr_index);
+                if sites.contains_key(&at) {
+                    continue;
+                }
+                let Some(entry) = entries.get(usize::from(call.attr_index)) else {
+                    continue;
+                };
+                if entry.method.class_name != "java/lang/invoke/StringConcatFactory"
+                    || entry.method.member_ref.name != "makeConcatWithConstants"
+                    || !matches!(entry.method.kind, ReferenceKind::InvokeStatic)
+                {
+                    continue;
+                }
+                if let Some(pieces) = recipe(&call.name_and_type.descriptor, &entry.arguments) {
+                    sites.insert(at, pieces);
+                }
+            }
+        }
+    }
+    sites
+}
+
+fn recipe(descriptor: &str, arguments: &[BootstrapArgument<'_>]) -> Option<Vec<Piece>> {
+    let (parameters, result) = descriptor.strip_prefix('(')?.split_once(')')?;
+    if result != "Ljava/lang/String;" {
+        return None;
+    }
+    let mut kinds = Vec::new();
+    let mut rest = parameters;
+    while let Some(first) = rest.chars().next() {
+        let (piece, length) = match first {
+            'I' | 'S' | 'B' => (Piece::Int, 1),
+            'J' => (Piece::Long, 1),
+            'C' => (Piece::Char, 1),
+            'Z' => (Piece::Boolean, 1),
+            _ if rest.starts_with("Ljava/lang/String;") => (Piece::Str, 18),
+            _ => return None,
+        };
+        kinds.push(piece);
+        rest = &rest[length..];
+    }
+    let [
+        BootstrapArgument::LiteralConstant(LiteralConstant::String(recipe)),
+        constants @ ..,
+    ] = arguments
+    else {
+        return None;
+    };
+    let mut kinds = kinds.into_iter();
+    let mut constants = constants.iter();
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    for unit in recipe.chars() {
+        match unit {
+            '\u{1}' | '\u{2}' => {
+                if !text.is_empty() {
+                    pieces.push(Piece::Text(utf16(&std::mem::take(&mut text))));
+                }
+                if unit == '\u{1}' {
+                    pieces.push(kinds.next()?);
+                } else {
+                    let constant = match constants.next()? {
+                        BootstrapArgument::LiteralConstant(LiteralConstant::String(value)) => {
+                            value.to_string()
+                        }
+                        BootstrapArgument::LiteralConstant(LiteralConstant::Integer(value)) => {
+                            value.to_string()
+                        }
+                        BootstrapArgument::LiteralConstant(LiteralConstant::Long(value)) => {
+                            value.to_string()
+                        }
+                        _ => return None,
+                    };
+                    pieces.push(Piece::Text(utf16(&constant)));
+                }
+            }
+            other => text.push(other),
+        }
+    }
+    if !text.is_empty() {
+        pieces.push(Piece::Text(utf16(&text)));
+    }
+    kinds.next().is_none().then_some(pieces)
+}
+
+/// Module functions the string lowering calls.
+pub(super) struct Helpers {
+    hash: FuncId,
+    equals: FuncId,
+    digits: FuncId,
+    put_long: FuncId,
+    put_chars: FuncId,
+}
+
+impl Emitter<'_> {
+    fn helper(
+        &mut self,
+        parameters: &[types::Type],
+        result: types::Type,
+        body: impl FnOnce(&mut FunctionBuilder<'_>, &[Value], Option<cranelift_codegen::ir::FuncRef>),
+        callee: Option<FuncId>,
+    ) -> Result<FuncId> {
+        let mut context = self.module.make_context();
+        context
+            .func
+            .signature
+            .params
+            .extend(parameters.iter().map(|&ty| AbiParam::new(ty)));
+        context.func.signature.returns.push(AbiParam::new(result));
+        let id = self
+            .module
+            .declare_anonymous_function(&context.func.signature)?;
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let callee =
+            callee.map(|callee| self.module.declare_func_in_func(callee, &mut context.func));
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        body(&mut b, &params, callee);
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(id)
+    }
+
+    pub(super) fn string_helpers(&mut self, string_id: i64) -> Result<Helpers> {
+        let flags = MemFlagsData::new;
+        let p = types::I64;
+        // `String.hashCode`: `31 * h + c` over the units.
+        let hash = self.helper(
+            &[p],
+            types::I32,
+            |b, params, _| {
+                let array = params[0];
+                let length = b.ins().load(types::I32, flags(), array, 0);
+                let head = b.create_block();
+                let i = b.append_block_param(head, types::I32);
+                let h = b.append_block_param(head, types::I32);
+                let body = b.create_block();
+                let exit = b.create_block();
+                let zero = b.ins().iconst(types::I32, 0);
+                b.ins().jump(head, &[zero.into(), zero.into()]);
+                b.switch_to_block(head);
+                let more = b.ins().icmp(IntCC::SignedLessThan, i, length);
+                b.ins().brif(more, body, &[], exit, &[]);
+                b.switch_to_block(body);
+                let address = unit_address(b, array, i);
+                let unit = b.ins().uload16(types::I32, flags(), address, ARRAY_HEADER);
+                let scaled = b.ins().imul_imm_s(h, 31);
+                let next_h = b.ins().iadd(scaled, unit);
+                let next_i = b.ins().iadd_imm_s(i, 1);
+                b.ins().jump(head, &[next_i.into(), next_h.into()]);
+                b.switch_to_block(exit);
+                b.ins().return_(&[h]);
+            },
+            None,
+        )?;
+        // `String.equals` on a non-null receiver.
+        let equals = self.helper(
+            &[p, p],
+            types::I32,
+            |b, params, _| {
+                let (this, other) = (params[0], params[1]);
+                let yes = b.create_block();
+                let no = b.create_block();
+                let present = b.create_block();
+                let string = b.create_block();
+                let lengths = b.create_block();
+                let head = b.create_block();
+                let i = b.append_block_param(head, types::I32);
+                let body = b.create_block();
+                let same = b.ins().icmp(IntCC::Equal, this, other);
+                b.ins().brif(same, yes, &[], present, &[]);
+                b.switch_to_block(present);
+                b.ins().brif(other, string, &[], no, &[]);
+                b.switch_to_block(string);
+                let id = b.ins().load(types::I64, flags(), other, 0);
+                let is_string = b.ins().icmp_imm_s(IntCC::Equal, id, string_id);
+                b.ins().brif(is_string, lengths, &[], no, &[]);
+                b.switch_to_block(lengths);
+                let x = b.ins().load(types::I64, flags(), this, OBJECT_HEADER);
+                let y = b.ins().load(types::I64, flags(), other, OBJECT_HEADER);
+                let length = b.ins().load(types::I32, flags(), x, 0);
+                let other_length = b.ins().load(types::I32, flags(), y, 0);
+                let equal = b.ins().icmp(IntCC::Equal, length, other_length);
+                let zero = b.ins().iconst(types::I32, 0);
+                b.ins().brif(equal, head, &[zero.into()], no, &[]);
+                b.switch_to_block(head);
+                let more = b.ins().icmp(IntCC::SignedLessThan, i, length);
+                b.ins().brif(more, body, &[], yes, &[]);
+                b.switch_to_block(body);
+                let a = unit_address(b, x, i);
+                let a = b.ins().uload16(types::I32, flags(), a, ARRAY_HEADER);
+                let c = unit_address(b, y, i);
+                let c = b.ins().uload16(types::I32, flags(), c, ARRAY_HEADER);
+                let next = b.ins().iadd_imm_s(i, 1);
+                let matches = b.ins().icmp(IntCC::Equal, a, c);
+                b.ins().brif(matches, head, &[next.into()], no, &[]);
+                b.switch_to_block(yes);
+                let one = b.ins().iconst(types::I32, 1);
+                b.ins().return_(&[one]);
+                b.switch_to_block(no);
+                let zero = b.ins().iconst(types::I32, 0);
+                b.ins().return_(&[zero]);
+            },
+            None,
+        )?;
+        // Decimal digits of a `long`, with its sign.
+        let digits = self.helper(
+            &[types::I64],
+            types::I64,
+            |b, params, _| {
+                let value = params[0];
+                let (negative, magnitude) = magnitude(b, value);
+                let head = b.create_block();
+                let m = b.append_block_param(head, types::I64);
+                let n = b.append_block_param(head, types::I64);
+                let exit = b.create_block();
+                let count = b.append_block_param(exit, types::I64);
+                let sign = b.ins().uextend(types::I64, negative);
+                b.ins().jump(head, &[magnitude.into(), sign.into()]);
+                b.switch_to_block(head);
+                let next_n = b.ins().iadd_imm_s(n, 1);
+                let ten = b.ins().iconst(types::I64, 10);
+                let next_m = b.ins().udiv(m, ten);
+                b.ins().brif(
+                    next_m,
+                    head,
+                    &[next_m.into(), next_n.into()],
+                    exit,
+                    &[next_n.into()],
+                );
+                b.switch_to_block(exit);
+                b.ins().return_(&[count]);
+            },
+            None,
+        )?;
+        // `Long.toString` written at `dst`; returns the address after it.
+        let put_long = self.helper(
+            &[types::I64, p],
+            p,
+            |b, params, digits| {
+                let (value, destination) = (params[0], params[1]);
+                let call = b.ins().call(digits.expect("digits"), &[value]);
+                let count = b.inst_results(call)[0];
+                let bytes = b.ins().imul_imm_s(count, 2);
+                let end = b.ins().iadd(destination, bytes);
+                let (negative, magnitude) = magnitude(b, value);
+                let head = b.create_block();
+                let m = b.append_block_param(head, types::I64);
+                let at = b.append_block_param(head, p);
+                let sign = b.create_block();
+                let minus = b.create_block();
+                let done = b.create_block();
+                b.ins().jump(head, &[magnitude.into(), end.into()]);
+                b.switch_to_block(head);
+                let previous = b.ins().iadd_imm_s(at, -2);
+                let ten = b.ins().iconst(types::I64, 10);
+                let digit = b.ins().urem(m, ten);
+                let unit = b.ins().iadd_imm_s(digit, i64::from(b'0'));
+                b.ins().istore16(flags(), unit, previous, 0);
+                let next = b.ins().udiv(m, ten);
+                b.ins()
+                    .brif(next, head, &[next.into(), previous.into()], sign, &[]);
+                b.switch_to_block(sign);
+                b.ins().brif(negative, minus, &[], done, &[]);
+                b.switch_to_block(minus);
+                let dash = b.ins().iconst(types::I32, i64::from(b'-'));
+                b.ins().istore16(flags(), dash, destination, 0);
+                b.ins().jump(done, &[]);
+                b.switch_to_block(done);
+                b.ins().return_(&[end]);
+            },
+            Some(digits),
+        )?;
+        // A `char[]`'s units copied to `dst`; returns the address after them.
+        let put_chars = self.helper(
+            &[p, p],
+            p,
+            |b, params, _| {
+                let (array, destination) = (params[0], params[1]);
+                let length = b.ins().load(types::I32, flags(), array, 0);
+                let head = b.create_block();
+                let i = b.append_block_param(head, types::I32);
+                let body = b.create_block();
+                let exit = b.create_block();
+                let zero = b.ins().iconst(types::I32, 0);
+                b.ins().jump(head, &[zero.into()]);
+                b.switch_to_block(head);
+                let more = b.ins().icmp(IntCC::SignedLessThan, i, length);
+                b.ins().brif(more, body, &[], exit, &[]);
+                b.switch_to_block(body);
+                let from = unit_address(b, array, i);
+                let unit = b.ins().uload16(types::I32, flags(), from, ARRAY_HEADER);
+                let to = unit_address(b, destination, i);
+                b.ins().istore16(flags(), unit, to, 0);
+                let next = b.ins().iadd_imm_s(i, 1);
+                b.ins().jump(head, &[next.into()]);
+                b.switch_to_block(exit);
+                let wide = b.ins().uextend(types::I64, length);
+                let bytes = b.ins().imul_imm_s(wide, 2);
+                let end = b.ins().iadd(destination, bytes);
+                b.ins().return_(&[end]);
+            },
+            None,
+        )?;
+        Ok(Helpers {
+            hash,
+            equals,
+            digits,
+            put_long,
+            put_chars,
+        })
+    }
+
+    /// The interned literal: the object at 0 and its `char[]` at 16.
+    fn literal_data(&mut self, text: &[u16]) -> Result<DataId> {
+        if let Some(&data) = self.strings.get(text) {
+            return Ok(data);
+        }
+        let data = self.module.declare_data(
+            &format!("pumpkin_aot_string_{}", self.strings.len()),
+            Linkage::Local,
+            true,
+            false,
+        )?;
+        let mut bytes = Vec::with_capacity(24 + 2 * text.len());
+        bytes.extend_from_slice(&self.string_id.to_le_bytes());
+        bytes.extend_from_slice(&0_i64.to_le_bytes());
+        bytes.extend_from_slice(&(text.len() as i32).to_le_bytes());
+        bytes.extend_from_slice(&(Element::Char as i32 + 1).to_le_bytes());
+        for unit in text {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes.resize(bytes.len().next_multiple_of(8), 0);
+        let mut description = DataDescription::new();
+        description.define(bytes.into_boxed_slice());
+        let own = self.module.declare_data_in_data(data, &mut description);
+        description.write_data_addr(OBJECT_HEADER as u32, own, i64::from(STRING_BYTES));
+        self.module.define_data(data, &description)?;
+        self.strings.insert(text.to_vec(), data);
+        Ok(data)
+    }
+
+    pub(super) fn literal(&mut self, b: &mut FunctionBuilder<'_>, text: &[u16]) -> Result<Value> {
+        let data = self.literal_data(text)?;
+        let global = self.module.declare_data_in_func(data, b.func);
+        Ok(b.ins().symbol_value(types::I64, global))
+    }
+
+    fn helpers(&self) -> &Helpers {
+        self.helpers.as_ref().expect("funciones de cadenas")
+    }
+
+    pub(super) fn string_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: StringCall,
+        stack: &mut Vec<Value>,
+        status: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let argument = match call {
+            StringCall::CharAt | StringCall::Equals => Some(stack.pop().ok_or("pila vacía")?),
+            _ => None,
+        };
+        let this = stack.pop().ok_or("pila vacía")?;
+        super::null_check(b, status, result, this);
+        let array = b
+            .ins()
+            .load(types::I64, MemFlagsData::new(), this, OBJECT_HEADER);
+        let value = match call {
+            StringCall::Length => b.ins().load(types::I32, MemFlagsData::new(), array, 0),
+            StringCall::IsEmpty => {
+                let length = b.ins().load(types::I32, MemFlagsData::new(), array, 0);
+                let empty = b.ins().icmp_imm_s(IntCC::Equal, length, 0);
+                b.ins().uextend(types::I32, empty)
+            }
+            StringCall::CharAt => {
+                let index = argument.expect("índice");
+                let length = b.ins().load(types::I32, MemFlagsData::new(), array, 0);
+                let outside = b
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
+                let fail = b.create_block();
+                let inside = b.create_block();
+                b.ins().brif(outside, fail, &[], inside, &[]);
+                b.switch_to_block(fail);
+                throw(b, status, result, STRING_INDEX);
+                b.switch_to_block(inside);
+                let address = unit_address(b, array, index);
+                b.ins()
+                    .uload16(types::I32, MemFlagsData::new(), address, ARRAY_HEADER)
+            }
+            StringCall::HashCode => {
+                let hash = self
+                    .module
+                    .declare_func_in_func(self.helpers().hash, b.func);
+                let call = b.ins().call(hash, &[array]);
+                b.inst_results(call)[0]
+            }
+            StringCall::Equals => {
+                let equals = self
+                    .module
+                    .declare_func_in_func(self.helpers().equals, b.func);
+                let call = b.ins().call(equals, &[this, argument.expect("otro")]);
+                b.inst_results(call)[0]
+            }
+        };
+        stack.push(value);
+        Ok(())
+    }
+
+    /// `makeConcatWithConstants`: the length first, then one `char[]` filled piece by piece.
+    pub(super) fn concat(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        pieces: &[Piece],
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let count = pieces.iter().filter(|piece| piece.kind().is_some()).count();
+        let mut arguments = stack.split_off(stack.len() - count).into_iter();
+        let null = self.literal(b, &utf16("null"))?;
+        let truth = self.literal(b, &utf16("true"))?;
+        let falsity = self.literal(b, &utf16("false"))?;
+        let digits = self
+            .module
+            .declare_func_in_func(self.helpers().digits, b.func);
+        let put_long = self
+            .module
+            .declare_func_in_func(self.helpers().put_long, b.func);
+        let put_chars = self
+            .module
+            .declare_func_in_func(self.helpers().put_chars, b.func);
+        // Each piece as a value to write: a string object for texts, strings and booleans.
+        let mut parts = Vec::new();
+        let mut total = b.ins().iconst(types::I64, 0);
+        for piece in pieces {
+            let (part, length) = match piece {
+                Piece::Text(text) => {
+                    let object = self.literal(b, text)?;
+                    (object, b.ins().iconst(types::I64, text.len() as i64))
+                }
+                Piece::Str => {
+                    let value = arguments.next().ok_or("argumento")?;
+                    let object = b.ins().select(value, value, null);
+                    (object, string_length(b, object))
+                }
+                Piece::Boolean => {
+                    let value = arguments.next().ok_or("argumento")?;
+                    let object = b.ins().select(value, truth, falsity);
+                    (object, string_length(b, object))
+                }
+                Piece::Char => {
+                    let value = arguments.next().ok_or("argumento")?;
+                    (value, b.ins().iconst(types::I64, 1))
+                }
+                Piece::Int | Piece::Long => {
+                    let value = arguments.next().ok_or("argumento")?;
+                    let wide = if matches!(piece, Piece::Int) {
+                        b.ins().sextend(types::I64, value)
+                    } else {
+                        value
+                    };
+                    let call = b.ins().call(digits, &[wide]);
+                    (wide, b.inst_results(call)[0])
+                }
+            };
+            total = b.ins().iadd(total, length);
+            parts.push(part);
+        }
+        let units = b.ins().imul_imm_s(total, 2);
+        let bytes = b.ins().iadd_imm_s(units, i64::from(ARRAY_HEADER));
+        let array = super::allocate(b, arena, status, result, bytes);
+        let length = b.ins().ireduce(types::I32, total);
+        b.ins().store(MemFlagsData::new(), length, array, 0);
+        let tag = b.ins().iconst(types::I32, Element::Char as i64 + 1);
+        b.ins().store(MemFlagsData::new(), tag, array, 4);
+        let size = b.ins().iconst(types::I64, i64::from(STRING_BYTES));
+        let string = super::allocate(b, arena, status, result, size);
+        let id = b.ins().iconst(types::I64, self.string_id);
+        b.ins().store(MemFlagsData::new(), id, string, 0);
+        b.ins()
+            .store(MemFlagsData::new(), array, string, OBJECT_HEADER);
+        let mut at = b.ins().iadd_imm_s(array, i64::from(ARRAY_HEADER));
+        for (piece, part) in pieces.iter().zip(parts) {
+            at = match piece {
+                Piece::Text(_) | Piece::Str | Piece::Boolean => {
+                    let chars = b
+                        .ins()
+                        .load(types::I64, MemFlagsData::new(), part, OBJECT_HEADER);
+                    let call = b.ins().call(put_chars, &[chars, at]);
+                    b.inst_results(call)[0]
+                }
+                Piece::Char => {
+                    b.ins().istore16(MemFlagsData::new(), part, at, 0);
+                    b.ins().iadd_imm_s(at, 2)
+                }
+                Piece::Int | Piece::Long => {
+                    let call = b.ins().call(put_long, &[part, at]);
+                    b.inst_results(call)[0]
+                }
+            };
+        }
+        stack.push(string);
+        Ok(())
+    }
+}
+
+fn string_length(b: &mut FunctionBuilder<'_>, string: Value) -> Value {
+    let array = b
+        .ins()
+        .load(types::I64, MemFlagsData::new(), string, OBJECT_HEADER);
+    let length = b.ins().load(types::I32, MemFlagsData::new(), array, 0);
+    b.ins().uextend(types::I64, length)
+}
+
+fn unit_address(b: &mut FunctionBuilder<'_>, array: Value, index: Value) -> Value {
+    let index = b.ins().uextend(types::I64, index);
+    let offset = b.ins().imul_imm_s(index, 2);
+    b.ins().iadd(array, offset)
+}
+
+/// The sign and the unsigned magnitude, exact for `Long.MIN_VALUE`.
+fn magnitude(b: &mut FunctionBuilder<'_>, value: Value) -> (Value, Value) {
+    let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, value, 0);
+    let negated = b.ins().ineg(value);
+    (negative, b.ins().select(negative, negated, value))
+}

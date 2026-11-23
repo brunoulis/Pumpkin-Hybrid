@@ -64,6 +64,8 @@ public class Oracle {
                     return "exc:ArrayIndexOutOfBoundsException";
                 } catch (ClassCastException e) {
                     return "exc:ClassCastException";
+                } catch (StringIndexOutOfBoundsException e) {
+                    return "exc:StringIndexOutOfBoundsException";
                 } catch (Throwable e) {
                     throw new RuntimeException(e);
                 }

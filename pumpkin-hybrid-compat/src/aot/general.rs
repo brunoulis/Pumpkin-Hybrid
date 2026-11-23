@@ -26,6 +26,9 @@ use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[path = "general_strings.rs"]
+mod strings;
+
 /// Java computational type of a value: `Int` also carries `boolean`, `byte`, `char` and `short`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -247,6 +250,8 @@ struct Plain {
     implements: HashMap<String, BTreeSet<String>>,
     /// `LambdaMetafactory` call sites by class and bootstrap index.
     lambdas: HashMap<(String, u16), Lambda>,
+    /// `StringConcatFactory` call sites by class and bootstrap index.
+    concats: HashMap<(String, u16), Vec<strings::Piece>>,
 }
 
 /// A lambda or method reference: a synthetic plain class whose fields hold the captured values
@@ -623,6 +628,19 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
         plain.methods.insert(lambda.method.clone());
         plain.lambdas.insert(site.at, lambda);
     }
+    // `String`: a reserved id and its `char[]`; code builds strings only through literals
+    // and concatenation, so the class is not concrete for `new`.
+    plain
+        .ids
+        .insert(strings::STRING.to_owned(), plain.ids.len() as i64 + 1);
+    plain.classes.insert(
+        strings::STRING.to_owned(),
+        Layout {
+            size: 16,
+            fields: HashMap::new(),
+        },
+    );
+    plain.concats = strings::concat_sites(parsed);
     // Layouts, superclasses first: inherited fields keep their offsets after the header.
     let mut done: BTreeSet<String> = BTreeSet::new();
     while done.len() < names.len() {
@@ -859,6 +877,7 @@ fn step(
             LiteralConstant::Float(_) => Float,
             LiteralConstant::Long(_) => Long,
             LiteralConstant::Double(_) => Double,
+            LiteralConstant::String(_) => Ref,
             _ => return Err("constante no primitiva".to_owned()),
         }),
         Opcode::Iload(_) => stack.push(Int),
@@ -1098,6 +1117,15 @@ fn step(
             }
         }
         Opcode::Invokespecial(member) if is_object_init(member) => pop(stack, Ref)?,
+        Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
+            let call = strings::string_call(member).expect("llamada");
+            let (arguments, returned) = call.signature();
+            for &kind in arguments.iter().rev() {
+                pop(stack, kind)?;
+            }
+            pop(stack, Ref)?;
+            stack.push(returned);
+        }
         Opcode::Invokespecial(member)
         | Opcode::Invokevirtual(member)
         | Opcode::Invokeinterface(member, _)
@@ -1187,6 +1215,18 @@ fn step(
         }
         Opcode::AconstNull | Opcode::Aload(_) => stack.push(Ref),
         Opcode::Astore(_) => pop(stack, Ref)?,
+        Opcode::Invokedynamic(call)
+            if context
+                .plain
+                .concats
+                .contains_key(&(class.to_owned(), call.attr_index)) =>
+        {
+            let pieces = &context.plain.concats[&(class.to_owned(), call.attr_index)];
+            for kind in pieces.iter().rev().filter_map(strings::Piece::kind) {
+                pop(stack, kind)?;
+            }
+            stack.push(Ref);
+        }
         Opcode::Invokedynamic(call) => {
             let lambda = context
                 .plain
@@ -1624,6 +1664,10 @@ struct Emitter<'m> {
     /// Each class's initialization function, for classes whose own or a superclass's
     /// `<clinit>` runs.
     initializers: HashMap<String, FuncId>,
+    /// Interned string literals by their UTF-16 units.
+    strings: HashMap<Vec<u16>, cranelift_module::DataId>,
+    helpers: Option<strings::Helpers>,
+    string_id: i64,
 }
 
 /// Exception status codes the exports return.
@@ -2100,6 +2144,10 @@ impl Emitter<'_> {
                     LiteralConstant::Double(value) => {
                         b.ins().f64const(Ieee64::with_bits(value.to_bits()))
                     }
+                    LiteralConstant::String(text) => {
+                        let units: Vec<u16> = text.encode_utf16().collect();
+                        self.literal(&mut b, &units)?
+                    }
                     _ => return Err("constante".into()),
                 }),
                 Opcode::Iload(slot)
@@ -2367,6 +2415,14 @@ impl Emitter<'_> {
                     b.ins().store(MemFlagsData::new(), id, object, 0);
                     stack.push(object);
                 }
+                Opcode::Invokedynamic(call)
+                    if plain
+                        .concats
+                        .contains_key(&(candidate.class.clone(), call.attr_index)) =>
+                {
+                    let pieces = &plain.concats[&(candidate.class.clone(), call.attr_index)];
+                    self.concat(&mut b, pieces, &mut stack, status, arena, candidate.result)?;
+                }
                 Opcode::Invokedynamic(call) => {
                     let lambda = &plain.lambdas[&(candidate.class.clone(), call.attr_index)];
                     let layout = &plain.classes[&lambda.class];
@@ -2582,6 +2638,10 @@ impl Emitter<'_> {
                 }
                 Opcode::Invokespecial(member) if is_object_init(member) => {
                     pop(&mut stack)?;
+                }
+                Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
+                    let call = strings::string_call(member).expect("llamada");
+                    self.string_call(&mut b, call, &mut stack, status, candidate.result)?;
                 }
                 Opcode::Invokespecial(member)
                 | Opcode::Invokevirtual(member)
@@ -3027,6 +3087,9 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
         free,
         statics: HashMap::new(),
         initializers: HashMap::new(),
+        strings: HashMap::new(),
+        helpers: None,
+        string_id: 0,
     };
     let mut rejected = BTreeMap::new();
     let mut exports = Vec::new();
@@ -3045,6 +3108,8 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
         .collect();
     let _ = callable;
     let plain = plain_classes(&parsed);
+    emitter.string_id = plain.ids[strings::STRING];
+    emitter.helpers = Some(emitter.string_helpers(emitter.string_id)?);
     let statics = static_fields(&parsed, &plain);
     let classes: BTreeMap<String, ClassInfo> = parsed
         .iter()
@@ -3260,6 +3325,15 @@ mod tests {
         assert_eq!(call("ops", &[4, 5, 2]), (0, 1007));
         assert_eq!(call("counted", &[3]), (0, 9));
         assert_eq!(call("fill", &[1]), (0, 140));
+        // Strings: interned literals, `hashCode`, a `switch` on a concatenation and `charAt`.
+        assert_eq!(call("literal", &[1]), (0, 4359));
+        assert_eq!(call("interned", &[1]), (0, 1));
+        assert_eq!(call("command", &[2]), (0, 12));
+        assert_eq!(call("command", &[3]), (0, 13));
+        assert_eq!(call("copies", &[-7]), (0, 1));
+        assert_eq!(call("at", &[0, 0]), (0, i64::from(b'a')));
+        assert_eq!(call("at", &[0, 9]).0, 8, "StringIndexOutOfBoundsException");
+        assert_eq!(call("at", &[3, 0]).0, 2, "NullPointerException");
     }
 
     #[test]
