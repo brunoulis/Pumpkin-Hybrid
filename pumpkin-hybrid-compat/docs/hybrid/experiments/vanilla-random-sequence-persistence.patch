@@ -1,0 +1,291 @@
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -239,6 +239,8 @@ impl Server {
+         let command_storage = Arc::new(crate::data::command_storage::CommandStorage::load(
+             &world_path,
+         )?);
++        let random_sequences =
++            crate::world::random_sequences::RandomSequences::load_from_world(&world_path)?;
+
+         let block_registry = super::block::registry::default_registry();
+
+@@ -425,9 +427,7 @@ impl Server {
+             player_data_storage,
+             command_storage,
+             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
+-            random_sequences: std::sync::Mutex::new(
+-                crate::world::random_sequences::RandomSequences::new(),
+-            ),
++            random_sequences: std::sync::Mutex::new(random_sequences),
+             advancement_manager,
+             white_list,
+             tick_rate_manager,
+@@ -747,6 +747,13 @@ impl Server {
+         snapshot.save_to_world(&self.basic_config.get_world_path())
+     }
+
++    pub(crate) fn save_random_sequences(&self) -> std::io::Result<()> {
++        self.random_sequences
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .save_to_world(&self.basic_config.get_world_path())
++    }
++
+     pub(crate) async fn save_command_storage(&self) -> std::io::Result<()> {
+         let storage = self.command_storage.clone();
+         let world_path = self.basic_config.get_world_path();
+@@ -794,6 +801,8 @@ impl Server {
+
+         self.save_scoreboard()
+             .map_err(|error| format!("Failed to save scoreboard.dat: {error}"))?;
++        self.save_random_sequences()
++            .map_err(|error| format!("Failed to save random_sequences.dat: {error}"))?;
+
+         self.map_manager
+             .save(
+@@ -1073,6 +1082,9 @@ impl Server {
+         if let Err(error) = self.save_scoreboard() {
+             error!("Failed to save scoreboard.dat: {error}");
+         }
++        if let Err(error) = self.save_random_sequences() {
++            error!("Failed to save random_sequences.dat: {error}");
++        }
+         if let Err(error) = self.map_manager.save(
+             &self.basic_config.get_world_path(),
+             self.map_id.load(Ordering::SeqCst),
+diff --git a/crates/pumpkin-core/src/world/random_sequences.rs b/crates/pumpkin-core/src/world/random_sequences.rs
+--- a/crates/pumpkin-core/src/world/random_sequences.rs
++++ b/crates/pumpkin-core/src/world/random_sequences.rs
+@@ -1,4 +1,11 @@
+ use std::collections::HashMap;
++use std::{fs, io, path::Path};
++
++use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
++use pumpkin_world::world_info::{
++    MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
++    data_files::{random_sequences_path, write_random_sequences_data},
++};
+
+ use pumpkin_util::identifier::Identifier;
+ use pumpkin_util::random::RandomImpl;
+@@ -134,6 +141,79 @@ impl RandomSequences {
+         self.include_sequence_id = include_sequence_id;
+     }
+
++    /// Vanilla `RandomSequences.CODEC`, the `data` of `random_sequences.dat`.
++    fn decode(data: &NbtCompound) -> Option<Self> {
++        let mut sequences = HashMap::new();
++        for (key, value) in &data.get_compound("sequences")?.child_tags {
++            let NbtTag::Compound(value) = value else {
++                return None;
++            };
++            let &[lo, hi] = value.get_long_array("source")? else {
++                return None;
++            };
++            let key = if key.contains(':') {
++                key.to_string()
++            } else {
++                format!("minecraft:{key}")
++            };
++            let rng = Xoroshiro::from_state(lo as u64, hi as u64);
++            sequences.insert(key, RandomSequence { rng });
++        }
++        Some(Self {
++            salt: data.get_int("salt")?,
++            include_world_seed: data.get_bool("include_world_seed").unwrap_or(true),
++            include_sequence_id: data.get_bool("include_sequence_id").unwrap_or(true),
++            sequences,
++        })
++    }
++
++    fn encode(&self) -> NbtCompound {
++        let mut data = NbtCompound::new();
++        data.put_int("salt", self.salt);
++        // Optional fields at their default are left out, as the vanilla codec does.
++        if !self.include_world_seed {
++            data.put_bool("include_world_seed", false);
++        }
++        if !self.include_sequence_id {
++            data.put_bool("include_sequence_id", false);
++        }
++        let mut sequences = NbtCompound::new();
++        for (key, sequence) in &self.sequences {
++            let (lo, hi) = sequence.rng.state();
++            let mut source = NbtCompound::new();
++            source.put("source", NbtTag::LongArray(vec![lo as i64, hi as i64]));
++            sequences.put_compound(key, source);
++        }
++        data.put_compound("sequences", sequences);
++        data
++    }
++
++    /// Reads `data/minecraft/random_sequences.dat`, or starts empty when it is missing.
++    pub fn load_from_world(world: &Path) -> io::Result<Self> {
++        let path = random_sequences_path(world);
++        let file = match fs::File::open(&path) {
++            Ok(file) => file,
++            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::new()),
++            Err(error) => return Err(error),
++        };
++        let root = read_gzip_compound_tag(file).map_err(io::Error::other)?;
++        root.get_compound("data")
++            .and_then(Self::decode)
++            .ok_or_else(|| {
++                io::Error::new(
++                    io::ErrorKind::InvalidData,
++                    format!("{}: invalid random sequences", path.display()),
++                )
++            })
++    }
++
++    pub fn save_to_world(&self, world: &Path) -> io::Result<()> {
++        let mut root = NbtCompound::new();
++        root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
++        root.put_compound("data", self.encode());
++        write_random_sequences_data(world, root).map_err(io::Error::other)
++    }
++
+     #[must_use]
+     pub fn get_sequence_keys(&self) -> Vec<String> {
+         self.sequences.keys().cloned().collect()
+@@ -142,9 +222,71 @@ impl RandomSequences {
+
+ #[cfg(test)]
+ mod vanilla_seed_tests {
+-    use super::RandomSequence;
++    use super::{RandomSequence, RandomSequences};
++    use pumpkin_util::identifier::Identifier;
+     use pumpkin_util::random::RandomImpl;
+
++    /// Values printed by vanilla 26.3 `RandomSequences.CODEC` after `get(id, 42).nextLong()`.
++    #[test]
++    fn sequences_encode_like_vanilla() {
++        let id = Identifier::vanilla_static("trade_set/armorer/level_1");
++        let mut sequences = RandomSequences::new();
++        assert_eq!(
++            sequences.get_or_create(&id, 42).rng().next_i64(),
++            6_300_394_023_752_279_353
++        );
++        let data = sequences.encode();
++        assert_eq!(data.get_int("salt"), Some(0));
++        assert!(data.get_bool("include_world_seed").is_none());
++        let source = data
++            .get_compound("sequences")
++            .and_then(|sequences| sequences.get_compound("minecraft:trade_set/armorer/level_1"))
++            .and_then(|sequence| sequence.get_long_array("source"))
++            .unwrap();
++        assert_eq!(
++            source,
++            [-8_149_024_054_227_196_314, -2_960_266_901_066_601_479]
++        );
++        let mut decoded = RandomSequences::decode(&data).unwrap();
++        assert_eq!(
++            decoded.get_or_create(&id, 0).rng().next_i64(),
++            5_503_830_087_984_443_917
++        );
++    }
++
++    #[test]
++    fn sequences_continue_after_a_save_and_load() {
++        let world = tempfile::tempdir().unwrap();
++        let id = Identifier::vanilla_static("trade_set/armorer/level_1");
++        let mut sequences = RandomSequences::new();
++        sequences.set_seed_defaults(7, true, false);
++        sequences.get_or_create(&id, 42).rng().next_i64();
++        let mut reference = RandomSequences::new();
++        reference.set_seed_defaults(7, true, false);
++        let expected = {
++            let rng = reference.get_or_create(&id, 42).rng();
++            rng.next_i64();
++            rng.next_i64()
++        };
++        sequences.save_to_world(world.path()).unwrap();
++        let mut loaded = RandomSequences::load_from_world(world.path()).unwrap();
++        assert_eq!(loaded.get_or_create(&id, 0).rng().next_i64(), expected);
++        assert_eq!(
++            (
++                loaded.salt,
++                loaded.include_world_seed,
++                loaded.include_sequence_id
++            ),
++            (7, true, false)
++        );
++        assert!(
++            RandomSequences::load_from_world(&world.path().join("missing"))
++                .unwrap()
++                .get_sequence_keys()
++                .is_empty()
++        );
++    }
++
+     /// Values printed by vanilla 26.3 `new RandomSequence(seed, key).random()`.
+     #[test]
+     fn sequences_draw_like_vanilla() {
+diff --git a/crates/pumpkin-util/src/random/xoroshiro128.rs b/crates/pumpkin-util/src/random/xoroshiro128.rs
+--- a/crates/pumpkin-util/src/random/xoroshiro128.rs
++++ b/crates/pumpkin-util/src/random/xoroshiro128.rs
+@@ -67,6 +67,18 @@ impl Xoroshiro {
+         }
+     }
+
++    /// A generator with a saved 128-bit state, like vanilla `Xoroshiro128PlusPlus.CODEC` reads it.
++    #[must_use]
++    pub const fn from_state(lo: u64, hi: u64) -> Self {
++        Self::new(lo, hi)
++    }
++
++    /// The 128-bit state, low half first, as vanilla `Xoroshiro128PlusPlus.CODEC` writes it.
++    #[must_use]
++    pub const fn state(&self) -> (u64, u64) {
++        (self.lo, self.hi)
++    }
++
+     /// Vanilla `RandomSequence.createSequence`: the unmixed 128-bit seed, xored with the MD5 of
+     /// the sequence key when there is one, then mixed.
+     #[must_use]
+diff --git a/crates/pumpkin-world/src/world_info/data_files.rs b/crates/pumpkin-world/src/world_info/data_files.rs
+--- a/crates/pumpkin-world/src/world_info/data_files.rs
++++ b/crates/pumpkin-world/src/world_info/data_files.rs
+@@ -688,6 +688,20 @@ pub fn write_random_sequences_stub(
+         .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+ }
+
++pub fn random_sequences_path(level_folder: &Path) -> PathBuf {
++    level_folder.join("data/minecraft/random_sequences.dat")
++}
++
++pub fn write_random_sequences_data(
++    level_folder: &Path,
++    root: NbtCompound,
++) -> Result<(), WorldInfoError> {
++    let data = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)
++        .map_err(|error| WorldInfoError::SerializationError(error.to_string()))?;
++    crate::chunk::io::write_file_atomically(&random_sequences_path(level_folder), &data, true)?;
++    Ok(())
++}
++
+ pub fn scoreboard_path(level_folder: &Path) -> PathBuf {
+     level_folder.join("data/minecraft/scoreboard.dat")
+ }
+@@ -708,11 +722,18 @@ pub fn write_command_storage(
+     if !matches!(components.next(), Some(std::path::Component::Normal(_)))
+         || components.next().is_some()
+     {
+-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid storage namespace").into());
++        return Err(std::io::Error::new(
++            std::io::ErrorKind::InvalidInput,
++            "invalid storage namespace",
++        )
++        .into());
+     }
+     let data = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)
+         .map_err(|error| WorldInfoError::SerializationError(error.to_string()))?;
+-    let path = level_folder.join("data").join(namespace).join("command_storage.dat");
++    let path = level_folder
++        .join("data")
++        .join(namespace)
++        .join("command_storage.dat");
+     crate::chunk::io::write_file_atomically(&path, &data, true)?;
+     Ok(())
+ }

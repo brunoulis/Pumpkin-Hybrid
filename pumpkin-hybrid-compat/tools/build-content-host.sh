@@ -211,6 +211,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-worldgen-codec
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-builtin-transmute-recipes.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-datapack-loot-and-components.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-loot-codegen-functions.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-random-sequence-persistence.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2
