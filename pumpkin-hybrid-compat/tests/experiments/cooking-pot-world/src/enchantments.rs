@@ -178,6 +178,219 @@ fn value_effects(
     Ok(effects.leak())
 }
 
+fn bare(name: &str) -> &str {
+    name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("efecto sin {field}").into())
+}
+
+fn damage_type(value: &Value) -> Result<Option<&'static pumpkin_data::damage::DamageType>> {
+    value
+        .get("damage_type")
+        .and_then(Value::as_str)
+        .map(|name| {
+            pumpkin_data::damage::DamageType::from_name(bare(name))
+                .map(leak)
+                .ok_or_else(|| format!("tipo de daño {name} desconocido").into())
+        })
+        .transpose()
+}
+
+fn simple_particle(value: Option<&Value>) -> Result<Option<pumpkin_data::particle::Particle>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let name = value
+        .get("type")
+        .and_then(Value::as_str)
+        .or_else(|| value.as_str())
+        .ok_or("partícula sin type")?;
+    if value.as_object().is_some_and(|object| object.len() > 1) {
+        return Err(format!("partícula {name} con opciones fuera del contrato").into());
+    }
+    pumpkin_data::particle::Particle::from_name(bare(name))
+        .map(Some)
+        .ok_or_else(|| format!("partícula {name} desconocida").into())
+}
+
+/// Vanilla `EnchantmentEntityEffect` types the engine applies, parsed like the generated data.
+fn entity_effect(value: &Value) -> Result<pumpkin_data::enchantment::EnchantmentEntityEffect> {
+    use pumpkin_data::enchantment::EnchantmentEntityEffect as Effect;
+    let kind = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let number_or = |field: &str| level_based(value.get(field).unwrap_or(&Value::Null));
+    Ok(match bare(kind) {
+        "all_of" => Effect::AllOf(
+            value["effects"]
+                .as_array()
+                .ok_or("all_of sin effects")?
+                .iter()
+                .map(entity_effect)
+                .collect::<Result<Vec<_>>>()?
+                .leak(),
+        ),
+        "ignite" => Effect::Ignite {
+            duration: number_or("duration")?,
+        },
+        "damage_entity" => Effect::DamageEntity {
+            min_damage: number_or("min_damage")?,
+            max_damage: number_or("max_damage")?,
+            damage_type: damage_type(value)?,
+        },
+        "change_item_damage" => Effect::ChangeItemDamage {
+            amount: number_or("amount")?,
+        },
+        "play_sound" => Effect::PlaySound {
+            sound: leak_str(text(value, "sound")?),
+        },
+        "run_function" => Effect::RunFunction {
+            function: leak_str(text(value, "function")?),
+        },
+        "apply_exhaustion" => Effect::ApplyExhaustion {
+            amount: number_or("amount")?,
+        },
+        "apply_mob_effect" => {
+            let names: Vec<&str> = match &value["to_apply"] {
+                Value::String(name) => vec![name.as_str()],
+                Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
+                _ => return Err("apply_mob_effect sin to_apply".into()),
+            };
+            Effect::ApplyMobEffect {
+                to_apply: names
+                    .into_iter()
+                    .map(|name| {
+                        pumpkin_data::effect::StatusEffect::from_name(bare(name))
+                            .ok_or_else(|| format!("efecto {name} desconocido o etiqueta").into())
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .leak(),
+                min_duration: number_or("min_duration")?,
+                max_duration: number_or("max_duration")?,
+                min_amplifier: number_or("min_amplifier")?,
+                max_amplifier: number_or("max_amplifier")?,
+            }
+        }
+        "summon_entity" => {
+            let names: Vec<&str> = match &value["entity"] {
+                Value::String(name) => vec![name.as_str()],
+                Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
+                _ => return Err("summon_entity sin entity".into()),
+            };
+            Effect::SummonEntity {
+                entity_types: names
+                    .into_iter()
+                    .map(|name| {
+                        pumpkin_data::entity::EntityType::from_name(bare(name))
+                            .ok_or_else(|| format!("entidad {name} desconocida o etiqueta").into())
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .leak(),
+                join_team: value
+                    .get("join_team")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            }
+        }
+        "explode" => {
+            let offset = |index: usize| {
+                value
+                    .get("offset")
+                    .and_then(|offset| offset.get(index))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+            };
+            Effect::Explode {
+                attribute_to_user: value
+                    .get("attribute_to_user")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                damage_type: damage_type(value)?,
+                knockback_multiplier: value
+                    .get("knockback_multiplier")
+                    .map(level_based)
+                    .transpose()?,
+                immune_blocks: value
+                    .get("immune_blocks")
+                    .and_then(Value::as_str)
+                    .map(leak_str),
+                offset_x: offset(0),
+                offset_y: offset(1),
+                offset_z: offset(2),
+                radius: number_or("radius")?,
+                create_fire: value
+                    .get("create_fire")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                block_interaction: leak_str(text(value, "block_interaction")?),
+                small_particle: simple_particle(value.get("small_particle"))?,
+                large_particle: simple_particle(value.get("large_particle"))?,
+                sound: value
+                    .get("sound")
+                    .and_then(Value::as_str)
+                    .map(|name| {
+                        pumpkin_data::sound::Sound::from_name(bare(name))
+                            .ok_or_else(|| format!("sonido {name} desconocido"))
+                    })
+                    .transpose()?,
+            }
+        }
+        _ => return Err(format!("efecto de entidad {kind} fuera del contrato").into()),
+    })
+}
+
+fn post_attack_effects(
+    entries: Option<&Vec<Value>>,
+) -> Result<
+    &'static [pumpkin_data::enchantment::TargetedConditionalEffect<
+        pumpkin_data::enchantment::EnchantmentEntityEffect,
+    >],
+> {
+    use pumpkin_data::enchantment::{EnchantmentTarget, TargetedConditionalEffect};
+    let Some(entries) = entries else {
+        return Ok(&[]);
+    };
+    let target = |value: &Value| match value.as_str() {
+        Some("attacker") => Ok(EnchantmentTarget::Attacker),
+        Some("damaging_entity") => Ok(EnchantmentTarget::DamagingEntity),
+        Some("victim") => Ok(EnchantmentTarget::Victim),
+        _ => Err("objetivo de post_attack fuera del contrato"),
+    };
+    let effects = entries
+        .iter()
+        .map(|entry| {
+            Ok(TargetedConditionalEffect {
+                enchanted: Some(target(&entry["enchanted"])?),
+                affected: Some(target(&entry["affected"])?),
+                effect: entity_effect(&entry["effect"])?,
+                requirements: None,
+                dynamic_requirements: requirements(entry)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(effects.leak())
+}
+
+/// Requirements of an effect entry, parsed with the loot condition parser.
+fn requirements(
+    entry: &Value,
+) -> Result<Option<&'static pumpkin_util::loot_table::DynamicLootCondition>> {
+    entry
+        .get("requirements")
+        .map(|requirements| {
+            pumpkin_util::loot_table::parser::parse_condition(requirements)
+                .map(leak)
+                .ok_or_else(|| "requisito de encantamiento fuera del contrato".into())
+        })
+        .transpose()
+}
+
 fn attribute_effects(
     entries: Option<&Vec<Value>>,
 ) -> Result<&'static [EnchantmentAttributeEffect]> {
@@ -252,6 +465,7 @@ fn definition(
         effects: EnchantmentEffects {
             damage: value_effects(source.effects.get("minecraft:damage"))?,
             attributes: attribute_effects(source.effects.get("minecraft:attributes"))?,
+            post_attack: post_attack_effects(source.effects.get("minecraft:post_attack"))?,
             ..EnchantmentEffects::EMPTY
         },
     })
@@ -308,4 +522,45 @@ pub(super) fn install(
             (name, entry)
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_dungeons_and_taverns_gravity_post_attack() {
+        // `nova_structures:gravity` from Dungeons and Taverns 6.2.0.
+        let entries: Vec<Value> = serde_json::from_str(
+            r##"[{"affected":"victim","enchanted":"attacker",
+            "effect":{"type":"all_of","effects":[
+                {"type":"minecraft:explode","block_interaction":"none",
+                 "immune_blocks":"#minecraft:blocks_wind_charge_explosions",
+                 "knockback_multiplier":{"type":"minecraft:linear","base":-0.75,"per_level_above_first":-0.25},
+                 "large_particle":{"type":"minecraft:portal"},"radius":6,
+                 "small_particle":{"type":"minecraft:portal"},"sound":"minecraft:entity.enderman.teleport"},
+                {"type":"minecraft:run_function","function":"nova_structures:enchantment/gravity_particles"}]},
+            "requirements":{"type":"minecraft:entity_properties","entity":"direct_attacker",
+                "predicate":{"entity_type":"#minecraft:arrows"}}}]"##,
+        )
+        .unwrap();
+        let [effect] = post_attack_effects(Some(&entries)).unwrap() else {
+            panic!("expected one effect");
+        };
+        assert!(effect.dynamic_requirements.is_some());
+        let pumpkin_data::enchantment::EnchantmentEntityEffect::AllOf(inner) = &effect.effect
+        else {
+            panic!("expected all_of");
+        };
+        assert_eq!(inner.len(), 2);
+        assert!(matches!(
+            inner[0],
+            pumpkin_data::enchantment::EnchantmentEntityEffect::Explode { sound: Some(_), .. }
+        ));
+        let tick: Vec<Value> = serde_json::from_str(
+            r#"[{"affected":"victim","enchanted":"attacker","effect":{"type":"minecraft:replace_disk"}}]"#,
+        )
+        .unwrap();
+        assert!(post_attack_effects(Some(&tick)).is_err());
+    }
 }

@@ -6,7 +6,11 @@ use serde_json::Value;
 use crate::Result;
 
 /// Effect components the engine applies for a datapack enchantment.
-const SUPPORTED_EFFECTS: &[&str] = &["minecraft:attributes", "minecraft:damage"];
+const SUPPORTED_EFFECTS: &[&str] = &[
+    "minecraft:attributes",
+    "minecraft:damage",
+    "minecraft:post_attack",
+];
 
 const SLOTS: &[&str] = &[
     "any", "hand", "mainhand", "offhand", "armor", "feet", "legs", "chest", "head", "body",
@@ -129,6 +133,19 @@ impl FabricEnchantment {
                                 "add_value" | "add_multiplied_base" | "add_multiplied_total"
                             )
                         })
+                } else if kind == "minecraft:post_attack" {
+                    let target = |field: &str| {
+                        entry[field].as_str().is_some_and(|target| {
+                            matches!(target, "attacker" | "damaging_entity" | "victim")
+                        })
+                    };
+                    // The engine runs post-attack effects of the attacker's and the victim's
+                    // equipment; a projectile's own enchantments are not reached here.
+                    entry.get("effect").is_some()
+                        && entry["enchanted"]
+                            .as_str()
+                            .is_some_and(|target| matches!(target, "attacker" | "victim"))
+                        && target("affected")
                 } else {
                     entry.get("effect").is_some()
                 };

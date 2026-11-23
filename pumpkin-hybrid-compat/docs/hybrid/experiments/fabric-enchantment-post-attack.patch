@@ -1,0 +1,330 @@
+diff --git a/crates/pumpkin-core/src/enchantment/helper.rs b/crates/pumpkin-core/src/enchantment/helper.rs
+--- a/crates/pumpkin-core/src/enchantment/helper.rs
++++ b/crates/pumpkin-core/src/enchantment/helper.rs
+@@ -156,17 +156,21 @@ impl EnchantmentHelper {
+         )
+     }
+
++    /// Checks the generated (vanilla) and the runtime-parsed (datapack) requirements.
+     fn requirements_match(
+         requirements: Option<LootCondition>,
++        dynamic: Option<&pumpkin_util::loot_table::DynamicLootCondition>,
+         params: &LootContextParameters<'_>,
+         level: i32,
+     ) -> bool {
++        let params = LootContextParameters {
++            enchantment_level: Some(level),
++            ..params.clone()
++        };
+         requirements.is_none_or(|requirements| {
+-            let params = LootContextParameters {
+-                enchantment_level: Some(level),
+-                ..params.clone()
+-            };
+             crate::world::loot::test_loot_condition(requirements, &params)
++        }) && dynamic.is_none_or(|requirements| {
++            crate::world::loot::test_dynamic_loot_condition(requirements, &params)
+         })
+     }
+
+@@ -268,6 +272,7 @@ impl EnchantmentHelper {
+                         if targeted_effect.enchanted != Some(EnchantmentTarget::Victim)
+                             || !Self::requirements_match(
+                                 targeted_effect.requirements,
++                                targeted_effect.dynamic_requirements,
+                                 &params,
+                                 level,
+                             )
+@@ -309,7 +314,12 @@ impl EnchantmentHelper {
+                 }
+                 for targeted_effect in enchantment.get_post_attack_effects() {
+                     if targeted_effect.enchanted != Some(EnchantmentTarget::Attacker)
+-                        || !Self::requirements_match(targeted_effect.requirements, &params, level)
++                        || !Self::requirements_match(
++                            targeted_effect.requirements,
++                            targeted_effect.dynamic_requirements,
++                            &params,
++                            level,
++                        )
+                     {
+                         continue;
+                     }
+@@ -407,14 +417,12 @@ impl EnchantmentHelper {
+         let mut damage = base_damage as f32;
+         Self::run_iteration_on_item(weapon, |enchantment, level| {
+             for effect in enchantment.effects.damage {
+-                let dynamic_match = effect.dynamic_requirements.is_none_or(|requirements| {
+-                    let params = LootContextParameters {
+-                        enchantment_level: Some(level),
+-                        ..params.clone()
+-                    };
+-                    crate::world::loot::test_dynamic_loot_condition(requirements, &params)
+-                });
+-                if dynamic_match && Self::requirements_match(effect.requirements, params, level) {
++                if Self::requirements_match(
++                    effect.requirements,
++                    effect.dynamic_requirements,
++                    params,
++                    level,
++                ) {
+                     damage = effect.effect.process(level, damage);
+                 }
+             }
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1094,50 +1094,7 @@ async fn damage_enchantments_follow_their_vanilla_requirements() {
+ async fn datapack_damage_enchantments_check_their_parsed_requirements() {
+     use crate::enchantment::EnchantmentHelper;
+     use pumpkin_data::Enchantment;
+-    use pumpkin_data::enchantment::{
+-        AttributeModifierSlot, ConditionalEffect, Cost, EnchantmentEffects, EnchantmentValueEffect,
+-        LevelBasedValue,
+-    };
+-    let requirements = pumpkin_util::loot_table::parser::parse_condition(&serde_json::json!({
+-        "type": "minecraft:entity_properties", "entity": "this",
+-        "predicate": {"minecraft:entity_type": "#minecraft:undead"}
+-    }))
+-    .unwrap();
+-    let damage: &'static [ConditionalEffect<EnchantmentValueEffect>] =
+-        Box::leak(Box::new([ConditionalEffect {
+-            effect: EnchantmentValueEffect::Add(LevelBasedValue::Linear {
+-                base: 1.5,
+-                per_level_above_first: 1.5,
+-            }),
+-            requirements: None,
+-            dynamic_requirements: Some(Box::leak(Box::new(requirements))),
+-        }]));
+-    Enchantment::install_dynamic(vec![Enchantment {
+-        id: 0,
+-        name: "example:keen",
+-        registry_key: "example:keen",
+-        description: "enchantment.example.keen",
+-        anvil_cost: 2,
+-        supported_items: &pumpkin_data::tag::Item::MINECRAFT_ENCHANTABLE_SHARP_WEAPON,
+-        primary_items: None,
+-        exclusive_set: None,
+-        max_level: 3,
+-        slots: &[AttributeModifierSlot::MainHand],
+-        weight: 2,
+-        min_cost: Cost {
+-            base: 1,
+-            per_level_above_first: 10,
+-        },
+-        max_cost: Cost {
+-            base: 21,
+-            per_level_above_first: 10,
+-        },
+-        effects: EnchantmentEffects {
+-            damage,
+-            ..EnchantmentEffects::EMPTY
+-        },
+-    }])
+-    .unwrap();
++    install_test_enchantments();
+     let folder = tempfile::tempdir().unwrap();
+     let world = world(&folder);
+     let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+@@ -1155,3 +1112,114 @@ async fn datapack_damage_enchantments_check_their_parsed_requirements() {
+     assert!((damage(&EntityType::ZOMBIE) - 9.0).abs() < 1.0e-6);
+     assert!((damage(&EntityType::CHICKEN) - 6.0).abs() < 1.0e-6);
+ }
++
++/// Installs the test datapack enchantments once per test binary, as the server does at startup.
++fn install_test_enchantments() {
++    use pumpkin_data::Enchantment;
++    use pumpkin_data::enchantment::{
++        AttributeModifierSlot, ConditionalEffect, Cost, EnchantmentEffects,
++        EnchantmentEntityEffect, EnchantmentTarget, EnchantmentValueEffect, LevelBasedValue,
++        TargetedConditionalEffect,
++    };
++    static INSTALL: std::sync::Once = std::sync::Once::new();
++    INSTALL.call_once(|| {
++        let requirements = pumpkin_util::loot_table::parser::parse_condition(&serde_json::json!({
++            "type": "minecraft:entity_properties", "entity": "this",
++            "predicate": {"minecraft:entity_type": "#minecraft:undead"}
++        }))
++        .unwrap();
++        let damage: &'static [ConditionalEffect<EnchantmentValueEffect>] =
++            Box::leak(Box::new([ConditionalEffect {
++                effect: EnchantmentValueEffect::Add(LevelBasedValue::Linear {
++                    base: 1.5,
++                    per_level_above_first: 1.5,
++                }),
++                requirements: None,
++                dynamic_requirements: Some(Box::leak(Box::new(requirements))),
++            }]));
++        let post_attack: &'static [TargetedConditionalEffect<EnchantmentEntityEffect>] =
++            Box::leak(Box::new([TargetedConditionalEffect {
++                enchanted: Some(EnchantmentTarget::Attacker),
++                affected: Some(EnchantmentTarget::Victim),
++                effect: EnchantmentEntityEffect::Ignite {
++                    duration: LevelBasedValue::Constant(4.0),
++                },
++                requirements: None,
++                dynamic_requirements: None,
++            }]));
++        let enchantment = |name: &'static str, effects: EnchantmentEffects| Enchantment {
++            id: 0,
++            name,
++            registry_key: name,
++            description: "enchantment.example.test",
++            anvil_cost: 2,
++            supported_items: &pumpkin_data::tag::Item::MINECRAFT_ENCHANTABLE_SHARP_WEAPON,
++            primary_items: None,
++            exclusive_set: None,
++            max_level: 3,
++            slots: &[AttributeModifierSlot::MainHand],
++            weight: 2,
++            min_cost: Cost {
++                base: 1,
++                per_level_above_first: 10,
++            },
++            max_cost: Cost {
++                base: 21,
++                per_level_above_first: 10,
++            },
++            effects,
++        };
++        Enchantment::install_dynamic(vec![
++            enchantment(
++                "example:keen",
++                EnchantmentEffects {
++                    damage,
++                    ..EnchantmentEffects::EMPTY
++                },
++            ),
++            enchantment(
++                "example:sear",
++                EnchantmentEffects {
++                    post_attack,
++                    ..EnchantmentEffects::EMPTY
++                },
++            ),
++        ])
++        .unwrap();
++    });
++}
++
++#[tokio::test]
++async fn datapack_post_attack_enchantments_run_their_effects() {
++    use crate::enchantment::EnchantmentHelper;
++    use pumpkin_data::Enchantment;
++    install_test_enchantments();
++    let folder = tempfile::tempdir().unwrap();
++    let world = world(&folder);
++    let attacker = Entity::new(world.clone(), Vector3::default(), &EntityType::ZOMBIE);
++    let victim = Entity::new(
++        world.clone(),
++        Vector3::new(1.0, 0.0, 0.0),
++        &EntityType::ZOMBIE,
++    );
++    let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
++    EnchantmentHelper::on_post_attack(
++        &attacker,
++        &victim,
++        &sword,
++        pumpkin_data::damage::DamageType::MOB_ATTACK,
++    );
++    assert!(victim.fire_ticks.load(std::sync::atomic::Ordering::Relaxed) <= 0);
++    sword.enchant(Enchantment::from_name("example:sear").unwrap(), 1);
++    EnchantmentHelper::on_post_attack(
++        &attacker,
++        &victim,
++        &sword,
++        pumpkin_data::damage::DamageType::MOB_ATTACK,
++    );
++    // Vanilla `Ignite` sets the fire in seconds: 4 s are 80 ticks.
++    assert_eq!(
++        victim.fire_ticks.load(std::sync::atomic::Ordering::Relaxed),
++        80
++    );
++}
+diff --git a/crates/pumpkin-data/src/generated/enchantment.rs b/crates/pumpkin-data/src/generated/enchantment.rs
+--- a/crates/pumpkin-data/src/generated/enchantment.rs
++++ b/crates/pumpkin-data/src/generated/enchantment.rs
+@@ -209,6 +209,8 @@ pub struct TargetedConditionalEffect<T> {
+     pub affected: Option<EnchantmentTarget>,
+     pub effect: T,
+     pub requirements: Option<LootCondition>,
++    #[doc = r" Requirements of datapack enchantments, parsed at runtime."]
++    pub dynamic_requirements: Option<&'static pumpkin_util::loot_table::DynamicLootCondition>,
+ }
+ #[derive(Clone, Debug)]
+ pub struct ConditionalEffect<T> {
+@@ -740,6 +742,7 @@ impl Enchantment {
+                     },
+                     LootCondition::DamageSourceProperties(&LOOT_PREDICATE_1),
+                 ])),
++                dynamic_requirements: None,
+             }],
+             projectile_count: &[],
+             projectile_spread: &[],
+@@ -994,6 +997,7 @@ impl Enchantment {
+                         predicate: &LOOT_PREDICATE_4,
+                     },
+                 ])),
++                dynamic_requirements: None,
+             }],
+             projectile_count: &[],
+             projectile_spread: &[],
+@@ -1288,6 +1292,7 @@ impl Enchantment {
+                     },
+                 },
+                 requirements: Some(LootCondition::DamageSourceProperties(&LOOT_PREDICATE_5)),
++                dynamic_requirements: None,
+             }],
+             projectile_count: &[],
+             projectile_spread: &[],
+@@ -1778,6 +1783,7 @@ impl Enchantment {
+                     target: LootEntityTarget::Attacker,
+                     predicate: &LOOT_PREDICATE_7,
+                 }),
++                dynamic_requirements: None,
+             }],
+             fishing_time_reduction: &[],
+             fishing_luck_bonus: &[],
+@@ -2968,6 +2974,7 @@ impl Enchantment {
+                     base: 0.15f32,
+                     per_level_above_first: 0.15f32,
+                 }),
++                dynamic_requirements: None,
+             }],
+             projectile_count: &[],
+             projectile_spread: &[],
+@@ -3172,6 +3179,7 @@ impl Enchantment {
+                     target: LootEntityTarget::DirectAttacker,
+                     predicate: &LOOT_PREDICATE_10,
+                 }),
++                dynamic_requirements: None,
+             }],
+             projectile_count: &[],
+             projectile_spread: &[],
+diff --git a/tools/pumpkin-codegen/src/enchantments.rs b/tools/pumpkin-codegen/src/enchantments.rs
+--- a/tools/pumpkin-codegen/src/enchantments.rs
++++ b/tools/pumpkin-codegen/src/enchantments.rs
+@@ -867,6 +867,7 @@ fn parse_targeted_conditional_entity_effects(
+                             affected: #affected,
+                             effect: #eff_tokens,
+                             requirements: #requirements,
++                            dynamic_requirements: None,
+                         }
+                     }
+                 })
+@@ -935,6 +936,7 @@ fn parse_targeted_conditional_value_effects(
+                             affected: #affected,
+                             effect: #eff_tokens,
+                             requirements: #requirements,
++                            dynamic_requirements: None,
+                         }
+                     }
+                 })
+@@ -1421,6 +1423,8 @@ pub fn build() -> TokenStream {
+             pub affected: Option<EnchantmentTarget>,
+             pub effect: T,
+             pub requirements: Option<LootCondition>,
++            /// Requirements of datapack enchantments, parsed at runtime.
++            pub dynamic_requirements: Option<&'static pumpkin_util::loot_table::DynamicLootCondition>,
+         }
+
+         #[derive(Clone, Debug)]
