@@ -478,25 +478,44 @@ fn location_effects(
     &'static [ConditionalEffect<EnchantmentAttributeEffect>],
 )> {
     let (mut entity, mut attributes) = (Vec::new(), Vec::new());
+    let is_attribute = |effect: &Value| {
+        bare(
+            effect
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ) == "attribute"
+    };
     for entry in entries.into_iter().flatten() {
         let effect = &entry["effect"];
-        let kind = effect
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if bare(kind) == "attribute" {
+        let dynamic_requirements = requirements(entry)?;
+        // Vanilla `all_of` runs each child, so attribute children become their own
+        // attribute effects under the same requirements.
+        let children = match effect.get("effects").and_then(Value::as_array) {
+            Some(children) if bare(effect["type"].as_str().unwrap_or_default()) == "all_of" => {
+                children.iter().collect()
+            }
+            _ => vec![effect],
+        };
+        let (attribute_children, others): (Vec<_>, Vec<_>) =
+            children.into_iter().partition(|child| is_attribute(child));
+        for child in attribute_children {
             attributes.push(ConditionalEffect {
-                effect: attribute_effect(effect)?,
+                effect: attribute_effect(child)?,
                 requirements: None,
-                dynamic_requirements: requirements(entry)?,
-            });
-        } else {
-            entity.push(ConditionalEffect {
-                effect: entity_effect(effect)?,
-                requirements: None,
-                dynamic_requirements: requirements(entry)?,
+                dynamic_requirements,
             });
         }
+        let effect = match others.as_slice() {
+            [] => continue,
+            [single] if std::ptr::eq(*single, effect) => effect.clone(),
+            _ => serde_json::json!({"type": "minecraft:all_of", "effects": others}),
+        };
+        entity.push(ConditionalEffect {
+            effect: entity_effect(&effect)?,
+            requirements: None,
+            dynamic_requirements,
+        });
     }
     Ok((entity.leak(), attributes.leak()))
 }
@@ -699,6 +718,20 @@ pub(super) fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_attribute_children_of_all_of_location_effects() {
+        let entries = vec![
+            serde_json::json!({"effect": {"type": "minecraft:all_of", "effects": [
+                {"type": "minecraft:attribute", "attribute": "minecraft:flying_speed", "id": "a:b",
+                 "amount": 0.1, "operation": "add_value"},
+                {"type": "minecraft:ignite", "duration": 4}
+            ]}}),
+        ];
+        let (entity, attributes) = location_effects(Some(&entries)).unwrap();
+        assert_eq!((entity.len(), attributes.len()), (1, 1));
+        assert_eq!(attributes[0].effect.id, "a:b");
+    }
 
     #[test]
     fn parses_the_dungeons_and_taverns_gravity_post_attack() {
