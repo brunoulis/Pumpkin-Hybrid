@@ -1,0 +1,84 @@
+diff --git a/crates/pumpkin-core/src/entity/item.rs b/crates/pumpkin-core/src/entity/item.rs
+--- a/crates/pumpkin-core/src/entity/item.rs
++++ b/crates/pumpkin-core/src/entity/item.rs
+@@ -21,6 +21,7 @@ use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
+ use pumpkin_util::math::atomic_f32::AtomicF32;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::vector3::Vector3;
++use pumpkin_util::text::TextComponent;
+ use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+
+ use std::sync::{
+@@ -606,6 +607,28 @@ impl ItemEntity {
+ }
+
+ impl EntityBase for ItemEntity {
++    /// `ItemEntity.getName`: the custom name, else `ItemStack.getItemName`.
++    fn get_name(&self) -> TextComponent {
++        if let Some(name) = self.entity.custom_name.load().as_ref().clone() {
++            return name;
++        }
++        let stack = self
++            .item_stack
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        stack
++            .get_data_component::<pumpkin_data::data_component_impl::ItemNameImpl>()
++            .map_or_else(
++                || stack.item.translated_name(),
++                |item_name| {
++                    // A name without a text component is a translation key, as in `translated_name`.
++                    item_name.component.clone().unwrap_or_else(|| {
++                        TextComponent::translate(item_name.name.to_string(), &[])
++                    })
++                },
++            )
++    }
++
+     fn dampens_vibrations(&self) -> bool {
+         self.item_stack
+             .lock()
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -1306,21 +1306,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
+     fn get_display_name(&self) -> TextComponent {
+         // TODO: team color
+         let entity = self.get_entity();
+-        let mut name =
+-            entity
+-                .custom_name
+-                .load()
+-                .as_ref()
+-                .clone()
+-                .unwrap_or(TextComponent::translate_cross(
+-                    entity.entity_type.translation_key(),
+-                    entity.entity_type.translation_key(),
+-                    [],
+-                ));
++        // Vanilla `Entity.getDisplayName` decorates `getName`, which subclasses override.
++        let mut name = self.get_name();
+         let name_clone = name.clone();
+         name = name.hover_event(HoverEvent::show_entity(
+             entity.entity_uuid.to_string(),
+-            entity.entity_type.java_type().persistent_name().into_owned(),
++            entity
++                .entity_type
++                .java_type()
++                .persistent_name()
++                .into_owned(),
+             Some(name_clone),
+         ));
+         name = name.insertion(entity.entity_uuid.to_string());
+@@ -4498,7 +4493,10 @@ impl Entity {
+         // reads avatar fields, so mob flags there would break its entity data.
+         if self.entity_type.mob
+             && self.entity_type.java_type() == &EntityType::MANNEQUIN
+-            && tracked.id.0 > pumpkin_data::tracked_data::living_entity::SLEEPING_POS_ID.id.0
++            && tracked.id.0
++                > pumpkin_data::tracked_data::living_entity::SLEEPING_POS_ID
++                    .id
++                    .0
+         {
+             return false;
+         }

@@ -9,7 +9,6 @@ use pumpkin_data::{
         InventoryChangedCondition, ItemCondition, KillCondition, LocationCondition,
         LocationFilters, install_advancements,
     },
-    item::Item,
     item_stack::ItemStack,
     structures::StructureKeys,
     tag::{RegistryKey, get_tag_values},
@@ -59,13 +58,23 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
     let display = definition
         .display
         .map(|display| -> Result<&'static AdvancementDisplay> {
-            let item = Item::from_registry_key(&display.icon.id)
-                .ok_or_else(|| format!("display.icon.id desconocido {}", display.icon.id))?;
+            let mut icon = serde_json::Map::new();
+            icon.insert("id".into(), Value::String(display.icon.id.clone()));
+            if let Some(count) = display.icon.count {
+                icon.insert("count".into(), Value::from(count));
+            }
+            if let Some(components) = &display.icon.components {
+                icon.insert("components".into(), Value::Object(components.clone()));
+            }
+            let icon = json_nbt(Value::Object(icon))
+                .as_ref()
+                .and_then(ItemStack::read_item_stack_template)
+                .ok_or_else(|| format!("display.icon inválido {}", display.icon.id))?;
             Ok(Box::leak(Box::new(
                 AdvancementDisplay::new(
                     "",
                     "",
-                    ItemStack::new(1, item),
+                    icon,
                     match display.frame {
                         AdvancementFrame::Task => FrameType::Task,
                         AdvancementFrame::Goal => FrameType::Goal,

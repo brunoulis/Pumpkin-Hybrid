@@ -2746,3 +2746,14 @@ El parche [`vanilla-item-command-feedback`](experiments/vanilla-item-command-fee
 - `data get` escribe las claves de un compuesto en el orden de un `HashMap` de Java: por el cubo de `String.hashCode` en una tabla que crece desde 16.
 
 Con un soporte de armadura que lleva 5 bloques de piedra en la mano, Fabric y Pumpkin dieron las mismas respuestas a `function commands:commands/hat/equip`, a las variantes de `item modify` y `item replace` y a los errores. La pila bajó de 5 a 0 igual en los dos. Las respuestas de `data get … equipment` aún difieren en el orden de `mainhand` y `head`. Las dos claves caen en el mismo cubo y vanilla las ordena por inserción, un orden que el compuesto de Pumpkin no guarda. Quedan fuera los proveedores de número no constantes en `set_count`, la sintaxis completa de `/item` de 26.3 (`fill`, `override` y las fuentes de espacios) y el tope de permiso de nivel 2 dentro de las funciones.
+
+## Nether Gold Ore Drops Raw Gold y las carpetas de 1.21
+
+Nether Gold Ore Drops Raw Gold 1.4 es un datapack en un JAR de Fabric que cambia la tabla de botín del mineral de oro del Nether para que suelte oro en bruto. Guarda los recursos de las versiones anteriores a 1.21 en carpetas en plural (`advancements`, `loot_tables`) y los de 26.3 en superposiciones. Minecraft 26.3 usa el formato de datos 121 y aplica `overlay_48`, `overlay_71` y `overlay_121`.
+
+- Desde 1.21 el servidor solo lee las carpetas en singular. El inventario ignora ahora también `advancements`, `loot_tables`, `recipes`, `predicates`, `item_modifiers`, `structures` y las etiquetas en plural, igual que hacía con `functions`.
+- El icono de un avance es un `ItemStackTemplate`: acepta `count` y `components`. El avance de la superposición usa una cabeza de jugador con `minecraft:profile`. El host decodifica el icono con los componentes del motor y rechaza los que no puede leer.
+
+El parche [`vanilla-item-entity-name`](experiments/vanilla-item-entity-name.patch) corrige el nombre de una entidad de ítem. Pumpkin escribía "Item", y vanilla usa el nombre del ítem, como `ItemEntity.getName`. `Entity.getDisplayName` parte ahora de ese nombre, como en vanilla.
+
+Con `loot spawn … mine` sobre el mineral, Fabric y Pumpkin coincidieron en 13 de 14 respuestas. Un pico de hierro y uno de madera soltaron un oro en bruto, uno con toque de seda soltó el mineral, y romper el bloque dejó un ítem. La respuesta restante es el mensaje de la espera de `forceload`.

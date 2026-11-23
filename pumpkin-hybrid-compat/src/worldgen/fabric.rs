@@ -1459,9 +1459,25 @@ pub(crate) fn read_fabric_worldgen(
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
     'entries: for (name, (_, physical)) in entries {
-        // Minecraft 26.3 discovers functions only in the singular directories.
+        // Minecraft 26.3 discovers resources only in the singular directories of 1.21, so the
+        // plural ones that older packs keep beside them are never read.
         if resource_name(&name, "functions/", ".mcfunction").is_some()
-            || worldgen_resource_name(&name, "tags/functions/").is_some()
+            || resource_name(&name, "structures/", ".nbt").is_some()
+            || [
+                "advancements/",
+                "loot_tables/",
+                "recipes/",
+                "predicates/",
+                "item_modifiers/",
+                "tags/functions/",
+                "tags/blocks/",
+                "tags/items/",
+                "tags/entity_types/",
+                "tags/fluids/",
+                "tags/game_events/",
+            ]
+            .iter()
+            .any(|prefix| worldgen_resource_name(&name, prefix).is_some())
         {
             continue;
         }

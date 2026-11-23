@@ -43,10 +43,13 @@ fn enabled() -> bool {
     true
 }
 
+/// `ItemStackTemplate`: the item, a count of 1..=99 and its component patch.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Icon {
     pub id: String,
+    pub count: Option<i32>,
+    pub components: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -621,6 +624,10 @@ impl FabricAdvancement {
         }
         if let Some(display) = &self.display
             && (!valid_resource_id(&display.icon.id)
+                || display
+                    .icon
+                    .count
+                    .is_some_and(|count| !(1..=99).contains(&count))
                 || display
                     .background
                     .as_deref()

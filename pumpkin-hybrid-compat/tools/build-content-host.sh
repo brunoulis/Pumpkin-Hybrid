@@ -176,6 +176,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-flat-biome-fea
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-tall-world-bottom.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-tree-features.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-item-command-feedback.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-item-entity-name.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2
