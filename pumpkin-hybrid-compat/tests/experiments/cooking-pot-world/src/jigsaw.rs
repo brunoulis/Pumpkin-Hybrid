@@ -115,17 +115,7 @@ pub(super) fn pools(
                 .elements
                 .into_iter()
                 .map(|entry| {
-                    let (kind, projection) = match entry.element {
-                        Definition::Empty { .. } => {
-                            (PoolElementKind::Empty, JigsawProjection::Rigid)
-                        }
-                        Definition::Single(element) => {
-                            single(element, false, templates, processors)?
-                        }
-                        Definition::LegacySingle(element) => {
-                            single(element, true, templates, processors)?
-                        }
-                    };
+                    let (kind, projection) = element_kind(entry.element, templates, processors)?;
                     Ok(Arc::new(PoolElement {
                         kind,
                         projection,
@@ -152,6 +142,30 @@ pub(super) fn pools(
         }
     }
     Ok(pools)
+}
+
+fn element_kind(
+    element: Definition,
+    templates: &HashMap<String, Arc<[u8]>>,
+    processors: &ProcessorLists,
+) -> Result<(PoolElementKind, JigsawProjection)> {
+    Ok(match element {
+        Definition::Empty { .. } => (PoolElementKind::Empty, JigsawProjection::Rigid),
+        Definition::Single(element) => single(element, false, templates, processors)?,
+        Definition::LegacySingle(element) => single(element, true, templates, processors)?,
+        Definition::List {
+            elements,
+            projection,
+        } => (
+            PoolElementKind::List(
+                elements
+                    .into_iter()
+                    .map(|element| Ok(element_kind(element, templates, processors)?.0))
+                    .collect::<Result<_>>()?,
+            ),
+            projection_of(projection),
+        ),
+    })
 }
 
 fn single(
@@ -186,11 +200,15 @@ fn single(
                     LiquidSettings::IgnoreWaterlogging => EngineLiquidSettings::IgnoreWaterlogDone,
                 }),
         },
-        match element.projection {
-            Projection::Rigid => JigsawProjection::Rigid,
-            Projection::TerrainMatching => JigsawProjection::TerrainMatching,
-        },
+        projection_of(element.projection),
     ))
+}
+
+const fn projection_of(projection: Projection) -> JigsawProjection {
+    match projection {
+        Projection::Rigid => JigsawProjection::Rigid,
+        Projection::TerrainMatching => JigsawProjection::TerrainMatching,
+    }
 }
 
 #[cfg(test)]

@@ -170,6 +170,50 @@ pub enum PoolElement {
     Single(TemplateElement),
     #[serde(rename = "minecraft:legacy_single_pool_element")]
     LegacySingle(TemplateElement),
+    /// `ListPoolElement`: every element placed together with the list's projection.
+    #[serde(rename = "minecraft:list_pool_element")]
+    List {
+        elements: Vec<PoolElement>,
+        projection: Projection,
+    },
+}
+
+impl PoolElement {
+    fn validate(&mut self) -> Result<()> {
+        match self {
+            Self::Empty { .. } => {}
+            Self::Single(element) | Self::LegacySingle(element) => {
+                element.location = resource_id(&element.location)?;
+                match &mut element.processors {
+                    ProcessorListSource::Named(name) => *name = resource_id(name)?,
+                    ProcessorListSource::Inline(list) => list.validate()?,
+                }
+            }
+            Self::List { elements, .. } => {
+                for element in elements {
+                    element.validate()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_references(&self, visit: &mut impl FnMut(&'static str, &str)) {
+        match self {
+            Self::Empty { .. } => {}
+            Self::Single(element) | Self::LegacySingle(element) => {
+                visit("structure_template", &element.location);
+                if let ProcessorListSource::Named(name) = &element.processors {
+                    visit("processor_list", name);
+                }
+            }
+            Self::List { elements, .. } => {
+                for element in elements {
+                    element.visit_references(visit);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -197,15 +241,7 @@ impl FabricTemplatePool {
                 return Err("template_pool: weight fuera de 1..=150".into());
             }
             total += u64::from(weighted.weight);
-            if let PoolElement::Single(element) | PoolElement::LegacySingle(element) =
-                &mut weighted.element
-            {
-                element.location = resource_id(&element.location)?;
-                match &mut element.processors {
-                    ProcessorListSource::Named(name) => *name = resource_id(name)?,
-                    ProcessorListSource::Inline(list) => list.validate()?,
-                }
-            }
+            weighted.element.validate()?;
         }
         if total > i32::MAX as u64 {
             return Err("template_pool: suma de pesos fuera del rango de Java".into());
@@ -216,14 +252,7 @@ impl FabricTemplatePool {
     pub fn visit_references(&self, visit: &mut impl FnMut(&'static str, &str)) {
         visit("template_pool", &self.fallback);
         for weighted in &self.elements {
-            if let PoolElement::Single(element) | PoolElement::LegacySingle(element) =
-                &weighted.element
-            {
-                visit("structure_template", &element.location);
-                if let ProcessorListSource::Named(name) = &element.processors {
-                    visit("processor_list", name);
-                }
-            }
+            weighted.element.visit_references(visit);
         }
     }
 }
@@ -287,6 +316,39 @@ mod tests {
             });
             assert!(processor_refs.is_empty());
         }
+    }
+
+    #[test]
+    fn reads_vanilla_list_pool_elements_recursively() {
+        // The tower entry of vanilla 26.3 `pillager_outpost/towers`.
+        let mut pool = serde_json::from_value::<FabricTemplatePool>(json!({
+            "fallback": "minecraft:empty",
+            "elements": [{"weight": 1, "element": {
+                "element_type": "minecraft:list_pool_element",
+                "projection": "rigid",
+                "elements": [
+                    {"element_type": "minecraft:legacy_single_pool_element",
+                     "location": "pillager_outpost/watchtower", "processors": "outpost_rot",
+                     "projection": "rigid"},
+                    {"element_type": "minecraft:legacy_single_pool_element",
+                     "location": "pillager_outpost/watchtower_overgrown",
+                     "processors": {"processors": []}, "projection": "rigid"}
+                ]
+            }}]
+        }))
+        .unwrap();
+        pool.validate().unwrap();
+        let mut seen = Vec::new();
+        pool.visit_references(&mut |kind, id| seen.push(format!("{kind} {id}")));
+        assert_eq!(
+            seen,
+            [
+                "template_pool minecraft:empty",
+                "structure_template minecraft:pillager_outpost/watchtower",
+                "processor_list minecraft:outpost_rot",
+                "structure_template minecraft:pillager_outpost/watchtower_overgrown",
+            ]
+        );
     }
 
     #[test]
