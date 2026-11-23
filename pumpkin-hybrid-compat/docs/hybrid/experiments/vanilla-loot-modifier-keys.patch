@@ -1,0 +1,46 @@
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -343,7 +343,10 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+     }
+
+     fn conditions(&self, value: &Value) -> Option<Condition> {
+-        let Some(value) = value.get("condition").or_else(|| value.get("conditions")) else {
++        // 26.3 tables use `condition`; vanilla ignores the old `conditions` key, so checked
++        // (JAR) tables do too.
++        let old = (!self.checked).then(|| value.get("conditions")).flatten();
++        let Some(value) = value.get("condition").or(old) else {
+             return Some(Condition::None);
+         };
+         self.condition(value, 0)
+@@ -626,7 +629,10 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+     }
+
+     fn functions(&self, value: &Value) -> Option<Vec<Function>> {
+-        let Some(functions) = value.get("modifier").or_else(|| value.get("functions")) else {
++        // 26.3 tables use `modifier`; vanilla ignores the old `functions` key, so checked
++        // (JAR) tables do too.
++        let old = (!self.checked).then(|| value.get("functions")).flatten();
++        let Some(functions) = value.get("modifier").or(old) else {
+             return Some(Vec::new());
+         };
+         let parsed = many(functions).iter().map(|function| {
+@@ -964,4 +970,18 @@ mod enchantment_tests {
+                 .is_none()
+         );
+     }
++
++    #[test]
++    fn checked_tables_ignore_the_pre_26_3_keys_like_vanilla() {
++        let old = r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone",
++            "functions":[{"function":"minecraft:set_count","count":5}],
++            "conditions":[{"condition":"minecraft:random_chance","chance":0.0}]}]}]}"#;
++        let value: Value = serde_json::from_str(old).unwrap();
++        let checked = parse_loot_table_checked(&value, &|_| None, |_| true, |_| true).unwrap();
++        let entry = &checked.pools[0].entries[0];
++        assert!(entry.functions.is_empty());
++        assert!(matches!(entry.condition, super::Condition::None));
++        let lenient = parse_loot_table(old).unwrap();
++        assert_eq!(lenient.pools[0].entries[0].functions.len(), 1);
++    }
+ }
