@@ -73,6 +73,25 @@ final class Tri extends Shape {
     long area() { return (long) base * height * scale / 2; }
 }
 
+interface Op {
+    int apply(int a, int b);
+}
+
+final class Add implements Op {
+    public int apply(int a, int b) { return a + b; }
+}
+
+final class Mul implements Op {
+    int bias;
+    Mul(int bias) { this.bias = bias; }
+    public int apply(int a, int b) { return a * b + bias; }
+}
+
+final class Counter {
+    int count;
+    java.util.function.IntUnaryOperator adder() { return v -> v + count++; }
+}
+
 public final class Objects {
     public static int dot(int a, int b, int c, int d) {
         return new Point(a, b).dot(new Point(c, d));
@@ -238,6 +257,48 @@ public final class Objects {
         for (int i = 0; i < all.length; i++) all[i] = pick(n + i);
         long sum = 0;
         for (Shape s : all) if (s != null) sum += s.weight();
+        return sum;
+    }
+
+    private static int larger(int a, int b) { return a > b ? a : b - a; }
+
+    private static Op op(int n) {
+        int k = n >> 2;
+        switch (n & 3) {
+            case 0: return new Add();
+            case 1: return new Mul(k);
+            case 2: return (a, b) -> a - b * k;
+            default: return Objects::larger;
+        }
+    }
+
+    public static int ops(int n, int a, int b) {
+        Op o = op(n);
+        return o.apply(a, b) + (o instanceof Add ? 1000 : 0);
+    }
+
+    public static int fold(int n) {
+        Op[] all = {op(n), op(n + 1), op(n + 2), op(n + 3)};
+        int acc = n;
+        for (Op o : all) acc = o.apply(acc, 3);
+        return acc;
+    }
+
+    public static int counted(int n) {
+        Counter c = new Counter();
+        java.util.function.IntUnaryOperator f = c.adder();
+        int total = 0;
+        for (int i = 0; i < (n & 15); i++) total += f.applyAsInt(i);
+        return total + c.count;
+    }
+
+    public static long fill(int n) {
+        long[] values = new long[8];
+        java.util.function.IntToLongFunction square = i -> (long) i * i * n;
+        java.util.function.Consumer<long[]> write = a -> { for (int i = 0; i < a.length; i++) a[i] = square.applyAsLong(i); };
+        write.accept(values);
+        long sum = 0;
+        for (long v : values) sum += v;
         return sum;
     }
 }

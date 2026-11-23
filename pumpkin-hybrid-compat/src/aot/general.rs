@@ -51,10 +51,7 @@ impl Kind {
             FieldType::Float => Self::Float,
             FieldType::Double => Self::Double,
             FieldType::Object(name) => {
-                return plain
-                    .classes
-                    .contains_key(&name.to_string())
-                    .then_some(Self::Ref);
+                return plain.is_reference(name).then_some(Self::Ref);
             }
         })
     }
@@ -108,7 +105,8 @@ impl Element {
     }
 }
 
-/// Array header: the length at offset 0 and the element tag at 4; elements start at 8.
+/// Array header: the length at offset 0 and the element tag plus one at 4, so the header never
+/// equals an object's class id; elements start at 8.
 const ARRAY_HEADER: i32 = 8;
 
 /// A compiled method as the module exports it.
@@ -242,6 +240,26 @@ struct Plain {
     /// Declared instance methods with a body, and which of them are private.
     methods: BTreeSet<Key>,
     private: BTreeSet<Key>,
+    /// Interfaces a plain class or lambda implements, or that the JAR declares: references
+    /// whose objects are always plain, since entry points take primitives.
+    interfaces: BTreeSet<String>,
+    /// Every interface of each class, through superclasses and superinterfaces.
+    implements: HashMap<String, BTreeSet<String>>,
+    /// `LambdaMetafactory` call sites by class and bootstrap index.
+    lambdas: HashMap<(String, u16), Lambda>,
+}
+
+/// A lambda or method reference: a synthetic plain class whose fields hold the captured values
+/// and whose interface method calls `target` with them before its own arguments.
+struct Lambda {
+    class: String,
+    method: Key,
+    captured: Vec<Kind>,
+    parameters: Vec<Kind>,
+    result: Kind,
+    target: Key,
+    /// The target takes the receiver as its first value.
+    instance: bool,
 }
 
 /// An object's class id, before its fields.
@@ -262,11 +280,26 @@ impl Plain {
             .find(|key| self.methods.contains(key))
     }
 
-    /// Ids of `class` and its subclasses.
+    fn is_reference(&self, name: &str) -> bool {
+        name == "java/lang/Object"
+            || self.classes.contains_key(name)
+            || self.interfaces.contains(name)
+    }
+
+    /// Whether objects of `class` are instances of `of`, a class or an interface.
+    fn is_a(&self, class: &str, of: &str) -> bool {
+        self.chain(class).any(|owner| owner == of)
+            || self
+                .implements
+                .get(class)
+                .is_some_and(|all| all.contains(of))
+    }
+
+    /// Ids of `class` and its subclasses, or of an interface's implementations.
     fn family(&self, class: &str) -> Vec<i64> {
         self.ids
             .iter()
-            .filter(|(other, _)| self.chain(other).any(|owner| owner == class))
+            .filter(|(other, _)| self.is_a(other, class))
             .map(|(_, &id)| id)
             .collect()
     }
@@ -286,11 +319,7 @@ impl Plain {
             return Some(vec![(Vec::new(), declared?)]);
         }
         let mut targets: BTreeMap<Key, Vec<i64>> = BTreeMap::new();
-        for receiver in self
-            .concrete
-            .iter()
-            .filter(|other| self.chain(other).any(|owner| owner == class))
-        {
+        for receiver in self.concrete.iter().filter(|other| self.is_a(other, class)) {
             let target = self.resolve(receiver, name, descriptor)?;
             targets.entry(target).or_default().push(self.ids[receiver]);
         }
@@ -299,6 +328,160 @@ impl Plain {
         }
         Some(targets.into_iter().map(|(key, ids)| (ids, key)).collect())
     }
+}
+
+/// A `LambdaMetafactory.metafactory` call site before its types are checked.
+struct Site {
+    at: (String, u16),
+    interface: String,
+    /// The `invokedynamic` descriptor: captured values to the interface.
+    captured: String,
+    method: (String, String),
+    target: Key,
+    target_kind: cafebabe::constant_pool::ReferenceKind,
+}
+
+impl Site {
+    fn lambda(&self, plain: &Plain) -> Option<Lambda> {
+        use cafebabe::constant_pool::ReferenceKind;
+        let (captured, _) = method_kinds(&self.captured, plain)?;
+        let (parameters, result) = method_kinds(&self.method.1, plain)?;
+        let (mut target_parameters, target_result) = method_kinds(&self.target.2, plain)?;
+        let instance = match self.target_kind {
+            ReferenceKind::InvokeStatic => false,
+            // Private bodies of lambdas that capture `this`: they bind without dispatch.
+            ReferenceKind::InvokeSpecial | ReferenceKind::InvokeVirtual
+                if plain.private.contains(&self.target) =>
+            {
+                target_parameters.insert(0, Kind::Ref);
+                true
+            }
+            _ => return None,
+        };
+        // Boxing or a dropped result would need conversions the frontend does not emit.
+        let values: Vec<Kind> = captured.iter().chain(&parameters).copied().collect();
+        if values != target_parameters || (result != target_result && result != Kind::Void) {
+            return None;
+        }
+        let class = format!("{}$$Lambda${}", self.at.0, self.at.1);
+        Some(Lambda {
+            method: (class.clone(), self.method.0.clone(), self.method.1.clone()),
+            class,
+            captured,
+            parameters,
+            result,
+            target: self.target.clone(),
+            instance,
+        })
+    }
+}
+
+fn lambda_sites(parsed: &[ClassFile<'_>]) -> Vec<Site> {
+    use cafebabe::attributes::AttributeData;
+    use cafebabe::constant_pool::{BootstrapArgument, ReferenceKind};
+    let mut sites = BTreeMap::new();
+    for class in parsed {
+        let Some(entries) = class
+            .attributes
+            .iter()
+            .find_map(|attribute| match &attribute.data {
+                AttributeData::BootstrapMethods(entries) => Some(entries),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        for method in &class.methods {
+            let Ok(body) = unique_code_body(method) else {
+                continue;
+            };
+            let Some(code) = body.bytecode.as_ref() else {
+                continue;
+            };
+            for (_, opcode) in &code.opcodes {
+                let Opcode::Invokedynamic(call) = opcode else {
+                    continue;
+                };
+                let at = (class.this_class.to_string(), call.attr_index);
+                let Some(entry) = entries.get(usize::from(call.attr_index)) else {
+                    continue;
+                };
+                let [
+                    BootstrapArgument::MethodType(erased),
+                    BootstrapArgument::MethodHandle(target),
+                    BootstrapArgument::MethodType(_),
+                ] = entry.arguments.as_slice()
+                else {
+                    continue;
+                };
+                let descriptor = call.name_and_type.descriptor.to_string();
+                let Some(interface) = descriptor
+                    .rsplit_once(")L")
+                    .and_then(|(_, name)| name.strip_suffix(';'))
+                else {
+                    continue;
+                };
+                if entry.method.class_name != "java/lang/invoke/LambdaMetafactory"
+                    || entry.method.member_ref.name != "metafactory"
+                    || !matches!(entry.method.kind, ReferenceKind::InvokeStatic)
+                {
+                    continue;
+                }
+                sites.entry(at.clone()).or_insert(Site {
+                    at,
+                    interface: interface.to_owned(),
+                    captured: descriptor.clone(),
+                    method: (call.name_and_type.name.to_string(), erased.to_string()),
+                    target: (
+                        target.class_name.to_string(),
+                        target.member_ref.name.to_string(),
+                        target.member_ref.descriptor.to_string(),
+                    ),
+                    target_kind: target.kind,
+                });
+            }
+        }
+    }
+    sites.into_values().collect()
+}
+
+/// A method descriptor's parameter and result kinds, when the frontend has every type.
+fn method_kinds(descriptor: &str, plain: &Plain) -> Option<(Vec<Kind>, Kind)> {
+    let (parameters, result) = descriptor.strip_prefix('(')?.split_once(')')?;
+    let mut kinds = Vec::new();
+    let mut rest = parameters;
+    let one = |rest: &mut &str| -> Option<Kind> {
+        let dimensions = rest.len() - rest.trim_start_matches('[').len();
+        *rest = &rest[dimensions..];
+        let kind = match rest.as_bytes().first()? {
+            b'Z' | b'B' | b'C' | b'S' | b'I' => Kind::Int,
+            b'J' => Kind::Long,
+            b'F' => Kind::Float,
+            b'D' => Kind::Double,
+            b'L' => {
+                let (name, after) = rest[1..].split_once(';')?;
+                *rest = after;
+                return (plain.is_reference(name)).then_some(Kind::Ref);
+            }
+            _ => return None,
+        };
+        *rest = &rest[1..];
+        Some(if dimensions > 0 { Kind::Ref } else { kind })
+    };
+    while !rest.is_empty() {
+        kinds.push(one(&mut rest)?);
+    }
+    let result = if result == "V" {
+        Kind::Void
+    } else {
+        let mut rest = result;
+        let kind = one(&mut rest)?;
+        if !rest.is_empty() {
+            return None;
+        }
+        kind
+    };
+    Some((kinds, result))
 }
 
 fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
@@ -379,6 +562,66 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             }
             plain.methods.insert(key);
         }
+    }
+    // Interfaces of each class, through superclasses and the JAR's superinterfaces.
+    let closure = |start: Vec<String>| {
+        let mut all = BTreeSet::new();
+        let mut work = start;
+        while let Some(interface) = work.pop() {
+            if let Some(class) = by_name.get(&interface) {
+                work.extend(class.interfaces.iter().map(ToString::to_string));
+            }
+            all.insert(interface);
+        }
+        all
+    };
+    for name in &names {
+        let mut start = Vec::new();
+        let mut current = Some(name.as_str());
+        while let Some(class) = current {
+            start.extend(by_name[class].interfaces.iter().map(ToString::to_string));
+            current = plain.supers.get(class).map(String::as_str);
+        }
+        let all = closure(start);
+        plain.interfaces.extend(all.iter().cloned());
+        plain.implements.insert(name.clone(), all);
+    }
+    plain.interfaces.extend(
+        parsed
+            .iter()
+            .filter(|class| class.access_flags.contains(ClassAccessFlags::INTERFACE))
+            .map(|class| class.this_class.to_string()),
+    );
+    let sites = lambda_sites(parsed);
+    plain
+        .interfaces
+        .extend(sites.iter().map(|site| site.interface.clone()));
+    for site in sites {
+        let Some(lambda) = site.lambda(&plain) else {
+            continue;
+        };
+        let id = plain.ids.len() as i64 + 1;
+        let mut fields = HashMap::new();
+        for (index, &kind) in lambda.captured.iter().enumerate() {
+            fields.insert(
+                format!("captured{index}"),
+                (kind, Narrow::None, OBJECT_HEADER + 8 * index as i32),
+            );
+        }
+        plain.classes.insert(
+            lambda.class.clone(),
+            Layout {
+                size: OBJECT_HEADER + 8 * lambda.captured.len() as i32,
+                fields,
+            },
+        );
+        plain.ids.insert(lambda.class.clone(), id);
+        plain.concrete.insert(lambda.class.clone());
+        plain
+            .implements
+            .insert(lambda.class.clone(), closure(vec![site.interface.clone()]));
+        plain.methods.insert(lambda.method.clone());
+        plain.lambdas.insert(site.at, lambda);
     }
     // Layouts, superclasses first: inherited fields keep their offsets after the header.
     let mut done: BTreeSet<String> = BTreeSet::new();
@@ -742,28 +985,68 @@ fn step(
             Some(kind) if !kind.wide() => {}
             _ => return Err("pila inválida".to_owned()),
         },
+        // The lowering tells a wide value by its 64 bits, which references share: forms whose
+        // shape depends on a reference's category are left out.
         Opcode::Pop2 => match stack.pop() {
             Some(kind) if kind.wide() => {}
-            Some(_) => match stack.pop() {
-                Some(kind) if !kind.wide() => {}
+            Some(kind) if kind != Ref => match stack.pop() {
+                Some(kind) if !kind.wide() && kind != Ref => {}
                 _ => return Err("pila inválida".to_owned()),
             },
-            None => return Err("pila inválida".to_owned()),
+            _ => return Err("pila inválida".to_owned()),
         },
+        Opcode::DupX1 => {
+            let len = stack.len();
+            if len < 2 || stack[len - 1].wide() || stack[len - 2].wide() {
+                return Err("pila inválida".to_owned());
+            }
+            stack.insert(len - 2, stack[len - 1]);
+        }
+        Opcode::DupX2 => {
+            let len = stack.len();
+            if len < 2 || stack[len - 1].wide() || stack[len - 2] == Ref {
+                return Err("pila inválida".to_owned());
+            }
+            if stack[len - 2].wide() {
+                stack.insert(len - 2, stack[len - 1]);
+            } else if len >= 3 && !stack[len - 3].wide() {
+                stack.insert(len - 3, stack[len - 1]);
+            } else {
+                return Err("pila inválida".to_owned());
+            }
+        }
+        Opcode::Dup2X1 => {
+            let len = stack.len();
+            let top = stack.last().copied().ok_or("pila inválida")?;
+            if top.wide() && len >= 2 && !stack[len - 2].wide() {
+                stack.insert(len - 2, top);
+            } else if top != Ref
+                && !top.wide()
+                && len >= 3
+                && !stack[len - 2].wide()
+                && stack[len - 2] != Ref
+                && !stack[len - 3].wide()
+            {
+                let pair = [stack[len - 2], top];
+                stack.splice(len - 3..len - 3, pair);
+            } else {
+                return Err("pila inválida".to_owned());
+            }
+        }
         Opcode::Dup => match stack.last() {
             Some(&kind) if !kind.wide() => stack.push(kind),
             _ => return Err("pila inválida".to_owned()),
         },
         Opcode::Dup2 => match stack.last() {
             Some(&kind) if kind.wide() => stack.push(kind),
-            Some(_) => {
+            Some(&kind) if kind != Ref => {
                 let len = stack.len();
-                if len < 2 || stack[len - 2].wide() {
+                if len < 2 || stack[len - 2].wide() || stack[len - 2] == Ref {
                     return Err("pila inválida".to_owned());
                 }
                 stack.extend_from_within(len - 2..);
             }
-            None => return Err("pila inválida".to_owned()),
+            _ => return Err("pila inválida".to_owned()),
         },
         Opcode::Swap => {
             let len = stack.len();
@@ -815,15 +1098,22 @@ fn step(
             }
         }
         Opcode::Invokespecial(member) if is_object_init(member) => pop(stack, Ref)?,
-        Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
+        Opcode::Invokespecial(member)
+        | Opcode::Invokevirtual(member)
+        | Opcode::Invokeinterface(member, _)
             if context
                 .plain
                 .classes
-                .contains_key(member.class_name.as_ref()) =>
+                .contains_key(member.class_name.as_ref())
+                || (matches!(opcode, Opcode::Invokeinterface(..))
+                    && context
+                        .plain
+                        .interfaces
+                        .contains(member.class_name.as_ref())) =>
         {
             let targets = context
                 .plain
-                .dispatch(member, matches!(opcode, Opcode::Invokevirtual(_)))
+                .dispatch(member, !matches!(opcode, Opcode::Invokespecial(_)))
                 .ok_or_else(|| "llamada de objeto que sale de las clases simples".to_owned())?;
             let mut found = targets.iter().map(|(_, target)| signatures.get(target));
             let (parameters, returned) = found
@@ -897,17 +1187,28 @@ fn step(
         }
         Opcode::AconstNull | Opcode::Aload(_) => stack.push(Ref),
         Opcode::Astore(_) => pop(stack, Ref)?,
+        Opcode::Invokedynamic(call) => {
+            let lambda = context
+                .plain
+                .lambdas
+                .get(&(class.to_owned(), call.attr_index))
+                .ok_or_else(|| opcode_name(opcode))?;
+            for &kind in lambda.captured.iter().rev() {
+                pop(stack, kind)?;
+            }
+            stack.push(Ref);
+        }
         Opcode::New(name) if context.plain.concrete.contains(name.as_ref()) => {
             stack.push(Ref);
         }
         Opcode::Checkcast(ObjectArrayType::BinaryName(name))
-            if context.plain.classes.contains_key(name.as_ref()) =>
+            if context.plain.is_reference(name.as_ref()) =>
         {
             pop(stack, Ref)?;
             stack.push(Ref);
         }
         Opcode::Instanceof(ObjectArrayType::BinaryName(name))
-            if context.plain.classes.contains_key(name.as_ref()) =>
+            if context.plain.is_reference(name.as_ref()) =>
         {
             pop(stack, Ref)?;
             stack.push(Int);
@@ -943,7 +1244,7 @@ fn array_element_plain(
 ) -> bool {
     use cafebabe::constant_pool::ObjectArrayType;
     match element {
-        ObjectArrayType::BinaryName(name) => plain.classes.contains_key(name.as_ref()),
+        ObjectArrayType::BinaryName(name) => plain.is_reference(name),
         ObjectArrayType::ArrayType(descriptor) => kind_of(descriptor, plain).is_some(),
     }
 }
@@ -1178,12 +1479,15 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
         .code
         .iter()
         .flat_map(|(_, opcode)| match opcode {
-            Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
+            Opcode::Invokespecial(member)
+            | Opcode::Invokevirtual(member)
+            | Opcode::Invokeinterface(member, _)
                 if !is_object_init(member)
-                    && plain.classes.contains_key(member.class_name.as_ref()) =>
+                    && (plain.classes.contains_key(member.class_name.as_ref())
+                        || plain.interfaces.contains(member.class_name.as_ref())) =>
             {
                 plain
-                    .dispatch(member, matches!(opcode, Opcode::Invokevirtual(_)))
+                    .dispatch(member, !matches!(opcode, Opcode::Invokespecial(_)))
                     .unwrap_or_default()
                     .into_iter()
                     .map(|(_, target)| target)
@@ -1197,6 +1501,24 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                 vec![member_key(member)]
             }
             _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// A lambda's interface method exists while its target is compiled.
+fn lambda_signatures(
+    plain: &Plain,
+    compiled: &impl Fn(&Key) -> bool,
+) -> Vec<(Key, (Vec<Kind>, Kind))> {
+    plain
+        .lambdas
+        .values()
+        .filter(|lambda| compiled(&lambda.target))
+        .map(|lambda| {
+            let parameters = std::iter::once(Kind::Ref)
+                .chain(lambda.parameters.iter().copied())
+                .collect();
+            (lambda.method.clone(), (parameters, lambda.result))
         })
         .collect()
 }
@@ -1219,6 +1541,12 @@ fn select<'a, 'bytes>(
     let graph: BTreeMap<Key, BTreeSet<Key>> = alive
         .iter()
         .map(|(key, candidate)| (key.clone(), calls(candidate, plain)))
+        .chain(plain.lambdas.values().map(|lambda| {
+            (
+                lambda.method.clone(),
+                BTreeSet::from([lambda.target.clone()]),
+            )
+        }))
         .collect();
     let reaches_itself = |start: &Key| {
         let mut seen = BTreeSet::new();
@@ -1243,7 +1571,7 @@ fn select<'a, 'bytes>(
         *rejected.entry("recursión".to_owned()).or_default() += 1;
     }
     loop {
-        let signatures: HashMap<Key, (Vec<Kind>, Kind)> = alive
+        let mut signatures: HashMap<Key, (Vec<Kind>, Kind)> = alive
             .iter()
             .map(|(key, candidate)| {
                 (
@@ -1252,6 +1580,7 @@ fn select<'a, 'bytes>(
                 )
             })
             .collect();
+        signatures.extend(lambda_signatures(plain, &|key| alive.contains_key(key)));
         let callable = initializable(classes, &|key| alive.contains_key(key));
         let context = Context {
             signatures,
@@ -1519,6 +1848,56 @@ fn compare_three_way(builder: &mut FunctionBuilder<'_>, less: Value, greater: Va
 }
 
 impl Emitter<'_> {
+    /// A lambda's interface method: the captured values, then its arguments, to the target.
+    fn lambda(
+        &mut self,
+        lambda: &Lambda,
+        id: FuncId,
+        ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
+    ) -> Result<()> {
+        let (parameters, result) = (&ids[&lambda.method].1, ids[&lambda.method].2);
+        let (target, _, target_result) = &ids[&lambda.target];
+        let mut context = self.module.make_context();
+        context.func.signature = java_signature(self.module, parameters, result);
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let target = self.module.declare_func_in_func(*target, &mut context.func);
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        let (this, rest) = params.split_first().ok_or("lambda sin receptor")?;
+        let (arguments, tail) = rest.split_at(lambda.parameters.len());
+        let (status, arena) = (tail[0], tail[1]);
+        let mut values: Vec<Value> = lambda
+            .captured
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                let offset = OBJECT_HEADER + 8 * index as i32;
+                b.ins().load(kind.ty(), MemFlagsData::new(), *this, offset)
+            })
+            .collect();
+        values.extend_from_slice(arguments);
+        if lambda.instance {
+            null_check(&mut b, status, result, values[0]);
+        }
+        values.extend([status, arena]);
+        let call = b.ins().call(target, &values);
+        let returned = b.inst_results(call).to_vec();
+        if result == Kind::Void || *target_result == Kind::Void {
+            b.ins().return_(&[]);
+        } else {
+            b.ins().return_(&returned);
+        }
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(())
+    }
+
     #[expect(clippy::too_many_lines)]
     fn method(
         &mut self,
@@ -1988,6 +2367,20 @@ impl Emitter<'_> {
                     b.ins().store(MemFlagsData::new(), id, object, 0);
                     stack.push(object);
                 }
+                Opcode::Invokedynamic(call) => {
+                    let lambda = &plain.lambdas[&(candidate.class.clone(), call.attr_index)];
+                    let layout = &plain.classes[&lambda.class];
+                    let size = b.ins().iconst(types::I64, i64::from(layout.size));
+                    let object = allocate(&mut b, arena, status, candidate.result, size);
+                    let id = b.ins().iconst(types::I64, plain.ids[&lambda.class]);
+                    b.ins().store(MemFlagsData::new(), id, object, 0);
+                    let captured = stack.split_off(stack.len() - lambda.captured.len());
+                    for (index, value) in captured.into_iter().enumerate() {
+                        let offset = OBJECT_HEADER + 8 * index as i32;
+                        b.ins().store(MemFlagsData::new(), value, object, offset);
+                    }
+                    stack.push(object);
+                }
                 Opcode::Checkcast(ObjectArrayType::BinaryName(name))
                 | Opcode::Instanceof(ObjectArrayType::BinaryName(name)) => {
                     let object = pop(&mut stack)?;
@@ -2004,7 +2397,10 @@ impl Emitter<'_> {
                         .brif(object, present, &[], done, &[null_result.into()]);
                     b.switch_to_block(present);
                     let id = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
-                    let mut member = b.ins().iconst(types::I8, 0);
+                    // Every object is an `Object`; arrays have no class id, so they match no class.
+                    let mut member = b
+                        .ins()
+                        .iconst(types::I8, i64::from(name == "java/lang/Object"));
                     for class in plain.family(name) {
                         let same = b.ins().icmp_imm_s(IntCC::Equal, id, class);
                         member = b.ins().bor(member, same);
@@ -2050,7 +2446,7 @@ impl Emitter<'_> {
                     let total = b.ins().iadd_imm_s(bytes, i64::from(ARRAY_HEADER));
                     let array = allocate(&mut b, arena, status, candidate.result, total);
                     b.ins().store(MemFlagsData::new(), count, array, 0);
-                    let tag = b.ins().iconst(types::I32, element as i64);
+                    let tag = b.ins().iconst(types::I32, element as i64 + 1);
                     b.ins().store(MemFlagsData::new(), tag, array, 4);
                     stack.push(array);
                 }
@@ -2108,7 +2504,7 @@ impl Emitter<'_> {
                             let tag = b.ins().load(types::I32, flags, array, 4);
                             let boolean =
                                 b.ins()
-                                    .icmp_imm_s(IntCC::Equal, tag, Element::Boolean as i64);
+                                    .icmp_imm_s(IntCC::Equal, tag, Element::Boolean as i64 + 1);
                             let bit = b.ins().band_imm_s(value, 1);
                             let value = b.ins().select(boolean, bit, value);
                             b.ins().istore8(flags, value, address, ARRAY_HEADER);
@@ -2187,9 +2583,11 @@ impl Emitter<'_> {
                 Opcode::Invokespecial(member) if is_object_init(member) => {
                     pop(&mut stack)?;
                 }
-                Opcode::Invokespecial(member) | Opcode::Invokevirtual(member) => {
+                Opcode::Invokespecial(member)
+                | Opcode::Invokevirtual(member)
+                | Opcode::Invokeinterface(member, _) => {
                     let targets = plain
-                        .dispatch(member, matches!(opcode, Opcode::Invokevirtual(_)))
+                        .dispatch(member, !matches!(opcode, Opcode::Invokespecial(_)))
                         .ok_or("despacho")?;
                     let (_, parameters, returned) = &ids[&targets[0].1];
                     let returned = *returned;
@@ -2268,6 +2666,28 @@ impl Emitter<'_> {
                 Opcode::Swap => {
                     let len = stack.len();
                     stack.swap(len - 1, len - 2);
+                }
+                Opcode::DupX1 => {
+                    let len = stack.len();
+                    stack.insert(len - 2, stack[len - 1]);
+                }
+                Opcode::DupX2 => {
+                    let len = stack.len();
+                    let under = if b.func.dfg.value_type(stack[len - 2]).bits() == 64 {
+                        2
+                    } else {
+                        3
+                    };
+                    stack.insert(len - under, stack[len - 1]);
+                }
+                Opcode::Dup2X1 => {
+                    let len = stack.len();
+                    if b.func.dfg.value_type(stack[len - 1]).bits() == 64 {
+                        stack.insert(len - 2, stack[len - 1]);
+                    } else {
+                        let pair = [stack[len - 2], stack[len - 1]];
+                        stack.splice(len - 3..len - 3, pair);
+                    }
                 }
                 Opcode::Ireturn | Opcode::Lreturn | Opcode::Freturn | Opcode::Dreturn => {
                     let value = pop(&mut stack)?;
@@ -2713,6 +3133,17 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
             (id, candidate.parameters.clone(), candidate.result),
         );
     }
+    let compiled: BTreeSet<Key> = ids.keys().cloned().collect();
+    for (method, (parameters, result)) in lambda_signatures(&plain, &|key| compiled.contains(key)) {
+        let signature = java_signature(emitter.module, &parameters, result);
+        let id = emitter.module.declare_anonymous_function(&signature)?;
+        ids.insert(method, (id, parameters, result));
+    }
+    for lambda in plain.lambdas.values() {
+        if let Some(&(id, ..)) = ids.get(&lambda.method) {
+            emitter.lambda(lambda, id, &ids)?;
+        }
+    }
     for (candidate, stacks) in &selected {
         let (id, ..) = ids[&key(candidate)];
         emitter.method(candidate, stacks, &ids, &plain, &statics, id)?;
@@ -2823,6 +3254,12 @@ mod tests {
         assert_eq!(call("kinds", &[1]), (0, 1 + 2 + 8));
         assert_eq!(call("kinds", &[2]), (0, 4 + 8));
         assert_eq!(call("width", &[2]).0, 7, "ClassCastException");
+        // A capturing lambda behind the JAR's interface, one capturing `this`, and a JDK
+        // `Consumer` that calls another lambda.
+        assert_eq!(call("ops", &[6, 5, 2]), (0, 3));
+        assert_eq!(call("ops", &[4, 5, 2]), (0, 1007));
+        assert_eq!(call("counted", &[3]), (0, 9));
+        assert_eq!(call("fill", &[1]), (0, 140));
     }
 
     #[test]
