@@ -3,6 +3,7 @@ use super::carvers::{BuiltinCarver, FabricCarver};
 use super::damage_types::FabricDamageType;
 use super::density::{NoiseRegistry, is_builtin_noise_settings, resource_id};
 use super::dialogs::FabricDialog;
+use super::enchantments::FabricEnchantment;
 use super::features::{
     FabricConfiguredFeature, FeatureDefinition, FeaturePredicate, PlacedDefinition, bounds,
     deserialize_int_provider,
@@ -972,6 +973,8 @@ pub struct FabricWorldgen {
     pub timeline_tags: Vec<TagDefinition>,
     pub damage_types: BTreeMap<String, FabricDamageType>,
     pub damage_type_tags: Vec<TagDefinition>,
+    pub enchantments: BTreeMap<String, FabricEnchantment>,
+    pub enchantment_tags: Vec<TagDefinition>,
     pub dialogs: BTreeMap<String, FabricDialog>,
     pub trim_patterns: BTreeMap<String, Value>,
     /// WorldPortal configs from `worldportal/portal/`, keyed `<namespace>:<path>` like the mod.
@@ -1382,6 +1385,8 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "tags/timeline/").is_some()
         || worldgen_resource_name(name, "damage_type/").is_some()
         || worldgen_resource_name(name, "tags/damage_type/").is_some()
+        || worldgen_resource_name(name, "enchantment/").is_some()
+        || worldgen_resource_name(name, "tags/enchantment/").is_some()
         || worldgen_resource_name(name, "dialog/").is_some()
         || worldgen_resource_name(name, "trim_pattern/").is_some()
         || worldgen_resource_name(name, "filament/block/").is_some()
@@ -1762,6 +1767,15 @@ pub(crate) fn read_fabric_worldgen(
                 .insert(format!("{namespace}:{key}"), pattern);
             continue;
         }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "enchantment/") {
+            let enchantment =
+                FabricEnchantment::parse(namespace, &read_resource(archive, &physical)?)
+                    .map_err(|error| format!("{physical}: {error}"))?;
+            result
+                .enchantments
+                .insert(format!("{namespace}:{key}"), enchantment);
+            continue;
+        }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "damage_type/") {
             let damage = FabricDamageType::parse(namespace, &read_resource(archive, &physical)?)
                 .map_err(|error| format!("{physical}: {error}"))?;
@@ -1945,6 +1959,11 @@ pub(crate) fn read_fabric_worldgen(
                 worldgen_resource_name(&name, "tags/damage_type/"),
                 "tipos de daño",
                 &mut result.damage_type_tags,
+            ),
+            (
+                worldgen_resource_name(&name, "tags/enchantment/"),
+                "encantamientos",
+                &mut result.enchantment_tags,
             ),
         ] {
             if let Some((namespace, name)) = tag_name {

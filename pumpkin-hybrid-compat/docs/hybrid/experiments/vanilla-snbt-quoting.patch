@@ -1,0 +1,71 @@
+diff --git a/crates/pumpkin-core/src/command/commands/data.rs b/crates/pumpkin-core/src/command/commands/data.rs
+--- a/crates/pumpkin-core/src/command/commands/data.rs
++++ b/crates/pumpkin-core/src/command/commands/data.rs
+@@ -159,6 +159,47 @@ fn java_hash_map_order(keys: &mut [&Box<str>]) {
+ }
+
+ #[must_use]
++/// Vanilla `StringTag.quoteAndEscape`: the quote not used inside the text, with escapes.
++fn quote_and_escape(input: &str) -> String {
++    let mut quote = None;
++    let mut body = String::with_capacity(input.len() + 2);
++    for c in input.chars() {
++        match c {
++            '\\' => body.push_str("\\\\"),
++            '"' | '\'' => {
++                let chosen = *quote.get_or_insert(if c == '"' { '\'' } else { '"' });
++                if chosen == c {
++                    body.push('\\');
++                }
++                body.push(c);
++            }
++            // `SnbtGrammar.escapeControlCharacters`.
++            '\u{8}' => body.push_str("\\b"),
++            '\t' => body.push_str("\\t"),
++            '\n' => body.push_str("\\n"),
++            '\u{c}' => body.push_str("\\f"),
++            '\r' => body.push_str("\\r"),
++            c if (c as u32) < 0x20 => body.push_str(&format!("\\x{:02X}", c as u32)),
++            c => body.push(c),
++        }
++    }
++    let quote = quote.unwrap_or('"');
++    format!("{quote}{body}{quote}")
++}
++
++/// Vanilla `TextComponentTagVisitor.handleEscapePretty`: plain keys stay bare.
++fn pretty_key(key: &str) -> std::borrow::Cow<'_, str> {
++    if !key.is_empty()
++        && key
++            .bytes()
++            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'+' | b'-'))
++    {
++        std::borrow::Cow::Borrowed(key)
++    } else {
++        std::borrow::Cow::Owned(quote_and_escape(key))
++    }
++}
++
+ pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
+     let folded = TextComponent::text("<...>").color_named(NamedColor::Gray);
+     match tag {
+@@ -202,8 +243,7 @@ pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
+             content.add_child(TextComponent::text("]"))
+         }
+         NbtTag::String(value) => {
+-            let escaped = value.replace('"', "\\\"");
+-            TextComponent::text(format!("\"{escaped}\"")).color_named(NamedColor::Green)
++            TextComponent::text(quote_and_escape(value)).color_named(NamedColor::Green)
+         }
+         NbtTag::List(value) => {
+             let mut content = TextComponent::text("[");
+@@ -226,7 +266,8 @@ pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
+                 let tag = &value.child_tags[key];
+                 content = content
+                     .add_child(
+-                        TextComponent::text(format!("{key}: ")).color_named(NamedColor::Aqua),
++                        TextComponent::text(format!("{}: ", pretty_key(key)))
++                            .color_named(NamedColor::Aqua),
+                     )
+                     .add_child(snbt_colorful_display(tag, 0));
+                 if index < value.child_tags.len() - 1 {

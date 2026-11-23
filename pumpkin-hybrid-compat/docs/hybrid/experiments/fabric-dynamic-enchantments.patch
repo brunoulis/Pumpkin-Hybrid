@@ -1,0 +1,840 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs b/crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs
+--- a/crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs
++++ b/crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs
+@@ -173,6 +173,14 @@ impl DynamicRegistryManager {
+                             .unwrap_or(usize::MAX)
+                     });
+                 }
++                if reg_id == "minecraft:enchantment" {
++                    // Installed JAR enchantments keep the wire IDs of `Enchantment::id`.
++                    let vanilla_count = existing.entries.len();
++                    merged[vanilla_count..].sort_by_key(|entry| {
++                        pumpkin_data::Enchantment::from_name(&entry.entry_id)
++                            .map_or(usize::MAX, |enchantment| usize::from(enchantment.id))
++                    });
++                }
+                 *existing = DynamicRegistry::new(reg_id.clone(), merged);
+             } else {
+                 let mut entries: Vec<RegistryEntryData> = custom_entries
+@@ -291,6 +299,25 @@ impl DynamicRegistryManager {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn vanilla_enchantment_wire_ids_match_the_enchantment_ids() {
++        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
++        let registry = "minecraft:enchantment";
++        let entries = manager.get_registry_entries(registry);
++        assert_eq!(entries.len(), pumpkin_data::Enchantment::ALL.len());
++        for entry in entries {
++            assert_eq!(
++                manager
++                    .get_raw_id(registry, &entry.entry_id)
++                    .map(|id| id as usize),
++                pumpkin_data::Enchantment::from_name(&entry.entry_id)
++                    .map(|enchantment| usize::from(enchantment.id)),
++                "{}",
++                entry.entry_id
++            );
++        }
++    }
++
+     #[test]
+     fn jar_trim_ids_stay_aligned_with_the_client_registry_on_reload() {
+         use pumpkin_protocol::codec::data_component::{install_trim_patterns, trim_pattern_id};
+diff --git a/crates/pumpkin-core/src/enchantment/helper.rs b/crates/pumpkin-core/src/enchantment/helper.rs
+--- a/crates/pumpkin-core/src/enchantment/helper.rs
++++ b/crates/pumpkin-core/src/enchantment/helper.rs
+@@ -407,7 +407,14 @@ impl EnchantmentHelper {
+         let mut damage = base_damage as f32;
+         Self::run_iteration_on_item(weapon, |enchantment, level| {
+             for effect in enchantment.effects.damage {
+-                if Self::requirements_match(effect.requirements, params, level) {
++                let dynamic_match = effect.dynamic_requirements.is_none_or(|requirements| {
++                    let params = LootContextParameters {
++                        enchantment_level: Some(level),
++                        ..params.clone()
++                    };
++                    crate::world::loot::test_dynamic_loot_condition(requirements, &params)
++                });
++                if dynamic_match && Self::requirements_match(effect.requirements, params, level) {
+                     damage = effect.effect.process(level, damage);
+                 }
+             }
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -562,15 +562,9 @@ impl Generator<'_, '_> {
+             !only_compatible || item == &Item::BOOK || enchantment.can_enchant(item)
+         };
+         let selected = match options {
+-            Some(LootEnchantmentOptions::Tag(tag)) => get_tag_ids(RegistryKey::Enchantment, tag)
+-                .and_then(|ids| {
+-                    choose_enchantment(
+-                        &mut self.rng,
+-                        ids.iter()
+-                            .filter_map(|&id| u8::try_from(id).ok().and_then(Enchantment::from_id))
+-                            .filter(compatible),
+-                    )
+-                }),
++            Some(LootEnchantmentOptions::Tag(tag)) => enchantment_tag(tag).and_then(|members| {
++                choose_enchantment(&mut self.rng, members.into_iter().filter(compatible))
++            }),
+             Some(LootEnchantmentOptions::Enchantments(ids)) => choose_enchantment(
+                 &mut self.rng,
+                 ids.iter()
+@@ -579,7 +573,7 @@ impl Generator<'_, '_> {
+             ),
+             None => choose_enchantment(
+                 &mut self.rng,
+-                Enchantment::ALL.iter().copied().filter(compatible),
++                Enchantment::all_with_dynamic().filter(compatible),
+             ),
+         };
+         let Some(enchantment) = selected else {
+@@ -625,18 +619,12 @@ impl Generator<'_, '_> {
+             // Java `Math.round(float)`.
+             cost = ((cost as f32 + cost as f32 * span + 0.5).floor() as i32).max(1);
+             let source: Vec<&'static Enchantment> = match options {
+-                Some(LootEnchantmentOptions::Tag(tag)) => {
+-                    get_tag_ids(RegistryKey::Enchantment, tag)
+-                        .unwrap_or_default()
+-                        .iter()
+-                        .filter_map(|&id| u8::try_from(id).ok().and_then(Enchantment::from_id))
+-                        .collect()
+-                }
++                Some(LootEnchantmentOptions::Tag(tag)) => enchantment_tag(tag).unwrap_or_default(),
+                 Some(LootEnchantmentOptions::Enchantments(ids)) => ids
+                     .iter()
+                     .filter_map(|id| Enchantment::from_name(id))
+                     .collect(),
+-                None => Enchantment::ALL.to_vec(),
++                None => Enchantment::all_with_dynamic().collect(),
+             };
+             let book = item == &Item::BOOK;
+             let mut available: Vec<(&'static Enchantment, i32)> = source
+@@ -929,6 +917,27 @@ impl Generator<'_, '_> {
+     }
+ }
+
++/// The members of an enchantment tag: its vanilla entries in order, then those datapacks added.
++// shortcut: datapack additions come in id order, not tag file order; only differs when a pack adds several to one tag.
++fn enchantment_tag(tag: &str) -> Option<Vec<&'static Enchantment>> {
++    let vanilla = get_tag_ids(RegistryKey::Enchantment, tag);
++    let added = pumpkin_data::dynamic_tag::with_ids(RegistryKey::Enchantment, tag, <[u16]>::to_vec);
++    if vanilla.is_none() && added.is_none() {
++        return None;
++    }
++    let mut ids: Vec<u16> = vanilla.unwrap_or_default().to_vec();
++    for id in added.unwrap_or_default() {
++        if !ids.contains(&id) {
++            ids.push(id);
++        }
++    }
++    Some(
++        ids.into_iter()
++            .filter_map(|id| u8::try_from(id).ok().and_then(Enchantment::from_id))
++            .collect(),
++    )
++}
++
+ /// Vanilla `ItemStack.enchant`: keeps the higher level, in stored enchantments for books.
+ fn upgrade_enchantment(template: &mut ItemStack, enchantment: &'static Enchantment, level: i32) {
+     if template.item == &Item::ENCHANTED_BOOK {
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1089,3 +1089,69 @@ async fn damage_enchantments_follow_their_vanilla_requirements() {
+     assert!((damage(&EntityType::ZOMBIE) - 19.5).abs() < 1.0e-6);
+     assert!((damage(&EntityType::CHICKEN) - 7.0).abs() < 1.0e-6);
+ }
++
++#[tokio::test]
++async fn datapack_damage_enchantments_check_their_parsed_requirements() {
++    use crate::enchantment::EnchantmentHelper;
++    use pumpkin_data::Enchantment;
++    use pumpkin_data::enchantment::{
++        AttributeModifierSlot, ConditionalEffect, Cost, EnchantmentEffects, EnchantmentValueEffect,
++        LevelBasedValue,
++    };
++    let requirements = pumpkin_util::loot_table::parser::parse_condition(&serde_json::json!({
++        "type": "minecraft:entity_properties", "entity": "this",
++        "predicate": {"minecraft:entity_type": "#minecraft:undead"}
++    }))
++    .unwrap();
++    let damage: &'static [ConditionalEffect<EnchantmentValueEffect>] =
++        Box::leak(Box::new([ConditionalEffect {
++            effect: EnchantmentValueEffect::Add(LevelBasedValue::Linear {
++                base: 1.5,
++                per_level_above_first: 1.5,
++            }),
++            requirements: None,
++            dynamic_requirements: Some(Box::leak(Box::new(requirements))),
++        }]));
++    Enchantment::install_dynamic(vec![Enchantment {
++        id: 0,
++        name: "example:keen",
++        registry_key: "example:keen",
++        description: "enchantment.example.keen",
++        anvil_cost: 2,
++        supported_items: &pumpkin_data::tag::Item::MINECRAFT_ENCHANTABLE_SHARP_WEAPON,
++        primary_items: None,
++        exclusive_set: None,
++        max_level: 3,
++        slots: &[AttributeModifierSlot::MainHand],
++        weight: 2,
++        min_cost: Cost {
++            base: 1,
++            per_level_above_first: 10,
++        },
++        max_cost: Cost {
++            base: 21,
++            per_level_above_first: 10,
++        },
++        effects: EnchantmentEffects {
++            damage,
++            ..EnchantmentEffects::EMPTY
++        },
++    }])
++    .unwrap();
++    let folder = tempfile::tempdir().unwrap();
++    let world = world(&folder);
++    let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
++    sword.enchant(Enchantment::from_name("example:keen").unwrap(), 2);
++    let damage = |entity_type| {
++        let target = Entity::new(world.clone(), Vector3::default(), entity_type);
++        let params = LootContextParameters {
++            world: Some(&world),
++            this_entity: Some(&target),
++            ..Default::default()
++        };
++        EnchantmentHelper::modify_damage_in_context(&sword, 6.0, &params)
++    };
++    // Keen II adds 3 to undead targets only.
++    assert!((damage(&EntityType::ZOMBIE) - 9.0).abs() < 1.0e-6);
++    assert!((damage(&EntityType::CHICKEN) - 6.0).abs() < 1.0e-6);
++}
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -357,6 +357,23 @@ pub(crate) fn test_loot_condition(
+     check_condition(condition, has_silk_touch, has_shears, params, &mut rng)
+ }
+
++/// Evaluates a runtime-parsed condition, such as a datapack enchantment requirement.
++pub(crate) fn test_dynamic_loot_condition(
++    condition: &DynamicLootCondition,
++    params: &LootContextParameters<'_>,
++) -> bool {
++    let has_silk_touch = params
++        .tool
++        .as_ref()
++        .is_some_and(|tool| tool.get_enchantment_level(&pumpkin_data::Enchantment::SILK_TOUCH) > 0);
++    let has_shears = params
++        .tool
++        .as_ref()
++        .is_some_and(|tool| tool.item.id == pumpkin_data::item::Item::SHEARS.id);
++    let mut rng = Xoroshiro::from_seed(rand::random());
++    check_dynamic_condition(condition, has_silk_touch, has_shears, params, &mut rng)
++}
++
+ fn apply_bonus_formula(
+     base_count: i32,
+     bonus: LootBonusFormula,
+diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
+--- a/crates/pumpkin-data/src/dynamic_tag.rs
++++ b/crates/pumpkin-data/src/dynamic_tag.rs
+@@ -90,15 +90,20 @@ fn resolve(registry: RegistryKey, location: &str) -> Option<u16> {
+         RegistryKey::EntityType => {
+             crate::entity_type::EntityType::from_name(location).map(|entity_type| entity_type.id)
+         }
++        #[cfg(feature = "enchantment")]
++        RegistryKey::Enchantment => {
++            crate::Enchantment::from_name(location).map(|enchantment| u16::from(enchantment.id))
++        }
+         _ => None,
+     }
+ }
+
+ /// Whether tags of this registry are resolved to ids and published.
+-const INDEXED_REGISTRIES: [RegistryKey; 3] = [
++const INDEXED_REGISTRIES: [RegistryKey; 4] = [
+     RegistryKey::Item,
+     RegistryKey::Block,
+     RegistryKey::EntityType,
++    RegistryKey::Enchantment,
+ ];
+
+ fn publish(overlay: &Overlay) {
+diff --git a/crates/pumpkin-data/src/generated/enchantment.rs b/crates/pumpkin-data/src/generated/enchantment.rs
+--- a/crates/pumpkin-data/src/generated/enchantment.rs
++++ b/crates/pumpkin-data/src/generated/enchantment.rs
+@@ -214,6 +214,8 @@ pub struct TargetedConditionalEffect<T> {
+ pub struct ConditionalEffect<T> {
+     pub effect: T,
+     pub requirements: Option<LootCondition>,
++    #[doc = r" Requirements of datapack enchantments, parsed at runtime."]
++    pub dynamic_requirements: Option<&'static pumpkin_util::loot_table::DynamicLootCondition>,
+ }
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum ReplaceDiskPredicate {
+@@ -482,6 +484,38 @@ pub struct EnchantmentEffects {
+     pub prevent_armor_change: bool,
+     pub prevent_equipment_drop: bool,
+ }
++static DYNAMIC_ENCHANTMENTS: std::sync::OnceLock<Vec<&'static Enchantment>> =
++    std::sync::OnceLock::new();
++impl EnchantmentEffects {
++    #[doc = r" No effects, the base for enchantments built at runtime."]
++    pub const EMPTY: Self = Self {
++        projectile_spawned: &[],
++        post_attack: &[],
++        projectile_count: &[],
++        projectile_spread: &[],
++        projectile_piercing: &[],
++        ammo_use: &[],
++        damage: &[],
++        knockback: &[],
++        armor_effectiveness: &[],
++        damage_protection: &[],
++        hit_block: &[],
++        item_damage: &[],
++        equipment_drops: &[],
++        fishing_time_reduction: &[],
++        fishing_luck_bonus: &[],
++        block_experience: &[],
++        mob_experience: &[],
++        repair_with_xp: &[],
++        smash_damage_per_fallen_block: &[],
++        trident_return_acceleration: &[],
++        trident_spin_attack_strength: None,
++        crossbow_charge_time: None,
++        location_changed: &[],
++        prevent_armor_change: false,
++        prevent_equipment_drop: false,
++    };
++}
+ pub struct Enchantment {
+     pub id: u8,
+     pub name: &'static str,
+@@ -700,6 +734,7 @@ impl Enchantment {
+                     target: LootEntityTarget::This,
+                     predicate: &LOOT_PREDICATE_2,
+                 }),
++                dynamic_requirements: None,
+             }],
+             knockback: &[],
+             armor_effectiveness: &[],
+@@ -805,6 +840,7 @@ impl Enchantment {
+                     per_level_above_first: 2f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             hit_block: &[],
+             item_damage: &[],
+@@ -858,6 +894,7 @@ impl Enchantment {
+                     per_level_above_first: -0.15f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             damage_protection: &[],
+             hit_block: &[],
+@@ -945,6 +982,7 @@ impl Enchantment {
+                     },
+                 ]),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             item_damage: &[],
+             equipment_drops: &[],
+@@ -1007,6 +1045,7 @@ impl Enchantment {
+                     per_level_above_first: 0.5f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             trident_return_acceleration: &[],
+             trident_spin_attack_strength: None,
+@@ -1148,6 +1187,7 @@ impl Enchantment {
+                     per_level_above_first: 3f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             hit_block: &[],
+             item_damage: &[],
+@@ -1260,6 +1300,7 @@ impl Enchantment {
+                     per_level_above_first: 2f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             hit_block: &[],
+             item_damage: &[],
+@@ -1304,6 +1345,7 @@ impl Enchantment {
+                     duration: LevelBasedValue::Constant(100f32),
+                 },
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             post_attack: &[],
+             projectile_count: &[],
+@@ -1455,6 +1497,7 @@ impl Enchantment {
+                     trigger_game_event: Some(crate::game_event::GameEvent::BlockPlace),
+                 },
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
+@@ -1496,6 +1539,7 @@ impl Enchantment {
+                     target: LootEntityTarget::This,
+                     predicate: &LOOT_PREDICATE_6,
+                 }),
++                dynamic_requirements: None,
+             }],
+             knockback: &[],
+             armor_effectiveness: &[],
+@@ -1546,6 +1590,7 @@ impl Enchantment {
+             ammo_use: &[ConditionalEffect {
+                 effect: EnchantmentValueEffect::Set(LevelBasedValue::Constant(0f32)),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             damage: &[],
+             knockback: &[],
+@@ -1602,6 +1647,7 @@ impl Enchantment {
+                     per_level_above_first: 1f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             armor_effectiveness: &[],
+             damage_protection: &[],
+@@ -1727,6 +1773,7 @@ impl Enchantment {
+                     per_level_above_first: 1f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             trident_spin_attack_strength: None,
+             crossbow_charge_time: None,
+@@ -1776,6 +1823,7 @@ impl Enchantment {
+                     per_level_above_first: 1f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             block_experience: &[],
+             mob_experience: &[],
+@@ -1877,6 +1925,7 @@ impl Enchantment {
+                     per_level_above_first: 5f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             fishing_luck_bonus: &[],
+             block_experience: &[],
+@@ -1932,6 +1981,7 @@ impl Enchantment {
+             repair_with_xp: &[ConditionalEffect {
+                 effect: EnchantmentValueEffect::Multiply(LevelBasedValue::Constant(2f32)),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             smash_damage_per_fallen_block: &[],
+             trident_return_acceleration: &[],
+@@ -1971,6 +2021,7 @@ impl Enchantment {
+                     per_level_above_first: 2f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             projectile_spread: &[ConditionalEffect {
+                 effect: EnchantmentValueEffect::Add(LevelBasedValue::Linear {
+@@ -1978,6 +2029,7 @@ impl Enchantment {
+                     per_level_above_first: 10f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             projectile_piercing: &[],
+             ammo_use: &[],
+@@ -2033,6 +2085,7 @@ impl Enchantment {
+                     per_level_above_first: 1f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             ammo_use: &[],
+             damage: &[],
+@@ -2092,6 +2145,7 @@ impl Enchantment {
+                     target: LootEntityTarget::DirectAttacker,
+                     predicate: &LOOT_PREDICATE_8,
+                 }),
++                dynamic_requirements: None,
+             }],
+             knockback: &[],
+             armor_effectiveness: &[],
+@@ -2149,6 +2203,7 @@ impl Enchantment {
+                     per_level_above_first: 2f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             hit_block: &[],
+             item_damage: &[],
+@@ -2203,6 +2258,7 @@ impl Enchantment {
+                     per_level_above_first: 1f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             hit_block: &[],
+             item_damage: &[],
+@@ -2255,6 +2311,7 @@ impl Enchantment {
+                     per_level_above_first: 1f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             armor_effectiveness: &[],
+             damage_protection: &[],
+@@ -2463,6 +2520,7 @@ impl Enchantment {
+                     per_level_above_first: 0.5f32,
+                 }),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             knockback: &[],
+             armor_effectiveness: &[],
+@@ -2523,6 +2581,7 @@ impl Enchantment {
+             block_experience: &[ConditionalEffect {
+                 effect: EnchantmentValueEffect::Set(LevelBasedValue::Constant(0f32)),
+                 requirements: None,
++                dynamic_requirements: None,
+             }],
+             mob_experience: &[],
+             repair_with_xp: &[],
+@@ -2571,6 +2630,7 @@ impl Enchantment {
+                     target: LootEntityTarget::This,
+                     predicate: &LOOT_PREDICATE_9,
+                 }),
++                dynamic_requirements: None,
+             }],
+             knockback: &[],
+             armor_effectiveness: &[],
+@@ -2642,12 +2702,14 @@ impl Enchantment {
+                         EnchantmentEntityEffect::Other,
+                     ]),
+                     requirements: None,
++                    dynamic_requirements: None,
+                 },
+                 ConditionalEffect {
+                     effect: EnchantmentEntityEffect::ChangeItemDamage {
+                         amount: LevelBasedValue::Constant(1f32),
+                     },
+                     requirements: None,
++                    dynamic_requirements: None,
+                 },
+             ],
+             prevent_armor_change: false,
+@@ -2860,6 +2922,7 @@ impl Enchantment {
+                         },
+                     }),
+                     requirements: None,
++                    dynamic_requirements: None,
+                 },
+                 ConditionalEffect {
+                     effect: EnchantmentValueEffect::RemoveBinomial(LevelBasedValue::Fraction {
+@@ -2873,6 +2936,7 @@ impl Enchantment {
+                         },
+                     }),
+                     requirements: None,
++                    dynamic_requirements: None,
+                 },
+             ],
+             equipment_drops: &[],
+@@ -3063,7 +3127,10 @@ impl Enchantment {
+             "minecraft:unbreaking" | "unbreaking" => Some(&Self::UNBREAKING),
+             "minecraft:vanishing_curse" | "vanishing_curse" => Some(&Self::VANISHING_CURSE),
+             "minecraft:wind_burst" | "wind_burst" => Some(&Self::WIND_BURST),
+-            _ => None,
++            _ => Self::dynamic_entries()
++                .iter()
++                .copied()
++                .find(|entry| entry.name == name),
+         }
+     }
+     pub fn from_id(id: u8) -> Option<&'static Self> {
+@@ -3111,9 +3178,43 @@ impl Enchantment {
+             40u8 => Some(&Self::UNBREAKING),
+             41u8 => Some(&Self::VANISHING_CURSE),
+             42u8 => Some(&Self::WIND_BURST),
+-            _ => None,
++            _ => Self::dynamic_entries()
++                .get(usize::from(id).checked_sub(Self::ALL.len())?)
++                .copied(),
+         }
+     }
++    #[doc = r" Datapack enchantments, with registry ids right after the vanilla ones."]
++    #[must_use]
++    pub fn dynamic_entries() -> &'static [&'static Self] {
++        DYNAMIC_ENCHANTMENTS.get().map_or(&[], Vec::as_slice)
++    }
++    #[doc = r" Every enchantment in registry order: vanilla, then the datapack ones."]
++    pub fn all_with_dynamic() -> impl Iterator<Item = &'static Self> + Clone {
++        Self::ALL
++            .iter()
++            .copied()
++            .chain(Self::dynamic_entries().iter().copied())
++    }
++    #[doc = r" Installs datapack enchantments once, before any world loads. Their `id` is"]
++    #[doc = r" assigned here from their position, after the vanilla registry."]
++    pub fn install_dynamic(entries: Vec<Self>) -> Result<(), &'static str> {
++        let mut installed = Vec::with_capacity(entries.len());
++        for (index, mut entry) in entries.into_iter().enumerate() {
++            if Self::from_name(entry.name).is_some()
++                || installed
++                    .iter()
++                    .any(|other: &&Self| other.name == entry.name)
++            {
++                return Err("duplicate enchantment");
++            }
++            entry.id =
++                u8::try_from(Self::ALL.len() + index).map_err(|_| "too many enchantments")?;
++            installed.push(&*Box::leak(Box::new(entry)));
++        }
++        DYNAMIC_ENCHANTMENTS
++            .set(installed)
++            .map_err(|_| "dynamic enchantments already installed")
++    }
+     pub fn can_enchant(&self, item: &'static Item) -> bool {
+         self.supported_items.1.contains(&item.id)
+     }
+@@ -3125,16 +3226,24 @@ impl Enchantment {
+         }
+     }
+     pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
++        let excludes = |tag: &crate::tag::Tag, id: u8| {
++            tag.1.contains(&u16::from(id))
++                || crate::dynamic_tag::contains_id(
++                    crate::tag::RegistryKey::Enchantment,
++                    tag.2,
++                    u16::from(id),
++                ) == Some(true)
++        };
+         if self == other {
+             return false;
+         }
+         if let Some(tag) = self.exclusive_set
+-            && tag.1.contains(&(other.id as u16))
++            && excludes(tag, other.id)
+         {
+             return false;
+         }
+         if let Some(tag) = other.exclusive_set
+-            && tag.1.contains(&(self.id as u16))
++            && excludes(tag, self.id)
+         {
+             return false;
+         }
+diff --git a/after/crates/pumpkin-data/tests/dynamic_enchantments.rs b/crates/pumpkin-data/tests/dynamic_enchantments.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/tests/dynamic_enchantments.rs
+@@ -0,0 +1,46 @@
++//! Datapack enchantments get registry ids after vanilla and take part in enchantment tags.
++use pumpkin_data::enchantment::{AttributeModifierSlot, Cost, Enchantment, EnchantmentEffects};
++use pumpkin_data::tag::{Item as ItemTag, RegistryKey};
++
++#[test]
++fn dynamic_enchantments_follow_vanilla_ids_and_tags() {
++    let keen = Enchantment {
++        id: 0,
++        name: "example:keen",
++        registry_key: "example:keen",
++        description: "enchantment.example.keen",
++        anvil_cost: 1,
++        supported_items: &ItemTag::MINECRAFT_ENCHANTABLE_SHARP_WEAPON,
++        primary_items: None,
++        exclusive_set: None,
++        max_level: 3,
++        slots: &[AttributeModifierSlot::MainHand],
++        weight: 2,
++        min_cost: Cost {
++            base: 1,
++            per_level_above_first: 10,
++        },
++        max_cost: Cost {
++            base: 21,
++            per_level_above_first: 10,
++        },
++        effects: EnchantmentEffects::EMPTY,
++    };
++    Enchantment::install_dynamic(vec![keen]).unwrap();
++    let keen = Enchantment::from_name("example:keen").unwrap();
++    assert_eq!(usize::from(keen.id), Enchantment::ALL.len());
++    assert!(Enchantment::from_id(keen.id) == Some(keen));
++    assert!(Enchantment::all_with_dynamic().last() == Some(keen));
++    assert!(Enchantment::from_name("keen").is_none());
++
++    // Sharpness's exclusive set names keen only through a runtime tag addition.
++    assert!(Enchantment::SHARPNESS.are_compatible(keen));
++    pumpkin_data::dynamic_tag::register_tag(
++        RegistryKey::Enchantment,
++        "minecraft:exclusive_set/damage",
++        ["example:keen".to_owned()],
++    );
++    assert!(!Enchantment::SHARPNESS.are_compatible(keen));
++    assert!(Enchantment::UNBREAKING.are_compatible(keen));
++    assert!(Enchantment::install_dynamic(Vec::new()).is_err());
++}
+diff --git a/tools/pumpkin-codegen/src/enchantments.rs b/tools/pumpkin-codegen/src/enchantments.rs
+--- a/tools/pumpkin-codegen/src/enchantments.rs
++++ b/tools/pumpkin-codegen/src/enchantments.rs
+@@ -767,7 +767,7 @@ fn parse_conditional_entity_effects(
+                         || quote! { None },
+                         |generator| parse_requirements(item, generator),
+                     );
+-                    quote! { ConditionalEffect { effect: #eff_tokens, requirements: #requirements } }
++                    quote! { ConditionalEffect { effect: #eff_tokens, requirements: #requirements, dynamic_requirements: None } }
+                 })
+                 .collect()
+         })
+@@ -850,7 +850,7 @@ fn parse_conditional_value_effects(
+                         || quote! { None },
+                         |generator| parse_requirements(item, generator),
+                     );
+-                    quote! { ConditionalEffect { effect: #eff_tokens, requirements: #requirements } }
++                    quote! { ConditionalEffect { effect: #eff_tokens, requirements: #requirements, dynamic_requirements: None } }
+                 })
+                 .collect()
+         })
+@@ -1382,6 +1382,8 @@ pub fn build() -> TokenStream {
+         pub struct ConditionalEffect<T> {
+             pub effect: T,
+             pub requirements: Option<LootCondition>,
++            /// Requirements of datapack enchantments, parsed at runtime.
++            pub dynamic_requirements: Option<&'static pumpkin_util::loot_table::DynamicLootCondition>,
+         }
+
+         #[derive(Clone, Debug, PartialEq)]
+@@ -1671,6 +1673,40 @@ pub fn build() -> TokenStream {
+             pub prevent_equipment_drop: bool,
+         }
+
++        static DYNAMIC_ENCHANTMENTS: std::sync::OnceLock<Vec<&'static Enchantment>> =
++            std::sync::OnceLock::new();
++
++        impl EnchantmentEffects {
++            /// No effects, the base for enchantments built at runtime.
++            pub const EMPTY: Self = Self {
++                projectile_spawned: &[],
++                post_attack: &[],
++                projectile_count: &[],
++                projectile_spread: &[],
++                projectile_piercing: &[],
++                ammo_use: &[],
++                damage: &[],
++                knockback: &[],
++                armor_effectiveness: &[],
++                damage_protection: &[],
++                hit_block: &[],
++                item_damage: &[],
++                equipment_drops: &[],
++                fishing_time_reduction: &[],
++                fishing_luck_bonus: &[],
++                block_experience: &[],
++                mob_experience: &[],
++                repair_with_xp: &[],
++                smash_damage_per_fallen_block: &[],
++                trident_return_acceleration: &[],
++                trident_spin_attack_strength: None,
++                crossbow_charge_time: None,
++                location_changed: &[],
++                prevent_armor_change: false,
++                prevent_equipment_drop: false,
++            };
++        }
++
+         pub struct Enchantment {
+             pub id: u8,
+             pub name: &'static str,
+@@ -1751,16 +1787,48 @@ pub fn build() -> TokenStream {
+             pub fn from_name(name: &str) -> Option<&'static Self> {
+                 match name {
+                     #name_to_type
+-                    _ => None
++                    _ => Self::dynamic_entries().iter().copied().find(|entry| entry.name == name),
+                 }
+             }
+             pub fn from_id(id: u8) -> Option<&'static Self> {
+                 match id {
+                     #id_to_type
+-                    _ => None
++                    _ => Self::dynamic_entries()
++                        .get(usize::from(id).checked_sub(Self::ALL.len())?)
++                        .copied(),
+                 }
+             }
+
++            /// Datapack enchantments, with registry ids right after the vanilla ones.
++            #[must_use]
++            pub fn dynamic_entries() -> &'static [&'static Self] {
++                DYNAMIC_ENCHANTMENTS.get().map_or(&[], Vec::as_slice)
++            }
++
++            /// Every enchantment in registry order: vanilla, then the datapack ones.
++            pub fn all_with_dynamic() -> impl Iterator<Item = &'static Self> + Clone {
++                Self::ALL.iter().copied().chain(Self::dynamic_entries().iter().copied())
++            }
++
++            /// Installs datapack enchantments once, before any world loads. Their `id` is
++            /// assigned here from their position, after the vanilla registry.
++            pub fn install_dynamic(entries: Vec<Self>) -> Result<(), &'static str> {
++                let mut installed = Vec::with_capacity(entries.len());
++                for (index, mut entry) in entries.into_iter().enumerate() {
++                    if Self::from_name(entry.name).is_some()
++                        || installed.iter().any(|other: &&Self| other.name == entry.name)
++                    {
++                        return Err("duplicate enchantment");
++                    }
++                    entry.id = u8::try_from(Self::ALL.len() + index)
++                        .map_err(|_| "too many enchantments")?;
++                    installed.push(&*Box::leak(Box::new(entry)));
++                }
++                DYNAMIC_ENCHANTMENTS
++                    .set(installed)
++                    .map_err(|_| "dynamic enchantments already installed")
++            }
++
+             pub fn can_enchant(&self, item: &'static Item) -> bool {
+                 self.supported_items.1.contains(&item.id)
+             }
+@@ -1772,13 +1840,22 @@ pub fn build() -> TokenStream {
+                 }
+             }
+             pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
++                // Datapacks can add enchantments to an exclusive set, so check those too.
++                let excludes = |tag: &crate::tag::Tag, id: u8| {
++                    tag.1.contains(&u16::from(id))
++                        || crate::dynamic_tag::contains_id(
++                            crate::tag::RegistryKey::Enchantment,
++                            tag.2,
++                            u16::from(id),
++                        ) == Some(true)
++                };
+                 if self == other {
+                     return false;
+                 }
+-                if let Some(tag) = self.exclusive_set && tag.1.contains(&(other.id as u16)) {
++                if let Some(tag) = self.exclusive_set && excludes(tag, other.id) {
+                     return false;
+                 }
+-                if let Some(tag) = other.exclusive_set && tag.1.contains(&(self.id as u16)) {
++                if let Some(tag) = other.exclusive_set && excludes(tag, self.id) {
+                     return false;
+                 }
+                 true

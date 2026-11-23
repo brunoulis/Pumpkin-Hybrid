@@ -15,6 +15,7 @@ mod carvers;
 mod damage_types;
 mod density;
 mod dialogs;
+mod enchantments;
 mod fabric;
 mod features;
 pub mod filament;
@@ -46,6 +47,7 @@ pub use density::{
     Unary, is_builtin_noise_settings,
 };
 pub use dialogs::FabricDialog;
+pub use enchantments::{EnchantmentCost, FabricEnchantment, HolderSet};
 pub(crate) use fabric::read_fabric_worldgen;
 pub use fabric::{
     FabricPlacedFeature, FabricWorldgen, HeightRange, Placement, ScanDirection,

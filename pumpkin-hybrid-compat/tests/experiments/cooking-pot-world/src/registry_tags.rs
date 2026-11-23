@@ -212,6 +212,27 @@ pub(super) fn install_entity_types(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> 
     )
 }
 
+pub(super) fn install_enchantments(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Result<()> {
+    // shortcut: no table of vanilla enchantment parent tags is generated, so an addition to a
+    // nested tag (`non_treasure`) does not reach its parents (`in_enchanting_table`); generate one
+    // like the item tag references when a pack relies on it.
+    install_tag_overlay(
+        &jars,
+        RegistryKey::Enchantment,
+        &[],
+        |name| {
+            pumpkin_data::Enchantment::from_name(name).map(|enchantment| u16::from(enchantment.id))
+        },
+        |id| {
+            u8::try_from(id)
+                .ok()
+                .and_then(pumpkin_data::Enchantment::from_id)
+                .map(|enchantment| enchantment.name.to_owned())
+        },
+        "encantamientos",
+    )
+}
+
 fn definitions_with_parents<'a>(
     jars: &'a [(PathBuf, Vec<TagDefinition>)],
     references: &[(&'static str, &'static str)],

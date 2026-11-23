@@ -13,6 +13,7 @@ mod density;
 mod dialogs;
 mod dimension_fixer;
 mod dimensions;
+mod enchantments;
 mod energy;
 mod fabric_command;
 mod filament_areas;
@@ -613,6 +614,9 @@ async fn run() -> Result<()> {
     let mut biome_jars = Vec::new();
     let mut carver_jars = Vec::new();
     let mut loot_tables = HashMap::new();
+    let mut loot_jars = Vec::new();
+    let mut enchantment_jars = Vec::new();
+    let mut enchantment_tag_jars = Vec::new();
     let mut item_modifiers = HashMap::new();
     let mut predicate_jars = Vec::new();
     let mut recipes = BTreeMap::new();
@@ -715,32 +719,9 @@ async fn run() -> Result<()> {
                 return Err(format!("{}: item_modifier {id} duplicado", jar.display()).into());
             }
         }
-        for (id, definition) in worldgen.loot_tables {
-            let table = parse_loot_table_checked(
-                &definition,
-                &|name| pumpkin_data::loot_table::get_loot_predicate(name).cloned(),
-                |options| match options {
-                    LootEnchantmentOptions::Tag(tag) => pumpkin_data::tag::get_tag_ids(
-                        pumpkin_data::tag::RegistryKey::Enchantment,
-                        tag,
-                    )
-                    .is_some(),
-                    LootEnchantmentOptions::Enchantments(names) => names
-                        .iter()
-                        .all(|name| pumpkin_data::Enchantment::from_name(name).is_some()),
-                },
-                pumpkin_core::world::loot::valid_component_edit,
-            )
-            .ok_or_else(|| {
-                format!(
-                    "{}: loot_table {id} fuera del contrato de botín",
-                    jar.display()
-                )
-            })?;
-            if loot_tables.insert(id.clone(), Arc::new(table)).is_some() {
-                return Err(format!("{}: loot_table {id} duplicada", jar.display()).into());
-            }
-        }
+        loot_jars.push((jar.clone(), worldgen.loot_tables));
+        enchantment_jars.push((jar.clone(), worldgen.enchantments));
+        enchantment_tag_jars.push((jar.clone(), worldgen.enchantment_tags));
         for (id, definition) in worldgen.recipes {
             if recipes
                 .insert(id.clone(), (jar.clone(), definition))
@@ -897,6 +878,37 @@ async fn run() -> Result<()> {
     if !builtin_recipes.is_empty() {
         println!("Recetas Fabric: {}", builtin_recipes.len());
     }
+    // Loot tables may name datapack enchantments, so they are parsed once those are installed.
+    let enchantment_entries = enchantments::install(enchantment_jars)?;
+    registry_tags::install_enchantments(enchantment_tag_jars)?;
+    for (jar, tables) in loot_jars {
+        for (id, definition) in tables {
+            let table = parse_loot_table_checked(
+                &definition,
+                &|name| pumpkin_data::loot_table::get_loot_predicate(name).cloned(),
+                |options| match options {
+                    LootEnchantmentOptions::Tag(tag) => pumpkin_data::tag::get_tag_ids(
+                        pumpkin_data::tag::RegistryKey::Enchantment,
+                        tag,
+                    )
+                    .is_some(),
+                    LootEnchantmentOptions::Enchantments(names) => names
+                        .iter()
+                        .all(|name| pumpkin_data::Enchantment::from_name(name).is_some()),
+                },
+                pumpkin_core::world::loot::valid_component_edit,
+            )
+            .ok_or_else(|| {
+                format!(
+                    "{}: loot_table {id} fuera del contrato de botín",
+                    jar.display()
+                )
+            })?;
+            if loot_tables.insert(id.clone(), Arc::new(table)).is_some() {
+                return Err(format!("{}: loot_table {id} duplicada", jar.display()).into());
+            }
+        }
+    }
     let processor_lists = jigsaw::processors(processor_jars)?;
     let template_pools = jigsaw::pools(pool_jars, &structure_templates, &processor_lists)?;
     let placed_features = placed_features::install(feature_overrides, &structure_templates)?;
@@ -911,6 +923,9 @@ async fn run() -> Result<()> {
     let dialogs = dialogs::compile(dialog_jars)?;
     if !dialogs.is_empty() {
         time_registries.insert("minecraft:dialog".to_owned(), dialogs);
+    }
+    if !enchantment_entries.is_empty() {
+        time_registries.insert("minecraft:enchantment".to_owned(), enchantment_entries);
     }
     if !trim_patterns.is_empty() {
         time_registries.insert("minecraft:trim_pattern".to_owned(), trim_patterns);
