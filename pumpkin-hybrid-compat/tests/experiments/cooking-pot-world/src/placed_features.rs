@@ -60,6 +60,7 @@ use pumpkin_world::{
                 random_neighbor_spread::RandomNeighborSpreadFeature,
                 random_selector::{RandomFeature, RandomFeatureEntry},
                 replace_single_block::ReplaceSingleBlockFeature,
+                root_system::RootSystemFeature,
                 sequence::SequenceFeature,
                 simple_block::SimpleBlockFeature,
                 simple_random_selector::SimpleRandomFeature,
@@ -958,6 +959,49 @@ impl Compiler<'_> {
                         .collect::<Result<_>>()?,
                     allowed_placement: block_predicate(allowed_placement, &mut sources.hash)?,
                     prioritize_tip: *prioritize_tip,
+                })
+            }
+            FeatureDefinition::RootSystem(root) => {
+                // The engine keeps the tree as a placed feature, so a named one is placed
+                // through a one-element sequence, which draws no random of its own.
+                let feature = match self.placed_source(&root.feature, sources, depth + 1)? {
+                    PlacedFeatureWrapper::Direct(feature) => feature,
+                    named @ PlacedFeatureWrapper::Named(_) => PlacedFeature {
+                        feature: Feature::Inlined(Box::new(ConfiguredFeature::Sequence(
+                            SequenceFeature {
+                                features: vec![named],
+                            },
+                        ))),
+                        placement: Vec::new(),
+                    },
+                };
+                ConfiguredFeature::RootSystem(RootSystemFeature {
+                    feature: Box::new(feature),
+                    required_vertical_space_for_tree: root.required_vertical_space_for_tree,
+                    root_radius: root.root_radius,
+                    root_replaceable: block_set(
+                        &root.root_replaceable,
+                        OffsetBlocksBlockPredicate { offset: None },
+                        &mut sources.hash,
+                    )?,
+                    root_state_provider: state_provider(
+                        &root.root_state_provider,
+                        &mut sources.hash,
+                    )?,
+                    root_placement_attempts: root.root_placement_attempts,
+                    root_column_max_height: root.root_column_max_height,
+                    hanging_root_radius: root.hanging_root_radius,
+                    hanging_roots_vertical_span: root.hanging_roots_vertical_span,
+                    hanging_root_state_provider: state_provider(
+                        &root.hanging_root_state_provider,
+                        &mut sources.hash,
+                    )?,
+                    hanging_root_placement_attempts: root.hanging_root_placement_attempts,
+                    allowed_vertical_water_for_tree: root.allowed_vertical_water_for_tree,
+                    allowed_tree_position: block_predicate(
+                        &root.allowed_tree_position,
+                        &mut sources.hash,
+                    )?,
                 })
             }
             FeatureDefinition::VegetationPatch {

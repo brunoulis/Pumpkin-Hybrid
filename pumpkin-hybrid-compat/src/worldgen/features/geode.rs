@@ -122,12 +122,14 @@ const fn point_offset() -> IntProvider {
 
 impl GeodeDefinition {
     pub(super) fn validate(&mut self) -> Result<()> {
-        if self.min_gen_offset < -16
-            || self.max_gen_offset > 16
+        // Vanilla reads both as plain ints; the bound only caps the scanned cube for a hostile
+        // JAR. Writes past the generation area are dropped, as in `WorldGenRegion`.
+        if self.min_gen_offset < -64
+            || self.max_gen_offset > 64
             || self.min_gen_offset > self.max_gen_offset
         {
             return Err(
-                "min_gen_offset y max_gen_offset deben definir un rango dentro de -16..=16".into(),
+                "min_gen_offset y max_gen_offset deben definir un rango dentro de -64..=64".into(),
             );
         }
         for (name, value, lower, upper) in [

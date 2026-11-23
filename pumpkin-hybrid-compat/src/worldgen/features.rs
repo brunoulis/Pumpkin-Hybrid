@@ -141,6 +141,31 @@ pub enum FeatureDefinition {
         xz_radius: IntProvider,
         extra_edge_column_chance: f32,
     },
+    #[serde(rename = "minecraft:root_system", alias = "root_system")]
+    RootSystem(Box<RootSystemDefinition>),
+}
+
+/// `RootSystemConfiguration`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootSystemDefinition {
+    pub feature: PlacedSource,
+    pub required_vertical_space_for_tree: i32,
+    pub root_radius: i32,
+    pub root_replaceable: BlockSet,
+    pub root_state_provider: StateProvider,
+    pub root_placement_attempts: i32,
+    pub root_column_max_height: i32,
+    pub hanging_root_radius: i32,
+    pub hanging_roots_vertical_span: i32,
+    pub hanging_root_state_provider: StateProvider,
+    pub hanging_root_placement_attempts: i32,
+    pub allowed_vertical_water_for_tree: i32,
+    pub allowed_tree_position: FeaturePredicate,
+    #[serde(default)]
+    pub level_test_distance: i32,
+    #[serde(default)]
+    pub max_level_deviation: i32,
 }
 
 // Minecraft's no-op codec ignores the contents of its configuration.
@@ -913,6 +938,62 @@ impl FeatureDefinition {
                 bounds(xz_radius, "xz_radius", 0, 15)?;
                 vegetation_feature.validate()?;
             }
+            Self::RootSystem(root) => {
+                // The ranges of vanilla `RootSystemConfiguration.CODEC`.
+                for (name, value, min, max) in [
+                    (
+                        "required_vertical_space_for_tree",
+                        root.required_vertical_space_for_tree,
+                        1,
+                        64,
+                    ),
+                    ("root_radius", root.root_radius, 1, 64),
+                    (
+                        "root_placement_attempts",
+                        root.root_placement_attempts,
+                        1,
+                        256,
+                    ),
+                    (
+                        "root_column_max_height",
+                        root.root_column_max_height,
+                        1,
+                        4096,
+                    ),
+                    ("hanging_root_radius", root.hanging_root_radius, 1, 64),
+                    (
+                        "hanging_roots_vertical_span",
+                        root.hanging_roots_vertical_span,
+                        0,
+                        16,
+                    ),
+                    (
+                        "hanging_root_placement_attempts",
+                        root.hanging_root_placement_attempts,
+                        1,
+                        256,
+                    ),
+                    (
+                        "allowed_vertical_water_for_tree",
+                        root.allowed_vertical_water_for_tree,
+                        1,
+                        64,
+                    ),
+                ] {
+                    if !(min..=max).contains(&value) {
+                        return Err(format!("root_system: {name} fuera de {min}..={max}").into());
+                    }
+                }
+                // shortcut: the engine has no level test, as in every vanilla root system.
+                if root.level_test_distance != 0 || root.max_level_deviation != 0 {
+                    return Err("root_system: la prueba de nivel requiere 0".into());
+                }
+                root.root_replaceable.validate()?;
+                root.root_state_provider.validate()?;
+                root.hanging_root_state_provider.validate()?;
+                root.allowed_tree_position.validate()?;
+                root.feature.validate()?;
+            }
         }
         Ok(())
     }
@@ -922,6 +1003,7 @@ impl FeatureDefinition {
             Self::VegetationPatch {
                 vegetation_feature, ..
             } => vegetation_feature.visit_references(visit),
+            Self::RootSystem(root) => root.feature.visit_references(visit),
             Self::RandomSelector { features, default } => {
                 for entry in features {
                     entry.feature.visit_references(visit);
@@ -949,6 +1031,31 @@ impl FeatureDefinition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_the_vanilla_rooted_azalea_root_system() {
+        let mut root = serde_json::from_value::<FeatureDefinition>(json!({
+            "type": "minecraft:root_system",
+            "allowed_tree_position": {"type": "minecraft:matching_block_tag", "offset": [0, -1, 0],
+                "tag": "minecraft:azalea_grows_on"},
+            "allowed_vertical_water_for_tree": 2, "feature": "minecraft:fancy_oak",
+            "hanging_root_placement_attempts": 20, "hanging_root_radius": 3,
+            "hanging_root_state_provider": {"id": "minecraft:hanging_roots",
+                "properties": {"waterlogged": "false"}},
+            "hanging_roots_vertical_span": 2, "level_test_distance": 0,
+            "max_level_deviation": 0, "required_vertical_space_for_tree": 3,
+            "root_column_max_height": 100, "root_placement_attempts": 20, "root_radius": 3,
+            "root_replaceable": "#minecraft:azalea_root_replaceable",
+            "root_state_provider": {"id": "minecraft:rooted_dirt"}
+        }))
+        .unwrap();
+        root.validate().unwrap();
+        let FeatureDefinition::RootSystem(definition) = &mut root else {
+            panic!("root_system")
+        };
+        definition.max_level_deviation = 1;
+        assert!(root.validate().is_err());
+    }
 
     #[test]
     fn reads_better_trees_sequences_and_named_providers() {
@@ -1458,7 +1565,12 @@ mod tests {
         });
         let mut feature: FeatureDefinition = serde_json::from_value(input.clone()).unwrap();
         assert!(feature.validate().is_ok());
-        input["max_gen_offset"] = json!(17);
+        // Trek B0.6.2.1 uses -20..=20; vanilla reads plain ints.
+        input["min_gen_offset"] = json!(-20);
+        input["max_gen_offset"] = json!(20);
+        let mut feature: FeatureDefinition = serde_json::from_value(input.clone()).unwrap();
+        assert!(feature.validate().is_ok());
+        input["max_gen_offset"] = json!(65);
         let mut feature: FeatureDefinition = serde_json::from_value(input).unwrap();
         let error = feature.validate().unwrap_err();
         assert!(error.to_string().contains("max_gen_offset"), "{error}");
