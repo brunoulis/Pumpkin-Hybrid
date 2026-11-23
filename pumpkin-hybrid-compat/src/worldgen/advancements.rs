@@ -211,10 +211,12 @@ impl RoleConditions {
             }
             supported.contains(&role.as_str())
                 && match role.as_str() {
-                    "item" => item_predicate_supported(predicate),
-                    "items" => predicate
-                        .as_array()
-                        .is_some_and(|items| items.iter().all(item_predicate_supported)),
+                    "item" => super::predicates::item_predicate_supported(predicate),
+                    "items" => predicate.as_array().is_some_and(|items| {
+                        items
+                            .iter()
+                            .all(super::predicates::item_predicate_supported)
+                    }),
                     "block" => predicate.as_str().is_some_and(|id| valid_resource_id(id)),
                     "state" => predicate
                         .as_object()
@@ -248,30 +250,6 @@ fn damage_predicate_supported(predicate: &serde_json::Value) -> bool {
             "type" => value.is_object(),
             _ => false,
         })
-    })
-}
-
-/// An `ItemPredicate` the engine's item matcher evaluates: vanilla fails to load an advancement
-/// whose item predicate it cannot read, so unknown fields are refused here too.
-fn item_predicate_supported(predicate: &serde_json::Value) -> bool {
-    use serde_json::Value;
-    let Some(fields) = predicate.as_object() else {
-        return false;
-    };
-    fields.iter().all(|(key, value)| match key.as_str() {
-        "items" | "count" => true,
-        "components" => value.is_object(),
-        "predicates" => value.as_object().is_some_and(|predicates| {
-            predicates.iter().all(|(key, value)| {
-                match key.strip_prefix("minecraft:").unwrap_or(key) {
-                    "enchantments" | "stored_enchantments" => value.is_array(),
-                    "damage" => value.is_object(),
-                    "custom_data" => matches!(value, Value::Object(_) | Value::String(_)),
-                    _ => false,
-                }
-            })
-        }),
-        _ => false,
     })
 }
 

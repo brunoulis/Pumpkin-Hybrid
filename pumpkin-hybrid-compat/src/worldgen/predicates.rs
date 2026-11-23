@@ -91,6 +91,30 @@ fn bounds(value: &Value, numeric: impl Fn(&Value) -> bool) -> bool {
             .is_none_or(|(min, max)| min <= max)
 }
 
+/// An `ItemPredicate` the engine's item matcher evaluates: vanilla fails to load an advancement
+/// whose item predicate it cannot read, so unknown fields are refused here too.
+pub(super) fn item_predicate_supported(predicate: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    let Some(fields) = predicate.as_object() else {
+        return false;
+    };
+    fields.iter().all(|(key, value)| match key.as_str() {
+        "items" | "count" => true,
+        "components" => value.is_object(),
+        "predicates" => value.as_object().is_some_and(|predicates| {
+            predicates.iter().all(|(key, value)| {
+                match key.strip_prefix("minecraft:").unwrap_or(key) {
+                    "enchantments" | "stored_enchantments" => value.is_array(),
+                    "damage" => value.is_object(),
+                    "custom_data" => matches!(value, Value::Object(_) | Value::String(_)),
+                    _ => false,
+                }
+            })
+        }),
+        _ => false,
+    })
+}
+
 fn valid_location(predicate: &Value) -> bool {
     members(predicate, |key, val| match bare(key) {
         "biomes" => selectors(val),
@@ -99,6 +123,7 @@ fn valid_location(predicate: &Value) -> bool {
             matches!(axis, "x" | "y" | "z") && bounds(b, Value::is_number)
         }),
         "can_see_sky" => val.is_boolean(),
+        "structures" => selectors(val),
         "light" => members(val, |key, b| {
             key == "light" && bounds(b, |n| n.as_i64().is_some_and(|n| i32::try_from(n).is_ok()))
         }),
@@ -113,6 +138,12 @@ fn valid_entity(predicate: &Value, depth: usize) -> bool {
     members(predicate, |key, val| match bare(key) {
         "location" => valid_location(val),
         "entity_type" => selectors(val),
+        "equipment" => members(val, |slot, item| {
+            matches!(
+                bare(slot),
+                "mainhand" | "offhand" | "head" | "chest" | "legs" | "feet" | "body" | "saddle"
+            ) && item_predicate_supported(item)
+        }),
         "flags" => members(val, |key, flag| {
             matches!(
                 key,
@@ -189,6 +220,28 @@ pub fn visit_predicate_references(value: &Value, visit: &mut impl FnMut(&str)) {
 mod tests {
     use super::validate;
     use serde_json::json;
+
+    #[test]
+    fn validates_equipment_components_and_structure_locations() {
+        let mut value = json!({
+            "type": "minecraft:inverted",
+            "term": {"type": "minecraft:any_of", "terms": [{
+                "type": "minecraft:entity_properties",
+                "entity": "this",
+                "predicate": {
+                    "location": {"dimension": "minecraft:overworld"},
+                    "equipment": {"mainhand": {"components": {
+                        "minecraft:custom_model_data": {"strings": ["dnt:chart"]}}}}
+                }
+            }]}
+        });
+        validate(&value).unwrap();
+        validate(&json!({"type": "minecraft:location_check",
+            "predicate": {"structures": "#example:taverns"}}))
+        .unwrap();
+        value["term"]["terms"][0]["predicate"]["equipment"]["tail"] = json!({});
+        assert!(validate(&value).is_err());
+    }
 
     #[test]
     fn validates_looking_at_with_advancement_requirements() {
