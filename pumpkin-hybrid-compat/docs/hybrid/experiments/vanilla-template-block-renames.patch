@@ -1,0 +1,91 @@
+diff --git a/crates/pumpkin-world/src/generation/structure/template/structure_template.rs b/crates/pumpkin-world/src/generation/structure/template/structure_template.rs
+--- a/crates/pumpkin-world/src/generation/structure/template/structure_template.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/structure_template.rs
+@@ -1091,16 +1091,18 @@ impl StructureTemplate {
+             .get_list(Self::BLOCKS_TAG)
+             .ok_or(TemplateError::MissingField(Self::BLOCKS_TAG))?;
+
+-        // 3. palettes
++        // 3. palettes, after vanilla's block renames for older data (`NbtUtils.getDataVersion`
++        // defaults to 500 when the tag is missing).
++        let data_version = compound.get_int("DataVersion").unwrap_or(500);
+         if let Some(palette_list_list) = compound.get_list(Self::PALETTE_LIST_TAG) {
+             for tag in palette_list_list {
+                 let NbtTag::List(palette_list) = tag else {
+                     return Err(TemplateError::InvalidFieldType(Self::PALETTE_LIST_TAG));
+                 };
+-                self.load_palette(palette_list, blocks_list)?;
++                self.load_palette(palette_list, blocks_list, data_version)?;
+             }
+         } else if let Some(palette_list) = compound.get_list(Self::PALETTE_TAG) {
+-            self.load_palette(palette_list, blocks_list)?;
++            self.load_palette(palette_list, blocks_list, data_version)?;
+         } else {
+             return Err(TemplateError::MissingField(Self::PALETTE_TAG));
+         }
+@@ -1160,13 +1162,17 @@ impl StructureTemplate {
+         &mut self,
+         palette_list: &[NbtTag],
+         block_list: &[NbtTag],
++        data_version: i32,
+     ) -> Result<(), TemplateError> {
+         let mut palette = SimplePalette::new();
+         for (i, tag) in palette_list.iter().enumerate() {
+             let NbtTag::Compound(entry_compound) = tag else {
+                 return Err(TemplateError::InvalidFieldType("palette entry"));
+             };
+-            let entry = PaletteEntry::from_nbt_compound(entry_compound)?;
++            let mut entry = PaletteEntry::from_nbt_compound(entry_compound)?;
++            if let Some(renamed) = legacy_block_rename(&entry.name, data_version) {
++                entry.name = renamed.to_owned();
++            }
+             palette.add_mapping(entry, i);
+         }
+
+@@ -1513,3 +1519,46 @@ mod tests {
+         );
+     }
+ }
++
++/// Vanilla `LegacyBlockRenameFix`es from `DataFixers`, applied to data older than each fix.
++// shortcut: only block renames; property fixes (for example walls in 2.1) are not ported.
++fn legacy_block_rename(name: &str, data_version: i32) -> Option<&'static str> {
++    const RENAMES: [(i32, &str, &str); 3] = [
++        (2680, "minecraft:grass_path", "minecraft:dirt_path"),
++        (3692, "minecraft:grass", "minecraft:short_grass"),
++        (4541, "minecraft:chain", "minecraft:iron_chain"),
++    ];
++    let name = if name.contains(':') {
++        std::borrow::Cow::Borrowed(name)
++    } else {
++        std::borrow::Cow::Owned(format!("minecraft:{name}"))
++    };
++    RENAMES
++        .iter()
++        .find(|(version, old, _)| data_version < *version && *old == name)
++        .map(|(_, _, new)| *new)
++}
++
++#[cfg(test)]
++mod legacy_rename_tests {
++    #[test]
++    fn renames_follow_the_vanilla_fix_versions() {
++        use super::legacy_block_rename as rename;
++        assert_eq!(
++            rename("minecraft:chain", 3105),
++            Some("minecraft:iron_chain")
++        );
++        assert_eq!(rename("chain", 500), Some("minecraft:iron_chain"));
++        assert_eq!(rename("minecraft:chain", 4541), None);
++        assert_eq!(
++            rename("minecraft:grass", 3691),
++            Some("minecraft:short_grass")
++        );
++        assert_eq!(rename("minecraft:grass", 3692), None);
++        assert_eq!(
++            rename("minecraft:grass_path", 2576),
++            Some("minecraft:dirt_path")
++        );
++        assert_eq!(rename("minecraft:stone", 1), None);
++    }
++}
