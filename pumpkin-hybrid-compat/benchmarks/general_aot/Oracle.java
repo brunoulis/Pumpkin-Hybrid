@@ -56,6 +56,8 @@ public class Oracle {
                     value = h.invokeWithArguments(args);
                 } catch (ArithmeticException e) {
                     return "exc:ArithmeticException";
+                } catch (NullPointerException e) {
+                    return "exc:NullPointerException";
                 } catch (Throwable e) {
                     throw new RuntimeException(e);
                 }

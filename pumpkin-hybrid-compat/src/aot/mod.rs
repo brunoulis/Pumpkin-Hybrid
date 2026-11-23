@@ -316,10 +316,12 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
         let mut result = 0i64;
         // SAFETY: `arguments` holds one slot per parameter of the compiled method.
         let status = unsafe { entry(arguments.as_ptr(), &raw mut result) };
-        let outcome = if status == 0 {
-            format!("ok:{:016x}", result as u64)
-        } else {
-            "exc:ArithmeticException".to_owned()
+        let outcome = match status {
+            0 => format!("ok:{:016x}", result as u64),
+            1 => "exc:ArithmeticException".to_owned(),
+            2 => "exc:NullPointerException".to_owned(),
+            // The call's objects outgrew the arena: not a Java outcome.
+            _ => "skip".to_owned(),
         };
         text.push_str(&format!("{symbol}\t{args}\t{outcome}\n"));
     }

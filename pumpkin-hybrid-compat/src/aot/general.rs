@@ -33,10 +33,14 @@ pub enum Kind {
     Long,
     Float,
     Double,
+    /// A reference to an object of a plain class (see `Plain`), or null.
+    Ref,
+    /// The result of a `void` method.
+    Void,
 }
 
 impl Kind {
-    fn of(field: &FieldType<'_>) -> Option<Self> {
+    fn of(field: &FieldType<'_>, plain: &Plain) -> Option<Self> {
         Some(match field {
             FieldType::Boolean
             | FieldType::Byte
@@ -46,16 +50,21 @@ impl Kind {
             FieldType::Long => Self::Long,
             FieldType::Float => Self::Float,
             FieldType::Double => Self::Double,
-            FieldType::Object(_) => return None,
+            FieldType::Object(name) => {
+                return plain
+                    .classes
+                    .contains_key(&name.to_string())
+                    .then_some(Self::Ref);
+            }
         })
     }
 
     const fn ty(self) -> Type {
         match self {
             Self::Int => types::I32,
-            Self::Long => types::I64,
             Self::Float => types::F32,
             Self::Double => types::F64,
+            Self::Long | Self::Ref | Self::Void => types::I64,
         }
     }
 
@@ -165,16 +174,154 @@ struct Candidate<'a, 'bytes> {
 /// Class, method name and descriptor.
 type Key = (String, String, String);
 
+/// How `putfield` narrows an `int` into a smaller field, as the JVM does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Narrow {
+    None,
+    Boolean,
+    Byte,
+    Char,
+    Short,
+}
+
+struct Layout {
+    size: i32,
+    fields: HashMap<String, (Kind, Narrow, i32)>,
+}
+
+/// Classes whose objects the frontend allocates in a per-call arena: they extend `Object`, run
+/// no `<clinit>`, have no subclass in the JAR and only primitive or plain-class instance fields.
+/// Without subclasses an object's class is the static one, so instance calls bind statically;
+/// and as entry points take and return primitives, every object dies when the call returns.
+#[derive(Default)]
+struct Plain {
+    classes: HashMap<String, Layout>,
+}
+
+fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
+    use cafebabe::{ClassAccessFlags, FieldAccessFlags};
+    let parents: BTreeSet<String> = parsed
+        .iter()
+        .filter_map(|class| class.super_class.as_ref().map(ToString::to_string))
+        .collect();
+    let mut names: BTreeSet<String> = parsed
+        .iter()
+        .filter(|class| {
+            class.super_class.as_deref() == Some("java/lang/Object")
+                && !class.access_flags.intersects(
+                    ClassAccessFlags::INTERFACE
+                        | ClassAccessFlags::ABSTRACT
+                        | ClassAccessFlags::ANNOTATION,
+                )
+                && !class.methods.iter().any(|method| method.name == "<clinit>")
+                && !parents.contains(&class.this_class.to_string())
+        })
+        .map(|class| class.this_class.to_string())
+        .collect();
+    loop {
+        let before = names.len();
+        let current = names.clone();
+        names.retain(|name| {
+            let class = parsed
+                .iter()
+                .find(|class| *class.this_class == **name)
+                .expect("clase");
+            class
+                .fields
+                .iter()
+                .filter(|field| !field.access_flags.contains(FieldAccessFlags::STATIC))
+                .all(|field| {
+                    field.descriptor.dimensions == 0
+                        && match &field.descriptor.field_type {
+                            FieldType::Object(other) => current.contains(&other.to_string()),
+                            _ => true,
+                        }
+                })
+        });
+        if names.len() == before {
+            break;
+        }
+    }
+    let mut plain = Plain::default();
+    for name in &names {
+        plain.classes.insert(
+            name.clone(),
+            Layout {
+                size: 0,
+                fields: HashMap::new(),
+            },
+        );
+    }
+    for name in &names {
+        let class = parsed
+            .iter()
+            .find(|class| *class.this_class == **name)
+            .expect("clase");
+        let mut fields = HashMap::new();
+        let mut offset = 0;
+        for field in &class.fields {
+            if field.access_flags.contains(FieldAccessFlags::STATIC) {
+                continue;
+            }
+            let narrow = match field.descriptor.field_type {
+                FieldType::Boolean => Narrow::Boolean,
+                FieldType::Byte => Narrow::Byte,
+                FieldType::Char => Narrow::Char,
+                FieldType::Short => Narrow::Short,
+                _ => Narrow::None,
+            };
+            let kind =
+                Kind::of(&field.descriptor.field_type, &plain).expect("campo de clase simple");
+            fields.insert(field.name.to_string(), (kind, narrow, offset));
+            offset += 8;
+        }
+        let layout = plain.classes.get_mut(name).expect("clase");
+        layout.size = offset.max(8);
+        layout.fields = fields;
+    }
+    plain
+}
+
+/// What the stack typing reads besides the method itself.
+struct Context<'s> {
+    signatures: HashMap<Key, (Vec<Kind>, Kind)>,
+    callable: &'s BTreeSet<String>,
+    plain: &'s Plain,
+}
+
+fn member_key(member: &MemberRef<'_>) -> Key {
+    (
+        member.class_name.to_string(),
+        member.name_and_type.name.to_string(),
+        member.name_and_type.descriptor.to_string(),
+    )
+}
+
+fn field_of<'p>(plain: &'p Plain, member: &MemberRef<'_>) -> Option<&'p (Kind, Narrow, i32)> {
+    plain
+        .classes
+        .get(member.class_name.as_ref())?
+        .fields
+        .get(member.name_and_type.name.as_ref())
+}
+
+fn is_object_init(member: &MemberRef<'_>) -> bool {
+    member.class_name == "java/lang/Object"
+        && member.name_and_type.name == "<init>"
+        && member.name_and_type.descriptor == "()V"
+}
+
 /// Stack effect of one instruction on the abstract stack, or why it is outside the frontend.
 fn step(
     opcode: &Opcode<'_>,
     stack: &mut Vec<Kind>,
     class: &str,
-    signatures: &HashMap<Key, (Vec<Kind>, Kind)>,
-    callable: &BTreeSet<String>,
+    context: &Context<'_>,
     result: Kind,
 ) -> std::result::Result<(), String> {
-    use Kind::{Double, Float, Int, Long};
+    use Kind::{Double, Float, Int, Long, Ref};
+    let signatures = &context.signatures;
+    let callable = context.callable;
     let pop = |stack: &mut Vec<Kind>, kind: Kind| match stack.pop() {
         Some(found) if found == kind => Ok(()),
         _ => Err("pila inválida".to_owned()),
@@ -381,7 +528,13 @@ fn step(
             let (parameters, returned) = if let Some(call) = math_call(member) {
                 let (parameters, returned) = math_signature(call);
                 (parameters.to_vec(), returned)
-            } else if member.class_name == class || callable.contains(member.class_name.as_ref()) {
+            } else if member.class_name == class
+                || callable.contains(member.class_name.as_ref())
+                || context
+                    .plain
+                    .classes
+                    .contains_key(member.class_name.as_ref())
+            {
                 // Another class only without a static initializer: Java runs no `<clinit>` there.
                 signatures
                     .get(&(
@@ -397,8 +550,52 @@ fn step(
             for &kind in parameters.iter().rev() {
                 pop(stack, kind)?;
             }
-            stack.push(returned);
+            if returned != Kind::Void {
+                stack.push(returned);
+            }
         }
+        Opcode::Invokespecial(member) if is_object_init(member) => pop(stack, Ref)?,
+        Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
+            if context
+                .plain
+                .classes
+                .contains_key(member.class_name.as_ref()) =>
+        {
+            let (parameters, returned) = signatures
+                .get(&member_key(member))
+                .cloned()
+                .ok_or_else(|| "llamada a un método de objeto no compilado".to_owned())?;
+            for &kind in parameters.iter().rev() {
+                pop(stack, kind)?;
+            }
+            if returned != Kind::Void {
+                stack.push(returned);
+            }
+        }
+        Opcode::AconstNull | Opcode::Aload(_) => stack.push(Ref),
+        Opcode::Astore(_) => pop(stack, Ref)?,
+        Opcode::New(name) if context.plain.classes.contains_key(&name.to_string()) => {
+            stack.push(Ref);
+        }
+        Opcode::Getfield(member) => {
+            let &(kind, ..) = field_of(context.plain, member)
+                .ok_or_else(|| "campo fuera de las clases simples".to_owned())?;
+            pop(stack, Ref)?;
+            stack.push(kind);
+        }
+        Opcode::Putfield(member) => {
+            let &(kind, ..) = field_of(context.plain, member)
+                .ok_or_else(|| "campo fuera de las clases simples".to_owned())?;
+            pop(stack, kind)?;
+            pop(stack, Ref)?;
+        }
+        Opcode::Ifnull(_) | Opcode::Ifnonnull(_) => pop(stack, Ref)?,
+        Opcode::IfAcmpeq(_) | Opcode::IfAcmpne(_) => {
+            pop(stack, Ref)?;
+            pop(stack, Ref)?;
+        }
+        Opcode::Areturn if result == Ref => pop(stack, Ref)?,
+        Opcode::Return if result == Kind::Void => {}
         other => return Err(opcode_name(other)),
     }
     Ok(())
@@ -435,7 +632,11 @@ fn jump_target(opcode: &Opcode<'_>) -> Option<i32> {
         | Opcode::IfIcmplt(delta)
         | Opcode::IfIcmpge(delta)
         | Opcode::IfIcmpgt(delta)
-        | Opcode::IfIcmple(delta) => Some(*delta),
+        | Opcode::IfIcmple(delta)
+        | Opcode::Ifnull(delta)
+        | Opcode::Ifnonnull(delta)
+        | Opcode::IfAcmpeq(delta)
+        | Opcode::IfAcmpne(delta) => Some(*delta),
         _ => None,
     }
 }
@@ -450,6 +651,8 @@ const fn ends_block(opcode: &Opcode<'_>) -> bool {
             | Opcode::Lreturn
             | Opcode::Freturn
             | Opcode::Dreturn
+            | Opcode::Areturn
+            | Opcode::Return
     )
 }
 
@@ -462,8 +665,7 @@ fn target_index(code: &[(usize, Opcode<'_>)], index: usize, delta: i32) -> Optio
 /// Abstract interpretation: the stack kinds at the start of every block leader.
 fn entry_stacks(
     candidate: &Candidate<'_, '_>,
-    signatures: &HashMap<Key, (Vec<Kind>, Kind)>,
-    callable: &BTreeSet<String>,
+    context: &Context<'_>,
 ) -> std::result::Result<BTreeMap<usize, Vec<Kind>>, String> {
     let class = candidate.class.as_str();
     let code = candidate.code;
@@ -499,14 +701,7 @@ fn entry_stacks(
         let mut index = start;
         loop {
             let opcode = &code[index].1;
-            step(
-                opcode,
-                &mut stack,
-                class,
-                signatures,
-                callable,
-                candidate.result,
-            )?;
+            step(opcode, &mut stack, class, context, candidate.result)?;
             if stack.len() > 64 {
                 return Err("pila demasiado profunda".to_owned());
             }
@@ -532,30 +727,39 @@ fn entry_stacks(
 
 fn candidates<'a, 'bytes>(
     class: &'a ClassFile<'bytes>,
+    plain: &Plain,
     rejected: &mut BTreeMap<String, usize>,
 ) -> Vec<Candidate<'a, 'bytes>> {
     let mut found = Vec::new();
+    let is_plain = plain.classes.contains_key(&class.this_class.to_string());
     for method in &class.methods {
-        if !method.access_flags.contains(MethodAccessFlags::STATIC)
+        let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
+        // Instance methods and constructors only of plain classes, whose objects the arena holds.
+        if (!is_static && !is_plain)
             || method.access_flags.intersects(
                 MethodAccessFlags::NATIVE
                     | MethodAccessFlags::ABSTRACT
                     | MethodAccessFlags::SYNCHRONIZED,
             )
-            || method.name.starts_with('<')
+            || (method.name.starts_with('<') && (is_static || method.name != "<init>"))
         {
             continue;
         }
-        let parameters: Option<Vec<Kind>> = method
-            .descriptor
-            .parameters
-            .iter()
-            .map(|parameter| (parameter.dimensions == 0).then(|| Kind::of(&parameter.field_type)))
-            .map(Option::flatten)
+        let parameters: Option<Vec<Kind>> = (!is_static)
+            .then_some(Some(Kind::Ref))
+            .into_iter()
+            .chain(method.descriptor.parameters.iter().map(|parameter| {
+                (parameter.dimensions == 0)
+                    .then(|| Kind::of(&parameter.field_type, plain))
+                    .flatten()
+            }))
             .collect();
         let result = match &method.descriptor.return_type {
-            ReturnDescriptor::Return(field) if field.dimensions == 0 => Kind::of(&field.field_type),
-            _ => None,
+            ReturnDescriptor::Return(field) if field.dimensions == 0 => {
+                Kind::of(&field.field_type, plain)
+            }
+            ReturnDescriptor::Void => Some(Kind::Void),
+            ReturnDescriptor::Return(_) => None,
         };
         let (Some(parameters), Some(result)) = (parameters, result) else {
             continue;
@@ -604,11 +808,17 @@ fn calls(candidate: &Candidate<'_, '_>) -> BTreeSet<Key> {
         .code
         .iter()
         .filter_map(|(_, opcode)| match opcode {
-            Opcode::Invokestatic(member) if math_call(member).is_none() => Some((
-                member.class_name.to_string(),
-                member.name_and_type.name.to_string(),
-                member.name_and_type.descriptor.to_string(),
-            )),
+            Opcode::Invokestatic(member)
+            | Opcode::Invokespecial(member)
+            | Opcode::Invokevirtual(member)
+                if math_call(member).is_none() && !is_object_init(member) =>
+            {
+                Some((
+                    member.class_name.to_string(),
+                    member.name_and_type.name.to_string(),
+                    member.name_and_type.descriptor.to_string(),
+                ))
+            }
             _ => None,
         })
         .collect()
@@ -620,6 +830,7 @@ fn calls(candidate: &Candidate<'_, '_>) -> BTreeSet<Key> {
 fn select<'a, 'bytes>(
     candidates: Vec<Candidate<'a, 'bytes>>,
     callable: &BTreeSet<String>,
+    plain: &Plain,
     rejected: &mut BTreeMap<String, usize>,
 ) -> Vec<(Candidate<'a, 'bytes>, BTreeMap<usize, Vec<Kind>>)> {
     let mut alive: BTreeMap<Key, Candidate<'a, 'bytes>> = candidates
@@ -663,10 +874,15 @@ fn select<'a, 'bytes>(
                 )
             })
             .collect();
+        let context = Context {
+            signatures,
+            callable,
+            plain,
+        };
         let mut failed = Vec::new();
         let mut typed = Vec::new();
         for (key, candidate) in &alive {
-            match entry_stacks(candidate, &signatures, callable) {
+            match entry_stacks(candidate, &context) {
                 Ok(stacks) => typed.push((key.clone(), stacks)),
                 Err(reason) => failed.push((key.clone(), reason)),
             }
@@ -692,17 +908,30 @@ struct Emitter<'m> {
     module: &'m mut ObjectModule,
     fmod: FuncId,
     fmodf: FuncId,
+    calloc: FuncId,
+    free: FuncId,
 }
+
+/// Exception status codes the exports return.
+const ARITHMETIC: i64 = 1;
+const NULL_POINTER: i64 = 2;
+/// The call's objects did not fit in its arena: the case is outside the frontend, not Java.
+const ARENA_FULL: i64 = 3;
+const ARENA_BYTES: i64 = 1 << 20;
 
 fn java_signature(module: &ObjectModule, parameters: &[Kind], result: Kind) -> Signature {
     let mut signature = module.make_signature();
     signature
         .params
         .extend(parameters.iter().map(|kind| AbiParam::new(kind.ty())));
+    // The exception status, then the arena (`[next, end]`) the method allocates objects in.
+    let pointer = module.target_config().pointer_type();
     signature
         .params
-        .push(AbiParam::new(module.target_config().pointer_type()));
-    signature.returns.push(AbiParam::new(result.ty()));
+        .extend([AbiParam::new(pointer), AbiParam::new(pointer)]);
+    if result != Kind::Void {
+        signature.returns.push(AbiParam::new(result.ty()));
+    }
     signature
 }
 
@@ -712,15 +941,35 @@ fn zero(builder: &mut FunctionBuilder<'_>, kind: Kind) -> Value {
         Kind::Long => builder.ins().iconst(types::I64, 0),
         Kind::Float => builder.ins().f32const(Ieee32::with_bits(0)),
         Kind::Double => builder.ins().f64const(Ieee64::with_bits(0)),
+        Kind::Ref | Kind::Void => builder.ins().iconst(types::I64, 0),
     }
 }
 
-/// Sets the exception status and returns the zero of the method's type.
-fn throw(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
-    let one = builder.ins().iconst(types::I32, 1);
-    builder.ins().store(MemFlagsData::new(), one, status, 0);
-    let value = zero(builder, result);
-    builder.ins().return_(&[value]);
+/// Returns the zero of the method's type, or nothing from a `void` method.
+fn return_zero(builder: &mut FunctionBuilder<'_>, result: Kind) {
+    if result == Kind::Void {
+        builder.ins().return_(&[]);
+    } else {
+        let value = zero(builder, result);
+        builder.ins().return_(&[value]);
+    }
+}
+
+/// Sets the exception status and returns.
+fn throw(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind, code: i64) {
+    let code = builder.ins().iconst(types::I32, code);
+    builder.ins().store(MemFlagsData::new(), code, status, 0);
+    return_zero(builder, result);
+}
+
+/// Java's implicit null check before a field access or an instance call.
+fn null_check(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind, object: Value) {
+    let present = builder.create_block();
+    let null = builder.create_block();
+    builder.ins().brif(object, present, &[], null, &[]);
+    builder.switch_to_block(null);
+    throw(builder, status, result, NULL_POINTER);
+    builder.switch_to_block(present);
 }
 
 /// Java `idiv`/`irem` and their long forms: a zero divisor throws, `MIN / -1` wraps.
@@ -741,7 +990,7 @@ fn divide(
     builder.append_block_param(done, ty);
     builder.ins().brif(b, nonzero, &[], zero_block, &[]);
     builder.switch_to_block(zero_block);
-    throw(builder, status, result);
+    throw(builder, status, result, ARITHMETIC);
     builder.switch_to_block(nonzero);
     let is_minus_one = builder.ins().icmp_imm_s(IntCC::Equal, b, -1);
     builder
@@ -807,6 +1056,7 @@ impl Emitter<'_> {
         candidate: &Candidate<'_, '_>,
         stacks: &BTreeMap<usize, Vec<Kind>>,
         ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
+        plain: &Plain,
         id: FuncId,
     ) -> Result<()> {
         let mut context = self.module.make_context();
@@ -854,6 +1104,7 @@ impl Emitter<'_> {
         b.switch_to_block(entry);
         let params = b.block_params(entry).to_vec();
         let status = params[candidate.parameters.len()];
+        let arena = params[candidate.parameters.len() + 1];
         let mut used: BTreeSet<(u16, Kind)> = BTreeSet::new();
         for (_, opcode) in code {
             match opcode {
@@ -868,6 +1119,9 @@ impl Emitter<'_> {
                 }
                 Opcode::Dload(slot) | Opcode::Dstore(slot) => {
                     used.insert((*slot, Kind::Double));
+                }
+                Opcode::Aload(slot) | Opcode::Astore(slot) => {
+                    used.insert((*slot, Kind::Ref));
                 }
                 _ => {}
             }
@@ -1179,6 +1433,118 @@ impl Emitter<'_> {
                     }
                     reachable = false;
                 }
+                Opcode::AconstNull => stack.push(b.ins().iconst(types::I64, 0)),
+                Opcode::Aload(slot) => {
+                    let var = variable(&mut b, *slot, Kind::Ref);
+                    stack.push(b.use_var(var));
+                }
+                Opcode::Astore(slot) => {
+                    let value = pop(&mut stack)?;
+                    let var = variable(&mut b, *slot, Kind::Ref);
+                    b.def_var(var, value);
+                }
+                Opcode::New(name) => {
+                    let size = i64::from(plain.classes[&name.to_string()].size);
+                    // Bump allocation in the call's zeroed arena.
+                    let next = b.ins().load(types::I64, MemFlagsData::new(), arena, 0);
+                    let end = b.ins().load(types::I64, MemFlagsData::new(), arena, 8);
+                    let after = b.ins().iadd_imm_s(next, size);
+                    let full = b.ins().icmp(IntCC::UnsignedGreaterThan, after, end);
+                    let full_block = b.create_block();
+                    let fits = b.create_block();
+                    b.ins().brif(full, full_block, &[], fits, &[]);
+                    b.switch_to_block(full_block);
+                    throw(&mut b, status, candidate.result, ARENA_FULL);
+                    b.switch_to_block(fits);
+                    b.ins().store(MemFlagsData::new(), after, arena, 0);
+                    stack.push(next);
+                }
+                Opcode::Getfield(member) => {
+                    let &(kind, _, offset) = field_of(plain, member).ok_or("campo")?;
+                    let object = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, object);
+                    stack.push(b.ins().load(kind.ty(), MemFlagsData::new(), object, offset));
+                }
+                Opcode::Putfield(member) => {
+                    let &(kind, narrow, offset) = field_of(plain, member).ok_or("campo")?;
+                    let mut value = pop(&mut stack)?;
+                    let object = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, object);
+                    if kind == Kind::Int {
+                        value = match narrow {
+                            Narrow::None => value,
+                            Narrow::Boolean => b.ins().band_imm_s(value, 1),
+                            Narrow::Byte => {
+                                let small = b.ins().ireduce(types::I8, value);
+                                b.ins().sextend(types::I32, small)
+                            }
+                            Narrow::Short => {
+                                let small = b.ins().ireduce(types::I16, value);
+                                b.ins().sextend(types::I32, small)
+                            }
+                            Narrow::Char => {
+                                let small = b.ins().ireduce(types::I16, value);
+                                b.ins().uextend(types::I32, small)
+                            }
+                        };
+                    }
+                    b.ins().store(MemFlagsData::new(), value, object, offset);
+                }
+                Opcode::Ifnull(delta) | Opcode::Ifnonnull(delta) => {
+                    let value = pop(&mut stack)?;
+                    let cc = if matches!(opcode, Opcode::Ifnull(_)) {
+                        IntCC::Equal
+                    } else {
+                        IntCC::NotEqual
+                    };
+                    let condition = b.ins().icmp_imm_s(cc, value, 0);
+                    branch(&mut b, &mut stack, condition, *delta)?;
+                    reachable = false;
+                }
+                Opcode::IfAcmpeq(delta) | Opcode::IfAcmpne(delta) => {
+                    let right = pop(&mut stack)?;
+                    let left = pop(&mut stack)?;
+                    let cc = if matches!(opcode, Opcode::IfAcmpeq(_)) {
+                        IntCC::Equal
+                    } else {
+                        IntCC::NotEqual
+                    };
+                    let condition = b.ins().icmp(cc, left, right);
+                    branch(&mut b, &mut stack, condition, *delta)?;
+                    reachable = false;
+                }
+                Opcode::Areturn => {
+                    let value = pop(&mut stack)?;
+                    b.ins().return_(&[value]);
+                    reachable = false;
+                }
+                Opcode::Return => {
+                    b.ins().return_(&[]);
+                    reachable = false;
+                }
+                Opcode::Invokespecial(member) if is_object_init(member) => {
+                    pop(&mut stack)?;
+                }
+                Opcode::Invokespecial(member) | Opcode::Invokevirtual(member) => {
+                    let callee = member_key(member);
+                    let (_, parameters, returned) = &ids[&callee];
+                    let returned = *returned;
+                    let mut arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
+                    null_check(&mut b, status, candidate.result, arguments[0]);
+                    arguments.extend([status, arena]);
+                    let call = b.ins().call(references[&callee], &arguments);
+                    let value = b.inst_results(call).first().copied();
+                    let thrown = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+                    let propagate = b.create_block();
+                    let continue_block = b.create_block();
+                    b.ins().brif(thrown, propagate, &[], continue_block, &[]);
+                    b.switch_to_block(propagate);
+                    return_zero(&mut b, candidate.result);
+                    b.switch_to_block(continue_block);
+                    if returned != Kind::Void {
+                        stack.push(value.ok_or("llamada sin resultado")?);
+                    }
+                }
                 Opcode::Pop => {
                     pop(&mut stack)?;
                 }
@@ -1255,22 +1621,24 @@ impl Emitter<'_> {
                             member.name_and_type.name.to_string(),
                             member.name_and_type.descriptor.to_string(),
                         );
-                        let (_, parameters, _) = &ids[&callee];
+                        let (_, parameters, returned) = &ids[&callee];
+                        let returned = *returned;
                         let mut arguments: Vec<Value> =
                             stack.split_off(stack.len() - parameters.len());
-                        arguments.push(status);
+                        arguments.extend([status, arena]);
                         let call = b.ins().call(references[&callee], &arguments);
-                        let value = b.inst_results(call)[0];
+                        let value = b.inst_results(call).first().copied();
                         // A callee that threw leaves the status set: return at once.
                         let thrown = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
                         let propagate = b.create_block();
                         let continue_block = b.create_block();
                         b.ins().brif(thrown, propagate, &[], continue_block, &[]);
                         b.switch_to_block(propagate);
-                        let value_zero = zero(&mut b, candidate.result);
-                        b.ins().return_(&[value_zero]);
+                        return_zero(&mut b, candidate.result);
                         b.switch_to_block(continue_block);
-                        stack.push(value);
+                        if returned != Kind::Void {
+                            stack.push(value.ok_or("llamada sin resultado")?);
+                        }
                     }
                 }
                 _ => return Err(format!("instrucción {} sin lowering", opcode_name(opcode)).into()),
@@ -1309,6 +1677,12 @@ impl Emitter<'_> {
         let callee = self
             .module
             .declare_func_in_func(internal, &mut context.func);
+        let calloc = self
+            .module
+            .declare_func_in_func(self.calloc, &mut context.func);
+        let free = self
+            .module
+            .declare_func_in_func(self.free, &mut context.func);
         let config = self.module.target_config();
         let mut frontend = FunctionBuilderContext::new();
         let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -1320,7 +1694,21 @@ impl Emitter<'_> {
         let status = b.ins().stack_addr(pointer, slot, 0);
         let zero_status = b.ins().iconst(types::I32, 0);
         b.ins().store(MemFlagsData::new(), zero_status, status, 0);
-        let mut arguments = Vec::with_capacity(parameters.len() + 1);
+        // The call's arena: `[next, end]` over a zeroed block, freed after the call. A failed
+        // `calloc` leaves `end` at 0, so every allocation reports `ARENA_FULL`.
+        let one = b.ins().iconst(pointer, 1);
+        let bytes = b.ins().iconst(pointer, ARENA_BYTES);
+        let call = b.ins().call(calloc, &[one, bytes]);
+        let base = b.inst_results(call)[0];
+        let zero_pointer = b.ins().iconst(pointer, 0);
+        let limit = b.ins().iadd(base, bytes);
+        let end = b.ins().select(base, limit, zero_pointer);
+        let arena_slot =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+        let arena = b.ins().stack_addr(pointer, arena_slot, 0);
+        b.ins().store(MemFlagsData::new(), base, arena, 0);
+        b.ins().store(MemFlagsData::new(), end, arena, 8);
+        let mut arguments = Vec::with_capacity(parameters.len() + 2);
         for (index, kind) in parameters.iter().enumerate() {
             let raw = b
                 .ins()
@@ -1333,11 +1721,13 @@ impl Emitter<'_> {
                     let bits = b.ins().ireduce(types::I32, raw);
                     b.ins().bitcast(types::F32, MemFlagsData::new(), bits)
                 }
+                Kind::Ref | Kind::Void => return Err("exportación con objetos".into()),
             });
         }
-        arguments.push(status);
+        arguments.extend([status, arena]);
         let call = b.ins().call(callee, &arguments);
         let value = b.inst_results(call)[0];
+        b.ins().call(free, &[base]);
         let raw = match result {
             Kind::Long => value,
             Kind::Double => b.ins().bitcast(types::I64, MemFlagsData::new(), value),
@@ -1346,6 +1736,7 @@ impl Emitter<'_> {
                 let bits = b.ins().bitcast(types::I32, MemFlagsData::new(), value);
                 b.ins().uextend(types::I64, bits)
             }
+            Kind::Ref | Kind::Void => return Err("exportación con objetos".into()),
         };
         b.ins().store(MemFlagsData::new(), raw, out, 0);
         let code = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
@@ -1389,10 +1780,22 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
         .extend([AbiParam::new(types::F32), AbiParam::new(types::F32)]);
     float.returns.push(AbiParam::new(types::F32));
     let fmodf = module.declare_function("fmodf", Linkage::Import, &float)?;
+    let pointer = module.target_config().pointer_type();
+    let mut allocate = module.make_signature();
+    allocate
+        .params
+        .extend([AbiParam::new(pointer), AbiParam::new(pointer)]);
+    allocate.returns.push(AbiParam::new(pointer));
+    let calloc = module.declare_function("calloc", Linkage::Import, &allocate)?;
+    let mut release = module.make_signature();
+    release.params.push(AbiParam::new(pointer));
+    let free = module.declare_function("free", Linkage::Import, &release)?;
     let mut emitter = Emitter {
         module: &mut module,
         fmod,
         fmodf,
+        calloc,
+        free,
     };
     let mut rejected = BTreeMap::new();
     let mut exports = Vec::new();
@@ -1409,11 +1812,12 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
         .filter(|class| !class.methods.iter().any(|method| method.name == "<clinit>"))
         .map(|class| class.this_class.to_string())
         .collect();
+    let plain = plain_classes(&parsed);
     let found: Vec<_> = parsed
         .iter()
-        .flat_map(|class| candidates(class, &mut rejected))
+        .flat_map(|class| candidates(class, &plain, &mut rejected))
         .collect();
-    let selected = select(found, &callable, &mut rejected);
+    let selected = select(found, &callable, &plain, &mut rejected);
     let mut ids = HashMap::new();
     for (candidate, _) in &selected {
         let signature = java_signature(emitter.module, &candidate.parameters, candidate.result);
@@ -1425,7 +1829,18 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
     }
     for (candidate, stacks) in &selected {
         let (id, ..) = ids[&key(candidate)];
-        emitter.method(candidate, stacks, &ids, id)?;
+        emitter.method(candidate, stacks, &ids, &plain, id)?;
+        // Entry points take and return primitives, so no object outlives the call's arena.
+        let primitive = |kind: &Kind| !matches!(kind, Kind::Ref | Kind::Void);
+        if !candidate
+            .method
+            .access_flags
+            .contains(MethodAccessFlags::STATIC)
+            || !candidate.parameters.iter().all(primitive)
+            || !primitive(&candidate.result)
+        {
+            continue;
+        }
         let symbol = format!("pumpkin_aot_general_{}", exports.len());
         emitter.export(&symbol, id, &candidate.parameters, candidate.result)?;
         exports.push(Export {
@@ -1447,6 +1862,51 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
 #[cfg(test)]
 mod tests {
     use super::compile_jar;
+
+    fn link(object: &[u8], directory: &std::path::Path) -> libloading::Library {
+        let object_path = directory.join("module.o");
+        let library = directory.join("module.so");
+        std::fs::write(&object_path, object).unwrap();
+        let status = std::process::Command::new("cc")
+            .args(["-shared", "-Wl,-z,defs", "-o"])
+            .arg(&library)
+            .arg(&object_path)
+            .arg("-lm")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // SAFETY: the module was just linked from this compiler's output.
+        unsafe { libloading::Library::new(&library) }.unwrap()
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_AOT_OBJECTS_JAR to tests/fixtures/general-aot-objects compiled with javac"]
+    fn runs_plain_objects_in_the_call_arena_like_java() {
+        type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+        let jar = std::env::var("PUMPKIN_AOT_OBJECTS_JAR").expect("PUMPKIN_AOT_OBJECTS_JAR");
+        let compiled = compile_jar(std::path::Path::new(&jar)).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let module = link(&compiled.object, directory.path());
+        let call = |name: &str, args: &[i64]| {
+            let export = compiled
+                .exports
+                .iter()
+                .find(|export| export.name == name)
+                .unwrap_or_else(|| panic!("{name} not compiled"));
+            // SAFETY: every export takes this ABI.
+            let entry: libloading::Symbol<'_, Entry> =
+                unsafe { module.get(export.symbol.as_bytes()) }.unwrap();
+            let mut out = 0;
+            // SAFETY: one slot per parameter.
+            let status = unsafe { entry(args.as_ptr(), &raw mut out) };
+            (status, out)
+        };
+        assert_eq!(call("dot", &[1, 2, 3, 4]), (0, 11));
+        assert_eq!(call("npe", &[4]), (0, 5));
+        assert_eq!(call("npe", &[3]).0, 2, "NullPointerException");
+        assert_eq!(call("same", &[2]), (0, 1));
+        assert_eq!(call("same", &[3]), (0, 0));
+    }
 
     #[test]
     #[ignore = "set PUMPKIN_AOT_MC_JAR to the Minecraft 26.3 server jar"]
