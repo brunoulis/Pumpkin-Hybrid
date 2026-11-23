@@ -37,7 +37,8 @@ pub use advancements::{
     AdvancementProgressPredicate, CombatLocation, Criterion as AdvancementCriterion,
     CustomDataPredicate, FabricAdvancement, Frame as AdvancementFrame,
     InventoryItem as AdvancementItemPredicate, KillEntity as AdvancementKillEntity,
-    KillPlayer as AdvancementKillPlayer, PlayerCondition as AdvancementPlayerCondition,
+    KillPlayer as AdvancementKillPlayer, LocationPlayer as AdvancementLocationPlayer,
+    PlayerCondition as AdvancementPlayerCondition, RoleConditions as AdvancementRoleConditions,
 };
 pub use biomes::{FabricBiome, TemperatureModifier};
 pub use carvers::{BuiltinCarver, CarverHeight, CarverKind, FabricCarver, HeightDistribution};

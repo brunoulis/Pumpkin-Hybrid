@@ -123,6 +123,55 @@ pub enum Criterion {
         alias = "player_generates_container_loot"
     )]
     PlayerGeneratesContainerLoot { conditions: ContainerLootConditions },
+    #[serde(
+        rename = "minecraft:cured_zombie_villager",
+        alias = "cured_zombie_villager"
+    )]
+    CuredZombieVillager {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+    #[serde(rename = "minecraft:villager_trade", alias = "villager_trade")]
+    VillagerTrade {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+}
+
+/// Trigger conditions by participant role, kept as JSON for the engine: each entity role is a
+/// vanilla `ContextAwarePredicate` (loot conditions or a bare entity predicate) and `item` an
+/// item predicate.
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+pub struct RoleConditions(pub BTreeMap<String, serde_json::Value>);
+
+impl RoleConditions {
+    /// Whether every role is one the trigger passes and every entity predicate parses.
+    fn valid(&self, roles: &[&str]) -> bool {
+        self.0.iter().all(|(role, predicate)| {
+            roles.contains(&role.as_str())
+                && (role == "item" && predicate.is_object() || context_predicate_parses(predicate))
+        })
+    }
+}
+
+fn context_predicate_parses(predicate: &serde_json::Value) -> bool {
+    use pumpkin_util::loot_table::parser::parse_condition;
+    match predicate {
+        serde_json::Value::Array(conditions) => conditions
+            .iter()
+            .all(|condition| parse_condition(condition).is_some()),
+        serde_json::Value::Object(fields)
+            if fields.contains_key("type") || fields.contains_key("condition") =>
+        {
+            parse_condition(predicate).is_some()
+        }
+        serde_json::Value::Object(_) => parse_condition(&serde_json::json!({
+            "type": "minecraft:entity_properties", "entity": "this", "predicate": predicate
+        }))
+        .is_some(),
+        _ => false,
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -468,7 +517,38 @@ impl InventoryItem {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocationConditions {
-    pub player: PlayerCondition,
+    pub player: LocationPlayer,
+}
+
+/// The `location` trigger's player: the typed contract, else a vanilla `ContextAwarePredicate`
+/// the engine evaluates as loot conditions.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum LocationPlayer {
+    Typed(PlayerCondition),
+    Raw(RawContextPredicate),
+}
+
+/// A `ContextAwarePredicate` the loot parser understands, kept as JSON.
+#[derive(Clone, Debug)]
+pub struct RawContextPredicate(pub serde_json::Value);
+
+impl<'de> Deserialize<'de> for RawContextPredicate {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        // `location_check` has a strict typed contract; only other predicates fall back here.
+        let location_check = value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| kind.trim_start_matches("minecraft:") == "location_check");
+        if !location_check && context_predicate_parses(&value) {
+            Ok(Self(value))
+        } else {
+            Err(serde::de::Error::custom("condición fuera del contrato"))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -671,8 +751,11 @@ impl FabricAdvancement {
             match criterion {
                 Criterion::Location { conditions } => {
                     let predicate = match &conditions.player {
-                        PlayerCondition::LocationCheck { predicate, .. } => predicate,
-                        PlayerCondition::EntityProperties(player) => {
+                        LocationPlayer::Raw(_) => continue,
+                        LocationPlayer::Typed(PlayerCondition::LocationCheck {
+                            predicate, ..
+                        }) => predicate,
+                        LocationPlayer::Typed(PlayerCondition::EntityProperties(player)) => {
                             if !player.predicate.stepping_on.block.valid() {
                                 return Err(format!(
                                     "criteria.{name}: selector de bloque inválido"
@@ -749,6 +832,22 @@ impl FabricAdvancement {
                         }) =>
                 {
                     return Err(format!("criteria.{name}: entidad o rango de daño inválido").into());
+                }
+                Criterion::CuredZombieVillager { conditions }
+                    if !conditions.valid(&["player", "villager", "zombie"]) =>
+                {
+                    return Err(format!(
+                        "criteria.{name}: condición de curación fuera del contrato"
+                    )
+                    .into());
+                }
+                Criterion::VillagerTrade { conditions }
+                    if !conditions.valid(&["player", "villager", "item"]) =>
+                {
+                    return Err(format!(
+                        "criteria.{name}: condición de comercio fuera del contrato"
+                    )
+                    .into());
                 }
                 Criterion::PlayerKilledEntity { conditions }
                     if conditions
@@ -884,6 +983,37 @@ mod tests {
         let broken = r#"{"criteria":{"kill":{"trigger":"minecraft:player_killed_entity",
           "conditions":{"player":{"type":"minecraft:no_such_condition"}}}}}"#;
         assert!(serde_json::from_str::<FabricAdvancement>(broken).is_err());
+    }
+
+    #[test]
+    fn keeps_role_conditions_of_cure_trade_and_location_triggers() {
+        let fixture = r##"{"criteria":{
+          "cure":{"trigger":"minecraft:cured_zombie_villager","conditions":{"villager":{
+            "type":"minecraft:entity_properties","entity":"this",
+            "predicate":{"minecraft:location":{"structures":"example:residence"}}}}},
+          "trade":{"trigger":"minecraft:villager_trade","conditions":{
+            "villager":{"minecraft:entity_tags":{"any_of":["quest"]}},
+            "item":{"items":"minecraft:map"}}},
+          "enter":{"trigger":"minecraft:location","conditions":{"player":{
+            "type":"minecraft:entity_properties","entity":"this",
+            "predicate":{"minecraft:location":{"structures":"#example:taverns"}}}}}}}"##;
+        let advancement: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        advancement.validate().unwrap();
+        assert!(matches!(
+            advancement.criteria["enter"],
+            Criterion::Location {
+                conditions: LocationConditions {
+                    player: LocationPlayer::Raw(_)
+                }
+            }
+        ));
+        // A trigger only checks the roles it knows.
+        let wrong_role = fixture.replace(
+            "\"villager\":{\n            \"type\"",
+            "\"zombie_horse\":{\n            \"type\"",
+        );
+        let advancement: FabricAdvancement = serde_json::from_str(&wrong_role).unwrap();
+        assert!(advancement.validate().is_err());
     }
 
     #[test]

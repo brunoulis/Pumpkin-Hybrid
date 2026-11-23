@@ -210,6 +210,13 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                 };
                 ("minecraft:inventory_changed", condition)
             }
+            FabricCriterion::CuredZombieVillager { conditions } => (
+                "minecraft:cured_zombie_villager",
+                role_condition(conditions),
+            ),
+            FabricCriterion::VillagerTrade { conditions } => {
+                ("minecraft:villager_trade", role_condition(conditions))
+            }
             FabricCriterion::SleptInBed { .. } => {
                 ("minecraft:slept_in_bed", AdvancementCondition::SleptInBed)
             }
@@ -247,14 +254,24 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                 )),
             ),
             FabricCriterion::Location { conditions } => match conditions.player {
-                AdvancementPlayerCondition::EntityProperties(player) => (
+                pumpkin_hybrid_compat::worldgen::AdvancementLocationPlayer::Raw(player) => (
+                    "minecraft:location",
+                    AdvancementCondition::Raw(
+                        serde_json::json!({ "player": player.0 }).to_string().leak(),
+                    ),
+                ),
+                pumpkin_hybrid_compat::worldgen::AdvancementLocationPlayer::Typed(
+                    AdvancementPlayerCondition::EntityProperties(player),
+                ) => (
                     "minecraft:location",
                     AdvancementCondition::LocationSteppingOn(block_selectors(
                         &name,
                         player.into_blocks(),
                     )?),
                 ),
-                AdvancementPlayerCondition::LocationCheck { predicate, .. } => {
+                pumpkin_hybrid_compat::worldgen::AdvancementLocationPlayer::Typed(
+                    AdvancementPlayerCondition::LocationCheck { predicate, .. },
+                ) => {
                     if let Some(biome) = &predicate.biomes {
                         let known = if let Some(tag) = biome.strip_prefix('#') {
                             get_tag_values(RegistryKey::WorldgenBiome, tag).is_some()
@@ -360,6 +377,17 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
         criteria: names.leak(),
         criteria_definitions: criteria.leak(),
     })
+}
+
+/// A trigger's role conditions for the engine, which checks them with the trigger's participants.
+fn role_condition(
+    conditions: pumpkin_hybrid_compat::worldgen::AdvancementRoleConditions,
+) -> AdvancementCondition {
+    AdvancementCondition::Raw(
+        Value::Object(conditions.0.into_iter().collect())
+            .to_string()
+            .leak(),
+    )
 }
 
 fn leak_resource_ids(ids: Vec<String>) -> &'static [&'static str] {

@@ -1,0 +1,347 @@
+diff --git a/crates/pumpkin-core/src/entity/mob/zombie/zombie_villager.rs b/crates/pumpkin-core/src/entity/mob/zombie/zombie_villager.rs
+--- a/crates/pumpkin-core/src/entity/mob/zombie/zombie_villager.rs
++++ b/crates/pumpkin-core/src/entity/mob/zombie/zombie_villager.rs
+@@ -324,6 +324,11 @@ impl ZombieVillagerEntity {
+                     && let Some(player) = world.get_player_by_uuid(starter)
+                 {
+                     player.trigger_advancement(AdvancementTrigger::CuredZombieVillager);
++                    player.trigger_role_criteria(
++                        "minecraft:cured_zombie_villager",
++                        &[("villager", villager), ("zombie", self)],
++                        None,
++                    );
+                     villager.on_reputation_event_from(
+                         ReputationEventType::ZombieVillagerCured,
+                         starter,
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+--- a/crates/pumpkin-core/src/entity/passive/villager/mod.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+@@ -54,10 +54,21 @@ pub use data::{
+ pub use gossip::GossipContainer;
+ pub use reputation::ReputationEventType;
+
+-pub(crate) fn trigger_trade_advancement(player: &Player) {
++/// Vanilla `AbstractVillager.notifyTrade`: `CriteriaTriggers.TRADE` with the merchant and the
++/// traded result.
++pub(crate) fn trigger_trade_advancement(
++    player: &Player,
++    merchant: &dyn EntityBase,
++    result: &ItemStack,
++) {
+     player.trigger_advancement(
+         crate::entity::player::advancement::trigger::AdvancementTrigger::TradedWithVillager,
+     );
++    player.trigger_role_criteria(
++        "minecraft:villager_trade",
++        &[("villager", merchant)],
++        Some(result),
++    );
+ }
+
+ /// Vanilla `Mth.nextInt`: `min` when the range is empty, without drawing.
+@@ -866,7 +877,7 @@ impl VillagerEntity {
+     }
+
+     fn complete_trade(&self, offer_index: usize, world: &Arc<World>, player_uuid: Uuid) {
+-        let (xp_gain, reward_exp) = {
++        let (xp_gain, reward_exp, result) = {
+             let mut offers = self
+                 .offers
+                 .lock()
+@@ -875,7 +886,11 @@ impl VillagerEntity {
+                 return;
+             };
+             offer.uses += 1;
+-            (offer.xp, offer.reward_exp)
++            (
++                offer.xp,
++                offer.reward_exp,
++                offer.output.0.clone().into_owned(),
++            )
+         };
+
+         let mut pop_xp = 3 + self.get_random().random_range(0..4);
+@@ -911,6 +926,7 @@ impl VillagerEntity {
+         }
+
+         if let Some(player) = world.get_player_by_uuid(player_uuid) {
++            trigger_trade_advancement(&player, self, &result);
+             self.resend_offers_to_player(&player);
+         }
+     }
+diff --git a/crates/pumpkin-core/src/entity/passive/wandering_trader.rs b/crates/pumpkin-core/src/entity/passive/wandering_trader.rs
+--- a/crates/pumpkin-core/src/entity/passive/wandering_trader.rs
++++ b/crates/pumpkin-core/src/entity/passive/wandering_trader.rs
+@@ -514,7 +514,7 @@ impl WanderingTraderEntity {
+     }
+
+     fn complete_trade(&self, offer_index: usize, world: &Arc<World>, player_uuid: Uuid) {
+-        let (reward_exp, reward_amount) = {
++        let (reward_exp, reward_amount, result) = {
+             let mut offers = self
+                 .offers
+                 .lock()
+@@ -524,7 +524,11 @@ impl WanderingTraderEntity {
+             };
+             offer.uses += 1;
+             let reward_xp = rand::rng().random_range(3..=6);
+-            (offer.reward_exp, reward_xp)
++            (
++                offer.reward_exp,
++                reward_xp,
++                offer.output.0.clone().into_owned(),
++            )
+         };
+
+         self.mob_entity
+@@ -537,7 +541,7 @@ impl WanderingTraderEntity {
+         }
+
+         if let Some(player) = world.get_player_by_uuid(player_uuid) {
+-            trigger_trade_advancement(&player);
++            trigger_trade_advancement(&player, self, &result);
+         }
+     }
+ }
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
+@@ -1,18 +1,18 @@
+ use std::sync::Arc;
+
+-use pumpkin_data::entity::EntityType;
+-use pumpkin_data::advancement_data::LocationFilters;
+-use pumpkin_data::advancement_data::CombatLocationCondition;
+ use pumpkin_data::advancement_data::AdvancementProgressCheck;
+-use pumpkin_data::data_component_impl::EquipmentSlot;
++use pumpkin_data::advancement_data::CombatLocationCondition;
++use pumpkin_data::advancement_data::LocationFilters;
+ use pumpkin_data::data_component_impl::CustomDataImpl;
++use pumpkin_data::data_component_impl::EquipmentSlot;
++use pumpkin_data::entity::EntityType;
+ use pumpkin_data::item::Item;
+ use pumpkin_data::item_stack::ItemStack;
++use pumpkin_data::tag::{self, RegistryKey, Taggable, get_tag_values};
+ use pumpkin_nbt::NbtCompound;
+ use pumpkin_util::identifier::Identifier;
+-use pumpkin_util::math::bounds::IntBounds as MinecraftIntBounds;
+-use pumpkin_data::tag::{self, RegistryKey, Taggable, get_tag_values};
+ use pumpkin_util::math::boundingbox::BoundingBox;
++use pumpkin_util::math::bounds::IntBounds as MinecraftIntBounds;
+ use pumpkin_util::math::vector3::Vector3;
+ use serde_json::Value;
+
+@@ -1538,6 +1538,7 @@ pub enum CriterionConditions {
+     TargetHit(TargetHitPredicate),
+     CuredZombieVillager,
+     VillagerTrade,
++    Raw(&'static str),
+     AllayDropItemOnBlock(ItemUsedOnBlockPredicate),
+     ThrownItemPickedUpByPlayer(EntityPredicate),
+     TameAnimal(EntityPredicate),
+@@ -1906,6 +1907,7 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
+             AC::UsedEnderEye => Self::UsedEnderEye,
+             AC::CuredZombieVillager => Self::CuredZombieVillager,
+             AC::VillagerTrade => Self::VillagerTrade,
++            AC::Raw(conditions) => Self::Raw(conditions),
+             AC::EnchantedItem => Self::EnchantedItem,
+             AC::BrewedPotion => Self::BrewedPotion,
+             AC::ItemDurabilityChanged { item, vehicle_type } => Self::ItemDurabilityChanged {
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -55,16 +55,77 @@ fn matches_combat_entity(types: &[&str], actual: &str) -> bool {
+
+ /// Vanilla `ContextAwarePredicate`: a loot condition with `subject` as `this` at its position.
+ /// Conditions outside the loot parser never match.
+-fn matches_entity_condition(condition: Option<&'static str>, subject: &dyn EntityBase) -> bool {
++fn matches_entity_condition(condition: Option<&str>, subject: &dyn EntityBase) -> bool {
+     let Some(condition) = condition else {
+         return true;
+     };
+-    let Some(condition) = serde_json::from_str(condition)
++    serde_json::from_str(condition)
+         .ok()
+         .and_then(|value| pumpkin_util::loot_table::parser::parse_condition(&value))
+-    else {
+-        return false;
+-    };
++        .is_some_and(|condition| matches_loot_condition(&condition, subject))
++}
++
++enum RoleCondition {
++    Item(serde_json::Value),
++    Entity(Vec<pumpkin_util::loot_table::DynamicLootCondition>),
++}
++
++/// A criterion's role conditions, parsed once per criterion: role conditions are leaked with the
++/// advancement, so their address identifies them.
++fn parsed_role_conditions(
++    conditions: &'static str,
++) -> Option<std::sync::Arc<Vec<(String, RoleCondition)>>> {
++    use serde_json::{Value, json};
++    use std::collections::HashMap;
++    use std::sync::{Arc, LazyLock, Mutex};
++    static PARSED: LazyLock<Mutex<HashMap<usize, Option<Arc<Vec<(String, RoleCondition)>>>>>> =
++        LazyLock::new(Mutex::default);
++    let mut parsed = PARSED
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    parsed
++        .entry(conditions.as_ptr() as usize)
++        .or_insert_with(|| {
++            let Ok(Value::Object(roles)) = serde_json::from_str::<Value>(conditions) else {
++                return None;
++            };
++            roles
++                .into_iter()
++                .map(|(role, predicate)| {
++                    if role == "item" {
++                        return Some((role, RoleCondition::Item(predicate)));
++                    }
++                    // Vanilla `ContextAwarePredicate`: loot conditions, or a bare entity predicate.
++                    let list = match predicate {
++                        Value::Array(list) => list,
++                        Value::Object(ref fields)
++                            if fields.contains_key("type") || fields.contains_key("condition") =>
++                        {
++                            vec![predicate]
++                        }
++                        Value::Object(_) => vec![json!({
++                            "type": "minecraft:entity_properties", "entity": "this",
++                            "predicate": predicate
++                        })],
++                        _ => return None,
++                    };
++                    let conditions = list
++                        .iter()
++                        .map(pumpkin_util::loot_table::parser::parse_condition)
++                        .collect::<Option<Vec<_>>>()?;
++                    Some((role, RoleCondition::Entity(conditions)))
++                })
++                .collect::<Option<Vec<_>>>()
++                .map(Arc::new)
++        })
++        .clone()
++}
++
++/// A loot condition with `subject` as `this` at its position.
++fn matches_loot_condition(
++    condition: &pumpkin_util::loot_table::DynamicLootCondition,
++    subject: &dyn EntityBase,
++) -> bool {
+     let entity = subject.get_entity();
+     let world = entity.world.load_full();
+     let params = crate::world::loot::LootContextParameters {
+@@ -73,7 +134,7 @@ fn matches_entity_condition(condition: Option<&'static str>, subject: &dyn Entit
+         position: Some(entity.pos.load()),
+         ..Default::default()
+     };
+-    crate::world::loot::test_dynamic_loot_condition(&condition, &params)
++    crate::world::loot::test_dynamic_loot_condition(condition, &params)
+ }
+
+ fn matches_entity_location(expected: &CombatLocationCondition, subject: &dyn EntityBase) -> bool {
+@@ -265,6 +326,43 @@ pub enum AdvancementTrigger {
+ }
+
+ impl Player {
++    /// Mod criteria of `trigger` whose role conditions all hold: `player` is this player, the
++    /// other roles are the participants the trigger passes, and `item` is an item predicate.
++    pub(crate) fn trigger_role_criteria(
++        &self,
++        trigger: &str,
++        entities: &[(&str, &dyn EntityBase)],
++        item: Option<&pumpkin_data::item_stack::ItemStack>,
++    ) {
++        self.trigger_criterion_event(trigger, |cond| {
++            let CriterionConditions::Raw(conditions) = cond else {
++                return false;
++            };
++            let Some(roles) = parsed_role_conditions(conditions) else {
++                return false;
++            };
++            roles.iter().all(|(role, condition)| match condition {
++                RoleCondition::Item(predicate) => item.is_some_and(|item| {
++                    crate::world::loot::item_predicate_matches(item, predicate)
++                }),
++                RoleCondition::Entity(conditions) => {
++                    let subject: &dyn EntityBase = if role == "player" {
++                        self
++                    } else if let Some((_, entity)) =
++                        entities.iter().find(|(name, _)| *name == role)
++                    {
++                        *entity
++                    } else {
++                        return false;
++                    };
++                    conditions
++                        .iter()
++                        .all(|condition| matches_loot_condition(condition, subject))
++                }
++            })
++        });
++    }
++
+     pub(crate) fn trigger_killed_entity_advancement(&self, victim: &dyn EntityBase) {
+         let entity_type = victim.get_entity().entity_type.resource_name;
+         let mob_kill = victim.get_player().is_none();
+@@ -519,6 +617,7 @@ impl Player {
+                     CriterionConditions::Custom { .. } => true,
+                     _ => false,
+                 });
++                self.trigger_role_criteria("minecraft:location", &[], None);
+             }
+
+             AdvancementTrigger::SniperDuel => {
+@@ -662,12 +761,17 @@ impl Player {
+                 });
+             }
+
++            // Criteria with role conditions wait for `trigger_role_criteria`.
+             AdvancementTrigger::CuredZombieVillager => {
+-                self.trigger_criterion_event("minecraft:cured_zombie_villager", |_cond| true);
++                self.trigger_criterion_event("minecraft:cured_zombie_villager", |cond| {
++                    !matches!(cond, CriterionConditions::Raw(_))
++                });
+             }
+
+             AdvancementTrigger::TradedWithVillager => {
+-                self.trigger_criterion_event("minecraft:villager_trade", |_cond| true);
++                self.trigger_criterion_event("minecraft:villager_trade", |cond| {
++                    !matches!(cond, CriterionConditions::Raw(_))
++                });
+             }
+
+             AdvancementTrigger::AllayDropItemOnBlock { block_id, item_id } => {
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -85,6 +85,14 @@ fn environment_attribute_matches(
+     actual == expected
+ }
+
++/// Vanilla `ItemPredicate` JSON against a stack, as advancement triggers test items.
++pub(crate) fn item_predicate_matches(
++    stack: &pumpkin_data::item_stack::ItemStack,
++    predicate: &serde_json::Value,
++) -> bool {
++    predicates::item_matches(stack, predicate)
++}
++
+ /// Vanilla `ItemStackTemplate` and `TradeCost` JSON: an item id with its components.
+ // shortcut: components the loot editor does not know are left out; reject them at load once a
+ // mod needs exact unknown components.
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -294,6 +294,9 @@ pub enum AdvancementCondition {
+     UsedEnderEye,
+     CuredZombieVillager,
+     VillagerTrade,
++    /// A mod criterion's `conditions` as JSON, by participant role (`player`, `villager`,
++    /// `zombie`, `item`), checked by the trigger that knows those participants.
++    Raw(&'static str),
+     EnchantedItem,
+     BrewedPotion,
+     ItemDurabilityChanged {
