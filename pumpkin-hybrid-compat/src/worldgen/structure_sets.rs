@@ -41,6 +41,12 @@ pub struct Placement {
     pub count: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_biomes: Option<BiomeSelection>,
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub locate_offset: [i32; 3],
+}
+
+fn is_origin(offset: &[i32; 3]) -> bool {
+    *offset == [0; 3]
 }
 
 #[derive(Deserialize, Serialize)]
@@ -82,6 +88,14 @@ pub struct Exclusion {
 impl FabricStructureSet {
     pub(super) fn validate(&self) -> Result<()> {
         let placement = &self.placement;
+        // `Vec3i.offsetCodec(16)`.
+        if placement
+            .locate_offset
+            .iter()
+            .any(|axis| !(-16..=16).contains(axis))
+        {
+            return Err("locate_offset fuera de -16..=16".into());
+        }
         match placement.kind {
             PlacementKind::RandomSpread => {
                 let (Some(spacing), Some(separation)) = (placement.spacing, placement.separation)

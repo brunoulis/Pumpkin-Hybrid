@@ -116,6 +116,7 @@ pub(super) fn install(
                         other_set: zone.other_set.leak(),
                         chunk_count: zone.chunk_count,
                     }),
+                    locate_offset: placement.locate_offset,
                     placement_type,
                 },
             };

@@ -17,8 +17,8 @@ pub struct JigsawStructure {
     pub step: DecorationStep,
     #[serde(default)]
     pub terrain_adaptation: TerrainAdaptation,
-    #[serde(default, rename = "spawn_overrides")]
-    _spawn_overrides: Empty,
+    #[serde(default)]
+    pub spawn_overrides: std::collections::BTreeMap<String, SpawnOverride>,
     pub start_pool: String,
     pub start_jigsaw_name: Option<String>,
     pub size: i32,
@@ -82,9 +82,41 @@ pub enum DecorationStep {
     TopLayerModification,
 }
 
-#[derive(Default, Deserialize)]
+/// `StructureSpawnOverride`: the mobs that replace the biome's for one category.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Empty {}
+pub struct SpawnOverride {
+    pub bounding_box: OverrideBox,
+    pub spawns: Vec<OverrideSpawn>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum OverrideBox {
+    Piece,
+    Full,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverrideSpawn {
+    #[serde(rename = "type")]
+    pub entity: String,
+    pub count: pumpkin_util::math::int_provider::IntProvider,
+    pub weight: u32,
+}
+
+/// `MobCategory` names a structure's `spawn_overrides` may use.
+const MOB_CATEGORIES: [&str; 8] = [
+    "monster",
+    "creature",
+    "ambient",
+    "axolotls",
+    "underground_water_creature",
+    "water_creature",
+    "water_ambient",
+    "misc",
+];
 
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
@@ -133,6 +165,22 @@ pub enum HeightProvider {
 impl FabricStructure {
     pub(super) fn validate(&mut self) -> Result<()> {
         let Self::Jigsaw(structure) = self;
+        for (category, spawn_override) in &mut structure.spawn_overrides {
+            if !MOB_CATEGORIES.contains(&category.as_str()) {
+                return Err(
+                    format!("jigsaw: categoría {category} fuera de spawn_overrides").into(),
+                );
+            }
+            for spawn in &mut spawn_override.spawns {
+                spawn.entity = resource_id(&spawn.entity)?;
+                if !(1..=i32::from(u8::MAX)).contains(&spawn.count.get_min())
+                    || spawn.count.get_max() < spawn.count.get_min()
+                    || spawn.count.get_max() > i32::from(u8::MAX)
+                {
+                    return Err("jigsaw: count de spawn_overrides fuera de 1..=255".into());
+                }
+            }
+        }
         if !(0..=20).contains(&structure.size) {
             return Err("jigsaw: size fuera de 0..=20".into());
         }

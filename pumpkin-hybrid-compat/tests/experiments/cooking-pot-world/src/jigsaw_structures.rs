@@ -4,8 +4,8 @@ use pumpkin_data::{
     biome_registry,
     structure_registry::{self, Registration},
     structures::{
-        GenerationStep, HeightProvider, Structure, StructureType, TerrainAdaptation,
-        UniformHeightProvider,
+        BoundingBoxType, GenerationStep, HeightProvider, SpawnEntry, SpawnOverride, Structure,
+        StructureType, TerrainAdaptation, UniformHeightProvider,
     },
     tag::{RegistryKey, get_tag_ids},
 };
@@ -13,7 +13,7 @@ use pumpkin_hybrid_compat::{
     Result,
     worldgen::jigsaw_structure::{
         BiomeSelection, DecorationStep, FabricStructure, HeightProvider as Height, JigsawStructure,
-        LiquidSettings, StartHeight, SurfaceHeightmap, TerrainAdaptation as Terrain,
+        LiquidSettings, OverrideBox, StartHeight, SurfaceHeightmap, TerrainAdaptation as Terrain,
     },
 };
 use pumpkin_world::generation::structure::structures::jigsaw::TemplatePool;
@@ -122,7 +122,29 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
             dimension_padding: definition.dimension_padding,
             use_expansion_hack: Some(definition.use_expansion_hack),
             pool_aliases: &[],
-            spawn_overrides: &[],
+            spawn_overrides: definition
+                .spawn_overrides
+                .into_iter()
+                .map(|(category, spawn_override)| SpawnOverride {
+                    category: category.leak(),
+                    bounding_box: match spawn_override.bounding_box {
+                        OverrideBox::Piece => BoundingBoxType::Piece,
+                        OverrideBox::Full => BoundingBoxType::Full,
+                    },
+                    spawns: spawn_override
+                        .spawns
+                        .into_iter()
+                        .map(|spawn| SpawnEntry {
+                            min_count: spawn.count.get_min() as u32,
+                            max_count: spawn.count.get_max() as u32,
+                            entity_type: spawn.entity.leak(),
+                            weight: spawn.weight,
+                        })
+                        .collect::<Vec<_>>()
+                        .leak(),
+                })
+                .collect::<Vec<_>>()
+                .leak(),
             is_beached: None,
             mineshaft_type: None,
             biome_temp: None,

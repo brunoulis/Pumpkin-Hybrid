@@ -2757,3 +2757,16 @@ Nether Gold Ore Drops Raw Gold 1.4 es un datapack en un JAR de Fabric que cambia
 El parche [`vanilla-item-entity-name`](experiments/vanilla-item-entity-name.patch) corrige el nombre de una entidad de ítem. Pumpkin escribía "Item", y vanilla usa el nombre del ítem, como `ItemEntity.getName`. `Entity.getDisplayName` parte ahora de ese nombre, como en vanilla.
 
 Con `loot spawn … mine` sobre el mineral, Fabric y Pumpkin coincidieron en 13 de 14 respuestas. Un pico de hierro y uno de madera soltaron un oro en bruto, uno con toque de seda soltó el mineral, y romper el bloque dejó un ítem. La respuesta restante es el mensaje de la espera de `forceload`.
+
+## Epic Witch Huts y las apariciones dentro de estructuras
+
+Epic Witch Huts 1.3.2 añade una cabaña de bruja jigsaw con `spawn_overrides` y un conjunto de estructuras con `locate_offset`. Pumpkin no tenía ninguna de las dos cosas, tampoco para las estructuras vanilla.
+
+El parche [`vanilla-structure-spawn-overrides`](experiments/vanilla-structure-spawn-overrides.patch) sigue `ChunkGenerator.getMobsAt` y `NaturalSpawner.mobsAt`:
+
+- Al terminar un chunk se guardan en `PumpkinCustomData` la caja completa y las cajas de las piezas de cada estructura con `spawn_overrides` que empieza en el chunk o lo alcanza. Así sobreviven a un reinicio.
+- La aparición natural usa la lista de la primera estructura cuya anulación para la categoría cubre la posición: por pieza (`piece`) o por caja completa (`full`). Si no hay ninguna, usa la del bioma. Con una lista vacía no aparece nada.
+- Un monstruo sobre ladrillos del Nether dentro de la caja de una fortaleza usa la lista de la fortaleza, como `isInNetherFortressBounds`.
+- `/locate` informa de la esquina del chunk más `locate_offset`, como `getLocatePos`. El tesoro enterrado vanilla usa [9, 0, 9].
+
+El contrato acepta `spawn_overrides` con las ocho categorías vanilla, el tipo de entidad, `count` de 1 a 255 y el peso, y `locate_offset` dentro de -16..=16. Con el mod, `/locate` dio en Fabric y en Pumpkin la cabaña en [-2925, ~, -237], el tesoro enterrado en [1113, ~, -695], la cabaña vanilla en [-2928, ~, -240] y el puesto de saqueadores en [576, ~, 816]. La aparición natural necesita un jugador cerca, así que esa parte se comprobó con una prueba unitaria sobre los datos vanilla de la cabaña y la fortaleza. Falta comprobarla en partida con un cliente. Los chunks guardados antes de este parche no tienen las cajas.
