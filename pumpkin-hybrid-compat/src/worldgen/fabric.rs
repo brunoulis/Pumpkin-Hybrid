@@ -519,6 +519,51 @@ mod tests {
     }
 
     #[test]
+    fn discovers_trial_spawners_slot_sources_and_named_tags() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("data.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, value) in [
+            (
+                "fabric.mod.json",
+                serde_json::json!({"schemaVersion":1,"id":"example","version":"1"}),
+            ),
+            (
+                "data/example/trial_spawner/crypt/normal.json",
+                serde_json::json!({"total_mobs": 5}),
+            ),
+            (
+                "data/example/slot_source/hands.json",
+                serde_json::json!({"type": "minecraft:slot_range", "slots": "weapon.*"}),
+            ),
+            (
+                "data/example/tags/instrument/horns.json",
+                serde_json::json!({"values": ["minecraft:seek_goat_horn"]}),
+            ),
+            (
+                "data/example/tags/loot_table/charts.json",
+                serde_json::json!({"values": [{"id": "example:charts/a", "required": false}]}),
+            ),
+        ] {
+            jar.start_file(name, options).unwrap();
+            serde_json::to_writer(&mut jar, &value).unwrap();
+        }
+        jar.finish().unwrap();
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        assert_eq!(pack.trial_spawners["example:crypt/normal"]["total_mobs"], 5);
+        assert!(pack.slot_sources.contains_key("example:hands"));
+        assert_eq!(
+            pack.named_tags["minecraft:instrument"]["example:horns"],
+            ["minecraft:seek_goat_horn"]
+        );
+        assert_eq!(
+            pack.named_tags["minecraft:loot_table"]["example:charts"],
+            ["example:charts/a"]
+        );
+    }
+
+    #[test]
     fn discovers_villager_trades_and_their_tag_additions() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("trades.jar");
@@ -1039,6 +1084,8 @@ pub struct FabricWorldgen {
     /// Entries `tags/villager_trade/` files append to trade tags, in file order.
     pub villager_trade_tags: BTreeMap<String, Vec<String>>,
     pub item_modifiers: BTreeMap<String, Value>,
+    /// `slot_source/` definitions, which the engine reads like datapack slot sources.
+    pub slot_sources: BTreeMap<String, Value>,
     pub predicates: BTreeMap<String, Value>,
     pub recipes: BTreeMap<String, Value>,
     pub world_clocks: BTreeMap<String, Value>,
@@ -1050,6 +1097,11 @@ pub struct FabricWorldgen {
     pub enchantment_tags: Vec<TagDefinition>,
     pub dialogs: BTreeMap<String, FabricDialog>,
     pub trim_patterns: BTreeMap<String, Value>,
+    /// `trial_spawner/` configurations, a dynamic registry the engine loads like a datapack's.
+    pub trial_spawners: BTreeMap<String, Value>,
+    /// Tags of name-keyed registries (`minecraft:instrument`, `minecraft:loot_table`) by
+    /// registry and tag, with entries in file order.
+    pub named_tags: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// WorldPortal configs from `worldportal/portal/`, keyed `<namespace>:<path>` like the mod.
     pub world_portals: BTreeMap<String, Value>,
     /// DimensionFixer data from `dimensionfixer/alias/` and `dimensionfixer/tweak/`.
@@ -1452,6 +1504,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "item_modifier/").is_some()
         || worldgen_resource_name(name, "villager_trade/").is_some()
+        || worldgen_resource_name(name, "slot_source/").is_some()
         || worldgen_resource_name(name, "tags/villager_trade/").is_some()
         || worldgen_resource_name(name, "predicate/").is_some()
         || worldgen_resource_name(name, "recipe/").is_some()
@@ -1464,6 +1517,9 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "tags/enchantment/").is_some()
         || worldgen_resource_name(name, "dialog/").is_some()
         || worldgen_resource_name(name, "trim_pattern/").is_some()
+        || worldgen_resource_name(name, "trial_spawner/").is_some()
+        || worldgen_resource_name(name, "tags/instrument/").is_some()
+        || worldgen_resource_name(name, "tags/loot_table/").is_some()
         || worldgen_resource_name(name, "filament/block/").is_some()
         || worldgen_resource_name(name, "filament/decoration/").is_some()
         || worldgen_resource_name(name, "filament/entity/").is_some()
@@ -1669,6 +1725,65 @@ pub(crate) fn read_fabric_worldgen(
             result
                 .item_modifiers
                 .insert(format!("{namespace}:{key}"), modifier);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "trial_spawner/") {
+            let config: Value = read_json(archive, &physical)?;
+            if !config.is_object() {
+                return Err(
+                    format!("{physical}: configuración de generador de pruebas inválida").into(),
+                );
+            }
+            result
+                .trial_spawners
+                .insert(format!("{namespace}:{key}"), config);
+            continue;
+        }
+        for (prefix, registry) in [
+            ("tags/instrument/", "minecraft:instrument"),
+            ("tags/loot_table/", "minecraft:loot_table"),
+        ] {
+            if let Some((namespace, key)) = worldgen_resource_name(&name, prefix) {
+                let tag: Value = read_json(archive, &physical)?;
+                if tag
+                    .get("replace")
+                    .is_some_and(|replace| replace != &Value::Bool(false))
+                {
+                    return Err(format!("{physical}: etiqueta con replace").into());
+                }
+                let values = tag
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .and_then(|values| {
+                        values
+                            .iter()
+                            .map(|value| {
+                                value
+                                    .as_str()
+                                    .or_else(|| value.get("id").and_then(Value::as_str))
+                                    .map(str::to_owned)
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| format!("{physical}: etiqueta fuera del contrato"))?;
+                result
+                    .named_tags
+                    .entry(registry.to_owned())
+                    .or_default()
+                    .entry(format!("{namespace}:{key}"))
+                    .or_default()
+                    .extend(values);
+                continue 'entries;
+            }
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "slot_source/") {
+            let source: Value = read_json(archive, &physical)?;
+            if !source.get("type").is_some_and(Value::is_string) {
+                return Err(format!("{physical}: fuente de ranuras sin type").into());
+            }
+            result
+                .slot_sources
+                .insert(format!("{namespace}:{key}"), source);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "villager_trade/") {

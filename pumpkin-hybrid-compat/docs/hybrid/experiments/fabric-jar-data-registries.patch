@@ -1,0 +1,304 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -108,6 +108,11 @@ pub struct BuiltinDatapack {
+     pub villager_trades: HashMap<String, Arc<serde_json::Value>>,
+     /// Entries mods add to villager trade tags, appended after the vanilla ones in load order.
+     pub villager_trade_tags: HashMap<String, Vec<String>>,
++    /// `slot_source/` definitions from mod JARs, which datapacks on disk can override.
++    pub slot_sources: HashMap<String, serde_json::Value>,
++    /// Tags mods add to name-keyed registries (`minecraft:instrument`, `minecraft:loot_table`),
++    /// by registry and tag, with entries in file order.
++    pub named_tags: HashMap<String, HashMap<String, Vec<String>>>,
+ }
+
+ // Each body keeps its own command text and progress. Only expanded lines need new strings.
+@@ -330,7 +335,8 @@ impl DatapackManager {
+         > = HashMap::new();
+         let mut all_predicates: HashMap<String, serde_json::Value> = HashMap::new();
+         let mut all_item_modifiers: HashMap<String, serde_json::Value> = HashMap::new();
+-        let mut all_slot_sources: HashMap<String, serde_json::Value> = HashMap::new();
++        let mut all_slot_sources: HashMap<String, serde_json::Value> =
++            self.builtin.slot_sources.clone();
+         let mut all_tags: HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>> =
+             HashMap::new();
+
+@@ -995,6 +1001,35 @@ impl DatapackManager {
+         Some(tag_entry.values.clone())
+     }
+
++    /// A mod tag of a name-keyed registry, with nested mod tags expanded in place.
++    #[must_use]
++    pub fn jar_tag(&self, registry: &str, tag: &str) -> Option<Vec<String>> {
++        fn collect(
++            tags: &HashMap<String, Vec<String>>,
++            tag: &str,
++            visited: &mut Vec<String>,
++            out: &mut Vec<String>,
++        ) {
++            if visited.iter().any(|seen| seen == tag) {
++                return;
++            }
++            visited.push(tag.to_owned());
++            for entry in tags.get(tag).into_iter().flatten() {
++                if let Some(nested) = entry.strip_prefix('#') {
++                    collect(tags, nested, visited, out);
++                } else if !out.contains(entry) {
++                    out.push(entry.clone());
++                }
++            }
++        }
++        let tags = self.builtin.named_tags.get(registry)?;
++        tags.contains_key(tag).then(|| {
++            let mut out = Vec::new();
++            collect(tags, tag, &mut Vec::new(), &mut out);
++            out
++        })
++    }
++
+     /// The mod trade definitions a villager trade tag gains, in vanilla tag order: the entries
+     /// mods append, with nested mod tags expanded in place.
+     // shortcut: a mod entry naming a vanilla tag is skipped; expand it once mods do that.
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -57,6 +57,7 @@ enum Kind<'a> {
+     Group(Entries<'a>),
+     Sequence(Entries<'a>),
+     Table(&'a str),
++    TableTag(&'a str, bool),
+     InlineTable(Table<'a>),
+ }
+
+@@ -149,6 +150,7 @@ impl<'a> Entry<'a> {
+                     Kind::Sequence(Entries::Dynamic(children))
+                 }
+                 DynamicLootEntryKind::Table(key) => Kind::Table(key),
++                DynamicLootEntryKind::TableTag { name, expand } => Kind::TableTag(name, *expand),
+                 DynamicLootEntryKind::InlineTable(table) => {
+                     Kind::InlineTable(Table::Dynamic(table))
+                 }
+@@ -208,6 +210,8 @@ impl<'a> Functions<'a> {
+ struct Candidate<'a> {
+     entry: Entry<'a>,
+     item: Option<&'static Item>,
++    /// A table of an expanded loot table tag.
++    table: Option<String>,
+     parents: Vec<Functions<'a>>,
+ }
+ struct Stack {
+@@ -521,25 +525,70 @@ impl Generator<'_, '_> {
+                     output.push(Candidate {
+                         entry,
+                         item: Some(item),
++                        table: None,
+                         parents: parents.clone(),
+                     });
+                 }
+             }
++        } else if let Kind::TableTag(name, true) = entry.kind() {
++            for table in self.loot_table_tag(name) {
++                output.push(Candidate {
++                    entry,
++                    item: None,
++                    table: Some(table),
++                    parents: parents.clone(),
++                });
++            }
+         } else {
+             output.push(Candidate {
+                 entry,
+                 item: None,
++                table: None,
+                 parents: parents.clone(),
+             });
+         }
+         true
+     }
++
++    /// Members of a mod loot table tag (vanilla tags of `minecraft:loot_table` are empty).
++    fn loot_table_tag(&self, name: &str) -> Vec<String> {
++        self.params
++            .world
++            .and_then(|world| world.jar_tag("minecraft:loot_table", name))
++            .unwrap_or_default()
++    }
++
++    fn generate_named_table(
++        &mut self,
++        key: &str,
++        functions: &[Functions<'_>],
++        output: &mut Vec<Stack>,
++    ) {
++        let handle = self
++            .params
++            .world
++            .map_or_else(|| get_loot_table(key), |world| world.get_loot_table(key));
++        match &handle {
++            Some(LootTableHandle::Static(table)) => {
++                self.table(Table::Static(table), functions, output)
++            }
++            Some(LootTableHandle::Dynamic(table)) => {
++                self.table(Table::Dynamic(table), functions, output);
++            }
++            // Vanilla tag entries are `required: false` here: a missing table adds nothing.
++            None => tracing::warn!("Unknown loot table {key}"),
++        }
++    }
+     fn create(
+         &mut self,
+         candidate: &Candidate<'_>,
+         functions: &[Functions<'_>],
+         output: &mut Vec<Stack>,
+     ) {
++        if let Some(table) = &candidate.table {
++            self.generate_named_table(table, functions, output);
++            return;
++        }
+         if let Some(item) = candidate.item {
+             self.emit(
+                 Stack {
+@@ -635,6 +684,11 @@ impl Generator<'_, '_> {
+                     tracing::warn!("Unknown loot table {key}");
+                 }
+             }
++            Kind::TableTag(name, _) => {
++                for table in self.loot_table_tag(name) {
++                    self.generate_named_table(&table, functions, output);
++                }
++            }
+             Kind::InlineTable(table) => self.table(table, functions, output),
+             Kind::Empty | Kind::Alternatives(_) | Kind::Group(_) | Kind::Sequence(_) => {}
+         }
+@@ -778,17 +832,26 @@ impl Generator<'_, '_> {
+     fn set_instrument(&mut self, stack: &mut Stack, options: &LootEnchantmentOptions) {
+         let names: Vec<String> = match options {
+             LootEnchantmentOptions::Tag(tag) => {
+-                pumpkin_data::tag::get_tag_values(RegistryKey::Instrument, tag)
+-                    .unwrap_or_default()
+-                    .iter()
+-                    .map(|name| {
+-                        if name.contains(':') {
+-                            (*name).to_owned()
+-                        } else {
+-                            format!("minecraft:{name}")
+-                        }
+-                    })
+-                    .collect()
++                pumpkin_data::tag::get_tag_values(RegistryKey::Instrument, tag).map_or_else(
++                    || {
++                        self.params
++                            .world
++                            .and_then(|world| world.jar_tag("minecraft:instrument", tag))
++                            .unwrap_or_default()
++                    },
++                    |names| {
++                        names
++                            .iter()
++                            .map(|name| {
++                                if name.contains(':') {
++                                    (*name).to_owned()
++                                } else {
++                                    format!("minecraft:{name}")
++                                }
++                            })
++                            .collect()
++                    },
++                )
+             }
+             LootEnchantmentOptions::Enchantments(ids) => {
+                 ids.iter().map(|id| id.to_string()).collect()
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -8908,6 +8908,14 @@ impl World {
+         }
+     }
+
++    /// A tag mods add to a name-keyed registry such as `minecraft:loot_table`.
++    #[must_use]
++    pub fn jar_tag(&self, registry: &str, tag: &str) -> Option<Vec<String>> {
++        self.server
++            .upgrade()
++            .and_then(|server| server.datapack_manager.jar_tag(registry, tag))
++    }
++
+     #[must_use]
+     pub fn get_loot_table(&self, key: &str) -> Option<crate::world::loot::LootTableHandle> {
+         self.server.upgrade().map_or_else(
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -344,7 +344,12 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+             },
+             "loot_table" => {
+                 let table = value.get("value").or_else(|| value.get("name"))?;
+-                if let Some(name) = table.as_str() {
++                if let Some(tag) = table.as_str().and_then(|name| name.strip_prefix('#')) {
++                    EntryKind::TableTag {
++                        name: tag.to_owned(),
++                        expand: value.get("expand").map_or(Some(false), Value::as_bool)?,
++                    }
++                } else if let Some(name) = table.as_str() {
+                     EntryKind::Table(name.to_owned())
+                 } else {
+                     EntryKind::InlineTable(Box::new(self.table(table)?))
+@@ -1005,6 +1010,20 @@ mod enchantment_tests {
+     use super::*;
+     use serde_json::json;
+
++    #[test]
++    fn loot_table_entries_read_tags_with_expand() {
++        let table = parse_loot_table(
++            r##"{"pools":[{"rolls":1,"entries":[
++                {"type":"minecraft:loot_table","value":"#example:charts","expand":true,"weight":9},
++                {"type":"minecraft:loot_table","value":"example:plain"}]}]}"##,
++        )
++        .unwrap();
++        let entries = &table.pools[0].entries;
++        assert!(matches!(&entries[0].kind,
++            EntryKind::TableTag { name, expand: true } if name == "example:charts"));
++        assert!(matches!(&entries[1].kind, EntryKind::Table(name) if name == "example:plain"));
++    }
++
+     #[test]
+     fn enchantment_level_chance_reads_a_lookup() {
+         let condition = json!({
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -488,11 +488,20 @@ pub enum DynamicLootEntryKind {
+     Item(String),
+     Dynamic(String),
+     Empty,
+-    Tag { name: String, expand: bool },
++    Tag {
++        name: String,
++        expand: bool,
++    },
+     Alternatives(Vec<DynamicLootEntry>),
+     Group(Vec<DynamicLootEntry>),
+     Sequence(Vec<DynamicLootEntry>),
+     Table(String),
++    /// Vanilla `loot_table` with a `#tag` value: every table of the tag, or with `expand` each
++    /// one as its own entry.
++    TableTag {
++        name: String,
++        expand: bool,
++    },
+     InlineTable(Box<DynamicLootTable>),
+ }
+
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -328,6 +328,9 @@ impl Generator {
+                 DynamicLootEntryKind::Empty => quote! { LootEntryKind::Empty },
+                 DynamicLootEntryKind::Tag { name, expand } => quote! { LootEntryKind::Tag { name: #name, expand: #expand } },
+                 DynamicLootEntryKind::Table(key) => quote! { LootEntryKind::Table(#key) },
++                DynamicLootEntryKind::TableTag { .. } => {
++                    unreachable!("vanilla loot tables have no loot table tag entries")
++                }
+                 DynamicLootEntryKind::InlineTable(table) => { let table = self.table(table); quote! { LootEntryKind::InlineTable(&#table) } }
+                 DynamicLootEntryKind::Group(children) => {let children = self.entries(children); quote! {LootEntryKind::Group(#children)}}
+                 DynamicLootEntryKind::Sequence(children) => {let children = self.entries(children); quote! {LootEntryKind::Sequence(#children)}}

@@ -616,6 +616,9 @@ async fn run() -> Result<()> {
     let mut loot_tables = HashMap::new();
     let mut loot_jars = Vec::new();
     let mut villager_trades = HashMap::new();
+    let mut slot_sources = HashMap::new();
+    let mut named_tags: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
+    let mut trial_spawners = HashMap::new();
     let mut villager_trade_tags: HashMap<String, Vec<String>> = HashMap::new();
     let mut enchantment_jars = Vec::new();
     let mut enchantment_tag_jars = Vec::new();
@@ -722,6 +725,30 @@ async fn run() -> Result<()> {
             }
         }
         loot_jars.push((jar.clone(), worldgen.loot_tables));
+        for (registry, tags) in worldgen.named_tags {
+            let registry = named_tags.entry(registry).or_default();
+            for (tag, values) in tags {
+                registry.entry(tag).or_default().extend(values);
+            }
+        }
+        for (id, config) in worldgen.trial_spawners {
+            let entry = pumpkin_data::registry::RegistryEntryData {
+                entry_id: id.clone(),
+                data: Some(
+                    pumpkin_core::data::datapack::dynamic_registry_loader::json_to_registry_nbt_bytes(
+                        &config,
+                    ),
+                ),
+            };
+            if trial_spawners.insert(id.clone(), entry).is_some() {
+                return Err(format!("{}: trial_spawner {id} duplicado", jar.display()).into());
+            }
+        }
+        for (id, source) in worldgen.slot_sources {
+            if slot_sources.insert(id.clone(), source).is_some() {
+                return Err(format!("{}: slot_source {id} duplicado", jar.display()).into());
+            }
+        }
         for (id, trade) in worldgen.villager_trades {
             if villager_trades
                 .insert(id.clone(), Arc::new(trade))
@@ -941,6 +968,9 @@ async fn run() -> Result<()> {
     if !enchantment_entries.is_empty() {
         time_registries.insert("minecraft:enchantment".to_owned(), enchantment_entries);
     }
+    if !trial_spawners.is_empty() {
+        time_registries.insert("minecraft:trial_spawner".to_owned(), trial_spawners);
+    }
     if !trim_patterns.is_empty() {
         time_registries.insert("minecraft:trim_pattern".to_owned(), trim_patterns);
     }
@@ -1040,6 +1070,8 @@ async fn run() -> Result<()> {
                     template_pools,
                     villager_trades,
                     villager_trade_tags,
+                    slot_sources,
+                    named_tags,
                 }),
                 generator: generator_jar,
             },
