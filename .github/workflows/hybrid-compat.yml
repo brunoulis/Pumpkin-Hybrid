@@ -136,3 +136,25 @@ jobs:
           export PUMPKIN_AOT_FORGE_RANDOM_ITEM_JAR="$forge/$(awk '$1 == "randomitem" { print $2 }' forge-artifacts.lock)"
           export PUMPKIN_WORLDGEN_MINING_JAR="$mining/$(awk '$1 == "mining" { print $2 }' worldgen-artifacts.lock)"
           cargo +1.100.0 test --locked --workspace -- --include-ignored
+
+  patched-engine:
+    runs-on: ubuntu-latest
+    env:
+      # One target for the build and the tests; no debug info keeps it within the runner disk.
+      CARGO_TARGET_DIR: ${{ runner.temp }}/pumpkin-target
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Build the patched engine and host from scratch
+        run: |
+          host=$(bash pumpkin-hybrid-compat/tools/build-content-host.sh "$RUNNER_TEMP/pumpkin-checkout")
+          test -x "$host"
+      - name: Test the patched engine and host
+        working-directory: ${{ runner.temp }}/pumpkin-checkout
+        run: |
+          cargo +1.100.0 test -p pumpkin-util -p pumpkin-world -p pumpkin-core
+          # The global block registry test races other registrations when run in parallel.
+          cargo +1.100.0 test -p pumpkin-data -- --test-threads=1
+          cargo +1.100.0 test --manifest-path pumpkin-hybrid-compat/tests/experiments/cooking-pot-world/Cargo.toml
