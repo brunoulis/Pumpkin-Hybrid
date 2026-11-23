@@ -57,6 +57,38 @@ pub enum FabricProcessor {
         #[serde(default)]
         offset: i32,
     },
+    #[serde(rename = "minecraft:block_rot")]
+    BlockRot {
+        integrity: f32,
+        rottable_blocks: Option<BlockList>,
+    },
+    #[serde(rename = "minecraft:block_age")]
+    BlockAge { mossiness: f32 },
+    #[serde(rename = "minecraft:block_ignore")]
+    BlockIgnore { blocks: Vec<MaterialBlock> },
+    #[serde(rename = "minecraft:protected_blocks")]
+    ProtectedBlocks { value: String },
+    #[serde(rename = "minecraft:blackstone_replace")]
+    BlackstoneReplace {},
+    #[serde(rename = "minecraft:jigsaw_replacement")]
+    JigsawReplacement {},
+    #[serde(rename = "minecraft:lava_submerged_block")]
+    LavaSubmergedBlock {},
+    #[serde(rename = "minecraft:capped")]
+    Capped {
+        limit: pumpkin_util::math::int_provider::IntProvider,
+        delegate: Box<FabricProcessor>,
+    },
+    #[serde(rename = "minecraft:nop")]
+    Nop {},
+}
+
+/// A block `HolderSet`: a `#tag`, one block or a list of blocks.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum BlockList {
+    One(String),
+    Many(Vec<String>),
 }
 
 fn world_surface_wg() -> String {
@@ -77,16 +109,66 @@ const HEIGHTMAPS: [&str; 6] = [
 pub struct ProcessorRule {
     pub input_predicate: ProcessorPredicate,
     pub location_predicate: ProcessorPredicate,
-    #[serde(rename = "position_predicate")]
-    _position_predicate: Option<AnyPosition>,
+    #[serde(default)]
+    pub position_predicate: PositionPredicate,
     pub output_state: MaterialBlock,
+    pub block_entity_modifier: Option<BlockEntityModifier>,
+    /// The pre-1.20 field, which the 26.3 codec ignores like any unknown field.
+    #[serde(rename = "output_nbt")]
+    _output_nbt: Option<serde_json::Value>,
 }
 
+/// `RuleBlockEntityModifier`: what a rule does to the placed block entity's data.
 #[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum BlockEntityModifier {
+    #[serde(rename = "minecraft:passthrough")]
+    Passthrough {},
+    #[serde(rename = "minecraft:clear")]
+    Clear {},
+    #[serde(rename = "minecraft:append_static")]
+    AppendStatic {
+        data: serde_json::Map<String, serde_json::Value>,
+    },
+    #[serde(rename = "minecraft:append_loot")]
+    AppendLoot { loot_table: String },
+}
+
+/// `PosRuleTest`: a chance that grows linearly with the distance from the structure start.
+#[derive(Deserialize, Default)]
 #[serde(tag = "predicate_type", deny_unknown_fields)]
-enum AnyPosition {
+pub enum PositionPredicate {
+    #[default]
     #[serde(rename = "minecraft:always_true")]
-    AlwaysTrue {},
+    AlwaysTrue,
+    #[serde(rename = "minecraft:linear_pos")]
+    LinearPos {
+        #[serde(default)]
+        min_chance: f32,
+        #[serde(default)]
+        max_chance: f32,
+        #[serde(default)]
+        min_dist: i32,
+        #[serde(default)]
+        max_dist: i32,
+    },
+    #[serde(rename = "minecraft:axis_aligned_linear_pos")]
+    AxisAlignedLinearPos {
+        #[serde(default = "axis_y")]
+        axis: String,
+        #[serde(default)]
+        min_chance: f32,
+        #[serde(default)]
+        max_chance: f32,
+        #[serde(default)]
+        min_dist: i32,
+        #[serde(default)]
+        max_dist: i32,
+    },
+}
+
+fn axis_y() -> String {
+    "y".into()
 }
 
 #[derive(Deserialize)]
@@ -103,24 +185,110 @@ pub enum ProcessorPredicate {
         min_inclusive: i32,
         max_inclusive: i32,
     },
+    #[serde(rename = "minecraft:tag_match")]
+    TagMatch { tag: String },
+    #[serde(rename = "minecraft:blockstate_match")]
+    BlockStateMatch { block_state: MaterialBlock },
+    #[serde(rename = "minecraft:random_blockstate_match")]
+    RandomBlockStateMatch {
+        block_state: MaterialBlock,
+        probability: f32,
+    },
 }
 
 impl FabricProcessorList {
     pub(super) fn validate(&mut self) -> Result<()> {
         for processor in &mut self.processors {
-            match processor {
-                FabricProcessor::Rule { rules, .. } => {
-                    for rule in rules {
-                        rule.input_predicate.validate()?;
-                        rule.location_predicate.validate()?;
+            processor.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl FabricProcessor {
+    fn validate(&mut self) -> Result<()> {
+        let tag_id = |tag: &mut String| -> Result<()> {
+            let id = resource_id(tag.strip_prefix('#').unwrap_or(tag))?;
+            *tag = format!("#{id}");
+            Ok(())
+        };
+        match self {
+            Self::Rule { rules, .. } => {
+                for rule in rules {
+                    rule.input_predicate.validate()?;
+                    rule.location_predicate.validate()?;
+                    if let Some(BlockEntityModifier::AppendLoot { loot_table }) =
+                        &mut rule.block_entity_modifier
+                    {
+                        *loot_table = resource_id(loot_table)?;
                     }
-                }
-                FabricProcessor::Gravity { heightmap, .. } => {
-                    if !HEIGHTMAPS.contains(&heightmap.as_str()) {
-                        return Err(format!("gravity: heightmap {heightmap} desconocido").into());
+                    let distances = match &rule.position_predicate {
+                        PositionPredicate::AlwaysTrue => None,
+                        PositionPredicate::LinearPos {
+                            min_dist, max_dist, ..
+                        } => Some((*min_dist, *max_dist)),
+                        PositionPredicate::AxisAlignedLinearPos {
+                            axis,
+                            min_dist,
+                            max_dist,
+                            ..
+                        } => {
+                            if !matches!(axis.as_str(), "x" | "y" | "z") {
+                                return Err(format!("axis_aligned_linear_pos: eje {axis}").into());
+                            }
+                            Some((*min_dist, *max_dist))
+                        }
+                    };
+                    if distances.is_some_and(|(min, max)| min > max) {
+                        return Err("linear_pos: min_dist mayor que max_dist".into());
                     }
                 }
             }
+            Self::Gravity { heightmap, .. } => {
+                if !HEIGHTMAPS.contains(&heightmap.as_str()) {
+                    return Err(format!("gravity: heightmap {heightmap} desconocido").into());
+                }
+            }
+            Self::BlockRot {
+                integrity,
+                rottable_blocks,
+            } => {
+                if !(0.0..=1.0).contains(integrity) {
+                    return Err("block_rot: integrity fuera de 0..=1".into());
+                }
+                match rottable_blocks {
+                    Some(BlockList::One(id)) if id.starts_with('#') => tag_id(id)?,
+                    Some(BlockList::One(id)) => *id = resource_id(id)?,
+                    Some(BlockList::Many(ids)) => {
+                        for id in ids {
+                            *id = resource_id(id)?;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            Self::BlockAge { mossiness } => {
+                if !(0.0..=1.0).contains(mossiness) {
+                    return Err("block_age: mossiness fuera de 0..=1".into());
+                }
+            }
+            Self::BlockIgnore { blocks } => {
+                for block in blocks {
+                    resource_id(block.name())?;
+                }
+            }
+            Self::ProtectedBlocks { value } => tag_id(value)?,
+            Self::Capped { limit, delegate } => {
+                // `CappedProcessor`: an `IntProvider` limit within 1..=4096.
+                if limit.get_min() < 1 || limit.get_max() > 4096 {
+                    return Err("capped: limit fuera de 1..=4096".into());
+                }
+                delegate.validate()?;
+            }
+            Self::BlackstoneReplace {}
+            | Self::JigsawReplacement {}
+            | Self::LavaSubmergedBlock {}
+            | Self::Nop {} => {}
         }
         Ok(())
     }
@@ -136,6 +304,19 @@ impl ProcessorPredicate {
                     return Err("rule: probability fuera de 0..=1".into());
                 }
                 *block = resource_id(block)?;
+            }
+            Self::TagMatch { tag } => *tag = resource_id(tag.strip_prefix('#').unwrap_or(tag))?,
+            Self::BlockStateMatch { block_state } => {
+                resource_id(block_state.name())?;
+            }
+            Self::RandomBlockStateMatch {
+                block_state,
+                probability,
+            } => {
+                if !(0.0..=1.0).contains(probability) {
+                    return Err("rule: probability fuera de 0..=1".into());
+                }
+                resource_id(block_state.name())?;
             }
         }
         Ok(())

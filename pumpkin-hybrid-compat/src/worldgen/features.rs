@@ -143,6 +143,14 @@ pub enum FeatureDefinition {
     },
     #[serde(rename = "minecraft:root_system", alias = "root_system")]
     RootSystem(Box<RootSystemDefinition>),
+    #[serde(rename = "minecraft:fossil", alias = "fossil")]
+    Fossil {
+        fossil_structures: Vec<String>,
+        overlay_structures: Vec<String>,
+        fossil_processors: super::jigsaw_resources::ProcessorListSource,
+        overlay_processors: super::jigsaw_resources::ProcessorListSource,
+        max_empty_corners_allowed: u8,
+    },
 }
 
 /// `RootSystemConfiguration`.
@@ -938,6 +946,43 @@ impl FeatureDefinition {
                 bounds(xz_radius, "xz_radius", 0, 15)?;
                 vegetation_feature.validate()?;
             }
+            Self::Fossil {
+                fossil_structures,
+                overlay_structures,
+                fossil_processors,
+                overlay_processors,
+                max_empty_corners_allowed,
+            } => {
+                // `FossilFeatureConfiguration`: equal non-empty lists and at most 7 empty corners.
+                if fossil_structures.is_empty()
+                    || fossil_structures.len() != overlay_structures.len()
+                    || *max_empty_corners_allowed > 7
+                {
+                    return Err(
+                        "fossil: listas de estructuras o esquinas fuera del contrato".into(),
+                    );
+                }
+                for id in fossil_structures
+                    .iter_mut()
+                    .chain(overlay_structures.iter_mut())
+                {
+                    *id = resource_id(id)?;
+                }
+                for processors in [fossil_processors, overlay_processors] {
+                    match processors {
+                        super::jigsaw_resources::ProcessorListSource::Named(name) => {
+                            *name = resource_id(name)?;
+                        }
+                        // shortcut: fossils take named lists, as vanilla and Trek do; inline lists
+                        // need the host's processor compiler to borrow its input.
+                        super::jigsaw_resources::ProcessorListSource::Inline(_) => {
+                            return Err(
+                                "fossil: lista de procesadores en línea fuera del contrato".into(),
+                            );
+                        }
+                    }
+                }
+            }
             Self::RootSystem(root) => {
                 // The ranges of vanilla `RootSystemConfiguration.CODEC`.
                 for (name, value, min, max) in [
@@ -1004,6 +1049,22 @@ impl FeatureDefinition {
                 vegetation_feature, ..
             } => vegetation_feature.visit_references(visit),
             Self::RootSystem(root) => root.feature.visit_references(visit),
+            Self::Fossil {
+                fossil_structures,
+                overlay_structures,
+                fossil_processors,
+                overlay_processors,
+                ..
+            } => {
+                for id in fossil_structures.iter().chain(overlay_structures) {
+                    visit("structure_template", id);
+                }
+                for processors in [fossil_processors, overlay_processors] {
+                    if let super::jigsaw_resources::ProcessorListSource::Named(name) = processors {
+                        visit("processor_list", name);
+                    }
+                }
+            }
             Self::RandomSelector { features, default } => {
                 for entry in features {
                     entry.feature.visit_references(visit);

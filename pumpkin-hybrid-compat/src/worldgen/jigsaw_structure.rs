@@ -141,6 +141,8 @@ pub enum TerrainAdaptation {
 pub enum SurfaceHeightmap {
     WorldSurface,
     WorldSurfaceWg,
+    OceanFloor,
+    OceanFloorWg,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +161,12 @@ pub enum HeightProvider {
     Uniform {
         min_inclusive: VerticalAnchor,
         max_inclusive: VerticalAnchor,
+    },
+    #[serde(rename = "minecraft:trapezoid")]
+    Trapezoid {
+        min_inclusive: VerticalAnchor,
+        max_inclusive: VerticalAnchor,
+        plateau: Option<u16>,
     },
 }
 
@@ -220,10 +228,17 @@ impl FabricStructure {
         match &structure.start_height {
             StartHeight::Anchor(value)
             | StartHeight::Provider(HeightProvider::Constant { value }) => value.validate(),
-            StartHeight::Provider(HeightProvider::Uniform {
-                min_inclusive,
-                max_inclusive,
-            }) => {
+            StartHeight::Provider(
+                HeightProvider::Uniform {
+                    min_inclusive,
+                    max_inclusive,
+                }
+                | HeightProvider::Trapezoid {
+                    min_inclusive,
+                    max_inclusive,
+                    ..
+                },
+            ) => {
                 min_inclusive.validate()?;
                 max_inclusive.validate()
             }

@@ -5,7 +5,7 @@ use pumpkin_data::{
     structure_registry::{self, Registration},
     structures::{
         BoundingBoxType, GenerationStep, HeightProvider, SpawnEntry, SpawnOverride, Structure,
-        StructureType, TerrainAdaptation, UniformHeightProvider,
+        StructureType, TerrainAdaptation, TrapezoidHeightProvider, UniformHeightProvider,
     },
     tag::{RegistryKey, get_tag_ids},
 };
@@ -77,6 +77,15 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
             min_inclusive: min_inclusive.into(),
             max_inclusive: max_inclusive.into(),
         }),
+        StartHeight::Provider(Height::Trapezoid {
+            min_inclusive,
+            max_inclusive,
+            plateau,
+        }) => HeightProvider::Trapezoid(TrapezoidHeightProvider {
+            min_inclusive: min_inclusive.into(),
+            max_inclusive: max_inclusive.into(),
+            plateau: plateau.map(i32::from),
+        }),
     };
     let (horizontal, vertical) = definition.max_distance_from_center.axes();
     Ok(Registration {
@@ -112,6 +121,10 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
                 match projection {
                     SurfaceHeightmap::WorldSurface => "WORLD_SURFACE",
                     SurfaceHeightmap::WorldSurfaceWg => "WORLD_SURFACE_WG",
+                    // Both read the noise estimate at the start, where they treat water alike.
+                    SurfaceHeightmap::OceanFloor | SurfaceHeightmap::OceanFloorWg => {
+                        "OCEAN_FLOOR_WG"
+                    }
                 }
             }),
             max_distance_from_center: Some(horizontal),

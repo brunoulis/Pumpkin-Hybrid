@@ -9,8 +9,9 @@ use pumpkin_hybrid_compat::{
     Result,
     worldgen::{
         jigsaw_resources::{
-            FabricProcessor, FabricProcessorList, FabricTemplatePool, PoolElement as Definition,
-            ProcessorListSource, ProcessorPredicate, Projection, TemplateElement,
+            BlockEntityModifier as EntityModifier, BlockList, FabricProcessor, FabricProcessorList,
+            FabricTemplatePool, PoolElement as Definition, PositionPredicate, ProcessorListSource,
+            ProcessorPredicate, Projection, TemplateElement,
         },
         jigsaw_structure::LiquidSettings,
     },
@@ -22,7 +23,10 @@ use pumpkin_world::generation::structure::{
     },
     template::{
         StructureProcessor, StructureTemplate, all_template_names,
-        processor::{HeightmapType, PosRuleTest, ProcessorRule, RuleTest},
+        processor::{
+            Axis, BlockEntityModifier, BlockStateMatch, BlockTagFilter, HeightmapType,
+            IgnoredBlock, PosRuleTest, ProcessorRule, RottableBlocks, RuleTest,
+        },
     },
 };
 
@@ -48,36 +52,136 @@ fn compile_processors(definition: FabricProcessorList) -> Result<Arc<[StructureP
     definition
         .processors
         .into_iter()
-        .map(|processor| match processor {
-            FabricProcessor::Rule { rules, .. } => {
-                let rules = rules
+        .map(compile_processor)
+        .collect::<Result<Arc<[_]>>>()
+}
+
+fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
+    let block_id = |name: &str| {
+        Block::from_name(name)
+            .map(|block| block.id)
+            .ok_or_else(|| format!("bloque {name} desconocido"))
+    };
+    match processor {
+        FabricProcessor::Rule { rules, .. } => {
+            let rules = rules
                     .into_iter()
                     .map(|rule| {
                         Ok(ProcessorRule {
                             input_predicate: predicate(rule.input_predicate)?,
                             location_predicate: predicate(rule.location_predicate)?,
-                            position_predicate: PosRuleTest::AlwaysTrue,
+                            position_predicate: match rule.position_predicate {
+                                PositionPredicate::AlwaysTrue => PosRuleTest::AlwaysTrue,
+                                PositionPredicate::LinearPos {
+                                    min_chance,
+                                    max_chance,
+                                    min_dist,
+                                    max_dist,
+                                } => PosRuleTest::LinearPos {
+                                    min_dist,
+                                    max_dist,
+                                    min_chance,
+                                    max_chance,
+                                },
+                                PositionPredicate::AxisAlignedLinearPos {
+                                    axis,
+                                    min_chance,
+                                    max_chance,
+                                    min_dist,
+                                    max_dist,
+                                } => PosRuleTest::AxisAlignedLinearPos {
+                                    axis: match axis.as_str() {
+                                        "x" => Axis::X,
+                                        "z" => Axis::Z,
+                                        _ => Axis::Y,
+                                    },
+                                    min_dist,
+                                    max_dist,
+                                    min_chance,
+                                    max_chance,
+                                },
+                            },
                             output_state: super::material::block_state(rule.output_state)?,
-                            block_entity_modifier: None,
+                            block_entity_modifier: match rule.block_entity_modifier {
+                                None | Some(EntityModifier::Passthrough {}) => None,
+                                Some(EntityModifier::Clear {}) => Some(BlockEntityModifier::Clear),
+                                // shortcut: the engine merges the top-level keys; vanilla
+                                // `CompoundTag.merge` also merges nested compounds.
+                                Some(EntityModifier::AppendStatic { data }) => {
+                                    let pumpkin_nbt::tag::NbtTag::Compound(data) =
+                                        pumpkin_core::data::datapack::dynamic_registry_loader::json_to_nbt_tag(
+                                            &serde_json::Value::Object(data),
+                                        )
+                                    else {
+                                        unreachable!("a JSON object becomes a compound");
+                                    };
+                                    Some(BlockEntityModifier::AppendStatic { data })
+                                }
+                                Some(EntityModifier::AppendLoot { loot_table }) => {
+                                    Some(BlockEntityModifier::AppendLoot { loot_table })
+                                }
+                            },
                         })
                     })
                     .collect::<Result<_>>()?;
-                Ok(StructureProcessor::Rule(rules))
-            }
-            FabricProcessor::Gravity { heightmap, offset } => Ok(StructureProcessor::Gravity {
-                heightmap: match heightmap.as_str() {
-                    "WORLD_SURFACE" => HeightmapType::WorldSurface,
-                    "OCEAN_FLOOR_WG" => HeightmapType::OceanFloorWg,
-                    "OCEAN_FLOOR" => HeightmapType::OceanFloor,
-                    "MOTION_BLOCKING" => HeightmapType::MotionBlocking,
-                    "MOTION_BLOCKING_NO_LEAVES" => HeightmapType::MotionBlockingNoLeaves,
-                    // The reader rejects any other name.
-                    _ => HeightmapType::WorldSurfaceWg,
-                },
-                offset,
-            }),
-        })
-        .collect::<Result<Arc<[_]>>>()
+            Ok(StructureProcessor::Rule(rules))
+        }
+        FabricProcessor::Gravity { heightmap, offset } => Ok(StructureProcessor::Gravity {
+            heightmap: match heightmap.as_str() {
+                "WORLD_SURFACE" => HeightmapType::WorldSurface,
+                "OCEAN_FLOOR_WG" => HeightmapType::OceanFloorWg,
+                "OCEAN_FLOOR" => HeightmapType::OceanFloor,
+                "MOTION_BLOCKING" => HeightmapType::MotionBlocking,
+                "MOTION_BLOCKING_NO_LEAVES" => HeightmapType::MotionBlockingNoLeaves,
+                // The reader rejects any other name.
+                _ => HeightmapType::WorldSurfaceWg,
+            },
+            offset,
+        }),
+        FabricProcessor::BlockRot {
+            integrity,
+            rottable_blocks,
+        } => Ok(StructureProcessor::BlockRot {
+            integrity,
+            rottable_blocks: match rottable_blocks {
+                None => None,
+                Some(BlockList::One(tag)) if tag.starts_with('#') => {
+                    Some(RottableBlocks::Tag(BlockTagFilter::from_tag_str(&tag)))
+                }
+                Some(BlockList::One(block)) => Some(RottableBlocks::Block(block_id(&block)?)),
+                Some(BlockList::Many(blocks)) => Some(RottableBlocks::List(
+                    blocks
+                        .iter()
+                        .map(|block| block_id(block))
+                        .collect::<std::result::Result<_, _>>()?,
+                )),
+            },
+        }),
+        FabricProcessor::BlockAge { mossiness } => Ok(StructureProcessor::BlockAge { mossiness }),
+        FabricProcessor::BlockIgnore { blocks } => Ok(StructureProcessor::BlockIgnore(
+            blocks
+                .into_iter()
+                .map(|block| {
+                    // `BlockIgnoreProcessor` compares blocks, not states.
+                    Ok(IgnoredBlock {
+                        block_id: super::material::block_state(block)?.id.to_block_id(),
+                        properties: None,
+                    })
+                })
+                .collect::<Result<_>>()?,
+        )),
+        FabricProcessor::ProtectedBlocks { value } => Ok(StructureProcessor::ProtectedBlocks(
+            BlockTagFilter::from_tag_str(&value),
+        )),
+        FabricProcessor::BlackstoneReplace {} => Ok(StructureProcessor::BlackstoneReplace),
+        FabricProcessor::JigsawReplacement {} => Ok(StructureProcessor::JigsawReplacement),
+        FabricProcessor::LavaSubmergedBlock {} => Ok(StructureProcessor::LavaSubmergedBlock),
+        FabricProcessor::Capped { limit, delegate } => Ok(StructureProcessor::Capped {
+            limit,
+            delegate: Box::new(compile_processor(*delegate)?),
+        }),
+        FabricProcessor::Nop {} => Ok(StructureProcessor::Nop),
+    }
 }
 
 fn predicate(definition: ProcessorPredicate) -> Result<RuleTest> {
@@ -100,6 +204,36 @@ fn predicate(definition: ProcessorPredicate) -> Result<RuleTest> {
             min_inclusive,
             max_inclusive,
         },
+        ProcessorPredicate::TagMatch { tag } => {
+            RuleTest::TagMatch(BlockTagFilter::from_tag_str(&tag))
+        }
+        ProcessorPredicate::BlockStateMatch { block_state } => {
+            RuleTest::BlockStateMatch(exact_state(block_state)?)
+        }
+        ProcessorPredicate::RandomBlockStateMatch {
+            block_state,
+            probability,
+        } => RuleTest::RandomBlockStateMatch {
+            match_state: exact_state(block_state)?,
+            probability,
+        },
+    })
+}
+
+/// `BlockStateMatchTest` compares whole states, so every property of the decoded state is kept,
+/// defaults included.
+fn exact_state(
+    block_state: pumpkin_hybrid_compat::worldgen::MaterialBlock,
+) -> Result<BlockStateMatch> {
+    let state = super::material::block_state(block_state)?;
+    let block_id = state.id.to_block_id();
+    let properties = Block::from_id(block_id)
+        .properties(state.id)
+        .map(|properties| properties.to_props())
+        .unwrap_or_default();
+    Ok(BlockStateMatch {
+        block_id,
+        properties,
     })
 }
 

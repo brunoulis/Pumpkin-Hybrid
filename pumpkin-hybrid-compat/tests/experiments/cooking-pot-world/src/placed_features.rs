@@ -12,6 +12,7 @@ use pumpkin_data::{
     placed_feature::PlacedFeature as Key,
     tag::{RegistryKey, Tag, get_tag_ids, get_tag_values},
 };
+use pumpkin_hybrid_compat::worldgen::jigsaw_resources::ProcessorListSource;
 use pumpkin_hybrid_compat::{
     Result,
     checksum::digest,
@@ -27,6 +28,7 @@ use pumpkin_util::{
     noise::perlin::{NoiseNormalization as EngineNormalization, NormalNoise, NormalNoiseOptions},
     random::legacy_rand::LegacyRand,
 };
+use pumpkin_world::generation::structure::structures::jigsaw::ProcessorListRef;
 use pumpkin_world::{
     block::BlockStateCodec,
     generation::{
@@ -53,6 +55,7 @@ use pumpkin_world::{
                 chorus_plant::ChorusPlantFeature,
                 datapack_huge_mushroom::{DatapackHugeMushroomFeature, MushroomShape},
                 disk::DiskFeature,
+                fossil::FossilFeature,
                 geode::GeodeFeature,
                 multiface_growth::MultifaceGrowthFeature,
                 netherrack_replace_blobs::ReplaceBlobsFeature,
@@ -80,7 +83,7 @@ use pumpkin_world::{
         },
         height_provider::{
             BiasedToBottomHeightProvider, HeightProvider, TrapezoidHeightProvider,
-            UniformHeightProvider,
+            UniformHeightProvider, VeryBiasedToBottomHeightProvider,
         },
     },
 };
@@ -153,6 +156,15 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
                     min_inclusive: min_inclusive.into(),
                     max_inclusive: max_inclusive.into(),
                     inner: inner.unwrap_or(std::num::NonZeroU32::MIN),
+                }),
+                HeightRange::VeryBiasedToBottom {
+                    min_inclusive,
+                    max_inclusive,
+                    inner,
+                } => HeightProvider::VeryBiasedToBottom(VeryBiasedToBottomHeightProvider {
+                    min_inclusive: min_inclusive.into(),
+                    max_inclusive: max_inclusive.into(),
+                    inner,
                 }),
             };
             PlacementModifier::HeightRange(HeightRangePlacementModifier { height })
@@ -959,6 +971,32 @@ impl Compiler<'_> {
                         .collect::<Result<_>>()?,
                     allowed_placement: block_predicate(allowed_placement, &mut sources.hash)?,
                     prioritize_tip: *prioritize_tip,
+                })
+            }
+            FeatureDefinition::Fossil {
+                fossil_structures,
+                overlay_structures,
+                fossil_processors,
+                overlay_processors,
+                max_empty_corners_allowed,
+            } => {
+                let processors = |source: &ProcessorListSource| -> Result<ProcessorListRef> {
+                    match source {
+                        ProcessorListSource::Named(name) => {
+                            Ok(ProcessorListRef::Named(name.clone()))
+                        }
+                        ProcessorListSource::Inline(_) => {
+                            Err("fossil: lista de procesadores en línea".into())
+                        }
+                    }
+                };
+                let leak = |ids: &[String]| ids.iter().map(|id| &*id.clone().leak()).collect();
+                ConfiguredFeature::Fossil(FossilFeature {
+                    fossil_structures: leak(fossil_structures),
+                    overlay_structures: leak(overlay_structures),
+                    fossil_processors: processors(fossil_processors)?,
+                    overlay_processors: processors(overlay_processors)?,
+                    max_empty_corners_allowed: *max_empty_corners_allowed,
                 })
             }
             FeatureDefinition::RootSystem(root) => {

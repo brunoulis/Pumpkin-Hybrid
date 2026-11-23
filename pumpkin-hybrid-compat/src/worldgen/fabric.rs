@@ -63,6 +63,18 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn vertical_anchor_offsets_use_vanilla_range() {
+        let anchor = |json: &str| {
+            serde_json::from_str::<VerticalAnchor>(json)
+                .unwrap()
+                .validate()
+        };
+        assert!(anchor(r#"{"below_top":150}"#).is_ok());
+        assert!(anchor(r#"{"above_bottom":-2032}"#).is_ok());
+        assert!(anchor(r#"{"above_bottom":2032}"#).is_err());
+    }
+
+    #[test]
     fn discovers_trim_pattern_registries_by_resource_path() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("renamed.jar");
@@ -1088,6 +1100,15 @@ pub enum HeightRange {
         max_inclusive: VerticalAnchor,
         inner: Option<NonZeroU32>,
     },
+    #[serde(
+        rename = "minecraft:very_biased_to_bottom",
+        alias = "very_biased_to_bottom"
+    )]
+    VeryBiasedToBottom {
+        min_inclusive: VerticalAnchor,
+        max_inclusive: VerticalAnchor,
+        inner: Option<NonZeroU32>,
+    },
 }
 
 impl<'de> Deserialize<'de> for HeightRange {
@@ -1109,8 +1130,8 @@ impl<'de> Deserialize<'de> for HeightRange {
 #[serde(untagged, deny_unknown_fields)]
 pub enum VerticalAnchor {
     Absolute { absolute: i16 },
-    AboveBottom { above_bottom: i8 },
-    BelowTop { below_top: i8 },
+    AboveBottom { above_bottom: i16 },
+    BelowTop { below_top: i16 },
     RelativeToSeaLevel { relative_to_sea_level: i16 },
 }
 
@@ -1121,7 +1142,8 @@ impl VerticalAnchor {
             Self::RelativeToSeaLevel {
                 relative_to_sea_level,
             } => relative_to_sea_level,
-            _ => return Ok(()),
+            Self::AboveBottom { above_bottom } => above_bottom,
+            Self::BelowTop { below_top } => below_top,
         };
         if !(-2032..=2031).contains(&offset) {
             return Err("ancla de altura fuera del rango de Minecraft".into());
@@ -1211,6 +1233,9 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
             Placement::HeightRange { height } => {
                 if let HeightRange::BiasedToBottom {
                     inner: Some(inner), ..
+                }
+                | HeightRange::VeryBiasedToBottom {
+                    inner: Some(inner), ..
                 } = height
                     && inner.get() > i32::MAX as u32
                 {
@@ -1228,6 +1253,11 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
                         ..
                     }
                     | HeightRange::BiasedToBottom {
+                        min_inclusive,
+                        max_inclusive,
+                        ..
+                    }
+                    | HeightRange::VeryBiasedToBottom {
                         min_inclusive,
                         max_inclusive,
                         ..
