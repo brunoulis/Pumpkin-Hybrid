@@ -1,0 +1,68 @@
+diff --git a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+--- a/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
++++ b/crates/pumpkin-protocol/src/java/client/config/update_tags.rs
+@@ -71,6 +71,30 @@ impl ClientPacket for CUpdateTags<'_> {
+                 return Ok(());
+             }
+
++            // Entity type and enchantment tags that mod JARs define or join.
++            let runtime_tags = match registry_key {
++                RegistryKey::EntityType => {
++                    pumpkin_data::dynamic_tag::merged_tags(registry_key, |key| {
++                        pumpkin_data::entity::EntityType::from_name(key).map(|kind| kind.id)
++                    })
++                }
++                RegistryKey::Enchantment => {
++                    pumpkin_data::dynamic_tag::merged_tags(registry_key, |key| {
++                        pumpkin_data::Enchantment::from_name(key)
++                            .map(|enchantment| u16::from(enchantment.id))
++                    })
++                }
++                _ => None,
++            };
++            if let Some(tags) = runtime_tags {
++                p.write_var_int(&VarInt(tags.len() as i32))?;
++                for (name, ids) in &tags {
++                    p.write_string_bounded(name, u16::MAX as usize)?;
++                    p.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
++                }
++                return Ok(());
++            }
++
+             if registry_key == RegistryKey::WorldgenBiome
+                 && *version == pumpkin_data::packet::CURRENT_MC_VERSION
+                 && let Some(tags) = pumpkin_data::biome_tags::all()
+diff --git a/crates/pumpkin-protocol/src/java/client/play/update_tags.rs b/crates/pumpkin-protocol/src/java/client/play/update_tags.rs
+--- a/crates/pumpkin-protocol/src/java/client/play/update_tags.rs
++++ b/crates/pumpkin-protocol/src/java/client/play/update_tags.rs
+@@ -131,6 +131,30 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
+                 return Ok(());
+             }
+
++            // Entity type and enchantment tags that mod JARs define or join.
++            let runtime_tags = match registry_key {
++                RegistryKey::EntityType => {
++                    pumpkin_data::dynamic_tag::merged_tags(registry_key, |key| {
++                        pumpkin_data::entity::EntityType::from_name(key).map(|kind| kind.id)
++                    })
++                }
++                RegistryKey::Enchantment => {
++                    pumpkin_data::dynamic_tag::merged_tags(registry_key, |key| {
++                        pumpkin_data::Enchantment::from_name(key)
++                            .map(|enchantment| u16::from(enchantment.id))
++                    })
++                }
++                _ => None,
++            };
++            if let Some(tags) = runtime_tags {
++                p.write_var_int(&VarInt(tags.len() as i32))?;
++                for (name, ids) in &tags {
++                    p.write_string_bounded(name, u16::MAX as usize)?;
++                    p.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
++                }
++                return Ok(());
++            }
++
+             if registry_key == RegistryKey::WorldgenBiome
+                 && *version == pumpkin_data::packet::CURRENT_MC_VERSION
+                 && let Some(tags) = pumpkin_data::biome_tags::all()
