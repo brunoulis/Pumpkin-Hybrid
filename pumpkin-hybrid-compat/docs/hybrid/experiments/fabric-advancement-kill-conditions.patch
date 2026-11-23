@@ -1,0 +1,56 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -53,6 +53,29 @@ fn matches_combat_entity(types: &[&str], actual: &str) -> bool {
+             .any(|expected| predicate::matches_tag_or_id(RegistryKey::EntityType, expected, actual))
+ }
+
++/// Vanilla `ContextAwarePredicate`: a loot condition with `subject` as `this` at its position.
++/// Conditions outside the loot parser never match.
++fn matches_entity_condition(condition: Option<&'static str>, subject: &dyn EntityBase) -> bool {
++    let Some(condition) = condition else {
++        return true;
++    };
++    let Some(condition) = serde_json::from_str(condition)
++        .ok()
++        .and_then(|value| pumpkin_util::loot_table::parser::parse_condition(&value))
++    else {
++        return false;
++    };
++    let entity = subject.get_entity();
++    let world = entity.world.load_full();
++    let params = crate::world::loot::LootContextParameters {
++        world: Some(&world),
++        this_entity: Some(subject),
++        position: Some(entity.pos.load()),
++        ..Default::default()
++    };
++    crate::world::loot::test_dynamic_loot_condition(&condition, &params)
++}
++
+ fn matches_entity_location(expected: &CombatLocationCondition, subject: &dyn EntityBase) -> bool {
+     if expected.dimension.is_none() && expected.biome.is_none() {
+         return true;
+@@ -255,6 +278,8 @@ impl Player {
+                     matches_combat_entity(condition.entity_types, entity_type)
+                         && matches_entity_location(&condition.victim, victim)
+                         && matches_entity_location(&condition.player, self)
++                        && matches_entity_condition(condition.victim_condition, victim)
++                        && matches_entity_condition(condition.player_condition, self)
+                 }
+                 CriterionConditions::Custom { .. } => mob_kill,
+                 _ => false,
+diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
+--- a/crates/pumpkin-data/src/advancement_data.rs
++++ b/crates/pumpkin-data/src/advancement_data.rs
+@@ -494,6 +494,10 @@ pub struct KillCondition {
+     pub entity_types: &'static [&'static str],
+     pub victim: CombatLocationCondition,
+     pub player: CombatLocationCondition,
++    /// A mod's `entity` loot condition as JSON, evaluated with the killed entity as `this`.
++    pub victim_condition: Option<&'static str>,
++    /// A mod's `player` loot condition as JSON, evaluated with the killer as `this`.
++    pub player_condition: Option<&'static str>,
+ }
+
+ #[derive(Clone, Copy, Debug, PartialEq, Default)]

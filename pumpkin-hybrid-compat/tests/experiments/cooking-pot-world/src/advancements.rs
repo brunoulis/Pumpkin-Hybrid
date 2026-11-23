@@ -151,19 +151,32 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                 )
             }
             FabricCriterion::PlayerKilledEntity { conditions } => {
-                let (types, victim) = conditions
-                    .entity
-                    .map(|entity| entity.into_filters())
-                    .unwrap_or_default();
+                use pumpkin_hybrid_compat::worldgen::{
+                    AdvancementKillEntity as KillEntity, AdvancementKillPlayer as KillPlayer,
+                };
+                let leak = |value: serde_json::Value| -> &'static str { value.to_string().leak() };
+                let (types, victim, victim_condition) = match conditions.entity {
+                    Some(KillEntity::Typed(entity)) => {
+                        let (types, victim) = entity.into_filters();
+                        (types, victim, None)
+                    }
+                    Some(KillEntity::Raw(condition)) => (Vec::new(), None, Some(leak(condition.0))),
+                    None => (Vec::new(), None, None),
+                };
+                let (player, player_condition) = match conditions.player {
+                    Some(KillPlayer::Location(player)) => (Some(player.into_location()), None),
+                    Some(KillPlayer::Raw(condition)) => (None, Some(leak(condition.0))),
+                    None => (None, None),
+                };
                 (
                     "minecraft:player_killed_entity",
                     AdvancementCondition::PlayerKilledEntityFiltered(Box::leak(Box::new(
                         KillCondition {
                             entity_types: leak_resource_ids(types),
                             victim: combat_location(victim),
-                            player: combat_location(
-                                conditions.player.map(|player| player.into_location()),
-                            ),
+                            player: combat_location(player),
+                            victim_condition,
+                            player_condition,
                         },
                     ))),
                 )

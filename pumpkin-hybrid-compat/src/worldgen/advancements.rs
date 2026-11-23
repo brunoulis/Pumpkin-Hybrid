@@ -319,8 +319,40 @@ struct CombatEntityPredicate {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KillConditions {
-    pub entity: Option<CombatEntity>,
-    pub player: Option<PlayerLocationCheck>,
+    pub entity: Option<KillEntity>,
+    pub player: Option<KillPlayer>,
+}
+
+/// A loot condition the engine's parser understands, kept as JSON for predicates outside the
+/// typed contract (such as `minecraft:entity_tags` or player advancements).
+#[derive(Clone, Debug)]
+pub struct RawCondition(pub serde_json::Value);
+
+impl<'de> Deserialize<'de> for RawCondition {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        pumpkin_util::loot_table::parser::parse_condition(&value)
+            .map(|_| Self(value))
+            .ok_or_else(|| serde::de::Error::custom("condición fuera del contrato"))
+    }
+}
+
+/// The killed entity: the typed contract, else a loot condition.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum KillEntity {
+    Typed(CombatEntity),
+    Raw(RawCondition),
+}
+
+/// The killer: a location check, else a loot condition.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum KillPlayer {
+    Location(PlayerLocationCheck),
+    Raw(RawCondition),
 }
 
 #[derive(Deserialize)]
@@ -719,17 +751,27 @@ impl FabricAdvancement {
                     return Err(format!("criteria.{name}: entidad o rango de daño inválido").into());
                 }
                 Criterion::PlayerKilledEntity { conditions }
-                    if conditions.entity.as_ref().is_some_and(|entity| {
-                        !entity.valid()
-                            || entity
-                                .predicate
-                                .location
-                                .as_ref()
-                                .is_some_and(|location| !location.valid())
-                    }) || conditions
-                        .player
+                    if conditions
+                        .entity
                         .as_ref()
-                        .is_some_and(|player| !player.valid()) =>
+                        .is_some_and(|entity| match entity {
+                            KillEntity::Typed(entity) => {
+                                !entity.valid()
+                                    || entity
+                                        .predicate
+                                        .location
+                                        .as_ref()
+                                        .is_some_and(|location| !location.valid())
+                            }
+                            KillEntity::Raw(_) => false,
+                        })
+                        || conditions
+                            .player
+                            .as_ref()
+                            .is_some_and(|player| match player {
+                                KillPlayer::Location(player) => !player.valid(),
+                                KillPlayer::Raw(_) => false,
+                            }) =>
                 {
                     return Err(format!("criteria.{name}: entidad o ubicación inválida").into());
                 }
@@ -818,6 +860,30 @@ mod tests {
                 .to_string()
                 .contains("criteria.kill")
         );
+    }
+
+    #[test]
+    fn keeps_kill_predicates_outside_the_typed_contract_as_loot_conditions() {
+        let fixture = r##"{"criteria":{"kill":{"trigger":"minecraft:player_killed_entity",
+          "conditions":{"entity":{"entity":"this","type":"minecraft:entity_properties",
+            "predicate":{"minecraft:entity_type":"minecraft:evoker",
+              "minecraft:entity_tags":{"any_of":["dnt_barrack_captain"]}}},
+            "player":{"type":"minecraft:entity_properties","entity":"this",
+              "predicate":{"minecraft:type_specific/player":
+                {"advancements":{"example:first":true}}}}}}}}"##;
+        let advancement: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        advancement.validate().unwrap();
+        let Some(Criterion::PlayerKilledEntity { conditions }) =
+            advancement.criteria.into_values().next()
+        else {
+            panic!("kill criterion expected");
+        };
+        assert!(matches!(conditions.entity, Some(KillEntity::Raw(_))));
+        assert!(matches!(conditions.player, Some(KillPlayer::Raw(_))));
+        // A condition the loot parser rejects is outside the contract.
+        let broken = r#"{"criteria":{"kill":{"trigger":"minecraft:player_killed_entity",
+          "conditions":{"player":{"type":"minecraft:no_such_condition"}}}}}"#;
+        assert!(serde_json::from_str::<FabricAdvancement>(broken).is_err());
     }
 
     #[test]
