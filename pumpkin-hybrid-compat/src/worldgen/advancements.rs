@@ -136,6 +136,11 @@ pub enum Criterion {
         #[serde(default)]
         conditions: RoleConditions,
     },
+    #[serde(rename = "minecraft:item_used_on_block", alias = "item_used_on_block")]
+    ItemUsedOnBlock {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
 }
 
 /// Trigger conditions by participant role, kept as JSON for the engine: each entity role is a
@@ -150,9 +155,39 @@ impl RoleConditions {
     fn valid(&self, roles: &[&str]) -> bool {
         self.0.iter().all(|(role, predicate)| {
             roles.contains(&role.as_str())
-                && (role == "item" && predicate.is_object() || context_predicate_parses(predicate))
+                && match role.as_str() {
+                    "item" => item_predicate_supported(predicate),
+                    "items" => predicate
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(item_predicate_supported)),
+                    _ => context_predicate_parses(predicate),
+                }
         })
     }
+}
+
+/// An `ItemPredicate` the engine's item matcher evaluates: vanilla fails to load an advancement
+/// whose item predicate it cannot read, so unknown fields are refused here too.
+fn item_predicate_supported(predicate: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    let Some(fields) = predicate.as_object() else {
+        return false;
+    };
+    fields.iter().all(|(key, value)| match key.as_str() {
+        "items" | "count" => true,
+        "components" => value.is_object(),
+        "predicates" => value.as_object().is_some_and(|predicates| {
+            predicates.iter().all(|(key, value)| {
+                match key.strip_prefix("minecraft:").unwrap_or(key) {
+                    "enchantments" | "stored_enchantments" => value.is_array(),
+                    "damage" => value.is_object(),
+                    "custom_data" => matches!(value, Value::Object(_) | Value::String(_)),
+                    _ => false,
+                }
+            })
+        }),
+        _ => false,
+    })
 }
 
 fn context_predicate_parses(predicate: &serde_json::Value) -> bool {
@@ -174,12 +209,48 @@ fn context_predicate_parses(predicate: &serde_json::Value) -> bool {
     }
 }
 
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Default)]
 pub struct InventoryConditions {
-    #[serde(default)]
     pub items: Vec<InventoryItem>,
     pub player: Option<PlayerLocationCheck>,
+    /// Item predicates outside the typed contract (exact components, enchantments…), kept as
+    /// `player` and `items` role conditions for the engine.
+    pub raw: Option<RoleConditions>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TypedInventoryConditions {
+    #[serde(default)]
+    items: Vec<InventoryItem>,
+    player: Option<PlayerLocationCheck>,
+}
+
+impl<'de> Deserialize<'de> for InventoryConditions {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(typed) = serde_json::from_value::<TypedInventoryConditions>(value.clone()) {
+            return Ok(Self {
+                items: typed.items,
+                player: typed.player,
+                raw: None,
+            });
+        }
+        let roles: RoleConditions =
+            serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        if roles.valid(&["player", "items"]) {
+            Ok(Self {
+                raw: Some(roles),
+                ..Self::default()
+            })
+        } else {
+            Err(serde::de::Error::custom(
+                "condición de inventario fuera del contrato",
+            ))
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -841,6 +912,14 @@ impl FabricAdvancement {
                     )
                     .into());
                 }
+                Criterion::ItemUsedOnBlock { conditions }
+                    if !conditions.valid(&["player", "location"]) =>
+                {
+                    return Err(format!(
+                        "criteria.{name}: condición de uso en bloque fuera del contrato"
+                    )
+                    .into());
+                }
                 Criterion::VillagerTrade { conditions }
                     if !conditions.valid(&["player", "villager", "item"]) =>
                 {
@@ -1014,6 +1093,24 @@ mod tests {
         );
         let advancement: FabricAdvancement = serde_json::from_str(&wrong_role).unwrap();
         assert!(advancement.validate().is_err());
+    }
+
+    #[test]
+    fn keeps_item_location_and_exact_inventory_predicates_as_role_conditions() {
+        let fixture = r##"{"criteria":{
+          "unlock":{"trigger":"minecraft:item_used_on_block","conditions":{"location":{
+            "type":"minecraft:all_of","terms":[
+              {"type":"minecraft:location_check","predicate":{"block":{"blocks":"minecraft:vault"}}},
+              {"type":"minecraft:match_tool","predicate":{"items":"minecraft:ominous_trial_key"}}]}}},
+          "chart":{"trigger":"minecraft:inventory_changed","conditions":{"items":[
+            {"components":{"minecraft:custom_model_data":{"strings":["dnt:chart"]}},
+             "predicates":{"minecraft:custom_data":{"dnt_chart_bundle":false}}}]}}}}"##;
+        let advancement: FabricAdvancement = serde_json::from_str(fixture).unwrap();
+        advancement.validate().unwrap();
+        let Criterion::InventoryChanged { conditions } = &advancement.criteria["chart"] else {
+            panic!("inventory criterion expected");
+        };
+        assert!(conditions.raw.is_some() && conditions.items.is_empty());
     }
 
     #[test]

@@ -36,6 +36,7 @@ mod tags;
 pub use advancements::{
     AdvancementProgressPredicate, CombatLocation, Criterion as AdvancementCriterion,
     CustomDataPredicate, FabricAdvancement, Frame as AdvancementFrame,
+    InventoryConditions as AdvancementInventoryConditions,
     InventoryItem as AdvancementItemPredicate, KillEntity as AdvancementKillEntity,
     KillPlayer as AdvancementKillPlayer, LocationPlayer as AdvancementLocationPlayer,
     PlayerCondition as AdvancementPlayerCondition, RoleConditions as AdvancementRoleConditions,

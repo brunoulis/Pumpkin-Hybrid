@@ -181,6 +181,13 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                     ))),
                 )
             }
+            FabricCriterion::InventoryChanged {
+                conditions:
+                    pumpkin_hybrid_compat::worldgen::AdvancementInventoryConditions {
+                        raw: Some(roles),
+                        ..
+                    },
+            } => ("minecraft:inventory_changed", role_condition(roles)),
             FabricCriterion::InventoryChanged { conditions } => {
                 let player_location = conditions
                     .player
@@ -216,6 +223,9 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
             ),
             FabricCriterion::VillagerTrade { conditions } => {
                 ("minecraft:villager_trade", role_condition(conditions))
+            }
+            FabricCriterion::ItemUsedOnBlock { conditions } => {
+                ("minecraft:item_used_on_block", role_condition(conditions))
             }
             FabricCriterion::SleptInBed { .. } => {
                 ("minecraft:slept_in_bed", AdvancementCondition::SleptInBed)

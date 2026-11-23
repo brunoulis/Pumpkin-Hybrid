@@ -1,0 +1,139 @@
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -67,6 +67,8 @@ fn matches_entity_condition(condition: Option<&str>, subject: &dyn EntityBase) -
+
+ enum RoleCondition {
+     Item(serde_json::Value),
++    /// `inventory_changed` item predicates, each matched by some stack.
++    Items(Vec<serde_json::Value>),
+     Entity(Vec<pumpkin_util::loot_table::DynamicLootCondition>),
+ }
+
+@@ -95,6 +97,12 @@ fn parsed_role_conditions(
+                     if role == "item" {
+                         return Some((role, RoleCondition::Item(predicate)));
+                     }
++                    if role == "items" {
++                        let Value::Array(predicates) = predicate else {
++                            return None;
++                        };
++                        return Some((role, RoleCondition::Items(predicates)));
++                    }
+                     // Vanilla `ContextAwarePredicate`: loot conditions, or a bare entity predicate.
+                     let list = match predicate {
+                         Value::Array(list) => list,
+@@ -333,6 +341,32 @@ impl Player {
+         trigger: &str,
+         entities: &[(&str, &dyn EntityBase)],
+         item: Option<&pumpkin_data::item_stack::ItemStack>,
++    ) {
++        self.role_criteria_with(trigger, entities, item, None);
++    }
++
++    /// Vanilla `ItemUsedOnLocationTrigger`: the `location` role is a loot condition list at the
++    /// block's centre, with its state and the used item as the tool.
++    pub(crate) fn trigger_item_location_criteria(
++        &self,
++        trigger: &str,
++        position: pumpkin_util::math::position::BlockPos,
++        state: &'static pumpkin_data::BlockState,
++        tool: &pumpkin_data::item_stack::ItemStack,
++    ) {
++        self.role_criteria_with(trigger, &[], None, Some((position, state, tool)));
++    }
++
++    fn role_criteria_with(
++        &self,
++        trigger: &str,
++        entities: &[(&str, &dyn EntityBase)],
++        item: Option<&pumpkin_data::item_stack::ItemStack>,
++        location: Option<(
++            pumpkin_util::math::position::BlockPos,
++            &'static pumpkin_data::BlockState,
++            &pumpkin_data::item_stack::ItemStack,
++        )>,
+     ) {
+         self.trigger_criterion_event(trigger, |cond| {
+             let CriterionConditions::Raw(conditions) = cond else {
+@@ -342,9 +376,27 @@ impl Player {
+                 return false;
+             };
+             roles.iter().all(|(role, condition)| match condition {
++                RoleCondition::Items(_) => false,
+                 RoleCondition::Item(predicate) => item.is_some_and(|item| {
+                     crate::world::loot::item_predicate_matches(item, predicate)
+                 }),
++                RoleCondition::Entity(conditions) if role == "location" => {
++                    let Some((position, state, tool)) = location else {
++                        return false;
++                    };
++                    let world = self.get_entity().world.load_full();
++                    let params = crate::world::loot::LootContextParameters {
++                        world: Some(&world),
++                        this_entity: Some(self),
++                        position: Some(position.to_centered_f64()),
++                        block_state: Some(state),
++                        tool: Some(tool.clone()),
++                        ..Default::default()
++                    };
++                    conditions.iter().all(|condition| {
++                        crate::world::loot::test_dynamic_loot_condition(condition, &params)
++                    })
++                }
+                 RoleCondition::Entity(conditions) => {
+                     let subject: &dyn EntityBase = if role == "player" {
+                         self
+@@ -490,6 +542,25 @@ impl Player {
+                         .as_ref()
+                         .is_none_or(|location| matches_entity_location(location, self))
+             }
++            // A mod criterion: every item predicate matches some stack the player holds.
++            // shortcut: vanilla matches distinct stacks per predicate; a shared stack counts here.
++            CriterionConditions::Raw(conditions) => {
++                parsed_role_conditions(conditions).is_some_and(|roles| {
++                    roles.iter().all(|(role, condition)| match condition {
++                        RoleCondition::Items(predicates) => predicates.iter().all(|predicate| {
++                            items.iter().any(|(_, _, _, stack)| {
++                                stack.is_some_and(|stack| {
++                                    crate::world::loot::item_predicate_matches(stack, predicate)
++                                })
++                            })
++                        }),
++                        RoleCondition::Entity(conditions) if role == "player" => conditions
++                            .iter()
++                            .all(|condition| matches_loot_condition(condition, self)),
++                        _ => false,
++                    })
++                })
++            }
+             CriterionConditions::Custom { .. } => true,
+             _ => false,
+         })
+@@ -700,7 +771,9 @@ impl Player {
+             }
+
+             AdvancementTrigger::GlowedSign => {
+-                self.trigger_criterion_event("minecraft:item_used_on_block", |_cond| true);
++                self.trigger_criterion_event("minecraft:item_used_on_block", |cond| {
++                    !matches!(cond, CriterionConditions::Raw(_))
++                });
+             }
+
+             AdvancementTrigger::DealtOverkillDamage => {
+diff --git a/crates/pumpkin-core/src/net/java/play/use_item_on.rs b/crates/pumpkin-core/src/net/java/play/use_item_on.rs
+--- a/crates/pumpkin-core/src/net/java/play/use_item_on.rs
++++ b/crates/pumpkin-core/src/net/java/play/use_item_on.rs
+@@ -293,6 +293,12 @@ fn trigger_item_used_on_block_advancement(
+             biome,
+         },
+     );
++    player.trigger_item_location_criteria(
++        "minecraft:item_used_on_block",
++        *position,
++        world.get_block_state(position),
++        used_item,
++    );
+ }
+
+ fn sync_used_hand_item(
