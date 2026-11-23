@@ -5,7 +5,8 @@ use pumpkin_data::{
     structure_registry::{self, Registration},
     structures::{
         BoundingBoxType, GenerationStep, HeightProvider, SpawnEntry, SpawnOverride, Structure,
-        StructureType, TerrainAdaptation, TrapezoidHeightProvider, UniformHeightProvider,
+        StructureKeys, StructureType, TerrainAdaptation, TrapezoidHeightProvider,
+        UniformHeightProvider,
     },
     tag::{RegistryKey, get_tag_ids},
 };
@@ -25,6 +26,17 @@ pub(super) fn install(
     let mut entries = Vec::new();
     for (jar, definitions) in jars {
         for (id, FabricStructure::Jigsaw(definition)) in definitions {
+            // Vanilla generators other than jigsaw ignore `start_pool`, so such a
+            // replacement would silently keep the vanilla structure.
+            if let Some(key) = StructureKeys::from_name(&id)
+                && Structure::get(&key).start_pool.is_none()
+            {
+                return Err(format!(
+                    "{}: structure {id}: solo se pueden sustituir estructuras jigsaw vanilla",
+                    jar.display()
+                )
+                .into());
+            }
             let compiled = compile(definition, &has_pool)
                 .map_err(|error| format!("{}: structure {id}: {error}", jar.display()))?;
             entries.push((id, compiled));

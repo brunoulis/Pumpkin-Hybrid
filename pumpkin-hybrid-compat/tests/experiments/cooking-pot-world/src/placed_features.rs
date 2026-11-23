@@ -702,7 +702,9 @@ impl FeatureSources {
 struct Compiler<'a> {
     definitions: BTreeMap<&'a str, &'a FabricConfiguredFeature>,
     keys: BTreeMap<&'a str, Key>,
-    templates: BTreeMap<String, (String, Arc<TemplateBlocks>)>,
+    /// Compiled for `minecraft:template`; fossils read the engine cache, so a template
+    /// outside this contract only fails when a template feature uses it.
+    templates: BTreeMap<String, std::result::Result<(String, Arc<TemplateBlocks>), String>>,
     vanilla: Option<&'a ConfiguredFeatureRegistry>,
 }
 
@@ -927,14 +929,17 @@ impl Compiler<'_> {
                     templates: templates
                         .iter()
                         .map(|entry| {
-                            let (fingerprint, blocks) = &self.templates[&entry.data.id];
+                            let (fingerprint, blocks) =
+                                self.templates[&entry.data.id].as_ref().map_err(|error| {
+                                    format!("structure_template {}: {error}", entry.data.id)
+                                })?;
                             sources.hash.push_str(fingerprint);
-                            Weighted {
+                            Ok(Weighted {
                                 data: template::entry(&entry.data, blocks.clone()),
                                 weight: entry.weight,
-                            }
+                            })
                         })
-                        .collect(),
+                        .collect::<Result<_>>()?,
                 })
             }
             FeatureDefinition::SimpleBlock {
@@ -1162,11 +1167,10 @@ pub(super) fn install(
         .into_iter()
         .map(|id| {
             let bytes = structure_templates.get(&id).map(Arc::as_ref);
-            let compiled = template::compile(&id, bytes)
-                .map_err(|error| format!("structure_template {id}: {error}"))?;
-            Ok((id, compiled))
+            let compiled = template::compile(&id, bytes).map_err(|error| error.to_string());
+            (id, compiled)
         })
-        .collect::<Result<_>>()?;
+        .collect();
     let configured_registry = jars
         .iter()
         .any(|(_, _, definitions)| {

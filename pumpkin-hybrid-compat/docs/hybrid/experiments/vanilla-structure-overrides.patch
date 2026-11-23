@@ -1,0 +1,411 @@
+diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
+--- a/crates/pumpkin-core/src/command/commands/locate.rs
++++ b/crates/pumpkin-core/src/command/commands/locate.rs
+@@ -12,7 +12,8 @@ use pumpkin_util::text::hover::HoverEvent;
+ use pumpkin_util::text::{TextComponent, color::NamedColor};
+ use pumpkin_world::generation::generator::biome_finder::find_closest_biome_3d;
+ use pumpkin_world::generation::generator::structure_finder::{
+-    StructureSearch, find_nearest_structure, find_nearest_structure_start,
++    StructureSearch, find_nearest_ring_start, find_nearest_structure, find_nearest_structure_start,
++    find_nearest_structure_start_in_sets,
+ };
+ use rustc_hash::FxHashSet;
+
+@@ -207,6 +208,7 @@ impl CommandExecutor for LocateStructureExecutor {
+         let origin = BlockPos::floored_v(context.source.position);
+
+         let mut found: Option<(BlockPos, StructureKeys)> = None;
++        let mut spread = Vec::new();
+         for (set_index, set) in structure_sets::all().enumerate() {
+             let keys: Vec<_> = wanted
+                 .iter()
+@@ -220,9 +222,19 @@ impl CommandExecutor for LocateStructureExecutor {
+                 continue;
+             }
+             let nearest = match &set.placement.placement_type {
++                // A ring set with several structures (a datapack replacing the stronghold
++                // set) picks one per ring chunk, so resolve the starts like vanilla does.
++                StructurePlacementType::ConcentricRings(_) if set.structures.len() > 1 => {
++                    match find_nearest_ring_start(origin, set, &keys, &world_gen) {
++                        Some(found) => found,
++                        None => {
++                            return Err(STRUCTURE_PENDING_ERROR_TYPE.create_without_context());
++                        }
++                    }
++                }
+                 // Strongholds come out of the pre-computed ring cache, which
+                 // already holds positions they really occupy. A concentric-ring
+-                // set holds exactly one structure, so the hit is unambiguous.
++                // set holding one structure makes the hit unambiguous.
+                 StructurePlacementType::ConcentricRings(_)
+                     if structure_sets::preferred_ring_biomes(set_index).is_none() =>
+                 {
+@@ -243,6 +255,12 @@ impl CommandExecutor for LocateStructureExecutor {
+                         Some(StructureSearch::NotFound) | None => None,
+                     }
+                 }
++                // Vanilla searches every random-spread placement ring by ring together and
++                // keeps the first hit of each placement in a ring, so they run as one search.
++                StructurePlacementType::RandomSpread(_) => {
++                    spread.push((set, keys));
++                    None
++                }
+                 // Everything else is spread over a grid whose candidate chunks
+                 // are only *possible* sites: the biome at a candidate can still
+                 // reject every structure in the set. Resolving the start makes
+@@ -266,6 +284,24 @@ impl CommandExecutor for LocateStructureExecutor {
+             }
+         }
+
++        let searches: Vec<_> = spread
++            .iter()
++            .map(|(set, keys)| (*set, keys.as_slice()))
++            .collect();
++        if !searches.is_empty()
++            && let Some((pos, key)) = find_nearest_structure_start_in_sets(
++                origin,
++                &searches,
++                STRUCTURE_SEARCH_RADIUS,
++                &world_gen,
++            )
++            && found.as_ref().is_none_or(|(best, _)| {
++                horizontal_distance_exact(&origin, &pos) < horizontal_distance_exact(&origin, best)
++            })
++        {
++            found = Some((pos, key));
++        }
++
+         let Some((target, key)) = found else {
+             return Err(STRUCTURE_NOT_FOUND_ERROR_TYPE
+                 .create_without_context(TextComponent::text(searched.printable())));
+diff --git a/crates/pumpkin-data/src/generated/structures.rs b/crates/pumpkin-data/src/generated/structures.rs
+--- a/crates/pumpkin-data/src/generated/structures.rs
++++ b/crates/pumpkin-data/src/generated/structures.rs
+@@ -2008,6 +2008,9 @@ impl Structure {
+     };
+     #[must_use]
+     pub fn get(key: &StructureKeys) -> &'static Self {
++        if let Some(entry) = crate::structure_registry::vanilla_override(key) {
++            return &entry.structure;
++        }
+         match *key {
+             StructureKeys::AbandonedCampBambooJungle => &Self::ABANDONED_CAMP_BAMBOO_JUNGLE,
+             StructureKeys::AbandonedCampBirchForest => &Self::ABANDONED_CAMP_BIRCH_FOREST,
+diff --git a/crates/pumpkin-data/src/structure_registry.rs b/crates/pumpkin-data/src/structure_registry.rs
+--- a/crates/pumpkin-data/src/structure_registry.rs
++++ b/crates/pumpkin-data/src/structure_registry.rs
+@@ -1,4 +1,7 @@
+-use std::{collections::BTreeMap, sync::OnceLock};
++use std::{
++    collections::{BTreeMap, HashMap},
++    sync::OnceLock,
++};
+
+ use crate::structures::{Structure, StructureKeys};
+
+@@ -9,6 +12,8 @@ pub struct Registration {
+ }
+
+ static REGISTRY: OnceLock<BTreeMap<String, Registration>> = OnceLock::new();
++/// Datapack definitions that replace vanilla structures, keyed by the vanilla key.
++static OVERRIDES: OnceLock<HashMap<StructureKeys, Registration>> = OnceLock::new();
+
+ /// Parent structure tags and their direct references in Pumpkin's shipped data.
+ pub const VANILLA_TAG_REFERENCES: &[(&str, &str)] = include!(concat!(
+@@ -39,9 +44,16 @@ pub fn tag_names() -> impl Iterator<Item = &'static str> {
+
+ pub fn install(entries: Vec<(String, Registration)>) -> Result<(), String> {
+     let mut registry = BTreeMap::new();
++    let mut overrides = HashMap::new();
+     for (name, entry) in entries {
+-        if !name.contains(':') || StructureKeys::from_name(&name).is_some() {
+-            return Err(format!("invalid or duplicate structure {name}"));
++        if !name.contains(':') {
++            return Err(format!("invalid structure {name}"));
++        }
++        if let Some(key) = StructureKeys::from_name(&name) {
++            if overrides.insert(key, entry).is_some() {
++                return Err(format!("duplicate structure {name}"));
++            }
++            continue;
+         }
+         match registry.entry(name) {
+             std::collections::btree_map::Entry::Vacant(slot) => {
+@@ -52,11 +64,28 @@ pub fn install(entries: Vec<(String, Registration)>) -> Result<(), String> {
+             }
+         }
+     }
++    OVERRIDES
++        .set(overrides)
++        .map_err(|_| "structures already installed")?;
+     REGISTRY
+         .set(registry)
+         .map_err(|_| "structures already installed".into())
+ }
+
++/// The datapack definition replacing a vanilla structure, if any.
++#[must_use]
++pub fn vanilla_override(key: &StructureKeys) -> Option<&'static Registration> {
++    OVERRIDES.get()?.get(key)
++}
++
++/// Looks a dynamic structure up by its full name, or by a bare name for `minecraft:` ones.
++fn entry(name: &str) -> Option<(&'static String, &'static Registration)> {
++    let registry = REGISTRY.get()?;
++    registry
++        .get_key_value(name)
++        .or_else(|| registry.get_key_value(format!("minecraft:{name}").as_str()))
++}
++
+ pub fn names() -> impl Iterator<Item = &'static str> {
+     StructureKeys::all_names().iter().copied().chain(
+         REGISTRY
+@@ -67,26 +96,22 @@ pub fn names() -> impl Iterator<Item = &'static str> {
+ }
+
+ pub(crate) fn key(name: &str) -> Option<StructureKeys> {
+-    REGISTRY
+-        .get()?
+-        .get_key_value(name)
+-        .map(|(name, _)| StructureKeys::Dynamic(name.as_str()))
++    entry(name).map(|(name, _)| StructureKeys::Dynamic(name.as_str()))
+ }
+
+ pub(crate) fn get(name: &str) -> &'static Structure {
+-    &REGISTRY.get().expect("dynamic structures installed")[name].structure
++    &entry(name)
++        .expect("dynamic structures installed")
++        .1
++        .structure
+ }
+
+ #[must_use]
+ pub fn biomes(name: &str) -> &'static [u16] {
+-    REGISTRY
+-        .get()
+-        .and_then(|registry| registry.get(name))
+-        .map_or(&[], |entry| entry.biomes.as_slice())
++    entry(name).map_or(&[], |(_, entry)| entry.biomes.as_slice())
+ }
+
+-
+ #[must_use]
+ pub fn jigsaw_vertical_limit(name: &str) -> Option<i32> {
+-    REGISTRY.get()?.get(name).map(|entry| entry.jigsaw_vertical_limit)
++    entry(name).map(|(_, entry)| entry.jigsaw_vertical_limit)
+ }
+diff --git a/crates/pumpkin-data/src/structure_sets.rs b/crates/pumpkin-data/src/structure_sets.rs
+--- a/crates/pumpkin-data/src/structure_sets.rs
++++ b/crates/pumpkin-data/src/structure_sets.rs
+@@ -39,11 +39,32 @@ pub fn install(entries: Vec<(String, Registration)>) -> Result<(), String> {
+             return Err(format!("duplicate structure set {name}"));
+         }
+         let index = if let Some(index) = names.iter().position(|&key| key == unqualified(&name)) {
+-            if matches!(
+-                sets[index].placement.placement_type,
+-                StructurePlacementType::ConcentricRings(_)
+-            ) {
+-                return Err(format!("cannot replace concentric rings for {name}"));
++            let mut set = set;
++            let previous: &'static StructureSet = sets[index];
++            if let StructurePlacementType::ConcentricRings(old) = &previous.placement.placement_type
++            {
++                // Ring positions are precomputed from the vanilla layout, so only the
++                // structures may change; the vanilla placement (and its biome tag) stays.
++                let StructurePlacementType::ConcentricRings(new) =
++                    &mut set.placement.placement_type
++                else {
++                    return Err(format!("cannot replace concentric rings for {name}"));
++                };
++                let vanilla_biomes = crate::tag::get_tag_ids(
++                    crate::tag::RegistryKey::WorldgenBiome,
++                    old.preferred_biomes
++                        .strip_prefix('#')
++                        .unwrap_or(old.preferred_biomes),
++                );
++                if (new.spread, new.distance, new.count) != (old.spread, old.distance, old.count)
++                    || set.placement.salt != previous.placement.salt
++                    || biomes.as_deref() != vanilla_biomes
++                {
++                    return Err(format!("cannot change concentric ring layout for {name}"));
++                }
++                new.preferred_biomes = old.preferred_biomes;
++                sets[index] = Box::leak(Box::new(set));
++                continue;
+             }
+             sets[index] = Box::leak(Box::new(set));
+             index
+diff --git a/crates/pumpkin-world/src/generation/feature/features/fossil.rs b/crates/pumpkin-world/src/generation/feature/features/fossil.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/fossil.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/fossil.rs
+@@ -10,7 +10,7 @@ use crate::generation::{
+     structure::{
+         structures::jigsaw::ProcessorListRef,
+         template::{
+-            BlockPlacer, BlockStateResolver, StructureTemplate, get_template,
++            BlockPlacer, BlockStateResolver, StructureTemplate, get_block_entity_id, get_template,
+             processor::{ProcessorContext, StructureProcessor},
+         },
+     },
+@@ -187,14 +187,50 @@ fn place_fossil_template<T: GenerationCache>(
+             state = next;
+         }
+         if placement_box.contains_pos(&world_pos) {
+-            processed.push((world_pos, state));
++            processed.push((world_pos, state, nbt));
+         }
+     }
+-    for (pos, state) in processed {
++    for (pos, state, nbt) in processed {
+         placer.set_block_state(&pos, state);
++        // Vanilla loads the template NBT into the block's own entity; randomizable containers
++        // first take a loot seed from the feature random.
++        let Some(nbt) = nbt else {
++            continue;
++        };
++        let block = pumpkin_data::Block::from_id(state.id.to_block_id());
++        let Some(id) = get_block_entity_id(block.name) else {
++            continue;
++        };
++        let mut placed = pumpkin_nbt::compound::NbtCompound::new();
++        placed.put_string("id", id.to_string());
++        for (key, value) in nbt.child_tags {
++            if !matches!(key.as_ref(), "x" | "y" | "z" | "id") {
++                placed.child_tags.insert(key, value);
++            }
++        }
++        placed.put_int("x", pos.x);
++        placed.put_int("y", pos.y);
++        placed.put_int("z", pos.z);
++        if RANDOMIZABLE_CONTAINERS.contains(&id.trim_start_matches("minecraft:")) {
++            placed.put_long("LootTableSeed", random.next_i64());
++        }
++        placer.add_block_entity(placed);
+     }
+ }
+
++/// Block entities implementing vanilla `RandomizableContainer`.
++const RANDOMIZABLE_CONTAINERS: [&str; 9] = [
++    "chest",
++    "trapped_chest",
++    "barrel",
++    "crafter",
++    "decorated_pot",
++    "dispenser",
++    "dropper",
++    "hopper",
++    "shulker_box",
++];
++
+ /// The generation cache seen through the template processors' block access.
+ struct CachePlacer<'a, T>(&'a mut T);
+
+diff --git a/crates/pumpkin-world/src/generation/generator/structure_finder.rs b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+--- a/crates/pumpkin-world/src/generation/generator/structure_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+@@ -125,16 +125,60 @@ pub fn find_nearest_structure_start(
+     max_search_radius: i32,
+     generator: &WorldGenerator,
+ ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
++    // Vanilla keeps the first hit of a ring in search order, not the nearest one.
+     search_structure_starts(
+         origin,
+         &[(structure_set, target_structures)],
+         max_search_radius,
+         generator,
+-        false,
++        true,
+         &mut |_, _, _| true,
+     )
+ }
+
++/// Concentric-ring sets with several structures: vanilla's locate loads each ring chunk's
++/// start, so only chunks whose weighted selection yields a target count. `None` while the
++/// stronghold ring positions are still being computed.
++#[must_use]
++pub fn find_nearest_ring_start(
++    origin: BlockPos,
++    structure_set: &StructureSet,
++    target_structures: &[pumpkin_data::structures::StructureKeys],
++    generator: &WorldGenerator,
++) -> Option<Option<(BlockPos, pumpkin_data::structures::StructureKeys)>> {
++    let (WorldGenerator::Noise(noise_generator), StructurePlacementType::ConcentricRings(rings)) =
++        (generator, &structure_set.placement.placement_type)
++    else {
++        return Some(None);
++    };
++    let cache = &noise_generator.global_structure_cache;
++    let chunks = match cache.dynamic_ring_chunks(rings) {
++        Some(chunks) => chunks,
++        None => match cache.try_get_stronghold_chunks() {
++            StrongholdLayout::Ready(chunks) => chunks,
++            StrongholdLayout::Pending => return None,
++            StrongholdLayout::Failed => return Some(None),
++        },
++    };
++    let mut nearest: Option<(FoundStructure, pumpkin_data::structures::StructureKeys)> = None;
++    for &(x, z) in chunks {
++        if let Some(candidate) = locate_in_chunk(
++            origin,
++            structure_set,
++            target_structures,
++            noise_generator,
++            x,
++            z,
++        ) && nearest
++            .as_ref()
++            .is_none_or(|(best, _)| candidate.0.distance_sq < best.distance_sq)
++        {
++            nearest = Some(candidate);
++        }
++    }
++    Some(nearest.map(|(found, key)| (found.pos, key)))
++}
++
+ /// Searches every placement at each radius before advancing to the next ring.
+ #[must_use]
+ pub fn find_nearest_structure_start_in_sets(
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -1677,6 +1677,9 @@ impl ProtoChunk {
+         if let StructureKeys::Dynamic(name) = key {
+             return pumpkin_data::structure_registry::biomes(name);
+         }
++        if let Some(entry) = pumpkin_data::structure_registry::vanilla_override(&key) {
++            return &entry.biomes;
++        }
+         let structure = Structure::get(&key);
+         get_tag_ids(
+             RegistryKey::WorldgenBiome,
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
+@@ -59,7 +59,13 @@ impl MaxDistance {
+                 horizontal,
+                 vertical: structure_registry::jigsaw_vertical_limit(name).unwrap_or(horizontal),
+             },
+-            _ => Self::new(horizontal),
++            _ => structure_registry::vanilla_override(&key).map_or_else(
++                || Self::new(horizontal),
++                |entry| Self {
++                    horizontal,
++                    vertical: entry.jigsaw_vertical_limit,
++                },
++            ),
+         }
+     }
+ }
+diff --git a/tools/pumpkin-codegen/src/structures.rs b/tools/pumpkin-codegen/src/structures.rs
+--- a/tools/pumpkin-codegen/src/structures.rs
++++ b/tools/pumpkin-codegen/src/structures.rs
+@@ -1201,6 +1201,9 @@ pub fn build() -> TokenStream {
+
+             #[must_use]
+             pub fn get(key: &StructureKeys) -> &'static Self {
++                if let Some(entry) = crate::structure_registry::vanilla_override(key) {
++                    return &entry.structure;
++                }
+                 match *key {
+                     #structure_lookup_arms
+                     StructureKeys::Dynamic(name) => crate::structure_registry::get(name),

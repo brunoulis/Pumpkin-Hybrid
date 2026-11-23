@@ -2770,3 +2770,36 @@ El parche [`vanilla-structure-spawn-overrides`](experiments/vanilla-structure-sp
 - `/locate` informa de la esquina del chunk más `locate_offset`, como `getLocatePos`. El tesoro enterrado vanilla usa [9, 0, 9].
 
 El contrato acepta `spawn_overrides` con las ocho categorías vanilla, el tipo de entidad, `count` de 1 a 255 y el peso, y `locate_offset` dentro de -16..=16. Con el mod, `/locate` dio en Fabric y en Pumpkin la cabaña en [-2925, ~, -237], el tesoro enterrado en [1113, ~, -695], la cabaña vanilla en [-2928, ~, -240] y el puesto de saqueadores en [576, ~, 816]. La aparición natural necesita un jugador cerca, así que esa parte se comprobó con una prueba unitaria sobre los datos vanilla de la cabaña y la fortaleza. Falta comprobarla en partida con un cliente. Los chunks guardados antes de este parche no tienen las cajas.
+
+## Trek y la sustitución de estructuras vanilla
+
+Trek B0.6.2.1 es un datapack de estructuras empaquetado como mod Fabric. Además de sus 139 estructuras jigsaw, sustituye el puesto de saqueadores vanilla, añade cuatro puestos y una fortaleza nueva en el espacio `minecraft:`, cambia los conjuntos de aldeas, puestos, ciudades del End y fortalezas, y reemplaza plantillas de la ciudad del End, la mansión y el puesto.
+
+Los parches para llegar hasta aquí:
+
+- [`vanilla-fossil-processors`](experiments/vanilla-fossil-processors.patch): `FossilFeature` con listas de procesadores, como vanilla, y anclas `above_bottom`/`below_top` en el rango -2032..2031.
+- [`vanilla-pool-feature-lists`](experiments/vanilla-pool-feature-lists.patch): las features dentro de `list_pool_element` se colocan, como `ListPoolElement`.
+- [`vanilla-structure-overrides`](experiments/vanilla-structure-overrides.patch):
+  - Una definición del datapack sustituye a una estructura vanilla: `Structure::get`, los biomas y el límite vertical leen primero la sustitución. Las estructuras nuevas en `minecraft:` se encuentran también por su nombre corto.
+  - El conjunto de fortalezas en anillos puede cambiar de estructuras si conserva la colocación vanilla. Las posiciones de los anillos se calculan una vez con esa colocación.
+  - `/locate` resuelve el inicio real en cada chunk de un anillo con varias estructuras.
+  - `/locate` sigue el orden de `ChunkGenerator.getNearestGeneratedStructure`: en cada anillo de regiones se queda con el primer acierto de cada colocación, en orden x y luego z, y no con el más cercano. Busca todas las colocaciones dispersas juntas.
+  - Los fósiles colocan las entidades de bloque de su plantilla. Los contenedores aleatorizables vanilla toman antes su `LootTableSeed` del aleatorio de la feature.
+- [`vanilla-loot-level-enchant`](experiments/vanilla-loot-level-enchant.patch): `set_damage`, `set_instrument` y `enchant_with_levels`. La última sigue `EnchantmentHelper.selectEnchantment` (coste con encantabilidad, desviación de ±15 %, selección ponderada y filtrado por compatibilidad) sobre el aleatorio del botín.
+
+El host deja los `feature_pool_element` en línea como placed features con nombre privado. También rechaza sustituir estructuras vanilla que no son jigsaw y resuelve los estados parciales con `matches_property`: `south=none` de un muro no es la propiedad de la redstone.
+
+Con Trek y Fabric API, la misma semilla y `execute positioned` fijos, los 13 `/locate` coinciden con Fabric:
+
+- Cuatro estructuras de Trek y su aldea de llanura.
+- El puesto sustituido y el nuevo `minecraft:pillager_outpost_forest`.
+- `minecraft:stronghold` y `minecraft:stronghold_big`, que comparten anillos.
+- Aldeas de llanura, sabana y nevada, la etiqueta `#minecraft:village` y la aldea de pantano de Trek.
+
+Sin `positioned`, la consola de cada servidor busca desde su propio punto de aparición, que no coincide.
+
+Límites:
+
+- Falta comparar bloques generados y botín en partida.
+- Las cajas de shulker de color no reciben semilla de botín.
+- La tabla de botín vanilla generada sigue sin estas tres funciones de botín.

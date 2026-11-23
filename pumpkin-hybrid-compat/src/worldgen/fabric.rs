@@ -1806,11 +1806,8 @@ pub(crate) fn read_fabric_worldgen(
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/structure/") {
-            if namespace == "minecraft" {
-                return Err(
-                    format!("{physical}: se requiere una estructura con namespace propio").into(),
-                );
-            }
+            // `minecraft:` names replace vanilla jigsaw structures or add new ones; the host
+            // rejects replacing structures whose vanilla generator is not jigsaw.
             let mut definition: FabricStructure =
                 serde_json::from_value(read_feature_json(archive, &physical)?)
                     .map_err(|error| format!("{physical}: {error}"))?;

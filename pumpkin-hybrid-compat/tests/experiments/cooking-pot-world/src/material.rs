@@ -269,7 +269,11 @@ pub(super) fn block_state(source: MaterialBlock) -> Result<&'static BlockState> 
         .properties(state_id)
         .map(|values| values.to_props())
         .unwrap_or_default();
-    if !requested.iter().all(|value| resolved.contains(value)) {
+    // `matches_property` treats shared spellings (wall vs redstone `none`) as equal.
+    if !requested
+        .iter()
+        .all(|value| resolved.iter().any(|state| state.matches_property(*value)))
+    {
         return Err(format!("{name}: propiedades de material fuera del estado del bloque").into());
     }
     Ok(BlockState::from_id(state_id))
@@ -291,5 +295,18 @@ mod tests {
         assert!(properties.contains(&Property::from_str_pair("axis", "x").unwrap()));
         let error = block_state(state("diagonal")).unwrap_err();
         assert!(error.to_string().contains("axis=diagonal"), "{error}");
+        // `none` also spells a redstone side; vanilla resolves it on the wall's own property.
+        let wall = block_state(MaterialBlock::State {
+            id: "minecraft:cobblestone_wall".into(),
+            properties: [("east", "low"), ("south", "none"), ("up", "true")]
+                .map(|(key, value)| (key.into(), value.into()))
+                .into(),
+        })
+        .unwrap();
+        let properties = Block::COBBLESTONE_WALL
+            .properties(wall.id)
+            .unwrap()
+            .to_props();
+        assert!(properties.contains(&Property::from_str_pair("east", "low").unwrap()));
     }
 }

@@ -1,0 +1,419 @@
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -10,7 +10,7 @@ use super::{
+ use pumpkin_data::Enchantment;
+ use pumpkin_data::data_component::DataComponent;
+ use pumpkin_data::data_component_impl::{
+-    DataComponentImpl, EnchantmentsImpl, StoredEnchantmentsImpl,
++    DataComponentImpl, EnchantableImpl, EnchantmentsImpl, InstrumentImpl, StoredEnchantmentsImpl,
+ };
+ use pumpkin_data::effect::StatusEffect;
+ use pumpkin_data::tag::{RegistryKey, get_tag_ids};
+@@ -597,22 +597,135 @@ impl Generator<'_, '_> {
+         }
+         let mut template = ItemStack::new(1, stack.item);
+         template.patch = std::mem::take(&mut stack.patch);
+-        if stack.item == &Item::ENCHANTED_BOOK {
+-            if let Some(stored) = template.get_data_component_mut::<StoredEnchantmentsImpl>() {
+-                let levels = stored.enchantment.to_mut();
+-                if let Some((_, previous)) = levels.iter_mut().find(|(id, _)| *id == enchantment) {
+-                    *previous = (*previous).max(level);
+-                } else {
+-                    levels.push((enchantment, level));
++        upgrade_enchantment(&mut template, enchantment, level);
++        stack.patch = template.patch;
++    }
++
++    /// Vanilla `EnchantmentHelper.enchantItem` with `selectEnchantment`, on the loot random.
++    fn enchant_with_levels(
++        &mut self,
++        stack: &mut Stack,
++        levels: LootNumberProvider,
++        options: Option<&LootEnchantmentOptions>,
++    ) {
++        let mut cost = self.number_int(levels);
++        let item = stack.item;
++        let mut template = ItemStack::new(1, item);
++        template.patch = std::mem::take(&mut stack.patch);
++        let mut selected: Vec<(&'static Enchantment, i32)> = Vec::new();
++        if let Some(value) = template
++            .get_data_component::<EnchantableImpl>()
++            .map(|enchantable| enchantable.value)
++        {
++            cost = cost
++                .wrapping_add(1)
++                .wrapping_add(self.rng.next_bounded_i32(value / 4 + 1))
++                .wrapping_add(self.rng.next_bounded_i32(value / 4 + 1));
++            let span = (self.rng.next_f32() + self.rng.next_f32() - 1.0) * 0.15;
++            // Java `Math.round(float)`.
++            cost = ((cost as f32 + cost as f32 * span + 0.5).floor() as i32).max(1);
++            let source: Vec<&'static Enchantment> = match options {
++                Some(LootEnchantmentOptions::Tag(tag)) => {
++                    get_tag_ids(RegistryKey::Enchantment, tag)
++                        .unwrap_or_default()
++                        .iter()
++                        .filter_map(|&id| u8::try_from(id).ok().and_then(Enchantment::from_id))
++                        .collect()
++                }
++                Some(LootEnchantmentOptions::Enchantments(ids)) => ids
++                    .iter()
++                    .filter_map(|id| Enchantment::from_name(id))
++                    .collect(),
++                None => Enchantment::ALL.to_vec(),
++            };
++            let book = item == &Item::BOOK;
++            let mut available: Vec<(&'static Enchantment, i32)> = source
++                .into_iter()
++                .filter(|enchantment| book || enchantment.is_primary_item(item))
++                .filter_map(|enchantment| {
++                    (1..=enchantment.max_level)
++                        .rev()
++                        .find(|&level| {
++                            cost >= enchantment.min_cost.calculate(level)
++                                && cost <= enchantment.max_cost.calculate(level)
++                        })
++                        .map(|level| (enchantment, level))
++                })
++                .collect();
++            if !available.is_empty() {
++                selected.extend(weighted_enchantment(&mut self.rng, &available));
++                while self.rng.next_bounded_i32(50) <= cost {
++                    if let Some(&(last, _)) = selected.last() {
++                        available.retain(|(enchantment, _)| last.are_compatible(enchantment));
++                    }
++                    if available.is_empty() {
++                        break;
++                    }
++                    selected.extend(weighted_enchantment(&mut self.rng, &available));
++                    cost /= 2;
+                 }
++            }
++        }
++        if item == &Item::BOOK {
++            stack.item = &Item::ENCHANTED_BOOK;
++            stack.count = 1;
++            template = ItemStack::new(1, &Item::ENCHANTED_BOOK);
++        }
++        for (enchantment, level) in selected {
++            upgrade_enchantment(&mut template, enchantment, level);
++        }
++        stack.patch = template.patch;
++    }
++
++    /// Vanilla `SetItemDamageFunction`.
++    fn set_damage(&mut self, stack: &mut Stack, damage: LootNumberProvider, add: bool) {
++        let mut template = ItemStack::new(1, stack.item);
++        template.patch = std::mem::take(&mut stack.patch);
++        if template.is_damageable() && !template.is_unbreakable() {
++            let max = template.get_max_damage().unwrap_or(0);
++            let base = if add {
++                1.0 - template.get_damage() as f32 / max as f32
+             } else {
+-                template.set_data_component(StoredEnchantmentsImpl {
+-                    enchantment: vec![(enchantment, level)].into(),
+-                });
++                0.0
++            };
++            let remaining = 1.0 - (self.number_float(damage) + base).clamp(0.0, 1.0);
++            template.set_damage(((remaining * max as f32).floor() as i32).clamp(0, max));
++        }
++        stack.patch = template.patch;
++    }
++
++    /// Vanilla `SetInstrumentFunction`: `HolderSet.getRandomElement`.
++    fn set_instrument(&mut self, stack: &mut Stack, options: &LootEnchantmentOptions) {
++        let names: Vec<String> = match options {
++            LootEnchantmentOptions::Tag(tag) => {
++                pumpkin_data::tag::get_tag_values(RegistryKey::Instrument, tag)
++                    .unwrap_or_default()
++                    .iter()
++                    .map(|name| {
++                        if name.contains(':') {
++                            (*name).to_owned()
++                        } else {
++                            format!("minecraft:{name}")
++                        }
++                    })
++                    .collect()
+             }
+-        } else {
+-            template.enchant(enchantment, level);
++            LootEnchantmentOptions::Enchantments(ids) => {
++                ids.iter().map(|id| id.to_string()).collect()
++            }
++        };
++        let Ok(count) = i32::try_from(names.len()) else {
++            return;
++        };
++        if count == 0 {
++            return;
+         }
++        let name = names[self.rng.next_bounded_i32(count) as usize].clone();
++        let mut template = ItemStack::new(1, stack.item);
++        template.patch = std::mem::take(&mut stack.patch);
++        template.set_data_component(InstrumentImpl {
++            instrument: name.into(),
++        });
+         stack.patch = template.patch;
+     }
+
+@@ -717,6 +830,15 @@ impl Generator<'_, '_> {
+                     } => {
+                         self.enchant_randomly(&mut stack, options.as_ref(), *only_compatible);
+                     }
++                    LootFunctionKind::SetDamage { damage, add } => {
++                        self.set_damage(&mut stack, *damage, *add);
++                    }
++                    LootFunctionKind::SetInstrument(options) => {
++                        self.set_instrument(&mut stack, options);
++                    }
++                    LootFunctionKind::EnchantWithLevels { levels, options } => {
++                        self.enchant_with_levels(&mut stack, *levels, options.as_ref());
++                    }
+                     LootFunctionKind::SetCount { count, add } => {
+                         let count = self.number_int(*count);
+                         stack.count = if *add {
+@@ -807,6 +929,45 @@ impl Generator<'_, '_> {
+     }
+ }
+
++/// Vanilla `ItemStack.enchant`: keeps the higher level, in stored enchantments for books.
++fn upgrade_enchantment(template: &mut ItemStack, enchantment: &'static Enchantment, level: i32) {
++    if template.item == &Item::ENCHANTED_BOOK {
++        if let Some(stored) = template.get_data_component_mut::<StoredEnchantmentsImpl>() {
++            let levels = stored.enchantment.to_mut();
++            if let Some((_, previous)) = levels.iter_mut().find(|(id, _)| *id == enchantment) {
++                *previous = (*previous).max(level);
++            } else {
++                levels.push((enchantment, level));
++            }
++        } else {
++            template.set_data_component(StoredEnchantmentsImpl {
++                enchantment: vec![(enchantment, level)].into(),
++            });
++        }
++    } else {
++        template.enchant(enchantment, level);
++    }
++}
++
++/// Vanilla `WeightedRandom.getRandomItem` over enchantment weights.
++fn weighted_enchantment(
++    rng: &mut Xoroshiro,
++    entries: &[(&'static Enchantment, i32)],
++) -> Option<(&'static Enchantment, i32)> {
++    let total: i32 = entries
++        .iter()
++        .map(|(enchantment, _)| enchantment.weight)
++        .sum();
++    if total <= 0 {
++        return None;
++    }
++    let mut index = rng.next_bounded_i32(total);
++    entries.iter().copied().find(|(enchantment, _)| {
++        index -= enchantment.weight;
++        index < 0
++    })
++}
++
+ fn choose_enchantment(
+     rng: &mut Xoroshiro,
+     mut candidates: impl Iterator<Item = &'static Enchantment> + Clone,
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1037,3 +1037,33 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
+             .all(|stack| stack.item.id != Item::GOLD_INGOT.id)
+     );
+ }
++
++#[test]
++fn set_damage_instrument_and_level_enchant_follow_vanilla() {
++    use pumpkin_data::data_component_impl::{InstrumentImpl, StoredEnchantmentsImpl};
++    let table = parse_loot_table(r#"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:wooden_pickaxe","functions":[{"function":"minecraft:set_damage","damage":0.5}]}]}]}"#).unwrap();
++    // 1 - 0.5 of 59 durability, floored like vanilla.
++    assert_eq!(generate_dynamic_loot(&table, 0)[0].get_damage(), 29);
++
++    let table = parse_loot_table(r##"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:goat_horn","functions":[{"function":"minecraft:set_instrument","options":"#minecraft:regular_goat_horns"}]}]}]}"##).unwrap();
++    let horn = &generate_dynamic_loot(&table, 7)[0];
++    let instrument = horn.get_data_component::<InstrumentImpl>().unwrap();
++    assert!(
++        ["ponder", "sing", "seek", "feel"]
++            .iter()
++            .any(|name| instrument.instrument == format!("minecraft:{name}_goat_horn"))
++    );
++
++    let table = parse_loot_table(r##"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:book","functions":[{"function":"minecraft:enchant_with_levels","levels":30,"options":"#minecraft:on_random_loot","treasure":true}]}]}]}"##).unwrap();
++    for seed in 0..16 {
++        let book = &generate_dynamic_loot(&table, seed)[0];
++        assert_eq!(book.item, &Item::ENCHANTED_BOOK);
++        assert!(
++            !book
++                .get_data_component::<StoredEnchantmentsImpl>()
++                .unwrap()
++                .enchantment
++                .is_empty()
++        );
++    }
++}
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -4,8 +4,7 @@ use super::{
+     DynamicLootCondition as Condition, DynamicLootEntry as Entry,
+     DynamicLootEntryKind as EntryKind, DynamicLootFunction as Function, DynamicLootPool as Pool,
+     DynamicLootTable as Table, LootBonusFormula, LootComponentEdit, LootEnchantmentOptions,
+-    LootEntityTarget,
+-    LootFunctionKind, LootNumberProvider, LootStewEffect,
++    LootEntityTarget, LootFunctionKind, LootNumberProvider, LootStewEffect,
+ };
+
+ const MAX_PREDICATE_DEPTH: usize = 128;
+@@ -690,6 +689,32 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                         only_compatible,
+                     }
+                 }
++                "set_damage" => LootFunctionKind::SetDamage {
++                    damage: provider(function.get("damage")?)?,
++                    add: function.get("add").map_or(Some(false), Value::as_bool)?,
++                },
++                "set_instrument" => {
++                    LootFunctionKind::SetInstrument(enchantment_options(function.get("options")?)?)
++                }
++                "enchant_with_levels" => {
++                    let options = function
++                        .get("options")
++                        .map_or(Some(None), |value| enchantment_options(value).map(Some))?;
++                    if function
++                        .get("include_additional_cost_component")
++                        .is_some_and(|value| value.as_bool() != Some(false))
++                        || options
++                            .as_ref()
++                            .zip(self.validate_enchantments)
++                            .is_some_and(|(options, validate)| !validate(options))
++                    {
++                        return None;
++                    }
++                    LootFunctionKind::EnchantWithLevels {
++                        levels: provider(function.get("levels")?)?,
++                        options,
++                    }
++                }
+                 kind @ ("set_components" | "set_name" | "set_lore" | "set_custom_data"
+                 | "set_potion" | "set_fireworks") => {
+                     let edits = component_edits(kind, function)?;
+@@ -715,8 +740,9 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                     };
+                     LootFunctionKind::ExplorationMap {
+                         destination: id(field("destination")?.as_str()?).into(),
+-                        decoration: id(field("decoration")
+-                            .map_or(Some("minecraft:mansion"), Value::as_str)?)
++                        decoration: id(
++                            field("decoration").map_or(Some("minecraft:mansion"), Value::as_str)?
++                        )
+                         .into(),
+                         zoom: i8::try_from(field("zoom").map_or(Some(2), Value::as_i64)?).ok()?,
+                         search_radius: i32::try_from(
+@@ -898,7 +924,10 @@ mod enchantment_tests {
+         );
+         assert_eq!(
+             function(json!({"function": "set_lore", "mode": "append", "lore": ["a"]})),
+-            Some(vec![LootComponentEdit::Append("minecraft:lore".into(), json!(["a"]))])
++            Some(vec![LootComponentEdit::Append(
++                "minecraft:lore".into(),
++                json!(["a"])
++            )])
+         );
+         assert!(function(json!({"function": "set_lore", "mode": "insert", "lore": []})).is_none());
+         assert!(function(json!({"function": "set_custom_data", "tag": "{a:1}"})).is_none());
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -158,6 +158,18 @@ pub enum LootFunctionKind {
+         options: Option<LootEnchantmentOptions>,
+         only_compatible: bool,
+     },
++    /// Vanilla `set_damage`: sets the remaining durability fraction.
++    SetDamage {
++        damage: LootNumberProvider,
++        add: bool,
++    },
++    /// Vanilla `set_instrument`: a random instrument from `options` (a tag or ids).
++    SetInstrument(LootEnchantmentOptions),
++    /// Vanilla `enchant_with_levels`: `EnchantmentHelper.enchantItem` at a level cost.
++    EnchantWithLevels {
++        levels: LootNumberProvider,
++        options: Option<LootEnchantmentOptions>,
++    },
+ }
+
+ #[derive(Clone, Debug)]
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -254,21 +254,22 @@ impl Generator {
+                     }
+                     LootFunctionKind::FurnaceSmelt => quote! { LootFunctionKind::FurnaceSmelt },
+                     LootFunctionKind::EnchantRandomly { ref options, only_compatible } => {
+-                        let options = match options {
+-                            None => quote! { None },
+-                            Some(LootEnchantmentOptions::Tag(tag)) => {
+-                                let tag = tag.as_ref();
+-                                quote! { Some(LootEnchantmentOptions::Tag(std::borrow::Cow::Borrowed(#tag))) }
+-                            }
+-                            Some(LootEnchantmentOptions::Enchantments(names)) => {
+-                                let names = names.iter().map(|name| name.as_ref());
+-                                quote! { Some(LootEnchantmentOptions::Enchantments(std::borrow::Cow::Borrowed(&[
+-                                    #(std::borrow::Cow::Borrowed(#names)),*
+-                                ]))) }
+-                            }
+-                        };
++                        let options = optional_options_tokens(options.as_ref());
+                         quote! { LootFunctionKind::EnchantRandomly { options: #options, only_compatible: #only_compatible } }
+                     },
++                    LootFunctionKind::SetDamage { damage, add } => {
++                        let damage = number_tokens(damage);
++                        quote! { LootFunctionKind::SetDamage { damage: #damage, add: #add } }
++                    }
++                    LootFunctionKind::SetInstrument(ref options) => {
++                        let options = options_tokens(options);
++                        quote! { LootFunctionKind::SetInstrument(#options) }
++                    }
++                    LootFunctionKind::EnchantWithLevels { levels, ref options } => {
++                        let levels = number_tokens(levels);
++                        let options = optional_options_tokens(options.as_ref());
++                        quote! { LootFunctionKind::EnchantWithLevels { levels: #levels, options: #options } }
++                    }
+                     LootFunctionKind::SetStewEffect(ref effects) => {
+                         let effects = effects.iter().map(|effect| {
+                             let name = effect.effect.as_ref();
+@@ -440,3 +441,28 @@ pub fn build() -> TokenStream {
+         pub fn get_chest_loot_table(key: &str) -> Option<&'static LootTable> { get_loot_table(key) }
+     }
+ }
++
++fn options_tokens(options: &LootEnchantmentOptions) -> TokenStream {
++    match options {
++        LootEnchantmentOptions::Tag(tag) => {
++            let tag = tag.as_ref();
++            quote! { LootEnchantmentOptions::Tag(std::borrow::Cow::Borrowed(#tag)) }
++        }
++        LootEnchantmentOptions::Enchantments(names) => {
++            let names = names.iter().map(|name| name.as_ref());
++            quote! { LootEnchantmentOptions::Enchantments(std::borrow::Cow::Borrowed(&[
++                #(std::borrow::Cow::Borrowed(#names)),*
++            ])) }
++        }
++    }
++}
++
++fn optional_options_tokens(options: Option<&LootEnchantmentOptions>) -> TokenStream {
++    options.map_or_else(
++        || quote! { None },
++        |options| {
++            let options = options_tokens(options);
++            quote! { Some(#options) }
++        },
++    )
++}
