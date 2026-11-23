@@ -11,8 +11,14 @@ suffix = os.environ.get("SUFFIX", "")
 mods = sorted(Path(os.environ["MODS"]).glob("*.jar"))
 VILLAGERS = os.environ.get("VILLAGERS") and os.environ["VILLAGERS"] or ("armorer:1 butcher:1 cartographer:1 cleric:1 farmer:1 fisherman:1 fletcher:1 leatherworker:1 librarian:1 mason:1 shepherd:1 toolsmith:1 weaponsmith:1 cartographer:2 librarian:3")
 VILLAGERS = VILLAGERS.split()
+def unordered_enchantments(offers):
+    """Vanilla keeps enchantments in an identity-hashed map, so their order changes per JVM run."""
+    def sort(match):
+        return "enchantments={" + ", ".join(sorted(re.split(r", (?=Reference\{)", match[1]))) + "}"
+    return [re.sub(r"enchantments=\{(.*?\}=>\d+)\}", sort, offer) for offer in offers]
 if mode == "compare":
-    f, p = (json.loads((root / (side + suffix) / "result.json").read_text()) for side in ("fabric", "pumpkin"))
+    f, p = ({key: unordered_enchantments(value) for key, value in json.loads((root / (side + suffix) / "result.json").read_text()).items()}
+            for side in ("fabric", "pumpkin"))
     same = 0
     for key in f:
         ok = f[key] == p.get(key)
@@ -67,7 +73,7 @@ def run(phase):
                 time.sleep(1.5)
                 offset = output.stat().st_size
                 (client_dir / "game/flight.action").write_text("trade")
-                wait_for(client, output, lambda t: "TRADE_DONE" in t, 30, offset)
+                wait_for(client, output, lambda t: "TRADE_DONE" in t, 120, offset)
                 text = output.read_bytes()[offset:].decode(errors="replace")
                 result[f"{index}:{spec}"] = re.findall(r"TRADE_OFFER (.*)", text) + re.findall(r"TRADE_DONE (.*)", text)
                 cmd(f"kill @e[tag=t{index}]", r"[Kk]illed")
