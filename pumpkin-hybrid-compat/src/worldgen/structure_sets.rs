@@ -178,8 +178,7 @@ impl FabricStructureSet {
             .iter()
             .map(|entry| u64::from(entry.weight))
             .sum();
-        if self.structures.is_empty()
-            || total > i32::MAX as u64
+        if total > i32::MAX as u64
             || self
                 .structures
                 .iter()

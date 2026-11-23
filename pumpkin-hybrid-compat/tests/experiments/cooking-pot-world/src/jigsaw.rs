@@ -299,6 +299,22 @@ fn element_kind(
             ),
             projection_of(projection),
         ),
+        Definition::Feature {
+            feature,
+            projection,
+        } => {
+            let name = feature
+                .as_str()
+                .ok_or("feature_pool_element: placed_feature en línea sin extraer")?;
+            // Same key choice as the placed feature installer, so the lookup finds it.
+            let key = if name.starts_with("minecraft:") {
+                pumpkin_data::placed_feature::PlacedFeature::from_name(name)
+                    .ok_or_else(|| format!("placed_feature {name} desconocida"))?
+            } else {
+                pumpkin_data::placed_feature::PlacedFeature::Dynamic(name.to_owned().leak())
+            };
+            (PoolElementKind::Feature(key), projection_of(projection))
+        }
     })
 }
 

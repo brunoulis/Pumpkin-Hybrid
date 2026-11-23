@@ -63,6 +63,36 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn hoists_inline_pool_features_into_placed_features() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pool.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        jar.start_file("fabric.mod.json", options).unwrap();
+        jar.write_all(br#"{"schemaVersion":1,"id":"example","version":"1"}"#)
+            .unwrap();
+        jar.start_file("data/example/worldgen/template_pool/column.json", options)
+            .unwrap();
+        jar.write_all(br#"{"fallback":"minecraft:empty","elements":[{"weight":1,"element":{
+            "element_type":"minecraft:list_pool_element","projection":"rigid","elements":[
+                {"element_type":"minecraft:feature_pool_element","projection":"rigid",
+                 "feature":{"feature":"minecraft:oak","placement":[{"type":"minecraft:offset","x":0,"y":-1,"z":0}]}},
+                {"element_type":"minecraft:feature_pool_element","projection":"rigid","feature":"minecraft:pine"}]}}]}"#)
+            .unwrap();
+        jar.finish().unwrap();
+        let data = fabric_worldgen(&path).unwrap().unwrap();
+        let [placed] = data.placed_features.as_slice() else {
+            panic!("expected one hoisted placement");
+        };
+        assert_eq!(placed.name, "pumpkin_hybrid_pool:example/column/0");
+        let mut references = Vec::new();
+        data.template_pools["example:column"]
+            .visit_references(&mut |registry, id| references.push((registry, id.to_owned())));
+        assert!(references.contains(&("placed_feature", placed.name.clone())));
+        assert!(references.contains(&("placed_feature", "minecraft:pine".to_owned())));
+    }
+
+    #[test]
     fn vertical_anchor_offsets_use_vanilla_range() {
         let anchor = |json: &str| {
             serde_json::from_str::<VerticalAnchor>(json)
@@ -1769,7 +1799,10 @@ pub(crate) fn read_fabric_worldgen(
             set.name = format!("{namespace}:{key}");
             set.validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
-            result.structure_sets.push(set);
+            // Vanilla accepts an empty list and never places a set without structures.
+            if !set.structures.is_empty() {
+                result.structure_sets.push(set);
+            }
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/structure/") {
@@ -1806,6 +1839,23 @@ pub(crate) fn read_fabric_worldgen(
                     .map_err(|error| format!("{physical}: {error}"))?;
             pool.validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
+            // A private namespace keeps hoisted features apart from vanilla and pack names.
+            let inline = pool.take_inline_features(|index| {
+                format!("pumpkin_hybrid_pool:{namespace}/{key}/{index}")
+            });
+            for (feature_name, raw) in inline {
+                let fingerprint = digest(serde_json::to_vec(&raw)?.as_slice())?;
+                let mut definition: PlacedDefinition =
+                    serde_json::from_value(raw).map_err(|error| format!("{physical}: {error}"))?;
+                definition
+                    .validate()
+                    .map_err(|error| format!("{physical}: {error}"))?;
+                result.placed_features.push(FabricPlacedFeature {
+                    name: feature_name,
+                    definition,
+                    fingerprint,
+                });
+            }
             result
                 .template_pools
                 .insert(format!("{namespace}:{key}"), pool);
