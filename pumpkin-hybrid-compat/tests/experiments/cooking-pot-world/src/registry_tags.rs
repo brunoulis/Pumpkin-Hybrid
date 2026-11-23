@@ -106,11 +106,7 @@ fn resolve_all(
             &mut resolved,
         )?;
     }
-    if registry != RegistryKey::Timeline {
-        for values in resolved.values_mut() {
-            values.sort_unstable();
-        }
-    }
+    // Vanilla `TagLoader` order: entries as listed, nested tags in place, first repeat kept.
     Ok(resolved)
 }
 

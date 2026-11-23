@@ -1,0 +1,3905 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/chests.rs b/crates/pumpkin-core/src/block/blocks/chests.rs
+--- a/crates/pumpkin-core/src/block/blocks/chests.rs
++++ b/crates/pumpkin-core/src/block/blocks/chests.rs
+@@ -39,7 +39,7 @@ use crate::entity::passive::tamable::TamableAnimal;
+ use crate::entity::player::Player;
+ use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
+ use crate::world::World;
+-use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
++use crate::world::loot::LootContextParameters;
+ use pumpkin_data::BlockState;
+
+ // TODO vanilla `BaseContainerBlockEntity.canOpen`: the `lock` component, with `container.isLocked` and the
+@@ -204,6 +204,11 @@ impl Drop for LootEventDispatch {
+     }
+ }
+
++/// Vanilla `RandomizableContainer.getItem`: a slot read without a player unpacks pending loot.
++pub(crate) fn unpack_container_loot(world: &World, entity: &Arc<dyn BlockEntity>) {
++    unpack_loot_table(world, entity, None);
++}
++
+ /// Vanilla `RandomizableContainer.unpackLootTable`: fills the chest from its pending loot table once.
+ fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Option<&Player>) {
+     // Fired before the loot lock -> a handler reading this chest would unpack it again.
+@@ -224,7 +229,7 @@ fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Optio
+     entity.unpack_loot_table_with(&mut |loot_key, seed| {
+         // The cancel only covers the key the event saw.
+         let items = if cancelled_key.as_deref() == Some(loot_key.as_str()) {
+-            Vec::new()
++            (Vec::new(), crate::world::loot::loot_random(seed))
+         } else {
+             generate_chest_loot(world, entity, player, &loot_key, seed)
+         };
+@@ -248,10 +253,10 @@ fn generate_chest_loot(
+     player: Option<&Player>,
+     loot_key: &str,
+     seed: i64,
+-) -> Vec<ItemStack> {
++) -> (Vec<ItemStack>, pumpkin_util::random::RandomGenerator) {
+     // Vanilla resolves an unknown key to `LootTable.EMPTY`: the key is cleared, nothing is placed.
+     let Some(table) = world.get_loot_table(loot_key) else {
+-        return Vec::new();
++        return (Vec::new(), crate::world::loot::loot_random(seed));
+     };
+     let params = LootContextParameters {
+         world: Some(world),
+@@ -265,7 +270,7 @@ fn generate_chest_loot(
+         }),
+         ..Default::default()
+     };
+-    generate_loot_from_handle(&table, seed, &params)
++    crate::world::loot::roll_loot_from_handle(&table, seed, &params)
+ }
+
+ /// Vanilla `ChestBlock.getContainer` with `ignoreBeingBlocked = true`: a double chest is one container.
+diff --git a/crates/pumpkin-core/src/block/entities/chest_like_block_entity.rs b/crates/pumpkin-core/src/block/entities/chest_like_block_entity.rs
+--- a/crates/pumpkin-core/src/block/entities/chest_like_block_entity.rs
++++ b/crates/pumpkin-core/src/block/entities/chest_like_block_entity.rs
+@@ -142,7 +142,11 @@ macro_rules! impl_block_entity_for_chest {
+
+             fn unpack_loot_table_with(
+                 &self,
+-                generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>,
++                generate: &mut dyn FnMut(
++                    String,
++                    i64,
++                )
++                    -> (Vec<ItemStack>, pumpkin_util::random::RandomGenerator),
+             ) {
+                 if $crate::world::loot::unpack_loot_into_slots(
+                     &self.loot_table,
+@@ -529,10 +533,13 @@ mod tests {
+             assert!(chest.items.try_write().is_ok());
+             assert!(chest.loot_table.try_lock().is_ok());
+             chest.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+-            vec![
+-                ItemStack::new(1, &Item::STONE),
+-                ItemStack::new(1, &Item::DIRT),
+-            ]
++            (
++                vec![
++                    ItemStack::new(1, &Item::STONE),
++                    ItemStack::new(1, &Item::DIRT),
++                ],
++                crate::world::loot::loot_random(1),
++            )
+         });
+         assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);
+         let placed: Vec<_> = (1..ChestBlockEntity::INVENTORY_SIZE)
+@@ -552,7 +559,12 @@ mod tests {
+                 .is_none()
+         );
+
+-        chest.unpack_loot_table_with(&mut |_key, _seed| vec![ItemStack::new(1, &Item::GOLD_INGOT)]);
++        chest.unpack_loot_table_with(&mut |_key, _seed| {
++            (
++                vec![ItemStack::new(1, &Item::GOLD_INGOT)],
++                crate::world::loot::loot_random(1),
++            )
++        });
+         assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);
+         assert!(
+             (0..ChestBlockEntity::INVENTORY_SIZE)
+diff --git a/crates/pumpkin-core/src/block/entities/decorated_pot.rs b/crates/pumpkin-core/src/block/entities/decorated_pot.rs
+--- a/crates/pumpkin-core/src/block/entities/decorated_pot.rs
++++ b/crates/pumpkin-core/src/block/entities/decorated_pot.rs
+@@ -1,6 +1,6 @@
+ use super::BlockEntity;
+ use crate::world::World;
+-use crate::world::loot::{LootContextParameters, generate_loot_from_handle, place_items_in_slots};
++use crate::world::loot::{LootContextParameters, place_items_in_slots, roll_loot_from_handle};
+ use pumpkin_data::data_component_impl::{
+     ContainerImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
+ };
+@@ -243,7 +243,7 @@ impl DecoratedPotBlockEntity {
+             // Generate without the item lock, then check the slot and place under one lock so a
+             // concurrently inserted item is kept. Like vanilla `LootTable.fill` with no empty
+             // slot, the loot is dropped with a warning.
+-            let generated = generate_loot_from_handle(
++            let (generated, mut rng) = roll_loot_from_handle(
+                 &handle,
+                 seed,
+                 &LootContextParameters {
+@@ -258,7 +258,7 @@ impl DecoratedPotBlockEntity {
+                 .lock()
+                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+             let mut slots = [item.take().unwrap_or_else(|| ItemStack::EMPTY.clone())];
+-            place_items_in_slots(&mut slots, generated, seed);
++            place_items_in_slots(&mut slots, generated, &mut rng);
+             let [slot] = slots;
+             *item = (!slot.is_empty()).then_some(slot);
+             drop(item);
+diff --git a/crates/pumpkin-core/src/block/entities/mod.rs b/crates/pumpkin-core/src/block/entities/mod.rs
+--- a/crates/pumpkin-core/src/block/entities/mod.rs
++++ b/crates/pumpkin-core/src/block/entities/mod.rs
+@@ -91,7 +91,15 @@ pub trait BlockEntity: Any + Send + Sync {
+     /// before generation, then place into still-empty slots.
+     // TODO vanilla `RandomizableContainerBlockEntity`: barrels, shulker boxes, dispensers, droppers, hoppers,
+     // crafters and decorated pots hold loot tables too. Only chests implement this.
+-    fn unpack_loot_table_with(&self, _generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {}
++    fn unpack_loot_table_with(
++        &self,
++        _generate: &mut dyn FnMut(
++            String,
++            i64,
++        )
++            -> (Vec<ItemStack>, pumpkin_util::random::RandomGenerator),
++    ) {
++    }
+
+     /// Returns `true` if this block entity has a pending deferred loot table that has
+     /// not yet been unpacked. Does not consume the loot table.
+@@ -399,10 +407,13 @@ pub(crate) fn block_entity_wire_id(key: &str) -> Option<u16> {
+
+ pub(crate) fn hidden_by_block_projection(key: &str) -> bool {
+     DYNAMIC_BLOCK_ENTITIES.get().is_some_and(|entries| {
+-        entries.iter().find(|entry| entry.id == key).is_some_and(|entry| {
+-            let state = entry.block.default_state.id.as_u16();
+-            pumpkin_data::client_states::client_state(state) != state
+-        })
++        entries
++            .iter()
++            .find(|entry| entry.id == key)
++            .is_some_and(|entry| {
++                let state = entry.block.default_state.id.as_u16();
++                pumpkin_data::client_states::client_state(state) != state
++            })
+     })
+ }
+
+diff --git a/crates/pumpkin-core/src/command/commands/execute.rs b/crates/pumpkin-core/src/command/commands/execute.rs
+--- a/crates/pumpkin-core/src/command/commands/execute.rs
++++ b/crates/pumpkin-core/src/command/commands/execute.rs
+@@ -23,6 +23,7 @@ use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType
+ use crate::command::argument_types::coordinates::rotation::RotationArgumentType;
+ use crate::command::argument_types::coordinates::swizzle::SwizzleArgumentType;
+ use crate::command::argument_types::coordinates::vec3::Vec3ArgumentType;
++use crate::command::argument_types::core::double::DoubleArgumentType;
+ use crate::command::argument_types::core::string::StringArgumentType;
+ use crate::command::argument_types::entity::EntityArgumentType;
+ use crate::command::argument_types::entity_anchor::{EntityAnchorArgumentType, EntityAnchorExt};
+@@ -40,7 +41,6 @@ use crate::command::argument_types::resource_key::{
+ use crate::command::argument_types::resource_or_tag::{ResourceOrTag, ResourceOrTagArgument};
+ use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
+ use crate::command::argument_types::slot::SlotsArgumentType;
+-use crate::command::argument_types::core::double::DoubleArgumentType;
+ use crate::command::commands::bossbar::{BossbarIdArgumentType, handle_bossbar_error};
+ use crate::command::commands::data::{
+     BlockDataAccessor, DataAccessor, EntityDataAccessor, StorageDataAccessor, TargetKind,
+@@ -643,16 +643,14 @@ fn store_data(
+ fn data_store(kind: TargetKind, name: &'static str, store_result: bool) -> LiteralArgumentBuilder {
+     let mut path = argument("path", NbtPathArgumentType);
+     for (type_name, tag) in STORE_TYPES {
+-        path = path.then(
+-            literal(type_name).then(
+-                argument("scale", DoubleArgumentType::any()).redirect_with_modifier(
+-                    Redirection::Root,
+-                    RedirectModifier::Custom(Arc::new(move |context| {
+-                        store_data(context, kind, tag, store_result)
+-                    })),
+-                ),
++        path = path.then(literal(type_name).then(
++            argument("scale", DoubleArgumentType::any()).redirect_with_modifier(
++                Redirection::Root,
++                RedirectModifier::Custom(Arc::new(move |context| {
++                    store_data(context, kind, tag, store_result)
++                })),
+             ),
+-        );
++        ));
+     }
+     literal(name).then(make_target_arg(kind, "target").then(path))
+ }
+@@ -795,8 +793,67 @@ fn count_entity_items(context: &CommandContext) -> Result<Option<i32>, CommandSy
+     Ok((count != 0).then_some(count))
+ }
+
++/// Vanilla `ExecuteCommand` `items block`: the container's slots, read like `getItem`, so pending
++/// loot is unpacked first.
++fn count_block_items(context: &CommandContext) -> Result<Option<i32>, CommandSyntaxError> {
++    let world = context.source.world();
++    let pos = BlockPosArgumentType::get_loaded_block_pos(context, "pos")?;
++    let slots = SlotsArgumentType::get(context, "slots")?;
++    let predicate = context.get_argument::<ComponentItemPredicate>("item_predicate")?;
++    let not_a_container = || {
++        ERROR_SOURCE_NOT_A_CONTAINER.create_without_context(
++            TextComponent::text(pos.0.x.to_string()),
++            TextComponent::text(pos.0.y.to_string()),
++            TextComponent::text(pos.0.z.to_string()),
++        )
++    };
++    let entity = world.get_block_entity(&pos).ok_or_else(not_a_container)?;
++    crate::block::blocks::chests::unpack_container_loot(&world, &entity);
++    let inventory = entity.get_inventory().ok_or_else(not_a_container)?;
++    let count: i32 = slots
++        .iter()
++        .filter_map(|&slot| usize::try_from(slot).ok())
++        .filter(|&slot| slot < inventory.size())
++        .map(|slot| inventory.get_stack(slot))
++        .filter(|stack| predicate.test(stack))
++        .map(|stack| i32::from(stack.item_count))
++        .sum();
++    Ok((count != 0).then_some(count))
++}
++
++const ERROR_SOURCE_NOT_A_CONTAINER: CommandErrorType<3> = CommandErrorType::new(
++    translation::java::COMMANDS_ITEM_SOURCE_NOT_A_CONTAINER,
++    translation::java::COMMANDS_ITEM_SOURCE_NOT_A_CONTAINER,
++);
++
+ fn entity_items_condition(expected: bool) -> LiteralArgumentBuilder {
+-    literal("items").then(
++    let block = literal("block").then(
++        argument("pos", BlockPosArgumentType).then(
++            argument(
++                "slots",
++                ClientParsed::new(SlotsArgumentType, JavaClientArgumentType::SlotSource),
++            )
++            .then(
++                argument("item_predicate", ComponentItemPredicateArgumentType)
++                    .fork(
++                        Redirection::Root,
++                        RedirectModifier::Custom(Arc::new(move |context| {
++                            let matches = count_block_items(context)?.is_some();
++                            Ok(if matches == expected {
++                                vec![context.source.clone()]
++                            } else {
++                                Vec::new()
++                            })
++                        })),
++                    )
++                    .executes(NumericConditionalExecutor {
++                        expected,
++                        count: count_block_items,
++                    }),
++            ),
++        ),
++    );
++    literal("items").then(block).then(
+         literal("entity").then(
+             argument("entities", EntityArgumentType::Entities).then(
+                 argument(
+@@ -2151,6 +2208,23 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn items_conditions_parse_blocks_and_entities() {
++        let mut dispatcher = CommandDispatcher::new();
++        let registry = PermissionRegistry::default();
++        register(&mut dispatcher, &registry);
++        let source = Arc::new(CommandSource::dummy());
++        for input in [
++            "execute if items block 0 200 0 container.* *",
++            "execute unless items block ~ ~ ~ container.0 minecraft:stone",
++            "execute if items entity @s weapon.mainhand *",
++        ] {
++            let parsed = dispatcher.parse_input(input, &source);
++            assert!(parsed.errors.is_empty(), "{input}: {:?}", parsed.errors);
++            assert_eq!(parsed.reader.remaining_length(), 0, "{input}");
++        }
++    }
++
+     #[test]
+     fn store_registers_data_and_bossbar_targets() {
+         let mut dispatcher = CommandDispatcher::new();
+@@ -2177,7 +2251,10 @@ mod tests {
+     #[test]
+     fn store_types_cast_like_java() {
+         let tag = |name: &str, value: f64| {
+-            let (_, tag) = STORE_TYPES.iter().find(|(type_name, _)| *type_name == name).unwrap();
++            let (_, tag) = STORE_TYPES
++                .iter()
++                .find(|(type_name, _)| *type_name == name)
++                .unwrap();
+             tag(value)
+         };
+         assert_eq!(tag("byte", 200.0), NbtTag::Byte(-56));
+diff --git a/crates/pumpkin-core/src/command/commands/item.rs b/crates/pumpkin-core/src/command/commands/item.rs
+--- a/crates/pumpkin-core/src/command/commands/item.rs
++++ b/crates/pumpkin-core/src/command/commands/item.rs
+@@ -100,6 +100,8 @@ impl CommandExecutor for BlockReplaceExecutor {
+             )
+         })?;
+
++        // Vanilla `RandomizableContainer.setItem` unpacks pending loot first.
++        crate::block::blocks::chests::unpack_container_loot(&world, &block_entity);
+         let inventory = block_entity.get_inventory().ok_or_else(|| {
+             ERROR_NOT_CONTAINER.create_without_context(
+                 TextComponent::text(pos.0.x.to_string()),
+@@ -393,6 +395,8 @@ impl CommandExecutor for ModifyItem {
+                     TextComponent::text(pos.0.z.to_string()),
+                 )
+             })?;
++            // Vanilla `RandomizableContainer.getItem` unpacks pending loot first.
++            crate::block::blocks::chests::unpack_container_loot(world, &block_entity);
+             let inventory = block_entity.get_inventory().ok_or_else(|| {
+                 ERROR_NOT_CONTAINER.create_without_context(
+                     TextComponent::text(pos.0.x.to_string()),
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -4,7 +4,7 @@ use super::{
+     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
+     DynamicLootPool, DynamicLootTable, Item, ItemStack, LootCondition, LootContextParameters,
+     LootEntry, LootEntryKind, LootFunction, LootFunctionKind, LootNumberProvider, LootPool,
+-    LootTable, LootTableHandle, RandomImpl, Taggable, Xoroshiro, add_stew_effect,
++    LootTable, LootTableHandle, RandomGenerator, RandomImpl, Taggable, Xoroshiro, add_stew_effect,
+     apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table, smelt,
+ };
+ use pumpkin_data::Enchantment;
+@@ -254,7 +254,7 @@ pub(crate) fn apply_trade_functions(
+ ) -> Option<(ItemStack, i32)> {
+     let mut generator = Generator {
+         params,
+-        rng: std::mem::replace(rng, Xoroshiro::from_seed(0)),
++        rng: RandomGenerator::Xoroshiro(std::mem::replace(rng, Xoroshiro::from_seed(0))),
+         visited: HashSet::new(),
+         has_silk_touch: false,
+         has_shears: false,
+@@ -270,7 +270,9 @@ pub(crate) fn apply_trade_functions(
+         &[Functions::Dynamic(functions)],
+         &mut output,
+     );
+-    *rng = generator.rng;
++    if let RandomGenerator::Xoroshiro(state) = generator.rng {
++        *rng = state;
++    }
+     let cost = generator.additional_trade_cost.unwrap_or(0);
+     let stack = output.into_iter().next().filter(|stack| stack.count > 0)?;
+     let mut result = ItemStack::new(stack.count.clamp(1, 99) as u8, stack.item);
+@@ -289,7 +291,7 @@ pub(crate) fn enchant_with_levels_on(
+     let params = LootContextParameters::default();
+     let mut generator = Generator {
+         params: &params,
+-        rng: std::mem::replace(rng, Xoroshiro::from_seed(0)),
++        rng: RandomGenerator::Xoroshiro(std::mem::replace(rng, Xoroshiro::from_seed(0))),
+         visited: HashSet::new(),
+         has_silk_touch: false,
+         has_shears: false,
+@@ -305,7 +307,9 @@ pub(crate) fn enchant_with_levels_on(
+         LootNumberProvider::Constant(f64::from(cost)),
+         options,
+     );
+-    *rng = generator.rng;
++    if let RandomGenerator::Xoroshiro(state) = generator.rng {
++        *rng = state;
++    }
+     let mut result = ItemStack::new(1, stack.item);
+     result.patch = stack.patch;
+     result
+@@ -316,6 +320,16 @@ pub(super) fn generate(
+     seed: i64,
+     params: &LootContextParameters<'_>,
+ ) -> Vec<ItemStack> {
++    generate_with(table, super::loot_random(seed), params).0
++}
++
++/// Vanilla `LootTable.getRandomItems` on a given random, handed back so `LootTable.fill` can keep
++/// drawing from it.
++pub(super) fn generate_with(
++    table: Table<'_>,
++    rng: RandomGenerator,
++    params: &LootContextParameters<'_>,
++) -> (Vec<ItemStack>, RandomGenerator) {
+     let has_silk_touch = params
+         .tool
+         .as_ref()
+@@ -326,7 +340,7 @@ pub(super) fn generate(
+         .is_some_and(|tool| tool.item == &Item::SHEARS);
+     let mut generator = Generator {
+         params,
+-        rng: Xoroshiro::from_seed(seed as u64),
++        rng,
+         visited: HashSet::new(),
+         has_silk_touch,
+         has_shears,
+@@ -352,12 +366,12 @@ pub(super) fn generate(
+             count -= split;
+         }
+     }
+-    result
++    (result, generator.rng)
+ }
+
+ struct Generator<'a, 'b> {
+     params: &'a LootContextParameters<'b>,
+-    rng: Xoroshiro,
++    rng: RandomGenerator,
+     visited: HashSet<*const ()>,
+     has_silk_touch: bool,
+     has_shears: bool,
+@@ -967,6 +981,17 @@ impl Generator<'_, '_> {
+                             );
+                         }
+                     }
++                    LootFunctionKind::EditComponentsJson(edits) => {
++                        let edits: Vec<pumpkin_util::loot_table::LootComponentEdit> =
++                            serde_json::from_str(edits).unwrap_or_default();
++                        for edit in &edits {
++                            super::item_modifier::apply_component_edit(
++                                stack.item,
++                                &mut stack.patch,
++                                edit,
++                            );
++                        }
++                    }
+                     LootFunctionKind::EditComponents(edits) => {
+                         for edit in edits.iter() {
+                             super::item_modifier::apply_component_edit(
+@@ -1235,7 +1260,7 @@ fn upgrade_enchantment(template: &mut ItemStack, enchantment: &'static Enchantme
+
+ /// Vanilla `WeightedRandom.getRandomItem` over enchantment weights.
+ fn weighted_enchantment(
+-    rng: &mut Xoroshiro,
++    rng: &mut impl RandomImpl,
+     entries: &[(&'static Enchantment, i32)],
+ ) -> Option<(&'static Enchantment, i32)> {
+     let total: i32 = entries
+@@ -1253,7 +1278,7 @@ fn weighted_enchantment(
+ }
+
+ fn choose_enchantment(
+-    rng: &mut Xoroshiro,
++    rng: &mut impl RandomImpl,
+     mut candidates: impl Iterator<Item = &'static Enchantment> + Clone,
+ ) -> Option<&'static Enchantment> {
+     let count = i32::try_from(candidates.clone().count()).ok()?;
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -17,7 +17,7 @@ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::random::RandomImpl;
+ use serde_json::Value;
+
+-use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World, Xoroshiro};
++use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World};
+
+ /// Vanilla `EntityHasScoreCondition`: every objective has a score within its range.
+ pub(super) fn matches_scores<'s>(
+@@ -1129,7 +1129,7 @@ pub(super) fn matches_value(
+     value: LootNumberProvider,
+     range: &Value,
+     _params: &LootContextParameters<'_>,
+-    rng: &mut Xoroshiro,
++    rng: &mut impl RandomImpl,
+ ) -> bool {
+     let num = match value {
+         LootNumberProvider::Constant(c) => c as f32,
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -544,7 +544,9 @@ async fn enchanted_count_uses_the_attackers_allowed_equipment_and_float_rounding
+     };
+     let table = parse_loot_table(r#"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:diamond","modifier":[{"type":"minecraft:set_count","count":0},{"type":"minecraft:enchanted_count_increase","enchantment":"minecraft:looting","count":{"type":"minecraft:uniform","min":0.0,"max":1.0}}]}]}]}"#).unwrap();
+     let mut bins = [0; 4];
+-    for seed in 0..4096 {
++    for seed in 1..=4096_i64 {
++        // Seeded loot rolls on `java.util.Random`, whose first draw follows consecutive seeds.
++        let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64);
+         let drops = generate_dynamic_loot_with_context(&table, seed, &params);
+         let count = drops
+             .first()
+@@ -988,7 +990,11 @@ fn loot_fill_skips_occupied_slots() {
+         ItemStack::EMPTY.clone(),
+         ItemStack::EMPTY.clone(),
+     ];
+-    place_items_in_slots(&mut slots, vec![ItemStack::new(1, &Item::STONE)], 1);
++    place_items_in_slots(
++        &mut slots,
++        vec![ItemStack::new(1, &Item::STONE)],
++        &mut loot_random(1),
++    );
+     assert_eq!(slots[0].item.id, Item::DIAMOND.id);
+     assert_eq!(slots[0].item_count, 8);
+     let placed = slots
+@@ -1010,7 +1016,7 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
+     ]);
+     let key = unpack_loot_into_slots(&loot_table, 1, &items, |key, _seed| {
+         assert_eq!(key, "minecraft:chests/simple_dungeon");
+-        vec![ItemStack::new(1, &Item::STONE)]
++        (vec![ItemStack::new(1, &Item::STONE)], loot_random(1))
+     });
+     assert_eq!(key.as_deref(), Some("minecraft:chests/simple_dungeon"));
+     assert!(loot_table.lock().unwrap().is_none());
+@@ -1025,7 +1031,7 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
+     );
+     assert!(
+         unpack_loot_into_slots(&loot_table, 1, &items, |_, _| {
+-            vec![ItemStack::new(1, &Item::GOLD_INGOT)]
++            (vec![ItemStack::new(1, &Item::GOLD_INGOT)], loot_random(1))
+         })
+         .is_none()
+     );
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -12,7 +12,9 @@ pub use pumpkin_util::loot_table::{
+     LootEntry, LootEntryKind, LootFunction, LootFunctionKind, LootNumberProvider, LootPool,
+     LootTable,
+ };
+-use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
++use pumpkin_util::random::{
++    RandomGenerator, RandomImpl, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro,
++};
+
+ mod generation;
+ pub(crate) use generation::{apply_trade_functions, enchant_with_levels_on, enchantment_tag};
+@@ -240,7 +242,7 @@ fn check_dynamic_condition(
+     has_silk_touch: bool,
+     has_shears: bool,
+     params: &LootContextParameters,
+-    rng: &mut Xoroshiro,
++    rng: &mut impl RandomImpl,
+ ) -> bool {
+     match cond {
+         DynamicLootCondition::None => true,
+@@ -357,7 +359,7 @@ fn check_condition(
+     has_silk_touch: bool,
+     has_shears: bool,
+     params: &LootContextParameters,
+-    rng: &mut Xoroshiro,
++    rng: &mut impl RandomImpl,
+ ) -> bool {
+     match cond {
+         LootCondition::None => true,
+@@ -499,7 +501,7 @@ fn apply_bonus_formula(
+     base_count: i32,
+     bonus: LootBonusFormula,
+     fortune_level: i32,
+-    rng: &mut Xoroshiro,
++    rng: &mut impl RandomImpl,
+ ) -> i32 {
+     match bonus {
+         LootBonusFormula::OreDrops => {
+@@ -706,15 +708,51 @@ pub fn generate_loot_from_handle(
+     }
+ }
+
++/// Vanilla `LootContext.Builder.withOptionalRandomSeed`: a nonzero seed rolls on
++/// `RandomSource.create(seed)`, a `LegacyRandomSource`.
++// shortcut: seed 0 rolls on Xoroshiro seed 0, where vanilla uses the table's random sequence or the
++// level random; wire the sequences in when something depends on unseeded container loot.
++#[must_use]
++pub fn loot_random(seed: i64) -> RandomGenerator {
++    if seed == 0 {
++        RandomGenerator::Xoroshiro(Xoroshiro::from_seed(0))
++    } else {
++        RandomGenerator::Legacy(LegacyRand::from_seed(seed as u64))
++    }
++}
++
++/// Vanilla `LootTable.fill` up to placement: the items and the random they were rolled on, which
++/// the slot shuffle keeps drawing from.
++#[must_use]
++pub fn roll_loot_from_handle(
++    handle: &LootTableHandle,
++    seed: i64,
++    params: &LootContextParameters,
++) -> (Vec<ItemStack>, RandomGenerator) {
++    let rng = loot_random(seed);
++    match handle {
++        LootTableHandle::Static(table) => {
++            generation::generate_with(generation::Table::Static(table), rng, params)
++        }
++        LootTableHandle::Dynamic(table) => {
++            generation::generate_with(generation::Table::Dynamic(table), rng, params)
++        }
++    }
++}
++
+ /// Places loot into empty slots of `slots`. Occupied slots stay.
+-pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemStack>, seed: i64) {
++pub fn place_items_in_slots(
++    slots: &mut [ItemStack],
++    items_to_place: Vec<ItemStack>,
++    rng: &mut RandomGenerator,
++) {
+     let empty_slots = slots
+         .iter()
+         .enumerate()
+         .filter(|(_, stack)| stack.is_empty())
+         .map(|(slot, _)| slot)
+         .collect();
+-    place_items(empty_slots, items_to_place, seed, |slot, item| {
++    place_items(empty_slots, items_to_place, rng, |slot, item| {
+         slots[slot] = item;
+     });
+ }
+@@ -723,13 +761,11 @@ pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemSta
+ ///
+ /// Takes the pending loot-table key so another unpack cannot run, runs `generate` with neither
+ /// chest lock held, then places into still-empty slots so concurrent inserts stay.
+-// TODO vanilla `LootTable.fill` shuffles empty slots with the loot-context RNG after `getRandomItems`,
+-// not a fresh generator from the same seed.
+ pub fn unpack_loot_into_slots<const N: usize>(
+     loot_table: &std::sync::Mutex<Option<String>>,
+     seed: i64,
+     items: &std::sync::RwLock<[ItemStack; N]>,
+-    generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
++    generate: impl FnOnce(String, i64) -> (Vec<ItemStack>, RandomGenerator),
+ ) -> Option<String> {
+     let key = {
+         let mut loot = loot_table
+@@ -737,47 +773,38 @@ pub fn unpack_loot_into_slots<const N: usize>(
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
+         loot.take()?
+     };
+-    let generated = generate(key.clone(), seed);
++    let (generated, mut rng) = generate(key.clone(), seed);
+     let mut slots = items
+         .write()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+-    place_items_in_slots(&mut *slots, generated, seed);
++    place_items_in_slots(&mut *slots, generated, &mut rng);
+     Some(key)
+ }
+
+ fn place_items_in_chest(
+     inventory: &std::sync::Arc<dyn pumpkin_inventory::Inventory>,
+     items_to_place: Vec<ItemStack>,
+-    seed: i64,
++    rng: &mut RandomGenerator,
+ ) {
+     let empty_slots = (0..inventory.size())
+         .filter(|&slot| inventory.get_stack(slot).is_empty())
+         .collect();
+-    place_items(empty_slots, items_to_place, seed, |slot, item| {
++    place_items(empty_slots, items_to_place, rng, |slot, item| {
+         inventory.set_stack(slot, item);
+     });
+ }
+
+-/// Vanilla `LootTable.fill` placement: shuffled empty slots, split stacks, last slot first.
++/// Vanilla `LootTable.fill` placement: empty slots shuffled, stacks split, last slot first, all on
++/// the random the items were rolled on.
+ fn place_items(
+     mut empty_slots: Vec<usize>,
+     mut items_to_place: Vec<ItemStack>,
+-    seed: i64,
++    rng: &mut RandomGenerator,
+     mut set: impl FnMut(usize, ItemStack),
+ ) {
+-    if items_to_place.is_empty() {
+-        return;
+-    }
+-
+-    let mut rng = Xoroshiro::from_seed(seed as u64);
+-
+-    for i in (1..empty_slots.len()).rev() {
+-        let j = rng.next_bounded_i32((i + 1) as i32) as usize;
+-        empty_slots.swap(i, j);
+-    }
+-
+-    shuffle_and_split_items(&mut items_to_place, empty_slots.len(), &mut rng);
+-
++    // Vanilla `getAvailableSlots` shuffles even when nothing is placed.
++    shuffle(&mut empty_slots, rng);
++    shuffle_and_split_items(&mut items_to_place, empty_slots.len(), rng);
+     for item in items_to_place {
+         let Some(slot) = empty_slots.pop() else {
+             tracing::warn!("Tried to over-fill a container");
+@@ -787,14 +814,31 @@ fn place_items(
+     }
+ }
+
++/// Vanilla `Util.shuffle`.
++fn shuffle<T>(list: &mut [T], rng: &mut impl RandomImpl) {
++    for i in (1..list.len()).rev() {
++        let j = rng.next_bounded_i32((i + 1) as i32) as usize;
++        list.swap(i, j);
++    }
++}
++
++/// Vanilla `Mth.nextInt`: `min` without a draw when the range is a single value.
++fn next_int_between(rng: &mut impl RandomImpl, min: i32, max: i32) -> i32 {
++    if min >= max {
++        min
++    } else {
++        rng.next_bounded_i32(max - min + 1) + min
++    }
++}
++
+ pub fn fill_chest_inventory_handle(
+     inventory: &std::sync::Arc<dyn pumpkin_inventory::Inventory>,
+     handle: &LootTableHandle,
+     seed: i64,
+     params: &LootContextParameters<'_>,
+ ) {
+-    let items_to_place = generate_loot_from_handle(handle, seed, params);
+-    place_items_in_chest(inventory, items_to_place, seed);
++    let (items_to_place, mut rng) = roll_loot_from_handle(handle, seed, params);
++    place_items_in_chest(inventory, items_to_place, &mut rng);
+ }
+
+ pub fn fill_chest_inventory(
+@@ -802,37 +846,38 @@ pub fn fill_chest_inventory(
+     table: &LootTable,
+     seed: i64,
+ ) {
+-    let items_to_place = generate_loot(table, seed);
+-    place_items_in_chest(inventory, items_to_place, seed);
++    let (items_to_place, mut rng) = generation::generate_with(
++        generation::Table::Static(table),
++        loot_random(seed),
++        &LootContextParameters::default(),
++    );
++    place_items_in_chest(inventory, items_to_place, &mut rng);
+ }
+
++/// Vanilla `LootTable.shuffleAndSplitItems`, in its list order.
+ fn shuffle_and_split_items(
+     result: &mut Vec<ItemStack>,
+     available_slots: usize,
+-    rng: &mut Xoroshiro,
++    rng: &mut RandomGenerator,
+ ) {
+-    let mut splittable: Vec<ItemStack> = Vec::new();
+-    let mut i = 0;
+-    while i < result.len() {
+-        if result[i].is_empty() {
+-            result.swap_remove(i);
+-        } else if result[i].item_count > 1 {
+-            splittable.push(result.swap_remove(i));
++    let mut splittable = Vec::new();
++    let mut kept = Vec::new();
++    for stack in result.drain(..) {
++        if stack.is_empty() {
++        } else if stack.item_count > 1 {
++            splittable.push(stack);
+         } else {
+-            i += 1;
++            kept.push(stack);
+         }
+     }
+-
++    *result = kept;
+     while available_slots > result.len() + splittable.len() && !splittable.is_empty() {
+-        let idx = rng.next_bounded_i32(splittable.len() as i32) as usize;
+-        let mut stack = splittable.swap_remove(idx);
+-
+-        let count = stack.item_count as i32;
+-        let split_off = 1 + rng.next_bounded_i32(count / 2);
+-        stack.item_count = (count - split_off) as u8;
++        let index = next_int_between(rng, 0, splittable.len() as i32 - 1) as usize;
++        let mut stack = splittable.remove(index);
++        let split_off = next_int_between(rng, 1, i32::from(stack.item_count) / 2) as u8;
+         let mut copy = stack.clone();
+-        copy.item_count = split_off as u8;
+-
++        copy.item_count = split_off;
++        stack.item_count -= split_off;
+         if stack.item_count > 1 && rng.next_bool() {
+             splittable.push(stack);
+         } else {
+@@ -844,14 +889,8 @@ fn shuffle_and_split_items(
+             result.push(copy);
+         }
+     }
+-
+     result.extend(splittable);
+-
+-    let n = result.len();
+-    for i in (1..n).rev() {
+-        let j = rng.next_bounded_i32((i + 1) as i32) as usize;
+-        result.swap(i, j);
+-    }
++    shuffle(result, rng);
+ }
+
+ pub(crate) fn add_stew_effect(
+diff --git a/crates/pumpkin-data/src/data_component_impl/basic.rs b/crates/pumpkin-data/src/data_component_impl/basic.rs
+--- a/crates/pumpkin-data/src/data_component_impl/basic.rs
++++ b/crates/pumpkin-data/src/data_component_impl/basic.rs
+@@ -341,23 +341,29 @@ impl CustomModelDataImpl {
+ }
+ impl DataComponentImpl for CustomModelDataImpl {
+     fn write_data(&self) -> NbtTag {
++        // Vanilla `CustomModelData.CODEC` leaves out empty lists.
+         let mut compound = NbtCompound::new();
+-        compound.put_list(
++        let mut put = |name: &str, list: Vec<NbtTag>| {
++            if !list.is_empty() {
++                compound.put_list(name, list);
++            }
++        };
++        put(
+             "floats",
+             self.floats.iter().map(|f| NbtTag::Float(*f)).collect(),
+         );
+-        compound.put_list(
++        put(
+             "flags",
+             self.flags.iter().map(|b| NbtTag::Byte(*b as i8)).collect(),
+         );
+-        compound.put_list(
++        put(
+             "strings",
+             self.strings
+                 .iter()
+                 .map(|s| NbtTag::String(s.clone().into()))
+                 .collect(),
+         );
+-        compound.put_list(
++        put(
+             "colors",
+             self.colors.iter().map(|c| NbtTag::Int(*c)).collect(),
+         );
+diff --git a/crates/pumpkin-data/src/data_component_impl/food.rs b/crates/pumpkin-data/src/data_component_impl/food.rs
+--- a/crates/pumpkin-data/src/data_component_impl/food.rs
++++ b/crates/pumpkin-data/src/data_component_impl/food.rs
+@@ -369,13 +369,24 @@ impl ConsumableImpl {
+ }
+ impl DataComponentImpl for ConsumableImpl {
+     fn write_data(&self) -> NbtTag {
++        // Vanilla `Consumable.CODEC` leaves out the fields at their defaults.
+         let mut compound = NbtCompound::new();
+-        compound.put_float("consume_seconds", self.consume_seconds);
+-        compound.put_string("animation", self.animation.to_str().to_string());
+-        put_idor(&mut compound, "sound", &self.sound_event);
+-        compound.put_bool("has_consume_particles", self.consume_particles);
+-        let nbt_vec = self.effects.iter().map(|x| x.as_nbt()).collect();
+-        compound.put_list("on_consume_effects", nbt_vec);
++        if self.consume_seconds != 1.6 {
++            compound.put_float("consume_seconds", self.consume_seconds);
++        }
++        if self.animation != ConsumeAnimation::Eat {
++            compound.put_string("animation", self.animation.to_str().to_string());
++        }
++        if !matches!(self.sound_event, IdOr::Id(Sound::EntityGenericEat)) {
++            put_idor(&mut compound, "sound", &self.sound_event);
++        }
++        if !self.consume_particles {
++            compound.put_bool("has_consume_particles", false);
++        }
++        if !self.effects.is_empty() {
++            let nbt_vec = self.effects.iter().map(|x| x.as_nbt()).collect();
++            compound.put_list("on_consume_effects", nbt_vec);
++        }
+         NbtTag::Compound(compound)
+     }
+     fn get_hash(&self) -> i32 {
+@@ -754,6 +765,11 @@ mod tests {
+             super::ConsumableImpl::read_data(&NbtTag::Compound(NbtCompound::new())).unwrap();
+         assert_eq!(empty.consume_seconds, 1.6);
+         assert_eq!(empty.animation, super::ConsumeAnimation::Eat);
++        assert_eq!(empty.write_data(), NbtTag::Compound(NbtCompound::new()));
++        let written = read.write_data();
++        let written = written.extract_compound().unwrap();
++        assert!(written.get("on_consume_effects").is_none() && written.get("sound").is_none());
++        assert_eq!(written.get_float("consume_seconds"), Some(99_999.0));
+     }
+
+     #[test]
+diff --git a/crates/pumpkin-data/src/data_component_impl/utility.rs b/crates/pumpkin-data/src/data_component_impl/utility.rs
+--- a/crates/pumpkin-data/src/data_component_impl/utility.rs
++++ b/crates/pumpkin-data/src/data_component_impl/utility.rs
+@@ -1027,11 +1027,12 @@ impl FireworksImpl {
+     }
+     pub fn read_data(tag: &NbtTag) -> Option<Self> {
+         let compound = tag.extract_compound()?;
++        // Vanilla `Fireworks.CODEC`: an unsigned byte, 0 when absent.
+         let flight_duration = compound
+             .get_byte("flight_duration")
+-            .map(i32::from)
++            .map(|flight| i32::from(flight as u8))
+             .or_else(|| compound.get_int("flight_duration"))
+-            .unwrap_or(1);
++            .unwrap_or(0);
+         let mut explosions = Vec::new();
+         if let Some(list) = compound.get_list("explosions") {
+             for item in list {
+@@ -1048,10 +1049,16 @@ impl FireworksImpl {
+ }
+ impl DataComponentImpl for FireworksImpl {
+     fn write_data(&self) -> NbtTag {
++        // Vanilla `Fireworks.CODEC` leaves out the fields at their defaults.
+         let mut compound = NbtCompound::new();
+-        compound.put_int("flight_duration", self.flight_duration);
+-        let explosions_list: Vec<NbtTag> = self.explosions.iter().map(|e| e.write_data()).collect();
+-        compound.put_list("explosions", explosions_list);
++        if self.flight_duration != 0 {
++            compound.put_byte("flight_duration", self.flight_duration as u8 as i8);
++        }
++        if !self.explosions.is_empty() {
++            let explosions_list: Vec<NbtTag> =
++                self.explosions.iter().map(|e| e.write_data()).collect();
++            compound.put_list("explosions", explosions_list);
++        }
+         NbtTag::Compound(compound)
+     }
+     fn get_hash(&self) -> i32 {
+diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
+--- a/crates/pumpkin-data/src/dynamic_tag.rs
++++ b/crates/pumpkin-data/src/dynamic_tag.rs
+@@ -46,7 +46,15 @@ static HAS_TAGS: AtomicBool = AtomicBool::new(false);
+ /// The resolved runtime tags of items and blocks, by registry and normalized tag name.
+ #[derive(Default)]
+ struct Snapshot {
+-    tags: HashMap<RegistryKey, HashMap<Box<str>, Box<[u16]>>>,
++    tags: HashMap<RegistryKey, HashMap<Box<str>, TagIds>>,
++}
++
++/// A tag's members in vanilla `TagLoader` order (entries in order, nested tags in place, the first
++/// of a repeated member kept), and sorted for membership checks.
++#[derive(Default)]
++struct TagIds {
++    ordered: Box<[u16]>,
++    sorted: Box<[u16]>,
+ }
+
+ fn normalize(location: &str) -> String {
+@@ -122,9 +130,17 @@ fn publish(overlay: &Overlay) {
+         for name in names {
+             let mut ids = Vec::new();
+             collect_ids(overlay, registry, name, &mut ids, 0);
+-            ids.sort_unstable();
+-            ids.dedup();
+-            tags.insert(name.as_str().into(), ids.into_boxed_slice());
++            let mut seen = std::collections::HashSet::new();
++            ids.retain(|id| seen.insert(*id));
++            let mut sorted = ids.clone();
++            sorted.sort_unstable();
++            tags.insert(
++                name.as_str().into(),
++                TagIds {
++                    ordered: ids.into_boxed_slice(),
++                    sorted: sorted.into_boxed_slice(),
++                },
++            );
+         }
+     }
+     SNAPSHOT.store(Some(Arc::new(snapshot)));
+@@ -186,12 +202,16 @@ pub fn contains_id(registry: RegistryKey, tag: &str, id: u16) -> Option<bool> {
+     if registry == RegistryKey::DamageType {
+         return crate::damage_type_tags::contains(tag, id);
+     }
+-    with_ids(registry, tag, |ids| ids.binary_search(&id).is_ok())
++    lookup(registry, tag, |ids| ids.sorted.binary_search(&id).is_ok())
+ }
+
+ /// Reads the runtime members of an item or block tag from the current snapshot.
+ #[must_use]
+ pub fn with_ids<T>(registry: RegistryKey, tag: &str, read: impl FnOnce(&[u16]) -> T) -> Option<T> {
++    lookup(registry, tag, |ids| read(&ids.ordered))
++}
++
++fn lookup<T>(registry: RegistryKey, tag: &str, read: impl FnOnce(&TagIds) -> T) -> Option<T> {
+     if !HAS_TAGS.load(Ordering::Acquire) {
+         return None;
+     }
+diff --git a/crates/pumpkin-data/src/generated/loot_table.rs b/crates/pumpkin-data/src/generated/loot_table.rs
+--- a/crates/pumpkin-data/src/generated/loot_table.rs
++++ b/crates/pumpkin-data/src/generated/loot_table.rs
+@@ -42829,19 +42829,41 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_520,
+                     }),
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Set\":[\"minecraft:item_name\",{\"translate\":\"filled_map.bamboo_camp_map\"}]}]",
+                             ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_bamboo_jungle",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42851,19 +42873,41 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_521,
+                     }),
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Set\":[\"minecraft:item_name\",{\"translate\":\"filled_map.cherry_grove_camp_map\"}]}]",
+                             ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_cherry_grove",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42873,19 +42917,41 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_522,
+                     }),
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Set\":[\"minecraft:item_name\",{\"translate\":\"filled_map.birch_forest_camp_map\"}]}]",
+                             ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_birch_forest",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42895,19 +42961,41 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_523,
+                     }),
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Set\":[\"minecraft:item_name\",{\"translate\":\"filled_map.dappled_forest_camp_map\"}]}]",
+                             ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_dappled_forest",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42917,19 +43005,41 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_524,
+                     }),
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Set\":[\"minecraft:item_name\",{\"translate\":\"filled_map.flower_forest_camp_map\"}]}]",
+                             ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_flower_forest",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42939,19 +43049,41 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_525,
+                     }),
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Set\":[\"minecraft:item_name\",{\"translate\":\"filled_map.pale_garden_camp_map\"}]}]",
+                             ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_pale_garden",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42961,19 +43093,41 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_526,
+                     }),
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Set\":[\"minecraft:item_name\",{\"translate\":\"filled_map.swamp_camp_map\"}]}]",
+                             ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_swamp",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:abandoned_camp_map"),
+@@ -42983,19 +43137,41 @@ pub static CHESTS_ABANDONED_CAMP_COMMON_CHEST: LootTable = LootTable {
+                         offset: [0i32, 0i32, 0i32],
+                         predicate: &LOOT_PREDICATE_527,
+                     }),
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Set\":[\"minecraft:item_name\",{\"translate\":\"filled_map.windswept_forest_camp_map\"}]}]",
+                             ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_abandoned_camp_windswept_forest",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:abandoned_camp"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -43029,56 +43205,92 @@ pub static CHESTS_ABANDONED_CAMP_SECRET_CHEST: LootTable = LootTable {
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:healing\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:potion"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:leaping\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:potion"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:night_vision\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:potion"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:swiftness\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(2f64),
+@@ -43233,133 +43445,238 @@ pub static CHESTS_ABANDONED_CAMP_SECRET_CHEST: LootTable = LootTable {
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                            ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_ancient_city_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:ancient_city"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:buried_trial_chambers_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                            ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_buried_trial_chambers_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:trial_chambers"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:buried_mineshaft_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                            ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_mineshaft_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:mineshaft"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:desert_pyramid_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                            ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_desert_pyramid_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:desert_pyramid"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:jungle_pyramid_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                            ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_jungle_pyramid_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:jungle_temple"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:warm_ocean_ruins_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                            ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_ocean_ruin_warm_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:ocean_ruin_warm"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:woodland_mansion_map"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                            ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_woodland_mansion_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:mansion"),
++                                zoom: 2i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: true,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -44090,17 +44407,26 @@ pub static CHESTS_ANCIENT_CITY: LootTable = LootTable {
+                     weight: 5i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Uniform {
+-                                min: 1f64,
+-                                max: 3f64,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Uniform {
++                                    min: 1f64,
++                                    max: 3f64,
++                                },
++                                add: false,
+                             },
+-                            add: false,
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:strong_regeneration\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:book"),
+@@ -46711,7 +47037,13 @@ pub static CHESTS_BURIED_TREASURE: LootTable = LootTable {
+             },
+             bonus_rolls: LootNumberProvider::Constant(0f64),
+             condition: LootCondition::None,
+-            functions: &[],
++            functions: &[LootFunction {
++                kind: LootFunctionKind::EditComponentsJson(
++                    "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:water_breathing\"}]}]",
++                ),
++                enchantment: None,
++                condition: LootCondition::None,
++            }],
+         },
+         LootPool {
+             entries: &[
+@@ -48774,19 +49106,32 @@ pub static CHESTS_SHIPWRECK_MAP: LootTable = LootTable {
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::Filtered {
+-                        item_filter: std::borrow::Cow::Borrowed(
+-                            "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                        ),
+-                        on_pass: None,
+-                        on_fail: Some(std::borrow::Cow::Borrowed(
+-                            "{\"type\":\"minecraft:discard\"}",
+-                        )),
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::ExplorationMap {
++                            destination: std::borrow::Cow::Borrowed("#minecraft:on_treasure_maps"),
++                            decoration: std::borrow::Cow::Borrowed("minecraft:red_x"),
++                            zoom: 1i8,
++                            search_radius: 50i32,
++                            skip_existing_chunks: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::Filtered {
++                            item_filter: std::borrow::Cow::Borrowed(
++                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                            ),
++                            on_pass: None,
++                            on_fail: Some(std::borrow::Cow::Borrowed(
++                                "{\"type\":\"minecraft:discard\"}",
++                            )),
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             }],
+             rolls: LootNumberProvider::Constant(1f64),
+             bonus_rolls: LootNumberProvider::Constant(0f64),
+@@ -51570,17 +51915,26 @@ pub static CHESTS_TRIAL_CHAMBERS_REWARD_COMMON: LootTable = LootTable {
+                 weight: 4i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 2f64,
+-                            max: 8f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 2f64,
++                                max: 8f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:poison\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:emerald"),
+@@ -51820,17 +52174,26 @@ pub static CHESTS_TRIAL_CHAMBERS_REWARD_OMINOUS_COMMON: LootTable = LootTable {
+                 weight: 3i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 4f64,
+-                            max: 12f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 4f64,
++                                max: 12f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:strong_slowness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:diamond"),
+@@ -52375,34 +52738,52 @@ pub static CHESTS_TRIAL_CHAMBERS_SUPPLY: LootTable = LootTable {
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 4f64,
+-                            max: 8f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 4f64,
++                                max: 8f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:poison\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 4f64,
+-                            max: 8f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 4f64,
++                                max: 8f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:slowness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:baked_potato"),
+@@ -52528,28 +52909,46 @@ pub static CHESTS_TRIAL_CHAMBERS_SUPPLY: LootTable = LootTable {
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Constant(2f64),
+-                        add: false,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Constant(2f64),
++                            add: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:regeneration\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:potion"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Constant(2f64),
+-                        add: false,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Constant(2f64),
++                            add: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:strength\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:stone_pickaxe"),
+@@ -52741,19 +53140,34 @@ pub static CHESTS_UNDERWATER_RUIN_BIG: LootTable = LootTable {
+                     weight: 10i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                            ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_treasure_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:red_x"),
++                                zoom: 1i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -52947,19 +53361,34 @@ pub static CHESTS_UNDERWATER_RUIN_SMALL: LootTable = LootTable {
+                     weight: 5i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::Filtered {
+-                            item_filter: std::borrow::Cow::Borrowed(
+-                                "{\"predicates\":{\"minecraft:map_id\":{}}}",
+-                            ),
+-                            on_pass: None,
+-                            on_fail: Some(std::borrow::Cow::Borrowed(
+-                                "{\"type\":\"minecraft:discard\"}",
+-                            )),
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::ExplorationMap {
++                                destination: std::borrow::Cow::Borrowed(
++                                    "#minecraft:on_treasure_maps",
++                                ),
++                                decoration: std::borrow::Cow::Borrowed("minecraft:red_x"),
++                                zoom: 1i8,
++                                search_radius: 50i32,
++                                skip_existing_chunks: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::Filtered {
++                                item_filter: std::borrow::Cow::Borrowed(
++                                    "{\"predicates\":{\"minecraft:map_id\":{}}}",
++                                ),
++                                on_pass: None,
++                                on_fail: Some(std::borrow::Cow::Borrowed(
++                                    "{\"type\":\"minecraft:discard\"}",
++                                )),
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -55749,119 +56178,182 @@ pub static DISPENSERS_TRIAL_CHAMBERS_CHAMBER: LootTable = LootTable {
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 2f64,
+-                            max: 5f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:slowness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 2f64,
++                                max: 5f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:splash_potion"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 2f64,
+-                            max: 5f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:poison\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 2f64,
++                                max: 5f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:splash_potion"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 2f64,
+-                            max: 5f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:weakness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 2f64,
++                                max: 5f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 2f64,
+-                            max: 5f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:slowness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 2f64,
++                                max: 5f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 2f64,
+-                            max: 5f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:poison\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 2f64,
++                                max: 5f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 2f64,
+-                            max: 5f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:weakness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 2f64,
++                                max: 5f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 2f64,
+-                            max: 5f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:healing\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 2f64,
++                                max: 5f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                ],
+             },
+         ],
+         rolls: LootNumberProvider::Constant(1f64),
+@@ -56086,6 +56578,13 @@ pub static ENTITIES_BOGGED: LootTable = LootTable {
+                         enchantment: Some("minecraft:looting"),
+                         condition: LootCondition::None,
+                     },
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:poison\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
+                 ],
+             }],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -58018,6 +58517,13 @@ pub static ENTITIES_PARCHED: LootTable = LootTable {
+                         enchantment: Some("minecraft:looting"),
+                         condition: LootCondition::None,
+                     },
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:weakness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
+                 ],
+             }],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -59425,6 +59931,13 @@ pub static ENTITIES_STRAY: LootTable = LootTable {
+                         enchantment: Some("minecraft:looting"),
+                         condition: LootCondition::None,
+                     },
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:slowness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
+                 ],
+             }],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -60476,31 +60989,42 @@ pub static EQUIPMENT_TRIAL_CHAMBER: LootTable = LootTable {
+                                 weight: 1i32,
+                                 quality: 0i32,
+                                 condition: LootCondition::None,
+-                                functions: &[LootFunction {
+-                                    kind: LootFunctionKind::SetEnchantments {
+-                                        levels: std::borrow::Cow::Borrowed(&[
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:fire_protection",
++                                functions: &[
++                                    LootFunction {
++                                        kind: LootFunctionKind::EditComponentsJson(
++                                            "[{\"Set\":[\"minecraft:trim\",{\"material\":\"minecraft:copper\",\"pattern\":\"minecraft:bolt\"}]}]",
++                                        ),
++                                        enchantment: None,
++                                        condition: LootCondition::None,
++                                    },
++                                    LootFunction {
++                                        kind: LootFunctionKind::SetEnchantments {
++                                            levels: std::borrow::Cow::Borrowed(&[
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:fire_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:projectile_protection",
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:projectile_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed("minecraft:protection"),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                        ]),
+-                                        add: false,
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
++                                                ),
++                                            ]),
++                                            add: false,
++                                        },
++                                        enchantment: None,
++                                        condition: LootCondition::None,
+                                     },
+-                                    enchantment: None,
+-                                    condition: LootCondition::None,
+-                                }],
++                                ],
+                             }],
+                             rolls: LootNumberProvider::Constant(1f64),
+                             bonus_rolls: LootNumberProvider::Constant(0f64),
+@@ -60513,31 +61037,42 @@ pub static EQUIPMENT_TRIAL_CHAMBER: LootTable = LootTable {
+                                 weight: 1i32,
+                                 quality: 0i32,
+                                 condition: LootCondition::None,
+-                                functions: &[LootFunction {
+-                                    kind: LootFunctionKind::SetEnchantments {
+-                                        levels: std::borrow::Cow::Borrowed(&[
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:fire_protection",
++                                functions: &[
++                                    LootFunction {
++                                        kind: LootFunctionKind::EditComponentsJson(
++                                            "[{\"Set\":[\"minecraft:trim\",{\"material\":\"minecraft:copper\",\"pattern\":\"minecraft:bolt\"}]}]",
++                                        ),
++                                        enchantment: None,
++                                        condition: LootCondition::None,
++                                    },
++                                    LootFunction {
++                                        kind: LootFunctionKind::SetEnchantments {
++                                            levels: std::borrow::Cow::Borrowed(&[
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:fire_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:projectile_protection",
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:projectile_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed("minecraft:protection"),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                        ]),
+-                                        add: false,
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
++                                                ),
++                                            ]),
++                                            add: false,
++                                        },
++                                        enchantment: None,
++                                        condition: LootCondition::None,
+                                     },
+-                                    enchantment: None,
+-                                    condition: LootCondition::None,
+-                                }],
++                                ],
+                             }],
+                             rolls: LootNumberProvider::Constant(1f64),
+                             bonus_rolls: LootNumberProvider::Constant(0f64),
+@@ -60561,31 +61096,42 @@ pub static EQUIPMENT_TRIAL_CHAMBER: LootTable = LootTable {
+                                 weight: 1i32,
+                                 quality: 0i32,
+                                 condition: LootCondition::None,
+-                                functions: &[LootFunction {
+-                                    kind: LootFunctionKind::SetEnchantments {
+-                                        levels: std::borrow::Cow::Borrowed(&[
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:fire_protection",
++                                functions: &[
++                                    LootFunction {
++                                        kind: LootFunctionKind::EditComponentsJson(
++                                            "[{\"Set\":[\"minecraft:trim\",{\"material\":\"minecraft:copper\",\"pattern\":\"minecraft:flow\"}]}]",
++                                        ),
++                                        enchantment: None,
++                                        condition: LootCondition::None,
++                                    },
++                                    LootFunction {
++                                        kind: LootFunctionKind::SetEnchantments {
++                                            levels: std::borrow::Cow::Borrowed(&[
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:fire_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:projectile_protection",
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:projectile_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed("minecraft:protection"),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                        ]),
+-                                        add: false,
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
++                                                ),
++                                            ]),
++                                            add: false,
++                                        },
++                                        enchantment: None,
++                                        condition: LootCondition::None,
+                                     },
+-                                    enchantment: None,
+-                                    condition: LootCondition::None,
+-                                }],
++                                ],
+                             }],
+                             rolls: LootNumberProvider::Constant(1f64),
+                             bonus_rolls: LootNumberProvider::Constant(0f64),
+@@ -60598,31 +61144,42 @@ pub static EQUIPMENT_TRIAL_CHAMBER: LootTable = LootTable {
+                                 weight: 1i32,
+                                 quality: 0i32,
+                                 condition: LootCondition::None,
+-                                functions: &[LootFunction {
+-                                    kind: LootFunctionKind::SetEnchantments {
+-                                        levels: std::borrow::Cow::Borrowed(&[
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:fire_protection",
++                                functions: &[
++                                    LootFunction {
++                                        kind: LootFunctionKind::EditComponentsJson(
++                                            "[{\"Set\":[\"minecraft:trim\",{\"material\":\"minecraft:copper\",\"pattern\":\"minecraft:flow\"}]}]",
++                                        ),
++                                        enchantment: None,
++                                        condition: LootCondition::None,
++                                    },
++                                    LootFunction {
++                                        kind: LootFunctionKind::SetEnchantments {
++                                            levels: std::borrow::Cow::Borrowed(&[
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:fire_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:projectile_protection",
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:projectile_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed("minecraft:protection"),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                        ]),
+-                                        add: false,
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
++                                                ),
++                                            ]),
++                                            add: false,
++                                        },
++                                        enchantment: None,
++                                        condition: LootCondition::None,
+                                     },
+-                                    enchantment: None,
+-                                    condition: LootCondition::None,
+-                                }],
++                                ],
+                             }],
+                             rolls: LootNumberProvider::Constant(1f64),
+                             bonus_rolls: LootNumberProvider::Constant(0f64),
+@@ -60646,31 +61203,42 @@ pub static EQUIPMENT_TRIAL_CHAMBER: LootTable = LootTable {
+                                 weight: 1i32,
+                                 quality: 0i32,
+                                 condition: LootCondition::None,
+-                                functions: &[LootFunction {
+-                                    kind: LootFunctionKind::SetEnchantments {
+-                                        levels: std::borrow::Cow::Borrowed(&[
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:fire_protection",
++                                functions: &[
++                                    LootFunction {
++                                        kind: LootFunctionKind::EditComponentsJson(
++                                            "[{\"Set\":[\"minecraft:trim\",{\"material\":\"minecraft:copper\",\"pattern\":\"minecraft:flow\"}]}]",
++                                        ),
++                                        enchantment: None,
++                                        condition: LootCondition::None,
++                                    },
++                                    LootFunction {
++                                        kind: LootFunctionKind::SetEnchantments {
++                                            levels: std::borrow::Cow::Borrowed(&[
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:fire_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:projectile_protection",
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:projectile_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed("minecraft:protection"),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                        ]),
+-                                        add: false,
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
++                                                ),
++                                            ]),
++                                            add: false,
++                                        },
++                                        enchantment: None,
++                                        condition: LootCondition::None,
+                                     },
+-                                    enchantment: None,
+-                                    condition: LootCondition::None,
+-                                }],
++                                ],
+                             }],
+                             rolls: LootNumberProvider::Constant(1f64),
+                             bonus_rolls: LootNumberProvider::Constant(0f64),
+@@ -60683,31 +61251,42 @@ pub static EQUIPMENT_TRIAL_CHAMBER: LootTable = LootTable {
+                                 weight: 1i32,
+                                 quality: 0i32,
+                                 condition: LootCondition::None,
+-                                functions: &[LootFunction {
+-                                    kind: LootFunctionKind::SetEnchantments {
+-                                        levels: std::borrow::Cow::Borrowed(&[
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:fire_protection",
++                                functions: &[
++                                    LootFunction {
++                                        kind: LootFunctionKind::EditComponentsJson(
++                                            "[{\"Set\":[\"minecraft:trim\",{\"material\":\"minecraft:copper\",\"pattern\":\"minecraft:flow\"}]}]",
++                                        ),
++                                        enchantment: None,
++                                        condition: LootCondition::None,
++                                    },
++                                    LootFunction {
++                                        kind: LootFunctionKind::SetEnchantments {
++                                            levels: std::borrow::Cow::Borrowed(&[
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:fire_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed(
+-                                                    "minecraft:projectile_protection",
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:projectile_protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
+                                                 ),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                            (
+-                                                std::borrow::Cow::Borrowed("minecraft:protection"),
+-                                                LootNumberProvider::Constant(4f64),
+-                                            ),
+-                                        ]),
+-                                        add: false,
++                                                (
++                                                    std::borrow::Cow::Borrowed(
++                                                        "minecraft:protection",
++                                                    ),
++                                                    LootNumberProvider::Constant(4f64),
++                                                ),
++                                            ]),
++                                            add: false,
++                                        },
++                                        enchantment: None,
++                                        condition: LootCondition::None,
+                                     },
+-                                    enchantment: None,
+-                                    condition: LootCondition::None,
+-                                }],
++                                ],
+                             }],
+                             rolls: LootNumberProvider::Constant(1f64),
+                             bonus_rolls: LootNumberProvider::Constant(0f64),
+@@ -61114,7 +61693,13 @@ pub static GAMEPLAY_FISHING_JUNK: LootTable = LootTable {
+                 weight: 10i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[],
++                functions: &[LootFunction {
++                    kind: LootFunctionKind::EditComponentsJson(
++                        "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:water\"}]}]",
++                    ),
++                    enchantment: None,
++                    condition: LootCondition::None,
++                }],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:string"),
+@@ -61529,221 +62114,338 @@ pub static GAMEPLAY_HERO_OF_THE_VILLAGE_FLETCHER_GIFT: LootTable = LootTable {
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:swiftness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:slowness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:strength\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:healing\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+-                condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                condition: LootCondition::None,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:harming\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:leaping\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:regeneration\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:fire_resistance\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:water_breathing\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:invisibility\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:night_vision\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:weakness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:tipped_arrow"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Uniform {
+-                            min: 0f64,
+-                            max: 1f64,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Uniform {
++                                min: 0f64,
++                                max: 1f64,
++                            },
++                            add: false,
+                         },
+-                        add: false,
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:poison\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+         ],
+         rolls: LootNumberProvider::Constant(1f64),
+@@ -62080,21 +62782,39 @@ pub static GAMEPLAY_PIGLIN_BARTERING: LootTable = LootTable {
+                 weight: 8i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[],
++                functions: &[LootFunction {
++                    kind: LootFunctionKind::EditComponentsJson(
++                        "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:fire_resistance\"}]}]",
++                    ),
++                    enchantment: None,
++                    condition: LootCondition::None,
++                }],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:splash_potion"),
+                 weight: 8i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[],
++                functions: &[LootFunction {
++                    kind: LootFunctionKind::EditComponentsJson(
++                        "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:fire_resistance\"}]}]",
++                    ),
++                    enchantment: None,
++                    condition: LootCondition::None,
++                }],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:potion"),
+                 weight: 10i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[],
++                functions: &[LootFunction {
++                    kind: LootFunctionKind::EditComponentsJson(
++                        "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:water\"}]}]",
++                    ),
++                    enchantment: None,
++                    condition: LootCondition::None,
++                }],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:iron_nugget"),
+@@ -63239,28 +63959,46 @@ pub static SPAWNERS_OMINOUS_TRIAL_CHAMBER_CONSUMABLES: LootTable = LootTable {
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Constant(1f64),
+-                        add: false,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Constant(1f64),
++                            add: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:regeneration\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:potion"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Constant(1f64),
+-                        add: false,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Constant(1f64),
++                            add: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:strength\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+         ],
+         rolls: LootNumberProvider::Constant(1f64),
+@@ -63342,28 +64080,46 @@ pub static SPAWNERS_TRIAL_CHAMBER_CONSUMABLES: LootTable = LootTable {
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Constant(1f64),
+-                        add: false,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Constant(1f64),
++                            add: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:regeneration\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+             LootEntry {
+                 kind: LootEntryKind::Item("minecraft:potion"),
+                 weight: 1i32,
+                 quality: 0i32,
+                 condition: LootCondition::None,
+-                functions: &[LootFunction {
+-                    kind: LootFunctionKind::SetCount {
+-                        count: LootNumberProvider::Constant(1f64),
+-                        add: false,
++                functions: &[
++                    LootFunction {
++                        kind: LootFunctionKind::SetCount {
++                            count: LootNumberProvider::Constant(1f64),
++                            add: false,
++                        },
++                        enchantment: None,
++                        condition: LootCondition::None,
+                     },
+-                    enchantment: None,
+-                    condition: LootCondition::None,
+-                }],
++                    LootFunction {
++                        kind: LootFunctionKind::EditComponentsJson(
++                            "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:swiftness\"}]}]",
++                        ),
++                        enchantment: None,
++                        condition: LootCondition::None,
++                    },
++                ],
+             },
+         ],
+         rolls: LootNumberProvider::Constant(1f64),
+@@ -63382,98 +64138,161 @@ pub static SPAWNERS_TRIAL_CHAMBER_ITEMS_TO_DROP_WHEN_OMINOUS: LootTable = LootTa
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:wind_charged\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:oozing\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:weaving\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:infested\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:strength\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:swiftness\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:lingering_potion"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:slow_falling\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+             ],
+             rolls: LootNumberProvider::Constant(1f64),
+@@ -63502,28 +64321,46 @@ pub static SPAWNERS_TRIAL_CHAMBER_ITEMS_TO_DROP_WHEN_OMINOUS: LootTable = LootTa
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:poison\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:arrow"),
+                     weight: 1i32,
+                     quality: 0i32,
+                     condition: LootCondition::None,
+-                    functions: &[LootFunction {
+-                        kind: LootFunctionKind::SetCount {
+-                            count: LootNumberProvider::Constant(1f64),
+-                            add: false,
++                    functions: &[
++                        LootFunction {
++                            kind: LootFunctionKind::SetCount {
++                                count: LootNumberProvider::Constant(1f64),
++                                add: false,
++                            },
++                            enchantment: None,
++                            condition: LootCondition::None,
+                         },
+-                        enchantment: None,
+-                        condition: LootCondition::None,
+-                    }],
++                        LootFunction {
++                            kind: LootFunctionKind::EditComponentsJson(
++                                "[{\"Merge\":[\"minecraft:potion_contents\",{\"potion\":\"minecraft:strong_slowness\"}]}]",
++                            ),
++                            enchantment: None,
++                            condition: LootCondition::None,
++                        },
++                    ],
+                 },
+                 LootEntry {
+                     kind: LootEntryKind::Item("minecraft:fire_charge"),
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -121,7 +121,7 @@ pub enum LootEnchantmentOptions {
+
+ /// One item component change made by `set_components`, `set_name`, `set_lore`,
+ /// `set_custom_data`, `set_potion` or `set_fireworks`. Values are the component's JSON form.
+-#[derive(Clone, Debug, PartialEq)]
++#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+ pub enum LootComponentEdit {
+     /// Replaces the component, or removes it with `None`.
+     Set(Cow<'static, str>, Option<serde_json::Value>),
+@@ -143,6 +143,8 @@ impl LootComponentEdit {
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum LootFunctionKind {
+     EditComponents(Cow<'static, [LootComponentEdit]>),
++    /// The component edits of a generated table, as JSON text decoded when they are applied.
++    EditComponentsJson(&'static str),
+     /// Vanilla `exploration_map`: points the stack at the nearest unclaimed structure.
+     ExplorationMap {
+         /// A structure id, or a `#tag`.
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -236,20 +236,27 @@ impl Generator {
+     }
+
+     fn functions(&mut self, functions: &[DynamicLootFunction]) -> TokenStream {
+-        // shortcut: component edits hold JSON that cannot live in a static, and exploration maps
+-        // were never applied to the generated vanilla tables; both stay dropped there as before.
+         let functions: Vec<_> = functions
+             .iter()
+-            .filter(|function| {
+-                !matches!(
+-                    function.kind,
+-                    LootFunctionKind::EditComponents(_) | LootFunctionKind::ExplorationMap { .. }
+-                )
+-            })
+             .map(|function| {
+                 let kind = match function.kind {
+-                    LootFunctionKind::EditComponents(_) | LootFunctionKind::ExplorationMap { .. } => {
+-                        unreachable!("filtered above")
++                    // Component edits hold JSON, which a static keeps as text.
++                    LootFunctionKind::EditComponents(ref edits) => {
++                        let edits = serde_json::to_string(edits.as_ref()).expect("component edits serialize");
++                        quote! { LootFunctionKind::EditComponentsJson(#edits) }
++                    }
++                    LootFunctionKind::EditComponentsJson(_) => {
++                        unreachable!("the parser makes EditComponents")
++                    }
++                    LootFunctionKind::ExplorationMap { ref destination, ref decoration, zoom, search_radius, skip_existing_chunks } => {
++                        let (destination, decoration) = (destination.as_ref(), decoration.as_ref());
++                        quote! { LootFunctionKind::ExplorationMap {
++                            destination: std::borrow::Cow::Borrowed(#destination),
++                            decoration: std::borrow::Cow::Borrowed(#decoration),
++                            zoom: #zoom,
++                            search_radius: #search_radius,
++                            skip_existing_chunks: #skip_existing_chunks,
++                        } }
+                     }
+                     LootFunctionKind::SetCount { count, add } => {
+                         let count = number_tokens(count);
