@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"trade_probe","version":"1","environment":"client","entrypoints":{"client":["proof.TradeProbe"]}}

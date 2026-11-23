@@ -1,0 +1,2090 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/trade_loader.rs b/crates/pumpkin-core/src/data/datapack/trade_loader.rs
+--- a/crates/pumpkin-core/src/data/datapack/trade_loader.rs
++++ b/crates/pumpkin-core/src/data/datapack/trade_loader.rs
+@@ -92,6 +92,9 @@ impl From<&VillagerTrade> for DynamicVillagerTrade {
+ pub struct DynamicVillagerTradeSet {
+     pub trades: Vec<DynamicVillagerTrade>,
+     pub amount: i32,
++    pub allow_duplicates: bool,
++    /// Vanilla `TradeSet.randomSequence`, which the offers are rolled from.
++    pub random_sequence: Option<String>,
+ }
+
+ impl From<VillagerTradeSet> for DynamicVillagerTradeSet {
+@@ -99,6 +102,8 @@ impl From<VillagerTradeSet> for DynamicVillagerTradeSet {
+         Self {
+             trades: set.trades.iter().map(DynamicVillagerTrade::from).collect(),
+             amount: set.amount,
++            allow_duplicates: set.allow_duplicates,
++            random_sequence: set.random_sequence.map(str::to_owned),
+         }
+     }
+ }
+@@ -158,6 +163,8 @@ pub struct TradeSetDefinition {
+     pub amount: f32,
+     pub trades: TradesReference,
+     #[serde(default)]
++    pub allow_duplicates: bool,
++    #[serde(default)]
+     pub random_sequence: Option<String>,
+ }
+
+@@ -367,9 +374,10 @@ impl TradeRegistry {
+                 item: gives_item,
+                 count: gives_count,
+             },
+-            max_uses: def.max_uses.unwrap_or(16.0) as i32,
+-            xp: def.xp.unwrap_or(2.0) as i32,
+-            price_multiplier: def.reputation_discount.unwrap_or(0.05),
++            // Vanilla `VillagerTrade.CODEC` defaults.
++            max_uses: (def.max_uses.unwrap_or(4.0) as i32).max(1),
++            xp: (def.xp.unwrap_or(1.0) as i32).max(0),
++            price_multiplier: def.reputation_discount.unwrap_or(0.0).max(0.0),
+             modifier,
+             allowed_types,
+         })
+@@ -419,6 +427,8 @@ impl TradeRegistry {
+         Some(DynamicVillagerTradeSet {
+             trades,
+             amount: set_def.amount.round() as i32,
++            allow_duplicates: set_def.allow_duplicates,
++            random_sequence: set_def.random_sequence.clone(),
+         })
+     }
+
+@@ -670,6 +680,7 @@ mod tests {
+             TradeSetDefinition {
+                 amount: 2.0,
+                 trades: TradesReference::Single("#minecraft:armorer/level_1".to_string()),
++                allow_duplicates: false,
+                 random_sequence: None,
+             },
+         );
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+--- a/crates/pumpkin-core/src/entity/passive/villager/mod.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+@@ -619,8 +619,9 @@ impl VillagerEntity {
+     pub fn add_trades(&self, profession: VillagerProfession, level: i32) {
+         use crate::data::datapack::trade_loader::{DynamicTradeModifier, DynamicVillagerTradeSet};
+         use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
++        use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
+         use rand::seq::IndexedRandom;
+-        use rand::{RngExt, SeedableRng, rngs::StdRng};
++        use rand::{SeedableRng, rngs::StdRng};
+         use std::borrow::Cow;
+
+         let villager_type = self
+@@ -630,12 +631,9 @@ impl VillagerEntity {
+             .type_enum();
+         let mut new_offers = Vec::new();
+
+-        let trade_set = self
+-            .get_entity()
+-            .world
+-            .load()
+-            .server
+-            .upgrade()
++        let server = self.get_entity().world.load().server.upgrade();
++        let trade_set = server
++            .as_ref()
+             .and_then(|server| {
+                 server
+                     .datapack_manager
+@@ -648,80 +646,121 @@ impl VillagerEntity {
+             });
+
+         if let Some(trade_set) = trade_set {
++            // shortcut: item modifiers still roll on their own generator; move them onto the
++            // trade set's sequence with the loot functions.
+             let mut rng = StdRng::from_rng(&mut rand::rng());
+-            let mut remaining_trades = trade_set.trades.clone();
+-            let mut added = 0;
+-            while added < trade_set.amount && !remaining_trades.is_empty() {
+-                let index = rng.random_range(0..remaining_trades.len());
+-                let trade = remaining_trades.remove(index);
+-                if !trade.allowed_types.is_empty() && !trade.allowed_types.contains(&villager_type)
+-                {
+-                    continue;
++            // Vanilla `LootContext.Builder.create`: the trade set's random sequence, else the level random.
++            let mut level_random = Xoroshiro::from_seed(rand::random());
++            let mut sequences = server.as_ref().map(|server| {
++                server
++                    .random_sequences
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner)
++            });
++            let world_seed = server
++                .as_ref()
++                .map_or(0, |server| server.level_info.load().world_gen_settings.seed);
++            let sequence = trade_set
++                .random_sequence
++                .as_deref()
++                .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok());
++            let selector = match (sequence, sequences.as_mut()) {
++                (Some(sequence), Some(sequences)) => {
++                    sequences.get_or_create(&sequence, world_seed).rng()
+                 }
+-                let mut base_cost_a = ItemStack::new(trade.wants.count as u8, trade.wants.item);
+-                let mut output = ItemStack::new(trade.gives.count as u8, trade.gives.item);
+-                let mut cost_b = trade
+-                    .wants_b
+-                    .as_ref()
+-                    .map(|b| ItemStack::new(b.count as u8, b.item));
+-
+-                match &trade.modifier {
+-                    DynamicTradeModifier::None => {}
+-                    DynamicTradeModifier::EnchantRandomly => {
+-                        let Some(items) = enchanted_book_offer_items(&mut rng) else {
+-                            continue;
+-                        };
+-                        (base_cost_a, output, cost_b) = items;
++                _ => &mut level_random,
++            };
++            // Vanilla `addOffersFromItemListings[WithoutDuplicates]`: a trade whose offer is null
++            // leaves the list; without duplicates every rolled trade leaves it.
++            let mut remaining = trade_set.trades.clone();
++            let mut added = 0;
++            while added < trade_set.amount && !remaining.is_empty() {
++                let index = selector.next_bounded_i32(remaining.len() as i32) as usize;
++                let trade = if trade_set.allow_duplicates {
++                    remaining[index].clone()
++                } else {
++                    remaining.remove(index)
++                };
++                let offer = (|| {
++                    if !trade.allowed_types.is_empty()
++                        && !trade.allowed_types.contains(&villager_type)
++                    {
++                        return None;
+                     }
+-                    DynamicTradeModifier::EnchantWithLevels { min, max } => {
+-                        let Some((enchanted, additional_cost)) =
+-                            enchant_trade_item(&mut rng, trade.gives.item, *min, *max)
+-                        else {
+-                            continue;
+-                        };
+-                        output = enchanted;
+-                        let count = i32::from(base_cost_a.item_count)
+-                            .saturating_add(additional_cost)
+-                            .clamp(0, i32::from(base_cost_a.get_max_stack_size()));
+-                        if count == 0 {
+-                            continue;
++                    let mut base_cost_a = ItemStack::new(trade.wants.count as u8, trade.wants.item);
++                    let mut output = ItemStack::new(trade.gives.count as u8, trade.gives.item);
++                    let mut cost_b = trade
++                        .wants_b
++                        .as_ref()
++                        .map(|b| ItemStack::new(b.count as u8, b.item));
++
++                    match &trade.modifier {
++                        DynamicTradeModifier::None => {}
++                        DynamicTradeModifier::EnchantRandomly => {
++                            let Some(items) = enchanted_book_offer_items(&mut rng) else {
++                                return None;
++                            };
++                            (base_cost_a, output, cost_b) = items;
+                         }
+-                        base_cost_a.set_count(count as u8);
+-                    }
+-                    DynamicTradeModifier::ExplorationMap { destination } => {
+-                        let Some(map) = self.create_explorer_map(destination, &output) else {
+-                            continue;
+-                        };
+-                        output = map;
++                        DynamicTradeModifier::EnchantWithLevels { min, max } => {
++                            let Some((enchanted, additional_cost)) =
++                                enchant_trade_item(&mut rng, trade.gives.item, *min, *max)
++                            else {
++                                return None;
++                            };
++                            output = enchanted;
++                            let count = i32::from(base_cost_a.item_count)
++                                .saturating_add(additional_cost)
++                                .clamp(0, i32::from(base_cost_a.get_max_stack_size()));
++                            if count == 0 {
++                                return None;
++                            }
++                            base_cost_a.set_count(count as u8);
++                        }
++                        DynamicTradeModifier::ExplorationMap { destination } => {
++                            let Some(map) = self.create_explorer_map(destination, &output) else {
++                                return None;
++                            };
++                            output = map;
++                        }
++                        DynamicTradeModifier::RandomDyes => apply_random_dye(&mut rng, &mut output),
++                        DynamicTradeModifier::RandomPotion => {
++                            let Some(potion_name) = pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE
++                                .0
++                                .choose(&mut rng)
++                            else {
++                                return None;
++                            };
++                            apply_potion(&mut output, potion_name);
++                        }
++                        DynamicTradeModifier::SuspiciousStew(effects) => {
++                            apply_stew_effect(&mut rng, &mut output, effects);
++                        }
++                        DynamicTradeModifier::Potion(potion) => apply_potion(&mut output, potion),
+                     }
+-                    DynamicTradeModifier::RandomDyes => apply_random_dye(&mut rng, &mut output),
+-                    DynamicTradeModifier::RandomPotion => {
+-                        let Some(potion_name) = pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE
+-                            .0
+-                            .choose(&mut rng)
+-                        else {
+-                            continue;
+-                        };
+-                        apply_potion(&mut output, potion_name);
++                    Some(pumpkin_protocol::java::client::play::MerchantOffer {
++                        base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
++                        output: ItemStackSerializer(Cow::Owned(output)),
++                        cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
++                        reward_exp: true,
++                        uses: 0,
++                        max_uses: trade.max_uses,
++                        xp: trade.xp,
++                        special_price: 0,
++                        price_multiplier: trade.price_multiplier,
++                        demand: 0,
++                    })
++                })();
++                match offer {
++                    Some(offer) => {
++                        new_offers.push(offer);
++                        added += 1;
+                     }
+-                    DynamicTradeModifier::SuspiciousStew(effects) => {
+-                        apply_stew_effect(&mut rng, &mut output, effects);
++                    None if trade_set.allow_duplicates => {
++                        remaining.remove(index);
+                     }
+-                    DynamicTradeModifier::Potion(potion) => apply_potion(&mut output, potion),
++                    None => {}
+                 }
+-                new_offers.push(pumpkin_protocol::java::client::play::MerchantOffer {
+-                    base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
+-                    output: ItemStackSerializer(Cow::Owned(output)),
+-                    cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
+-                    reward_exp: true,
+-                    uses: 0,
+-                    max_uses: trade.max_uses,
+-                    xp: trade.xp,
+-                    special_price: 0,
+-                    price_multiplier: trade.price_multiplier,
+-                    demand: 0,
+-                });
+-                added += 1;
+             }
+         }
+
+diff --git a/crates/pumpkin-core/src/world/random_sequences.rs b/crates/pumpkin-core/src/world/random_sequences.rs
+--- a/crates/pumpkin-core/src/world/random_sequences.rs
++++ b/crates/pumpkin-core/src/world/random_sequences.rs
+@@ -1,5 +1,4 @@
+ use std::collections::HashMap;
+-use std::hash::{DefaultHasher, Hasher};
+
+ use pumpkin_util::identifier::Identifier;
+ use pumpkin_util::random::RandomImpl;
+@@ -11,13 +10,19 @@ pub struct RandomSequence {
+ }
+
+ impl RandomSequence {
++    /// Vanilla `RandomSequence(seed, key)`.
+     #[must_use]
+-    pub const fn new(seed: u64) -> Self {
++    pub fn new(seed: u64, key: Option<&str>) -> Self {
+         Self {
+-            rng: Xoroshiro::from_seed(seed),
++            rng: Xoroshiro::from_sequence_seed(seed, key),
+         }
+     }
+
++    /// The sequence's generator, for callers that draw like a vanilla `LootContext` random.
++    pub const fn rng(&mut self) -> &mut Xoroshiro {
++        &mut self.rng
++    }
++
+     pub fn random_between_inclusive(&mut self, min: i32, max: i32) -> i32 {
+         if min >= max {
+             return min;
+@@ -51,21 +56,18 @@ impl RandomSequences {
+         }
+     }
+
+-    fn calculate_seed(
++    /// Vanilla `RandomSequences.createSequence`.
++    fn create(
+         sequence: &Identifier,
+         world_seed: i64,
+         salt: i32,
+         include_world_seed: bool,
+         include_sequence_id: bool,
+-    ) -> u64 {
++    ) -> RandomSequence {
+         let base_seed = if include_world_seed { world_seed } else { 0 };
+-        let mut seed = (base_seed ^ i64::from(salt)) as u64;
+-        if include_sequence_id {
+-            let mut hasher = DefaultHasher::new();
+-            hasher.write(sequence.to_string().as_bytes());
+-            seed ^= hasher.finish();
+-        }
+-        seed
++        let seed = (base_seed ^ i64::from(salt)) as u64;
++        let key = sequence.to_string();
++        RandomSequence::new(seed, include_sequence_id.then_some(key.as_str()))
+     }
+
+     pub fn get_or_create(&mut self, sequence: &Identifier, world_seed: i64) -> &mut RandomSequence {
+@@ -74,27 +76,26 @@ impl RandomSequences {
+         let include_world_seed = self.include_world_seed;
+         let include_sequence_id = self.include_sequence_id;
+         self.sequences.entry(key).or_insert_with(|| {
+-            let seed = Self::calculate_seed(
++            Self::create(
+                 sequence,
+                 world_seed,
+                 salt,
+                 include_world_seed,
+                 include_sequence_id,
+-            );
+-            RandomSequence::new(seed)
++            )
+         })
+     }
+
+     pub fn reset(&mut self, sequence: &Identifier, world_seed: i64) {
+         let key = sequence.to_string();
+-        let seed = Self::calculate_seed(
++        let sequence = Self::create(
+             sequence,
+             world_seed,
+             self.salt,
+             self.include_world_seed,
+             self.include_sequence_id,
+         );
+-        self.sequences.insert(key, RandomSequence::new(seed));
++        self.sequences.insert(key, sequence);
+     }
+
+     pub fn reset_with_options(
+@@ -106,14 +107,14 @@ impl RandomSequences {
+         include_sequence_id: bool,
+     ) {
+         let key = sequence.to_string();
+-        let seed = Self::calculate_seed(
++        let sequence = Self::create(
+             sequence,
+             world_seed,
+             salt,
+             include_world_seed,
+             include_sequence_id,
+         );
+-        self.sequences.insert(key, RandomSequence::new(seed));
++        self.sequences.insert(key, sequence);
+     }
+
+     pub fn clear(&mut self) -> usize {
+@@ -138,3 +139,26 @@ impl RandomSequences {
+         self.sequences.keys().cloned().collect()
+     }
+ }
++
++#[cfg(test)]
++mod vanilla_seed_tests {
++    use super::RandomSequence;
++    use pumpkin_util::random::RandomImpl;
++
++    /// Values printed by vanilla 26.3 `new RandomSequence(seed, key).random()`.
++    #[test]
++    fn sequences_draw_like_vanilla() {
++        let mut keyed =
++            RandomSequence::new(20_261_119, Some("minecraft:trade_set/armorer/level_1"));
++        let rng = keyed.rng();
++        let ints: Vec<i32> = (0..4).map(|_| rng.next_bounded_i32(10)).collect();
++        assert_eq!(ints, [6, 5, 6, 2]);
++        assert_eq!(rng.next_i64(), -8_758_750_443_298_874_129);
++        let mut plain = RandomSequence::new(42, None);
++        let rng = plain.rng();
++        assert_eq!(
++            [rng.next_bounded_i32(1000), rng.next_bounded_i32(1000)],
++            [413, 316]
++        );
++    }
++}
+diff --git a/crates/pumpkin-data/src/generated/villager.rs b/crates/pumpkin-data/src/generated/villager.rs
+--- a/crates/pumpkin-data/src/generated/villager.rs
++++ b/crates/pumpkin-data/src/generated/villager.rs
+@@ -31,6 +31,9 @@ pub enum VillagerTradeModifier {
+ pub struct VillagerTradeSet {
+     pub trades: &'static [VillagerTrade],
+     pub amount: i32,
++    pub allow_duplicates: bool,
++    #[doc = r" Vanilla `TradeSet.randomSequence`."]
++    pub random_sequence: Option<&'static str>,
+ }
+ pub const TRADES_ARMORER_LEVEL_1: &[VillagerTrade] = &[
+     VillagerTrade {
+@@ -60,7 +63,7 @@ pub const TRADES_ARMORER_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -76,7 +79,7 @@ pub const TRADES_ARMORER_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -92,7 +95,7 @@ pub const TRADES_ARMORER_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -108,7 +111,7 @@ pub const TRADES_ARMORER_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -402,7 +405,7 @@ pub const TRADES_BUTCHER_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -552,7 +555,7 @@ pub const TRADES_CARTOGRAPHER_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -1133,7 +1136,7 @@ pub const TRADES_CLERIC_LEVEL_1: &[VillagerTrade] = &[
+             count: 2i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -1367,7 +1370,7 @@ pub const TRADES_FARMER_LEVEL_1: &[VillagerTrade] = &[
+             count: 6i32,
+         },
+         max_uses: 16i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -1579,7 +1582,7 @@ pub const TRADES_FISHERMAN_LEVEL_1: &[VillagerTrade] = &[
+             count: 6i32,
+         },
+         max_uses: 16i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -1595,7 +1598,7 @@ pub const TRADES_FISHERMAN_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 16i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -1833,7 +1836,7 @@ pub const TRADES_FLETCHER_LEVEL_1: &[VillagerTrade] = &[
+             count: 16i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -1852,7 +1855,7 @@ pub const TRADES_FLETCHER_LEVEL_1: &[VillagerTrade] = &[
+             count: 10i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -2047,7 +2050,7 @@ pub const TRADES_LEATHERWORKER_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::RandomDyes,
+         allowed_types: &[],
+@@ -2063,7 +2066,7 @@ pub const TRADES_LEATHERWORKER_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::RandomDyes,
+         allowed_types: &[],
+@@ -2147,7 +2150,7 @@ pub const TRADES_LEATHERWORKER_LEVEL_3: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::RandomDyes,
+         allowed_types: &[],
+@@ -2252,7 +2255,7 @@ pub const TRADES_LIBRARIAN_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::EnchantRandomly,
+         allowed_types: &[],
+@@ -2268,7 +2271,7 @@ pub const TRADES_LIBRARIAN_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -2511,7 +2514,7 @@ pub const TRADES_MASON_LEVEL_1: &[VillagerTrade] = &[
+             count: 10i32,
+         },
+         max_uses: 16i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -3305,7 +3308,7 @@ pub const TRADES_SHEPHERD_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4641,7 +4644,7 @@ pub const TRADES_TOOLSMITH_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4657,7 +4660,7 @@ pub const TRADES_TOOLSMITH_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4673,7 +4676,7 @@ pub const TRADES_TOOLSMITH_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4689,7 +4692,7 @@ pub const TRADES_TOOLSMITH_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4907,7 +4910,7 @@ pub const TRADES_WANDERING_TRADER_BUYING: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 2i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4923,7 +4926,7 @@ pub const TRADES_WANDERING_TRADER_BUYING: &[VillagerTrade] = &[
+             count: 2i32,
+         },
+         max_uses: 2i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4939,7 +4942,7 @@ pub const TRADES_WANDERING_TRADER_BUYING: &[VillagerTrade] = &[
+             count: 2i32,
+         },
+         max_uses: 2i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4955,7 +4958,7 @@ pub const TRADES_WANDERING_TRADER_BUYING: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 2i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4971,7 +4974,7 @@ pub const TRADES_WANDERING_TRADER_BUYING: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 2i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -4987,7 +4990,7 @@ pub const TRADES_WANDERING_TRADER_BUYING: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 2i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5005,7 +5008,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5021,7 +5024,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5037,7 +5040,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5053,7 +5056,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5069,7 +5072,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5085,7 +5088,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5101,7 +5104,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5117,7 +5120,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5133,7 +5136,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5149,7 +5152,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5165,7 +5168,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5181,7 +5184,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5197,7 +5200,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5213,7 +5216,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5229,7 +5232,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5245,7 +5248,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5260,8 +5263,8 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::TROPICAL_FISH_BUCKET,
+             count: 1i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5276,8 +5279,8 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::PUFFERFISH_BUCKET,
+             count: 1i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5293,7 +5296,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5309,7 +5312,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5325,7 +5328,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5341,7 +5344,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5357,7 +5360,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5373,7 +5376,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5388,8 +5391,8 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::PUMPKIN,
+             count: 1i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5405,7 +5408,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5421,7 +5424,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5437,7 +5440,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5453,7 +5456,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5469,7 +5472,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5485,7 +5488,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5501,7 +5504,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5517,7 +5520,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5533,7 +5536,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5549,7 +5552,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5565,7 +5568,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5581,7 +5584,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5597,7 +5600,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5613,7 +5616,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 7i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5629,7 +5632,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 7i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5645,7 +5648,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5661,7 +5664,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5677,7 +5680,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5693,7 +5696,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5709,7 +5712,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5725,7 +5728,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5741,7 +5744,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5757,7 +5760,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5773,7 +5776,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5789,7 +5792,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5805,7 +5808,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5821,7 +5824,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5837,7 +5840,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5853,7 +5856,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5869,7 +5872,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5885,7 +5888,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5901,7 +5904,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5917,7 +5920,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5933,7 +5936,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5948,8 +5951,8 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::VINE,
+             count: 3i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5964,8 +5967,8 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::PALE_HANGING_MOSS,
+             count: 3i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5980,8 +5983,8 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::BROWN_MUSHROOM,
+             count: 3i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -5996,8 +5999,8 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::RED_MUSHROOM,
+             count: 3i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6013,7 +6016,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 5i32,
+         },
+         max_uses: 2i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6029,7 +6032,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 2i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6045,7 +6048,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 8i32,
+         },
+         max_uses: 8i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6061,7 +6064,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 4i32,
+         },
+         max_uses: 6i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6077,7 +6080,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 2i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6093,7 +6096,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 2i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6109,7 +6112,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 2i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6125,7 +6128,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 2i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6141,7 +6144,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 2i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6157,7 +6160,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6173,7 +6176,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6189,7 +6192,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6205,7 +6208,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6221,7 +6224,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 5i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6237,7 +6240,7 @@ pub const TRADES_WANDERING_TRADER_COMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6255,7 +6258,7 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 6i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6271,7 +6274,7 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 6i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6287,7 +6290,7 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             count: 4i32,
+         },
+         max_uses: 2i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6303,7 +6306,7 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             count: 3i32,
+         },
+         max_uses: 6i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6318,8 +6321,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::ACACIA_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6334,8 +6337,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::BIRCH_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6350,8 +6353,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::DARK_OAK_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6366,8 +6369,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::JUNGLE_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6382,8 +6385,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::OAK_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6398,8 +6401,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::SPRUCE_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6414,8 +6417,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::CHERRY_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6430,8 +6433,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::MANGROVE_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6446,8 +6449,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::PALE_OAK_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6462,8 +6465,8 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             item: &crate::item::Item::POPLAR_LOG,
+             count: 8i32,
+         },
+-        max_uses: 16i32,
+-        xp: 2i32,
++        max_uses: 4i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6479,7 +6482,7 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 1i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::EnchantWithLevels {
+             min: 5i32,
+@@ -6498,7 +6501,7 @@ pub const TRADES_WANDERING_TRADER_UNCOMMON: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 1i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.05f32,
+         modifier: VillagerTradeModifier::Potion("minecraft:long_invisibility"),
+         allowed_types: &[],
+@@ -6532,7 +6535,7 @@ pub const TRADES_WEAPONSMITH_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::None,
+         allowed_types: &[],
+@@ -6548,7 +6551,7 @@ pub const TRADES_WEAPONSMITH_LEVEL_1: &[VillagerTrade] = &[
+             count: 1i32,
+         },
+         max_uses: 12i32,
+-        xp: 2i32,
++        xp: 1i32,
+         price_multiplier: 0.2f32,
+         modifier: VillagerTradeModifier::EnchantWithLevels {
+             min: 5i32,
+@@ -6922,22 +6925,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/armorer/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/armorer/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/armorer/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/armorer/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/armorer/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -6945,22 +6958,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/butcher/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/butcher/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/butcher/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/butcher/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/butcher/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -6968,22 +6991,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cartographer/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cartographer/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cartographer/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cartographer/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cartographer/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -6991,22 +7024,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cleric/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cleric/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cleric/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cleric/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/cleric/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -7014,22 +7057,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/farmer/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/farmer/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/farmer/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/farmer/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/farmer/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -7037,22 +7090,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fisherman/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fisherman/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fisherman/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fisherman/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fisherman/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -7060,22 +7123,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fletcher/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fletcher/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fletcher/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fletcher/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/fletcher/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -7083,22 +7156,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/leatherworker/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/leatherworker/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/leatherworker/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/leatherworker/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/leatherworker/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -7106,22 +7189,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/librarian/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/librarian/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/librarian/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/librarian/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_5,
+                     amount: 3i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/librarian/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -7129,22 +7222,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/mason/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/mason/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/mason/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/mason/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/mason/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -7153,22 +7256,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/shepherd/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/shepherd/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/shepherd/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/shepherd/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/shepherd/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -7176,22 +7289,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/toolsmith/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/toolsmith/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/toolsmith/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/toolsmith/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/toolsmith/level_5"),
+                 }),
+                 _ => None,
+             },
+@@ -7199,22 +7322,32 @@ impl VillagerProfession {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_1,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/weaponsmith/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_2,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/weaponsmith/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_3,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/weaponsmith/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_4,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/weaponsmith/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_5,
+                     amount: 2i32,
++                    allow_duplicates: false,
++                    random_sequence: Some("minecraft:trade_set/weaponsmith/level_5"),
+                 }),
+                 _ => None,
+             },
+diff --git a/crates/pumpkin-util/src/random/xoroshiro128.rs b/crates/pumpkin-util/src/random/xoroshiro128.rs
+--- a/crates/pumpkin-util/src/random/xoroshiro128.rs
++++ b/crates/pumpkin-util/src/random/xoroshiro128.rs
+@@ -67,6 +67,19 @@ impl Xoroshiro {
+         }
+     }
+
++    /// Vanilla `RandomSequence.createSequence`: the unmixed 128-bit seed, xored with the MD5 of
++    /// the sequence key when there is one, then mixed.
++    #[must_use]
++    pub fn from_sequence_seed(seed: u64, key: Option<&str>) -> Self {
++        let (mut lo, mut hi) = Self::mix_u64(seed);
++        if let Some(key) = key {
++            let bytes = md5::compute(key.as_bytes());
++            lo ^= u64::from_be_bytes(bytes[0..8].try_into().unwrap_or([0; 8]));
++            hi ^= u64::from_be_bytes(bytes[8..16].try_into().unwrap_or([0; 8]));
++        }
++        Self::new(mix_stafford_13(lo), mix_stafford_13(hi))
++    }
++
+     /// Mixes a 64-bit seed into two 64-bit state words.
+     ///
+     /// This uses the golden ratio constants to produce two distinct
+diff --git a/tools/pumpkin-codegen/src/villager.rs b/tools/pumpkin-codegen/src/villager.rs
+--- a/tools/pumpkin-codegen/src/villager.rs
++++ b/tools/pumpkin-codegen/src/villager.rs
+@@ -34,6 +34,9 @@ struct TradeSetJson {
+     trades: String, // Tag like "#minecraft:armorer/level_1"
+     #[serde(default = "default_amount")]
+     amount: f32,
++    #[serde(default)]
++    allow_duplicates: bool,
++    random_sequence: Option<String>,
+ }
+
+ fn default_amount() -> f32 {
+@@ -230,9 +233,10 @@ pub fn build() -> TokenStream {
+         let gives_count = trade.gives.count.unwrap_or(1.0) as i32;
+         let gives = quote! { VillagerTradeItem { item: &crate::item::Item::#gives_item, count: #gives_count } };
+
+-        let max_uses = trade.max_uses.unwrap_or(16.0) as i32;
+-        let xp = trade.xp.unwrap_or(2.0) as i32;
+-        let price_multiplier = trade.reputation_discount.unwrap_or(0.05);
++        // Vanilla `VillagerTrade.CODEC` defaults, clamped like `VillagerTrade.getOffer`.
++        let max_uses = (trade.max_uses.unwrap_or(4.0) as i32).max(1);
++        let xp = (trade.xp.unwrap_or(1.0) as i32).max(0);
++        let price_multiplier = trade.reputation_discount.unwrap_or(0.0).max(0.0);
+
+         let modifier = trade
+             .given_item_modifiers
+@@ -440,7 +444,12 @@ pub fn build() -> TokenStream {
+             {
+                 let set = trade_sets.get(set_key_clean).unwrap();
+                 let amount = set.amount as i32;
+-                level_matches.push(quote! { #level => Some(VillagerTradeSet { trades: #trades_ident, amount: #amount }) });
++                let allow_duplicates = set.allow_duplicates;
++                let random_sequence = set
++                    .random_sequence
++                    .as_ref()
++                    .map_or_else(|| quote! { None }, |id| quote! { Some(#id) });
++                level_matches.push(quote! { #level => Some(VillagerTradeSet { trades: #trades_ident, amount: #amount, allow_duplicates: #allow_duplicates, random_sequence: #random_sequence }) });
+             }
+         }
+         let profession_trade_set = if level_matches.is_empty() {
+@@ -505,6 +514,9 @@ pub fn build() -> TokenStream {
+         pub struct VillagerTradeSet {
+             pub trades: &'static [VillagerTrade],
+             pub amount: i32,
++            pub allow_duplicates: bool,
++            /// Vanilla `TradeSet.randomSequence`.
++            pub random_sequence: Option<&'static str>,
+         }
+
+         #(#trade_set_data)*
