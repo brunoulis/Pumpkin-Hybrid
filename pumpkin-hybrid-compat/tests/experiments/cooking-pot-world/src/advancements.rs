@@ -187,7 +187,10 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
                         raw: Some(roles),
                         ..
                     },
-            } => ("minecraft:inventory_changed", role_condition(roles)),
+            } => (
+                "minecraft:inventory_changed",
+                role_condition(roles.known(&["player", "slots", "items"])),
+            ),
             FabricCriterion::InventoryChanged { conditions } => {
                 let player_location = conditions
                     .player
@@ -219,14 +222,32 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
             }
             FabricCriterion::CuredZombieVillager { conditions } => (
                 "minecraft:cured_zombie_villager",
-                role_condition(conditions),
+                role_condition(conditions.known(&["player", "villager", "zombie"])),
             ),
-            FabricCriterion::VillagerTrade { conditions } => {
-                ("minecraft:villager_trade", role_condition(conditions))
-            }
-            FabricCriterion::ItemUsedOnBlock { conditions } => {
-                ("minecraft:item_used_on_block", role_condition(conditions))
-            }
+            FabricCriterion::VillagerTrade { conditions } => (
+                "minecraft:villager_trade",
+                role_condition(conditions.known(&["player", "villager", "item"])),
+            ),
+            FabricCriterion::ItemUsedOnBlock { conditions } => (
+                "minecraft:item_used_on_block",
+                role_condition(conditions.known(&["player", "location"])),
+            ),
+            FabricCriterion::UsingItem { conditions } => (
+                "minecraft:using_item",
+                role_condition(conditions.known(&["player", "item"])),
+            ),
+            FabricCriterion::ThrownItemPickedUpByEntity { conditions } => (
+                "minecraft:thrown_item_picked_up_by_entity",
+                role_condition(conditions.known(&["player", "item", "entity"])),
+            ),
+            FabricCriterion::EnterBlock { conditions } => (
+                "minecraft:enter_block",
+                role_condition(conditions.known(&["player", "block", "state"])),
+            ),
+            FabricCriterion::EntityHurtPlayer { conditions } => (
+                "minecraft:entity_hurt_player",
+                role_condition(conditions.known(&["player", "damage"])),
+            ),
             FabricCriterion::SleptInBed { .. } => {
                 ("minecraft:slept_in_bed", AdvancementCondition::SleptInBed)
             }

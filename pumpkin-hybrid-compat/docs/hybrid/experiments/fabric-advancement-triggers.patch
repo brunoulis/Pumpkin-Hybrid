@@ -1,0 +1,282 @@
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -1235,6 +1235,11 @@ impl LivingEntity {
+             is_baby: self.is_baby(),
+             player_wearing_safe_armor: crate::entity::mob::piglin_ai::PiglinAi::is_wearing_safe_armor(&player.living_entity),
+         });
++        player.trigger_role_criteria(
++            "minecraft:thrown_item_picked_up_by_entity",
++            &[("entity", self)],
++            Some(stack),
++        );
+     }
+
+     // TODO the XP orb, arrow and trident callers ignore the result and insert or apply before the event,
+@@ -4640,6 +4645,20 @@ impl LivingEntity {
+             );
+         }
+
++        // Vanilla `hurtServer`: `CriteriaTriggers.ENTITY_HURT_PLAYER` for the hit player.
++        if let Some(player) = caller.get_player() {
++            player.trigger_hurt_role_criteria(
++                &crate::entity::player::advancement::trigger::HurtContext {
++                    dealt: pre_block_amount,
++                    taken: amount,
++                    blocked: was_blocked,
++                    damage_type,
++                    attacker: cause.or(source),
++                    direct: source,
++                },
++            );
++        }
++
+         true
+     }
+
+@@ -4984,6 +5003,10 @@ impl EntityBase for LivingEntity {
+                 server
+                     .item_registry
+                     .on_use_tick(item, caller, remaining_use_ticks);
++                // Vanilla `ServerPlayer.updateUsingItem`: `CriteriaTriggers.USING_ITEM` each tick.
++                if let Some(player) = caller.get_player() {
++                    player.trigger_role_criteria("minecraft:using_item", &[], Some(item));
++                }
+             }
+         }
+
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -4851,6 +4851,27 @@ impl Entity {
+         self.invulnerable.store(invulnerable, Relaxed);
+     }
+
++    /// Vanilla `ServerPlayer.onInsideBlock`: `CriteriaTriggers.ENTER_BLOCK` for each non-air
++    /// block a player is inside.
++    fn trigger_enter_block(
++        entity: &dyn EntityBase,
++        pos: BlockPos,
++        state: &'static pumpkin_data::BlockState,
++    ) {
++        if state.is_air() {
++            return;
++        }
++        let Some(player) = entity.get_player() else {
++            return;
++        };
++        player.trigger_advancement(
++            crate::entity::player::advancement::trigger::AdvancementTrigger::EnterBlock {
++                block_id: format!("minecraft:{}", state.id.to_block().name),
++            },
++        );
++        player.trigger_block_role_criteria("minecraft:enter_block", pos, state);
++    }
++
+     pub fn check_block_collision(entity: &dyn EntityBase, server: &Server) {
+         let aabb = entity.get_entity().bounding_box.load();
+         let blockpos = BlockPos::new(
+@@ -4876,6 +4897,7 @@ impl Entity {
+                         world
+                             .block_registry
+                             .on_entity_collision(block, &world, entity, &pos, state, server);
++                        Self::trigger_enter_block(entity, pos, state);
+                         let fluid = world.get_fluid(&pos);
+                         world
+                             .block_registry
+@@ -4888,6 +4910,7 @@ impl Entity {
+                             world
+                                 .block_registry
+                                 .on_entity_collision(block, &world, entity, &pos, state, server);
++                            Self::trigger_enter_block(entity, pos, state);
+                             let fluid = world.get_fluid(&pos);
+                             world
+                                 .block_registry
+diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+--- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
++++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
+@@ -65,10 +65,72 @@ fn matches_entity_condition(condition: Option<&str>, subject: &dyn EntityBase) -
+         .is_some_and(|condition| matches_loot_condition(&condition, subject))
+ }
+
++/// What vanilla `EntityHurtPlayerTrigger` knows about a hit on a player.
++pub(crate) struct HurtContext<'a> {
++    pub dealt: f32,
++    pub taken: f32,
++    pub blocked: bool,
++    pub damage_type: pumpkin_data::damage::DamageType,
++    pub attacker: Option<&'a dyn EntityBase>,
++    pub direct: Option<&'a dyn EntityBase>,
++}
++
++impl HurtContext<'_> {
++    /// Vanilla `DamagePredicate`.
++    fn matches(&self, fields: &serde_json::Map<String, serde_json::Value>) -> bool {
++        let bounds = |value: &serde_json::Value, amount: f32| match value {
++            serde_json::Value::Number(exact) => exact.as_f64() == Some(f64::from(amount)),
++            serde_json::Value::Object(range) => {
++                range
++                    .get("min")
++                    .and_then(serde_json::Value::as_f64)
++                    .is_none_or(|min| f64::from(amount) >= min)
++                    && range
++                        .get("max")
++                        .and_then(serde_json::Value::as_f64)
++                        .is_none_or(|max| f64::from(amount) <= max)
++            }
++            _ => false,
++        };
++        fields.iter().all(|(key, value)| match key.as_str() {
++            "dealt" => bounds(value, self.dealt),
++            "taken" => bounds(value, self.taken),
++            "blocked" => value.as_bool() == Some(self.blocked),
++            "source_entity" => self.attacker.is_some_and(|attacker| {
++                pumpkin_util::loot_table::parser::parse_condition(&serde_json::json!({
++                    "type": "minecraft:entity_properties", "entity": "this", "predicate": value
++                }))
++                .is_some_and(|condition| matches_loot_condition(&condition, attacker))
++            }),
++            "type" => {
++                let world = self
++                    .attacker
++                    .or(self.direct)
++                    .map(|entity| entity.get_entity().world.load_full());
++                let params = crate::world::loot::LootContextParameters {
++                    world: world.as_deref(),
++                    killer_entity: self.attacker,
++                    direct_killer_entity: self.direct,
++                    damage_type: Some(self.damage_type),
++                    ..Default::default()
++                };
++                crate::world::loot::damage_source_matches(value, &params)
++            }
++            _ => false,
++        })
++    }
++}
++
+ enum RoleCondition {
+     Item(serde_json::Value),
+     /// `inventory_changed` item predicates, each matched by some stack.
+     Items(Vec<serde_json::Value>),
++    /// `entity_hurt_player` damage predicate.
++    Damage(serde_json::Map<String, serde_json::Value>),
++    /// `enter_block` block id.
++    Block(String),
++    /// `enter_block` exact block state properties.
++    State(serde_json::Map<String, serde_json::Value>),
+     Entity(Vec<pumpkin_util::loot_table::DynamicLootCondition>),
+ }
+
+@@ -97,6 +159,24 @@ fn parsed_role_conditions(
+                     if role == "item" {
+                         return Some((role, RoleCondition::Item(predicate)));
+                     }
++                    if role == "damage" {
++                        let Value::Object(fields) = predicate else {
++                            return None;
++                        };
++                        return Some((role, RoleCondition::Damage(fields)));
++                    }
++                    if role == "block" {
++                        let Value::String(id) = predicate else {
++                            return None;
++                        };
++                        return Some((role, RoleCondition::Block(id)));
++                    }
++                    if role == "state" {
++                        let Value::Object(properties) = predicate else {
++                            return None;
++                        };
++                        return Some((role, RoleCondition::State(properties)));
++                    }
+                     if role == "items" {
+                         let Value::Array(predicates) = predicate else {
+                             return None;
+@@ -342,7 +422,7 @@ impl Player {
+         entities: &[(&str, &dyn EntityBase)],
+         item: Option<&pumpkin_data::item_stack::ItemStack>,
+     ) {
+-        self.role_criteria_with(trigger, entities, item, None);
++        self.role_criteria_with(trigger, entities, item, None, None);
+     }
+
+     /// Vanilla `ItemUsedOnLocationTrigger`: the `location` role is a loot condition list at the
+@@ -354,7 +434,23 @@ impl Player {
+         state: &'static pumpkin_data::BlockState,
+         tool: &pumpkin_data::item_stack::ItemStack,
+     ) {
+-        self.role_criteria_with(trigger, &[], None, Some((position, state, tool)));
++        self.role_criteria_with(trigger, &[], None, Some((position, state, tool)), None);
++    }
++
++    /// Vanilla `EntityHurtPlayerTrigger`: the `damage` role is a `DamagePredicate`.
++    pub(crate) fn trigger_hurt_role_criteria(&self, hurt: &HurtContext<'_>) {
++        self.role_criteria_with("minecraft:entity_hurt_player", &[], None, None, Some(hurt));
++    }
++
++    /// Criteria with `block` and `state` roles, tested against the block state the player is in.
++    pub(crate) fn trigger_block_role_criteria(
++        &self,
++        trigger: &str,
++        position: pumpkin_util::math::position::BlockPos,
++        state: &'static pumpkin_data::BlockState,
++    ) {
++        let tool = pumpkin_data::item_stack::ItemStack::EMPTY.clone();
++        self.role_criteria_with(trigger, &[], None, Some((position, state, &tool)), None);
+     }
+
+     fn role_criteria_with(
+@@ -367,6 +463,7 @@ impl Player {
+             &'static pumpkin_data::BlockState,
+             &pumpkin_data::item_stack::ItemStack,
+         )>,
++        damage: Option<&HurtContext<'_>>,
+     ) {
+         self.trigger_criterion_event(trigger, |cond| {
+             let CriterionConditions::Raw(conditions) = cond else {
+@@ -377,6 +474,26 @@ impl Player {
+             };
+             roles.iter().all(|(role, condition)| match condition {
+                 RoleCondition::Items(_) => false,
++                RoleCondition::Damage(fields) => damage.is_some_and(|hurt| hurt.matches(fields)),
++                RoleCondition::Block(id) => location.is_some_and(|(_, state, _)| {
++                    let name = state.id.to_block().name;
++                    id.strip_prefix("minecraft:").unwrap_or(id) == name
++                }),
++                RoleCondition::State(expected) => location.is_some_and(|(_, state, _)| {
++                    let block = state.id.to_block();
++                    let properties = block
++                        .properties(state.id)
++                        .map(|properties| properties.to_props())
++                        .unwrap_or_default();
++                    expected.iter().all(|(key, value)| {
++                        properties.iter().any(|property| {
++                            property.key_str() == key
++                                && value
++                                    .as_str()
++                                    .is_some_and(|value| property.value_str() == value)
++                        })
++                    })
++                }),
+                 RoleCondition::Item(predicate) => item.is_some_and(|item| {
+                     crate::world::loot::item_predicate_matches(item, predicate)
+                 }),
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -85,6 +85,14 @@ fn environment_attribute_matches(
+     actual == expected
+ }
+
++/// Vanilla `DamageSourcePredicate` JSON against a hit.
++pub(crate) fn damage_source_matches(
++    predicate: &serde_json::Value,
++    params: &LootContextParameters<'_>,
++) -> bool {
++    predicates::matches_damage_source(predicate, params)
++}
++
+ /// Vanilla `ItemPredicate` JSON against a stack, as advancement triggers test items.
+ pub(crate) fn item_predicate_matches(
+     stack: &pumpkin_data::item_stack::ItemStack,

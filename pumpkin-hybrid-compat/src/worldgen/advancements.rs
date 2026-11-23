@@ -141,6 +141,57 @@ pub enum Criterion {
         #[serde(default)]
         conditions: RoleConditions,
     },
+    #[serde(rename = "minecraft:using_item", alias = "using_item")]
+    UsingItem {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+    #[serde(
+        rename = "minecraft:thrown_item_picked_up_by_entity",
+        alias = "thrown_item_picked_up_by_entity"
+    )]
+    ThrownItemPickedUpByEntity {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+    #[serde(rename = "minecraft:enter_block", alias = "enter_block")]
+    EnterBlock {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+    #[serde(rename = "minecraft:entity_hurt_player", alias = "entity_hurt_player")]
+    EntityHurtPlayer {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+}
+
+impl Criterion {
+    /// The trigger's vanilla condition fields, and those of them the engine evaluates.
+    #[must_use]
+    pub fn role_fields(&self) -> Option<(&'static [&'static str], &'static [&'static str])> {
+        Some(match self {
+            Self::CuredZombieVillager { .. } => (
+                &["player", "villager", "zombie"],
+                &["player", "villager", "zombie"],
+            ),
+            Self::VillagerTrade { .. } => (
+                &["player", "villager", "item"],
+                &["player", "villager", "item"],
+            ),
+            Self::ItemUsedOnBlock { .. } => (&["player", "location"], &["player", "location"]),
+            Self::UsingItem { .. } => (&["player", "item"], &["player", "item"]),
+            Self::ThrownItemPickedUpByEntity { .. } => {
+                (&["player", "item", "entity"], &["player", "item", "entity"])
+            }
+            Self::EnterBlock { .. } => {
+                (&["player", "block", "state"], &["player", "block", "state"])
+            }
+            Self::EntityHurtPlayer { .. } => (&["player", "damage"], &["player", "damage"]),
+            Self::InventoryChanged { .. } => (&["player", "slots", "items"], &["player", "items"]),
+            _ => return None,
+        })
+    }
 }
 
 /// Trigger conditions by participant role, kept as JSON for the engine: each entity role is a
@@ -151,19 +202,53 @@ pub enum Criterion {
 pub struct RoleConditions(pub BTreeMap<String, serde_json::Value>);
 
 impl RoleConditions {
-    /// Whether every role is one the trigger passes and every entity predicate parses.
-    fn valid(&self, roles: &[&str]) -> bool {
+    /// Whether every vanilla field is one the engine evaluates and parses. Fields vanilla does
+    /// not know are ignored, as its codecs ignore them.
+    fn valid(&self, vanilla: &[&str], supported: &[&str]) -> bool {
         self.0.iter().all(|(role, predicate)| {
-            roles.contains(&role.as_str())
+            if !vanilla.contains(&role.as_str()) {
+                return true;
+            }
+            supported.contains(&role.as_str())
                 && match role.as_str() {
                     "item" => item_predicate_supported(predicate),
                     "items" => predicate
                         .as_array()
                         .is_some_and(|items| items.iter().all(item_predicate_supported)),
+                    "block" => predicate.as_str().is_some_and(|id| valid_resource_id(id)),
+                    "state" => predicate
+                        .as_object()
+                        .is_some_and(|state| state.values().all(serde_json::Value::is_string)),
+                    "damage" => damage_predicate_supported(predicate),
                     _ => context_predicate_parses(predicate),
                 }
         })
     }
+
+    /// The fields vanilla reads, for the engine.
+    #[must_use]
+    pub fn known(self, vanilla: &[&str]) -> Self {
+        Self(
+            self.0
+                .into_iter()
+                .filter(|(role, _)| vanilla.contains(&role.as_str()))
+                .collect(),
+        )
+    }
+}
+
+/// A vanilla `DamagePredicate` the engine evaluates.
+fn damage_predicate_supported(predicate: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    predicate.as_object().is_some_and(|fields| {
+        fields.iter().all(|(key, value)| match key.as_str() {
+            "dealt" | "taken" => matches!(value, Value::Number(_) | Value::Object(_)),
+            "blocked" => value.is_boolean(),
+            "source_entity" => context_predicate_parses(value),
+            "type" => value.is_object(),
+            _ => false,
+        })
+    })
 }
 
 /// An `ItemPredicate` the engine's item matcher evaluates: vanilla fails to load an advancement
@@ -240,7 +325,7 @@ impl<'de> Deserialize<'de> for InventoryConditions {
         }
         let roles: RoleConditions =
             serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-        if roles.valid(&["player", "items"]) {
+        if roles.valid(&["player", "slots", "items"], &["player", "items"]) {
             Ok(Self {
                 raw: Some(roles),
                 ..Self::default()
@@ -905,15 +990,28 @@ impl FabricAdvancement {
                     return Err(format!("criteria.{name}: entidad o rango de daño inválido").into());
                 }
                 Criterion::CuredZombieVillager { conditions }
-                    if !conditions.valid(&["player", "villager", "zombie"]) =>
+                    if !conditions.valid(
+                        &["player", "villager", "zombie"],
+                        &["player", "villager", "zombie"],
+                    ) =>
                 {
                     return Err(format!(
                         "criteria.{name}: condición de curación fuera del contrato"
                     )
                     .into());
                 }
+                criterion @ (Criterion::UsingItem { conditions }
+                | Criterion::ThrownItemPickedUpByEntity { conditions }
+                | Criterion::EnterBlock { conditions }
+                | Criterion::EntityHurtPlayer { conditions })
+                    if criterion.role_fields().is_some_and(|(vanilla, supported)| {
+                        !conditions.valid(vanilla, supported)
+                    }) =>
+                {
+                    return Err(format!("criteria.{name}: condición fuera del contrato").into());
+                }
                 Criterion::ItemUsedOnBlock { conditions }
-                    if !conditions.valid(&["player", "location"]) =>
+                    if !conditions.valid(&["player", "location"], &["player", "location"]) =>
                 {
                     return Err(format!(
                         "criteria.{name}: condición de uso en bloque fuera del contrato"
@@ -921,7 +1019,10 @@ impl FabricAdvancement {
                     .into());
                 }
                 Criterion::VillagerTrade { conditions }
-                    if !conditions.valid(&["player", "villager", "item"]) =>
+                    if !conditions.valid(
+                        &["player", "villager", "item"],
+                        &["player", "villager", "item"],
+                    ) =>
                 {
                     return Err(format!(
                         "criteria.{name}: condición de comercio fuera del contrato"
@@ -1086,13 +1187,17 @@ mod tests {
                 }
             }
         ));
-        // A trigger only checks the roles it knows.
-        let wrong_role = fixture.replace(
+        // Vanilla ignores fields a trigger does not know; a vanilla field the engine cannot
+        // evaluate is refused.
+        let unknown = fixture.replace(
             "\"villager\":{\n            \"type\"",
             "\"zombie_horse\":{\n            \"type\"",
         );
-        let advancement: FabricAdvancement = serde_json::from_str(&wrong_role).unwrap();
-        assert!(advancement.validate().is_err());
+        let advancement: FabricAdvancement = serde_json::from_str(&unknown).unwrap();
+        advancement.validate().unwrap();
+        let slots = r#"{"criteria":{"slots":{"trigger":"minecraft:inventory_changed","conditions":{
+          "slots":{"empty":1},"items":[{"components":{"minecraft:custom_name":"A"}}]}}}}"#;
+        assert!(serde_json::from_str::<FabricAdvancement>(slots).is_err());
     }
 
     #[test]
