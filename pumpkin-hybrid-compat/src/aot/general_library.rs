@@ -1,0 +1,384 @@
+//! Static methods of `java.lang` the general frontend lowers in place: the exact operations of
+//! `Math` and `StrictMath`, and the bit, comparison and hash methods of the boxes. The
+//! transcendental functions stay out: the JDK computes them with its fdlibm port or HotSpot's
+//! own routines, and the C library differs from both in the last bit.
+
+use super::{Emitter, Kind, Value, throw};
+use crate::Result;
+use cafebabe::constant_pool::MemberRef;
+use cranelift_codegen::ir::{
+    InstBuilder, MemFlagsData, condcodes::FloatCC, condcodes::IntCC, immediates::Ieee32,
+    immediates::Ieee64, types,
+};
+use cranelift_frontend::FunctionBuilder;
+
+/// `IllegalArgumentException`.
+pub(super) const ILLEGAL_ARGUMENT: i64 = 9;
+const ARITHMETIC: i64 = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum LibraryCall {
+    Floor,
+    Ceil,
+    Rint,
+    RoundDouble,
+    RoundFloat,
+    SignumDouble,
+    SignumFloat,
+    NextUp,
+    ToIntExact,
+    FloorModLongInt,
+    FloorDivLongInt,
+    ClampLong,
+    AddExactInt,
+    AddExactLong,
+    SubtractExactInt,
+    SubtractExactLong,
+    MultiplyExactInt,
+    MultiplyExactLong,
+    IsNanDouble,
+    IsNanFloat,
+    IsInfiniteDouble,
+    IsInfiniteFloat,
+    IsFiniteDouble,
+    IsFiniteFloat,
+    DoubleToRawLongBits,
+    DoubleToLongBits,
+    LongBitsToDouble,
+    FloatToRawIntBits,
+    FloatToIntBits,
+    IntBitsToFloat,
+    CompareDouble,
+    CompareFloat,
+    CompareInt,
+    CompareLong,
+    SignumInt,
+    SignumLong,
+    BitCountInt,
+    BitCountLong,
+    LeadingZerosInt,
+    LeadingZerosLong,
+    TrailingZerosInt,
+    TrailingZerosLong,
+    HashLong,
+    HashDouble,
+    HashFloat,
+}
+
+pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
+    use LibraryCall as C;
+    let class = member.class_name.as_ref();
+    let name = member.name_and_type.name.as_ref();
+    let descriptor = member.name_and_type.descriptor.as_ref();
+    let math = class == "java/lang/Math" || class == "java/lang/StrictMath";
+    Some(match (class, name, descriptor) {
+        (_, "floor", "(D)D") if math => C::Floor,
+        (_, "ceil", "(D)D") if math => C::Ceil,
+        (_, "rint", "(D)D") if math => C::Rint,
+        (_, "round", "(D)J") if math => C::RoundDouble,
+        (_, "round", "(F)I") if math => C::RoundFloat,
+        (_, "signum", "(D)D") if math => C::SignumDouble,
+        (_, "signum", "(F)F") if math => C::SignumFloat,
+        (_, "nextUp", "(D)D") if math => C::NextUp,
+        (_, "toIntExact", "(J)I") if math => C::ToIntExact,
+        (_, "floorMod", "(JI)I") if math => C::FloorModLongInt,
+        (_, "floorDiv", "(JI)J") if math => C::FloorDivLongInt,
+        (_, "clamp", "(JII)I") if math => C::ClampLong,
+        (_, "addExact", "(II)I") if math => C::AddExactInt,
+        (_, "addExact", "(JJ)J") if math => C::AddExactLong,
+        (_, "subtractExact", "(II)I") if math => C::SubtractExactInt,
+        (_, "subtractExact", "(JJ)J") if math => C::SubtractExactLong,
+        (_, "multiplyExact", "(II)I") if math => C::MultiplyExactInt,
+        (_, "multiplyExact", "(JJ)J") if math => C::MultiplyExactLong,
+        ("java/lang/Double", "isNaN", "(D)Z") => C::IsNanDouble,
+        ("java/lang/Float", "isNaN", "(F)Z") => C::IsNanFloat,
+        ("java/lang/Double", "isInfinite", "(D)Z") => C::IsInfiniteDouble,
+        ("java/lang/Float", "isInfinite", "(F)Z") => C::IsInfiniteFloat,
+        ("java/lang/Double", "isFinite", "(D)Z") => C::IsFiniteDouble,
+        ("java/lang/Float", "isFinite", "(F)Z") => C::IsFiniteFloat,
+        ("java/lang/Double", "doubleToRawLongBits", "(D)J") => C::DoubleToRawLongBits,
+        ("java/lang/Double", "doubleToLongBits", "(D)J") => C::DoubleToLongBits,
+        ("java/lang/Double", "longBitsToDouble", "(J)D") => C::LongBitsToDouble,
+        ("java/lang/Float", "floatToRawIntBits", "(F)I") => C::FloatToRawIntBits,
+        ("java/lang/Float", "floatToIntBits", "(F)I") => C::FloatToIntBits,
+        ("java/lang/Float", "intBitsToFloat", "(I)F") => C::IntBitsToFloat,
+        ("java/lang/Double", "compare", "(DD)I") => C::CompareDouble,
+        ("java/lang/Float", "compare", "(FF)I") => C::CompareFloat,
+        ("java/lang/Integer", "compare", "(II)I") => C::CompareInt,
+        ("java/lang/Long", "compare", "(JJ)I") => C::CompareLong,
+        ("java/lang/Integer", "signum", "(I)I") => C::SignumInt,
+        ("java/lang/Long", "signum", "(J)I") => C::SignumLong,
+        ("java/lang/Integer", "bitCount", "(I)I") => C::BitCountInt,
+        ("java/lang/Long", "bitCount", "(J)I") => C::BitCountLong,
+        ("java/lang/Integer", "numberOfLeadingZeros", "(I)I") => C::LeadingZerosInt,
+        ("java/lang/Long", "numberOfLeadingZeros", "(J)I") => C::LeadingZerosLong,
+        ("java/lang/Integer", "numberOfTrailingZeros", "(I)I") => C::TrailingZerosInt,
+        ("java/lang/Long", "numberOfTrailingZeros", "(J)I") => C::TrailingZerosLong,
+        ("java/lang/Long", "hashCode", "(J)I") => C::HashLong,
+        ("java/lang/Double", "hashCode", "(D)I") => C::HashDouble,
+        ("java/lang/Float", "hashCode", "(F)I") => C::HashFloat,
+        _ => return None,
+    })
+}
+
+impl LibraryCall {
+    pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
+        use Kind::{Double, Float, Int, Long};
+        use LibraryCall as C;
+        match self {
+            C::Floor | C::Ceil | C::Rint | C::SignumDouble | C::NextUp => (&[Double], Double),
+            C::RoundDouble => (&[Double], Long),
+            C::RoundFloat | C::FloatToRawIntBits | C::FloatToIntBits | C::HashFloat => {
+                (&[Float], Int)
+            }
+            C::SignumFloat => (&[Float], Float),
+            C::ToIntExact
+            | C::SignumLong
+            | C::BitCountLong
+            | C::LeadingZerosLong
+            | C::TrailingZerosLong
+            | C::HashLong => (&[Long], Int),
+            C::FloorModLongInt => (&[Long, Int], Int),
+            C::FloorDivLongInt => (&[Long, Int], Long),
+            C::ClampLong => (&[Long, Int, Int], Int),
+            C::AddExactInt | C::SubtractExactInt | C::MultiplyExactInt | C::CompareInt => {
+                (&[Int, Int], Int)
+            }
+            C::AddExactLong | C::SubtractExactLong | C::MultiplyExactLong => (&[Long, Long], Long),
+            C::CompareLong => (&[Long, Long], Int),
+            C::IsNanDouble | C::IsInfiniteDouble | C::IsFiniteDouble | C::HashDouble => {
+                (&[Double], Int)
+            }
+            C::IsNanFloat | C::IsInfiniteFloat | C::IsFiniteFloat => (&[Float], Int),
+            C::DoubleToRawLongBits | C::DoubleToLongBits => (&[Double], Long),
+            C::LongBitsToDouble => (&[Long], Double),
+            C::IntBitsToFloat => (&[Int], Float),
+            C::CompareDouble => (&[Double, Double], Int),
+            C::CompareFloat => (&[Float, Float], Int),
+            C::SignumInt | C::BitCountInt | C::LeadingZerosInt | C::TrailingZerosInt => {
+                (&[Int], Int)
+            }
+        }
+    }
+}
+
+fn boolean(b: &mut FunctionBuilder<'_>, condition: Value) -> Value {
+    b.ins().uextend(types::I32, condition)
+}
+
+/// `-1`, `0` or `1` from two conditions.
+fn three_way(b: &mut FunctionBuilder<'_>, less: Value, greater: Value) -> Value {
+    let less = boolean(b, less);
+    let greater = boolean(b, greater);
+    b.ins().isub(greater, less)
+}
+
+/// Java's canonical NaN for `doubleToLongBits` and `floatToIntBits`.
+fn canonical_bits(b: &mut FunctionBuilder<'_>, value: Value) -> Value {
+    let wide = b.func.dfg.value_type(value) == types::F64;
+    let (ty, nan) = if wide {
+        (types::I64, 0x7ff8_0000_0000_0000_i64)
+    } else {
+        (types::I32, 0x7fc0_0000)
+    };
+    let raw = b.ins().bitcast(ty, MemFlagsData::new(), value);
+    let canonical = b.ins().iconst(ty, nan);
+    let is_nan = b.ins().fcmp(FloatCC::Unordered, value, value);
+    b.ins().select(is_nan, canonical, raw)
+}
+
+fn fail_if(b: &mut FunctionBuilder<'_>, condition: Value, status: Value, result: Kind, code: i64) {
+    let fail = b.create_block();
+    let next = b.create_block();
+    b.ins().brif(condition, fail, &[], next, &[]);
+    b.switch_to_block(fail);
+    throw(b, status, result, code);
+    b.switch_to_block(next);
+}
+
+/// Java's `Math.round`: `floor(x + 1/2)` computed exactly, saturating, NaN to zero.
+fn round(b: &mut FunctionBuilder<'_>, value: Value, to: types::Type) -> Value {
+    let floor = b.ins().floor(value);
+    let fraction = b.ins().fsub(value, floor);
+    let half = if b.func.dfg.value_type(value) == types::F64 {
+        b.ins().f64const(Ieee64::with_float(0.5))
+    } else {
+        b.ins().f32const(Ieee32::with_float(0.5))
+    };
+    let one = if b.func.dfg.value_type(value) == types::F64 {
+        b.ins().f64const(Ieee64::with_float(1.0))
+    } else {
+        b.ins().f32const(Ieee32::with_float(1.0))
+    };
+    let up = b.ins().fcmp(FloatCC::GreaterThanOrEqual, fraction, half);
+    let raised = b.ins().fadd(floor, one);
+    let rounded = b.ins().select(up, raised, floor);
+    b.ins().fcvt_to_sint_sat(to, rounded)
+}
+
+impl Emitter<'_> {
+    #[expect(clippy::too_many_lines)]
+    pub(super) fn library_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: LibraryCall,
+        arguments: &[Value],
+        status: Value,
+        result: Kind,
+    ) -> Result<Value> {
+        use LibraryCall as C;
+        let flags = MemFlagsData::new;
+        let x = arguments[0];
+        Ok(match call {
+            C::Floor => b.ins().floor(x),
+            C::Ceil => b.ins().ceil(x),
+            C::Rint => b.ins().nearest(x),
+            C::RoundDouble => round(b, x, types::I64),
+            C::RoundFloat => round(b, x, types::I32),
+            C::SignumDouble | C::SignumFloat => {
+                let one = if call == C::SignumDouble {
+                    b.ins().f64const(Ieee64::with_float(1.0))
+                } else {
+                    b.ins().f32const(Ieee32::with_float(1.0))
+                };
+                let zero = if call == C::SignumDouble {
+                    b.ins().f64const(Ieee64::with_float(0.0))
+                } else {
+                    b.ins().f32const(Ieee32::with_float(0.0))
+                };
+                // Zeros and NaN are returned as they are.
+                let keep = b.ins().fcmp(FloatCC::UnorderedOrEqual, x, zero);
+                let unit = b.ins().fcopysign(one, x);
+                b.ins().select(keep, x, unit)
+            }
+            C::NextUp => {
+                let bits = b.ins().bitcast(types::I64, flags(), x);
+                let infinity = b.ins().f64const(Ieee64::with_float(f64::INFINITY));
+                let zero = b.ins().f64const(Ieee64::with_float(0.0));
+                let keep = b.ins().fcmp(FloatCC::UnorderedOrEqual, x, infinity);
+                let is_zero = b.ins().fcmp(FloatCC::Equal, x, zero);
+                let positive = b.ins().fcmp(FloatCC::GreaterThan, x, zero);
+                let up = b.ins().iadd_imm_s(bits, 1);
+                let down = b.ins().iadd_imm_s(bits, -1);
+                let next = b.ins().select(positive, up, down);
+                let next = b.ins().bitcast(types::F64, flags(), next);
+                let smallest = b.ins().f64const(Ieee64::with_bits(1));
+                let next = b.ins().select(is_zero, smallest, next);
+                b.ins().select(keep, x, next)
+            }
+            C::ToIntExact => {
+                let narrow = b.ins().ireduce(types::I32, x);
+                let back = b.ins().sextend(types::I64, narrow);
+                let overflow = b.ins().icmp(IntCC::NotEqual, back, x);
+                fail_if(b, overflow, status, result, ARITHMETIC);
+                narrow
+            }
+            C::FloorModLongInt | C::FloorDivLongInt => {
+                let y = b.ins().sextend(types::I64, arguments[1]);
+                let value =
+                    super::floor_divide(b, status, result, x, y, call == C::FloorModLongInt);
+                if call == C::FloorModLongInt {
+                    b.ins().ireduce(types::I32, value)
+                } else {
+                    value
+                }
+            }
+            C::ClampLong => {
+                let (low, high) = (arguments[1], arguments[2]);
+                let inverted = b.ins().icmp(IntCC::SignedGreaterThan, low, high);
+                fail_if(b, inverted, status, result, ILLEGAL_ARGUMENT);
+                let low = b.ins().sextend(types::I64, low);
+                let high = b.ins().sextend(types::I64, high);
+                let raised = b.ins().smax(x, low);
+                let clamped = b.ins().smin(raised, high);
+                b.ins().ireduce(types::I32, clamped)
+            }
+            C::AddExactInt
+            | C::AddExactLong
+            | C::SubtractExactInt
+            | C::SubtractExactLong
+            | C::MultiplyExactInt
+            | C::MultiplyExactLong => {
+                let y = arguments[1];
+                let (value, overflow) = match call {
+                    C::AddExactInt | C::AddExactLong => b.ins().sadd_overflow(x, y),
+                    C::SubtractExactInt | C::SubtractExactLong => b.ins().ssub_overflow(x, y),
+                    _ => b.ins().smul_overflow(x, y),
+                };
+                fail_if(b, overflow, status, result, ARITHMETIC);
+                value
+            }
+            C::IsNanDouble | C::IsNanFloat => {
+                let nan = b.ins().fcmp(FloatCC::Unordered, x, x);
+                boolean(b, nan)
+            }
+            C::IsInfiniteDouble | C::IsInfiniteFloat | C::IsFiniteDouble | C::IsFiniteFloat => {
+                let magnitude = b.ins().fabs(x);
+                let infinity = if matches!(call, C::IsInfiniteDouble | C::IsFiniteDouble) {
+                    b.ins().f64const(Ieee64::with_float(f64::INFINITY))
+                } else {
+                    b.ins().f32const(Ieee32::with_float(f32::INFINITY))
+                };
+                let condition = if matches!(call, C::IsInfiniteDouble | C::IsInfiniteFloat) {
+                    FloatCC::Equal
+                } else {
+                    FloatCC::LessThan
+                };
+                let test = b.ins().fcmp(condition, magnitude, infinity);
+                boolean(b, test)
+            }
+            C::DoubleToRawLongBits => b.ins().bitcast(types::I64, flags(), x),
+            C::FloatToRawIntBits => b.ins().bitcast(types::I32, flags(), x),
+            C::DoubleToLongBits | C::FloatToIntBits => canonical_bits(b, x),
+            C::LongBitsToDouble => b.ins().bitcast(types::F64, flags(), x),
+            C::IntBitsToFloat => b.ins().bitcast(types::F32, flags(), x),
+            C::CompareDouble | C::CompareFloat => {
+                let y = arguments[1];
+                // Java's total order: by value, then -0.0 below 0.0 and NaN above everything.
+                let less = b.ins().fcmp(FloatCC::LessThan, x, y);
+                let greater = b.ins().fcmp(FloatCC::GreaterThan, x, y);
+                let by_value = three_way(b, less, greater);
+                let a = canonical_bits(b, x);
+                let c = canonical_bits(b, y);
+                let less_bits = b.ins().icmp(IntCC::SignedLessThan, a, c);
+                let greater_bits = b.ins().icmp(IntCC::SignedGreaterThan, a, c);
+                let by_bits = three_way(b, less_bits, greater_bits);
+                let ordered = b.ins().bor(less, greater);
+                b.ins().select(ordered, by_value, by_bits)
+            }
+            C::CompareInt | C::CompareLong => {
+                let y = arguments[1];
+                let less = b.ins().icmp(IntCC::SignedLessThan, x, y);
+                let greater = b.ins().icmp(IntCC::SignedGreaterThan, x, y);
+                three_way(b, less, greater)
+            }
+            C::SignumInt | C::SignumLong => {
+                let less = b.ins().icmp_imm_s(IntCC::SignedLessThan, x, 0);
+                let greater = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, x, 0);
+                three_way(b, less, greater)
+            }
+            C::BitCountInt => b.ins().popcnt(x),
+            C::LeadingZerosInt => b.ins().clz(x),
+            C::TrailingZerosInt => b.ins().ctz(x),
+            C::BitCountLong | C::LeadingZerosLong | C::TrailingZerosLong => {
+                let value = match call {
+                    C::BitCountLong => b.ins().popcnt(x),
+                    C::LeadingZerosLong => b.ins().clz(x),
+                    _ => b.ins().ctz(x),
+                };
+                b.ins().ireduce(types::I32, value)
+            }
+            C::HashLong | C::HashDouble => {
+                let bits = if call == C::HashDouble {
+                    canonical_bits(b, x)
+                } else {
+                    x
+                };
+                let high = b.ins().ushr_imm_s(bits, 32);
+                let mixed = b.ins().bxor(bits, high);
+                b.ins().ireduce(types::I32, mixed)
+            }
+            C::HashFloat => canonical_bits(b, x),
+        })
+    }
+}

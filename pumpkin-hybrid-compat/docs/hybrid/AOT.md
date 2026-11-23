@@ -118,7 +118,7 @@ Resultados de una ejecución:
 
 | JAR | Compilados | Ejecutados por la JVM | Iguales |
 | --- | --- | --- | --- |
-| Minecraft server 26.3 | 355 | 311 (14 889 casos) | 311 |
+| Minecraft server 26.3 | 381 | 337 (16 137 casos) | 337 |
 | CommandWhitelist 2.13.1 | 9 | 9 | 9 |
 | Chunky 1.5.66 | 5 | 5 | 5 |
 | Create 6.0.10 | 7 | 1 | 1 |
@@ -153,6 +153,22 @@ Las interfaces y `Object` también son tipos de referencia, del JAR o de fuera (
 El destino puede ser un método estático del JAR o un cuerpo privado que captura `this`. Las conversiones de *boxing* quedan fuera, y el método sintético existe mientras su destino se compila. La cabecera de un array guarda su etiqueta más uno, para que nunca coincida con el identificador de una clase. `dup_x1`, `dup_x2` y `dup2_x1` se admiten. Las formas de `pop2`, `dup2`, `dup_x2` y `dup2_x1` cuya forma depende de la categoría de una referencia se rechazan, porque las referencias comparten 64 bits con `long` y `double`. Los puntos de entrada reciben y devuelven primitivos, y solo `<clinit>` guarda objetos en campos estáticos (ver abajo). Así ningún objeto del área de una llamada sobrevive a ella: cada llamada exportada reserva un área de 1 MiB con `calloc`, la usa por desplazamiento y la libera al volver. Una referencia nula en un acceso o una llamada da el estado 2 (`NullPointerException`). Si los objetos de una llamada no caben en el área, el estado 3 marca el caso como fuera del frontend.
 
 `tests/fixtures/general-aot-objects` reúne puntos, una lista enlazada, campos estrechados, comparación de referencias, un acceso nulo y una lista mayor que el área. Ahora incluye también arrays de cada tipo, matrices, arrays de objetos y sus excepciones. Compilado con `javac --release 25`, sus 15 métodos coinciden con la JVM en los 702 casos comparados, 110 de ellos excepciones; 20 casos se descartan por no caber en el área. La prueba `runs_plain_objects_in_the_call_arena_like_java`, con `PUMPKIN_AOT_OBJECTS_JAR`, lo comprueba enlazado. En Minecraft el resultado no cambia (353 compilados y 307 iguales), porque sus clases con objetos tienen superclases o `<clinit>`.
+
+#### Métodos estáticos de `java.lang`
+
+`src/aot/general_library.rs` traduce en el sitio las operaciones exactas de `Math` y `StrictMath`:
+
+- `floor`, `ceil`, `rint` y `round`, este último como `floor(x + 1/2)` exacto y saturado;
+- `signum`, `nextUp` y `toIntExact`;
+- `floorMod` y `floorDiv` de `long` con `int`;
+- `clamp(long, int, int)`, con `IllegalArgumentException` (estado 9) si el intervalo está vacío;
+- `addExact`, `subtractExact` y `multiplyExact`, con `ArithmeticException` si desbordan.
+
+De `Double`, `Float`, `Integer` y `Long` traduce `isNaN`, `isInfinite`, `isFinite`, las conversiones de bits (con el NaN canónico de `doubleToLongBits`), `compare` con el orden total de Java, `signum`, `bitCount`, los ceros iniciales y finales y `hashCode`.
+
+Las funciones trascendentes quedan fuera. Se probaron con la libm de C: `asin`, `acos`, `atan`, `atan2`, `cbrt`, `sinh`, `cosh`, `log10` y `sin` difirieron de la JVM en el último bit. La JDK calcula unas con su versión Java de fdlibm y otras con rutinas propias de HotSpot, así que hacen falta implementaciones idénticas a las suyas.
+
+`tests/fixtures/general-aot-objects/fixture/Library.java` prueba cada llamada. Con el resto del fixture, los 55 métodos coinciden con la JVM en 2 615 casos. En Minecraft se compilan 381 métodos y coinciden los 337 que la JVM ejecuta (antes 311), en 16 137 casos.
 
 #### Cadenas
 

@@ -324,6 +324,7 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
             5 => "exc:ArrayIndexOutOfBoundsException".to_owned(),
             7 => "exc:ClassCastException".to_owned(),
             8 => "exc:StringIndexOutOfBoundsException".to_owned(),
+            9 => "exc:IllegalArgumentException".to_owned(),
             // The call's objects outgrew the arena: not a Java outcome.
             _ => "skip".to_owned(),
         };

@@ -26,6 +26,8 @@ use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[path = "general_library.rs"]
+mod library;
 #[path = "general_strings.rs"]
 mod strings;
 
@@ -1090,6 +1092,9 @@ fn step(
             let (parameters, returned) = if let Some(call) = math_call(member) {
                 let (parameters, returned) = math_signature(call);
                 (parameters.to_vec(), returned)
+            } else if let Some(call) = library::library_call(member) {
+                let (parameters, returned) = call.signature();
+                (parameters.to_vec(), returned)
             } else if member.class_name == class
                 || callable.contains(member.class_name.as_ref())
                 || context
@@ -1536,7 +1541,9 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
             Opcode::Invokestatic(member)
             | Opcode::Invokespecial(member)
             | Opcode::Invokevirtual(member)
-                if math_call(member).is_none() && !is_object_init(member) =>
+                if math_call(member).is_none()
+                    && library::library_call(member).is_none()
+                    && !is_object_init(member) =>
             {
                 vec![member_key(member)]
             }
@@ -1979,7 +1986,9 @@ impl Emitter<'_> {
                     }
                     owner
                 }
-                Opcode::Invokestatic(member) if math_call(member).is_none() => {
+                Opcode::Invokestatic(member)
+                    if math_call(member).is_none() && library::library_call(member).is_none() =>
+                {
                     member.class_name.to_string()
                 }
                 _ => continue,
@@ -2793,6 +2802,12 @@ impl Emitter<'_> {
                             ),
                         };
                         stack.push(value);
+                    } else if let Some(call) = library::library_call(member) {
+                        let (parameters, _) = call.signature();
+                        let arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
+                        let value =
+                            self.library_call(&mut b, call, &arguments, status, candidate.result)?;
+                        stack.push(value);
                     } else {
                         ensure_initialized(
                             &mut b,
@@ -3334,6 +3349,10 @@ mod tests {
         assert_eq!(call("at", &[0, 0]), (0, i64::from(b'a')));
         assert_eq!(call("at", &[0, 9]).0, 8, "StringIndexOutOfBoundsException");
         assert_eq!(call("at", &[3, 0]).0, 2, "NullPointerException");
+        // `java.lang` calls: `Math.round` rounds half up and `clamp` rejects an empty range.
+        assert_eq!(call("roundD", &[2.5_f64.to_bits() as i64]), (0, 3));
+        assert_eq!(call("roundD", &[(-2.5_f64).to_bits() as i64]), (0, -2));
+        assert_eq!(call("clamp", &[5, 10, 1]).0, 9, "IllegalArgumentException");
     }
 
     #[test]
