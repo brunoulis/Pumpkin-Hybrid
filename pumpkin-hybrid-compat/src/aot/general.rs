@@ -11,7 +11,7 @@ use crate::Result;
 use cafebabe::{
     ClassFile, MethodAccessFlags, MethodInfo,
     bytecode::Opcode,
-    constant_pool::{LiteralConstant, Loadable, MemberRef},
+    constant_pool::{LiteralConstant, Loadable, MemberRef, ObjectArrayType},
     descriptors::{FieldType, ReturnDescriptor},
 };
 use cranelift_codegen::ir::{
@@ -227,32 +227,93 @@ struct Layout {
     fields: HashMap<String, (Kind, Narrow, i32)>,
 }
 
-/// Classes whose objects the frontend allocates in a per-call arena: they extend `Object`, run
-/// no `<clinit>`, have no subclass in the JAR and only primitive or plain-class instance fields.
-/// Without subclasses an object's class is the static one, so instance calls bind statically;
-/// and as entry points take and return primitives, every object dies when the call returns.
+/// Classes whose objects the frontend allocates in a per-call arena: they extend `Object` or
+/// another such class, run no `<clinit>` and have only primitive or plain-class instance fields.
+/// Every object starts with its class id, which virtual calls, `instanceof` and `checkcast`
+/// read; as entry points take and return primitives, every object dies when the call returns.
 #[derive(Default)]
 struct Plain {
     classes: HashMap<String, Layout>,
+    /// Class ids from 1, so a zeroed header is never a class.
+    ids: HashMap<String, i64>,
+    /// The superclass of each class whose superclass is plain too.
+    supers: HashMap<String, String>,
+    concrete: BTreeSet<String>,
+    /// Declared instance methods with a body, and which of them are private.
+    methods: BTreeSet<Key>,
+    private: BTreeSet<Key>,
+}
+
+/// An object's class id, before its fields.
+const OBJECT_HEADER: i32 = 8;
+
+impl Plain {
+    /// `class` and its plain superclasses, nearest first.
+    fn chain<'s>(&'s self, class: &'s str) -> impl Iterator<Item = &'s str> + 's {
+        std::iter::successors(Some(class), |class| {
+            self.supers.get(*class).map(String::as_str)
+        })
+    }
+
+    /// The method Java selects on an object of `class`, if a plain class declares it.
+    fn resolve(&self, class: &str, name: &str, descriptor: &str) -> Option<Key> {
+        self.chain(class)
+            .map(|owner| (owner.to_owned(), name.to_owned(), descriptor.to_owned()))
+            .find(|key| self.methods.contains(key))
+    }
+
+    /// Ids of `class` and its subclasses.
+    fn family(&self, class: &str) -> Vec<i64> {
+        self.ids
+            .iter()
+            .filter(|(other, _)| self.chain(other).any(|owner| owner == class))
+            .map(|(_, &id)| id)
+            .collect()
+    }
+
+    /// The methods an instance call can reach, with the class ids that select each one; one
+    /// target means a static call. `None` when some receiver class lacks a compiled body.
+    fn dispatch(&self, member: &MemberRef<'_>, virtual_call: bool) -> Option<Vec<(Vec<i64>, Key)>> {
+        let name = member.name_and_type.name.as_ref();
+        let descriptor = member.name_and_type.descriptor.as_ref();
+        let class = member.class_name.as_ref();
+        let declared = self.resolve(class, name, descriptor);
+        if !virtual_call
+            || declared
+                .as_ref()
+                .is_some_and(|key| self.private.contains(key))
+        {
+            return Some(vec![(Vec::new(), declared?)]);
+        }
+        let mut targets: BTreeMap<Key, Vec<i64>> = BTreeMap::new();
+        for receiver in self
+            .concrete
+            .iter()
+            .filter(|other| self.chain(other).any(|owner| owner == class))
+        {
+            let target = self.resolve(receiver, name, descriptor)?;
+            targets.entry(target).or_default().push(self.ids[receiver]);
+        }
+        if targets.is_empty() {
+            return None;
+        }
+        Some(targets.into_iter().map(|(key, ids)| (ids, key)).collect())
+    }
 }
 
 fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
     use cafebabe::{ClassAccessFlags, FieldAccessFlags};
-    let parents: BTreeSet<String> = parsed
+    let by_name: HashMap<String, &ClassFile<'_>> = parsed
         .iter()
-        .filter_map(|class| class.super_class.as_ref().map(ToString::to_string))
+        .map(|class| (class.this_class.to_string(), class))
         .collect();
     let mut names: BTreeSet<String> = parsed
         .iter()
         .filter(|class| {
-            class.super_class.as_deref() == Some("java/lang/Object")
-                && !class.access_flags.intersects(
-                    ClassAccessFlags::INTERFACE
-                        | ClassAccessFlags::ABSTRACT
-                        | ClassAccessFlags::ANNOTATION,
-                )
+            !class
+                .access_flags
+                .intersects(ClassAccessFlags::INTERFACE | ClassAccessFlags::ANNOTATION)
                 && !class.methods.iter().any(|method| method.name == "<clinit>")
-                && !parents.contains(&class.this_class.to_string())
         })
         .map(|class| class.this_class.to_string())
         .collect();
@@ -260,25 +321,28 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
         let before = names.len();
         let current = names.clone();
         names.retain(|name| {
-            let class = parsed
-                .iter()
-                .find(|class| *class.this_class == **name)
-                .expect("clase");
-            class
-                .fields
-                .iter()
-                .filter(|field| !field.access_flags.contains(FieldAccessFlags::STATIC))
-                .all(|field| match &field.descriptor.field_type {
-                    FieldType::Object(other) => current.contains(&other.to_string()),
-                    _ => true,
-                })
+            let class = by_name[name];
+            let parent = class
+                .super_class
+                .as_deref()
+                .is_some_and(|parent| parent == "java/lang/Object" || current.contains(parent));
+            parent
+                && class
+                    .fields
+                    .iter()
+                    .filter(|field| !field.access_flags.contains(FieldAccessFlags::STATIC))
+                    .all(|field| match &field.descriptor.field_type {
+                        FieldType::Object(other) => current.contains(&other.to_string()),
+                        _ => true,
+                    })
         });
         if names.len() == before {
             break;
         }
     }
     let mut plain = Plain::default();
-    for name in &names {
+    for (index, name) in names.iter().enumerate() {
+        let class = by_name[name];
         plain.classes.insert(
             name.clone(),
             Layout {
@@ -286,32 +350,75 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
                 fields: HashMap::new(),
             },
         );
-    }
-    for name in &names {
-        let class = parsed
-            .iter()
-            .find(|class| *class.this_class == **name)
-            .expect("clase");
-        let mut fields = HashMap::new();
-        let mut offset = 0;
-        for field in &class.fields {
-            if field.access_flags.contains(FieldAccessFlags::STATIC) {
+        plain.ids.insert(name.clone(), index as i64 + 1);
+        if let Some(parent) = class
+            .super_class
+            .as_deref()
+            .filter(|parent| names.contains(*parent))
+        {
+            plain.supers.insert(name.clone(), parent.to_owned());
+        }
+        if !class.access_flags.contains(ClassAccessFlags::ABSTRACT) {
+            plain.concrete.insert(name.clone());
+        }
+        for method in &class.methods {
+            if method.name.starts_with('<') && method.name != "<init>"
+                || method
+                    .access_flags
+                    .intersects(MethodAccessFlags::STATIC | MethodAccessFlags::ABSTRACT)
+            {
                 continue;
             }
-            let narrow = match (field.descriptor.dimensions, &field.descriptor.field_type) {
-                (0, FieldType::Boolean) => Narrow::Boolean,
-                (0, FieldType::Byte) => Narrow::Byte,
-                (0, FieldType::Char) => Narrow::Char,
-                (0, FieldType::Short) => Narrow::Short,
-                _ => Narrow::None,
-            };
-            let kind = kind_of(&field.descriptor, &plain).expect("campo de clase simple");
-            fields.insert(field.name.to_string(), (kind, narrow, offset));
-            offset += 8;
+            let key = (
+                name.clone(),
+                method.name.to_string(),
+                method.descriptor.to_string(),
+            );
+            if method.access_flags.contains(MethodAccessFlags::PRIVATE) {
+                plain.private.insert(key.clone());
+            }
+            plain.methods.insert(key);
         }
-        let layout = plain.classes.get_mut(name).expect("clase");
-        layout.size = offset.max(8);
-        layout.fields = fields;
+    }
+    // Layouts, superclasses first: inherited fields keep their offsets after the header.
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    while done.len() < names.len() {
+        for name in &names {
+            if done.contains(name)
+                || plain
+                    .supers
+                    .get(name)
+                    .is_some_and(|parent| !done.contains(parent))
+            {
+                continue;
+            }
+            let (mut fields, mut offset) = plain.supers.get(name).map_or_else(
+                || (HashMap::new(), OBJECT_HEADER),
+                |parent| {
+                    let layout = &plain.classes[parent];
+                    (layout.fields.clone(), layout.size)
+                },
+            );
+            for field in &by_name[name].fields {
+                if field.access_flags.contains(FieldAccessFlags::STATIC) {
+                    continue;
+                }
+                let narrow = match (field.descriptor.dimensions, &field.descriptor.field_type) {
+                    (0, FieldType::Boolean) => Narrow::Boolean,
+                    (0, FieldType::Byte) => Narrow::Byte,
+                    (0, FieldType::Char) => Narrow::Char,
+                    (0, FieldType::Short) => Narrow::Short,
+                    _ => Narrow::None,
+                };
+                let kind = kind_of(&field.descriptor, &plain).expect("campo de clase simple");
+                fields.insert(field.name.to_string(), (kind, narrow, offset));
+                offset += 8;
+            }
+            let layout = plain.classes.get_mut(name).expect("clase");
+            layout.size = offset;
+            layout.fields = fields;
+            done.insert(name.clone());
+        }
     }
     plain
 }
@@ -714,9 +821,16 @@ fn step(
                 .classes
                 .contains_key(member.class_name.as_ref()) =>
         {
-            let (parameters, returned) = signatures
-                .get(&member_key(member))
+            let targets = context
+                .plain
+                .dispatch(member, matches!(opcode, Opcode::Invokevirtual(_)))
+                .ok_or_else(|| "llamada de objeto que sale de las clases simples".to_owned())?;
+            let mut found = targets.iter().map(|(_, target)| signatures.get(target));
+            let (parameters, returned) = found
+                .next()
+                .flatten()
                 .cloned()
+                .filter(|_| found.all(|other| other.is_some()))
                 .ok_or_else(|| "llamada a un método de objeto no compilado".to_owned())?;
             for &kind in parameters.iter().rev() {
                 pop(stack, kind)?;
@@ -783,8 +897,20 @@ fn step(
         }
         Opcode::AconstNull | Opcode::Aload(_) => stack.push(Ref),
         Opcode::Astore(_) => pop(stack, Ref)?,
-        Opcode::New(name) if context.plain.classes.contains_key(&name.to_string()) => {
+        Opcode::New(name) if context.plain.concrete.contains(name.as_ref()) => {
             stack.push(Ref);
+        }
+        Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+            if context.plain.classes.contains_key(name.as_ref()) =>
+        {
+            pop(stack, Ref)?;
+            stack.push(Ref);
+        }
+        Opcode::Instanceof(ObjectArrayType::BinaryName(name))
+            if context.plain.classes.contains_key(name.as_ref()) =>
+        {
+            pop(stack, Ref)?;
+            stack.push(Int);
         }
         Opcode::Getfield(member) => {
             let &(kind, ..) = field_of(context.plain, member)
@@ -1047,23 +1173,30 @@ fn key(candidate: &Candidate<'_, '_>) -> Key {
     )
 }
 
-fn calls(candidate: &Candidate<'_, '_>) -> BTreeSet<Key> {
+fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
     candidate
         .code
         .iter()
-        .filter_map(|(_, opcode)| match opcode {
+        .flat_map(|(_, opcode)| match opcode {
+            Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
+                if !is_object_init(member)
+                    && plain.classes.contains_key(member.class_name.as_ref()) =>
+            {
+                plain
+                    .dispatch(member, matches!(opcode, Opcode::Invokevirtual(_)))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(_, target)| target)
+                    .collect()
+            }
             Opcode::Invokestatic(member)
             | Opcode::Invokespecial(member)
             | Opcode::Invokevirtual(member)
                 if math_call(member).is_none() && !is_object_init(member) =>
             {
-                Some((
-                    member.class_name.to_string(),
-                    member.name_and_type.name.to_string(),
-                    member.name_and_type.descriptor.to_string(),
-                ))
+                vec![member_key(member)]
             }
-            _ => None,
+            _ => Vec::new(),
         })
         .collect()
 }
@@ -1085,7 +1218,7 @@ fn select<'a, 'bytes>(
     // Recursion: drop every method on a call cycle.
     let graph: BTreeMap<Key, BTreeSet<Key>> = alive
         .iter()
-        .map(|(key, candidate)| (key.clone(), calls(candidate)))
+        .map(|(key, candidate)| (key.clone(), calls(candidate, plain)))
         .collect();
     let reaches_itself = |start: &Key| {
         let mut seen = BTreeSet::new();
@@ -1175,6 +1308,7 @@ const ARRAY_INDEX: i64 = 5;
 /// A class whose `<clinit>` failed: Java's `ExceptionInInitializerError`, then
 /// `NoClassDefFoundError` on later uses.
 const INITIALIZATION_ERROR: i64 = 6;
+const CLASS_CAST: i64 = 7;
 /// The permanent arena `<clinit>` allocates in, which lives as long as the module.
 const PERMANENT_BYTES: i64 = 16 << 20;
 
@@ -1437,7 +1571,7 @@ impl Emitter<'_> {
             }
         }
         let mut references = HashMap::new();
-        for callee in calls(candidate) {
+        for callee in calls(candidate, plain) {
             let (callee_id, ..) = ids[&callee];
             references.insert(
                 callee,
@@ -1849,7 +1983,46 @@ impl Emitter<'_> {
                 Opcode::New(name) => {
                     let size = i64::from(plain.classes[&name.to_string()].size);
                     let size = b.ins().iconst(types::I64, size);
-                    stack.push(allocate(&mut b, arena, status, candidate.result, size));
+                    let object = allocate(&mut b, arena, status, candidate.result, size);
+                    let id = b.ins().iconst(types::I64, plain.ids[name.as_ref()]);
+                    b.ins().store(MemFlagsData::new(), id, object, 0);
+                    stack.push(object);
+                }
+                Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+                | Opcode::Instanceof(ObjectArrayType::BinaryName(name)) => {
+                    let object = pop(&mut stack)?;
+                    let is_cast = matches!(opcode, Opcode::Checkcast(_));
+                    let present = b.create_block();
+                    let done = b.create_block();
+                    b.append_block_param(done, if is_cast { types::I64 } else { types::I32 });
+                    let null_result = if is_cast {
+                        object
+                    } else {
+                        b.ins().iconst(types::I32, 0)
+                    };
+                    b.ins()
+                        .brif(object, present, &[], done, &[null_result.into()]);
+                    b.switch_to_block(present);
+                    let id = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
+                    let mut member = b.ins().iconst(types::I8, 0);
+                    for class in plain.family(name) {
+                        let same = b.ins().icmp_imm_s(IntCC::Equal, id, class);
+                        member = b.ins().bor(member, same);
+                    }
+                    if is_cast {
+                        let ok = b.create_block();
+                        let fail = b.create_block();
+                        b.ins().brif(member, ok, &[], fail, &[]);
+                        b.switch_to_block(fail);
+                        throw(&mut b, status, candidate.result, CLASS_CAST);
+                        b.switch_to_block(ok);
+                        b.ins().jump(done, &[object.into()]);
+                    } else {
+                        let value = b.ins().uextend(types::I32, member);
+                        b.ins().jump(done, &[value.into()]);
+                    }
+                    b.switch_to_block(done);
+                    stack.push(b.block_params(done)[0]);
                 }
                 Opcode::Newarray(_) | Opcode::Anewarray(_) => {
                     use cafebabe::bytecode::PrimitiveArrayType as Primitive;
@@ -2015,14 +2188,50 @@ impl Emitter<'_> {
                     pop(&mut stack)?;
                 }
                 Opcode::Invokespecial(member) | Opcode::Invokevirtual(member) => {
-                    let callee = member_key(member);
-                    let (_, parameters, returned) = &ids[&callee];
+                    let targets = plain
+                        .dispatch(member, matches!(opcode, Opcode::Invokevirtual(_)))
+                        .ok_or("despacho")?;
+                    let (_, parameters, returned) = &ids[&targets[0].1];
                     let returned = *returned;
                     let mut arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
                     null_check(&mut b, status, candidate.result, arguments[0]);
                     arguments.extend([status, arena]);
-                    let call = b.ins().call(references[&callee], &arguments);
-                    let value = b.inst_results(call).first().copied();
+                    let value = if let [(_, callee)] = targets.as_slice() {
+                        let call = b.ins().call(references[callee], &arguments);
+                        b.inst_results(call).first().copied()
+                    } else {
+                        // Virtual dispatch on the receiver's class id.
+                        let joined = b.create_block();
+                        if returned != Kind::Void {
+                            b.append_block_param(joined, returned.ty());
+                        }
+                        let id = b
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), arguments[0], 0);
+                        let mut switch = cranelift_frontend::Switch::new();
+                        let mut blocks = Vec::new();
+                        for (classes, callee) in &targets {
+                            let block = b.create_block();
+                            for &class in classes {
+                                switch.set_entry(class as u128, block);
+                            }
+                            blocks.push((block, callee));
+                        }
+                        // Every receiver's id has an entry; the default is never taken.
+                        switch.emit(&mut b, id, blocks[0].0);
+                        for (block, callee) in blocks {
+                            b.switch_to_block(block);
+                            let call = b.ins().call(references[callee], &arguments);
+                            let results: Vec<_> = b
+                                .inst_results(call)
+                                .iter()
+                                .map(|&value| value.into())
+                                .collect();
+                            b.ins().jump(joined, &results);
+                        }
+                        b.switch_to_block(joined);
+                        b.block_params(joined).first().copied()
+                    };
                     let thrown = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
                     let propagate = b.create_block();
                     let continue_block = b.create_block();
@@ -2609,6 +2818,11 @@ mod tests {
         assert_eq!(call("square", &[18]), (0, 4 + 25 + 11));
         assert_eq!(call("broken", &[1]).0, 6, "ExceptionInInitializerError");
         assert_eq!(call("broken", &[1]).0, 6, "NoClassDefFoundError");
+        // Square overrides through super calls; Tri is not a Rect.
+        assert_eq!(call("shapes", &[1]), (0, 1000 + 4 + 7));
+        assert_eq!(call("kinds", &[1]), (0, 1 + 2 + 8));
+        assert_eq!(call("kinds", &[2]), (0, 4 + 8));
+        assert_eq!(call("width", &[2]).0, 7, "ClassCastException");
     }
 
     #[test]

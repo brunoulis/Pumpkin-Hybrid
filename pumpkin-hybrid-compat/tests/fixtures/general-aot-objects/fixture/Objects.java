@@ -46,6 +46,33 @@ final class Broken {
     static final int VALUE = 7 / (Table.calls - Table.calls);
 }
 
+abstract class Shape {
+    int scale;
+    Shape(int scale) { this.scale = scale; }
+    abstract long area();
+    long weight() { return area() * 3 + scale; }
+    private int secret() { return scale * 7; }
+    int reveal() { return secret(); }
+}
+
+class Rect extends Shape {
+    int w, h;
+    Rect(int scale, int w, int h) { super(scale); this.w = w; this.h = h; }
+    long area() { return (long) w * h * scale; }
+}
+
+final class Square extends Rect {
+    Square(int scale, int side) { super(scale, side, side); }
+    @Override long area() { return super.area() + 1; }
+    @Override long weight() { return super.weight() - w; }
+}
+
+final class Tri extends Shape {
+    int base, height;
+    Tri(int scale, int base, int height) { super(scale); this.base = base; this.height = height; }
+    long area() { return (long) base * height * scale / 2; }
+}
+
 public final class Objects {
     public static int dot(int a, int b, int c, int d) {
         return new Point(a, b).dot(new Point(c, d));
@@ -178,5 +205,39 @@ public final class Objects {
     /** Its class initializer always divides by zero. */
     public static int broken(int n) {
         return Broken.VALUE + n;
+    }
+
+    private static Shape pick(int n) {
+        switch (n & 3) {
+            case 0: return new Rect(n & 7, n >> 3 & 15, n >> 7 & 15);
+            case 1: return new Square(n & 7, n >> 3 & 31);
+            case 2: return new Tri(n & 7, n >> 3 & 15, n >> 7 & 15);
+            default: return null;
+        }
+    }
+
+    public static long shapes(int n) {
+        Shape s = pick(n);
+        return s.area() * 1000 + s.weight() + s.reveal();
+    }
+
+    public static int kinds(int n) {
+        Shape s = pick(n);
+        return (s instanceof Rect ? 1 : 0) + (s instanceof Square ? 2 : 0) + (s instanceof Tri ? 4 : 0)
+            + (s instanceof Shape ? 8 : 0);
+    }
+
+    /** Throws ClassCastException for triangles. */
+    public static int width(int n) {
+        Shape s = pick(n);
+        return ((Rect) s).w + s.scale;
+    }
+
+    public static long total(int n) {
+        Shape[] all = new Shape[3];
+        for (int i = 0; i < all.length; i++) all[i] = pick(n + i);
+        long sum = 0;
+        for (Shape s : all) if (s != null) sum += s.weight();
+        return sum;
     }
 }

@@ -322,6 +322,7 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
             2 => "exc:NullPointerException".to_owned(),
             4 => "exc:NegativeArraySizeException".to_owned(),
             5 => "exc:ArrayIndexOutOfBoundsException".to_owned(),
+            7 => "exc:ClassCastException".to_owned(),
             // The call's objects outgrew the arena: not a Java outcome.
             _ => "skip".to_owned(),
         };

@@ -62,6 +62,8 @@ public class Oracle {
                     return "exc:NegativeArraySizeException";
                 } catch (ArrayIndexOutOfBoundsException e) {
                     return "exc:ArrayIndexOutOfBoundsException";
+                } catch (ClassCastException e) {
+                    return "exc:ClassCastException";
                 } catch (Throwable e) {
                     throw new RuntimeException(e);
                 }

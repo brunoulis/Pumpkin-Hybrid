@@ -127,7 +127,7 @@ Resultados de una ejecución:
 
 #### Objetos de clases simples
 
-El frontend también compila objetos de las clases simples del JAR. Una clase simple extiende `Object`, no tiene `<clinit>` ni subclases en el JAR, y solo tiene campos de instancia primitivos o de otras clases simples. Admite:
+El frontend también compila objetos de las clases simples del JAR. Una clase simple extiende `Object` u otra clase simple, puede ser abstracta, no tiene `<clinit>` y solo tiene campos de instancia primitivos o de otras clases simples. Admite:
 
 - `new`, constructores, métodos de instancia y estáticos con estos objetos;
 - `getfield`/`putfield`, que estrecha `byte`, `char`, `short` y `boolean` como la JVM;
@@ -142,7 +142,7 @@ También hay arrays de primitivos, de clases simples y de arrays de ellos: `newa
 
 `bastore` guarda solo el bit bajo en un array `boolean`.
 
-Como esas clases no tienen subclases, la clase de un objeto es la estática y las llamadas de instancia se enlazan sin despacho dinámico. Los puntos de entrada reciben y devuelven primitivos, y solo `<clinit>` guarda objetos en campos estáticos (ver abajo). Así ningún objeto del área de una llamada sobrevive a ella: cada llamada exportada reserva un área de 1 MiB con `calloc`, la usa por desplazamiento y la libera al volver. Una referencia nula en un acceso o una llamada da el estado 2 (`NullPointerException`). Si los objetos de una llamada no caben en el área, el estado 3 marca el caso como fuera del frontend.
+Cada objeto empieza con 8 bytes con el identificador de su clase, y los campos heredados conservan el desplazamiento de la superclase. `invokevirtual` busca, para cada clase concreta que puede recibir la llamada, el método que Java elegiría, subiendo por las superclases. Si todas eligen el mismo método, o el método es privado, la llamada es directa. Si no, un `switch` sobre el identificador elige el método. `invokespecial` (constructores, `super.m()`) se resuelve desde la clase nombrada, sin despacho. `instanceof` y `checkcast` comparan el identificador con los de la clase y sus subclases; un `checkcast` fallido da el estado 7 (`ClassCastException`). Los puntos de entrada reciben y devuelven primitivos, y solo `<clinit>` guarda objetos en campos estáticos (ver abajo). Así ningún objeto del área de una llamada sobrevive a ella: cada llamada exportada reserva un área de 1 MiB con `calloc`, la usa por desplazamiento y la libera al volver. Una referencia nula en un acceso o una llamada da el estado 2 (`NullPointerException`). Si los objetos de una llamada no caben en el área, el estado 3 marca el caso como fuera del frontend.
 
 `tests/fixtures/general-aot-objects` reúne puntos, una lista enlazada, campos estrechados, comparación de referencias, un acceso nulo y una lista mayor que el área. Ahora incluye también arrays de cada tipo, matrices, arrays de objetos y sus excepciones. Compilado con `javac --release 25`, sus 15 métodos coinciden con la JVM en los 702 casos comparados, 110 de ellos excepciones; 20 casos se descartan por no caber en el área. La prueba `runs_plain_objects_in_the_call_arena_like_java`, con `PUMPKIN_AOT_OBJECTS_JAR`, lo comprueba enlazado. En Minecraft el resultado no cambia (353 compilados y 307 iguales), porque sus clases con objetos tienen superclases o `<clinit>`.
 
@@ -154,7 +154,7 @@ Cada clase con un `<clinit>` en su cadena tiene un inicializador con un indicado
 
 Los objetos que crea `<clinit>` van a un área permanente de 16 MiB, reservada con `calloc` en la primera inicialización y nunca liberada, igual que la vida de una clase cargada. Fuera de `<clinit>` no se puede guardar una referencia en un campo estático, así que el área permanente nunca apunta al área de una llamada.
 
-El fixture añade una superclase con una tabla de cuadrados, una subclase con un objeto constante, un contador mutable y una clase cuyo `<clinit>` divide por cero. Sus 18 métodos coinciden con la JVM en los 792 casos ejecutados por ambos. El método con el inicializador roto queda fuera en ambos lados. En Minecraft entran cuatro métodos más (311 iguales en 14 889 casos). La mayoría de sus campos estáticos (767 rechazos) guardan referencias a clases que no son simples (`Logger`, códecs, registros).
+El fixture añade una superclase con una tabla de cuadrados, una subclase con un objeto constante, un contador mutable y una clase cuyo `<clinit>` divide por cero. Sus 18 métodos coinciden con la JVM en los 792 casos ejecutados por ambos. Con una jerarquía abstracta de figuras (sobrescrituras, `super`, un método privado, `instanceof` y un `checkcast` que falla), los 21 métodos coinciden en 983 casos, incluidas 7 `ClassCastException`. El método con el inicializador roto queda fuera en ambos lados. En Minecraft entran cuatro métodos más (311 iguales en 14 889 casos). La mayoría de sus campos estáticos (767 rechazos) guardan referencias a clases que no son simples (`Logger`, códecs, registros).
 
 Los métodos que la JVM no ejecutó no inicializaron su clase fuera del juego o pasaron de 2 s con algún caso. En Minecraft quedan fuera sobre todo las llamadas a clases con inicializador o de fuera del JAR (104), `getstatic` (44) y las llamadas a métodos no compilados (28). La prueba `compiles_and_runs_minecraft_math_like_java`, con `PUMPKIN_AOT_MC_JAR`, enlaza el módulo y comprueba `Mth` (incluida la excepción de `floorDiv` por cero).
 
