@@ -1,0 +1,163 @@
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1335,6 +1335,45 @@ async fn datapack_location_attributes_follow_their_requirements() {
+     assert!((pig - base).abs() < 1.0e-6, "{pig}");
+ }
+
++#[tokio::test]
++async fn environment_attribute_checks_read_the_dimension() {
++    let folder = tempfile::tempdir().unwrap();
++    let world = world(&folder);
++    let check = |attribute: &str, value: serde_json::Value| {
++        let condition = pumpkin_util::loot_table::parser::parse_condition(&serde_json::json!({
++            "type": "minecraft:environment_attribute_check", "attribute": attribute, "value": value
++        }))?;
++        let params = LootContextParameters {
++            world: Some(&world),
++            position: Some(Vector3::default()),
++            ..Default::default()
++        };
++        Some(test_dynamic_loot_condition(&condition, &params))
++    };
++    let clouds = world.dimension.cloud_color.is_some();
++    assert_eq!(
++        check("minecraft:visual/cloud_color", serde_json::json!(0)),
++        Some(!clouds)
++    );
++    let fast_lava = world.dimension.fast_lava;
++    assert_eq!(
++        check("minecraft:gameplay/fast_lava", serde_json::json!(fast_lava)),
++        Some(true)
++    );
++    assert_eq!(
++        check(
++            "minecraft:gameplay/fast_lava",
++            serde_json::json!(!fast_lava)
++        ),
++        Some(false)
++    );
++    // Other colors are outside the contract.
++    assert_eq!(
++        check("minecraft:visual/cloud_color", serde_json::json!(-1)),
++        None
++    );
++}
++
+ #[tokio::test]
+ async fn entity_scores_conditions_read_the_world_scoreboard() {
+     use crate::world::scoreboard::{NoTarget, ScoreboardObjective};
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -45,6 +45,43 @@ pub struct LootContextParameters<'a> {
+     pub enchantment_active: Option<bool>,
+ }
+
++/// Vanilla `EnvironmentAttributeCheck`: the attribute at the origin, or for the dimension
++/// without one, equals the value. The parser only lets boolean attributes and a transparent
++/// cloud color through.
++fn environment_attribute_matches(
++    attribute: &str,
++    value: &serde_json::Value,
++    params: &LootContextParameters<'_>,
++) -> bool {
++    use pumpkin_data::environment_attribute::{EnvironmentAttribute, EnvironmentAttributeType};
++    let (Some(world), Some(attribute)) = (params.world, EnvironmentAttribute::from_name(attribute))
++    else {
++        return false;
++    };
++    if attribute == EnvironmentAttribute::VisualCloudColor {
++        // Day and weather layers only multiply or blend to gray keeping alpha, so the color is
++        // transparent exactly when the dimension sets none (the default is 0).
++        // shortcut: biome cloud colors are not read; read them when the engine keeps biome colors.
++        return world.dimension.cloud_color.is_none();
++    }
++    let (EnvironmentAttributeType::Boolean, Some(expected)) =
++        (attribute.attribute_type(), value.as_bool())
++    else {
++        return false;
++    };
++    let attributes = world.environment_attributes();
++    let actual = params.position.map_or_else(
++        || attributes.get_dimension_value_bool(attribute),
++        |position| {
++            attributes.get_value_bool(
++                attribute,
++                &pumpkin_util::math::position::BlockPos::floored_v(position),
++            )
++        },
++    );
++    actual == expected
++}
++
+ fn enchantment_level_chance(
+     base: f32,
+     per_level_above_first: f32,
+@@ -176,6 +213,9 @@ fn check_dynamic_condition(
+         DynamicLootCondition::EntityProperties { target, predicate } => {
+             predicates::matches_entity(*target, predicate, params)
+         }
++        DynamicLootCondition::EnvironmentAttributeCheck { attribute, value } => {
++            environment_attribute_matches(attribute, value, params)
++        }
+         DynamicLootCondition::EntityScores { target, scores } => predicates::matches_scores(
+             *target,
+             scores
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -491,6 +491,22 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+             }
+             "entity_properties" => Self::entity_properties(value)?,
+             "entity_scores" => Self::entity_scores(value)?,
++            "environment_attribute_check" => {
++                let attribute = value.get("attribute")?.as_str()?;
++                let expected = value.get("value")?;
++                // shortcut: only boolean attributes and a transparent cloud color are compared;
++                // other colors need the timeline and weather blending ported.
++                let cloud_transparent = attribute.strip_prefix("minecraft:").unwrap_or(attribute)
++                    == "visual/cloud_color"
++                    && (expected.as_i64() == Some(0) || expected.as_str() == Some("#00000000"));
++                if !expected.is_boolean() && !cloud_transparent {
++                    return None;
++                }
++                Condition::EnvironmentAttributeCheck {
++                    attribute: attribute.to_owned(),
++                    value: expected.clone(),
++                }
++            }
+             "damage_source_properties" => Self::damage_source_properties(value),
+             "location_check" => self.location_check(value)?,
+             "match_block" | "block_state_property" => {
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -293,6 +293,12 @@ pub enum DynamicLootCondition {
+         target: LootEntityTarget,
+         scores: Vec<(String, Option<i32>, Option<i32>)>,
+     },
++    /// Vanilla `environment_attribute_check`: a boolean attribute, or a transparent
++    /// `visual/cloud_color`, at the context origin.
++    EnvironmentAttributeCheck {
++        attribute: String,
++        value: serde_json::Value,
++    },
+     MatchBlock(serde_json::Value),
+     LocationCheck {
+         offset: [i32; 3],
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -185,8 +185,9 @@ impl Generator {
+                 let predicate = self.predicate(predicate);
+                 quote! { LootCondition::EntityProperties { target: #target, predicate: #predicate } }
+             }
+-            DynamicLootCondition::EntityScores { .. } => {
+-                unreachable!("vanilla loot tables have no entity_scores conditions")
++            DynamicLootCondition::EntityScores { .. }
++            | DynamicLootCondition::EnvironmentAttributeCheck { .. } => {
++                unreachable!("vanilla loot tables have no entity_scores or environment checks")
+             }
+             DynamicLootCondition::LocationCheck { offset, predicate } => {
+                 let predicate = self.predicate(predicate);
