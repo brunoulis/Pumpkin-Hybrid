@@ -1,0 +1,405 @@
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -216,8 +216,28 @@ struct Stack {
+     patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
+ }
+
++/// Runs an item modifier's functions on a stack, as `/item modify` does; `None` when the stack
++/// ends up empty.
++pub(crate) fn apply_item_functions(
++    params: &LootContextParameters<'_>,
++    stack: ItemStack,
++    functions: &[DynamicLootFunction],
++) -> Option<ItemStack> {
++    let mut rng = Xoroshiro::from_seed(rand::random());
++    apply_trade_functions(
++        &mut rng,
++        &LootContextParameters {
++            additional_trade_cost_allowed: false,
++            ..params.clone()
++        },
++        stack,
++        functions,
++    )
++    .map(|(stack, _)| stack)
++}
++
+ /// Runs a villager trade's `given_item_modifier` like vanilla `VillagerTrade.getOffer`: the
+-/// functions on the trade set's random, with the additional cost component allowed. `None` when
++/// functions on the trade set's random; trades set `additional_trade_cost_allowed`. `None` when
+ /// the stack ends up empty; otherwise the stack and its `ADDITIONAL_TRADE_COST`.
+ pub(crate) fn apply_trade_functions(
+     rng: &mut Xoroshiro,
+@@ -225,12 +245,8 @@ pub(crate) fn apply_trade_functions(
+     stack: ItemStack,
+     functions: &[DynamicLootFunction],
+ ) -> Option<(ItemStack, i32)> {
+-    let params = LootContextParameters {
+-        additional_trade_cost_allowed: true,
+-        ..params.clone()
+-    };
+     let mut generator = Generator {
+-        params: &params,
++        params,
+         rng: std::mem::replace(rng, Xoroshiro::from_seed(0)),
+         visited: HashSet::new(),
+         has_silk_touch: false,
+@@ -909,20 +925,89 @@ impl Generator<'_, '_> {
+                     }
+                     LootFunctionKind::Filtered {
+                         item_filter,
+-                        discard_on_pass,
+-                        discard_on_fail,
++                        on_pass,
++                        on_fail,
+                     } => {
+-                        if stack.count > 0 {
+-                            let mut item = ItemStack::new(1, stack.item);
+-                            item.patch.clone_from(&stack.patch);
+-                            item.item_count = stack.count.clamp(1, 99) as u8;
+-                            let passes = super::predicates::item_matches(&item, item_filter);
+-                            if (passes && *discard_on_pass) || (!passes && *discard_on_fail) {
+-                                stack.count = 0;
++                        if stack.count <= 0 {
++                            continue;
++                        }
++                        let mut item = ItemStack::new(1, stack.item);
++                        item.patch.clone_from(&stack.patch);
++                        item.item_count = stack.count.clamp(1, 99) as u8;
++                        let passes = super::predicates::item_matches(&item, item_filter);
++                        let branch = if passes { on_pass } else { on_fail };
++                        if let Some(functions) = branch
++                            .as_ref()
++                            .and_then(pumpkin_util::loot_table::parser::parse_item_functions)
++                        {
++                            let mut output = Vec::new();
++                            let current = std::mem::replace(
++                                &mut stack,
++                                Stack {
++                                    item: &Item::AIR,
++                                    count: 0,
++                                    patch: Vec::new(),
++                                },
++                            );
++                            self.emit(current, &[Functions::Dynamic(&functions)], &mut output);
++                            if let Some(result) = output.into_iter().next() {
++                                stack = result;
+                             }
+                         }
+                     }
++                    LootFunctionKind::SetAttributes { modifiers, replace } => {
++                        // Vanilla `SetAttributesFunction`: each amount from its number provider.
++                        let list: Vec<serde_json::Value> = modifiers
++                            .iter()
++                            .map(|modifier| {
++                                serde_json::json!({
++                                    "type": modifier.attribute,
++                                    "id": modifier.id,
++                                    "amount": f64::from(self.number_float(modifier.amount)),
++                                    "operation": modifier.operation,
++                                    "slot": modifier.slot,
++                                })
++                            })
++                            .collect();
++                        let edit = if *replace {
++                            pumpkin_util::loot_table::LootComponentEdit::Set(
++                                "minecraft:attribute_modifiers".into(),
++                                Some(serde_json::Value::Array(list)),
++                            )
++                        } else {
++                            pumpkin_util::loot_table::LootComponentEdit::Append(
++                                "minecraft:attribute_modifiers".into(),
++                                serde_json::Value::Array(list),
++                            )
++                        };
++                        super::item_modifier::apply_component_edit(
++                            stack.item,
++                            &mut stack.patch,
++                            &edit,
++                        );
++                    }
+                     LootFunctionKind::Discard => stack.count = 0,
++                    LootFunctionKind::ToggleTooltips(toggles) => {
++                        use pumpkin_data::data_component_impl::TooltipDisplayImpl;
++                        let mut template = ItemStack::new(1, stack.item);
++                        template.patch = std::mem::take(&mut stack.patch);
++                        let mut display = template
++                            .get_data_component::<TooltipDisplayImpl>()
++                            .cloned()
++                            .unwrap_or_default();
++                        let hidden = display.hidden_components.to_mut();
++                        for (name, shown) in toggles.iter() {
++                            let Some(component) = DataComponent::try_from_name(name) else {
++                                continue;
++                            };
++                            hidden.retain(|existing| *existing != component);
++                            if !*shown {
++                                hidden.push(component);
++                            }
++                        }
++                        template.set_data_component(display);
++                        stack.patch = template.patch;
++                    }
+                     LootFunctionKind::SetDamage { damage, add } => {
+                         self.set_damage(&mut stack, *damage, *add);
+                     }
+diff --git a/crates/pumpkin-core/src/world/loot/item_modifier.rs b/crates/pumpkin-core/src/world/loot/item_modifier.rs
+--- a/crates/pumpkin-core/src/world/loot/item_modifier.rs
++++ b/crates/pumpkin-core/src/world/loot/item_modifier.rs
+@@ -53,36 +53,52 @@ pub struct ItemModifier {
+     /// `SetItemCountFunction`: the new count, added to the current one when `add` is set.
+     count: Option<(i32, bool)>,
+     condition: Option<Condition>,
++    /// Any other item modifier the loot parser understands (`sequence`, `filtered`,
++    /// `set_attributes`…), run with the loot functions.
++    functions: Option<Vec<pumpkin_util::loot_table::DynamicLootFunction>>,
+ }
+
+ impl ItemModifier {
+     pub fn compile(definition: Value) -> Result<Self, String> {
+-        let (components, condition) =
+-            match serde_json::from_value(definition).map_err(|error| error.to_string())? {
+-                Definition::SetComponents {
+-                    components,
+-                    condition,
+-                } => (components, condition),
+-                Definition::SetCount {
+-                    count,
+-                    add,
+-                    condition,
+-                } => {
+-                    if let Some(condition) = &condition {
+-                        condition.validate()?;
+-                    }
+-                    // shortcut: only a constant count, until a datapack needs a number provider.
+-                    let count = count
+-                        .as_i64()
+-                        .and_then(|count| i32::try_from(count).ok())
+-                        .ok_or("set_count requires a constant integer count")?;
+-                    return Ok(Self {
++        let typed = match serde_json::from_value::<Definition>(definition.clone()) {
++            Ok(typed) => typed,
++            Err(error) => {
++                return pumpkin_util::loot_table::parser::parse_item_functions(&definition)
++                    .map(|functions| Self {
+                         components: Vec::new(),
+-                        count: Some((count, add)),
+-                        condition,
+-                    });
++                        count: None,
++                        condition: None,
++                        functions: Some(functions),
++                    })
++                    .ok_or_else(|| error.to_string());
++            }
++        };
++        let (components, condition) = match typed {
++            Definition::SetComponents {
++                components,
++                condition,
++            } => (components, condition),
++            Definition::SetCount {
++                count,
++                add,
++                condition,
++            } => {
++                if let Some(condition) = &condition {
++                    condition.validate()?;
+                 }
+-            };
++                // shortcut: only a constant count, until a datapack needs a number provider.
++                let count = count
++                    .as_i64()
++                    .and_then(|count| i32::try_from(count).ok())
++                    .ok_or("set_count requires a constant integer count")?;
++                return Ok(Self {
++                    components: Vec::new(),
++                    count: Some((count, add)),
++                    condition,
++                    functions: None,
++                });
++            }
++        };
+         if let Some(condition) = &condition {
+             condition.validate()?;
+         }
+@@ -128,10 +144,21 @@ impl ItemModifier {
+             components: patch,
+             count: None,
+             condition,
++            functions: None,
+         })
+     }
+
+     pub fn apply(&self, stack: &mut ItemStack, context: &LootContextParameters<'_>) -> bool {
++        if let Some(functions) = &self.functions {
++            if stack.is_empty() {
++                return false;
++            }
++            let before = stack.clone();
++            // `ItemCommands.applyModifier` keeps an emptied stack empty.
++            *stack = super::generation::apply_item_functions(context, before.clone(), functions)
++                .unwrap_or_else(|| ItemStack::EMPTY.clone());
++            return !stack.are_equal(&before) || stack.item_count != before.item_count;
++        }
+         if stack.is_empty() || !self.condition.as_ref().is_none_or(|c| c.matches(context)) {
+             return false;
+         }
+@@ -345,6 +372,39 @@ mod tests {
+     };
+     use serde_json::json;
+
++    #[test]
++    fn runs_other_item_modifiers_with_the_loot_functions() {
++        use pumpkin_data::data_component_impl::AttributeModifiersImpl;
++        let modifier = ItemModifier::compile(json!({"type": "minecraft:sequence", "functions": [
++            {"type": "minecraft:set_attributes", "modifiers": [{"attribute": "minecraft:armor",
++                "id": "example:a", "amount": 2, "operation": "add_value", "slot": "head"}]},
++            {"type": "minecraft:filtered", "item_filter": {"items": "minecraft:stick"},
++                "on_pass": {"type": "minecraft:set_count", "count": 3},
++                "on_fail": {"type": "minecraft:discard"}},
++            {"type": "minecraft:toggle_tooltips", "toggles": {"minecraft:attribute_modifiers": false}}
++        ]}))
++        .unwrap();
++        let mut stick = ItemStack::new(1, &Item::STICK);
++        assert!(modifier.apply(&mut stick, &LootContextParameters::default()));
++        assert_eq!(stick.item_count, 3);
++        let modifiers = stick
++            .get_data_component::<AttributeModifiersImpl>()
++            .unwrap();
++        assert_eq!(modifiers.attribute_modifiers.len(), 1);
++        assert!((modifiers.attribute_modifiers[0].amount - 2.0).abs() < 1e-9);
++        let display = stick
++            .get_data_component::<pumpkin_data::data_component_impl::TooltipDisplayImpl>()
++            .unwrap();
++        assert_eq!(
++            display.hidden_components.as_ref(),
++            [pumpkin_data::data_component::DataComponent::AttributeModifiers]
++        );
++        // `filtered` sends a stack that fails its predicate down `on_fail`.
++        let mut stone = ItemStack::new(1, &Item::STONE);
++        assert!(modifier.apply(&mut stone, &LootContextParameters::default()));
++        assert!(stone.is_empty());
++    }
++
+     #[test]
+     fn applies_components_without_changing_other_data() {
+         let modifier = ItemModifier::compile(json!({
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -804,19 +804,52 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                 }
+                 "explosion_decay" => LootFunctionKind::ExplosionDecay,
+                 "discard" => LootFunctionKind::Discard,
++                "toggle_tooltips" => LootFunctionKind::ToggleTooltips(
++                    function
++                        .get("toggles")?
++                        .as_object()?
++                        .iter()
++                        .map(|(component, shown)| {
++                            Some((std::borrow::Cow::Owned(component.clone()), shown.as_bool()?))
++                        })
++                        .collect::<Option<Vec<_>>>()?
++                        .into(),
++                ),
+                 "filtered" => {
+-                    // shortcut: only `discard` branches; other nested functions are rejected.
+-                    let discards = |key: &str| match function.get(key) {
+-                        None => Some(false),
+-                        Some(branch) => (many(branch).len() == 1
+-                            && kind(&many(branch)[0]) == "discard"
+-                            && many(branch)[0].get("conditions").is_none())
+-                        .then_some(true),
++                    let branch = |key: &str| match function.get(key) {
++                        None => Some(None),
++                        Some(branch) => parse_item_functions(branch).map(|_| Some(branch.clone())),
+                     };
+                     LootFunctionKind::Filtered {
+                         item_filter: function.get("item_filter")?.clone(),
+-                        discard_on_pass: discards("on_pass")?,
+-                        discard_on_fail: discards("on_fail")?,
++                        on_pass: branch("on_pass")?,
++                        on_fail: branch("on_fail")?,
++                    }
++                }
++                "set_attributes" => {
++                    let modifiers = function
++                        .get("modifiers")?
++                        .as_array()?
++                        .iter()
++                        .map(|modifier| {
++                            let text = |key: &str| {
++                                modifier
++                                    .get(key)
++                                    .and_then(Value::as_str)
++                                    .map(|value| std::borrow::Cow::Owned(value.to_owned()))
++                            };
++                            Some(super::LootAttributeModifier {
++                                attribute: text("attribute")?,
++                                id: text("id")?,
++                                amount: provider(modifier.get("amount")?)?,
++                                operation: text("operation")?,
++                                slot: text("slot").unwrap_or(std::borrow::Cow::Borrowed("any")),
++                            })
++                        })
++                        .collect::<Option<Vec<_>>>()?;
++                    LootFunctionKind::SetAttributes {
++                        modifiers: modifiers.into(),
++                        replace: function.get("replace").map_or(Some(true), Value::as_bool)?,
+                     }
+                 }
+                 "enchant_randomly" => {
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -194,15 +194,32 @@ pub enum LootFunctionKind {
+         options: Option<LootEnchantmentOptions>,
+         only_compatible: bool,
+     },
+-    /// Vanilla `filtered` whose branches are `discard`: an item predicate and whether a stack
+-    /// that passes or fails it is discarded.
++    /// Vanilla `filtered`: an item predicate and the functions run on a stack that passes or
++    /// fails it, kept as JSON and parsed when they run.
+     Filtered {
+         item_filter: serde_json::Value,
+-        discard_on_pass: bool,
+-        discard_on_fail: bool,
++        on_pass: Option<serde_json::Value>,
++        on_fail: Option<serde_json::Value>,
++    },
++    /// Vanilla `set_attributes`: attribute modifiers added to, or replacing, the item's.
++    SetAttributes {
++        modifiers: Cow<'static, [LootAttributeModifier]>,
++        replace: bool,
+     },
+     /// Vanilla `discard`: the stack becomes empty.
+     Discard,
++    /// Vanilla `toggle_tooltips`: components whose tooltip is shown (`true`) or hidden.
++    ToggleTooltips(Cow<'static, [(Cow<'static, str>, bool)]>),
++}
++
++/// One vanilla `SetAttributesFunction.Modifier`.
++#[derive(Clone, Debug, PartialEq)]
++pub struct LootAttributeModifier {
++    pub attribute: Cow<'static, str>,
++    pub id: Cow<'static, str>,
++    pub amount: LootNumberProvider,
++    pub operation: Cow<'static, str>,
++    pub slot: Cow<'static, str>,
+ }
+
+ #[derive(Clone, Debug)]
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -275,6 +275,8 @@ impl Generator {
+                     },
+                     LootFunctionKind::EnchantRandomlyWithCost { .. }
+                     | LootFunctionKind::Filtered { .. }
++                    | LootFunctionKind::SetAttributes { .. }
++                    | LootFunctionKind::ToggleTooltips(_)
+                     | LootFunctionKind::Discard => {
+                         unreachable!("vanilla loot tables have no trade-only item functions")
+                     }

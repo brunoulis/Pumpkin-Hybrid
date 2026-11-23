@@ -490,6 +490,32 @@ mod tests {
             pack.item_modifiers["example:tools/reset"]["components"]["minecraft:repair_cost"],
             0
         );
+
+        // A function list the loot parser reads is accepted; an unknown function is not.
+        for (modifier, accepted) in [
+            (
+                serde_json::json!({"type": "minecraft:sequence", "functions": [
+                    {"type": "minecraft:set_attributes", "modifiers": [{"attribute": "minecraft:armor",
+                        "id": "example:a", "amount": 1, "operation": "add_value", "slot": "head"}]},
+                    {"type": "minecraft:filtered", "item_filter": {"items": "minecraft:stick"},
+                        "on_pass": {"type": "minecraft:set_count", "count": 3}}]}),
+                true,
+            ),
+            (
+                serde_json::json!({"type": "minecraft:no_such_function"}),
+                false,
+            ),
+        ] {
+            let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+            jar.start_file("fabric.mod.json", options).unwrap();
+            jar.write_all(br#"{"schemaVersion":1,"id":"example","version":"1"}"#)
+                .unwrap();
+            jar.start_file("data/example/item_modifier/tools/chain.json", options)
+                .unwrap();
+            serde_json::to_writer(&mut jar, &modifier).unwrap();
+            jar.finish().unwrap();
+            assert_eq!(fabric_worldgen(&path).is_ok(), accepted, "{modifier}");
+        }
     }
 
     #[test]
@@ -1623,7 +1649,9 @@ pub(crate) fn read_fabric_worldgen(
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "item_modifier/") {
             let modifier: Value = read_json(archive, &physical)?;
-            if !modifier
+            // The typed `set_components`/`set_count` contract, or any function list the loot
+            // parser reads strictly (`sequence`, `filtered`, `set_attributes`…).
+            let typed = modifier
                 .get("type")
                 .and_then(Value::as_str)
                 .is_some_and(|kind| {
@@ -1631,7 +1659,8 @@ pub(crate) fn read_fabric_worldgen(
                         kind.strip_prefix("minecraft:").unwrap_or(kind),
                         "set_components" | "set_count"
                     )
-                })
+                });
+            if !typed && pumpkin_util::loot_table::parser::parse_item_functions(&modifier).is_none()
             {
                 return Err(
                     format!("{physical}: tipo de modificador de ítem fuera del contrato").into(),
