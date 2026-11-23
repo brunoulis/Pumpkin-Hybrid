@@ -316,11 +316,129 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
     plain
 }
 
+/// A JAR class as class initialization sees it.
+struct ClassInfo {
+    super_class: Option<String>,
+    has_clinit: bool,
+}
+
+/// Static fields the frontend stores in module data: primitives, primitive arrays and plain
+/// objects with only primitive fields. Only `<clinit>` stores references, so the permanent data
+/// never reaches an object of a call's arena.
+#[derive(Default)]
+struct Statics {
+    fields: HashMap<(String, String), (Kind, Narrow)>,
+    /// The declaring class of a field named through a class of the JAR, as Java resolves it.
+    owners: HashMap<(String, String), String>,
+}
+
+impl Statics {
+    fn resolve(&self, member: &MemberRef<'_>) -> Option<(String, String)> {
+        let name = member.name_and_type.name.to_string();
+        let owner = self
+            .owners
+            .get(&(member.class_name.to_string(), name.clone()))?;
+        Some((owner.clone(), name))
+    }
+}
+
+fn static_fields(parsed: &[ClassFile<'_>], plain: &Plain) -> Statics {
+    use cafebabe::FieldAccessFlags;
+    let mut statics = Statics::default();
+    for class in parsed {
+        for field in &class.fields {
+            if !field.access_flags.contains(FieldAccessFlags::STATIC) {
+                continue;
+            }
+            let descriptor = &field.descriptor;
+            let allowed = match (descriptor.dimensions, &descriptor.field_type) {
+                (0, FieldType::Object(name)) => {
+                    plain.classes.get(&name.to_string()).is_some_and(|layout| {
+                        layout.fields.values().all(|(kind, ..)| *kind != Kind::Ref)
+                    })
+                }
+                (0, _) => true,
+                (1, FieldType::Object(_)) => false,
+                (1, _) => true,
+                _ => false,
+            };
+            if !allowed {
+                continue;
+            }
+            let narrow = match (descriptor.dimensions, &descriptor.field_type) {
+                (0, FieldType::Boolean) => Narrow::Boolean,
+                (0, FieldType::Byte) => Narrow::Byte,
+                (0, FieldType::Char) => Narrow::Char,
+                (0, FieldType::Short) => Narrow::Short,
+                _ => Narrow::None,
+            };
+            if let Some(kind) = kind_of(descriptor, plain) {
+                statics.fields.insert(
+                    (class.this_class.to_string(), field.name.to_string()),
+                    (kind, narrow),
+                );
+            }
+        }
+    }
+    let supers: HashMap<String, Option<String>> = parsed
+        .iter()
+        .map(|class| {
+            (
+                class.this_class.to_string(),
+                class.super_class.as_ref().map(ToString::to_string),
+            )
+        })
+        .collect();
+    for class in supers.keys() {
+        let mut current = Some(class.clone());
+        while let Some(ancestor) = current {
+            for (owner, name) in statics.fields.keys() {
+                if *owner == ancestor {
+                    statics
+                        .owners
+                        .entry((class.clone(), name.clone()))
+                        .or_insert_with(|| owner.clone());
+                }
+            }
+            current = supers.get(&ancestor).cloned().flatten();
+        }
+    }
+    statics
+}
+
+/// Classes Java can initialize here: no `<clinit>` or a compiled one, and a superclass that is
+/// `Object` or such a class of the JAR.
+fn initializable(
+    classes: &BTreeMap<String, ClassInfo>,
+    compiled: &impl Fn(&Key) -> bool,
+) -> BTreeSet<String> {
+    let mut ready = BTreeSet::new();
+    loop {
+        let before = ready.len();
+        for (name, info) in classes {
+            let own = !info.has_clinit
+                || compiled(&(name.clone(), "<clinit>".to_owned(), "()V".to_owned()));
+            let parent = match info.super_class.as_deref() {
+                None | Some("java/lang/Object") => true,
+                Some(parent) => ready.contains(parent),
+            };
+            if own && parent {
+                ready.insert(name.clone());
+            }
+        }
+        if ready.len() == before {
+            return ready;
+        }
+    }
+}
+
 /// What the stack typing reads besides the method itself.
 struct Context<'s> {
     signatures: HashMap<Key, (Vec<Kind>, Kind)>,
+    /// Classes whose statics and static methods are reachable: see `initializable`.
     callable: &'s BTreeSet<String>,
     plain: &'s Plain,
+    statics: &'s Statics,
 }
 
 fn member_key(member: &MemberRef<'_>) -> Key {
@@ -350,6 +468,7 @@ fn step(
     opcode: &Opcode<'_>,
     stack: &mut Vec<Kind>,
     class: &str,
+    in_clinit: bool,
     context: &Context<'_>,
     result: Kind,
 ) -> std::result::Result<(), String> {
@@ -642,6 +761,26 @@ fn step(
             pop(stack, Int)?;
             pop(stack, Ref)?;
         }
+        Opcode::Getstatic(member) | Opcode::Putstatic(member) => {
+            let field = context.statics.resolve(member);
+            let &(kind, _) = field
+                .as_ref()
+                .and_then(|field| context.statics.fields.get(field))
+                .filter(|_| {
+                    field
+                        .as_ref()
+                        .is_some_and(|(owner, _)| callable.contains(owner))
+                })
+                .ok_or_else(|| "campo estático fuera del perfil".to_owned())?;
+            if matches!(opcode, Opcode::Getstatic(_)) {
+                stack.push(kind);
+            } else {
+                if kind == Ref && !(in_clinit && field.is_some_and(|(owner, _)| owner == class)) {
+                    return Err("referencia en un campo estático fuera de <clinit>".to_owned());
+                }
+                pop(stack, kind)?;
+            }
+        }
         Opcode::AconstNull | Opcode::Aload(_) => stack.push(Ref),
         Opcode::Astore(_) => pop(stack, Ref)?,
         Opcode::New(name) if context.plain.classes.contains_key(&name.to_string()) => {
@@ -798,7 +937,14 @@ fn entry_stacks(
         let mut index = start;
         loop {
             let opcode = &code[index].1;
-            step(opcode, &mut stack, class, context, candidate.result)?;
+            step(
+                opcode,
+                &mut stack,
+                class,
+                candidate.method.name == "<clinit>",
+                context,
+                candidate.result,
+            )?;
             if stack.len() > 64 {
                 return Err("pila demasiado profunda".to_owned());
             }
@@ -838,7 +984,9 @@ fn candidates<'a, 'bytes>(
                     | MethodAccessFlags::ABSTRACT
                     | MethodAccessFlags::SYNCHRONIZED,
             )
-            || (method.name.starts_with('<') && (is_static || method.name != "<init>"))
+            || (method.name.starts_with('<')
+                && !(method.name == "<init>" && !is_static)
+                && !(method.name == "<clinit>" && is_static))
         {
             continue;
         }
@@ -925,8 +1073,9 @@ fn calls(candidate: &Candidate<'_, '_>) -> BTreeSet<Key> {
 /// `StackOverflowError`).
 fn select<'a, 'bytes>(
     candidates: Vec<Candidate<'a, 'bytes>>,
-    callable: &BTreeSet<String>,
+    classes: &BTreeMap<String, ClassInfo>,
     plain: &Plain,
+    statics: &Statics,
     rejected: &mut BTreeMap<String, usize>,
 ) -> Vec<(Candidate<'a, 'bytes>, BTreeMap<usize, Vec<Kind>>)> {
     let mut alive: BTreeMap<Key, Candidate<'a, 'bytes>> = candidates
@@ -970,10 +1119,12 @@ fn select<'a, 'bytes>(
                 )
             })
             .collect();
+        let callable = initializable(classes, &|key| alive.contains_key(key));
         let context = Context {
             signatures,
-            callable,
+            callable: &callable,
             plain,
+            statics,
         };
         let mut failed = Vec::new();
         let mut typed = Vec::new();
@@ -1006,6 +1157,11 @@ struct Emitter<'m> {
     fmodf: FuncId,
     calloc: FuncId,
     free: FuncId,
+    /// Module data of each static field.
+    statics: HashMap<(String, String), cranelift_module::DataId>,
+    /// Each class's initialization function, for classes whose own or a superclass's
+    /// `<clinit>` runs.
+    initializers: HashMap<String, FuncId>,
 }
 
 /// Exception status codes the exports return.
@@ -1016,6 +1172,33 @@ const ARENA_FULL: i64 = 3;
 const ARENA_BYTES: i64 = 1 << 20;
 const NEGATIVE_ARRAY_SIZE: i64 = 4;
 const ARRAY_INDEX: i64 = 5;
+/// A class whose `<clinit>` failed: Java's `ExceptionInInitializerError`, then
+/// `NoClassDefFoundError` on later uses.
+const INITIALIZATION_ERROR: i64 = 6;
+/// The permanent arena `<clinit>` allocates in, which lives as long as the module.
+const PERMANENT_BYTES: i64 = 16 << 20;
+
+/// Calls a class's initialization function and returns at once if it failed.
+fn ensure_initialized(
+    builder: &mut FunctionBuilder<'_>,
+    initializer: Option<cranelift_codegen::ir::FuncRef>,
+    status: Value,
+    result: Kind,
+) {
+    let Some(initializer) = initializer else {
+        return;
+    };
+    builder.ins().call(initializer, &[status]);
+    let failed = builder
+        .ins()
+        .load(types::I32, MemFlagsData::new(), status, 0);
+    let propagate = builder.create_block();
+    let done = builder.create_block();
+    builder.ins().brif(failed, propagate, &[], done, &[]);
+    builder.switch_to_block(propagate);
+    return_zero(builder, result);
+    builder.switch_to_block(done);
+}
 
 fn java_signature(module: &ObjectModule, parameters: &[Kind], result: Kind) -> Signature {
     let mut signature = module.make_signature();
@@ -1209,6 +1392,7 @@ impl Emitter<'_> {
         stacks: &BTreeMap<usize, Vec<Kind>>,
         ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
         plain: &Plain,
+        statics: &Statics,
         id: FuncId,
     ) -> Result<()> {
         let mut context = self.module.make_context();
@@ -1221,6 +1405,37 @@ impl Emitter<'_> {
         let fmodf = self
             .module
             .declare_func_in_func(self.fmodf, &mut context.func);
+        // Static data and the initialization of other classes, declared before building.
+        let mut static_refs = HashMap::new();
+        let mut initializer_refs = HashMap::new();
+        for (_, opcode) in candidate.code {
+            let class = match opcode {
+                Opcode::Getstatic(member) | Opcode::Putstatic(member) => {
+                    let Some(field) = statics.resolve(member) else {
+                        continue;
+                    };
+                    let owner = field.0.clone();
+                    if let Some(&data) = self.statics.get(&field) {
+                        static_refs.entry(field).or_insert_with(|| {
+                            self.module.declare_data_in_func(data, &mut context.func)
+                        });
+                    }
+                    owner
+                }
+                Opcode::Invokestatic(member) if math_call(member).is_none() => {
+                    member.class_name.to_string()
+                }
+                _ => continue,
+            };
+            if class != candidate.class
+                && let Some(&initializer) = self.initializers.get(&class)
+            {
+                initializer_refs.entry(class).or_insert_with(|| {
+                    self.module
+                        .declare_func_in_func(initializer, &mut context.func)
+                });
+            }
+        }
         let mut references = HashMap::new();
         for callee in calls(candidate) {
             let (callee_id, ..) = ids[&callee];
@@ -1585,6 +1800,42 @@ impl Emitter<'_> {
                     }
                     reachable = false;
                 }
+                Opcode::Getstatic(member) | Opcode::Putstatic(member) => {
+                    let field = statics.resolve(member).ok_or("campo estático")?;
+                    ensure_initialized(
+                        &mut b,
+                        initializer_refs.get(&field.0).copied(),
+                        status,
+                        candidate.result,
+                    );
+                    let &(kind, narrow) = statics.fields.get(&field).ok_or("campo estático")?;
+                    let pointer = config.pointer_type();
+                    let address = b.ins().symbol_value(pointer, static_refs[&field]);
+                    if matches!(opcode, Opcode::Getstatic(_)) {
+                        stack.push(b.ins().load(kind.ty(), MemFlagsData::new(), address, 0));
+                    } else {
+                        let mut value = pop(&mut stack)?;
+                        if kind == Kind::Int {
+                            value = match narrow {
+                                Narrow::None => value,
+                                Narrow::Boolean => b.ins().band_imm_s(value, 1),
+                                Narrow::Byte => {
+                                    let small = b.ins().ireduce(types::I8, value);
+                                    b.ins().sextend(types::I32, small)
+                                }
+                                Narrow::Short => {
+                                    let small = b.ins().ireduce(types::I16, value);
+                                    b.ins().sextend(types::I32, small)
+                                }
+                                Narrow::Char => {
+                                    let small = b.ins().ireduce(types::I16, value);
+                                    b.ins().uextend(types::I32, small)
+                                }
+                            };
+                        }
+                        b.ins().store(MemFlagsData::new(), value, address, 0);
+                    }
+                }
                 Opcode::AconstNull => stack.push(b.ins().iconst(types::I64, 0)),
                 Opcode::Aload(slot) => {
                     let var = variable(&mut b, *slot, Kind::Ref);
@@ -1854,6 +2105,12 @@ impl Emitter<'_> {
                         };
                         stack.push(value);
                     } else {
+                        ensure_initialized(
+                            &mut b,
+                            initializer_refs.get(member.class_name.as_ref()).copied(),
+                            status,
+                            candidate.result,
+                        );
                         let callee = (
                             member.class_name.to_string(),
                             member.name_and_type.name.to_string(),
@@ -1888,11 +2145,102 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// A class's initialization: superclass first, then its `<clinit>` once, in the permanent
+    /// arena. `flag` is 0 before, 1 once started (a recursive use proceeds, as in Java) and 2
+    /// after a failure, which every later use reports.
+    fn initializer(
+        &mut self,
+        id: FuncId,
+        flag: cranelift_module::DataId,
+        parent: Option<FuncId>,
+        clinit: Option<FuncId>,
+        permanent: cranelift_module::DataId,
+    ) -> Result<()> {
+        let pointer = self.module.target_config().pointer_type();
+        let mut context = self.module.make_context();
+        context.func.signature.params.push(AbiParam::new(pointer));
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let flag = self.module.declare_data_in_func(flag, &mut context.func);
+        let permanent = self
+            .module
+            .declare_data_in_func(permanent, &mut context.func);
+        let parent = parent.map(|id| self.module.declare_func_in_func(id, &mut context.func));
+        let clinit = clinit.map(|id| self.module.declare_func_in_func(id, &mut context.func));
+        let calloc = self
+            .module
+            .declare_func_in_func(self.calloc, &mut context.func);
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let status = b.block_params(entry)[0];
+        let flag = b.ins().symbol_value(pointer, flag);
+        let state = b.ins().load(types::I64, MemFlagsData::new(), flag, 0);
+        let fail = b.create_block();
+        let not_started = b.create_block();
+        let started = b.create_block();
+        b.ins().brif(state, started, &[], not_started, &[]);
+        b.switch_to_block(started);
+        let erroneous = b.ins().icmp_imm_s(IntCC::Equal, state, 2);
+        let done = b.create_block();
+        b.ins().brif(erroneous, fail, &[], done, &[]);
+        b.switch_to_block(done);
+        b.ins().return_(&[]);
+        b.switch_to_block(not_started);
+        let one = b.ins().iconst(types::I64, 1);
+        b.ins().store(MemFlagsData::new(), one, flag, 0);
+        let check = |b: &mut FunctionBuilder<'_>| {
+            let failed = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+            let next = b.create_block();
+            b.ins().brif(failed, fail, &[], next, &[]);
+            b.switch_to_block(next);
+        };
+        if let Some(parent) = parent {
+            b.ins().call(parent, &[status]);
+            check(&mut b);
+        }
+        if let Some(clinit) = clinit {
+            let permanent = b.ins().symbol_value(pointer, permanent);
+            let end = b.ins().load(types::I64, MemFlagsData::new(), permanent, 8);
+            let reserve = b.create_block();
+            let ready = b.create_block();
+            b.ins().brif(end, ready, &[], reserve, &[]);
+            b.switch_to_block(reserve);
+            let one = b.ins().iconst(pointer, 1);
+            let bytes = b.ins().iconst(pointer, PERMANENT_BYTES);
+            let call = b.ins().call(calloc, &[one, bytes]);
+            let base = b.inst_results(call)[0];
+            let zero = b.ins().iconst(pointer, 0);
+            let limit = b.ins().iadd(base, bytes);
+            let end = b.ins().select(base, limit, zero);
+            b.ins().store(MemFlagsData::new(), base, permanent, 0);
+            b.ins().store(MemFlagsData::new(), end, permanent, 8);
+            b.ins().jump(ready, &[]);
+            b.switch_to_block(ready);
+            b.ins().call(clinit, &[status, permanent]);
+            check(&mut b);
+        }
+        b.ins().return_(&[]);
+        b.switch_to_block(fail);
+        let two = b.ins().iconst(types::I64, 2);
+        b.ins().store(MemFlagsData::new(), two, flag, 0);
+        let code = b.ins().iconst(types::I32, INITIALIZATION_ERROR);
+        b.ins().store(MemFlagsData::new(), code, status, 0);
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(())
+    }
+
     /// `extern "C" fn(args: *const i64, out: *mut i64) -> i32` around a compiled method.
     fn export(
         &mut self,
         symbol: &str,
         internal: FuncId,
+        initializer: Option<FuncId>,
         parameters: &[Kind],
         result: Kind,
     ) -> Result<()> {
@@ -1921,6 +2269,8 @@ impl Emitter<'_> {
         let free = self
             .module
             .declare_func_in_func(self.free, &mut context.func);
+        let initializer =
+            initializer.map(|id| self.module.declare_func_in_func(id, &mut context.func));
         let config = self.module.target_config();
         let mut frontend = FunctionBuilderContext::new();
         let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -1963,6 +2313,18 @@ impl Emitter<'_> {
             });
         }
         arguments.extend([status, arena]);
+        // Java initializes the method's class before the call.
+        if let Some(initializer) = initializer {
+            b.ins().call(initializer, &[status]);
+            let failed = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+            let cleanup = b.create_block();
+            let run = b.create_block();
+            b.ins().brif(failed, cleanup, &[], run, &[]);
+            b.switch_to_block(cleanup);
+            b.ins().call(free, &[base]);
+            b.ins().return_(&[failed]);
+            b.switch_to_block(run);
+        }
         let call = b.ins().call(callee, &arguments);
         let value = b.inst_results(call)[0];
         b.ins().call(free, &[base]);
@@ -2034,6 +2396,8 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
         fmodf,
         calloc,
         free,
+        statics: HashMap::new(),
+        initializers: HashMap::new(),
     };
     let mut rejected = BTreeMap::new();
     let mut exports = Vec::new();
@@ -2050,12 +2414,87 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
         .filter(|class| !class.methods.iter().any(|method| method.name == "<clinit>"))
         .map(|class| class.this_class.to_string())
         .collect();
+    let _ = callable;
     let plain = plain_classes(&parsed);
+    let statics = static_fields(&parsed, &plain);
+    let classes: BTreeMap<String, ClassInfo> = parsed
+        .iter()
+        .map(|class| {
+            (
+                class.this_class.to_string(),
+                ClassInfo {
+                    super_class: class.super_class.as_ref().map(ToString::to_string),
+                    has_clinit: class.methods.iter().any(|method| method.name == "<clinit>"),
+                },
+            )
+        })
+        .collect();
     let found: Vec<_> = parsed
         .iter()
         .flat_map(|class| candidates(class, &plain, &mut rejected))
         .collect();
-    let selected = select(found, &callable, &plain, &mut rejected);
+    let selected = select(found, &classes, &plain, &statics, &mut rejected);
+    let compiled_keys: BTreeSet<Key> = selected
+        .iter()
+        .map(|(candidate, _)| key(candidate))
+        .collect();
+    let ready = initializable(&classes, &|key| compiled_keys.contains(key));
+    for (index, field) in statics
+        .fields
+        .keys()
+        .filter(|(class, _)| ready.contains(class))
+        .enumerate()
+    {
+        let data = emitter.module.declare_data(
+            &format!("pumpkin_aot_static_{index}"),
+            Linkage::Local,
+            true,
+            false,
+        )?;
+        let mut description = cranelift_module::DataDescription::new();
+        description.define_zeroinit(8);
+        emitter.module.define_data(data, &description)?;
+        emitter.statics.insert(field.clone(), data);
+    }
+    // A class needs an initializer when it or a superclass runs a `<clinit>`.
+    let chain_initializes = |name: &str| {
+        let mut current = Some(name.to_owned());
+        while let Some(class) = current {
+            let Some(info) = classes.get(&class) else {
+                return false;
+            };
+            if info.has_clinit {
+                return true;
+            }
+            current = info.super_class.clone();
+        }
+        false
+    };
+    let permanent =
+        emitter
+            .module
+            .declare_data("pumpkin_aot_permanent_arena", Linkage::Local, true, false)?;
+    let mut description = cranelift_module::DataDescription::new();
+    description.define_zeroinit(16);
+    emitter.module.define_data(permanent, &description)?;
+    let mut flags = BTreeMap::new();
+    for class in ready.iter().filter(|class| chain_initializes(class)) {
+        let mut signature = emitter.module.make_signature();
+        signature.params.push(AbiParam::new(pointer));
+        let id = emitter.module.declare_anonymous_function(&signature)?;
+        emitter.initializers.insert(class.clone(), id);
+        let flag = emitter.module.declare_data(
+            &format!("pumpkin_aot_initialized_{}", flags.len()),
+            Linkage::Local,
+            true,
+            false,
+        )?;
+        let mut description = cranelift_module::DataDescription::new();
+        description.define_zeroinit(8);
+        emitter.module.define_data(flag, &description)?;
+        flags.insert(class.clone(), flag);
+    }
+
     let mut ids = HashMap::new();
     for (candidate, _) in &selected {
         let signature = java_signature(emitter.module, &candidate.parameters, candidate.result);
@@ -2067,7 +2506,7 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
     }
     for (candidate, stacks) in &selected {
         let (id, ..) = ids[&key(candidate)];
-        emitter.method(candidate, stacks, &ids, &plain, id)?;
+        emitter.method(candidate, stacks, &ids, &plain, &statics, id)?;
         // Entry points take and return primitives, so no object outlives the call's arena.
         let primitive = |kind: &Kind| !matches!(kind, Kind::Ref | Kind::Void);
         if !candidate
@@ -2080,7 +2519,14 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
             continue;
         }
         let symbol = format!("pumpkin_aot_general_{}", exports.len());
-        emitter.export(&symbol, id, &candidate.parameters, candidate.result)?;
+        let initializer = emitter.initializers.get(&candidate.class).copied();
+        emitter.export(
+            &symbol,
+            id,
+            initializer,
+            &candidate.parameters,
+            candidate.result,
+        )?;
         exports.push(Export {
             symbol,
             class: candidate.class.clone(),
@@ -2089,6 +2535,17 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
             parameters: candidate.parameters.clone(),
             result: candidate.result,
         });
+    }
+    for (class, &flag) in &flags {
+        let id = emitter.initializers[class];
+        let parent = classes[class]
+            .super_class
+            .as_ref()
+            .and_then(|parent| emitter.initializers.get(parent).copied());
+        let clinit = ids
+            .get(&(class.clone(), "<clinit>".to_owned(), "()V".to_owned()))
+            .map(|(id, ..)| *id);
+        emitter.initializer(id, flag, parent, clinit, permanent)?;
     }
     Ok(Compiled {
         object: module.finish().emit()?,
@@ -2148,6 +2605,10 @@ mod tests {
         assert_eq!(call("index", &[5]).0, 5, "ArrayIndexOutOfBoundsException");
         assert_eq!(call("sized", &[-3]).0, 4, "NegativeArraySizeException");
         assert_eq!(call("grid", &[10]), (0, 2 * 10 + 2 - 10 + 3));
+        // Base squares, Table's origin and both initializers, which ran once, superclass first.
+        assert_eq!(call("square", &[18]), (0, 4 + 25 + 11));
+        assert_eq!(call("broken", &[1]).0, 6, "ExceptionInInitializerError");
+        assert_eq!(call("broken", &[1]).0, 6, "NoClassDefFoundError");
     }
 
     #[test]

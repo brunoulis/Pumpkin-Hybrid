@@ -23,6 +23,29 @@ final class Node {
     Node(long value, Node next) { this.value = value; this.next = next; }
 }
 
+class Base {
+    static final int[] SQUARES = new int[16];
+    static int touched;
+    static {
+        for (int i = 0; i < SQUARES.length; i++) SQUARES[i] = i * i;
+        touched = 1;
+    }
+}
+
+final class Table extends Base {
+    static final Point ORIGIN = new Point(3, 4);
+    static final long SEED = 0x5DEECE66DL;
+    static double scale = 0.75;
+    static int calls;
+    static {
+        touched += 10;
+    }
+}
+
+final class Broken {
+    static final int VALUE = 7 / (Table.calls - Table.calls);
+}
+
 public final class Objects {
     public static int dot(int a, int b, int c, int d) {
         return new Point(a, b).dot(new Point(c, d));
@@ -140,5 +163,20 @@ public final class Objects {
     public static int nullArray(int n) {
         int[] values = (n & 1) == 0 ? new int[n & 7] : null;
         return values.length;
+    }
+
+    public static int square(int n) {
+        return Table.SQUARES[n & 15] + Table.ORIGIN.dot(Table.ORIGIN) + Base.touched;
+    }
+
+    public static long counter(int n) {
+        Table.calls++;
+        Table.scale *= 1.0;
+        return (Table.SEED ^ n) + (long) (n * Table.scale);
+    }
+
+    /** Its class initializer always divides by zero. */
+    public static int broken(int n) {
+        return Broken.VALUE + n;
     }
 }

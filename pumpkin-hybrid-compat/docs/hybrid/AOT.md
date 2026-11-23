@@ -118,7 +118,7 @@ Resultados de una ejecución:
 
 | JAR | Compilados | Ejecutados por la JVM | Iguales |
 | --- | --- | --- | --- |
-| Minecraft server 26.3 | 353 | 307 (14 697 casos) | 307 |
+| Minecraft server 26.3 | 355 | 311 (14 889 casos) | 311 |
 | CommandWhitelist 2.13.1 | 9 | 9 | 9 |
 | Chunky 1.5.66 | 5 | 5 | 5 |
 | Create 6.0.10 | 7 | 1 | 1 |
@@ -142,9 +142,19 @@ También hay arrays de primitivos, de clases simples y de arrays de ellos: `newa
 
 `bastore` guarda solo el bit bajo en un array `boolean`.
 
-Como esas clases no tienen subclases, la clase de un objeto es la estática y las llamadas de instancia se enlazan sin despacho dinámico. Los puntos de entrada reciben y devuelven primitivos, y nada guarda objetos en campos estáticos (`putstatic` sigue fuera). Así ningún objeto sobrevive a la llamada: cada llamada exportada reserva un área de 1 MiB con `calloc`, la usa por desplazamiento y la libera al volver. Una referencia nula en un acceso o una llamada da el estado 2 (`NullPointerException`). Si los objetos de una llamada no caben en el área, el estado 3 marca el caso como fuera del frontend.
+Como esas clases no tienen subclases, la clase de un objeto es la estática y las llamadas de instancia se enlazan sin despacho dinámico. Los puntos de entrada reciben y devuelven primitivos, y solo `<clinit>` guarda objetos en campos estáticos (ver abajo). Así ningún objeto del área de una llamada sobrevive a ella: cada llamada exportada reserva un área de 1 MiB con `calloc`, la usa por desplazamiento y la libera al volver. Una referencia nula en un acceso o una llamada da el estado 2 (`NullPointerException`). Si los objetos de una llamada no caben en el área, el estado 3 marca el caso como fuera del frontend.
 
 `tests/fixtures/general-aot-objects` reúne puntos, una lista enlazada, campos estrechados, comparación de referencias, un acceso nulo y una lista mayor que el área. Ahora incluye también arrays de cada tipo, matrices, arrays de objetos y sus excepciones. Compilado con `javac --release 25`, sus 15 métodos coinciden con la JVM en los 702 casos comparados, 110 de ellos excepciones; 20 casos se descartan por no caber en el área. La prueba `runs_plain_objects_in_the_call_arena_like_java`, con `PUMPKIN_AOT_OBJECTS_JAR`, lo comprueba enlazado. En Minecraft el resultado no cambia (353 compilados y 307 iguales), porque sus clases con objetos tienen superclases o `<clinit>`.
+
+#### Campos estáticos e inicialización de clases
+
+`getstatic` y `putstatic` se compilan para los campos estáticos primitivos, los arrays de primitivos y los objetos de clases simples con solo campos primitivos. Cada campo es un dato de 8 bytes del módulo. El campo se resuelve como en Java, subiendo por las superclases del JAR hasta la que lo declara, y `putstatic` estrecha igual que `putfield`. Una clase entra si no tiene `<clinit>` o si su `<clinit>` se compila, y su superclase es `Object` u otra clase que entra.
+
+Cada clase con un `<clinit>` en su cadena tiene un inicializador con un indicador: 0 sin empezar, 1 empezado y 2 fallido. El inicializador inicializa primero la superclase y ejecuta `<clinit>` una sola vez por proceso. Se llama al entrar en un método exportado de la clase y antes de cada `getstatic`, `putstatic` o `invokestatic` de otra clase. Con el indicador a 1, un uso recursivo sigue adelante, como en Java. Si `<clinit>` lanza, el indicador pasa a 2 y ese uso y los siguientes devuelven el estado 6, que el ejecutor trata como caso fuera del frontend. La JVM daría `ExceptionInInitializerError` y luego `NoClassDefFoundError`.
+
+Los objetos que crea `<clinit>` van a un área permanente de 16 MiB, reservada con `calloc` en la primera inicialización y nunca liberada, igual que la vida de una clase cargada. Fuera de `<clinit>` no se puede guardar una referencia en un campo estático, así que el área permanente nunca apunta al área de una llamada.
+
+El fixture añade una superclase con una tabla de cuadrados, una subclase con un objeto constante, un contador mutable y una clase cuyo `<clinit>` divide por cero. Sus 18 métodos coinciden con la JVM en los 792 casos ejecutados por ambos. El método con el inicializador roto queda fuera en ambos lados. En Minecraft entran cuatro métodos más (311 iguales en 14 889 casos). La mayoría de sus campos estáticos (767 rechazos) guardan referencias a clases que no son simples (`Logger`, códecs, registros).
 
 Los métodos que la JVM no ejecutó no inicializaron su clase fuera del juego o pasaron de 2 s con algún caso. En Minecraft quedan fuera sobre todo las llamadas a clases con inicializador o de fuera del JAR (104), `getstatic` (44) y las llamadas a métodos no compilados (28). La prueba `compiles_and_runs_minecraft_math_like_java`, con `PUMPKIN_AOT_MC_JAR`, enlaza el módulo y comprueba `Mth` (incluida la excepción de `floorDiv` por cero).
 
