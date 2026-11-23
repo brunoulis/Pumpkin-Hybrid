@@ -1,0 +1,748 @@
+diff --git a/crates/pumpkin-core/src/command/commands/attribute.rs b/crates/pumpkin-core/src/command/commands/attribute.rs
+--- a/crates/pumpkin-core/src/command/commands/attribute.rs
++++ b/crates/pumpkin-core/src/command/commands/attribute.rs
+@@ -94,7 +94,7 @@ impl CommandExecutor for GetExecutor {
+                     [
+                         TextComponent::translate(attribute_translation_key(&attribute), []),
+                         target.get_name(),
+-                        TextComponent::text(base_value.to_string()),
++                        TextComponent::text(pumpkin_util::java_double_to_string(base_value)),
+                     ],
+                 ),
+                 false,
+@@ -112,7 +112,7 @@ impl CommandExecutor for GetExecutor {
+                     [
+                         TextComponent::translate(attribute_translation_key(&attribute), []),
+                         target.get_name(),
+-                        TextComponent::text(value.to_string()),
++                        TextComponent::text(pumpkin_util::java_double_to_string(value)),
+                     ],
+                 ),
+                 false,
+@@ -160,7 +160,7 @@ impl CommandExecutor for BaseSetExecutor {
+                 [
+                     TextComponent::translate(attribute_translation_key(&attribute), []),
+                     target.get_name(),
+-                    TextComponent::text(value.to_string()),
++                    TextComponent::text(pumpkin_util::java_double_to_string(value)),
+                 ],
+             ),
+             true,
+@@ -207,7 +207,7 @@ impl CommandExecutor for BaseResetExecutor {
+                 [
+                     TextComponent::translate(attribute_translation_key(&attribute), []),
+                     target.get_name(),
+-                    TextComponent::text(default_val.to_string()),
++                    TextComponent::text(pumpkin_util::java_double_to_string(default_val)),
+                 ],
+             ),
+             true,
+@@ -395,7 +395,7 @@ impl CommandExecutor for ModifierGetExecutor {
+                     TextComponent::text(modifier_id),
+                     TextComponent::translate(attribute_translation_key(&attribute), []),
+                     target.get_name(),
+-                    TextComponent::text(val.to_string()),
++                    TextComponent::text(pumpkin_util::java_double_to_string(val)),
+                 ],
+             ),
+             false,
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -869,12 +869,48 @@ impl LivingEntity {
+         if stack.is_empty() {
+             return;
+         }
+-        let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() else {
+-            return;
+-        };
+
+         let mut applied = Vec::new();
+-        for item_mod in modifiers.attribute_modifiers.iter() {
++        // Vanilla `ItemStack.forEachModifier`: the enchantments' attribute effects for this slot.
++        crate::enchantment::EnchantmentHelper::run_iteration_on_item(
++            stack,
++            |enchantment, level| {
++                // shortcut: Efficiency and Sweeping Edge keep their dedicated mining and sweep paths.
++                if *enchantment == pumpkin_data::Enchantment::EFFICIENCY
++                    || *enchantment == pumpkin_data::Enchantment::SWEEPING_EDGE
++                    || !enchantment
++                        .slots
++                        .iter()
++                        .any(|group| attribute_modifier_slot_matches(group, slot))
++                {
++                    return;
++                }
++                for effect in enchantment.effects.attributes {
++                    let id = format!("{}/{}", effect.id, equipment_slot_name(slot));
++                    let operation = match effect.operation {
++                        Operation::AddValue => ModifierOperation::Add,
++                        Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
++                        Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
++                    };
++                    let amount = f64::from(effect.amount.calculate(level));
++                    self.update_attribute(effect.attribute, |inst| {
++                        inst.add_or_replace_modifier(Modifier {
++                            id: id.clone(),
++                            amount,
++                            operation,
++                        });
++                    });
++                    applied.push((effect.attribute.id, id));
++                    push_unique_attribute(touched, effect.attribute);
++                }
++            },
++        );
++        let item_modifiers = stack
++            .get_data_component::<AttributeModifiersImpl>()
++            .map(|modifiers| modifiers.attribute_modifiers.iter())
++            .into_iter()
++            .flatten();
++        for item_mod in item_modifiers {
+             if !attribute_modifier_slot_matches(&item_mod.slot, slot) {
+                 continue;
+             }
+@@ -5316,6 +5352,20 @@ fn push_unique_attribute(touched: &mut Vec<Attributes>, attr: &Attributes) {
+     }
+ }
+
++/// The serialized name of an equipment slot (`mainhand`, `feet`, ...).
++fn equipment_slot_name(slot: &EquipmentSlot) -> &str {
++    match slot {
++        EquipmentSlot::MainHand(data)
++        | EquipmentSlot::OffHand(data)
++        | EquipmentSlot::Feet(data)
++        | EquipmentSlot::Legs(data)
++        | EquipmentSlot::Chest(data)
++        | EquipmentSlot::Head(data)
++        | EquipmentSlot::Body(data)
++        | EquipmentSlot::Saddle(data) => &data.name,
++    }
++}
++
+ pub(crate) const fn attribute_modifier_slot_matches(
+     modifier_slot: &AttributeModifierSlot,
+     equipment_slot: &EquipmentSlot,
+@@ -5446,6 +5496,35 @@ pub(crate) fn prevents_equipment_drop(stack: &ItemStack) -> bool {
+ mod tests {
+     use super::*;
+
++    #[tokio::test]
++    async fn enchantment_attribute_effects_follow_the_equipped_slot() {
++        let folder = tempfile::tempdir().unwrap();
++        let world = crate::entity::ai::test_support::world(&folder);
++        let zombie = LivingEntity::new(Entity::new(
++            world,
++            pumpkin_util::math::vector3::Vector3::default(),
++            &pumpkin_data::entity::EntityType::ZOMBIE,
++        ));
++        let mut boots = ItemStack::new(1, &pumpkin_data::item::Item::DIAMOND_BOOTS);
++        boots.enchant(&pumpkin_data::Enchantment::DEPTH_STRIDER, 3);
++        zombie
++            .apply_and_send_equipment_attribute_modifiers(&[(EquipmentSlot::FEET, boots.clone())]);
++        // Depth Strider adds 1/3 per level, as `minecraft:enchantment.depth_strider/feet`.
++        let efficiency = zombie.get_attribute_value(&Attributes::WATER_MOVEMENT_EFFICIENCY);
++        assert!((efficiency - 1.0).abs() < 1.0e-6, "{efficiency}");
++        // Held in the main hand the boots do nothing; taking them off removes the modifier.
++        zombie.apply_and_send_equipment_attribute_modifiers(&[
++            (EquipmentSlot::FEET, ItemStack::EMPTY.clone()),
++            (EquipmentSlot::MAIN_HAND, boots),
++        ]);
++        assert!(
++            zombie
++                .get_attribute_value(&Attributes::WATER_MOVEMENT_EFFICIENCY)
++                .abs()
++                < 1.0e-6
++        );
++    }
++
+     // ── bypasses_armor_durability ─────────────────────────────────────
+
+     /// Every member of `minecraft:bypasses_armor` (1.21.11) must return `true`.
+diff --git a/crates/pumpkin-data/src/generated/enchantment.rs b/crates/pumpkin-data/src/generated/enchantment.rs
+--- a/crates/pumpkin-data/src/generated/enchantment.rs
++++ b/crates/pumpkin-data/src/generated/enchantment.rs
+@@ -483,6 +483,16 @@ pub struct EnchantmentEffects {
+     pub location_changed: &'static [ConditionalEffect<EnchantmentEntityEffect>],
+     pub prevent_armor_change: bool,
+     pub prevent_equipment_drop: bool,
++    pub attributes: &'static [EnchantmentAttributeEffect],
++}
++#[doc = r" Vanilla `EnchantmentAttributeEffect`: a modifier per equipment slot, its id suffixed"]
++#[doc = r" with `/<slot>`."]
++#[derive(Clone, Debug)]
++pub struct EnchantmentAttributeEffect {
++    pub id: &'static str,
++    pub attribute: &'static crate::attributes::Attributes,
++    pub amount: LevelBasedValue,
++    pub operation: crate::data_component_impl::Operation,
+ }
+ static DYNAMIC_ENCHANTMENTS: std::sync::OnceLock<Vec<&'static Enchantment>> =
+     std::sync::OnceLock::new();
+@@ -514,6 +524,7 @@ impl EnchantmentEffects {
+         location_changed: &[],
+         prevent_armor_change: false,
+         prevent_equipment_drop: false,
++        attributes: &[],
+     };
+ }
+ pub struct Enchantment {
+@@ -676,6 +687,15 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[EnchantmentAttributeEffect {
++                id: "minecraft:enchantment.aqua_affinity",
++                attribute: &crate::attributes::Attributes::SUBMERGED_MINING_SPEED,
++                amount: LevelBasedValue::Linear {
++                    base: 4f32,
++                    per_level_above_first: 4f32,
++                },
++                operation: crate::data_component_impl::Operation::AddMultipliedTotal,
++            }],
+         },
+     };
+     pub const BANE_OF_ARTHROPODS: Self = Self {
+@@ -754,6 +774,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const BINDING_CURSE: Self = Self {
+@@ -802,6 +823,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: true,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const BLAST_PROTECTION: Self = Self {
+@@ -857,6 +879,15 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[EnchantmentAttributeEffect {
++                id: "minecraft:enchantment.blast_protection",
++                attribute: &crate::attributes::Attributes::EXPLOSION_KNOCKBACK_RESISTANCE,
++                amount: LevelBasedValue::Linear {
++                    base: 0.15f32,
++                    per_level_above_first: 0.15f32,
++                },
++                operation: crate::data_component_impl::Operation::AddValue,
++            }],
+         },
+     };
+     pub const BREACH: Self = Self {
+@@ -912,6 +943,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const CHANNELING: Self = Self {
+@@ -998,6 +1030,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const DENSITY: Self = Self {
+@@ -1053,6 +1086,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const DEPTH_STRIDER: Self = Self {
+@@ -1101,6 +1135,15 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[EnchantmentAttributeEffect {
++                id: "minecraft:enchantment.depth_strider",
++                attribute: &crate::attributes::Attributes::WATER_MOVEMENT_EFFICIENCY,
++                amount: LevelBasedValue::Linear {
++                    base: 0.33333334f32,
++                    per_level_above_first: 0.33333334f32,
++                },
++                operation: crate::data_component_impl::Operation::AddValue,
++            }],
+         },
+     };
+     pub const EFFICIENCY: Self = Self {
+@@ -1149,6 +1192,12 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[EnchantmentAttributeEffect {
++                id: "minecraft:enchantment.efficiency",
++                attribute: &crate::attributes::Attributes::MINING_EFFICIENCY,
++                amount: LevelBasedValue::LevelsSquared { added: 1f32 },
++                operation: crate::data_component_impl::Operation::AddValue,
++            }],
+         },
+     };
+     pub const FEATHER_FALLING: Self = Self {
+@@ -1204,6 +1253,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const FIRE_ASPECT: Self = Self {
+@@ -1262,6 +1312,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const FIRE_PROTECTION: Self = Self {
+@@ -1317,6 +1368,15 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[EnchantmentAttributeEffect {
++                id: "minecraft:enchantment.fire_protection",
++                attribute: &crate::attributes::Attributes::BURNING_TIME,
++                amount: LevelBasedValue::Linear {
++                    base: -0.15f32,
++                    per_level_above_first: -0.15f32,
++                },
++                operation: crate::data_component_impl::Operation::AddMultipliedBase,
++            }],
+         },
+     };
+     pub const FLAME: Self = Self {
+@@ -1371,6 +1431,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const FORTUNE: Self = Self {
+@@ -1419,6 +1480,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const FROST_WALKER: Self = Self {
+@@ -1501,6 +1563,7 @@ impl Enchantment {
+             }],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const IMPALING: Self = Self {
+@@ -1559,6 +1622,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const INFINITY: Self = Self {
+@@ -1611,6 +1675,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const KNOCKBACK: Self = Self {
+@@ -1666,6 +1731,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const LOOTING: Self = Self {
+@@ -1725,6 +1791,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const LOYALTY: Self = Self {
+@@ -1780,6 +1847,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const LUCK_OF_THE_SEA: Self = Self {
+@@ -1835,6 +1903,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const LUNGE: Self = Self {
+@@ -1883,6 +1952,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const LURE: Self = Self {
+@@ -1938,6 +2008,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const MENDING: Self = Self {
+@@ -1990,6 +2061,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const MULTISHOT: Self = Self {
+@@ -2052,6 +2124,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const PIERCING: Self = Self {
+@@ -2107,6 +2180,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const POWER: Self = Self {
+@@ -2165,6 +2239,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const PROJECTILE_PROTECTION: Self = Self {
+@@ -2220,6 +2295,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const PROTECTION: Self = Self {
+@@ -2275,6 +2351,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const PUNCH: Self = Self {
+@@ -2330,6 +2407,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const QUICK_CHARGE: Self = Self {
+@@ -2384,6 +2462,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const RESPIRATION: Self = Self {
+@@ -2432,6 +2511,15 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[EnchantmentAttributeEffect {
++                id: "minecraft:enchantment.respiration",
++                attribute: &crate::attributes::Attributes::OXYGEN_BONUS,
++                amount: LevelBasedValue::Linear {
++                    base: 1f32,
++                    per_level_above_first: 1f32,
++                },
++                operation: crate::data_component_impl::Operation::AddValue,
++            }],
+         },
+     };
+     pub const RIPTIDE: Self = Self {
+@@ -2485,6 +2573,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const SHARPNESS: Self = Self {
+@@ -2540,6 +2629,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const SILK_TOUCH: Self = Self {
+@@ -2592,6 +2682,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const SMITE: Self = Self {
+@@ -2650,6 +2741,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const SOUL_SPEED: Self = Self {
+@@ -2714,6 +2806,7 @@ impl Enchantment {
+             ],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const SWEEPING_EDGE: Self = Self {
+@@ -2762,6 +2855,21 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[EnchantmentAttributeEffect {
++                id: "minecraft:enchantment.sweeping_edge",
++                attribute: &crate::attributes::Attributes::SWEEPING_DAMAGE_RATIO,
++                amount: LevelBasedValue::Fraction {
++                    numerator: &LevelBasedValue::Linear {
++                        base: 1f32,
++                        per_level_above_first: 1f32,
++                    },
++                    denominator: &LevelBasedValue::Linear {
++                        base: 2f32,
++                        per_level_above_first: 1f32,
++                    },
++                },
++                operation: crate::data_component_impl::Operation::AddValue,
++            }],
+         },
+     };
+     pub const SWIFT_SNEAK: Self = Self {
+@@ -2810,6 +2918,15 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[EnchantmentAttributeEffect {
++                id: "minecraft:enchantment.swift_sneak",
++                attribute: &crate::attributes::Attributes::SNEAKING_SPEED,
++                amount: LevelBasedValue::Linear {
++                    base: 0.15f32,
++                    per_level_above_first: 0.15f32,
++                },
++                operation: crate::data_component_impl::Operation::AddValue,
++            }],
+         },
+     };
+     pub const THORNS: Self = Self {
+@@ -2875,6 +2992,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const UNBREAKING: Self = Self {
+@@ -2952,6 +3070,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub const VANISHING_CURSE: Self = Self {
+@@ -3000,6 +3119,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: true,
++            attributes: &[],
+         },
+     };
+     pub const WIND_BURST: Self = Self {
+@@ -3076,6 +3196,7 @@ impl Enchantment {
+             location_changed: &[],
+             prevent_armor_change: false,
+             prevent_equipment_drop: false,
++            attributes: &[],
+         },
+     };
+     pub fn from_name(name: &str) -> Option<&'static Self> {
+diff --git a/crates/pumpkin-util/src/lib.rs b/crates/pumpkin-util/src/lib.rs
+--- a/crates/pumpkin-util/src/lib.rs
++++ b/crates/pumpkin-util/src/lib.rs
+@@ -314,3 +314,49 @@ impl TryFrom<i32> for Hand {
+         }
+     }
+ }
++
++/// Java's `Double.toString` (JDK 19+): shortest digits, decimal between 1e-3 and 1e7, otherwise
++/// `d.dddE±n`, always with a fractional digit. Commands print doubles this way.
++#[must_use]
++pub fn java_double_to_string(value: f64) -> String {
++    if value.is_nan() {
++        return "NaN".to_owned();
++    }
++    if value.is_infinite() {
++        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
++    }
++    let magnitude = value.abs();
++    if magnitude == 0.0 || (1.0e-3..1.0e7).contains(&magnitude) {
++        let text = format!("{value}");
++        return if text.contains('.') {
++            text
++        } else {
++            format!("{text}.0")
++        };
++    }
++    let text = format!("{value:e}");
++    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
++    let mantissa = if mantissa.contains('.') {
++        mantissa.to_owned()
++    } else {
++        format!("{mantissa}.0")
++    };
++    format!("{mantissa}E{exponent}")
++}
++
++#[cfg(test)]
++mod java_double_tests {
++    use super::java_double_to_string as show;
++
++    #[test]
++    fn matches_java_double_to_string() {
++        assert_eq!(show(1.0), "1.0");
++        assert_eq!(show(2.5), "2.5");
++        assert_eq!(show(-0.0), "-0.0");
++        assert_eq!(show(0.1), "0.1");
++        assert_eq!(show(1.0e-4), "1.0E-4");
++        assert_eq!(show(1.0e7), "1.0E7");
++        assert_eq!(show(1.234_567e8), "1.234567E8");
++        assert_eq!(show(0.333_333_343_267_440_8), "0.3333333432674408");
++    }
++}
+diff --git a/tools/pumpkin-codegen/src/enchantments.rs b/tools/pumpkin-codegen/src/enchantments.rs
+--- a/tools/pumpkin-codegen/src/enchantments.rs
++++ b/tools/pumpkin-codegen/src/enchantments.rs
+@@ -775,6 +775,49 @@ fn parse_conditional_entity_effects(
+     quote! { &[#(#effects),*] }
+ }
+
++fn parse_attribute_effects(val: Option<&serde_json::Value>) -> TokenStream {
++    let effects = val
++        .and_then(serde_json::Value::as_array)
++        .map_or_else(Vec::new, |entries| {
++            entries
++                .iter()
++                .map(|entry| {
++                    let id = entry["id"].as_str().expect("attribute effect id");
++                    let attribute = format_ident!(
++                        "{}",
++                        entry["attribute"]
++                            .as_str()
++                            .expect("attribute effect attribute")
++                            .trim_start_matches("minecraft:")
++                            .to_shouty_snake_case()
++                    );
++                    let amount = parse_level_based_value(&entry["amount"]);
++                    let operation = match entry["operation"].as_str() {
++                        Some("add_value") => {
++                            quote! { crate::data_component_impl::Operation::AddValue }
++                        }
++                        Some("add_multiplied_base") => {
++                            quote! { crate::data_component_impl::Operation::AddMultipliedBase }
++                        }
++                        Some("add_multiplied_total") => {
++                            quote! { crate::data_component_impl::Operation::AddMultipliedTotal }
++                        }
++                        other => panic!("attribute effect operation {other:?}"),
++                    };
++                    quote! {
++                        EnchantmentAttributeEffect {
++                            id: #id,
++                            attribute: &crate::attributes::Attributes::#attribute,
++                            amount: #amount,
++                            operation: #operation,
++                        }
++                    }
++                })
++                .collect()
++        });
++    quote! { &[#(#effects),*] }
++}
++
+ fn parse_requirements(
+     item: &serde_json::Value,
+     generator: &mut LootConditionGenerator,
+@@ -1178,6 +1221,7 @@ pub fn build() -> TokenStream {
+             parse_conditional_entity_effects(effects_map.get("minecraft:location_changed"), None);
+         let prevent_armor_change = effects_map.contains_key("minecraft:prevent_armor_change");
+         let prevent_equipment_drop = effects_map.contains_key("minecraft:prevent_equipment_drop");
++        let attributes = parse_attribute_effects(effects_map.get("minecraft:attributes"));
+
+         let effects_tokens = quote! {
+             EnchantmentEffects {
+@@ -1206,6 +1250,7 @@ pub fn build() -> TokenStream {
+                 location_changed: #location_changed,
+                 prevent_armor_change: #prevent_armor_change,
+                 prevent_equipment_drop: #prevent_equipment_drop,
++                attributes: #attributes,
+             }
+         };
+
+@@ -1671,6 +1716,17 @@ pub fn build() -> TokenStream {
+             pub location_changed: &'static [ConditionalEffect<EnchantmentEntityEffect>],
+             pub prevent_armor_change: bool,
+             pub prevent_equipment_drop: bool,
++            pub attributes: &'static [EnchantmentAttributeEffect],
++        }
++
++        /// Vanilla `EnchantmentAttributeEffect`: a modifier per equipment slot, its id suffixed
++        /// with `/<slot>`.
++        #[derive(Clone, Debug)]
++        pub struct EnchantmentAttributeEffect {
++            pub id: &'static str,
++            pub attribute: &'static crate::attributes::Attributes,
++            pub amount: LevelBasedValue,
++            pub operation: crate::data_component_impl::Operation,
+         }
+
+         static DYNAMIC_ENCHANTMENTS: std::sync::OnceLock<Vec<&'static Enchantment>> =
+@@ -1704,6 +1760,7 @@ pub fn build() -> TokenStream {
+                 location_changed: &[],
+                 prevent_armor_change: false,
+                 prevent_equipment_drop: false,
++                attributes: &[],
+             };
+         }
+

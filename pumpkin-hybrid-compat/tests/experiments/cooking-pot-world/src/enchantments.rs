@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use pumpkin_data::{
     Enchantment,
     enchantment::{
-        AttributeModifierSlot, ConditionalEffect, Cost, EnchantmentEffects, EnchantmentValueEffect,
-        LevelBasedValue,
+        AttributeModifierSlot, ConditionalEffect, Cost, EnchantmentAttributeEffect,
+        EnchantmentEffects, EnchantmentValueEffect, LevelBasedValue,
     },
     item::Item,
     registry::RegistryEntryData,
@@ -178,6 +178,40 @@ fn value_effects(
     Ok(effects.leak())
 }
 
+fn attribute_effects(
+    entries: Option<&Vec<Value>>,
+) -> Result<&'static [EnchantmentAttributeEffect]> {
+    let Some(entries) = entries else {
+        return Ok(&[]);
+    };
+    let effects = entries
+        .iter()
+        .map(|entry| {
+            let attribute = entry["attribute"].as_str().unwrap_or_default();
+            let attribute = pumpkin_data::attributes::Attributes::ALL
+                .iter()
+                .find(|known| {
+                    known.name == attribute || known.name == format!("minecraft:{attribute}")
+                })
+                .ok_or_else(|| format!("atributo {attribute} desconocido"))?;
+            let operation = match entry["operation"].as_str() {
+                Some("add_value") => pumpkin_data::data_component_impl::Operation::AddValue,
+                Some("add_multiplied_base") => {
+                    pumpkin_data::data_component_impl::Operation::AddMultipliedBase
+                }
+                _ => pumpkin_data::data_component_impl::Operation::AddMultipliedTotal,
+            };
+            Ok(EnchantmentAttributeEffect {
+                id: leak_str(entry["id"].as_str().ok_or("atributo sin id")?),
+                attribute,
+                amount: level_based(&entry["amount"])?,
+                operation,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(effects.leak())
+}
+
 fn definition(
     name: &str,
     source: &FabricEnchantment,
@@ -217,6 +251,7 @@ fn definition(
         max_cost: cost(source.max_cost),
         effects: EnchantmentEffects {
             damage: value_effects(source.effects.get("minecraft:damage"))?,
+            attributes: attribute_effects(source.effects.get("minecraft:attributes"))?,
             ..EnchantmentEffects::EMPTY
         },
     })

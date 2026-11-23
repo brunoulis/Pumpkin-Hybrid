@@ -187,6 +187,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-dynamic-enchant
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-snbt-quoting.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-loot-modifier-keys.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-template-block-renames.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-enchantment-attributes.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2

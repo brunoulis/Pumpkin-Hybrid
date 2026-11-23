@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::Result;
 
 /// Effect components the engine applies for a datapack enchantment.
-const SUPPORTED_EFFECTS: &[&str] = &["minecraft:damage"];
+const SUPPORTED_EFFECTS: &[&str] = &["minecraft:attributes", "minecraft:damage"];
 
 const SLOTS: &[&str] = &[
     "any", "hand", "mainhand", "offhand", "armor", "feet", "legs", "chest", "head", "body",
@@ -117,10 +117,23 @@ impl FabricEnchantment {
         {
             return Err(format!("efecto de encantamiento {effect} fuera del contrato").into());
         }
-        for entries in self.effects.values() {
+        for (kind, entries) in &self.effects {
             for entry in entries {
-                if !entry.is_object() || entry.get("effect").is_none() {
-                    return Err("efecto de encantamiento sin effect".into());
+                let valid = if kind == "minecraft:attributes" {
+                    ["id", "attribute", "amount", "operation"]
+                        .iter()
+                        .all(|field| entry.get(field).is_some())
+                        && entry["operation"].as_str().is_some_and(|operation| {
+                            matches!(
+                                operation,
+                                "add_value" | "add_multiplied_base" | "add_multiplied_total"
+                            )
+                        })
+                } else {
+                    entry.get("effect").is_some()
+                };
+                if !entry.is_object() || !valid {
+                    return Err(format!("{kind}: entrada de efecto fuera del contrato").into());
                 }
             }
         }
@@ -147,6 +160,11 @@ mod tests {
         );
         assert_eq!(enchantment.raw["weight"], 2);
         assert!(FabricEnchantment::parse("minecraft", json).is_err());
+        let attributes = String::from_utf8_lossy(json).replace(
+            r#""minecraft:damage":[{"effect""#,
+            r#""minecraft:attributes":[{"id":"nova:reach","attribute":"minecraft:entity_interaction_range","amount":0.5,"operation":"add_value"}],"minecraft:damage":[{"effect""#,
+        );
+        assert!(FabricEnchantment::parse("nova_structures", attributes.as_bytes()).is_ok());
         let tick = String::from_utf8_lossy(json).replace("minecraft:damage", "minecraft:tick");
         let error = FabricEnchantment::parse("nova_structures", tick.as_bytes()).unwrap_err();
         assert!(error.to_string().contains("minecraft:tick"), "{error}");
