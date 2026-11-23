@@ -6,6 +6,7 @@ mod cooking_pot;
 mod energy;
 pub mod fabric_command;
 mod flow;
+pub mod general;
 mod homes;
 pub(crate) mod inert_fabric;
 mod integer;
@@ -256,5 +257,72 @@ pub fn print_execution(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Res
         "compilado"
     };
     eprintln!("Módulo AOT {cache} en {}", run.module.display());
+    Ok(())
+}
+
+/// Compiles every eligible static primitive method of a JAR (see `general`) into
+/// `<out>/module.so`, with `<out>/manifest.tsv` naming the symbol, class, method and descriptor.
+#[cfg(target_os = "linux")]
+pub fn general_compile(jar: &Path, out: &Path) -> Result<()> {
+    let compiled = general::compile_jar(jar)?;
+    fs::create_dir_all(out)?;
+    let object = out.join("module.o");
+    fs::write(&object, &compiled.object)?;
+    let status = Command::new("cc")
+        .args(["-shared", "-Wl,-z,defs", "-o"])
+        .arg(out.join("module.so"))
+        .arg(&object)
+        .arg("-lm")
+        .status()?;
+    if !status.success() {
+        return Err(format!("No se pudo enlazar el módulo AOT general ({status})").into());
+    }
+    let manifest: String = compiled
+        .exports
+        .iter()
+        .map(|export| {
+            format!(
+                "{}\t{}\t{}\t{}\n",
+                export.symbol, export.class, export.name, export.descriptor
+            )
+        })
+        .collect();
+    fs::write(out.join("manifest.tsv"), manifest)?;
+    println!("Compilados: {}", compiled.exports.len());
+    for (reason, count) in &compiled.rejected {
+        println!("Rechazados ({reason}): {count}");
+    }
+    Ok(())
+}
+
+/// Runs cases (`symbol<TAB>hex,hex,…`, raw Java bits) against a module from `general_compile`
+/// and prints `symbol<TAB>args<TAB>ok:hex` or `exc:ArithmeticException`.
+#[cfg(target_os = "linux")]
+pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
+    type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+    let library = native::load_library(&out.join("module.so"))?;
+    let mut text = String::new();
+    for line in fs::read_to_string(cases)?.lines() {
+        let Some((symbol, args)) = line.split_once('\t') else {
+            continue;
+        };
+        let arguments = args
+            .split(',')
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| u64::from_str_radix(arg, 16).map(|bits| bits as i64))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        // SAFETY: the symbol comes from the module's manifest and takes this ABI.
+        let entry: libloading::Symbol<'_, Entry> = unsafe { library.get(symbol.as_bytes())? };
+        let mut result = 0i64;
+        // SAFETY: `arguments` holds one slot per parameter of the compiled method.
+        let status = unsafe { entry(arguments.as_ptr(), &raw mut result) };
+        let outcome = if status == 0 {
+            format!("ok:{:016x}", result as u64)
+        } else {
+            "exc:ArithmeticException".to_owned()
+        };
+        text.push_str(&format!("{symbol}\t{args}\t{outcome}\n"));
+    }
+    print!("{text}");
     Ok(())
 }

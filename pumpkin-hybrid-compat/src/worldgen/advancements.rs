@@ -217,7 +217,7 @@ impl RoleConditions {
                             .iter()
                             .all(super::predicates::item_predicate_supported)
                     }),
-                    "block" => predicate.as_str().is_some_and(|id| valid_resource_id(id)),
+                    "block" => predicate.as_str().is_some_and(valid_resource_id),
                     "state" => predicate
                         .as_object()
                         .is_some_and(|state| state.values().all(serde_json::Value::is_string)),
@@ -624,10 +624,10 @@ impl InventoryItem {
     }
 
     pub fn item_tag(&self) -> Option<&str> {
-        if let [id] = self.resource_names() {
-            if let Some(tag) = id.strip_prefix('#') {
-                return Some(tag);
-            }
+        if let [id] = self.resource_names()
+            && let Some(tag) = id.strip_prefix('#')
+        {
+            return Some(tag);
         }
         self.tag.as_deref()
     }

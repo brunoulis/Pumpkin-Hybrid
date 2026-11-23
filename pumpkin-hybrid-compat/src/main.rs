@@ -262,6 +262,14 @@ fn execute() -> Result<()> {
             return Err(process.exec().into());
         }
         #[cfg(target_os = "linux")]
+        ["aot-general-compile", jar, out] => {
+            aot::general_compile(Path::new(jar), Path::new(out))?;
+        }
+        #[cfg(target_os = "linux")]
+        ["aot-general-run", out, cases] => {
+            aot::general_run(Path::new(out), Path::new(cases))?;
+        }
+        #[cfg(target_os = "linux")]
         ["aot-pilot", jar, cache, "--null"] => {
             aot::print_execution(Path::new(jar), Path::new(cache), None)?;
         }

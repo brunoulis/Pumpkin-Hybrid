@@ -15,7 +15,7 @@ pub struct PartPose {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Loop {
+enum LoopMode {
     Once,
     Hold,
     Loop,
@@ -25,7 +25,7 @@ enum Loop {
 pub(super) struct ClipSource {
     length: f32,
     #[serde(rename = "loop")]
-    mode: Loop,
+    mode: LoopMode,
     #[serde(default)]
     start_delay: String,
     #[serde(default)]
@@ -80,17 +80,17 @@ type Tracks = [Vec<Key>; 3];
 
 pub struct AnimationClip {
     frames: Vec<Box<[PartPose]>>,
-    mode: Loop,
+    mode: LoopMode,
 }
 
 impl AnimationClip {
     pub fn frame(&self, tick: usize) -> Option<&[PartPose]> {
         let last = self.frames.len() - 1;
         let index = match self.mode {
-            Loop::Loop => tick % self.frames.len(),
-            Loop::Hold => tick.min(last),
-            Loop::Once if tick > last => return None,
-            Loop::Once => tick,
+            LoopMode::Loop => tick % self.frames.len(),
+            LoopMode::Hold => tick.min(last),
+            LoopMode::Once if tick > last => return None,
+            LoopMode::Once => tick,
         };
         Some(&self.frames[index])
     }

@@ -1,0 +1,1420 @@
+//! General AOT frontend for static methods over Java primitives: every such method of a JAR whose
+//! body stays within arithmetic, conversions, comparisons, branches, loops, stack moves and calls
+//! to other compiled methods or `java.lang.Math`, with Java's exact semantics.
+//!
+//! Each compiled method is exported as `extern "C" fn(args: *const i64, out: *mut i64) -> i32`:
+//! arguments and the result travel as raw Java bits widened to 64 bits, and the status is 0 for a
+//! returned value or 1 for an `ArithmeticException`.
+
+use super::{bytecode::unique_code_body, native};
+use crate::Result;
+use cafebabe::{
+    ClassFile, MethodAccessFlags, MethodInfo,
+    bytecode::Opcode,
+    constant_pool::{LiteralConstant, Loadable, MemberRef},
+    descriptors::{FieldType, ReturnDescriptor},
+};
+use cranelift_codegen::ir::{
+    AbiParam, Block, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, Type,
+    UserFuncName, Value,
+    condcodes::{FloatCC, IntCC},
+    immediates::{Ieee32, Ieee64},
+    types,
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_module::{FuncId, Linkage, Module};
+use cranelift_object::ObjectModule;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// Java computational type of a value: `Int` also carries `boolean`, `byte`, `char` and `short`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    Int,
+    Long,
+    Float,
+    Double,
+}
+
+impl Kind {
+    fn of(field: &FieldType<'_>) -> Option<Self> {
+        Some(match field {
+            FieldType::Boolean
+            | FieldType::Byte
+            | FieldType::Char
+            | FieldType::Short
+            | FieldType::Integer => Self::Int,
+            FieldType::Long => Self::Long,
+            FieldType::Float => Self::Float,
+            FieldType::Double => Self::Double,
+            FieldType::Object(_) => return None,
+        })
+    }
+
+    const fn ty(self) -> Type {
+        match self {
+            Self::Int => types::I32,
+            Self::Long => types::I64,
+            Self::Float => types::F32,
+            Self::Double => types::F64,
+        }
+    }
+
+    const fn wide(self) -> bool {
+        matches!(self, Self::Long | Self::Double)
+    }
+}
+
+/// A compiled method as the module exports it.
+#[derive(Clone, Debug)]
+pub struct Export {
+    pub symbol: String,
+    pub class: String,
+    pub name: String,
+    pub descriptor: String,
+    pub parameters: Vec<Kind>,
+    pub result: Kind,
+}
+
+/// The compiled module and why the other static primitive methods were left out.
+pub struct Compiled {
+    pub object: Vec<u8>,
+    pub exports: Vec<Export>,
+    pub rejected: BTreeMap<String, usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MathCall {
+    AbsInt,
+    AbsLong,
+    AbsFloat,
+    AbsDouble,
+    MinInt,
+    MaxInt,
+    MinLong,
+    MaxLong,
+    MinFloat,
+    MaxFloat,
+    MinDouble,
+    MaxDouble,
+    FloorDivInt,
+    FloorModInt,
+    FloorDivLong,
+    FloorModLong,
+    Sqrt,
+}
+
+fn math_call(member: &MemberRef<'_>) -> Option<MathCall> {
+    if member.class_name != "java/lang/Math" && member.class_name != "java/lang/StrictMath" {
+        return None;
+    }
+    Some(
+        match (
+            member.name_and_type.name.as_ref(),
+            member.name_and_type.descriptor.as_ref(),
+        ) {
+            ("abs", "(I)I") => MathCall::AbsInt,
+            ("abs", "(J)J") => MathCall::AbsLong,
+            ("abs", "(F)F") => MathCall::AbsFloat,
+            ("abs", "(D)D") => MathCall::AbsDouble,
+            ("min", "(II)I") => MathCall::MinInt,
+            ("max", "(II)I") => MathCall::MaxInt,
+            ("min", "(JJ)J") => MathCall::MinLong,
+            ("max", "(JJ)J") => MathCall::MaxLong,
+            ("min", "(FF)F") => MathCall::MinFloat,
+            ("max", "(FF)F") => MathCall::MaxFloat,
+            ("min", "(DD)D") => MathCall::MinDouble,
+            ("max", "(DD)D") => MathCall::MaxDouble,
+            ("floorDiv", "(II)I") => MathCall::FloorDivInt,
+            ("floorMod", "(II)I") => MathCall::FloorModInt,
+            ("floorDiv", "(JJ)J") => MathCall::FloorDivLong,
+            ("floorMod", "(JJ)J") => MathCall::FloorModLong,
+            // Correctly rounded in both classes, so the hardware square root matches.
+            ("sqrt", "(D)D") => MathCall::Sqrt,
+            _ => return None,
+        },
+    )
+}
+
+const fn math_signature(call: MathCall) -> (&'static [Kind], Kind) {
+    use Kind::{Double, Float, Int, Long};
+    match call {
+        MathCall::AbsInt => (&[Int], Int),
+        MathCall::AbsLong => (&[Long], Long),
+        MathCall::AbsFloat => (&[Float], Float),
+        MathCall::AbsDouble | MathCall::Sqrt => (&[Double], Double),
+        MathCall::MinInt | MathCall::MaxInt | MathCall::FloorDivInt | MathCall::FloorModInt => {
+            (&[Int, Int], Int)
+        }
+        MathCall::MinLong | MathCall::MaxLong | MathCall::FloorDivLong | MathCall::FloorModLong => {
+            (&[Long, Long], Long)
+        }
+        MathCall::MinFloat | MathCall::MaxFloat => (&[Float, Float], Float),
+        MathCall::MinDouble | MathCall::MaxDouble => (&[Double, Double], Double),
+    }
+}
+
+struct Candidate<'a, 'bytes> {
+    method: &'a MethodInfo<'bytes>,
+    parameters: Vec<Kind>,
+    result: Kind,
+    code: &'a [(usize, Opcode<'bytes>)],
+    max_locals: u16,
+}
+
+type Key = (String, String);
+
+/// Stack effect of one instruction on the abstract stack, or why it is outside the frontend.
+fn step(
+    opcode: &Opcode<'_>,
+    stack: &mut Vec<Kind>,
+    class: &str,
+    signatures: &HashMap<Key, (Vec<Kind>, Kind)>,
+    result: Kind,
+) -> std::result::Result<(), String> {
+    use Kind::{Double, Float, Int, Long};
+    let pop = |stack: &mut Vec<Kind>, kind: Kind| match stack.pop() {
+        Some(found) if found == kind => Ok(()),
+        _ => Err("pila inválida".to_owned()),
+    };
+    let binary = |stack: &mut Vec<Kind>, kind: Kind| -> std::result::Result<(), String> {
+        for _ in 0..2 {
+            match stack.pop() {
+                Some(found) if found == kind => {}
+                _ => return Err("pila inválida".to_owned()),
+            }
+        }
+        stack.push(kind);
+        Ok(())
+    };
+    match opcode {
+        Opcode::IconstM1
+        | Opcode::Iconst0
+        | Opcode::Iconst1
+        | Opcode::Iconst2
+        | Opcode::Iconst3
+        | Opcode::Iconst4
+        | Opcode::Iconst5
+        | Opcode::Bipush(_)
+        | Opcode::Sipush(_) => stack.push(Int),
+        Opcode::Lconst0 | Opcode::Lconst1 => stack.push(Long),
+        Opcode::Fconst0 | Opcode::Fconst1 | Opcode::Fconst2 => stack.push(Float),
+        Opcode::Dconst0 | Opcode::Dconst1 => stack.push(Double),
+        Opcode::Ldc(Loadable::LiteralConstant(literal))
+        | Opcode::LdcW(Loadable::LiteralConstant(literal))
+        | Opcode::Ldc2W(Loadable::LiteralConstant(literal)) => stack.push(match literal {
+            LiteralConstant::Integer(_) => Int,
+            LiteralConstant::Float(_) => Float,
+            LiteralConstant::Long(_) => Long,
+            LiteralConstant::Double(_) => Double,
+            _ => return Err("constante no primitiva".to_owned()),
+        }),
+        Opcode::Iload(_) => stack.push(Int),
+        Opcode::Lload(_) => stack.push(Long),
+        Opcode::Fload(_) => stack.push(Float),
+        Opcode::Dload(_) => stack.push(Double),
+        Opcode::Istore(_) => pop(stack, Int)?,
+        Opcode::Lstore(_) => pop(stack, Long)?,
+        Opcode::Fstore(_) => pop(stack, Float)?,
+        Opcode::Dstore(_) => pop(stack, Double)?,
+        Opcode::Iinc(..) => {}
+        Opcode::Iadd
+        | Opcode::Isub
+        | Opcode::Imul
+        | Opcode::Idiv
+        | Opcode::Irem
+        | Opcode::Ishl
+        | Opcode::Ishr
+        | Opcode::Iushr
+        | Opcode::Iand
+        | Opcode::Ior
+        | Opcode::Ixor => binary(stack, Int)?,
+        Opcode::Ladd
+        | Opcode::Lsub
+        | Opcode::Lmul
+        | Opcode::Ldiv
+        | Opcode::Lrem
+        | Opcode::Land
+        | Opcode::Lor
+        | Opcode::Lxor => binary(stack, Long)?,
+        Opcode::Lshl | Opcode::Lshr | Opcode::Lushr => {
+            pop(stack, Int)?;
+            pop(stack, Long)?;
+            stack.push(Long);
+        }
+        Opcode::Fadd | Opcode::Fsub | Opcode::Fmul | Opcode::Fdiv | Opcode::Frem => {
+            binary(stack, Float)?;
+        }
+        Opcode::Dadd | Opcode::Dsub | Opcode::Dmul | Opcode::Ddiv | Opcode::Drem => {
+            binary(stack, Double)?;
+        }
+        Opcode::Ineg => {
+            pop(stack, Int)?;
+            stack.push(Int);
+        }
+        Opcode::Lneg => {
+            pop(stack, Long)?;
+            stack.push(Long);
+        }
+        Opcode::Fneg => {
+            pop(stack, Float)?;
+            stack.push(Float);
+        }
+        Opcode::Dneg => {
+            pop(stack, Double)?;
+            stack.push(Double);
+        }
+        Opcode::I2l | Opcode::I2f | Opcode::I2d | Opcode::I2b | Opcode::I2c | Opcode::I2s => {
+            pop(stack, Int)?;
+            stack.push(match opcode {
+                Opcode::I2l => Long,
+                Opcode::I2f => Float,
+                Opcode::I2d => Double,
+                _ => Int,
+            });
+        }
+        Opcode::L2i | Opcode::L2f | Opcode::L2d => {
+            pop(stack, Long)?;
+            stack.push(match opcode {
+                Opcode::L2i => Int,
+                Opcode::L2f => Float,
+                _ => Double,
+            });
+        }
+        Opcode::F2i | Opcode::F2l | Opcode::F2d => {
+            pop(stack, Float)?;
+            stack.push(match opcode {
+                Opcode::F2i => Int,
+                Opcode::F2l => Long,
+                _ => Double,
+            });
+        }
+        Opcode::D2i | Opcode::D2l | Opcode::D2f => {
+            pop(stack, Double)?;
+            stack.push(match opcode {
+                Opcode::D2i => Int,
+                Opcode::D2l => Long,
+                _ => Float,
+            });
+        }
+        Opcode::Lcmp => {
+            pop(stack, Long)?;
+            pop(stack, Long)?;
+            stack.push(Int);
+        }
+        Opcode::Fcmpl | Opcode::Fcmpg => {
+            pop(stack, Float)?;
+            pop(stack, Float)?;
+            stack.push(Int);
+        }
+        Opcode::Dcmpl | Opcode::Dcmpg => {
+            pop(stack, Double)?;
+            pop(stack, Double)?;
+            stack.push(Int);
+        }
+        Opcode::Ifeq(_)
+        | Opcode::Ifne(_)
+        | Opcode::Iflt(_)
+        | Opcode::Ifge(_)
+        | Opcode::Ifgt(_)
+        | Opcode::Ifle(_) => pop(stack, Int)?,
+        Opcode::IfIcmpeq(_)
+        | Opcode::IfIcmpne(_)
+        | Opcode::IfIcmplt(_)
+        | Opcode::IfIcmpge(_)
+        | Opcode::IfIcmpgt(_)
+        | Opcode::IfIcmple(_) => {
+            pop(stack, Int)?;
+            pop(stack, Int)?;
+        }
+        Opcode::Goto(_) => {}
+        Opcode::Pop => match stack.pop() {
+            Some(kind) if !kind.wide() => {}
+            _ => return Err("pila inválida".to_owned()),
+        },
+        Opcode::Pop2 => match stack.pop() {
+            Some(kind) if kind.wide() => {}
+            Some(_) => match stack.pop() {
+                Some(kind) if !kind.wide() => {}
+                _ => return Err("pila inválida".to_owned()),
+            },
+            None => return Err("pila inválida".to_owned()),
+        },
+        Opcode::Dup => match stack.last() {
+            Some(&kind) if !kind.wide() => stack.push(kind),
+            _ => return Err("pila inválida".to_owned()),
+        },
+        Opcode::Dup2 => match stack.last() {
+            Some(&kind) if kind.wide() => stack.push(kind),
+            Some(_) => {
+                let len = stack.len();
+                if len < 2 || stack[len - 2].wide() {
+                    return Err("pila inválida".to_owned());
+                }
+                stack.extend_from_within(len - 2..);
+            }
+            None => return Err("pila inválida".to_owned()),
+        },
+        Opcode::Swap => {
+            let len = stack.len();
+            if len < 2 || stack[len - 1].wide() || stack[len - 2].wide() {
+                return Err("pila inválida".to_owned());
+            }
+            stack.swap(len - 1, len - 2);
+        }
+        Opcode::Ireturn | Opcode::Lreturn | Opcode::Freturn | Opcode::Dreturn => {
+            let kind = match opcode {
+                Opcode::Ireturn => Int,
+                Opcode::Lreturn => Long,
+                Opcode::Freturn => Float,
+                _ => Double,
+            };
+            if kind != result {
+                return Err("retorno de otro tipo".to_owned());
+            }
+            pop(stack, kind)?;
+        }
+        Opcode::Invokestatic(member) => {
+            let (parameters, returned) = if let Some(call) = math_call(member) {
+                let (parameters, returned) = math_signature(call);
+                (parameters.to_vec(), returned)
+            } else if member.class_name == class {
+                signatures
+                    .get(&(
+                        member.name_and_type.name.to_string(),
+                        member.name_and_type.descriptor.to_string(),
+                    ))
+                    .cloned()
+                    .ok_or_else(|| "llamada a un método no compilado".to_owned())?
+            } else {
+                return Err("llamada fuera de la clase".to_owned());
+            };
+            for &kind in parameters.iter().rev() {
+                pop(stack, kind)?;
+            }
+            stack.push(returned);
+        }
+        other => return Err(opcode_name(other)),
+    }
+    Ok(())
+}
+
+fn opcode_name(opcode: &Opcode<'_>) -> String {
+    let text = format!("{opcode:?}");
+    text.split(['(', ' ', '{']).next().unwrap_or("?").to_owned()
+}
+
+fn jump_target(opcode: &Opcode<'_>) -> Option<i32> {
+    match opcode {
+        Opcode::Goto(delta)
+        | Opcode::Ifeq(delta)
+        | Opcode::Ifne(delta)
+        | Opcode::Iflt(delta)
+        | Opcode::Ifge(delta)
+        | Opcode::Ifgt(delta)
+        | Opcode::Ifle(delta)
+        | Opcode::IfIcmpeq(delta)
+        | Opcode::IfIcmpne(delta)
+        | Opcode::IfIcmplt(delta)
+        | Opcode::IfIcmpge(delta)
+        | Opcode::IfIcmpgt(delta)
+        | Opcode::IfIcmple(delta) => Some(*delta),
+        _ => None,
+    }
+}
+
+const fn ends_block(opcode: &Opcode<'_>) -> bool {
+    matches!(
+        opcode,
+        Opcode::Goto(_) | Opcode::Ireturn | Opcode::Lreturn | Opcode::Freturn | Opcode::Dreturn
+    )
+}
+
+/// The instruction index a jump at `index` reaches.
+fn target_index(code: &[(usize, Opcode<'_>)], index: usize, delta: i32) -> Option<usize> {
+    let destination = code[index].0.checked_add_signed(delta as isize)?;
+    code.binary_search_by_key(&destination, |step| step.0).ok()
+}
+
+/// Abstract interpretation: the stack kinds at the start of every block leader.
+fn entry_stacks(
+    candidate: &Candidate<'_, '_>,
+    class: &str,
+    signatures: &HashMap<Key, (Vec<Kind>, Kind)>,
+) -> std::result::Result<BTreeMap<usize, Vec<Kind>>, String> {
+    let code = candidate.code;
+    let mut leaders = BTreeSet::from([0]);
+    for (index, (_, opcode)) in code.iter().enumerate() {
+        if let Some(delta) = jump_target(opcode) {
+            leaders.insert(target_index(code, index, delta).ok_or("salto inválido")?);
+            if index + 1 < code.len() {
+                leaders.insert(index + 1);
+            }
+        } else if ends_block(opcode) && index + 1 < code.len() {
+            leaders.insert(index + 1);
+        }
+    }
+    let mut stacks: BTreeMap<usize, Vec<Kind>> = BTreeMap::from([(0, Vec::new())]);
+    let mut work = vec![0];
+    let merge = |stacks: &mut BTreeMap<usize, Vec<Kind>>,
+                 work: &mut Vec<usize>,
+                 at: usize,
+                 stack: &[Kind]|
+     -> std::result::Result<(), String> {
+        match stacks.get(&at) {
+            Some(existing) if existing.as_slice() == stack => Ok(()),
+            Some(_) => Err("pilas distintas al unirse".to_owned()),
+            None => {
+                stacks.insert(at, stack.to_vec());
+                work.push(at);
+                Ok(())
+            }
+        }
+    };
+    while let Some(start) = work.pop() {
+        let mut stack = stacks[&start].clone();
+        let mut index = start;
+        loop {
+            let opcode = &code[index].1;
+            step(opcode, &mut stack, class, signatures, candidate.result)?;
+            if stack.len() > 64 {
+                return Err("pila demasiado profunda".to_owned());
+            }
+            if let Some(delta) = jump_target(opcode) {
+                let target = target_index(code, index, delta).ok_or("salto inválido")?;
+                merge(&mut stacks, &mut work, target, &stack)?;
+            }
+            if ends_block(opcode) {
+                break;
+            }
+            index += 1;
+            if index >= code.len() {
+                return Err("el método termina sin retorno".to_owned());
+            }
+            if leaders.contains(&index) {
+                merge(&mut stacks, &mut work, index, &stack)?;
+                break;
+            }
+        }
+    }
+    Ok(stacks)
+}
+
+fn candidates<'a, 'bytes>(
+    class: &'a ClassFile<'bytes>,
+    rejected: &mut BTreeMap<String, usize>,
+) -> Vec<Candidate<'a, 'bytes>> {
+    let mut found = Vec::new();
+    for method in &class.methods {
+        if !method.access_flags.contains(MethodAccessFlags::STATIC)
+            || method.access_flags.intersects(
+                MethodAccessFlags::NATIVE
+                    | MethodAccessFlags::ABSTRACT
+                    | MethodAccessFlags::SYNCHRONIZED,
+            )
+            || method.name.starts_with('<')
+        {
+            continue;
+        }
+        let parameters: Option<Vec<Kind>> = method
+            .descriptor
+            .parameters
+            .iter()
+            .map(|parameter| (parameter.dimensions == 0).then(|| Kind::of(&parameter.field_type)))
+            .map(Option::flatten)
+            .collect();
+        let result = match &method.descriptor.return_type {
+            ReturnDescriptor::Return(field) if field.dimensions == 0 => Kind::of(&field.field_type),
+            _ => None,
+        };
+        let (Some(parameters), Some(result)) = (parameters, result) else {
+            continue;
+        };
+        let Ok(body) = unique_code_body(method) else {
+            *rejected.entry("sin cuerpo único".to_owned()).or_default() += 1;
+            continue;
+        };
+        if !body.exception_table.is_empty() {
+            *rejected
+                .entry("manejadores de excepciones".to_owned())
+                .or_default() += 1;
+            continue;
+        }
+        let Some(code) = body.bytecode.as_ref() else {
+            continue;
+        };
+        if code.opcodes.len() > 4096 {
+            *rejected
+                .entry("método demasiado largo".to_owned())
+                .or_default() += 1;
+            continue;
+        }
+        found.push(Candidate {
+            method,
+            parameters,
+            result,
+            code: &code.opcodes,
+            max_locals: body.max_locals,
+        });
+    }
+    found
+}
+
+fn key(method: &MethodInfo<'_>) -> Key {
+    (method.name.to_string(), method.descriptor.to_string())
+}
+
+fn calls(candidate: &Candidate<'_, '_>, class: &str) -> BTreeSet<Key> {
+    candidate
+        .code
+        .iter()
+        .filter_map(|(_, opcode)| match opcode {
+            Opcode::Invokestatic(member)
+                if member.class_name == class && math_call(member).is_none() =>
+            {
+                Some((
+                    member.name_and_type.name.to_string(),
+                    member.name_and_type.descriptor.to_string(),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The methods of a class the frontend compiles: their stacks type-check, every call reaches a
+/// compiled method, and none is recursive (a native stack overflow would not be Java's
+/// `StackOverflowError`).
+fn select<'a, 'bytes>(
+    class_name: &str,
+    candidates: Vec<Candidate<'a, 'bytes>>,
+    rejected: &mut BTreeMap<String, usize>,
+) -> Vec<(Candidate<'a, 'bytes>, BTreeMap<usize, Vec<Kind>>)> {
+    let mut alive: BTreeMap<Key, Candidate<'a, 'bytes>> = candidates
+        .into_iter()
+        .map(|candidate| (key(candidate.method), candidate))
+        .collect();
+    // Recursion: drop every method on a call cycle.
+    let graph: BTreeMap<Key, BTreeSet<Key>> = alive
+        .iter()
+        .map(|(key, candidate)| (key.clone(), calls(candidate, class_name)))
+        .collect();
+    let reaches_itself = |start: &Key| {
+        let mut seen = BTreeSet::new();
+        let mut work: Vec<&Key> = graph.get(start).into_iter().flatten().collect();
+        while let Some(next) = work.pop() {
+            if next == start {
+                return true;
+            }
+            if seen.insert(next) {
+                work.extend(graph.get(next).into_iter().flatten());
+            }
+        }
+        false
+    };
+    let recursive: Vec<Key> = alive
+        .keys()
+        .filter(|key| reaches_itself(key))
+        .cloned()
+        .collect();
+    for key in recursive {
+        alive.remove(&key);
+        *rejected.entry("recursión".to_owned()).or_default() += 1;
+    }
+    loop {
+        let signatures: HashMap<Key, (Vec<Kind>, Kind)> = alive
+            .iter()
+            .map(|(key, candidate)| {
+                (
+                    key.clone(),
+                    (candidate.parameters.clone(), candidate.result),
+                )
+            })
+            .collect();
+        let mut failed = Vec::new();
+        let mut typed = Vec::new();
+        for (key, candidate) in &alive {
+            match entry_stacks(candidate, class_name, &signatures) {
+                Ok(stacks) => typed.push((key.clone(), stacks)),
+                Err(reason) => failed.push((key.clone(), reason)),
+            }
+        }
+        if failed.is_empty() {
+            let mut typed: BTreeMap<Key, BTreeMap<usize, Vec<Kind>>> = typed.into_iter().collect();
+            return alive
+                .into_iter()
+                .map(|(key, candidate)| {
+                    let stacks = typed.remove(&key).unwrap_or_default();
+                    (candidate, stacks)
+                })
+                .collect();
+        }
+        for (key, reason) in failed {
+            alive.remove(&key);
+            *rejected.entry(reason).or_default() += 1;
+        }
+    }
+}
+
+struct Emitter<'m> {
+    module: &'m mut ObjectModule,
+    fmod: FuncId,
+    fmodf: FuncId,
+}
+
+fn java_signature(module: &ObjectModule, parameters: &[Kind], result: Kind) -> Signature {
+    let mut signature = module.make_signature();
+    signature
+        .params
+        .extend(parameters.iter().map(|kind| AbiParam::new(kind.ty())));
+    signature
+        .params
+        .push(AbiParam::new(module.target_config().pointer_type()));
+    signature.returns.push(AbiParam::new(result.ty()));
+    signature
+}
+
+fn zero(builder: &mut FunctionBuilder<'_>, kind: Kind) -> Value {
+    match kind {
+        Kind::Int => builder.ins().iconst(types::I32, 0),
+        Kind::Long => builder.ins().iconst(types::I64, 0),
+        Kind::Float => builder.ins().f32const(Ieee32::with_bits(0)),
+        Kind::Double => builder.ins().f64const(Ieee64::with_bits(0)),
+    }
+}
+
+/// Sets the exception status and returns the zero of the method's type.
+fn throw(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
+    let one = builder.ins().iconst(types::I32, 1);
+    builder.ins().store(MemFlagsData::new(), one, status, 0);
+    let value = zero(builder, result);
+    builder.ins().return_(&[value]);
+}
+
+/// Java `idiv`/`irem` and their long forms: a zero divisor throws, `MIN / -1` wraps.
+fn divide(
+    builder: &mut FunctionBuilder<'_>,
+    status: Value,
+    result: Kind,
+    a: Value,
+    b: Value,
+    remainder: bool,
+) -> Value {
+    let ty = builder.func.dfg.value_type(a);
+    let zero_block = builder.create_block();
+    let nonzero = builder.create_block();
+    let minus_one = builder.create_block();
+    let general = builder.create_block();
+    let done = builder.create_block();
+    builder.append_block_param(done, ty);
+    builder.ins().brif(b, nonzero, &[], zero_block, &[]);
+    builder.switch_to_block(zero_block);
+    throw(builder, status, result);
+    builder.switch_to_block(nonzero);
+    let is_minus_one = builder.ins().icmp_imm_s(IntCC::Equal, b, -1);
+    builder
+        .ins()
+        .brif(is_minus_one, minus_one, &[], general, &[]);
+    builder.switch_to_block(minus_one);
+    let special = if remainder {
+        builder.ins().iconst(ty, 0)
+    } else {
+        builder.ins().ineg(a)
+    };
+    builder.ins().jump(done, &[special.into()]);
+    builder.switch_to_block(general);
+    let value = if remainder {
+        builder.ins().srem(a, b)
+    } else {
+        builder.ins().sdiv(a, b)
+    };
+    builder.ins().jump(done, &[value.into()]);
+    builder.switch_to_block(done);
+    builder.block_params(done)[0]
+}
+
+/// Java `Math.floorDiv` / `floorMod` on top of `divide`.
+fn floor_divide(
+    builder: &mut FunctionBuilder<'_>,
+    status: Value,
+    result: Kind,
+    a: Value,
+    b: Value,
+    modulo: bool,
+) -> Value {
+    let quotient = divide(builder, status, result, a, b, false);
+    let product = builder.ins().imul(quotient, b);
+    let inexact = builder.ins().icmp(IntCC::NotEqual, product, a);
+    let signs = builder.ins().bxor(a, b);
+    let negative = builder.ins().icmp_imm_s(IntCC::SignedLessThan, signs, 0);
+    let adjust = builder.ins().band(inexact, negative);
+    let ty = builder.func.dfg.value_type(a);
+    let one = builder.ins().iconst(ty, 1);
+    let lowered = builder.ins().isub(quotient, one);
+    let floor = builder.ins().select(adjust, lowered, quotient);
+    if modulo {
+        let product = builder.ins().imul(floor, b);
+        builder.ins().isub(a, product)
+    } else {
+        floor
+    }
+}
+
+fn compare_three_way(builder: &mut FunctionBuilder<'_>, less: Value, greater: Value) -> Value {
+    let one = builder.ins().iconst(types::I32, 1);
+    let minus_one = builder.ins().iconst(types::I32, -1);
+    let zero = builder.ins().iconst(types::I32, 0);
+    let below = builder.ins().select(less, minus_one, zero);
+    builder.ins().select(greater, one, below)
+}
+
+impl Emitter<'_> {
+    #[expect(clippy::too_many_lines)]
+    fn method(
+        &mut self,
+        candidate: &Candidate<'_, '_>,
+        stacks: &BTreeMap<usize, Vec<Kind>>,
+        class_name: &str,
+        ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
+        id: FuncId,
+    ) -> Result<()> {
+        let mut context = self.module.make_context();
+        context.func.signature =
+            java_signature(self.module, &candidate.parameters, candidate.result);
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let fmod = self
+            .module
+            .declare_func_in_func(self.fmod, &mut context.func);
+        let fmodf = self
+            .module
+            .declare_func_in_func(self.fmodf, &mut context.func);
+        let mut references = HashMap::new();
+        for callee in calls(candidate, class_name) {
+            let (callee_id, ..) = ids[&callee];
+            references.insert(
+                callee,
+                self.module
+                    .declare_func_in_func(callee_id, &mut context.func),
+            );
+        }
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let code = candidate.code;
+        let blocks: BTreeMap<usize, Block> = stacks
+            .iter()
+            .map(|(&index, stack)| {
+                let block = b.create_block();
+                for kind in stack {
+                    b.append_block_param(block, kind.ty());
+                }
+                (index, block)
+            })
+            .collect();
+        // One variable per local slot and type; the verifier defines a slot before each use.
+        let mut variables: HashMap<(u16, Kind), Variable> = HashMap::new();
+        let mut variable = |b: &mut FunctionBuilder<'_>, slot: u16, kind: Kind| {
+            *variables
+                .entry((slot, kind))
+                .or_insert_with(|| b.declare_var(kind.ty()))
+        };
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        let status = params[candidate.parameters.len()];
+        let mut used: BTreeSet<(u16, Kind)> = BTreeSet::new();
+        for (_, opcode) in code {
+            match opcode {
+                Opcode::Iload(slot) | Opcode::Istore(slot) | Opcode::Iinc(slot, _) => {
+                    used.insert((*slot, Kind::Int));
+                }
+                Opcode::Lload(slot) | Opcode::Lstore(slot) => {
+                    used.insert((*slot, Kind::Long));
+                }
+                Opcode::Fload(slot) | Opcode::Fstore(slot) => {
+                    used.insert((*slot, Kind::Float));
+                }
+                Opcode::Dload(slot) | Opcode::Dstore(slot) => {
+                    used.insert((*slot, Kind::Double));
+                }
+                _ => {}
+            }
+        }
+        for &(slot, kind) in &used {
+            if slot >= candidate.max_locals {
+                return Err("local fuera de max_locals".into());
+            }
+            let var = variable(&mut b, slot, kind);
+            let value = zero(&mut b, kind);
+            b.def_var(var, value);
+        }
+        let mut slot = 0u16;
+        for (&kind, &value) in candidate.parameters.iter().zip(&params) {
+            let var = variable(&mut b, slot, kind);
+            b.def_var(var, value);
+            slot += if kind.wide() { 2 } else { 1 };
+        }
+        b.ins().jump(blocks[&0], &[]);
+
+        let mut stack: Vec<Value> = Vec::new();
+        let mut reachable = false;
+        for (index, (_, opcode)) in code.iter().enumerate() {
+            if let Some(&block) = blocks.get(&index) {
+                if reachable {
+                    let args: Vec<_> = stack.iter().map(|&value| value.into()).collect();
+                    b.ins().jump(block, &args);
+                }
+                b.switch_to_block(block);
+                stack = b.block_params(block).to_vec();
+                reachable = true;
+            }
+            if !reachable {
+                continue;
+            }
+            let pop = |stack: &mut Vec<Value>| stack.pop().ok_or("pila vacía");
+            macro_rules! binary {
+                ($op:ident) => {{
+                    let right = pop(&mut stack)?;
+                    let left = pop(&mut stack)?;
+                    let value = b.ins().$op(left, right);
+                    stack.push(value);
+                }};
+            }
+            macro_rules! unary {
+                ($op:ident $(, $ty:expr)?) => {{
+                    let value = pop(&mut stack)?;
+                    let value = b.ins().$op($($ty,)? value);
+                    stack.push(value);
+                }};
+            }
+            let branch = |b: &mut FunctionBuilder<'_>,
+                          stack: &mut Vec<Value>,
+                          condition: Value,
+                          delta: i32|
+             -> Result<()> {
+                let target = target_index(code, index, delta).ok_or("salto inválido")?;
+                let next = blocks
+                    .get(&(index + 1))
+                    .copied()
+                    .ok_or("falta el bloque siguiente")?;
+                let args: Vec<_> = stack.iter().map(|&value| value.into()).collect();
+                b.ins().brif(condition, blocks[&target], &args, next, &args);
+                Ok(())
+            };
+            match opcode {
+                Opcode::IconstM1
+                | Opcode::Iconst0
+                | Opcode::Iconst1
+                | Opcode::Iconst2
+                | Opcode::Iconst3
+                | Opcode::Iconst4
+                | Opcode::Iconst5
+                | Opcode::Bipush(_)
+                | Opcode::Sipush(_) => {
+                    let literal = super::integer::int_literal(opcode).ok_or("constante")?;
+                    stack.push(b.ins().iconst(types::I32, i64::from(literal)));
+                }
+                Opcode::Lconst0 => stack.push(b.ins().iconst(types::I64, 0)),
+                Opcode::Lconst1 => stack.push(b.ins().iconst(types::I64, 1)),
+                Opcode::Fconst0 => stack.push(b.ins().f32const(0.0)),
+                Opcode::Fconst1 => stack.push(b.ins().f32const(1.0)),
+                Opcode::Fconst2 => stack.push(b.ins().f32const(2.0)),
+                Opcode::Dconst0 => stack.push(b.ins().f64const(0.0)),
+                Opcode::Dconst1 => stack.push(b.ins().f64const(1.0)),
+                Opcode::Ldc(Loadable::LiteralConstant(literal))
+                | Opcode::LdcW(Loadable::LiteralConstant(literal))
+                | Opcode::Ldc2W(Loadable::LiteralConstant(literal)) => stack.push(match literal {
+                    LiteralConstant::Integer(value) => {
+                        b.ins().iconst(types::I32, i64::from(*value))
+                    }
+                    LiteralConstant::Long(value) => b.ins().iconst(types::I64, *value),
+                    LiteralConstant::Float(value) => {
+                        b.ins().f32const(Ieee32::with_bits(value.to_bits()))
+                    }
+                    LiteralConstant::Double(value) => {
+                        b.ins().f64const(Ieee64::with_bits(value.to_bits()))
+                    }
+                    _ => return Err("constante".into()),
+                }),
+                Opcode::Iload(slot)
+                | Opcode::Lload(slot)
+                | Opcode::Fload(slot)
+                | Opcode::Dload(slot) => {
+                    let kind = match opcode {
+                        Opcode::Iload(_) => Kind::Int,
+                        Opcode::Lload(_) => Kind::Long,
+                        Opcode::Fload(_) => Kind::Float,
+                        _ => Kind::Double,
+                    };
+                    let var = variable(&mut b, *slot, kind);
+                    stack.push(b.use_var(var));
+                }
+                Opcode::Istore(slot)
+                | Opcode::Lstore(slot)
+                | Opcode::Fstore(slot)
+                | Opcode::Dstore(slot) => {
+                    let kind = match opcode {
+                        Opcode::Istore(_) => Kind::Int,
+                        Opcode::Lstore(_) => Kind::Long,
+                        Opcode::Fstore(_) => Kind::Float,
+                        _ => Kind::Double,
+                    };
+                    let value = pop(&mut stack)?;
+                    let var = variable(&mut b, *slot, kind);
+                    b.def_var(var, value);
+                }
+                Opcode::Iinc(slot, delta) => {
+                    let var = variable(&mut b, *slot, Kind::Int);
+                    let value = b.use_var(var);
+                    let value = b.ins().iadd_imm_s(value, i64::from(*delta));
+                    b.def_var(var, value);
+                }
+                Opcode::Iadd | Opcode::Ladd => binary!(iadd),
+                Opcode::Isub | Opcode::Lsub => binary!(isub),
+                Opcode::Imul | Opcode::Lmul => binary!(imul),
+                Opcode::Iand | Opcode::Land => binary!(band),
+                Opcode::Ior | Opcode::Lor => binary!(bor),
+                Opcode::Ixor | Opcode::Lxor => binary!(bxor),
+                // Cranelift masks the shift count by the width, as Java does.
+                Opcode::Ishl | Opcode::Lshl => binary!(ishl),
+                Opcode::Ishr | Opcode::Lshr => binary!(sshr),
+                Opcode::Iushr | Opcode::Lushr => binary!(ushr),
+                Opcode::Fadd | Opcode::Dadd => binary!(fadd),
+                Opcode::Fsub | Opcode::Dsub => binary!(fsub),
+                Opcode::Fmul | Opcode::Dmul => binary!(fmul),
+                Opcode::Fdiv | Opcode::Ddiv => binary!(fdiv),
+                Opcode::Idiv | Opcode::Ldiv | Opcode::Irem | Opcode::Lrem => {
+                    let right = pop(&mut stack)?;
+                    let left = pop(&mut stack)?;
+                    let remainder = matches!(opcode, Opcode::Irem | Opcode::Lrem);
+                    stack.push(divide(
+                        &mut b,
+                        status,
+                        candidate.result,
+                        left,
+                        right,
+                        remainder,
+                    ));
+                }
+                Opcode::Frem | Opcode::Drem => {
+                    // Java `%` on floats is C `fmod`.
+                    let right = pop(&mut stack)?;
+                    let left = pop(&mut stack)?;
+                    let callee = if matches!(opcode, Opcode::Frem) {
+                        fmodf
+                    } else {
+                        fmod
+                    };
+                    let call = b.ins().call(callee, &[left, right]);
+                    stack.push(b.inst_results(call)[0]);
+                }
+                Opcode::Ineg | Opcode::Lneg => unary!(ineg),
+                Opcode::Fneg | Opcode::Dneg => unary!(fneg),
+                Opcode::I2l => unary!(sextend, types::I64),
+                Opcode::L2i => unary!(ireduce, types::I32),
+                Opcode::I2f | Opcode::L2f => unary!(fcvt_from_sint, types::F32),
+                Opcode::I2d | Opcode::L2d => unary!(fcvt_from_sint, types::F64),
+                // Saturating, with NaN to zero, like Java's narrowing conversions.
+                Opcode::F2i | Opcode::D2i => unary!(fcvt_to_sint_sat, types::I32),
+                Opcode::F2l | Opcode::D2l => unary!(fcvt_to_sint_sat, types::I64),
+                Opcode::F2d => unary!(fpromote, types::F64),
+                Opcode::D2f => unary!(fdemote, types::F32),
+                Opcode::I2b | Opcode::I2s => {
+                    let narrow = if matches!(opcode, Opcode::I2b) {
+                        types::I8
+                    } else {
+                        types::I16
+                    };
+                    let value = pop(&mut stack)?;
+                    let value = b.ins().ireduce(narrow, value);
+                    stack.push(b.ins().sextend(types::I32, value));
+                }
+                Opcode::I2c => {
+                    let value = pop(&mut stack)?;
+                    let value = b.ins().ireduce(types::I16, value);
+                    stack.push(b.ins().uextend(types::I32, value));
+                }
+                Opcode::Lcmp => {
+                    let right = pop(&mut stack)?;
+                    let left = pop(&mut stack)?;
+                    let less = b.ins().icmp(IntCC::SignedLessThan, left, right);
+                    let greater = b.ins().icmp(IntCC::SignedGreaterThan, left, right);
+                    stack.push(compare_three_way(&mut b, less, greater));
+                }
+                Opcode::Fcmpl | Opcode::Fcmpg | Opcode::Dcmpl | Opcode::Dcmpg => {
+                    let right = pop(&mut stack)?;
+                    let left = pop(&mut stack)?;
+                    // A NaN operand gives -1 for the `l` form and 1 for the `g` form.
+                    let nan_is_greater = matches!(opcode, Opcode::Fcmpg | Opcode::Dcmpg);
+                    let (less, greater) = if nan_is_greater {
+                        (
+                            b.ins().fcmp(FloatCC::LessThan, left, right),
+                            b.ins().fcmp(FloatCC::UnorderedOrGreaterThan, left, right),
+                        )
+                    } else {
+                        (
+                            b.ins().fcmp(FloatCC::UnorderedOrLessThan, left, right),
+                            b.ins().fcmp(FloatCC::GreaterThan, left, right),
+                        )
+                    };
+                    stack.push(compare_three_way(&mut b, less, greater));
+                }
+                Opcode::Ifeq(delta)
+                | Opcode::Ifne(delta)
+                | Opcode::Iflt(delta)
+                | Opcode::Ifge(delta)
+                | Opcode::Ifgt(delta)
+                | Opcode::Ifle(delta) => {
+                    let value = pop(&mut stack)?;
+                    let cc = match opcode {
+                        Opcode::Ifeq(_) => IntCC::Equal,
+                        Opcode::Ifne(_) => IntCC::NotEqual,
+                        Opcode::Iflt(_) => IntCC::SignedLessThan,
+                        Opcode::Ifge(_) => IntCC::SignedGreaterThanOrEqual,
+                        Opcode::Ifgt(_) => IntCC::SignedGreaterThan,
+                        _ => IntCC::SignedLessThanOrEqual,
+                    };
+                    let condition = b.ins().icmp_imm_s(cc, value, 0);
+                    branch(&mut b, &mut stack, condition, *delta)?;
+                    reachable = false;
+                }
+                Opcode::IfIcmpeq(delta)
+                | Opcode::IfIcmpne(delta)
+                | Opcode::IfIcmplt(delta)
+                | Opcode::IfIcmpge(delta)
+                | Opcode::IfIcmpgt(delta)
+                | Opcode::IfIcmple(delta) => {
+                    let right = pop(&mut stack)?;
+                    let left = pop(&mut stack)?;
+                    let cc = match opcode {
+                        Opcode::IfIcmpeq(_) => IntCC::Equal,
+                        Opcode::IfIcmpne(_) => IntCC::NotEqual,
+                        Opcode::IfIcmplt(_) => IntCC::SignedLessThan,
+                        Opcode::IfIcmpge(_) => IntCC::SignedGreaterThanOrEqual,
+                        Opcode::IfIcmpgt(_) => IntCC::SignedGreaterThan,
+                        _ => IntCC::SignedLessThanOrEqual,
+                    };
+                    let condition = b.ins().icmp(cc, left, right);
+                    branch(&mut b, &mut stack, condition, *delta)?;
+                    reachable = false;
+                }
+                Opcode::Goto(delta) => {
+                    let target = target_index(code, index, *delta).ok_or("salto inválido")?;
+                    let args: Vec<_> = stack.iter().map(|&value| value.into()).collect();
+                    b.ins().jump(blocks[&target], &args);
+                    reachable = false;
+                }
+                Opcode::Pop => {
+                    pop(&mut stack)?;
+                }
+                Opcode::Pop2 => {
+                    let value = pop(&mut stack)?;
+                    if b.func.dfg.value_type(value).bits() < 64 {
+                        pop(&mut stack)?;
+                    }
+                }
+                Opcode::Dup => {
+                    let value = *stack.last().ok_or("pila vacía")?;
+                    stack.push(value);
+                }
+                Opcode::Dup2 => {
+                    let value = *stack.last().ok_or("pila vacía")?;
+                    if b.func.dfg.value_type(value).bits() == 64 {
+                        stack.push(value);
+                    } else {
+                        let len = stack.len();
+                        stack.extend_from_within(len - 2..);
+                    }
+                }
+                Opcode::Swap => {
+                    let len = stack.len();
+                    stack.swap(len - 1, len - 2);
+                }
+                Opcode::Ireturn | Opcode::Lreturn | Opcode::Freturn | Opcode::Dreturn => {
+                    let value = pop(&mut stack)?;
+                    b.ins().return_(&[value]);
+                    reachable = false;
+                }
+                Opcode::Invokestatic(member) => {
+                    if let Some(call) = math_call(member) {
+                        let (parameters, _) = math_signature(call);
+                        let arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
+                        let value = match call {
+                            MathCall::AbsInt | MathCall::AbsLong => b.ins().iabs(arguments[0]),
+                            MathCall::AbsFloat | MathCall::AbsDouble => b.ins().fabs(arguments[0]),
+                            MathCall::Sqrt => b.ins().sqrt(arguments[0]),
+                            MathCall::MinInt | MathCall::MinLong => {
+                                b.ins().smin(arguments[0], arguments[1])
+                            }
+                            MathCall::MaxInt | MathCall::MaxLong => {
+                                b.ins().smax(arguments[0], arguments[1])
+                            }
+                            // Cranelift's fmin/fmax propagate NaN and order -0.0 below 0.0, as Java.
+                            MathCall::MinFloat | MathCall::MinDouble => {
+                                b.ins().fmin(arguments[0], arguments[1])
+                            }
+                            MathCall::MaxFloat | MathCall::MaxDouble => {
+                                b.ins().fmax(arguments[0], arguments[1])
+                            }
+                            MathCall::FloorDivInt | MathCall::FloorDivLong => floor_divide(
+                                &mut b,
+                                status,
+                                candidate.result,
+                                arguments[0],
+                                arguments[1],
+                                false,
+                            ),
+                            MathCall::FloorModInt | MathCall::FloorModLong => floor_divide(
+                                &mut b,
+                                status,
+                                candidate.result,
+                                arguments[0],
+                                arguments[1],
+                                true,
+                            ),
+                        };
+                        stack.push(value);
+                    } else {
+                        let callee = (
+                            member.name_and_type.name.to_string(),
+                            member.name_and_type.descriptor.to_string(),
+                        );
+                        let (_, parameters, _) = &ids[&callee];
+                        let mut arguments: Vec<Value> =
+                            stack.split_off(stack.len() - parameters.len());
+                        arguments.push(status);
+                        let call = b.ins().call(references[&callee], &arguments);
+                        let value = b.inst_results(call)[0];
+                        // A callee that threw leaves the status set: return at once.
+                        let thrown = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+                        let propagate = b.create_block();
+                        let continue_block = b.create_block();
+                        b.ins().brif(thrown, propagate, &[], continue_block, &[]);
+                        b.switch_to_block(propagate);
+                        let value_zero = zero(&mut b, candidate.result);
+                        b.ins().return_(&[value_zero]);
+                        b.switch_to_block(continue_block);
+                        stack.push(value);
+                    }
+                }
+                _ => return Err(format!("instrucción {} sin lowering", opcode_name(opcode)).into()),
+            }
+        }
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(())
+    }
+
+    /// `extern "C" fn(args: *const i64, out: *mut i64) -> i32` around a compiled method.
+    fn export(
+        &mut self,
+        symbol: &str,
+        internal: FuncId,
+        parameters: &[Kind],
+        result: Kind,
+    ) -> Result<()> {
+        let pointer = self.module.target_config().pointer_type();
+        let mut context = self.module.make_context();
+        context
+            .func
+            .signature
+            .params
+            .extend([AbiParam::new(pointer), AbiParam::new(pointer)]);
+        context
+            .func
+            .signature
+            .returns
+            .push(AbiParam::new(types::I32));
+        let id = self
+            .module
+            .declare_function(symbol, Linkage::Export, &context.func.signature)?;
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let callee = self
+            .module
+            .declare_func_in_func(internal, &mut context.func);
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let [args, out] = b.block_params(entry).try_into().map_err(|_| "ABI")?;
+        let slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 4, 2));
+        let status = b.ins().stack_addr(pointer, slot, 0);
+        let zero_status = b.ins().iconst(types::I32, 0);
+        b.ins().store(MemFlagsData::new(), zero_status, status, 0);
+        let mut arguments = Vec::with_capacity(parameters.len() + 1);
+        for (index, kind) in parameters.iter().enumerate() {
+            let raw = b
+                .ins()
+                .load(types::I64, MemFlagsData::new(), args, (index * 8) as i32);
+            arguments.push(match kind {
+                Kind::Long => raw,
+                Kind::Double => b.ins().bitcast(types::F64, MemFlagsData::new(), raw),
+                Kind::Int => b.ins().ireduce(types::I32, raw),
+                Kind::Float => {
+                    let bits = b.ins().ireduce(types::I32, raw);
+                    b.ins().bitcast(types::F32, MemFlagsData::new(), bits)
+                }
+            });
+        }
+        arguments.push(status);
+        let call = b.ins().call(callee, &arguments);
+        let value = b.inst_results(call)[0];
+        let raw = match result {
+            Kind::Long => value,
+            Kind::Double => b.ins().bitcast(types::I64, MemFlagsData::new(), value),
+            Kind::Int => b.ins().sextend(types::I64, value),
+            Kind::Float => {
+                let bits = b.ins().bitcast(types::I32, MemFlagsData::new(), value);
+                b.ins().uextend(types::I64, bits)
+            }
+        };
+        b.ins().store(MemFlagsData::new(), raw, out, 0);
+        let code = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+        b.ins().return_(&[code]);
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(())
+    }
+}
+
+/// Compiles every eligible static primitive method of the classes in a JAR into one object.
+pub fn compile_jar(jar: &std::path::Path) -> Result<Compiled> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;
+    let mut classes = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let name = entry.name().to_owned();
+        if !name.ends_with(".class") || name.starts_with("META-INF/") {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes)?;
+        classes.push(bytes);
+    }
+    compile_classes(&classes)
+}
+
+pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
+    let target = native::target()?;
+    let mut module = native::new_module(target)?;
+    let mut double = module.make_signature();
+    double
+        .params
+        .extend([AbiParam::new(types::F64), AbiParam::new(types::F64)]);
+    double.returns.push(AbiParam::new(types::F64));
+    let fmod = module.declare_function("fmod", Linkage::Import, &double)?;
+    let mut float = module.make_signature();
+    float
+        .params
+        .extend([AbiParam::new(types::F32), AbiParam::new(types::F32)]);
+    float.returns.push(AbiParam::new(types::F32));
+    let fmodf = module.declare_function("fmodf", Linkage::Import, &float)?;
+    let mut emitter = Emitter {
+        module: &mut module,
+        fmod,
+        fmodf,
+    };
+    let mut rejected = BTreeMap::new();
+    let mut exports = Vec::new();
+    for bytes in classes {
+        let Ok(class) = cafebabe::parse_class(bytes) else {
+            *rejected.entry("clase ilegible".to_owned()).or_default() += 1;
+            continue;
+        };
+        let class_name = class.this_class.to_string();
+        let found = candidates(&class, &mut rejected);
+        let selected = select(&class_name, found, &mut rejected);
+        let mut ids = HashMap::new();
+        for (candidate, _) in &selected {
+            let signature = java_signature(emitter.module, &candidate.parameters, candidate.result);
+            let id = emitter.module.declare_anonymous_function(&signature)?;
+            ids.insert(
+                key(candidate.method),
+                (id, candidate.parameters.clone(), candidate.result),
+            );
+        }
+        for (candidate, stacks) in &selected {
+            let (id, ..) = ids[&key(candidate.method)];
+            emitter.method(candidate, stacks, &class_name, &ids, id)?;
+            let symbol = format!("pumpkin_aot_general_{}", exports.len());
+            emitter.export(&symbol, id, &candidate.parameters, candidate.result)?;
+            exports.push(Export {
+                symbol,
+                class: class_name.clone(),
+                name: candidate.method.name.to_string(),
+                descriptor: candidate.method.descriptor.to_string(),
+                parameters: candidate.parameters.clone(),
+                result: candidate.result,
+            });
+        }
+    }
+    Ok(Compiled {
+        object: module.finish().emit()?,
+        exports,
+        rejected,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compile_jar;
+
+    #[test]
+    #[ignore = "set PUMPKIN_AOT_MC_JAR to the Minecraft 26.3 server jar"]
+    fn compiles_and_runs_minecraft_math_like_java() {
+        type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+        let jar = std::env::var("PUMPKIN_AOT_MC_JAR").expect("PUMPKIN_AOT_MC_JAR");
+        let compiled = compile_jar(std::path::Path::new(&jar)).unwrap();
+        assert!(compiled.exports.len() > 300, "{}", compiled.exports.len());
+        let directory = tempfile::tempdir().unwrap();
+        let object = directory.path().join("module.o");
+        let library = directory.path().join("module.so");
+        std::fs::write(&object, &compiled.object).unwrap();
+        let status = std::process::Command::new("cc")
+            .args(["-shared", "-Wl,-z,defs", "-o"])
+            .arg(&library)
+            .arg(&object)
+            .arg("-lm")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // SAFETY: the module was just linked from this compiler's output.
+        let module = unsafe { libloading::Library::new(&library) }.unwrap();
+        let call = |name: &str, descriptor: &str, args: &[i64]| {
+            let export = compiled
+                .exports
+                .iter()
+                .find(|export| {
+                    export.class == "net/minecraft/util/Mth"
+                        && export.name == name
+                        && export.descriptor == descriptor
+                })
+                .unwrap_or_else(|| panic!("Mth.{name}{descriptor} not compiled"));
+            // SAFETY: every export takes this ABI.
+            let entry: libloading::Symbol<'_, Entry> =
+                unsafe { module.get(export.symbol.as_bytes()) }.unwrap();
+            let mut out = 0;
+            // SAFETY: one slot per parameter.
+            let status = unsafe { entry(args.as_ptr(), &raw mut out) };
+            (status, out)
+        };
+        assert_eq!(call("clamp", "(III)I", &[5, 0, 3]), (0, 3));
+        assert_eq!(call("floorDiv", "(II)I", &[-7, 2]), (0, -4));
+        assert_eq!(
+            call("floorDiv", "(II)I", &[7, 0]).0,
+            1,
+            "ArithmeticException"
+        );
+        assert_eq!(call("isPowerOfTwo", "(I)Z", &[64]), (0, 1));
+        let (status, bits) = call(
+            "lengthSquared",
+            "(DD)D",
+            &[3f64.to_bits() as i64, 4f64.to_bits() as i64],
+        );
+        assert_eq!((status, f64::from_bits(bits as u64)), (0, 25.0));
+    }
+}

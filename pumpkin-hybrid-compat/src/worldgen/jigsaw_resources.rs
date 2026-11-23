@@ -473,6 +473,41 @@ impl FabricTemplatePool {
     }
 }
 
+impl FabricTemplatePool {
+    /// Takes every inline placed feature out of `feature_pool_element`s, replacing it
+    /// with `name_of(index)`, and returns the definitions in order.
+    pub fn take_inline_features(
+        &mut self,
+        mut name_of: impl FnMut(usize) -> String,
+    ) -> Vec<(String, serde_json::Value)> {
+        fn walk(
+            element: &mut PoolElement,
+            name_of: &mut impl FnMut(usize) -> String,
+            out: &mut Vec<(String, serde_json::Value)>,
+        ) {
+            match element {
+                PoolElement::List { elements, .. } => {
+                    elements
+                        .iter_mut()
+                        .for_each(|element| walk(element, name_of, out));
+                }
+                PoolElement::Feature { feature, .. } if feature.is_object() => {
+                    let name = name_of(out.len());
+                    let inline =
+                        std::mem::replace(feature, serde_json::Value::String(name.clone()));
+                    out.push((name, inline));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for entry in &mut self.elements {
+            walk(&mut entry.element, &mut name_of, &mut out);
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,40 +638,5 @@ mod tests {
             element["override_liquid_settings"] = json!("unknown");
             assert!(serde_json::from_value::<FabricTemplatePool>(pool).is_err());
         }
-    }
-}
-
-impl FabricTemplatePool {
-    /// Takes every inline placed feature out of `feature_pool_element`s, replacing it
-    /// with `name_of(index)`, and returns the definitions in order.
-    pub fn take_inline_features(
-        &mut self,
-        mut name_of: impl FnMut(usize) -> String,
-    ) -> Vec<(String, serde_json::Value)> {
-        fn walk(
-            element: &mut PoolElement,
-            name_of: &mut impl FnMut(usize) -> String,
-            out: &mut Vec<(String, serde_json::Value)>,
-        ) {
-            match element {
-                PoolElement::List { elements, .. } => {
-                    elements
-                        .iter_mut()
-                        .for_each(|element| walk(element, name_of, out));
-                }
-                PoolElement::Feature { feature, .. } if feature.is_object() => {
-                    let name = name_of(out.len());
-                    let inline =
-                        std::mem::replace(feature, serde_json::Value::String(name.clone()));
-                    out.push((name, inline));
-                }
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        for entry in &mut self.elements {
-            walk(&mut entry.element, &mut name_of, &mut out);
-        }
-        out
     }
 }

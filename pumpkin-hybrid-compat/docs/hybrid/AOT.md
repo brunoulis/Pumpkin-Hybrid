@@ -91,6 +91,42 @@ La clave de la caché cubre el SHA-256 del JAR completo, el compilador, el ABI y
 
 El lanzador comparte el cálculo SHA-256 del compilador. `check-content-aot` y el arranque con la caché completa funcionan con `PATH` vacío. En esa recarga, el cliente Fabric recuperó la olla y el hogar, CommandBlocker aplicó los permisos y Pumpkin reutilizó los once ELF sin JVM. La descarga inicial usa `curl` y la compilación o reparación de un ELF usa `cc`.
 
+### Frontend general de métodos primitivos
+
+`aot-general-compile <jar> <dir>` compila con Cranelift todos los métodos estáticos de un JAR cuyos parámetros y resultado son primitivos Java y cuyo cuerpo se limita a lo siguiente:
+
+- constantes, locales e `iinc`, y aritmética de `int`, `long`, `float` y `double`;
+- conversiones, comparaciones `lcmp`/`fcmp`/`dcmp`, saltos y bucles, con valores en la pila entre bloques;
+- `pop`, `dup`, `dup2` y `swap`;
+- llamadas a otros métodos compilados de la clase y a `Math.abs`, `min`, `max`, `floorDiv`, `floorMod` y `sqrt`.
+
+La pila de cada bloque se tipa por interpretación abstracta. La semántica es la de Java:
+
+- la división entera por cero lanza `ArithmeticException` y `MIN / -1` da la vuelta;
+- los desplazamientos enmascaran la cuenta y las conversiones a entero saturan, con NaN a 0;
+- `fcmpl`/`fcmpg` ordenan NaN como la JVM y `%` en coma flotante es `fmod`.
+
+Se rechazan las llamadas recursivas, porque un desbordamiento nativo no sería el `StackOverflowError` de Java, y todo lo que no está en el perfil, con la causa contada por tipo. Cada método se exporta como `fn(args: *const i64, out: *mut i64) -> i32`, con bits Java crudos y estado 0 o 1 (excepción). `aot-general-run <dir> <casos>` lo ejecuta sin JVM.
+
+La referencia diferencial está en `benchmarks/general_aot`:
+
+- `cases.py` genera 48 casos por método, con valores límite (0, ±1, MIN, MAX, ±0.0, NaN, ±∞, subnormales) y aleatorios con semilla 2611;
+- `Oracle.java` los ejecuta con `MethodHandle` en Temurin 25 sobre las clases originales;
+- `compare.py` compara los bits del resultado y trata como iguales las cargas de NaN, que la JLS no fija.
+
+Resultados de una ejecución:
+
+| JAR | Compilados | Ejecutados por la JVM | Iguales |
+| --- | --- | --- | --- |
+| Minecraft server 26.3 | 344 | 301 (14 409 casos) | 301 |
+| CommandWhitelist 2.13.1 | 9 | 9 | 9 |
+| Chunky 1.5.66 | 5 | 5 | 5 |
+| Create 6.0.10 | 7 | 1 | 1 |
+| Tech Reborn 6.2.1 | 4 | 2 | 2 |
+| LuckPerms 5.5.71 | 2 | 2 | 2 |
+
+Los métodos que la JVM no ejecutó no inicializaron su clase fuera del juego o pasaron de 2 s con algún caso. En Minecraft quedan fuera sobre todo las llamadas a otras clases (108), `getstatic` (44) y las llamadas a métodos no compilados (27). La prueba `compiles_and_runs_minecraft_math_like_java`, con `PUMPKIN_AOT_MC_JAR`, enlaza el módulo y comprueba `Mth` (incluida la excepción de `floorDiv` por cero).
+
 ### Integración con el servidor Pumpkin
 
 El crate `pumpkin-hybrid-host` inicia `PumpkinServer` y registra un adaptador con `PluginLoader` y `Context::register_command`. La preparación y el enlace se completan antes de arrancar el motor. El comando entrega la posición del contexto de Pumpkin al ELF y publica el resultado en el chat o la consola. El adaptador mantiene la biblioteca en memoria mientras el comando puede ejecutarse. Una prueba elimina las copias del JAR y la caché tras preparar el módulo y comprueba que las llamadas siguen funcionando.
