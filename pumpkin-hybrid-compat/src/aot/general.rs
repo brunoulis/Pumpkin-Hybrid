@@ -154,6 +154,7 @@ const fn math_signature(call: MathCall) -> (&'static [Kind], Kind) {
 }
 
 struct Candidate<'a, 'bytes> {
+    class: String,
     method: &'a MethodInfo<'bytes>,
     parameters: Vec<Kind>,
     result: Kind,
@@ -161,7 +162,8 @@ struct Candidate<'a, 'bytes> {
     max_locals: u16,
 }
 
-type Key = (String, String);
+/// Class, method name and descriptor.
+type Key = (String, String, String);
 
 /// Stack effect of one instruction on the abstract stack, or why it is outside the frontend.
 fn step(
@@ -169,6 +171,7 @@ fn step(
     stack: &mut Vec<Kind>,
     class: &str,
     signatures: &HashMap<Key, (Vec<Kind>, Kind)>,
+    callable: &BTreeSet<String>,
     result: Kind,
 ) -> std::result::Result<(), String> {
     use Kind::{Double, Float, Int, Long};
@@ -327,6 +330,7 @@ fn step(
             pop(stack, Int)?;
         }
         Opcode::Goto(_) => {}
+        Opcode::Tableswitch(_) | Opcode::Lookupswitch(_) => pop(stack, Int)?,
         Opcode::Pop => match stack.pop() {
             Some(kind) if !kind.wide() => {}
             _ => return Err("pila inválida".to_owned()),
@@ -377,16 +381,18 @@ fn step(
             let (parameters, returned) = if let Some(call) = math_call(member) {
                 let (parameters, returned) = math_signature(call);
                 (parameters.to_vec(), returned)
-            } else if member.class_name == class {
+            } else if member.class_name == class || callable.contains(member.class_name.as_ref()) {
+                // Another class only without a static initializer: Java runs no `<clinit>` there.
                 signatures
                     .get(&(
+                        member.class_name.to_string(),
                         member.name_and_type.name.to_string(),
                         member.name_and_type.descriptor.to_string(),
                     ))
                     .cloned()
                     .ok_or_else(|| "llamada a un método no compilado".to_owned())?
             } else {
-                return Err("llamada fuera de la clase".to_owned());
+                return Err("llamada a una clase con inicializador o de fuera del JAR".to_owned());
             };
             for &kind in parameters.iter().rev() {
                 pop(stack, kind)?;
@@ -401,6 +407,18 @@ fn step(
 fn opcode_name(opcode: &Opcode<'_>) -> String {
     let text = format!("{opcode:?}");
     text.split(['(', ' ', '{']).next().unwrap_or("?").to_owned()
+}
+
+fn jump_targets(opcode: &Opcode<'_>) -> Vec<i32> {
+    match opcode {
+        Opcode::Tableswitch(table) => std::iter::once(table.default)
+            .chain(table.jumps.iter().copied())
+            .collect(),
+        Opcode::Lookupswitch(table) => std::iter::once(table.default)
+            .chain(table.match_offsets.iter().map(|&(_, delta)| delta))
+            .collect(),
+        other => jump_target(other).into_iter().collect(),
+    }
 }
 
 fn jump_target(opcode: &Opcode<'_>) -> Option<i32> {
@@ -425,7 +443,13 @@ fn jump_target(opcode: &Opcode<'_>) -> Option<i32> {
 const fn ends_block(opcode: &Opcode<'_>) -> bool {
     matches!(
         opcode,
-        Opcode::Goto(_) | Opcode::Ireturn | Opcode::Lreturn | Opcode::Freturn | Opcode::Dreturn
+        Opcode::Goto(_)
+            | Opcode::Tableswitch(_)
+            | Opcode::Lookupswitch(_)
+            | Opcode::Ireturn
+            | Opcode::Lreturn
+            | Opcode::Freturn
+            | Opcode::Dreturn
     )
 }
 
@@ -438,18 +462,18 @@ fn target_index(code: &[(usize, Opcode<'_>)], index: usize, delta: i32) -> Optio
 /// Abstract interpretation: the stack kinds at the start of every block leader.
 fn entry_stacks(
     candidate: &Candidate<'_, '_>,
-    class: &str,
     signatures: &HashMap<Key, (Vec<Kind>, Kind)>,
+    callable: &BTreeSet<String>,
 ) -> std::result::Result<BTreeMap<usize, Vec<Kind>>, String> {
+    let class = candidate.class.as_str();
     let code = candidate.code;
     let mut leaders = BTreeSet::from([0]);
     for (index, (_, opcode)) in code.iter().enumerate() {
-        if let Some(delta) = jump_target(opcode) {
+        let targets = jump_targets(opcode);
+        for &delta in &targets {
             leaders.insert(target_index(code, index, delta).ok_or("salto inválido")?);
-            if index + 1 < code.len() {
-                leaders.insert(index + 1);
-            }
-        } else if ends_block(opcode) && index + 1 < code.len() {
+        }
+        if (!targets.is_empty() || ends_block(opcode)) && index + 1 < code.len() {
             leaders.insert(index + 1);
         }
     }
@@ -475,11 +499,18 @@ fn entry_stacks(
         let mut index = start;
         loop {
             let opcode = &code[index].1;
-            step(opcode, &mut stack, class, signatures, candidate.result)?;
+            step(
+                opcode,
+                &mut stack,
+                class,
+                signatures,
+                callable,
+                candidate.result,
+            )?;
             if stack.len() > 64 {
                 return Err("pila demasiado profunda".to_owned());
             }
-            if let Some(delta) = jump_target(opcode) {
+            for delta in jump_targets(opcode) {
                 let target = target_index(code, index, delta).ok_or("salto inválido")?;
                 merge(&mut stacks, &mut work, target, &stack)?;
             }
@@ -549,6 +580,7 @@ fn candidates<'a, 'bytes>(
             continue;
         }
         found.push(Candidate {
+            class: class.this_class.to_string(),
             method,
             parameters,
             result,
@@ -559,23 +591,24 @@ fn candidates<'a, 'bytes>(
     found
 }
 
-fn key(method: &MethodInfo<'_>) -> Key {
-    (method.name.to_string(), method.descriptor.to_string())
+fn key(candidate: &Candidate<'_, '_>) -> Key {
+    (
+        candidate.class.clone(),
+        candidate.method.name.to_string(),
+        candidate.method.descriptor.to_string(),
+    )
 }
 
-fn calls(candidate: &Candidate<'_, '_>, class: &str) -> BTreeSet<Key> {
+fn calls(candidate: &Candidate<'_, '_>) -> BTreeSet<Key> {
     candidate
         .code
         .iter()
         .filter_map(|(_, opcode)| match opcode {
-            Opcode::Invokestatic(member)
-                if member.class_name == class && math_call(member).is_none() =>
-            {
-                Some((
-                    member.name_and_type.name.to_string(),
-                    member.name_and_type.descriptor.to_string(),
-                ))
-            }
+            Opcode::Invokestatic(member) if math_call(member).is_none() => Some((
+                member.class_name.to_string(),
+                member.name_and_type.name.to_string(),
+                member.name_and_type.descriptor.to_string(),
+            )),
             _ => None,
         })
         .collect()
@@ -585,18 +618,18 @@ fn calls(candidate: &Candidate<'_, '_>, class: &str) -> BTreeSet<Key> {
 /// compiled method, and none is recursive (a native stack overflow would not be Java's
 /// `StackOverflowError`).
 fn select<'a, 'bytes>(
-    class_name: &str,
     candidates: Vec<Candidate<'a, 'bytes>>,
+    callable: &BTreeSet<String>,
     rejected: &mut BTreeMap<String, usize>,
 ) -> Vec<(Candidate<'a, 'bytes>, BTreeMap<usize, Vec<Kind>>)> {
     let mut alive: BTreeMap<Key, Candidate<'a, 'bytes>> = candidates
         .into_iter()
-        .map(|candidate| (key(candidate.method), candidate))
+        .map(|candidate| (key(&candidate), candidate))
         .collect();
     // Recursion: drop every method on a call cycle.
     let graph: BTreeMap<Key, BTreeSet<Key>> = alive
         .iter()
-        .map(|(key, candidate)| (key.clone(), calls(candidate, class_name)))
+        .map(|(key, candidate)| (key.clone(), calls(candidate)))
         .collect();
     let reaches_itself = |start: &Key| {
         let mut seen = BTreeSet::new();
@@ -633,7 +666,7 @@ fn select<'a, 'bytes>(
         let mut failed = Vec::new();
         let mut typed = Vec::new();
         for (key, candidate) in &alive {
-            match entry_stacks(candidate, class_name, &signatures) {
+            match entry_stacks(candidate, &signatures, callable) {
                 Ok(stacks) => typed.push((key.clone(), stacks)),
                 Err(reason) => failed.push((key.clone(), reason)),
             }
@@ -773,7 +806,6 @@ impl Emitter<'_> {
         &mut self,
         candidate: &Candidate<'_, '_>,
         stacks: &BTreeMap<usize, Vec<Kind>>,
-        class_name: &str,
         ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
         id: FuncId,
     ) -> Result<()> {
@@ -788,7 +820,7 @@ impl Emitter<'_> {
             .module
             .declare_func_in_func(self.fmodf, &mut context.func);
         let mut references = HashMap::new();
-        for callee in calls(candidate, class_name) {
+        for callee in calls(candidate) {
             let (callee_id, ..) = ids[&callee];
             references.insert(
                 callee,
@@ -1104,6 +1136,49 @@ impl Emitter<'_> {
                     b.ins().jump(blocks[&target], &args);
                     reachable = false;
                 }
+                Opcode::Tableswitch(_) | Opcode::Lookupswitch(_) => {
+                    let selector = pop(&mut stack)?;
+                    let args: Vec<_> = stack.iter().map(|&value| value.into()).collect();
+                    // `Switch` branches without block arguments: each target gets a block that
+                    // forwards the stack.
+                    let mut trampolines: BTreeMap<usize, Block> = BTreeMap::new();
+                    let mut trampoline = |b: &mut FunctionBuilder<'_>,
+                                          delta: i32|
+                     -> Result<Block> {
+                        let target = target_index(code, index, delta).ok_or("salto inválido")?;
+                        Ok(*trampolines
+                            .entry(target)
+                            .or_insert_with(|| b.create_block()))
+                    };
+                    let mut switch = cranelift_frontend::Switch::new();
+                    let (default, entries): (i32, Vec<(i32, i32)>) = match opcode {
+                        Opcode::Tableswitch(table) => (
+                            table.default,
+                            table
+                                .jumps
+                                .iter()
+                                .enumerate()
+                                .map(|(offset, &delta)| {
+                                    (table.low.wrapping_add(offset as i32), delta)
+                                })
+                                .collect(),
+                        ),
+                        Opcode::Lookupswitch(table) => (table.default, table.match_offsets.clone()),
+                        _ => unreachable!(),
+                    };
+                    for (case, delta) in entries {
+                        let block = trampoline(&mut b, delta)?;
+                        // Keys are the selector's 32 bits read unsigned, as `Switch` compares them.
+                        switch.set_entry(u128::from(case as u32), block);
+                    }
+                    let otherwise = trampoline(&mut b, default)?;
+                    switch.emit(&mut b, selector, otherwise);
+                    for (target, block) in trampolines {
+                        b.switch_to_block(block);
+                        b.ins().jump(blocks[&target], &args);
+                    }
+                    reachable = false;
+                }
                 Opcode::Pop => {
                     pop(&mut stack)?;
                 }
@@ -1176,6 +1251,7 @@ impl Emitter<'_> {
                         stack.push(value);
                     } else {
                         let callee = (
+                            member.class_name.to_string(),
                             member.name_and_type.name.to_string(),
                             member.name_and_type.descriptor.to_string(),
                         );
@@ -1320,37 +1396,46 @@ pub fn compile_classes(classes: &[Vec<u8>]) -> Result<Compiled> {
     };
     let mut rejected = BTreeMap::new();
     let mut exports = Vec::new();
+    let mut parsed = Vec::new();
     for bytes in classes {
-        let Ok(class) = cafebabe::parse_class(bytes) else {
-            *rejected.entry("clase ilegible".to_owned()).or_default() += 1;
-            continue;
-        };
-        let class_name = class.this_class.to_string();
-        let found = candidates(&class, &mut rejected);
-        let selected = select(&class_name, found, &mut rejected);
-        let mut ids = HashMap::new();
-        for (candidate, _) in &selected {
-            let signature = java_signature(emitter.module, &candidate.parameters, candidate.result);
-            let id = emitter.module.declare_anonymous_function(&signature)?;
-            ids.insert(
-                key(candidate.method),
-                (id, candidate.parameters.clone(), candidate.result),
-            );
+        match cafebabe::parse_class(bytes) {
+            Ok(class) => parsed.push(class),
+            Err(_) => *rejected.entry("clase ilegible".to_owned()).or_default() += 1,
         }
-        for (candidate, stacks) in &selected {
-            let (id, ..) = ids[&key(candidate.method)];
-            emitter.method(candidate, stacks, &class_name, &ids, id)?;
-            let symbol = format!("pumpkin_aot_general_{}", exports.len());
-            emitter.export(&symbol, id, &candidate.parameters, candidate.result)?;
-            exports.push(Export {
-                symbol,
-                class: class_name.clone(),
-                name: candidate.method.name.to_string(),
-                descriptor: candidate.method.descriptor.to_string(),
-                parameters: candidate.parameters.clone(),
-                result: candidate.result,
-            });
-        }
+    }
+    // Classes whose static methods another class may call: no `<clinit>` runs on the call.
+    let callable: BTreeSet<String> = parsed
+        .iter()
+        .filter(|class| !class.methods.iter().any(|method| method.name == "<clinit>"))
+        .map(|class| class.this_class.to_string())
+        .collect();
+    let found: Vec<_> = parsed
+        .iter()
+        .flat_map(|class| candidates(class, &mut rejected))
+        .collect();
+    let selected = select(found, &callable, &mut rejected);
+    let mut ids = HashMap::new();
+    for (candidate, _) in &selected {
+        let signature = java_signature(emitter.module, &candidate.parameters, candidate.result);
+        let id = emitter.module.declare_anonymous_function(&signature)?;
+        ids.insert(
+            key(candidate),
+            (id, candidate.parameters.clone(), candidate.result),
+        );
+    }
+    for (candidate, stacks) in &selected {
+        let (id, ..) = ids[&key(candidate)];
+        emitter.method(candidate, stacks, &ids, id)?;
+        let symbol = format!("pumpkin_aot_general_{}", exports.len());
+        emitter.export(&symbol, id, &candidate.parameters, candidate.result)?;
+        exports.push(Export {
+            symbol,
+            class: candidate.class.clone(),
+            name: candidate.method.name.to_string(),
+            descriptor: candidate.method.descriptor.to_string(),
+            parameters: candidate.parameters.clone(),
+            result: candidate.result,
+        });
     }
     Ok(Compiled {
         object: module.finish().emit()?,

@@ -97,8 +97,8 @@ El lanzador comparte el cálculo SHA-256 del compilador. `check-content-aot` y e
 
 - constantes, locales e `iinc`, y aritmética de `int`, `long`, `float` y `double`;
 - conversiones, comparaciones `lcmp`/`fcmp`/`dcmp`, saltos y bucles, con valores en la pila entre bloques;
-- `pop`, `dup`, `dup2` y `swap`;
-- llamadas a otros métodos compilados de la clase y a `Math.abs`, `min`, `max`, `floorDiv`, `floorMod` y `sqrt`.
+- `tableswitch`, `lookupswitch`, `pop`, `dup`, `dup2` y `swap`;
+- llamadas a métodos compilados de la misma clase o de otra clase del JAR sin `<clinit>` (así no se salta ninguna inicialización de Java), y a `Math.abs`, `min`, `max`, `floorDiv`, `floorMod` y `sqrt`.
 
 La pila de cada bloque se tipa por interpretación abstracta. La semántica es la de Java:
 
@@ -118,14 +118,14 @@ Resultados de una ejecución:
 
 | JAR | Compilados | Ejecutados por la JVM | Iguales |
 | --- | --- | --- | --- |
-| Minecraft server 26.3 | 344 | 301 (14 409 casos) | 301 |
+| Minecraft server 26.3 | 353 | 307 (14 697 casos) | 307 |
 | CommandWhitelist 2.13.1 | 9 | 9 | 9 |
 | Chunky 1.5.66 | 5 | 5 | 5 |
 | Create 6.0.10 | 7 | 1 | 1 |
 | Tech Reborn 6.2.1 | 4 | 2 | 2 |
 | LuckPerms 5.5.71 | 2 | 2 | 2 |
 
-Los métodos que la JVM no ejecutó no inicializaron su clase fuera del juego o pasaron de 2 s con algún caso. En Minecraft quedan fuera sobre todo las llamadas a otras clases (108), `getstatic` (44) y las llamadas a métodos no compilados (27). La prueba `compiles_and_runs_minecraft_math_like_java`, con `PUMPKIN_AOT_MC_JAR`, enlaza el módulo y comprueba `Mth` (incluida la excepción de `floorDiv` por cero).
+Los métodos que la JVM no ejecutó no inicializaron su clase fuera del juego o pasaron de 2 s con algún caso. En Minecraft quedan fuera sobre todo las llamadas a clases con inicializador o de fuera del JAR (104), `getstatic` (44) y las llamadas a métodos no compilados (28). La prueba `compiles_and_runs_minecraft_math_like_java`, con `PUMPKIN_AOT_MC_JAR`, enlaza el módulo y comprueba `Mth` (incluida la excepción de `floorDiv` por cero).
 
 ### Integración con el servidor Pumpkin
 
