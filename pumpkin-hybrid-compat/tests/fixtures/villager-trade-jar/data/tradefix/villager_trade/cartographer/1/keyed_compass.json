@@ -1,0 +1,38 @@
+{
+ "wants": {
+  "id": "minecraft:emerald",
+  "count": 3
+ },
+ "additional_wants": {
+  "id": "minecraft:trial_key",
+  "components": {
+   "minecraft:item_name": {
+    "translate": "item.tradefix.key",
+    "fallback": "Fixture Key"
+   }
+  }
+ },
+ "gives": {
+  "id": "minecraft:compass",
+  "count": 2
+ },
+ "given_item_modifier": {
+  "type": "minecraft:sequence",
+  "functions": [
+   {
+    "type": "minecraft:set_components",
+    "components": {
+     "minecraft:custom_name": {
+      "text": "Seeker",
+      "italic": false
+     }
+    }
+   }
+  ]
+ },
+ "max_uses": {
+  "type": "minecraft:uniform",
+  "min": 2,
+  "max": 9
+ }
+}

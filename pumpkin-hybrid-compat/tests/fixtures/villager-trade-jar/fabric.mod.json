@@ -1,0 +1,10 @@
+{
+ "schemaVersion": 1,
+ "id": "tradefix",
+ "version": "1",
+ "name": "Trade fixture",
+ "environment": "*",
+ "depends": {
+  "fabricloader": "*"
+ }
+}

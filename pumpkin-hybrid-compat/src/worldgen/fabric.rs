@@ -493,6 +493,48 @@ mod tests {
     }
 
     #[test]
+    fn discovers_villager_trades_and_their_tag_additions() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("trades.jar");
+        let tag = "data/minecraft/tags/villager_trade/cartographer/level_2.json";
+        let write = |tag_value| {
+            let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, value) in [
+                (
+                    "fabric.mod.json",
+                    serde_json::json!({"schemaVersion":1,"id":"example","version":"1"}),
+                ),
+                (
+                    "data/example/villager_trade/cartographer/2/chart.json",
+                    serde_json::json!({
+                        "wants": {"id": "minecraft:emerald", "count": {"type": "minecraft:uniform", "min": 2, "max": 4}},
+                        "gives": {"id": "minecraft:map"}
+                    }),
+                ),
+                (tag, tag_value),
+            ] {
+                jar.start_file(name, options).unwrap();
+                serde_json::to_writer(&mut jar, &value).unwrap();
+            }
+            jar.finish().unwrap();
+        };
+        write(serde_json::json!({"replace": false, "values": ["example:cartographer/2/chart"]}));
+        let pack = fabric_worldgen(&path).unwrap().unwrap();
+        assert!(
+            pack.villager_trades
+                .contains_key("example:cartographer/2/chart")
+        );
+        assert_eq!(
+            pack.villager_trade_tags["minecraft:cartographer/level_2"],
+            ["example:cartographer/2/chart"]
+        );
+        // Replacing a vanilla trade tag would drop the vanilla trades.
+        write(serde_json::json!({"replace": true, "values": []}));
+        assert!(fabric_worldgen(&path).is_err());
+    }
+
+    #[test]
     fn discovers_loot_tables_by_resource_id_and_checks_the_context() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("loot.jar");
@@ -966,6 +1008,10 @@ pub struct FabricWorldgen {
     pub biomes: Vec<FabricBiome>,
     pub carvers: BTreeMap<String, FabricCarver>,
     pub loot_tables: BTreeMap<String, Value>,
+    /// `villager_trade/` definitions, which the host offers like vanilla `VillagerTrade`.
+    pub villager_trades: BTreeMap<String, Value>,
+    /// Entries `tags/villager_trade/` files append to trade tags, in file order.
+    pub villager_trade_tags: BTreeMap<String, Vec<String>>,
     pub item_modifiers: BTreeMap<String, Value>,
     pub predicates: BTreeMap<String, Value>,
     pub recipes: BTreeMap<String, Value>,
@@ -1379,6 +1425,8 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "advancement/").is_some()
         || worldgen_resource_name(name, LOOT_PREFIX).is_some()
         || worldgen_resource_name(name, "item_modifier/").is_some()
+        || worldgen_resource_name(name, "villager_trade/").is_some()
+        || worldgen_resource_name(name, "tags/villager_trade/").is_some()
         || worldgen_resource_name(name, "predicate/").is_some()
         || worldgen_resource_name(name, "recipe/").is_some()
         || worldgen_resource_name(name, "world_clock/").is_some()
@@ -1592,6 +1640,61 @@ pub(crate) fn read_fabric_worldgen(
             result
                 .item_modifiers
                 .insert(format!("{namespace}:{key}"), modifier);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "villager_trade/") {
+            let trade: Value = serde_json::from_slice(&read_resource_with_limit(
+                archive,
+                &physical,
+                LOOT_TABLE_LIMIT,
+            )?)
+            .map_err(|error| format!("{physical}: {error}"))?;
+            let item = |field: &str| {
+                trade
+                    .get(field)
+                    .and_then(|cost| cost.get("id"))
+                    .is_some_and(Value::is_string)
+            };
+            if !item("wants")
+                || !item("gives")
+                || trade.get("additional_wants").is_some() && !item("additional_wants")
+            {
+                return Err(format!("{physical}: oferta de aldeano fuera del contrato").into());
+            }
+            result
+                .villager_trades
+                .insert(format!("{namespace}:{key}"), trade);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "tags/villager_trade/") {
+            let tag: Value = read_json(archive, &physical)?;
+            // Vanilla tags from mods append; a replacing tag would drop the vanilla trades.
+            if tag
+                .get("replace")
+                .is_some_and(|replace| replace != &Value::Bool(false))
+            {
+                return Err(format!("{physical}: etiqueta de ofertas con replace").into());
+            }
+            let values = tag
+                .get("values")
+                .and_then(Value::as_array)
+                .and_then(|values| {
+                    values
+                        .iter()
+                        .map(|value| {
+                            value
+                                .as_str()
+                                .or_else(|| value.get("id").and_then(Value::as_str))
+                                .map(str::to_owned)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| format!("{physical}: etiqueta de ofertas fuera del contrato"))?;
+            result
+                .villager_trade_tags
+                .entry(format!("{namespace}:{key}"))
+                .or_default()
+                .extend(values);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, LOOT_PREFIX) {

@@ -615,6 +615,8 @@ async fn run() -> Result<()> {
     let mut carver_jars = Vec::new();
     let mut loot_tables = HashMap::new();
     let mut loot_jars = Vec::new();
+    let mut villager_trades = HashMap::new();
+    let mut villager_trade_tags: HashMap<String, Vec<String>> = HashMap::new();
     let mut enchantment_jars = Vec::new();
     let mut enchantment_tag_jars = Vec::new();
     let mut item_modifiers = HashMap::new();
@@ -720,6 +722,18 @@ async fn run() -> Result<()> {
             }
         }
         loot_jars.push((jar.clone(), worldgen.loot_tables));
+        for (id, trade) in worldgen.villager_trades {
+            if villager_trades
+                .insert(id.clone(), Arc::new(trade))
+                .is_some()
+            {
+                return Err(format!("{}: villager_trade {id} duplicado", jar.display()).into());
+            }
+        }
+        // Tag additions append in JAR order, after the vanilla entries.
+        for (tag, values) in worldgen.villager_trade_tags {
+            villager_trade_tags.entry(tag).or_default().extend(values);
+        }
         enchantment_jars.push((jar.clone(), worldgen.enchantments));
         enchantment_tag_jars.push((jar.clone(), worldgen.enchantment_tags));
         for (id, definition) in worldgen.recipes {
@@ -1024,6 +1038,8 @@ async fn run() -> Result<()> {
                     structure_templates,
                     processor_lists,
                     template_pools,
+                    villager_trades,
+                    villager_trade_tags,
                 }),
                 generator: generator_jar,
             },

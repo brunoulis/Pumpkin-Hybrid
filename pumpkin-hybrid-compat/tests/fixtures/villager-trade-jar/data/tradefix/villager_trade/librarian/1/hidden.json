@@ -1,0 +1,20 @@
+{
+ "wants": {
+  "id": "minecraft:emerald",
+  "count": 1
+ },
+ "gives": {
+  "id": "minecraft:diamond"
+ },
+ "merchant_predicate": {
+  "type": "minecraft:entity_properties",
+  "entity": "this",
+  "predicate": {
+   "minecraft:entity_tags": {
+    "none_of": [
+     "quest"
+    ]
+   }
+  }
+ }
+}

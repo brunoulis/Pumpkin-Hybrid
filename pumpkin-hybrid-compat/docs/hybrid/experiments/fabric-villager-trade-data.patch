@@ -1,0 +1,1224 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/mod.rs b/crates/pumpkin-core/src/data/datapack/mod.rs
+--- a/crates/pumpkin-core/src/data/datapack/mod.rs
++++ b/crates/pumpkin-core/src/data/datapack/mod.rs
+@@ -104,6 +104,10 @@ pub struct BuiltinDatapack {
+         String,
+         Arc<pumpkin_world::generation::structure::structures::jigsaw::TemplatePool>,
+     >,
++    /// Villager trade definitions from mod JARs, by id.
++    pub villager_trades: HashMap<String, Arc<serde_json::Value>>,
++    /// Entries mods add to villager trade tags, appended after the vanilla ones in load order.
++    pub villager_trade_tags: HashMap<String, Vec<String>>,
+ }
+
+ // Each body keeps its own command text and progress. Only expanded lines need new strings.
+@@ -991,6 +995,36 @@ impl DatapackManager {
+         Some(tag_entry.values.clone())
+     }
+
++    /// The mod trade definitions a villager trade tag gains, in vanilla tag order: the entries
++    /// mods append, with nested mod tags expanded in place.
++    // shortcut: a mod entry naming a vanilla tag is skipped; expand it once mods do that.
++    #[must_use]
++    pub fn jar_villager_trades(&self, tag: &str) -> Vec<Arc<serde_json::Value>> {
++        fn collect(
++            builtin: &BuiltinDatapack,
++            tag: &str,
++            visited: &mut Vec<String>,
++            out: &mut Vec<(String, Arc<serde_json::Value>)>,
++        ) {
++            if visited.iter().any(|seen| seen == tag) {
++                return;
++            }
++            visited.push(tag.to_owned());
++            for entry in builtin.villager_trade_tags.get(tag).into_iter().flatten() {
++                if let Some(nested) = entry.strip_prefix('#') {
++                    collect(builtin, nested, visited, out);
++                } else if let Some(trade) = builtin.villager_trades.get(entry)
++                    && !out.iter().any(|(id, _)| id == entry)
++                {
++                    out.push((entry.clone(), trade.clone()));
++                }
++            }
++        }
++        let mut out = Vec::new();
++        collect(&self.builtin, tag, &mut Vec::new(), &mut out);
++        out.into_iter().map(|(_, trade)| trade).collect()
++    }
++
+     #[must_use]
+     pub fn get_villager_trade_set(
+         &self,
+diff --git a/crates/pumpkin-core/src/data/datapack/trade_loader.rs b/crates/pumpkin-core/src/data/datapack/trade_loader.rs
+--- a/crates/pumpkin-core/src/data/datapack/trade_loader.rs
++++ b/crates/pumpkin-core/src/data/datapack/trade_loader.rs
+@@ -103,6 +103,8 @@ pub struct DynamicVillagerTradeSet {
+     pub allow_duplicates: bool,
+     /// Vanilla `TradeSet.randomSequence`, which the offers are rolled from.
+     pub random_sequence: Option<String>,
++    /// The trade tag of a vanilla set, which mods can append to.
++    pub tag: Option<String>,
+ }
+
+ impl From<VillagerTradeSet> for DynamicVillagerTradeSet {
+@@ -112,6 +114,7 @@ impl From<VillagerTradeSet> for DynamicVillagerTradeSet {
+             amount: set.amount,
+             allow_duplicates: set.allow_duplicates,
+             random_sequence: set.random_sequence.map(str::to_owned),
++            tag: Some(set.tag.to_owned()),
+         }
+     }
+ }
+@@ -443,6 +446,7 @@ impl TradeRegistry {
+             amount: set_def.amount.round() as i32,
+             allow_duplicates: set_def.allow_duplicates,
+             random_sequence: set_def.random_sequence.clone(),
++            tag: None,
+         })
+     }
+
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+--- a/crates/pumpkin-core/src/entity/passive/villager/mod.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+@@ -503,15 +503,49 @@ impl VillagerEntity {
+             };
+             // Vanilla `addOffersFromItemListings[WithoutDuplicates]`: a trade whose offer is null
+             // leaves the list; without duplicates every rolled trade leaves it.
+-            let mut remaining = trade_set.trades.clone();
++            // The tag's vanilla entries, then the trades mods append to it.
++            #[derive(Clone)]
++            enum Candidate {
++                Compiled(crate::data::datapack::trade_loader::DynamicVillagerTrade),
++                Json(Arc<serde_json::Value>),
++            }
++            let jar_trades = trade_set
++                .tag
++                .as_deref()
++                .zip(server.as_ref())
++                .map(|(tag, server)| server.datapack_manager.jar_villager_trades(tag))
++                .unwrap_or_default();
++            let mut remaining: Vec<Candidate> = trade_set
++                .trades
++                .iter()
++                .cloned()
++                .map(Candidate::Compiled)
++                .chain(jar_trades.into_iter().map(Candidate::Json))
++                .collect();
+             let mut added = 0;
+             while added < trade_set.amount && !remaining.is_empty() {
+                 let index = selector.next_bounded_i32(remaining.len() as i32) as usize;
+-                let trade = if trade_set.allow_duplicates {
++                let candidate = if trade_set.allow_duplicates {
+                     remaining[index].clone()
+                 } else {
+                     remaining.remove(index)
+                 };
++                let trade = match candidate {
++                    Candidate::Json(trade) => {
++                        match self.json_offer(&trade, selector) {
++                            Some(offer) => {
++                                new_offers.push(offer);
++                                added += 1;
++                            }
++                            None if trade_set.allow_duplicates => {
++                                remaining.remove(index);
++                            }
++                            None => {}
++                        }
++                        continue;
++                    }
++                    Candidate::Compiled(trade) => trade,
++                };
+                 let offer = (|| {
+                     if !trade.allowed_types.is_empty()
+                         && !trade.allowed_types.contains(&villager_type)
+@@ -619,6 +653,140 @@ impl VillagerEntity {
+             .extend(new_offers);
+     }
+
++    /// Vanilla `VillagerTrade.getOffer` for a trade defined in a mod JAR: the merchant predicate,
++    /// the given item and its modifiers, the doubled price, then the costs and the counters, all
++    /// on the trade set's random.
++    fn json_offer(
++        &self,
++        trade: &serde_json::Value,
++        rng: &mut Xoroshiro,
++    ) -> Option<pumpkin_protocol::java::client::play::MerchantOffer> {
++        use crate::world::loot::{
++            LootContextParameters, apply_trade_functions, enchantment_tag,
++            item_stack_from_template, test_dynamic_loot_condition,
++        };
++        use pumpkin_data::data_component_impl::StoredEnchantmentsImpl;
++        use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
++        use serde_json::Value;
++        use std::borrow::Cow;
++
++        // Vanilla `ContextIntProviders`: a number, `constant` or `uniform`.
++        let int = |value: Option<&Value>, default: i32, rng: &mut Xoroshiro| -> Option<i32> {
++            let Some(value) = value else {
++                return Some(default);
++            };
++            if let Some(number) = value.as_i64() {
++                return i32::try_from(number).ok();
++            }
++            match value
++                .get("type")?
++                .as_str()?
++                .trim_start_matches("minecraft:")
++            {
++                "constant" => i32::try_from(value.get("value")?.as_i64()?).ok(),
++                "uniform" => {
++                    let min = i32::try_from(value.get("min")?.as_i64()?).ok()?;
++                    let max = i32::try_from(value.get("max")?.as_i64()?).ok()?;
++                    Some(next_int_between(rng, min, max))
++                }
++                _ => None,
++            }
++        };
++        // Vanilla `TradeCost.toItemCost`: the count plus the additional cost, clamped to the
++        // stack size; an empty cost drops the offer.
++        let cost = |value: &Value, additional: i32, rng: &mut Xoroshiro| -> Option<ItemStack> {
++            let count = int(value.get("count"), 1, rng)?;
++            let template = item_stack_from_template(value, 1)?;
++            let count = count
++                .saturating_add(additional)
++                .clamp(0, i32::from(template.get_max_stack_size()));
++            (count >= 1).then(|| {
++                let mut stack = template;
++                stack.set_count(count as u8);
++                stack
++            })
++        };
++
++        let entity = self.get_entity();
++        let world = entity.world.load_full();
++        let params = LootContextParameters {
++            world: Some(&world),
++            this_entity: Some(self),
++            position: Some(entity.pos.load()),
++            additional_trade_cost_allowed: true,
++            ..Default::default()
++        };
++        if let Some(predicate) = trade.get("merchant_predicate") {
++            let condition = pumpkin_util::loot_table::parser::parse_condition(predicate)?;
++            if !test_dynamic_loot_condition(&condition, &params) {
++                return None;
++            }
++        }
++        let gives = trade.get("gives")?;
++        let count = gives.get("count").map_or(Some(1), |count| {
++            count.as_i64().and_then(|count| i32::try_from(count).ok())
++        })?;
++        let mut result = item_stack_from_template(gives, count)?;
++        let mut additional = 0;
++        if let Some(modifier) = trade.get("given_item_modifier") {
++            let functions = pumpkin_util::loot_table::parser::parse_item_functions(modifier)?;
++            let (stack, cost) = apply_trade_functions(rng, &params, result, &functions)?;
++            result = stack;
++            additional += cost;
++        }
++        if let Some(doubled) = trade.get("double_trade_price_enchantments") {
++            let members: Vec<&'static pumpkin_data::Enchantment> = match doubled {
++                Value::String(tag) if tag.starts_with('#') => {
++                    enchantment_tag(&tag[1..]).unwrap_or_default()
++                }
++                Value::String(id) => pumpkin_data::Enchantment::from_name(id)
++                    .into_iter()
++                    .collect(),
++                Value::Array(ids) => ids
++                    .iter()
++                    .filter_map(Value::as_str)
++                    .filter_map(pumpkin_data::Enchantment::from_name)
++                    .collect(),
++                _ => return None,
++            };
++            if result
++                .get_data_component::<StoredEnchantmentsImpl>()
++                .is_some_and(|stored| {
++                    stored
++                        .enchantment
++                        .iter()
++                        .any(|(enchantment, _)| members.contains(enchantment))
++                })
++            {
++                additional *= 2;
++            }
++        }
++        let base_cost_a = cost(trade.get("wants")?, additional, rng)?;
++        let cost_b = match trade.get("additional_wants") {
++            Some(wants) => Some(cost(wants, 0, rng)?),
++            None => None,
++        };
++        let max_uses = int(trade.get("max_uses"), 4, rng)?.max(1);
++        let xp = int(trade.get("xp"), 1, rng)?.max(0);
++        let price_multiplier = match trade.get("reputation_discount") {
++            None => 0.0,
++            Some(value) => value.as_f64()? as f32,
++        }
++        .max(0.0);
++        Some(pumpkin_protocol::java::client::play::MerchantOffer {
++            base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
++            output: ItemStackSerializer(Cow::Owned(result)),
++            cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
++            reward_exp: true,
++            uses: 0,
++            max_uses,
++            xp,
++            special_price: 0,
++            price_multiplier,
++            demand: 0,
++        })
++    }
++
+     pub fn generate_trades(&self, profession: VillagerProfession, level: i32) {
+         self.offers
+             .lock()
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -216,6 +216,45 @@ struct Stack {
+     patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
+ }
+
++/// Runs a villager trade's `given_item_modifier` like vanilla `VillagerTrade.getOffer`: the
++/// functions on the trade set's random, with the additional cost component allowed. `None` when
++/// the stack ends up empty; otherwise the stack and its `ADDITIONAL_TRADE_COST`.
++pub(crate) fn apply_trade_functions(
++    rng: &mut Xoroshiro,
++    params: &LootContextParameters<'_>,
++    stack: ItemStack,
++    functions: &[DynamicLootFunction],
++) -> Option<(ItemStack, i32)> {
++    let params = LootContextParameters {
++        additional_trade_cost_allowed: true,
++        ..params.clone()
++    };
++    let mut generator = Generator {
++        params: &params,
++        rng: std::mem::replace(rng, Xoroshiro::from_seed(0)),
++        visited: HashSet::new(),
++        has_silk_touch: false,
++        has_shears: false,
++        additional_trade_cost: None,
++    };
++    let mut output = Vec::new();
++    generator.emit(
++        Stack {
++            item: stack.item,
++            count: i32::from(stack.item_count),
++            patch: stack.patch,
++        },
++        &[Functions::Dynamic(functions)],
++        &mut output,
++    );
++    *rng = generator.rng;
++    let cost = generator.additional_trade_cost.unwrap_or(0);
++    let stack = output.into_iter().next().filter(|stack| stack.count > 0)?;
++    let mut result = ItemStack::new(stack.count.clamp(1, 99) as u8, stack.item);
++    result.patch = stack.patch;
++    Some((result, cost))
++}
++
+ /// Vanilla `EnchantWithLevelsFunction` with a fixed cost on a caller's random, such as a trade
+ /// set's sequence: runs the same `EnchantmentHelper.enchantItem` routine as loot tables.
+ pub(crate) fn enchant_with_levels_on(
+@@ -231,6 +270,7 @@ pub(crate) fn enchant_with_levels_on(
+         visited: HashSet::new(),
+         has_silk_touch: false,
+         has_shears: false,
++        additional_trade_cost: None,
+     };
+     let mut stack = Stack {
+         item,
+@@ -267,6 +307,7 @@ pub(super) fn generate(
+         visited: HashSet::new(),
+         has_silk_touch,
+         has_shears,
++        additional_trade_cost: None,
+     };
+     let mut stacks = Vec::new();
+     generator.table(table, &[], &mut stacks);
+@@ -297,6 +338,8 @@ struct Generator<'a, 'b> {
+     visited: HashSet<*const ()>,
+     has_silk_touch: bool,
+     has_shears: bool,
++    /// Vanilla `DataComponents.ADDITIONAL_TRADE_COST` set by the last emitted stack.
++    additional_trade_cost: Option<i32>,
+ }
+
+ fn chain<'a>(functions: Functions<'a>, outer: &[Functions<'a>]) -> Vec<Functions<'a>> {
+@@ -585,9 +628,9 @@ impl Generator<'_, '_> {
+         stack: &mut Stack,
+         options: Option<&LootEnchantmentOptions>,
+         only_compatible: bool,
+-    ) {
++    ) -> Option<i32> {
+         if stack.count <= 0 {
+-            return;
++            return None;
+         }
+         let item = stack.item;
+         let compatible = |enchantment: &&Enchantment| {
+@@ -609,7 +652,7 @@ impl Generator<'_, '_> {
+             ),
+         };
+         let Some(enchantment) = selected else {
+-            return;
++            return None;
+         };
+         let level = if enchantment.max_level <= 1 {
+             1
+@@ -625,6 +668,7 @@ impl Generator<'_, '_> {
+         template.patch = std::mem::take(&mut stack.patch);
+         upgrade_enchantment(&mut template, enchantment, level);
+         stack.patch = template.patch;
++        Some(level)
+     }
+
+     /// Vanilla `EnchantmentHelper.enchantItem` with `selectEnchantment`, on the loot random.
+@@ -850,6 +894,35 @@ impl Generator<'_, '_> {
+                     } => {
+                         self.enchant_randomly(&mut stack, options.as_ref(), *only_compatible);
+                     }
++                    LootFunctionKind::EnchantRandomlyWithCost {
++                        options,
++                        only_compatible,
++                    } => {
++                        if let Some(level) =
++                            self.enchant_randomly(&mut stack, options.as_ref(), *only_compatible)
++                            && self.params.additional_trade_cost_allowed
++                        {
++                            // Vanilla `EnchantRandomlyFunction.enchantItem`.
++                            self.additional_trade_cost =
++                                Some(2 + self.rng.next_bounded_i32(5 + level * 10) + 3 * level);
++                        }
++                    }
++                    LootFunctionKind::Filtered {
++                        item_filter,
++                        discard_on_pass,
++                        discard_on_fail,
++                    } => {
++                        if stack.count > 0 {
++                            let mut item = ItemStack::new(1, stack.item);
++                            item.patch.clone_from(&stack.patch);
++                            item.item_count = stack.count.clamp(1, 99) as u8;
++                            let passes = super::predicates::item_matches(&item, item_filter);
++                            if (passes && *discard_on_pass) || (!passes && *discard_on_fail) {
++                                stack.count = 0;
++                            }
++                        }
++                    }
++                    LootFunctionKind::Discard => stack.count = 0,
+                     LootFunctionKind::SetDamage { damage, add } => {
+                         self.set_damage(&mut stack, *damage, *add);
+                     }
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -230,6 +230,35 @@ fn entity_matches(
+                     .and_then(|m| m.get_mob_entity().get_target());
+                 target.is_some_and(|t| entity_matches(t.as_ref(), expected, params))
+             }
++            // Vanilla `EntityTagPredicate` over the entity's scoreboard tags.
++            "entity_tags" => {
++                let tags = entity
++                    .get_entity()
++                    .scoreboard_tags
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner);
++                let list = |key: &str| {
++                    expected.get(key).map(|names| {
++                        names
++                            .as_array()
++                            .map(|names| names.iter().filter_map(Value::as_str).collect::<Vec<_>>())
++                    })
++                };
++                match (list("any_of"), list("all_of"), list("none_of")) {
++                    (Some(None), _, _) | (_, Some(None), _) | (_, _, Some(None)) => false,
++                    (any_of, all_of, none_of) => {
++                        any_of
++                            .flatten()
++                            .is_none_or(|names| names.iter().any(|name| tags.contains(*name)))
++                            && none_of
++                                .flatten()
++                                .is_none_or(|names| !names.iter().any(|name| tags.contains(*name)))
++                            && all_of
++                                .flatten()
++                                .is_none_or(|names| names.iter().all(|name| tags.contains(*name)))
++                    }
++                }
++            }
+             "team" => expected.as_str().is_some_and(|name| {
+                 entity
+                     .get_team_name()
+@@ -1002,6 +1031,16 @@ pub(super) fn matches_location(
+                 });
+                 expected.as_bool().is_some_and(|exp| is_smokey == exp)
+             }
++            // Vanilla `LocationPredicate.structures`: an id, a `#tag` or a list of ids, with the
++            // position inside a piece of one of them.
++            "structures" | "structure" => match expected {
++                Value::String(selector) => world.matches_structure_at(position, selector),
++                Value::Array(ids) => ids.iter().any(|id| {
++                    id.as_str()
++                        .is_some_and(|id| world.matches_structure_at(position, id))
++                }),
++                _ => false,
++            },
+             "dimension" => expected.as_str().is_some_and(|name| {
+                 let dim_name = &world.dimension.minecraft_name;
+                 name.strip_prefix("minecraft:").unwrap_or(name)
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1335,6 +1335,40 @@ async fn datapack_location_attributes_follow_their_requirements() {
+     assert!((pig - base).abs() < 1.0e-6, "{pig}");
+ }
+
++#[tokio::test]
++async fn entity_tags_predicates_read_scoreboard_tags() {
++    let folder = tempfile::tempdir().unwrap();
++    let world = world(&folder);
++    let villager = Entity::new(world.clone(), Vector3::default(), &EntityType::VILLAGER);
++    villager
++        .scoreboard_tags
++        .lock()
++        .unwrap()
++        .insert("dnt_quest_trader".to_owned());
++    let check = |predicate: serde_json::Value| {
++        let condition = pumpkin_util::loot_table::parser::parse_condition(&serde_json::json!({
++            "type": "minecraft:entity_properties", "entity": "this",
++            "predicate": {"minecraft:entity_tags": predicate}
++        }))
++        .unwrap();
++        let params = LootContextParameters {
++            world: Some(&world),
++            this_entity: Some(&villager),
++            ..Default::default()
++        };
++        test_dynamic_loot_condition(&condition, &params)
++    };
++    assert!(check(
++        serde_json::json!({"any_of": ["other", "dnt_quest_trader"]})
++    ));
++    assert!(!check(serde_json::json!({"any_of": ["other"]})));
++    assert!(!check(serde_json::json!({"none_of": ["dnt_quest_trader"]})));
++    assert!(check(serde_json::json!({"all_of": ["dnt_quest_trader"]})));
++    assert!(!check(
++        serde_json::json!({"all_of": ["dnt_quest_trader", "other"]})
++    ));
++}
++
+ #[tokio::test]
+ async fn environment_attribute_checks_read_the_dimension() {
+     let folder = tempfile::tempdir().unwrap();
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -15,7 +15,7 @@ pub use pumpkin_util::loot_table::{
+ use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
+
+ mod generation;
+-pub(crate) use generation::{enchant_with_levels_on, enchantment_tag};
++pub(crate) use generation::{apply_trade_functions, enchant_with_levels_on, enchantment_tag};
+ mod item_modifier;
+ mod predicates;
+ pub use item_modifier::{ItemModifier, valid_component_edit};
+@@ -44,6 +44,8 @@ pub struct LootContextParameters<'a> {
+     pub enchantment_level: Option<i32>,
+     /// Whether a location-based enchantment effect was active before this block change.
+     pub enchantment_active: Option<bool>,
++    /// Vanilla `LootContextParams.ADDITIONAL_COST_COMPONENT_ALLOWED`, set for villager trades.
++    pub additional_trade_cost_allowed: bool,
+ }
+
+ /// Vanilla `EnvironmentAttributeCheck`: the attribute at the origin, or for the dimension
+@@ -83,6 +85,31 @@ fn environment_attribute_matches(
+     actual == expected
+ }
+
++/// Vanilla `ItemStackTemplate` and `TradeCost` JSON: an item id with its components.
++// shortcut: components the loot editor does not know are left out; reject them at load once a
++// mod needs exact unknown components.
++pub(crate) fn item_stack_from_template(
++    value: &serde_json::Value,
++    count: i32,
++) -> Option<pumpkin_data::item_stack::ItemStack> {
++    let id = value.get("id")?.as_str()?;
++    let item = pumpkin_data::item::Item::from_registry_key(id)?;
++    let mut stack = pumpkin_data::item_stack::ItemStack::new(count.clamp(1, 99) as u8, item);
++    if let Some(components) = value.get("components") {
++        for (key, value) in components.as_object()? {
++            item_modifier::apply_component_edit(
++                item,
++                &mut stack.patch,
++                &pumpkin_util::loot_table::LootComponentEdit::Set(
++                    key.clone().into(),
++                    Some(value.clone()),
++                ),
++            );
++        }
++    }
++    Some(stack)
++}
++
+ fn enchantment_level_chance(
+     base: f32,
+     per_level_above_first: f32,
+diff --git a/crates/pumpkin-data/src/generated/villager.rs b/crates/pumpkin-data/src/generated/villager.rs
+--- a/crates/pumpkin-data/src/generated/villager.rs
++++ b/crates/pumpkin-data/src/generated/villager.rs
+@@ -36,6 +36,8 @@ pub enum VillagerTradeModifier {
+ #[derive(Clone, Copy, PartialEq)]
+ pub struct VillagerTradeSet {
+     pub trades: &'static [VillagerTrade],
++    #[doc = r" The villager trade tag the trades come from, which mods can append to."]
++    pub tag: &'static str,
+     pub amount: i32,
+     pub allow_duplicates: bool,
+     #[doc = r" Vanilla `TradeSet.randomSequence`."]
+@@ -6940,30 +6942,35 @@ impl VillagerProfession {
+             Self::Armorer => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_1,
++                    tag: "minecraft:armorer/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/armorer/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_2,
++                    tag: "minecraft:armorer/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/armorer/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_3,
++                    tag: "minecraft:armorer/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/armorer/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_4,
++                    tag: "minecraft:armorer/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/armorer/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_ARMORER_LEVEL_5,
++                    tag: "minecraft:armorer/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/armorer/level_5"),
+@@ -6973,30 +6980,35 @@ impl VillagerProfession {
+             Self::Butcher => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_1,
++                    tag: "minecraft:butcher/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/butcher/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_2,
++                    tag: "minecraft:butcher/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/butcher/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_3,
++                    tag: "minecraft:butcher/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/butcher/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_4,
++                    tag: "minecraft:butcher/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/butcher/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_BUTCHER_LEVEL_5,
++                    tag: "minecraft:butcher/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/butcher/level_5"),
+@@ -7006,30 +7018,35 @@ impl VillagerProfession {
+             Self::Cartographer => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_1,
++                    tag: "minecraft:cartographer/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cartographer/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_2,
++                    tag: "minecraft:cartographer/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cartographer/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_3,
++                    tag: "minecraft:cartographer/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cartographer/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_4,
++                    tag: "minecraft:cartographer/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cartographer/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CARTOGRAPHER_LEVEL_5,
++                    tag: "minecraft:cartographer/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cartographer/level_5"),
+@@ -7039,30 +7056,35 @@ impl VillagerProfession {
+             Self::Cleric => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_1,
++                    tag: "minecraft:cleric/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cleric/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_2,
++                    tag: "minecraft:cleric/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cleric/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_3,
++                    tag: "minecraft:cleric/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cleric/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_4,
++                    tag: "minecraft:cleric/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cleric/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_CLERIC_LEVEL_5,
++                    tag: "minecraft:cleric/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/cleric/level_5"),
+@@ -7072,30 +7094,35 @@ impl VillagerProfession {
+             Self::Farmer => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_1,
++                    tag: "minecraft:farmer/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/farmer/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_2,
++                    tag: "minecraft:farmer/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/farmer/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_3,
++                    tag: "minecraft:farmer/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/farmer/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_4,
++                    tag: "minecraft:farmer/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/farmer/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FARMER_LEVEL_5,
++                    tag: "minecraft:farmer/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/farmer/level_5"),
+@@ -7105,30 +7132,35 @@ impl VillagerProfession {
+             Self::Fisherman => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_1,
++                    tag: "minecraft:fisherman/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fisherman/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_2,
++                    tag: "minecraft:fisherman/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fisherman/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_3,
++                    tag: "minecraft:fisherman/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fisherman/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_4,
++                    tag: "minecraft:fisherman/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fisherman/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FISHERMAN_LEVEL_5,
++                    tag: "minecraft:fisherman/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fisherman/level_5"),
+@@ -7138,30 +7170,35 @@ impl VillagerProfession {
+             Self::Fletcher => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_1,
++                    tag: "minecraft:fletcher/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fletcher/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_2,
++                    tag: "minecraft:fletcher/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fletcher/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_3,
++                    tag: "minecraft:fletcher/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fletcher/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_4,
++                    tag: "minecraft:fletcher/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fletcher/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_FLETCHER_LEVEL_5,
++                    tag: "minecraft:fletcher/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/fletcher/level_5"),
+@@ -7171,30 +7208,35 @@ impl VillagerProfession {
+             Self::Leatherworker => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_1,
++                    tag: "minecraft:leatherworker/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/leatherworker/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_2,
++                    tag: "minecraft:leatherworker/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/leatherworker/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_3,
++                    tag: "minecraft:leatherworker/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/leatherworker/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_4,
++                    tag: "minecraft:leatherworker/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/leatherworker/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LEATHERWORKER_LEVEL_5,
++                    tag: "minecraft:leatherworker/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/leatherworker/level_5"),
+@@ -7204,30 +7246,35 @@ impl VillagerProfession {
+             Self::Librarian => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_1,
++                    tag: "minecraft:librarian/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/librarian/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_2,
++                    tag: "minecraft:librarian/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/librarian/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_3,
++                    tag: "minecraft:librarian/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/librarian/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_4,
++                    tag: "minecraft:librarian/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/librarian/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_LIBRARIAN_LEVEL_5,
++                    tag: "minecraft:librarian/level_5",
+                     amount: 3i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/librarian/level_5"),
+@@ -7237,30 +7284,35 @@ impl VillagerProfession {
+             Self::Mason => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_1,
++                    tag: "minecraft:mason/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/mason/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_2,
++                    tag: "minecraft:mason/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/mason/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_3,
++                    tag: "minecraft:mason/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/mason/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_4,
++                    tag: "minecraft:mason/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/mason/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_MASON_LEVEL_5,
++                    tag: "minecraft:mason/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/mason/level_5"),
+@@ -7271,30 +7323,35 @@ impl VillagerProfession {
+             Self::Shepherd => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_1,
++                    tag: "minecraft:shepherd/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/shepherd/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_2,
++                    tag: "minecraft:shepherd/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/shepherd/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_3,
++                    tag: "minecraft:shepherd/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/shepherd/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_4,
++                    tag: "minecraft:shepherd/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/shepherd/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_SHEPHERD_LEVEL_5,
++                    tag: "minecraft:shepherd/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/shepherd/level_5"),
+@@ -7304,30 +7361,35 @@ impl VillagerProfession {
+             Self::Toolsmith => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_1,
++                    tag: "minecraft:toolsmith/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/toolsmith/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_2,
++                    tag: "minecraft:toolsmith/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/toolsmith/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_3,
++                    tag: "minecraft:toolsmith/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/toolsmith/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_4,
++                    tag: "minecraft:toolsmith/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/toolsmith/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_TOOLSMITH_LEVEL_5,
++                    tag: "minecraft:toolsmith/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/toolsmith/level_5"),
+@@ -7337,30 +7399,35 @@ impl VillagerProfession {
+             Self::Weaponsmith => match level {
+                 1i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_1,
++                    tag: "minecraft:weaponsmith/level_1",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/weaponsmith/level_1"),
+                 }),
+                 2i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_2,
++                    tag: "minecraft:weaponsmith/level_2",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/weaponsmith/level_2"),
+                 }),
+                 3i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_3,
++                    tag: "minecraft:weaponsmith/level_3",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/weaponsmith/level_3"),
+                 }),
+                 4i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_4,
++                    tag: "minecraft:weaponsmith/level_4",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/weaponsmith/level_4"),
+                 }),
+                 5i32 => Some(VillagerTradeSet {
+                     trades: TRADES_WEAPONSMITH_LEVEL_5,
++                    tag: "minecraft:weaponsmith/level_5",
+                     amount: 2i32,
+                     allow_duplicates: false,
+                     random_sequence: Some("minecraft:trade_set/weaponsmith/level_5"),
+diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -393,9 +393,12 @@ impl DataComponentCodec<Self> for ItemModelImpl {
+ }
+
+ impl DataComponentCodec<Self> for CustomNameImpl {
++    /// Vanilla sends the whole text component (`ComponentSerialization.STREAM_CODEC`), so the
++    /// style and translations of a name reach the client.
+     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
++        use pumpkin_data::data_component_impl::DataComponentImpl;
+         let mut bytes = Vec::new();
+-        NbtTag::String(self.name.clone().get_text().into_boxed_str())
++        self.write_data()
+             .serialize(&mut NbtWriteHelperJava::new(&mut bytes))
+             .map_err(|e| WritingError::Message(e.to_string()))?;
+         seq.write_slice(&bytes)?;
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -32,6 +32,33 @@ pub fn parse_condition_with_predicates(
+
+ /// Parses a condition without predicate resolution.
+ #[must_use]
++/// Parses a list of item functions strictly, like vanilla `LootItemFunctions.CODEC` reads a
++/// villager trade's `given_item_modifier`; `sequence` entries are flattened in order.
++pub fn parse_item_functions(value: &Value) -> Option<Vec<Function>> {
++    fn flatten(value: &Value, out: &mut Vec<Value>) -> Option<()> {
++        for function in many(value) {
++            if kind(function) == "sequence" {
++                if function.get("conditions").is_some() {
++                    return None;
++                }
++                flatten(function.get("functions")?, out)?;
++            } else {
++                out.push(function.clone());
++            }
++        }
++        Some(())
++    }
++    let mut functions = Vec::new();
++    flatten(value, &mut functions)?;
++    Parser {
++        predicates: &|_: &str| None,
++        checked: true,
++        validate_enchantments: None,
++        validate_component: None,
++    }
++    .functions(&serde_json::json!({ "modifier": functions }))
++}
++
+ pub fn parse_condition(value: &Value) -> Option<Condition> {
+     parse_condition_with_predicates(value, &|_| None)
+ }
+@@ -776,6 +803,22 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                     LootFunctionKind::LimitCount { min, max }
+                 }
+                 "explosion_decay" => LootFunctionKind::ExplosionDecay,
++                "discard" => LootFunctionKind::Discard,
++                "filtered" => {
++                    // shortcut: only `discard` branches; other nested functions are rejected.
++                    let discards = |key: &str| match function.get(key) {
++                        None => Some(false),
++                        Some(branch) => (many(branch).len() == 1
++                            && kind(&many(branch)[0]) == "discard"
++                            && many(branch)[0].get("conditions").is_none())
++                        .then_some(true),
++                    };
++                    LootFunctionKind::Filtered {
++                        item_filter: function.get("item_filter")?.clone(),
++                        discard_on_pass: discards("on_pass")?,
++                        discard_on_fail: discards("on_fail")?,
++                    }
++                }
+                 "enchant_randomly" => {
+                     let options = function
+                         .get("options")
+@@ -783,19 +826,27 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                     let only_compatible = function
+                         .get("only_compatible")
+                         .map_or(Some(true), Value::as_bool)?;
+-                    if function
+-                        .get("include_additional_cost_component")
+-                        .is_some_and(|value| value.as_bool() != Some(false))
+-                        || options
+-                            .as_ref()
+-                            .zip(self.validate_enchantments)
+-                            .is_some_and(|(options, validate)| !validate(options))
++                    let with_cost = match function.get("include_additional_cost_component") {
++                        None => false,
++                        Some(value) => value.as_bool()?,
++                    };
++                    if options
++                        .as_ref()
++                        .zip(self.validate_enchantments)
++                        .is_some_and(|(options, validate)| !validate(options))
+                     {
+                         return None;
+                     }
+-                    LootFunctionKind::EnchantRandomly {
+-                        options,
+-                        only_compatible,
++                    if with_cost {
++                        LootFunctionKind::EnchantRandomlyWithCost {
++                            options,
++                            only_compatible,
++                        }
++                    } else {
++                        LootFunctionKind::EnchantRandomly {
++                            options,
++                            only_compatible,
++                        }
+                     }
+                 }
+                 "set_damage" => LootFunctionKind::SetDamage {
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -188,6 +188,21 @@ pub enum LootFunctionKind {
+         levels: LootNumberProvider,
+         options: Option<LootEnchantmentOptions>,
+     },
++    /// Vanilla `enchant_randomly` with `include_additional_cost_component`, which also prices a
++    /// villager trade.
++    EnchantRandomlyWithCost {
++        options: Option<LootEnchantmentOptions>,
++        only_compatible: bool,
++    },
++    /// Vanilla `filtered` whose branches are `discard`: an item predicate and whether a stack
++    /// that passes or fails it is discarded.
++    Filtered {
++        item_filter: serde_json::Value,
++        discard_on_pass: bool,
++        discard_on_fail: bool,
++    },
++    /// Vanilla `discard`: the stack becomes empty.
++    Discard,
+ }
+
+ #[derive(Clone, Debug)]
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -273,6 +273,11 @@ impl Generator {
+                         let options = optional_options_tokens(options.as_ref());
+                         quote! { LootFunctionKind::EnchantRandomly { options: #options, only_compatible: #only_compatible } }
+                     },
++                    LootFunctionKind::EnchantRandomlyWithCost { .. }
++                    | LootFunctionKind::Filtered { .. }
++                    | LootFunctionKind::Discard => {
++                        unreachable!("vanilla loot tables have no trade-only item functions")
++                    }
+                     LootFunctionKind::SetDamage { damage, add } => {
+                         let damage = number_tokens(damage);
+                         quote! { LootFunctionKind::SetDamage { damage: #damage, add: #add } }
+diff --git a/tools/pumpkin-codegen/src/villager.rs b/tools/pumpkin-codegen/src/villager.rs
+--- a/tools/pumpkin-codegen/src/villager.rs
++++ b/tools/pumpkin-codegen/src/villager.rs
+@@ -454,7 +454,8 @@ pub fn build() -> TokenStream {
+                     .random_sequence
+                     .as_ref()
+                     .map_or_else(|| quote! { None }, |id| quote! { Some(#id) });
+-                level_matches.push(quote! { #level => Some(VillagerTradeSet { trades: #trades_ident, amount: #amount, allow_duplicates: #allow_duplicates, random_sequence: #random_sequence }) });
++                let tag = set.trades.strip_prefix('#').unwrap_or(&set.trades);
++                level_matches.push(quote! { #level => Some(VillagerTradeSet { trades: #trades_ident, tag: #tag, amount: #amount, allow_duplicates: #allow_duplicates, random_sequence: #random_sequence }) });
+             }
+         }
+         let profession_trade_set = if level_matches.is_empty() {
+@@ -521,6 +522,8 @@ pub fn build() -> TokenStream {
+         #[derive(Clone, Copy, PartialEq)]
+         pub struct VillagerTradeSet {
+             pub trades: &'static [VillagerTrade],
++            /// The villager trade tag the trades come from, which mods can append to.
++            pub tag: &'static str,
+             pub amount: i32,
+             pub allow_duplicates: bool,
+             /// Vanilla `TradeSet.randomSequence`.

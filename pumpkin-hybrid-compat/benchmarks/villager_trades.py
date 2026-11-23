@@ -63,10 +63,10 @@ def run(phase):
             wait_for(client, output, lambda t: "TRADE_READY" in t, 240)
             cmd(f"gamemode creative {PLAYER}", r"[Ss]et|mode")
             for index, spec in enumerate(VILLAGERS):
-                profession, level = spec.split(":")
+                profession, level, *tags = spec.split(":")
                 x = 2 + (index % 6) * 2
                 z = 2 + (index // 6) * 4
-                cmd(f'summon minecraft:villager {x}.5 200 {z}.5 {{NoAI:1b,Invulnerable:1b,Tags:["t{index}"],'
+                cmd(f'summon minecraft:villager {x}.5 200 {z}.5 {{NoAI:1b,Invulnerable:1b,Tags:["t{index}"{"".join(f',"{tag}"' for tag in tags)}],'
                     f'VillagerData:{{profession:"minecraft:{profession}",level:{level},type:"minecraft:plains"}}}}',
                     r"[Ss]ummoned")
                 cmd(f"tp {PLAYER} {x}.5 200 {z + 1}.8 180 20", r"[Tt]eleported")

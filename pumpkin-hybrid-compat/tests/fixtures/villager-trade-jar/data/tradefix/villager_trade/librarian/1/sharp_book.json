@@ -1,0 +1,56 @@
+{
+ "wants": {
+  "id": "minecraft:emerald",
+  "count": {
+   "type": "minecraft:uniform",
+   "min": 2,
+   "max": 6
+  }
+ },
+ "additional_wants": {
+  "id": "minecraft:book"
+ },
+ "gives": {
+  "id": "minecraft:enchanted_book"
+ },
+ "given_item_modifier": [
+  {
+   "type": "minecraft:enchant_randomly",
+   "options": [
+    "minecraft:sharpness",
+    "minecraft:smite",
+    "minecraft:mending"
+   ],
+   "only_compatible": false,
+   "include_additional_cost_component": true
+  },
+  {
+   "type": "minecraft:filtered",
+   "item_filter": {
+    "predicates": {
+     "minecraft:stored_enchantments": [
+      {}
+     ]
+    }
+   },
+   "on_fail": {
+    "type": "minecraft:discard"
+   }
+  }
+ ],
+ "double_trade_price_enchantments": "#minecraft:double_trade_price",
+ "max_uses": 3,
+ "xp": 7,
+ "reputation_discount": 0.1,
+ "merchant_predicate": {
+  "type": "minecraft:entity_properties",
+  "entity": "this",
+  "predicate": {
+   "minecraft:entity_tags": {
+    "any_of": [
+     "quest"
+    ]
+   }
+  }
+ }
+}

@@ -1,0 +1,215 @@
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -6418,6 +6418,7 @@ impl Player {
+                 translate,
+                 bedrock_translate,
+                 with,
++                ..
+             } => {
+                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
+                 let parameters = with
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -1409,6 +1409,7 @@ impl World {
+                 translate,
+                 bedrock_translate,
+                 with,
++                ..
+             } => {
+                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
+                 let parameters = with
+diff --git a/crates/pumpkin-util/src/text/legacy.rs b/crates/pumpkin-util/src/text/legacy.rs
+--- a/crates/pumpkin-util/src/text/legacy.rs
++++ b/crates/pumpkin-util/src/text/legacy.rs
+@@ -267,9 +267,7 @@ impl TextComponent {
+         match &*self.0.content {
+             TextContent::Text { text: t } => text.push_str(t),
+             TextContent::Translate {
+-                translate,
+-                bedrock_translate: _,
+-                with,
++                translate, with, ..
+             } => {
+                 text.push_str(&get_translation_text(
+                     format!("minecraft:{translate}"),
+diff --git a/crates/pumpkin-util/src/text/mod.rs b/crates/pumpkin-util/src/text/mod.rs
+--- a/crates/pumpkin-util/src/text/mod.rs
++++ b/crates/pumpkin-util/src/text/mod.rs
+@@ -82,9 +82,15 @@ impl TextComponentBase {
+                 compound.put_string("text", text.to_string());
+             }
+             TextContent::Translate {
+-                translate, with, ..
++                translate,
++                with,
++                fallback,
++                ..
+             } => {
+                 compound.put_string("translate", translate.to_string());
++                if let Some(fallback) = fallback {
++                    compound.put_string("fallback", fallback.to_string());
++                }
+                 if !with.is_empty() {
+                     let list = with
+                         .iter()
+@@ -460,12 +466,21 @@ impl TextComponentBase {
+                 );
+             }
+             TextContent::Translate {
+-                translate, with, ..
++                translate,
++                with,
++                fallback,
++                ..
+             } => {
+                 map.insert(
+                     "translate".to_string(),
+                     serde_json::Value::String(translate.to_string()),
+                 );
++                if let Some(fallback) = fallback {
++                    map.insert(
++                        "fallback".to_string(),
++                        serde_json::Value::String(fallback.to_string()),
++                    );
++                }
+                 if !with.is_empty() {
+                     let list: Vec<serde_json::Value> = with
+                         .iter()
+@@ -1100,7 +1115,7 @@ impl TextComponentBase {
+             TextContent::Translate {
+                 translate,
+                 bedrock_translate,
+-                with: _,
++                ..
+             } => {
+                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
+                 let _ = write!(text, "%{key}");
+@@ -1167,6 +1182,7 @@ impl TextComponentBase {
+                 translate,
+                 bedrock_translate,
+                 with,
++                ..
+             } => {
+                 let key = bedrock_translate.as_ref().unwrap_or(translate);
+                 text.push_str(&get_translation_text(key.to_string(), locale, with.clone()));
+@@ -1210,6 +1226,7 @@ impl TextComponentBase {
+                 translate,
+                 bedrock_translate,
+                 with,
++                ..
+             } => {
+                 let key = bedrock_translate.as_ref().unwrap_or(&translate);
+                 get_translation_text(format!("minecraft:{key}"), locale, with)
+@@ -1293,6 +1310,7 @@ impl TextComponentBase {
+                 translate,
+                 bedrock_translate,
+                 with,
++                fallback,
+             } => {
+                 let mut translated_with = vec![];
+                 for w in with {
+@@ -1303,6 +1321,7 @@ impl TextComponentBase {
+                         translate,
+                         bedrock_translate,
+                         with: translated_with,
++                        fallback,
+                     }),
+                     style: self.style,
+                     extra: self.extra,
+@@ -1431,6 +1450,7 @@ impl TextComponent {
+             content: Box::new(TextContent::Translate {
+                 translate: key.into(),
+                 bedrock_translate: None,
++                fallback: None,
+                 with: with.into().into_iter().map(|x| x.0).collect(),
+             }),
+             style: Box::new(Style::default()),
+@@ -1465,6 +1485,7 @@ impl TextComponent {
+             content: Box::new(TextContent::Translate {
+                 translate: java_key.into(),
+                 bedrock_translate: Some(bedrock_key.into()),
++                fallback: None,
+                 with: with.into().into_iter().map(|x| x.0).collect(),
+             }),
+             style: Box::new(Style::default()),
+@@ -2196,6 +2217,9 @@ pub enum TextContent {
+         /// Bedrock translation key. If specified, Bedrock clients receive an `SText::translation` packet.
+         #[serde(skip, default)]
+         bedrock_translate: Option<Cow<'static, str>>,
++        /// Vanilla `TranslatableContents.fallback`: shown when the client lacks the key.
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        fallback: Option<Cow<'static, str>>,
+         /// Substitution parameters for the translation.
+         #[serde(
+             default,
+@@ -2818,3 +2842,24 @@ mod custom_name_nbt_tests {
+         assert!(matches!(tag, NbtTag::String(ref s) if &**s == "Bob"));
+     }
+ }
++
++#[cfg(test)]
++mod fallback_tests {
++    use super::TextComponent;
++
++    /// Vanilla `TranslatableContents` keeps its `fallback` through NBT and JSON.
++    #[test]
++    fn translate_fallback_survives_nbt_and_json() {
++        let json = serde_json::json!({"translate": "item.example.key", "fallback": "Example Key"});
++        let component: TextComponent = serde_json::from_value(json).unwrap();
++        let nbt = component
++            .0
++            .to_nbt_tag_for_version(&crate::version::JavaMinecraftVersion::V_26_2);
++        let back = TextComponent::try_from_nbt(&nbt).unwrap();
++        assert_eq!(back, component);
++        let pumpkin_nbt::tag::NbtTag::Compound(compound) = nbt else {
++            panic!("compound expected");
++        };
++        assert_eq!(compound.get_string("fallback"), Some("Example Key"));
++    }
++}
+diff --git a/crates/pumpkin-util/src/translation.rs b/crates/pumpkin-util/src/translation.rs
+--- a/crates/pumpkin-util/src/translation.rs
++++ b/crates/pumpkin-util/src/translation.rs
+@@ -793,6 +793,7 @@ mod tests {
+         let message = TextComponent::from_content(TextContent::Translate {
+             translate: "commands.scoreboard.players.get.success".into(),
+             bedrock_translate: Some("commands.scoreboard.players.get.success".into()),
++            fallback: None,
+             with: vec![arg("7")],
+         });
+         assert_eq!(message.0.to_bedrock_legacy(Locale::EnUs), "7");
+diff --git a/tools/pumpkin-codegen/src/advancement.rs b/tools/pumpkin-codegen/src/advancement.rs
+--- a/tools/pumpkin-codegen/src/advancement.rs
++++ b/tools/pumpkin-codegen/src/advancement.rs
+@@ -44,6 +44,7 @@ fn as_translate(text: &TextComponent) -> TokenStream {
+         translate,
+         bedrock_translate: _,
+         with: _,
++        ..
+     } = text.0.content.as_ref()
+     else {
+         panic!("expected a translatable text component for advancement display")
+diff --git a/tools/pumpkin-codegen/src/enchantments.rs b/tools/pumpkin-codegen/src/enchantments.rs
+--- a/tools/pumpkin-codegen/src/enchantments.rs
++++ b/tools/pumpkin-codegen/src/enchantments.rs
+@@ -1157,6 +1157,7 @@ pub fn build() -> TokenStream {
+             translate,
+             bedrock_translate: _,
+             with: _,
++            ..
+         } = &*enchantment.description.0.content
+         else {
+             panic!()
+diff --git a/tools/pumpkin-codegen/src/item.rs b/tools/pumpkin-codegen/src/item.rs
+--- a/tools/pumpkin-codegen/src/item.rs
++++ b/tools/pumpkin-codegen/src/item.rs
+@@ -373,6 +373,7 @@ impl ToTokens for ItemComponents {
+             translate: text,
+             bedrock_translate: _,
+             with: _,
++            ..
+         } = *self.item_name.clone().0.content
+         else {
+             unreachable!()
