@@ -48,6 +48,7 @@ const FEATURE_LIMIT: u64 = 64 * 1024;
 const NOISE_SETTINGS_LIMIT: u64 = 64 * 1024;
 const MATERIAL_RULE_LIMIT: u64 = 64 * 1024;
 const ADVANCEMENT_LIMIT: u64 = 128 * 1024;
+const LOOT_TABLE_LIMIT: u64 = 128 * 1024;
 
 fn read_feature_json(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
@@ -546,6 +547,14 @@ mod tests {
             fabric_worldgen(&path).unwrap().unwrap().loot_tables["example:chests/room/treasure"]["type"],
             "minecraft:vault"
         );
+        for context in ["archaeology", "equipment", "generic"] {
+            write(serde_json::json!({"type":format!("minecraft:{context}"),"pools":[]}));
+            fabric_worldgen(&path).unwrap().unwrap();
+        }
+        // Tables above the generic 16 KiB JSON bound still load, up to 128 KiB.
+        let padding = "x".repeat(40 * 1024);
+        write(serde_json::json!({"type":"minecraft:chest","pools":[],"random_sequence":padding}));
+        fabric_worldgen(&path).unwrap().unwrap();
         for invalid_type in [serde_json::json!("minecraft:unknown_context"), Value::Null] {
             write(serde_json::json!({"type":invalid_type,"pools":[]}));
             let error = fabric_worldgen(&path).err().unwrap().to_string();
@@ -1580,7 +1589,12 @@ pub(crate) fn read_fabric_worldgen(
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, LOOT_PREFIX) {
-            let table: Value = read_json(archive, &physical)?;
+            let table: Value = serde_json::from_slice(&read_resource_with_limit(
+                archive,
+                &physical,
+                LOOT_TABLE_LIMIT,
+            )?)
+            .map_err(|error| format!("{physical}: {error}"))?;
             let Some(fields) = table.as_object() else {
                 return Err(format!("{physical}: se requiere un objeto de tabla de botín").into());
             };
@@ -1588,7 +1602,13 @@ pub(crate) fn read_fabric_worldgen(
                 !context.as_str().is_some_and(|context| {
                     matches!(
                         context.strip_prefix("minecraft:").unwrap_or(context),
-                        "block" | "chest" | "entity" | "vault"
+                        "archaeology"
+                            | "block"
+                            | "chest"
+                            | "entity"
+                            | "equipment"
+                            | "generic"
+                            | "vault"
                     )
                 })
             }) {
