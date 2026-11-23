@@ -148,7 +148,7 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
                 .dimension_padding
                 .map(pumpkin_hybrid_compat::worldgen::jigsaw_structure::DimensionPadding::sides),
             use_expansion_hack: Some(definition.use_expansion_hack),
-            pool_aliases: &[],
+            pool_aliases: leak_pool_aliases(definition.pool_aliases),
             spawn_overrides: definition
                 .spawn_overrides
                 .into_iter()
@@ -180,4 +180,46 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
             structure_type: StructureType::Jigsaw,
         },
     })
+}
+
+/// The engine's `PoolAliasBinding`s for a structure from a JAR.
+fn leak_pool_aliases(
+    aliases: Vec<pumpkin_hybrid_compat::worldgen::jigsaw_structure::PoolAlias>,
+) -> &'static [pumpkin_data::structures::PoolAliasBinding] {
+    use pumpkin_data::structures::{
+        PoolAliasBinding, WeightedPoolAliasGroup, WeightedPoolAliasTarget,
+    };
+    use pumpkin_hybrid_compat::worldgen::jigsaw_structure::PoolAlias;
+    let leak = |text: String| -> &'static str { text.leak() };
+    aliases
+        .into_iter()
+        .map(|alias| match alias {
+            PoolAlias::Direct { alias, target } => PoolAliasBinding::Direct {
+                alias: leak(alias),
+                target: leak(target),
+            },
+            PoolAlias::Random { alias, targets } => PoolAliasBinding::Random {
+                alias: leak(alias),
+                targets: targets
+                    .into_iter()
+                    .map(|target| WeightedPoolAliasTarget {
+                        target: leak(target.data),
+                        weight: target.weight,
+                    })
+                    .collect::<Vec<_>>()
+                    .leak(),
+            },
+            PoolAlias::RandomGroup { groups } => PoolAliasBinding::RandomGroup {
+                groups: groups
+                    .into_iter()
+                    .map(|group| WeightedPoolAliasGroup {
+                        bindings: leak_pool_aliases(group.data),
+                        weight: group.weight,
+                    })
+                    .collect::<Vec<_>>()
+                    .leak(),
+            },
+        })
+        .collect::<Vec<_>>()
+        .leak()
 }

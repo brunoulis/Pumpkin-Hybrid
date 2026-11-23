@@ -623,6 +623,7 @@ async fn run() -> Result<()> {
     let mut enchantment_jars = Vec::new();
     let mut enchantment_tag_jars = Vec::new();
     let mut item_modifiers = HashMap::new();
+    let mut item_modifier_definitions = HashMap::new();
     let mut predicate_jars = Vec::new();
     let mut recipes = BTreeMap::new();
     let mut time_resources = timelines::TimeResources::default();
@@ -715,6 +716,7 @@ async fn run() -> Result<()> {
         }
         predicate_jars.push((jar.clone(), worldgen.predicates));
         for (id, definition) in worldgen.item_modifiers {
+            item_modifier_definitions.insert(id.clone(), definition.clone());
             let modifier = ItemModifier::compile(definition)
                 .map_err(|error| format!("{}: item_modifier {id}: {error}", jar.display()))?;
             if item_modifiers
@@ -927,12 +929,13 @@ async fn run() -> Result<()> {
             let table = parse_loot_table_checked(
                 &definition,
                 &|name| pumpkin_data::loot_table::get_loot_predicate(name).cloned(),
+                &|name| item_modifier_definitions.get(name).cloned(),
                 |options| match options {
-                    LootEnchantmentOptions::Tag(tag) => pumpkin_data::tag::get_tag_ids(
-                        pumpkin_data::tag::RegistryKey::Enchantment,
-                        tag,
-                    )
-                    .is_some(),
+                    LootEnchantmentOptions::Tag(tag) => {
+                        let key = pumpkin_data::tag::RegistryKey::Enchantment;
+                        pumpkin_data::tag::get_tag_ids(key, tag).is_some()
+                            || pumpkin_data::dynamic_tag::with_ids(key, tag, |_| ()).is_some()
+                    }
                     LootEnchantmentOptions::Enchantments(names) => names
                         .iter()
                         .all(|name| pumpkin_data::Enchantment::from_name(name).is_some()),

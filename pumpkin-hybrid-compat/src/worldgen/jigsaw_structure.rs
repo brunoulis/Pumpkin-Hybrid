@@ -28,6 +28,64 @@ pub struct JigsawStructure {
     pub max_distance_from_center: JigsawDistance,
     pub use_expansion_hack: bool,
     pub liquid_settings: Option<LiquidSettings>,
+    /// Vanilla `PoolAliasBinding`s, resolved once per structure start.
+    #[serde(default)]
+    pub pool_aliases: Vec<PoolAlias>,
+}
+
+/// Vanilla `PoolAliasBinding.CODEC`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum PoolAlias {
+    #[serde(rename = "minecraft:direct", alias = "direct")]
+    Direct { alias: String, target: String },
+    #[serde(rename = "minecraft:random", alias = "random")]
+    Random {
+        alias: String,
+        targets: Vec<WeightedPoolTarget>,
+    },
+    #[serde(rename = "minecraft:random_group", alias = "random_group")]
+    RandomGroup { groups: Vec<WeightedPoolGroup> },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeightedPoolTarget {
+    pub data: String,
+    pub weight: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeightedPoolGroup {
+    pub data: Vec<PoolAlias>,
+    pub weight: u32,
+}
+
+impl PoolAlias {
+    /// Normalizes the pool ids, refusing malformed ones.
+    pub fn validate(&mut self) -> Result<()> {
+        match self {
+            Self::Direct { alias, target } => {
+                *alias = resource_id(alias)?;
+                *target = resource_id(target)?;
+            }
+            Self::Random { alias, targets } => {
+                *alias = resource_id(alias)?;
+                for target in targets {
+                    target.data = resource_id(&target.data)?;
+                }
+            }
+            Self::RandomGroup { groups } => {
+                for group in groups {
+                    for binding in &mut group.data {
+                        binding.validate()?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -210,6 +268,9 @@ impl FabricStructure {
             );
         }
         structure.start_pool = resource_id(&structure.start_pool)?;
+        for alias in &mut structure.pool_aliases {
+            alias.validate()?;
+        }
         if let Some(name) = &mut structure.start_jigsaw_name {
             *name = resource_id(name)?;
         }
@@ -278,6 +339,42 @@ mod tests {
         assert!(parse(json.clone()).validate().is_err());
         json["max_distance_from_center"] = serde_json::json!({"horizontal":117});
         assert!(parse(json).validate().is_err());
+    }
+
+    #[test]
+    fn reads_and_normalizes_pool_aliases() {
+        let definition = |aliases| {
+            let mut json = serde_json::json!({
+                "type": "minecraft:jigsaw", "biomes": "minecraft:plains", "step": "surface_structures",
+                "start_pool": "minecraft:empty", "start_height": {"absolute": 0}, "size": 1,
+                "max_distance_from_center": 80, "use_expansion_hack": false
+            });
+            json["pool_aliases"] = aliases;
+            serde_json::from_value::<FabricStructure>(json).unwrap()
+        };
+        let mut structure = definition(serde_json::json!([
+            {"type": "minecraft:direct", "alias": "a", "target": "example:b"},
+            {"type": "random", "alias": "example:c", "targets": [{"data": "d", "weight": 2}]},
+            {"type": "minecraft:random_group", "groups": [{"weight": 1, "data": [
+                {"type": "minecraft:direct", "alias": "e", "target": "f"}]}]}
+        ]));
+        structure.validate().unwrap();
+        let FabricStructure::Jigsaw(structure) = structure;
+        assert!(
+            matches!(&structure.pool_aliases[0], PoolAlias::Direct { alias, target }
+            if alias == "minecraft:a" && target == "example:b")
+        );
+        assert!(
+            matches!(&structure.pool_aliases[1], PoolAlias::Random { targets, .. }
+            if targets[0].data == "minecraft:d" && targets[0].weight == 2)
+        );
+        assert!(
+            matches!(&structure.pool_aliases[2], PoolAlias::RandomGroup { groups }
+            if matches!(&groups[0].data[0], PoolAlias::Direct { target, .. } if target == "minecraft:f"))
+        );
+        let mut bad = definition(serde_json::json!([
+            {"type": "minecraft:direct", "alias": "Bad Id", "target": "f"}]));
+        assert!(bad.validate().is_err());
     }
 
     #[test]

@@ -1216,17 +1216,10 @@ pub(super) fn install(
             }
         }
         for entry in entries {
-            let placed = if entry.name.starts_with("minecraft:") {
-                Key::from_name(&entry.name).ok_or_else(|| {
-                    format!(
-                        "{}: placed_feature {} desconocida",
-                        jar.display(),
-                        entry.name
-                    )
-                })?
-            } else {
-                Key::Dynamic(entry.name.clone().leak())
-            };
+            // A pack may add new placed features in the `minecraft` namespace too.
+            let placed = Key::from_name(&entry.name)
+                .filter(|_| entry.name.starts_with("minecraft:"))
+                .unwrap_or_else(|| Key::Dynamic(entry.name.clone().leak()));
             if compiler.keys.insert(&entry.name, placed).is_some() {
                 return Err(
                     format!("{}: placed_feature {} duplicada", jar.display(), entry.name).into(),

@@ -1,0 +1,585 @@
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -10,7 +10,8 @@ use super::{
+ use pumpkin_data::Enchantment;
+ use pumpkin_data::data_component::DataComponent;
+ use pumpkin_data::data_component_impl::{
+-    DataComponentImpl, EnchantableImpl, EnchantmentsImpl, InstrumentImpl, StoredEnchantmentsImpl,
++    DataComponentImpl, EnchantableImpl, EnchantmentsImpl, InstrumentImpl,
++    OminousBottleAmplifierImpl, StoredEnchantmentsImpl,
+ };
+ use pumpkin_data::effect::StatusEffect;
+ use pumpkin_data::tag::{RegistryKey, get_tag_ids};
+@@ -58,6 +59,7 @@ enum Kind<'a> {
+     Sequence(Entries<'a>),
+     Table(&'a str),
+     TableTag(&'a str, bool),
++    Tables(&'a [String], bool),
+     InlineTable(Table<'a>),
+ }
+
+@@ -151,6 +153,7 @@ impl<'a> Entry<'a> {
+                 }
+                 DynamicLootEntryKind::Table(key) => Kind::Table(key),
+                 DynamicLootEntryKind::TableTag { name, expand } => Kind::TableTag(name, *expand),
++                DynamicLootEntryKind::Tables { names, expand } => Kind::Tables(names, *expand),
+                 DynamicLootEntryKind::InlineTable(table) => {
+                     Kind::InlineTable(Table::Dynamic(table))
+                 }
+@@ -530,8 +533,12 @@ impl Generator<'_, '_> {
+                     });
+                 }
+             }
+-        } else if let Kind::TableTag(name, true) = entry.kind() {
+-            for table in self.loot_table_tag(name) {
++        } else if let Some(tables) = match entry.kind() {
++            Kind::TableTag(name, true) => Some(self.loot_table_tag(name)),
++            Kind::Tables(names, true) => Some(names.to_vec()),
++            _ => None,
++        } {
++            for table in tables {
+                 output.push(Candidate {
+                     entry,
+                     item: None,
+@@ -689,6 +696,11 @@ impl Generator<'_, '_> {
+                     self.generate_named_table(&table, functions, output);
+                 }
+             }
++            Kind::Tables(names, _) => {
++                for table in names {
++                    self.generate_named_table(table, functions, output);
++                }
++            }
+             Kind::InlineTable(table) => self.table(table, functions, output),
+             Kind::Empty | Kind::Alternatives(_) | Kind::Group(_) | Kind::Sequence(_) => {}
+         }
+@@ -1071,6 +1083,13 @@ impl Generator<'_, '_> {
+                         template.set_data_component(display);
+                         stack.patch = template.patch;
+                     }
++                    LootFunctionKind::SetOminousBottleAmplifier(amplifier) => {
++                        let amplifier = self.number_int(*amplifier).clamp(0, 4);
++                        let mut template = ItemStack::new(1, stack.item);
++                        template.patch = std::mem::take(&mut stack.patch);
++                        template.set_data_component(OminousBottleAmplifierImpl { amplifier });
++                        stack.patch = template.patch;
++                    }
+                     LootFunctionKind::SetDamage { damage, add } => {
+                         self.set_damage(&mut stack, *damage, *add);
+                     }
+diff --git a/crates/pumpkin-data/src/data_component_impl/basic.rs b/crates/pumpkin-data/src/data_component_impl/basic.rs
+--- a/crates/pumpkin-data/src/data_component_impl/basic.rs
++++ b/crates/pumpkin-data/src/data_component_impl/basic.rs
+@@ -41,7 +41,7 @@ pub struct MaxStackSizeImpl {
+ }
+ impl MaxStackSizeImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+-        data.extract_int().map(|size| Self { size: size as u8 })
++        data.as_numeric_int().map(|size| Self { size: size as u8 })
+     }
+ }
+ impl DataComponentImpl for MaxStackSizeImpl {
+@@ -60,7 +60,7 @@ pub struct MaxDamageImpl {
+ }
+ impl MaxDamageImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+-        data.extract_int().map(|max_damage| Self { max_damage })
++        data.as_numeric_int().map(|max_damage| Self { max_damage })
+     }
+ }
+ impl DataComponentImpl for MaxDamageImpl {
+@@ -76,7 +76,7 @@ pub struct DamageImpl {
+ }
+ impl DamageImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+-        data.extract_int().map(|damage| Self { damage })
++        data.as_numeric_int().map(|damage| Self { damage })
+     }
+ }
+ impl DataComponentImpl for DamageImpl {
+@@ -611,7 +611,7 @@ impl CushionColorImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+         let color = if let Some(s) = data.extract_string() {
+             crate::dye_color::DyeColor::by_name(s)?
+-        } else if let Some(id) = data.extract_int() {
++        } else if let Some(id) = data.as_numeric_int() {
+             crate::dye_color::DyeColor::by_id(id as u8)?
+         } else {
+             return None;
+diff --git a/crates/pumpkin-data/src/data_component_impl/combat.rs b/crates/pumpkin-data/src/data_component_impl/combat.rs
+--- a/crates/pumpkin-data/src/data_component_impl/combat.rs
++++ b/crates/pumpkin-data/src/data_component_impl/combat.rs
+@@ -275,7 +275,7 @@ fn read_enchantment_levels(data: &NbtTag) -> Option<Vec<(&'static Enchantment, i
+     for (name, level) in levels {
+         let enchantment = Enchantment::from_name(name.as_ref())
+             .or_else(|| Enchantment::from_name(&format!("minecraft:{name}")))?;
+-        let level = level.extract_int()?;
++        let level = level.as_numeric_int()?;
+         if !(1..=MAX_ENCHANTMENT_LEVEL).contains(&level) {
+             return None;
+         }
+@@ -397,7 +397,7 @@ impl RepairCostImpl {
+
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+         Some(Self {
+-            cost: data.extract_int()?,
++            cost: data.as_numeric_int()?,
+         })
+     }
+ }
+@@ -1393,7 +1393,7 @@ impl SwingAnimationImpl {
+                     .unwrap_or(Self::DEFAULT.animation_type);
+                 let duration = compound
+                     .get("duration")
+-                    .and_then(|tag| tag.extract_int())
++                    .and_then(NbtTag::as_numeric_int)
+                     .unwrap_or(Self::DEFAULT.duration);
+                 Some(Self {
+                     animation_type,
+@@ -1461,7 +1461,7 @@ pub struct AdditionalTradeCostImpl {
+ impl AdditionalTradeCostImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+         Some(Self {
+-            cost: data.extract_int().unwrap_or(0),
++            cost: data.as_numeric_int().unwrap_or(0),
+         })
+     }
+ }
+@@ -1562,7 +1562,10 @@ pub struct OminousBottleAmplifierImpl {
+ }
+ impl OminousBottleAmplifierImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+-        data.extract_int().map(|amplifier| Self { amplifier })
++        // Vanilla `ExtraCodecs.intRange(0, 4)` reads any numeric tag.
++        data.as_numeric_int()
++            .filter(|amplifier| (0..=4).contains(amplifier))
++            .map(|amplifier| Self { amplifier })
+     }
+ }
+ impl DataComponentImpl for OminousBottleAmplifierImpl {
+diff --git a/crates/pumpkin-data/src/data_component_impl/food.rs b/crates/pumpkin-data/src/data_component_impl/food.rs
+--- a/crates/pumpkin-data/src/data_component_impl/food.rs
++++ b/crates/pumpkin-data/src/data_component_impl/food.rs
+@@ -333,13 +333,22 @@ impl ConsumableImpl {
+     }
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+         let compound = data.extract_compound()?;
+-        let consume_seconds = compound.get_float("consume_seconds")?;
+-        let animation = compound
+-            .get_string("animation")?
+-            .parse::<ConsumeAnimation>()
+-            .ok()?;
++        // Vanilla `Consumable.CODEC` defaults: 1.6 seconds, `eat`, generic eat sound, particles on.
++        let consume_seconds = match compound.get("consume_seconds") {
++            Some(_) => compound
++                .get_numeric_float("consume_seconds")
++                .filter(|seconds| *seconds >= 0.0)?,
++            None => 1.6,
++        };
++        let animation = match compound.get("animation") {
++            Some(_) => compound
++                .get_string("animation")?
++                .parse::<ConsumeAnimation>()
++                .ok()?,
++            None => ConsumeAnimation::Eat,
++        };
+         let sound_event = get_idor(compound, "sound", Sound::EntityGenericEat);
+-        let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(false);
++        let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(true);
+         let opt_list = compound.get_list("on_consume_effects");
+         let effects: Cow<'static, [ConsumeEffect]> = if let Some(effect_list) = opt_list {
+             effect_list
+@@ -731,6 +740,35 @@ mod tests {
+     use super::{DataComponentImpl, PotionDurationScaleImpl};
+     use crate::item::Item;
+
++    #[test]
++    fn consumable_reads_vanilla_defaults_and_integer_seconds() {
++        use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
++        let mut compound = NbtCompound::new();
++        compound.put_int("consume_seconds", 99_999);
++        compound.put_string("animation", "block".to_owned());
++        let read = super::ConsumableImpl::read_data(&NbtTag::Compound(compound)).unwrap();
++        assert_eq!(read.consume_seconds, 99_999.0);
++        assert_eq!(read.animation, super::ConsumeAnimation::Block);
++        assert!(read.consume_particles);
++        let empty =
++            super::ConsumableImpl::read_data(&NbtTag::Compound(NbtCompound::new())).unwrap();
++        assert_eq!(empty.consume_seconds, 1.6);
++        assert_eq!(empty.animation, super::ConsumeAnimation::Eat);
++    }
++
++    #[test]
++    fn integer_components_read_any_numeric_tag_like_vanilla() {
++        use crate::data_component_impl::{MaxStackSizeImpl, OminousBottleAmplifierImpl};
++        use pumpkin_nbt::tag::NbtTag;
++        let amplifier = OminousBottleAmplifierImpl::read_data(&NbtTag::Byte(4)).unwrap();
++        assert_eq!(amplifier.amplifier, 4);
++        assert!(OminousBottleAmplifierImpl::read_data(&NbtTag::Byte(5)).is_none());
++        assert_eq!(
++            MaxStackSizeImpl::read_data(&NbtTag::Byte(1)).unwrap().size,
++            1
++        );
++    }
++
+     #[test]
+     fn potion_duration_scale_round_trips_as_a_float() {
+         let scale = PotionDurationScaleImpl { scale: 0.125 };
+diff --git a/crates/pumpkin-data/src/data_component_impl/utility.rs b/crates/pumpkin-data/src/data_component_impl/utility.rs
+--- a/crates/pumpkin-data/src/data_component_impl/utility.rs
++++ b/crates/pumpkin-data/src/data_component_impl/utility.rs
+@@ -264,7 +264,7 @@ impl DyeImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+         let color = if let Some(s) = data.extract_string() {
+             crate::dye_color::DyeColor::by_name(s)?
+-        } else if let Some(id) = data.extract_int() {
++        } else if let Some(id) = data.as_numeric_int() {
+             crate::dye_color::DyeColor::by_id(id as u8)?
+         } else {
+             return None;
+@@ -430,7 +430,7 @@ pub struct DyedColorImpl {
+ }
+ impl DyedColorImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+-        data.extract_int().map(|rgb| Self { rgb })
++        data.as_numeric_int().map(|rgb| Self { rgb })
+     }
+ }
+ impl DataComponentImpl for DyedColorImpl {
+@@ -449,7 +449,7 @@ pub struct MapIdImpl {
+ }
+ impl MapIdImpl {
+     pub fn read_data(data: &NbtTag) -> Option<Self> {
+-        data.extract_int().map(|id| Self { id })
++        data.as_numeric_int().map(|id| Self { id })
+     }
+ }
+ impl DataComponentImpl for MapIdImpl {
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -23,6 +23,7 @@ pub fn parse_condition_with_predicates(
+ ) -> Option<Condition> {
+     Parser {
+         predicates,
++        item_modifiers: None,
+         checked: false,
+         validate_enchantments: None,
+         validate_component: None,
+@@ -35,28 +36,14 @@ pub fn parse_condition_with_predicates(
+ /// Parses a list of item functions strictly, like vanilla `LootItemFunctions.CODEC` reads a
+ /// villager trade's `given_item_modifier`; `sequence` entries are flattened in order.
+ pub fn parse_item_functions(value: &Value) -> Option<Vec<Function>> {
+-    fn flatten(value: &Value, out: &mut Vec<Value>) -> Option<()> {
+-        for function in many(value) {
+-            if kind(function) == "sequence" {
+-                if function.get("conditions").is_some() {
+-                    return None;
+-                }
+-                flatten(function.get("functions")?, out)?;
+-            } else {
+-                out.push(function.clone());
+-            }
+-        }
+-        Some(())
+-    }
+-    let mut functions = Vec::new();
+-    flatten(value, &mut functions)?;
+     Parser {
+         predicates: &|_: &str| None,
++        item_modifiers: None,
+         checked: true,
+         validate_enchantments: None,
+         validate_component: None,
+     }
+-    .functions(&serde_json::json!({ "modifier": functions }))
++    .functions(&serde_json::json!({ "modifier": value }))
+ }
+
+ pub fn parse_condition(value: &Value) -> Option<Condition> {
+@@ -70,6 +57,7 @@ pub fn parse_loot_table_with_predicates(
+ ) -> Option<Table> {
+     Parser {
+         predicates,
++        item_modifiers: None,
+         checked: false,
+         validate_enchantments: None,
+         validate_component: None,
+@@ -82,11 +70,13 @@ pub fn parse_loot_table_with_predicates(
+ pub fn parse_loot_table_checked(
+     value: &Value,
+     predicates: &impl Fn(&str) -> Option<Value>,
++    item_modifiers: &dyn Fn(&str) -> Option<Value>,
+     validate_enchantments: fn(&LootEnchantmentOptions) -> bool,
+     validate_component: fn(&LootComponentEdit) -> bool,
+ ) -> Option<Table> {
+     Parser {
+         predicates,
++        item_modifiers: Some(item_modifiers),
+         checked: true,
+         validate_enchantments: Some(validate_enchantments),
+         validate_component: Some(validate_component),
+@@ -96,6 +86,8 @@ pub fn parse_loot_table_checked(
+
+ struct Parser<'a, R> {
+     predicates: &'a R,
++    /// Resolves an `item_modifier` id, like vanilla's `Holder<LootItemFunction>` field codec.
++    item_modifiers: Option<&'a dyn Fn(&str) -> Option<Value>>,
+     checked: bool,
+     validate_enchantments: Option<fn(&LootEnchantmentOptions) -> bool>,
+     validate_component: Option<fn(&LootComponentEdit) -> bool>,
+@@ -153,13 +145,24 @@ fn component_edits(kind: &str, function: &Value) -> Option<Vec<LootComponentEdit
+             serde_json::json!({"potion": function.get("id")?.as_str()?}),
+         ),
+         "set_fireworks" => {
+-            if function.get("explosions").is_some() {
+-                return None;
++            // Vanilla keeps the current flight and explosions unless they are given.
++            let mut fireworks = serde_json::Map::new();
++            if let Some(flight) = function.get("flight_duration") {
++                fireworks.insert("flight_duration".into(), flight.as_i64()?.into());
+             }
+-            LootComponentEdit::Merge(
+-                Borrowed("minecraft:fireworks"),
+-                serde_json::json!({"flight_duration": function.get("flight_duration")?.as_i64()?}),
+-            )
++            if let Some(explosions) = function.get("explosions") {
++                // shortcut: only `replace_all` maps onto a component merge; other list modes need list edits.
++                if explosions.get("mode").and_then(Value::as_str)? != "replace_all" {
++                    return None;
++                }
++                let values = explosions
++                    .get("values")
++                    .cloned()
++                    .unwrap_or_else(|| Value::Array(Vec::new()));
++                values.as_array()?;
++                fireworks.insert("explosions".into(), values);
++            }
++            LootComponentEdit::Merge(Borrowed("minecraft:fireworks"), Value::Object(fireworks))
+         }
+         _ => return None,
+     };
+@@ -351,6 +354,21 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                     }
+                 } else if let Some(name) = table.as_str() {
+                     EntryKind::Table(name.to_owned())
++                } else if let Some(names) = table.as_array() {
++                    EntryKind::Tables {
++                        names: names
++                            .iter()
++                            .map(|name| {
++                                let name = name.as_str()?;
++                                Some(if name.contains(':') {
++                                    name.to_owned()
++                                } else {
++                                    format!("minecraft:{name}")
++                                })
++                            })
++                            .collect::<Option<_>>()?,
++                        expand: value.get("expand").map_or(Some(false), Value::as_bool)?,
++                    }
+                 } else {
+                     EntryKind::InlineTable(Box::new(self.table(table)?))
+                 }
+@@ -735,6 +753,32 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+         all(conditions)
+     }
+
++    /// Inlines `sequence` functions and named `item_modifier` references in order.
++    fn flatten_functions(&self, value: &Value, out: &mut Vec<Value>, depth: usize) -> Option<()> {
++        if depth > MAX_PREDICATE_DEPTH {
++            return None;
++        }
++        for function in many(value) {
++            if let Some(id) = function.as_str() {
++                let id = if id.contains(':') {
++                    id.to_owned()
++                } else {
++                    format!("minecraft:{id}")
++                };
++                match self.item_modifiers.and_then(|resolve| resolve(&id)) {
++                    Some(modifier) => self.flatten_functions(&modifier, out, depth + 1)?,
++                    None if self.checked => return None,
++                    None => {}
++                }
++            } else if kind(function) == "sequence" && function.get("conditions").is_none() {
++                self.flatten_functions(function.get("functions")?, out, depth + 1)?;
++            } else {
++                out.push(function.clone());
++            }
++        }
++        Some(())
++    }
++
+     fn functions(&self, value: &Value) -> Option<Vec<Function>> {
+         // 26.3 tables use `modifier`; vanilla ignores the old `functions` key, so checked
+         // (JAR) tables do too.
+@@ -742,7 +786,9 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+         let Some(functions) = value.get("modifier").or(old) else {
+             return Some(Vec::new());
+         };
+-        let parsed = many(functions).iter().map(|function| {
++        let mut flat = Vec::new();
++        self.flatten_functions(functions, &mut flat, 0)?;
++        let parsed = flat.iter().map(|function| {
+             let kind = match kind(function) {
+                 "set_count" => {
+                     let count = provider(function.get("count")?)?;
+@@ -887,6 +933,9 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                         }
+                     }
+                 }
++                "set_ominous_bottle_amplifier" => LootFunctionKind::SetOminousBottleAmplifier(
++                    provider(function.get("amplifier")?)?,
++                ),
+                 "set_damage" => LootFunctionKind::SetDamage {
+                     damage: provider(function.get("damage")?)?,
+                     add: function.get("add").map_or(Some(false), Value::as_bool)?,
+@@ -1066,6 +1115,7 @@ mod enchantment_tests {
+             parse_loot_table_checked(
+                 value,
+                 &|_| None,
++                &|_| None,
+                 |options| {
+                     matches!(options, LootEnchantmentOptions::Enchantments(names)
+                     if names.iter().all(|name| name == "minecraft:fortune"))
+@@ -1104,6 +1154,7 @@ mod enchantment_tests {
+             parse_loot_table_checked(
+                 &table(options),
+                 &|_| None,
++                &|_| None,
+                 |options| match options {
+                     LootEnchantmentOptions::Tag(tag) => tag == "minecraft:on_random_loot",
+                     LootEnchantmentOptions::Enchantments(names) => {
+@@ -1129,6 +1180,7 @@ mod enchantment_tests {
+             let parsed = parse_loot_table_checked(
+                 &table,
+                 &|_| None,
++                &|_| None,
+                 |_| true,
+                 |edit| edit.component() != "minecraft:unknown",
+             )?;
+@@ -1173,11 +1225,72 @@ mod enchantment_tests {
+             "functions":[{"function":"minecraft:set_count","count":5}],
+             "conditions":[{"condition":"minecraft:random_chance","chance":0.0}]}]}]}"#;
+         let value: Value = serde_json::from_str(old).unwrap();
+-        let checked = parse_loot_table_checked(&value, &|_| None, |_| true, |_| true).unwrap();
++        let checked =
++            parse_loot_table_checked(&value, &|_| None, &|_| None, |_| true, |_| true).unwrap();
+         let entry = &checked.pools[0].entries[0];
+         assert!(entry.functions.is_empty());
+         assert!(matches!(entry.condition, super::Condition::None));
+         let lenient = parse_loot_table(old).unwrap();
+         assert_eq!(lenient.pools[0].entries[0].functions.len(), 1);
+     }
++
++    #[test]
++    fn checked_tables_read_table_lists_fireworks_and_ominous_amplifiers() {
++        let value = serde_json::json!({"pools":[{"rolls":1,"entries":[
++            {"type":"minecraft:loot_table","value":["example:a","b"],"expand":true},
++            {"type":"minecraft:item","name":"minecraft:firework_rocket","modifier":{
++                "type":"minecraft:set_fireworks","explosions":{"mode":"replace_all",
++                "values":[{"shape":"small_ball","colors":[1]}]}}},
++            {"type":"minecraft:item","name":"minecraft:ominous_bottle","modifier":{
++                "type":"minecraft:set_ominous_bottle_amplifier",
++                "amplifier":{"type":"minecraft:uniform","min":0,"max":4}}}]}]});
++        let parsed =
++            parse_loot_table_checked(&value, &|_| None, &|_| None, |_| true, |_| true).unwrap();
++        let entries = &parsed.pools[0].entries;
++        assert!(
++            matches!(&entries[0].kind, EntryKind::Tables { names, expand: true }
++            if names == &["example:a", "minecraft:b"])
++        );
++        assert!(
++            matches!(&entries[1].functions[0].kind, LootFunctionKind::EditComponents(edits)
++            if matches!(&edits[0], LootComponentEdit::Merge(_, fireworks)
++                if fireworks == &serde_json::json!({"explosions":[{"shape":"small_ball","colors":[1]}]})))
++        );
++        assert!(matches!(
++            entries[2].functions[0].kind,
++            LootFunctionKind::SetOminousBottleAmplifier(_)
++        ));
++        let mut append = value;
++        append["pools"][0]["entries"][1]["modifier"]["explosions"]["mode"] = "append".into();
++        assert!(
++            parse_loot_table_checked(&append, &|_| None, &|_| None, |_| true, |_| true).is_none()
++        );
++    }
++
++    #[test]
++    fn checked_modifiers_inline_item_modifier_references_and_sequences() {
++        let value = serde_json::json!({"modifier":"example:hook","pools":[{"rolls":1,"entries":[{
++            "type":"minecraft:item","name":"minecraft:stone",
++            "modifier":{"type":"minecraft:sequence","functions":["example:count"]}}]}]});
++        let modifiers = |id: &str| match id {
++            "example:hook" => Some(serde_json::json!({"type":"minecraft:sequence","functions":[]})),
++            "example:count" => {
++                Some(serde_json::json!({"function":"minecraft:set_count","count":5}))
++            }
++            _ => None,
++        };
++        let checked =
++            parse_loot_table_checked(&value, &|_| None, &modifiers, |_| true, |_| true).unwrap();
++        assert!(checked.functions.is_empty());
++        assert!(matches!(
++            checked.pools[0].entries[0].functions[..],
++            [Function {
++                kind: LootFunctionKind::SetCount { .. },
++                ..
++            }]
++        ));
++        assert!(
++            parse_loot_table_checked(&value, &|_| None, &|_| None, |_| true, |_| true).is_none()
++        );
++    }
+ }
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -176,6 +176,8 @@ pub enum LootFunctionKind {
+         options: Option<LootEnchantmentOptions>,
+         only_compatible: bool,
+     },
++    /// Vanilla `set_ominous_bottle_amplifier`: the rolled amplifier clamped to `0..=4`.
++    SetOminousBottleAmplifier(LootNumberProvider),
+     /// Vanilla `set_damage`: sets the remaining durability fraction.
+     SetDamage {
+         damage: LootNumberProvider,
+@@ -502,6 +504,11 @@ pub enum DynamicLootEntryKind {
+         name: String,
+         expand: bool,
+     },
++    /// Vanilla `loot_table` with a list of table ids, read like a `#tag` value.
++    Tables {
++        names: Vec<String>,
++        expand: bool,
++    },
+     InlineTable(Box<DynamicLootTable>),
+ }
+
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -280,6 +280,10 @@ impl Generator {
+                     | LootFunctionKind::Discard => {
+                         unreachable!("vanilla loot tables have no trade-only item functions")
+                     }
++                    LootFunctionKind::SetOminousBottleAmplifier(amplifier) => {
++                        let amplifier = number_tokens(amplifier);
++                        quote! { LootFunctionKind::SetOminousBottleAmplifier(#amplifier) }
++                    }
+                     LootFunctionKind::SetDamage { damage, add } => {
+                         let damage = number_tokens(damage);
+                         quote! { LootFunctionKind::SetDamage { damage: #damage, add: #add } }
+@@ -328,8 +332,8 @@ impl Generator {
+                 DynamicLootEntryKind::Empty => quote! { LootEntryKind::Empty },
+                 DynamicLootEntryKind::Tag { name, expand } => quote! { LootEntryKind::Tag { name: #name, expand: #expand } },
+                 DynamicLootEntryKind::Table(key) => quote! { LootEntryKind::Table(#key) },
+-                DynamicLootEntryKind::TableTag { .. } => {
+-                    unreachable!("vanilla loot tables have no loot table tag entries")
++                DynamicLootEntryKind::TableTag { .. } | DynamicLootEntryKind::Tables { .. } => {
++                    unreachable!("vanilla loot tables have no loot table tag or list entries")
+                 }
+                 DynamicLootEntryKind::InlineTable(table) => { let table = self.table(table); quote! { LootEntryKind::InlineTable(&#table) } }
+                 DynamicLootEntryKind::Group(children) => {let children = self.entries(children); quote! {LootEntryKind::Group(#children)}}

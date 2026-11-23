@@ -1,0 +1,48 @@
+diff --git a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+--- a/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
++++ b/crates/pumpkin-core/src/data/datapack/recipe_loader.rs
+@@ -163,6 +163,13 @@ pub fn parse_builtin_crafting_recipe(id: String, value: &Value) -> Option<Dynami
+     let crafting = match raw_type.strip_prefix("minecraft:").unwrap_or(raw_type) {
+         "crafting_shaped" => parse_shaped(id, value, parse_crafting_result)?,
+         "crafting_shapeless" => parse_shapeless(id, value, parse_crafting_result)?,
++        // shortcut: transmute is crafted as shapeless, so the input's components are not copied to the result; add a Transmute variant when a mod relies on that.
++        "crafting_transmute"
++            if value.get("material_count").is_none()
++                && value.get("add_material_count_to_result").is_none() =>
++        {
++            parse_transmute(id, value)?
++        }
+         _ => return None,
+     };
+     let result = match &crafting {
+@@ -730,6 +737,30 @@ mod tests {
+         assert!(parse_builtin_crafting_recipe("example:boots".to_owned(), &unknown).is_none());
+     }
+
++    #[test]
++    fn builtin_transmute_recipe_is_crafted_from_input_and_material() {
++        let mut value = serde_json::json!({
++            "type":"minecraft:crafting_transmute","group":"harness_dye","category":"equipment",
++            "input":["minecraft:blue_harness","minecraft:red_harness"],
++            "material":"minecraft:black_dye","result":"minecraft:black_harness"
++        });
++        let Some(DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
++            ingredients,
++            result,
++            ..
++        })) = parse_builtin_crafting_recipe("minecraft:dye_black_harness".to_owned(), &value)
++        else {
++            panic!("expected a transmute recipe");
++        };
++        assert_eq!(ingredients.len(), 2);
++        assert_eq!(result.item_id, "minecraft:black_harness");
++        value["material_count"] = serde_json::json!({"min":1,"max":8});
++        assert!(
++            parse_builtin_crafting_recipe("minecraft:dye_black_harness".to_owned(), &value)
++                .is_none()
++        );
++    }
++
+     #[test]
+     fn parse_shaped_recipe() {
+         let json = r##"{
