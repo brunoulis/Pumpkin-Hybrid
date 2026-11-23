@@ -15,7 +15,8 @@ def unordered_enchantments(offers):
     """Vanilla keeps enchantments in an identity-hashed map, so their order changes per JVM run."""
     def sort(match):
         return "enchantments={" + ", ".join(sorted(re.split(r", (?=Reference\{)", match[1]))) + "}"
-    return [re.sub(r"enchantments=\{(.*?\}=>\d+)\}", sort, offer) for offer in offers]
+    # `Potion` has no toString, so its identity hash differs per JVM run too.
+    return [re.sub(r"Potion@[0-9a-f]+", "Potion", re.sub(r"enchantments=\{(.*?\}=>\d+)\}", sort, offer)) for offer in offers]
 if mode == "compare":
     f, p = ({key: unordered_enchantments(value) for key, value in json.loads((root / (side + suffix) / "result.json").read_text()).items()}
             for side in ("fabric", "pumpkin"))
@@ -66,9 +67,13 @@ def run(phase):
                 profession, level, *tags = spec.split(":")
                 x = 2 + (index % 6) * 2
                 z = 2 + (index // 6) * 4
-                cmd(f'summon minecraft:villager {x}.5 200 {z}.5 {{NoAI:1b,Invulnerable:1b,Tags:["t{index}"{"".join(f',"{tag}"' for tag in tags)}],'
-                    f'VillagerData:{{profession:"minecraft:{profession}",level:{level},type:"minecraft:plains"}}}}',
-                    r"[Ss]ummoned")
+                tag_list = f'Tags:["t{index}"{"".join(f',"{tag}"' for tag in tags)}]'
+                if profession == "wandering_trader":
+                    cmd(f'summon minecraft:wandering_trader {x}.5 200 {z}.5 {{NoAI:1b,Invulnerable:1b,{tag_list}}}', r"[Ss]ummoned")
+                else:
+                    cmd(f'summon minecraft:villager {x}.5 200 {z}.5 {{NoAI:1b,Invulnerable:1b,{tag_list},'
+                        f'VillagerData:{{profession:"minecraft:{profession}",level:{level},type:"minecraft:plains"}}}}',
+                        r"[Ss]ummoned")
                 cmd(f"tp {PLAYER} {x}.5 200 {z + 1}.8 180 20", r"[Tt]eleported")
                 time.sleep(1.5)
                 offset = output.stat().st_size

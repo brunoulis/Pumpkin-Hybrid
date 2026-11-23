@@ -1,0 +1,895 @@
+diff --git a/crates/pumpkin-core/src/entity/passive/villager/mod.rs b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+--- a/crates/pumpkin-core/src/entity/passive/villager/mod.rs
++++ b/crates/pumpkin-core/src/entity/passive/villager/mod.rs
+@@ -252,6 +252,318 @@ pub struct VillagerEntity {
+     pub self_weak: std::sync::Mutex<Option<Weak<Self>>>,
+ }
+
++/// Vanilla `AbstractVillager.addOffersFromTradeSet`, shared by villagers and wandering traders:
++/// a villager passes its type for the trades limited to some types.
++pub(crate) fn trade_set_offers(
++    merchant: &dyn EntityBase,
++    trade_set: &crate::data::datapack::trade_loader::DynamicVillagerTradeSet,
++    villager_type: Option<VillagerType>,
++) -> Vec<pumpkin_protocol::java::client::play::MerchantOffer> {
++    use crate::data::datapack::trade_loader::DynamicTradeModifier;
++    use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
++    use std::borrow::Cow;
++    let mut new_offers = Vec::new();
++    let server = merchant.get_entity().world.load().server.upgrade();
++    // Vanilla `LootContext.Builder.create`: the trade set's random sequence, else the level random.
++    let mut level_random = Xoroshiro::from_seed(rand::random());
++    let mut sequences = server.as_ref().map(|server| {
++        server
++            .random_sequences
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++    });
++    let world_seed = server
++        .as_ref()
++        .map_or(0, |server| server.level_info.load().world_gen_settings.seed);
++    let sequence = trade_set
++        .random_sequence
++        .as_deref()
++        .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok());
++    let selector = match (sequence, sequences.as_mut()) {
++        (Some(sequence), Some(sequences)) => sequences.get_or_create(&sequence, world_seed).rng(),
++        _ => &mut level_random,
++    };
++    // Vanilla `addOffersFromItemListings[WithoutDuplicates]`: a trade whose offer is null
++    // leaves the list; without duplicates every rolled trade leaves it.
++    // The tag's vanilla entries, then the trades mods append to it.
++    #[derive(Clone)]
++    enum Candidate {
++        Compiled(crate::data::datapack::trade_loader::DynamicVillagerTrade),
++        Json(Arc<serde_json::Value>),
++    }
++    let jar_trades = trade_set
++        .tag
++        .as_deref()
++        .zip(server.as_ref())
++        .map(|(tag, server)| server.datapack_manager.jar_villager_trades(tag))
++        .unwrap_or_default();
++    let mut remaining: Vec<Candidate> = trade_set
++        .trades
++        .iter()
++        .cloned()
++        .map(Candidate::Compiled)
++        .chain(jar_trades.into_iter().map(Candidate::Json))
++        .collect();
++    let mut added = 0;
++    while added < trade_set.amount && !remaining.is_empty() {
++        let index = selector.next_bounded_i32(remaining.len() as i32) as usize;
++        let candidate = if trade_set.allow_duplicates {
++            remaining[index].clone()
++        } else {
++            remaining.remove(index)
++        };
++        let trade = match candidate {
++            Candidate::Json(trade) => {
++                match json_offer(merchant, &trade, selector) {
++                    Some(offer) => {
++                        new_offers.push(offer);
++                        added += 1;
++                    }
++                    None if trade_set.allow_duplicates => {
++                        remaining.remove(index);
++                    }
++                    None => {}
++                }
++                continue;
++            }
++            Candidate::Compiled(trade) => trade,
++        };
++        let offer = (|| {
++            if !trade.allowed_types.is_empty()
++                && villager_type.is_none_or(|kind| !trade.allowed_types.contains(&kind))
++            {
++                return None;
++            }
++            let mut base_cost_a = ItemStack::new(trade.wants.count as u8, trade.wants.item);
++            let mut output = ItemStack::new(trade.gives.count as u8, trade.gives.item);
++            let mut cost_b = trade
++                .wants_b
++                .as_ref()
++                .map(|b| ItemStack::new(b.count as u8, b.item));
++
++            match &trade.modifier {
++                DynamicTradeModifier::None => {}
++                DynamicTradeModifier::EnchantRandomly => {
++                    let Some(items) = enchanted_book_offer_items(selector) else {
++                        return None;
++                    };
++                    (base_cost_a, output, cost_b) = items;
++                }
++                DynamicTradeModifier::EnchantWithLevels { min, max } => {
++                    let Some((enchanted, additional_cost)) =
++                        enchant_trade_item(selector, trade.gives.item, *min, *max)
++                    else {
++                        return None;
++                    };
++                    output = enchanted;
++                    let count = i32::from(base_cost_a.item_count)
++                        .saturating_add(additional_cost)
++                        .clamp(0, i32::from(base_cost_a.get_max_stack_size()));
++                    if count == 0 {
++                        return None;
++                    }
++                    base_cost_a.set_count(count as u8);
++                }
++                DynamicTradeModifier::ExplorationMap {
++                    destination,
++                    decoration,
++                } => {
++                    // Vanilla trade `exploration_map` (radius 100, zoom 2, skipping
++                    // known structures), then `filtered` drops a map without an id.
++                    crate::world::map::apply_exploration_map(
++                        &merchant.get_entity().world.load(),
++                        merchant.get_entity().pos.load(),
++                        &mut output.patch,
++                        destination,
++                        decoration,
++                        2,
++                        100,
++                        true,
++                    );
++                    if output
++                        .get_data_component::<pumpkin_data::data_component_impl::MapIdImpl>()
++                        .is_none()
++                    {
++                        return None;
++                    }
++                }
++                DynamicTradeModifier::RandomDyes => apply_random_dye(selector, &mut output),
++                DynamicTradeModifier::RandomPotion => {
++                    // `HolderSet.getRandomElement`.
++                    let potions = pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE.0;
++                    let Some(potion_name) =
++                        potions.get(selector.next_bounded_i32(potions.len() as i32) as usize)
++                    else {
++                        return None;
++                    };
++                    apply_potion(&mut output, potion_name);
++                }
++                DynamicTradeModifier::SuspiciousStew(effects) => {
++                    apply_stew_effect(selector, &mut output, effects);
++                }
++                DynamicTradeModifier::Potion(potion) => apply_potion(&mut output, potion),
++            }
++            Some(pumpkin_protocol::java::client::play::MerchantOffer {
++                base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
++                output: ItemStackSerializer(Cow::Owned(output)),
++                cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
++                reward_exp: true,
++                uses: 0,
++                max_uses: trade.max_uses,
++                xp: trade.xp,
++                special_price: 0,
++                price_multiplier: trade.price_multiplier,
++                demand: 0,
++            })
++        })();
++        match offer {
++            Some(offer) => {
++                new_offers.push(offer);
++                added += 1;
++            }
++            None if trade_set.allow_duplicates => {
++                remaining.remove(index);
++            }
++            None => {}
++        }
++    }
++    new_offers
++}
++
++/// Vanilla `VillagerTrade.getOffer` for a trade defined in a mod JAR: the merchant predicate,
++/// the given item and its modifiers, the doubled price, then the costs and the counters, all
++/// on the trade set's random.
++fn json_offer(
++    merchant: &dyn EntityBase,
++    trade: &serde_json::Value,
++    rng: &mut Xoroshiro,
++) -> Option<pumpkin_protocol::java::client::play::MerchantOffer> {
++    use crate::world::loot::{
++        LootContextParameters, apply_trade_functions, enchantment_tag, item_stack_from_template,
++        test_dynamic_loot_condition,
++    };
++    use pumpkin_data::data_component_impl::StoredEnchantmentsImpl;
++    use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
++    use serde_json::Value;
++    use std::borrow::Cow;
++
++    // Vanilla `ContextIntProviders`: a number, `constant` or `uniform`.
++    let int = |value: Option<&Value>, default: i32, rng: &mut Xoroshiro| -> Option<i32> {
++        let Some(value) = value else {
++            return Some(default);
++        };
++        if let Some(number) = value.as_i64() {
++            return i32::try_from(number).ok();
++        }
++        match value
++            .get("type")?
++            .as_str()?
++            .trim_start_matches("minecraft:")
++        {
++            "constant" => i32::try_from(value.get("value")?.as_i64()?).ok(),
++            "uniform" => {
++                let min = i32::try_from(value.get("min")?.as_i64()?).ok()?;
++                let max = i32::try_from(value.get("max")?.as_i64()?).ok()?;
++                Some(next_int_between(rng, min, max))
++            }
++            _ => None,
++        }
++    };
++    // Vanilla `TradeCost.toItemCost`: the count plus the additional cost, clamped to the
++    // stack size; an empty cost drops the offer.
++    let cost = |value: &Value, additional: i32, rng: &mut Xoroshiro| -> Option<ItemStack> {
++        let count = int(value.get("count"), 1, rng)?;
++        let template = item_stack_from_template(value, 1)?;
++        let count = count
++            .saturating_add(additional)
++            .clamp(0, i32::from(template.get_max_stack_size()));
++        (count >= 1).then(|| {
++            let mut stack = template;
++            stack.set_count(count as u8);
++            stack
++        })
++    };
++
++    let entity = merchant.get_entity();
++    let world = entity.world.load_full();
++    let params = LootContextParameters {
++        world: Some(&world),
++        this_entity: Some(merchant),
++        position: Some(entity.pos.load()),
++        additional_trade_cost_allowed: true,
++        ..Default::default()
++    };
++    if let Some(predicate) = trade.get("merchant_predicate") {
++        let condition = pumpkin_util::loot_table::parser::parse_condition(predicate)?;
++        if !test_dynamic_loot_condition(&condition, &params) {
++            return None;
++        }
++    }
++    let gives = trade.get("gives")?;
++    let count = gives.get("count").map_or(Some(1), |count| {
++        count.as_i64().and_then(|count| i32::try_from(count).ok())
++    })?;
++    let mut result = item_stack_from_template(gives, count)?;
++    let mut additional = 0;
++    if let Some(modifier) = trade.get("given_item_modifier") {
++        let functions = pumpkin_util::loot_table::parser::parse_item_functions(modifier)?;
++        let (stack, cost) = apply_trade_functions(rng, &params, result, &functions)?;
++        result = stack;
++        additional += cost;
++    }
++    if let Some(doubled) = trade.get("double_trade_price_enchantments") {
++        let members: Vec<&'static pumpkin_data::Enchantment> = match doubled {
++            Value::String(tag) if tag.starts_with('#') => {
++                enchantment_tag(&tag[1..]).unwrap_or_default()
++            }
++            Value::String(id) => pumpkin_data::Enchantment::from_name(id)
++                .into_iter()
++                .collect(),
++            Value::Array(ids) => ids
++                .iter()
++                .filter_map(Value::as_str)
++                .filter_map(pumpkin_data::Enchantment::from_name)
++                .collect(),
++            _ => return None,
++        };
++        if result
++            .get_data_component::<StoredEnchantmentsImpl>()
++            .is_some_and(|stored| {
++                stored
++                    .enchantment
++                    .iter()
++                    .any(|(enchantment, _)| members.contains(enchantment))
++            })
++        {
++            additional *= 2;
++        }
++    }
++    let base_cost_a = cost(trade.get("wants")?, additional, rng)?;
++    let cost_b = match trade.get("additional_wants") {
++        Some(wants) => Some(cost(wants, 0, rng)?),
++        None => None,
++    };
++    let max_uses = int(trade.get("max_uses"), 4, rng)?.max(1);
++    let xp = int(trade.get("xp"), 1, rng)?.max(0);
++    let price_multiplier = match trade.get("reputation_discount") {
++        None => 0.0,
++        Some(value) => value.as_f64()? as f32,
++    }
++    .max(0.0);
++    Some(pumpkin_protocol::java::client::play::MerchantOffer {
++        base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
++        output: ItemStackSerializer(Cow::Owned(result)),
++        cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
++        reward_exp: true,
++        uses: 0,
++        max_uses,
++        xp,
++        special_price: 0,
++        price_multiplier,
++        demand: 0,
++    })
++}
++
+ impl VillagerEntity {
+     fn bedrock_metadata(data: VillagerData, xp: i32) -> SyncedActorDataList {
+         const PROFESSIONS: [i32; 15] = [0, 8, 11, 6, 7, 1, 2, 4, 12, 5, 13, 14, 3, 10, 9];
+@@ -465,16 +777,11 @@ impl VillagerEntity {
+
+     #[allow(clippy::too_many_lines)]
+     pub fn add_trades(&self, profession: VillagerProfession, level: i32) {
+-        use crate::data::datapack::trade_loader::{DynamicTradeModifier, DynamicVillagerTradeSet};
+-        use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
+-        use std::borrow::Cow;
+-
+         let villager_type = self
+             .villager_data
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner)
+             .type_enum();
+-        let mut new_offers = Vec::new();
+
+         let server = self.get_entity().world.load().server.upgrade();
+         let trade_set = server
+@@ -487,317 +794,18 @@ impl VillagerEntity {
+             .or_else(|| {
+                 profession
+                     .trade_set(level)
+-                    .map(DynamicVillagerTradeSet::from)
++                    .map(crate::data::datapack::trade_loader::DynamicVillagerTradeSet::from)
+             });
+
+-        if let Some(trade_set) = trade_set {
+-            // Vanilla `LootContext.Builder.create`: the trade set's random sequence, else the level random.
+-            let mut level_random = Xoroshiro::from_seed(rand::random());
+-            let mut sequences = server.as_ref().map(|server| {
+-                server
+-                    .random_sequences
+-                    .lock()
+-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+-            });
+-            let world_seed = server
+-                .as_ref()
+-                .map_or(0, |server| server.level_info.load().world_gen_settings.seed);
+-            let sequence = trade_set
+-                .random_sequence
+-                .as_deref()
+-                .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok());
+-            let selector = match (sequence, sequences.as_mut()) {
+-                (Some(sequence), Some(sequences)) => {
+-                    sequences.get_or_create(&sequence, world_seed).rng()
+-                }
+-                _ => &mut level_random,
+-            };
+-            // Vanilla `addOffersFromItemListings[WithoutDuplicates]`: a trade whose offer is null
+-            // leaves the list; without duplicates every rolled trade leaves it.
+-            // The tag's vanilla entries, then the trades mods append to it.
+-            #[derive(Clone)]
+-            enum Candidate {
+-                Compiled(crate::data::datapack::trade_loader::DynamicVillagerTrade),
+-                Json(Arc<serde_json::Value>),
+-            }
+-            let jar_trades = trade_set
+-                .tag
+-                .as_deref()
+-                .zip(server.as_ref())
+-                .map(|(tag, server)| server.datapack_manager.jar_villager_trades(tag))
+-                .unwrap_or_default();
+-            let mut remaining: Vec<Candidate> = trade_set
+-                .trades
+-                .iter()
+-                .cloned()
+-                .map(Candidate::Compiled)
+-                .chain(jar_trades.into_iter().map(Candidate::Json))
+-                .collect();
+-            let mut added = 0;
+-            while added < trade_set.amount && !remaining.is_empty() {
+-                let index = selector.next_bounded_i32(remaining.len() as i32) as usize;
+-                let candidate = if trade_set.allow_duplicates {
+-                    remaining[index].clone()
+-                } else {
+-                    remaining.remove(index)
+-                };
+-                let trade = match candidate {
+-                    Candidate::Json(trade) => {
+-                        match self.json_offer(&trade, selector) {
+-                            Some(offer) => {
+-                                new_offers.push(offer);
+-                                added += 1;
+-                            }
+-                            None if trade_set.allow_duplicates => {
+-                                remaining.remove(index);
+-                            }
+-                            None => {}
+-                        }
+-                        continue;
+-                    }
+-                    Candidate::Compiled(trade) => trade,
+-                };
+-                let offer = (|| {
+-                    if !trade.allowed_types.is_empty()
+-                        && !trade.allowed_types.contains(&villager_type)
+-                    {
+-                        return None;
+-                    }
+-                    let mut base_cost_a = ItemStack::new(trade.wants.count as u8, trade.wants.item);
+-                    let mut output = ItemStack::new(trade.gives.count as u8, trade.gives.item);
+-                    let mut cost_b = trade
+-                        .wants_b
+-                        .as_ref()
+-                        .map(|b| ItemStack::new(b.count as u8, b.item));
+-
+-                    match &trade.modifier {
+-                        DynamicTradeModifier::None => {}
+-                        DynamicTradeModifier::EnchantRandomly => {
+-                            let Some(items) = enchanted_book_offer_items(selector) else {
+-                                return None;
+-                            };
+-                            (base_cost_a, output, cost_b) = items;
+-                        }
+-                        DynamicTradeModifier::EnchantWithLevels { min, max } => {
+-                            let Some((enchanted, additional_cost)) =
+-                                enchant_trade_item(selector, trade.gives.item, *min, *max)
+-                            else {
+-                                return None;
+-                            };
+-                            output = enchanted;
+-                            let count = i32::from(base_cost_a.item_count)
+-                                .saturating_add(additional_cost)
+-                                .clamp(0, i32::from(base_cost_a.get_max_stack_size()));
+-                            if count == 0 {
+-                                return None;
+-                            }
+-                            base_cost_a.set_count(count as u8);
+-                        }
+-                        DynamicTradeModifier::ExplorationMap {
+-                            destination,
+-                            decoration,
+-                        } => {
+-                            // Vanilla trade `exploration_map` (radius 100, zoom 2, skipping
+-                            // known structures), then `filtered` drops a map without an id.
+-                            crate::world::map::apply_exploration_map(
+-                                &self.get_entity().world.load(),
+-                                self.get_entity().pos.load(),
+-                                &mut output.patch,
+-                                destination,
+-                                decoration,
+-                                2,
+-                                100,
+-                                true,
+-                            );
+-                            if output
+-                                .get_data_component::<pumpkin_data::data_component_impl::MapIdImpl>(
+-                                )
+-                                .is_none()
+-                            {
+-                                return None;
+-                            }
+-                        }
+-                        DynamicTradeModifier::RandomDyes => apply_random_dye(selector, &mut output),
+-                        DynamicTradeModifier::RandomPotion => {
+-                            // `HolderSet.getRandomElement`.
+-                            let potions = pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE.0;
+-                            let Some(potion_name) = potions
+-                                .get(selector.next_bounded_i32(potions.len() as i32) as usize)
+-                            else {
+-                                return None;
+-                            };
+-                            apply_potion(&mut output, potion_name);
+-                        }
+-                        DynamicTradeModifier::SuspiciousStew(effects) => {
+-                            apply_stew_effect(selector, &mut output, effects);
+-                        }
+-                        DynamicTradeModifier::Potion(potion) => apply_potion(&mut output, potion),
+-                    }
+-                    Some(pumpkin_protocol::java::client::play::MerchantOffer {
+-                        base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
+-                        output: ItemStackSerializer(Cow::Owned(output)),
+-                        cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
+-                        reward_exp: true,
+-                        uses: 0,
+-                        max_uses: trade.max_uses,
+-                        xp: trade.xp,
+-                        special_price: 0,
+-                        price_multiplier: trade.price_multiplier,
+-                        demand: 0,
+-                    })
+-                })();
+-                match offer {
+-                    Some(offer) => {
+-                        new_offers.push(offer);
+-                        added += 1;
+-                    }
+-                    None if trade_set.allow_duplicates => {
+-                        remaining.remove(index);
+-                    }
+-                    None => {}
+-                }
+-            }
+-        }
++        let new_offers = trade_set
++            .map(|trade_set| trade_set_offers(self, &trade_set, Some(villager_type)))
++            .unwrap_or_default();
+         self.offers
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner)
+             .extend(new_offers);
+     }
+
+-    /// Vanilla `VillagerTrade.getOffer` for a trade defined in a mod JAR: the merchant predicate,
+-    /// the given item and its modifiers, the doubled price, then the costs and the counters, all
+-    /// on the trade set's random.
+-    fn json_offer(
+-        &self,
+-        trade: &serde_json::Value,
+-        rng: &mut Xoroshiro,
+-    ) -> Option<pumpkin_protocol::java::client::play::MerchantOffer> {
+-        use crate::world::loot::{
+-            LootContextParameters, apply_trade_functions, enchantment_tag,
+-            item_stack_from_template, test_dynamic_loot_condition,
+-        };
+-        use pumpkin_data::data_component_impl::StoredEnchantmentsImpl;
+-        use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
+-        use serde_json::Value;
+-        use std::borrow::Cow;
+-
+-        // Vanilla `ContextIntProviders`: a number, `constant` or `uniform`.
+-        let int = |value: Option<&Value>, default: i32, rng: &mut Xoroshiro| -> Option<i32> {
+-            let Some(value) = value else {
+-                return Some(default);
+-            };
+-            if let Some(number) = value.as_i64() {
+-                return i32::try_from(number).ok();
+-            }
+-            match value
+-                .get("type")?
+-                .as_str()?
+-                .trim_start_matches("minecraft:")
+-            {
+-                "constant" => i32::try_from(value.get("value")?.as_i64()?).ok(),
+-                "uniform" => {
+-                    let min = i32::try_from(value.get("min")?.as_i64()?).ok()?;
+-                    let max = i32::try_from(value.get("max")?.as_i64()?).ok()?;
+-                    Some(next_int_between(rng, min, max))
+-                }
+-                _ => None,
+-            }
+-        };
+-        // Vanilla `TradeCost.toItemCost`: the count plus the additional cost, clamped to the
+-        // stack size; an empty cost drops the offer.
+-        let cost = |value: &Value, additional: i32, rng: &mut Xoroshiro| -> Option<ItemStack> {
+-            let count = int(value.get("count"), 1, rng)?;
+-            let template = item_stack_from_template(value, 1)?;
+-            let count = count
+-                .saturating_add(additional)
+-                .clamp(0, i32::from(template.get_max_stack_size()));
+-            (count >= 1).then(|| {
+-                let mut stack = template;
+-                stack.set_count(count as u8);
+-                stack
+-            })
+-        };
+-
+-        let entity = self.get_entity();
+-        let world = entity.world.load_full();
+-        let params = LootContextParameters {
+-            world: Some(&world),
+-            this_entity: Some(self),
+-            position: Some(entity.pos.load()),
+-            additional_trade_cost_allowed: true,
+-            ..Default::default()
+-        };
+-        if let Some(predicate) = trade.get("merchant_predicate") {
+-            let condition = pumpkin_util::loot_table::parser::parse_condition(predicate)?;
+-            if !test_dynamic_loot_condition(&condition, &params) {
+-                return None;
+-            }
+-        }
+-        let gives = trade.get("gives")?;
+-        let count = gives.get("count").map_or(Some(1), |count| {
+-            count.as_i64().and_then(|count| i32::try_from(count).ok())
+-        })?;
+-        let mut result = item_stack_from_template(gives, count)?;
+-        let mut additional = 0;
+-        if let Some(modifier) = trade.get("given_item_modifier") {
+-            let functions = pumpkin_util::loot_table::parser::parse_item_functions(modifier)?;
+-            let (stack, cost) = apply_trade_functions(rng, &params, result, &functions)?;
+-            result = stack;
+-            additional += cost;
+-        }
+-        if let Some(doubled) = trade.get("double_trade_price_enchantments") {
+-            let members: Vec<&'static pumpkin_data::Enchantment> = match doubled {
+-                Value::String(tag) if tag.starts_with('#') => {
+-                    enchantment_tag(&tag[1..]).unwrap_or_default()
+-                }
+-                Value::String(id) => pumpkin_data::Enchantment::from_name(id)
+-                    .into_iter()
+-                    .collect(),
+-                Value::Array(ids) => ids
+-                    .iter()
+-                    .filter_map(Value::as_str)
+-                    .filter_map(pumpkin_data::Enchantment::from_name)
+-                    .collect(),
+-                _ => return None,
+-            };
+-            if result
+-                .get_data_component::<StoredEnchantmentsImpl>()
+-                .is_some_and(|stored| {
+-                    stored
+-                        .enchantment
+-                        .iter()
+-                        .any(|(enchantment, _)| members.contains(enchantment))
+-                })
+-            {
+-                additional *= 2;
+-            }
+-        }
+-        let base_cost_a = cost(trade.get("wants")?, additional, rng)?;
+-        let cost_b = match trade.get("additional_wants") {
+-            Some(wants) => Some(cost(wants, 0, rng)?),
+-            None => None,
+-        };
+-        let max_uses = int(trade.get("max_uses"), 4, rng)?.max(1);
+-        let xp = int(trade.get("xp"), 1, rng)?.max(0);
+-        let price_multiplier = match trade.get("reputation_discount") {
+-            None => 0.0,
+-            Some(value) => value.as_f64()? as f32,
+-        }
+-        .max(0.0);
+-        Some(pumpkin_protocol::java::client::play::MerchantOffer {
+-            base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
+-            output: ItemStackSerializer(Cow::Owned(result)),
+-            cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
+-            reward_exp: true,
+-            uses: 0,
+-            max_uses,
+-            xp,
+-            special_price: 0,
+-            price_multiplier,
+-            demand: 0,
+-        })
+-    }
+-
+     pub fn generate_trades(&self, profession: VillagerProfession, level: i32) {
+         self.offers
+             .lock()
+diff --git a/crates/pumpkin-core/src/entity/passive/wandering_trader.rs b/crates/pumpkin-core/src/entity/passive/wandering_trader.rs
+--- a/crates/pumpkin-core/src/entity/passive/wandering_trader.rs
++++ b/crates/pumpkin-core/src/entity/passive/wandering_trader.rs
+@@ -1,4 +1,3 @@
+-use std::borrow::Cow;
+ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+ use std::sync::{Arc, Weak};
+ use uuid::Uuid;
+@@ -11,7 +10,7 @@ use pumpkin_data::sound::Sound;
+ use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
+ use pumpkin_data::villager::{
+     TRADES_WANDERING_TRADER_BUYING, TRADES_WANDERING_TRADER_COMMON,
+-    TRADES_WANDERING_TRADER_UNCOMMON, VillagerTrade,
++    TRADES_WANDERING_TRADER_UNCOMMON,
+ };
+ use pumpkin_inventory::SimpleInventory;
+ use pumpkin_inventory::merchant::merchant_screen_handler::MerchantScreenHandler;
+@@ -19,18 +18,14 @@ use pumpkin_inventory::screen_handler::{
+     InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
+ };
+ use pumpkin_nbt::compound::NbtCompound;
+-use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
+ use pumpkin_protocol::codec::var_int::VarInt;
+ use pumpkin_protocol::java::client::play::CMerchantOffers;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::vector3::Vector3;
+ use pumpkin_util::text::TextComponent;
+ use rand::RngExt;
+-use rand::seq::IndexedRandom;
+
+-use super::villager::{
+-    apply_potion, apply_random_dye, apply_stew_effect, trigger_trade_advancement,
+-};
++use super::villager::{apply_potion, trigger_trade_advancement};
+ use crate::entity::ageable::{AgeableData, AgeableMob};
+ use crate::entity::ai::behavior::fleeing::{self, Flee};
+ use crate::entity::ai::goal::escape_danger::EscapeDangerGoal;
+@@ -63,78 +58,7 @@ fn create_invisibility_potion() -> ItemStack {
+     stack
+ }
+
+-use crate::data::datapack::trade_loader::{DynamicTradeModifier, DynamicVillagerTrade};
+-
+-fn add_offers_from_dynamic_trades(
+-    offers: &mut Vec<pumpkin_protocol::java::client::play::MerchantOffer>,
+-    trade_pool: &[DynamicVillagerTrade],
+-    amount: usize,
+-    rng: &mut impl rand::Rng,
+-) {
+-    let mut remaining = trade_pool.iter().collect::<Vec<_>>();
+-    let mut added = 0;
+-    while added < amount && !remaining.is_empty() {
+-        let index = rng.random_range(0..remaining.len());
+-        let trade = remaining.remove(index);
+-
+-        let base_cost_a = ItemStack::new(trade.wants.count as u8, trade.wants.item);
+-        let mut output = ItemStack::new(trade.gives.count as u8, trade.gives.item);
+-        let cost_b = trade
+-            .wants_b
+-            .as_ref()
+-            .map(|b| ItemStack::new(b.count as u8, b.item));
+-
+-        match &trade.modifier {
+-            // shortcut: the wandering trader still rolls on its own generator; move it onto the
+-            // trade set sequences like villagers.
+-            DynamicTradeModifier::RandomDyes => apply_random_dye(
+-                &mut pumpkin_util::random::xoroshiro128::Xoroshiro::from_seed(rng.random()),
+-                &mut output,
+-            ),
+-            DynamicTradeModifier::RandomPotion => {
+-                if let Some(potion_name) =
+-                    pumpkin_data::tag::Potion::MINECRAFT_TRADEABLE.0.choose(rng)
+-                {
+-                    apply_potion(&mut output, potion_name);
+-                }
+-            }
+-            DynamicTradeModifier::SuspiciousStew(effects) => {
+-                apply_stew_effect(
+-                    &mut pumpkin_util::random::xoroshiro128::Xoroshiro::from_seed(rng.random()),
+-                    &mut output,
+-                    effects,
+-                );
+-            }
+-            DynamicTradeModifier::Potion(potion) => apply_potion(&mut output, potion),
+-            _ => {}
+-        }
+-
+-        offers.push(pumpkin_protocol::java::client::play::MerchantOffer {
+-            base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
+-            output: ItemStackSerializer(Cow::Owned(output)),
+-            cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
+-            reward_exp: true,
+-            uses: 0,
+-            max_uses: trade.max_uses,
+-            xp: trade.xp,
+-            special_price: 0,
+-            price_multiplier: trade.price_multiplier,
+-            demand: 0,
+-        });
+-        added += 1;
+-    }
+-}
+-
+-fn add_offers_from_trade_set(
+-    offers: &mut Vec<pumpkin_protocol::java::client::play::MerchantOffer>,
+-    trade_pool: &'static [VillagerTrade],
+-    amount: usize,
+-    rng: &mut impl rand::Rng,
+-) {
+-    let dynamic_trades: Vec<DynamicVillagerTrade> =
+-        trade_pool.iter().map(DynamicVillagerTrade::from).collect();
+-    add_offers_from_dynamic_trades(offers, &dynamic_trades, amount, rng);
+-}
++use crate::data::datapack::trade_loader::DynamicVillagerTrade;
+
+ const TRADER_FLEES: &[Flee] = &[
+     Flee::new(1, TargetMatch::ZOMBIE_LIKE, 8.0, 0.5, 0.5),
+@@ -293,14 +217,10 @@ impl WanderingTraderEntity {
+             .unwrap_or_else(std::sync::PoisonError::into_inner) = target;
+     }
+
++    /// Vanilla `WanderingTrader.updateTrades`: the buying, uncommon and common trade sets, each
++    /// rolled on its own random sequence.
+     pub fn generate_trades(&self) {
+-        let mut offers = self
+-            .offers
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        offers.clear();
+-        let mut rng = rand::rng();
+-
++        use crate::data::datapack::trade_loader::DynamicVillagerTradeSet;
+         let datapack_manager = self
+             .get_entity()
+             .world
+@@ -308,48 +228,28 @@ impl WanderingTraderEntity {
+             .server
+             .upgrade()
+             .map(|server| server.datapack_manager.clone());
+-
+-        if let Some(buying) = datapack_manager
+-            .as_ref()
+-            .and_then(|dm| dm.get_wandering_trader_trade_set("buying"))
+-        {
+-            add_offers_from_dynamic_trades(
+-                &mut offers,
+-                &buying.trades,
+-                buying.amount as usize,
+-                &mut rng,
+-            );
+-        } else {
+-            add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_BUYING, 2, &mut rng);
+-        }
+-
+-        if let Some(uncommon) = datapack_manager
+-            .as_ref()
+-            .and_then(|dm| dm.get_wandering_trader_trade_set("uncommon"))
+-        {
+-            add_offers_from_dynamic_trades(
+-                &mut offers,
+-                &uncommon.trades,
+-                uncommon.amount as usize,
+-                &mut rng,
+-            );
+-        } else {
+-            add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_UNCOMMON, 2, &mut rng);
+-        }
+-
+-        if let Some(common) = datapack_manager
+-            .as_ref()
+-            .and_then(|dm| dm.get_wandering_trader_trade_set("common"))
+-        {
+-            add_offers_from_dynamic_trades(
+-                &mut offers,
+-                &common.trades,
+-                common.amount as usize,
+-                &mut rng,
+-            );
+-        } else {
+-            add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_COMMON, 5, &mut rng);
++        let mut offers = Vec::new();
++        for (tier, trades, amount) in [
++            ("buying", TRADES_WANDERING_TRADER_BUYING, 2),
++            ("uncommon", TRADES_WANDERING_TRADER_UNCOMMON, 2),
++            ("common", TRADES_WANDERING_TRADER_COMMON, 5),
++        ] {
++            let trade_set = datapack_manager
++                .as_ref()
++                .and_then(|manager| manager.get_wandering_trader_trade_set(tier))
++                .unwrap_or_else(|| DynamicVillagerTradeSet {
++                    trades: trades.iter().map(DynamicVillagerTrade::from).collect(),
++                    amount,
++                    allow_duplicates: false,
++                    random_sequence: Some(format!("minecraft:trade_set/wandering_trader/{tier}")),
++                    tag: Some(format!("minecraft:wandering_trader/{tier}")),
++                });
++            offers.extend(super::villager::trade_set_offers(self, &trade_set, None));
+         }
++        *self
++            .offers
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner) = offers;
+     }
+
+     pub fn open_trading_screen(&self, player: &Arc<Player>) {
+@@ -1136,13 +1036,22 @@ mod tests {
+
+     #[tokio::test]
+     async fn generate_trades_creates_expected_trade_count() {
+-        let mut offers = Vec::new();
+-        let mut rng = rand::rng();
+-        add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_BUYING, 2, &mut rng);
+-        add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_UNCOMMON, 2, &mut rng);
+-        add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_COMMON, 5, &mut rng);
+-
++        let folder = tempfile::tempdir().unwrap();
++        let world = crate::entity::ai::test_support::world(&folder);
++        let trader = WanderingTraderEntity::new(Entity::new(
++            world,
++            Vector3::default(),
++            &EntityType::WANDERING_TRADER,
++        ));
++        trader.generate_trades();
++        let offers = trader.offers.lock().unwrap();
+         assert_eq!(offers.len(), 9);
++        // The buying set comes first: the trader pays emeralds.
++        assert!(
++            offers[..2]
++                .iter()
++                .all(|offer| offer.output.0.item == &Item::EMERALD)
++        );
+     }
+
+     #[test]
