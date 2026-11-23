@@ -61,6 +61,16 @@ pub struct BukkitDescriptor {
     _folia_supported: Option<bool>,
     #[serde(rename = "website")]
     _website: Option<String>,
+    /// Bukkit's log prefix: only changes how the plugin's logger names it.
+    #[serde(rename = "prefix")]
+    _prefix: Option<String>,
+    #[serde(rename = "contributors", default)]
+    _contributors: Vec<String>,
+    // shortcut: soft dependencies are only ordering hints for plugins that are present; none of
+    // the profile's plugins can be one, so the list is read and ignored. Order loads by it when a
+    // second translated plugin can be a soft dependency.
+    #[serde(rename = "softdepend", default)]
+    _softdepend: Vec<String>,
 }
 
 impl BukkitDescriptor {
@@ -485,4 +495,18 @@ fn translate_event(
         format!("{class_name}.{name}{signature}, bytecode @{offset}: cuerpo fuera del perfil")
     })?;
     Ok((priority, effect))
+}
+
+#[cfg(test)]
+mod descriptor_tests {
+    use super::BukkitDescriptor;
+
+    #[test]
+    fn descriptors_accept_bukkit_metadata_but_not_unhandled_features() {
+        let base = "name: CommandWhitelist\nprefix: CommandWhitelist\nversion: 2.13.1\napi-version: 1.13\nmain: eu.endermite.Main\nauthors: [YouHaveTrouble]\ncontributors: [someone]\nfolia-supported: true\nsoftdepend:\n  - ProtocolLib\n";
+        let descriptor = BukkitDescriptor::parse(base.as_bytes()).unwrap();
+        assert_eq!(descriptor.name, "CommandWhitelist");
+        let commands = format!("{base}commands:\n  cw:\n    usage: /cw\n");
+        assert!(BukkitDescriptor::parse(commands.as_bytes()).is_err());
+    }
 }
