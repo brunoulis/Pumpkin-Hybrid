@@ -344,6 +344,55 @@ fn entity_effect(value: &Value) -> Result<pumpkin_data::enchantment::Enchantment
                     .transpose()?,
             }
         }
+        "spawn_particles" => {
+            use pumpkin_data::enchantment::{PositionSource, PositionSourceType, VelocitySource};
+            let position = |field: &str| -> Result<PositionSource> {
+                let source = value
+                    .get(field)
+                    .ok_or_else(|| format!("spawn_particles sin {field}"))?;
+                let source_type = match source.get("type").and_then(Value::as_str).map(bare) {
+                    Some("entity_position") => PositionSourceType::EntityPosition,
+                    Some("in_bounding_box") => PositionSourceType::InBoundingBox,
+                    other => return Err(format!("posición {other:?} fuera del contrato").into()),
+                };
+                let number = |name: &str, default: f64| {
+                    source.get(name).and_then(Value::as_f64).unwrap_or(default) as f32
+                };
+                Ok(PositionSource {
+                    source_type,
+                    offset: number("offset", 0.0),
+                    scale: number("scale", 1.0),
+                })
+            };
+            let float = |value: Option<&Value>| -> Result<pumpkin_util::math::float_provider::FloatProvider> {
+                Ok(match value {
+                    Some(value) => serde_json::from_value(value.clone())
+                        .map_err(|error| format!("proveedor de float: {error}"))?,
+                    None => pumpkin_util::math::float_provider::FloatProvider::Constant(0.0),
+                })
+            };
+            let velocity = |field: &str| -> Result<VelocitySource> {
+                let source = value
+                    .get(field)
+                    .ok_or_else(|| format!("spawn_particles sin {field}"))?;
+                Ok(VelocitySource {
+                    movement_scale: source
+                        .get("movement_scale")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32,
+                    base: float(source.get("base"))?,
+                })
+            };
+            Effect::SpawnParticles {
+                particle: simple_particle(value.get("particle"))?
+                    .ok_or("spawn_particles sin particle")?,
+                horizontal_position: position("horizontal_position")?,
+                vertical_position: position("vertical_position")?,
+                horizontal_velocity: velocity("horizontal_velocity")?,
+                vertical_velocity: velocity("vertical_velocity")?,
+                speed: float(value.get("speed"))?,
+            }
+        }
         _ => return Err(format!("efecto de entidad {kind} fuera del contrato").into()),
     })
 }

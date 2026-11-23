@@ -1,0 +1,148 @@
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -52,6 +52,19 @@ fn enchantment_level_chance(
+     per_level_above_first.mul_add((level - 1) as f32, base)
+ }
+
++/// Vanilla `LevelBasedValue.Lookup`: `values[level - 1]`, or the fallback past the table.
++fn enchantment_level_lookup_chance(
++    values: &[f32],
++    fallback: f32,
++    params: &LootContextParameters<'_>,
++) -> f32 {
++    let level = params.enchantment_level.unwrap_or(0);
++    usize::try_from(level - 1)
++        .ok()
++        .and_then(|index| values.get(index).copied())
++        .unwrap_or(fallback)
++}
++
+ fn attacker_enchantment_level(params: &LootContextParameters<'_>, name: &str) -> i32 {
+     let enchantment = pumpkin_data::Enchantment::from_name(name);
+     let Some(enchantment) = enchantment else {
+@@ -178,6 +191,9 @@ fn check_dynamic_condition(
+             base,
+             per_level_above_first,
+         } => rng.next_f32() < enchantment_level_chance(*base, *per_level_above_first, params),
++        DynamicLootCondition::RandomChanceWithEnchantmentLevelLookup { values, fallback } => {
++            rng.next_f32() < enchantment_level_lookup_chance(values, *fallback, params)
++        }
+         DynamicLootCondition::RandomChanceWithEnchantedBonus {
+             enchantment,
+             unenchanted_chance,
+@@ -282,6 +298,9 @@ fn check_condition(
+             base,
+             per_level_above_first,
+         } => rng.next_f32() < enchantment_level_chance(base, per_level_above_first, params),
++        LootCondition::RandomChanceWithEnchantmentLevelLookup { values, fallback } => {
++            rng.next_f32() < enchantment_level_lookup_chance(values, fallback, params)
++        }
+         LootCondition::RandomChanceWithEnchantedBonus {
+             enchantment,
+             unenchanted_chance,
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -371,6 +371,24 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+             "survives_explosion" => Condition::SurvivesExplosion,
+             "killed_by_player" => Condition::KilledByPlayer,
+             "random_chance" => match value.get("chance") {
++                Some(chance)
++                    if kind(chance) == "enchantment_level"
++                        && chance
++                            .get("amount")
++                            .is_some_and(|amount| kind(amount) == "lookup") =>
++                {
++                    let amount = &chance["amount"];
++                    Condition::RandomChanceWithEnchantmentLevelLookup {
++                        values: amount
++                            .get("values")?
++                            .as_array()?
++                            .iter()
++                            .map(|value| value.as_f64().map(|value| value as f32))
++                            .collect::<Option<_>>()?,
++                        // shortcut: only constant fallbacks, nested level-based fallbacks are rejected.
++                        fallback: amount.get("fallback")?.as_f64()? as f32,
++                    }
++                }
+                 Some(chance) if kind(chance) == "enchantment_level" => {
+                     let (base, per_level_above_first) =
+                         chance.get("amount").and_then(level_based_chance)?;
+@@ -846,6 +864,24 @@ mod enchantment_tests {
+     use super::*;
+     use serde_json::json;
+
++    #[test]
++    fn enchantment_level_chance_reads_a_lookup() {
++        let condition = json!({
++            "type": "minecraft:random_chance",
++            "chance": {
++                "type": "minecraft:enchantment_level",
++                "amount": {"type": "minecraft:lookup", "values": [0, 0.5], "fallback": 1}
++            }
++        });
++        assert_eq!(
++            parse_condition(&condition),
++            Some(Condition::RandomChanceWithEnchantmentLevelLookup {
++                values: vec![0.0, 0.5],
++                fallback: 1.0,
++            })
++        );
++    }
++
+     #[test]
+     fn checked_vault_pool_reads_constant_chance_and_set_enchantments() {
+         let mut table = json!({
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -22,6 +22,11 @@ pub enum LootCondition {
+         base: f32,
+         per_level_above_first: f32,
+     },
++    /// `enchantment_level` chance backed by a `lookup` level-based value.
++    RandomChanceWithEnchantmentLevelLookup {
++        values: &'static [f32],
++        fallback: f32,
++    },
+     RandomChanceWithEnchantedBonus {
+         enchantment: &'static str,
+         unenchanted_chance: f32,
+@@ -244,6 +249,10 @@ pub enum DynamicLootCondition {
+         base: f32,
+         per_level_above_first: f32,
+     },
++    RandomChanceWithEnchantmentLevelLookup {
++        values: Vec<f32>,
++        fallback: f32,
++    },
+     RandomChanceWithEnchantedBonus {
+         enchantment: String,
+         unenchanted_chance: f32,
+@@ -313,6 +322,12 @@ impl From<LootCondition> for DynamicLootCondition {
+                 base,
+                 per_level_above_first,
+             },
++            LootCondition::RandomChanceWithEnchantmentLevelLookup { values, fallback } => {
++                Self::RandomChanceWithEnchantmentLevelLookup {
++                    values: values.to_vec(),
++                    fallback,
++                }
++            }
+             LootCondition::RandomChanceWithEnchantedBonus {
+                 enchantment,
+                 unenchanted_chance,
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -128,6 +128,9 @@ impl Generator {
+             } => {
+                 quote! { LootCondition::RandomChanceWithEnchantmentLevel { base: #base, per_level_above_first: #per_level_above_first } }
+             }
++            DynamicLootCondition::RandomChanceWithEnchantmentLevelLookup { values, fallback } => {
++                quote! { LootCondition::RandomChanceWithEnchantmentLevelLookup { values: &[#(#values),*], fallback: #fallback } }
++            }
+             DynamicLootCondition::RandomChanceWithEnchantedBonus {
+                 enchantment,
+                 unenchanted_chance,
