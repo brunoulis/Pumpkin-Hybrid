@@ -317,6 +317,7 @@ mod tests {
         world_seed::Seed,
     };
     use pumpkin_world::generation::{
+        block_predicate::{BlockPredicate, MatchingBlockTagPredicate, OffsetBlocksBlockPredicate},
         feature::features::forest_rock::ForestRockFeature,
         generator::{VanillaGenerator, WorldGenerator},
         proto_chunk::ProtoChunk,
@@ -390,12 +391,54 @@ mod tests {
         )));
         let mut chunk = ProtoChunk::new(0, 0, &world);
         chunk.set_block_state(8, 40, 8, Block::END_STONE.default_state);
+        // Vanilla `forest_rock`: a `block_blob` on `#forest_rock_can_place_on`, which nests
+        // `#base_stone_overworld`.
         let feature = ForestRockFeature {
             state: Block::MOSSY_COBBLESTONE.default_state,
+            can_place_on: BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
+                offset: OffsetBlocksBlockPredicate { offset: None },
+                tag: pumpkin_data::tag::Block::MINECRAFT_FOREST_ROCK_CAN_PLACE_ON,
+            }),
         };
+        struct Registry;
+        impl pumpkin_world::world::WorldPortalExt for Registry {
+            fn can_place_at(
+                &self,
+                _: &Block,
+                _: &pumpkin_data::BlockState,
+                _: &dyn pumpkin_world::world::BlockAccessor,
+                _: &BlockPos,
+            ) -> bool {
+                true
+            }
+            fn mirror(
+                &self,
+                _: &Block,
+                state: pumpkin_data::BlockStateId,
+                _: pumpkin_data::Mirror,
+            ) -> &'static pumpkin_data::BlockState {
+                pumpkin_data::BlockState::from_id(state)
+            }
+            fn rotate(
+                &self,
+                _: &Block,
+                state: pumpkin_data::BlockStateId,
+                _: pumpkin_data::Rotation,
+            ) -> &'static pumpkin_data::BlockState {
+                pumpkin_data::BlockState::from_id(state)
+            }
+            fn spawn_mobs_for_chunk_generation(
+                &self,
+                _: &mut dyn pumpkin_world::generation::proto_chunk::GenerationCache,
+                _: &'static pumpkin_data::chunk::Biome,
+                _: i32,
+                _: i32,
+            ) {
+            }
+        }
         let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(10));
         let pos = BlockPos::new(8, 41, 8);
-        assert!(!feature.generate(&mut chunk, &mut random, pos));
+        assert!(!feature.generate(&mut chunk, &Registry, &mut random, pos));
         let filter = || BlockTagFilter::from_tag_str("minecraft:dripstone_replaceable_blocks");
         assert!(!filter().matches(Block::END_STONE.id));
 
@@ -405,7 +448,7 @@ mod tests {
         install_blocks(vec![(PathBuf::from("terrain.jar"), vec![tag])]).unwrap();
 
         assert!(filter().matches(Block::END_STONE.id));
-        assert!(feature.generate(&mut chunk, &mut random, pos));
+        assert!(feature.generate(&mut chunk, &Registry, &mut random, pos));
         assert_eq!(
             chunk.get_block_state_raw(8, 41, 8),
             Block::MOSSY_COBBLESTONE.default_state.id

@@ -1,0 +1,92 @@
+diff --git a/crates/pumpkin-data/src/generated/configured_features_generated.rs b/crates/pumpkin-data/src/generated/configured_features_generated.rs
+--- a/crates/pumpkin-data/src/generated/configured_features_generated.rs
++++ b/crates/pumpkin-data/src/generated/configured_features_generated.rs
+@@ -2438,6 +2438,10 @@ fn build_configured_features()
+         ConfiguredFeature::ForestRock(
+             crate::generation::feature::features::forest_rock::ForestRockFeature {
+                 state: pumpkin_data::Block::MOSSY_COBBLESTONE.default_state,
++                can_place_on: BlockPredicate::MatchingBlockTag(MatchingBlockTagPredicate {
++                    offset: OffsetBlocksBlockPredicate { offset: None },
++                    tag: pumpkin_data::tag::Block::MINECRAFT_FOREST_ROCK_CAN_PLACE_ON,
++                }),
+             },
+         ),
+     );
+diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+@@ -450,7 +450,7 @@ impl ConfiguredFeature {
+                 pos,
+             ),
+             Self::BasaltPillar(_feature) => BasaltPillarFeature::generate(chunk, random, pos),
+-            Self::ForestRock(feature) => feature.generate(chunk, random, pos),
++            Self::ForestRock(feature) => feature.generate(chunk, block_registry, random, pos),
+             Self::FreezeTopLayer(_feature) => {
+                 FreezeTopLayerFeature::generate(chunk, min_y, height, feature_name, random, pos)
+             }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/forest_rock.rs b/crates/pumpkin-world/src/generation/feature/features/forest_rock.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/forest_rock.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/forest_rock.rs
+@@ -1,37 +1,33 @@
+-use crate::generation::proto_chunk::GenerationCache;
++use crate::generation::{block_predicate::BlockPredicate, proto_chunk::GenerationCache};
++use crate::world::WorldPortalExt;
+ use pumpkin_data::BlockState;
+-use pumpkin_data::tag;
+ use pumpkin_util::{
+     math::position::BlockPos,
+     random::{RandomGenerator, RandomImpl},
+ };
+
++/// Vanilla `BlockBlobFeature` (`minecraft:block_blob`).
+ pub struct ForestRockFeature {
+     pub state: &'static BlockState,
++    pub can_place_on: BlockPredicate,
+ }
+
+ impl ForestRockFeature {
+     pub fn generate<T: GenerationCache>(
+         &self,
+         chunk: &mut T,
++        block_registry: &dyn WorldPortalExt,
+         random: &mut RandomGenerator,
+         pos: BlockPos,
+     ) -> bool {
+         let mut pos = pos;
+-        loop {
+-            if pos.0.y <= chunk.bottom_y() as i32 + 3 {
+-                return false;
+-            }
+-            let below_state = GenerationCache::get_block_state(chunk, &pos.down().0);
+-            let below_id = below_state.to_block_id();
+-            if !chunk.is_air(&pos.down().0)
+-                && (below_id.has_tag(tag::Block::MINECRAFT_DIRT)
+-                    || below_id.has_tag(tag::Block::MINECRAFT_BASE_STONE_OVERWORLD))
+-            {
+-                break;
+-            }
++        let bottom = chunk.bottom_y() as i32 + 3;
++        while pos.0.y > bottom && !self.can_place_on.test(block_registry, chunk, &pos.down()) {
+             pos = pos.down();
+         }
++        if pos.0.y <= bottom {
++            return false;
++        }
+
+         let block_state = self.state;
+
+diff --git a/tools/pumpkin-codegen/src/configured_feature.rs b/tools/pumpkin-codegen/src/configured_feature.rs
+--- a/tools/pumpkin-codegen/src/configured_feature.rs
++++ b/tools/pumpkin-codegen/src/configured_feature.rs
+@@ -723,9 +723,11 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
+         }
+         "minecraft:block_blob" => {
+             let state = value_to_block_state(&config["state"]);
++            let can_place_on = value_to_block_predicate(&config["can_place_on"]);
+             quote! {
+                 ConfiguredFeature::ForestRock(crate::generation::feature::features::forest_rock::ForestRockFeature {
+                     state: #state,
++                    can_place_on: #can_place_on,
+                 })
+             }
+         }

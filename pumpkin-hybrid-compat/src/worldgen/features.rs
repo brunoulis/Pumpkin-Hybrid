@@ -75,6 +75,12 @@ pub enum FeatureDefinition {
         #[serde(deserialize_with = "deserialize_int_provider")]
         y_offset: IntProvider,
     },
+    /// Vanilla `BlockBlobFeature`, which 26.3's `forest_rock` uses.
+    #[serde(rename = "minecraft:block_blob", alias = "block_blob")]
+    BlockBlob {
+        state: MaterialBlock,
+        can_place_on: FeaturePredicate,
+    },
     #[serde(rename = "minecraft:spring_feature", alias = "spring_feature")]
     Spring {
         state: SpringFluidState,
@@ -873,6 +879,7 @@ impl FeatureDefinition {
                 bounds(xz_offset, "xz_offset", -16, 16)?;
                 bounds(y_offset, "y_offset", -16, 16)?;
             }
+            Self::BlockBlob { can_place_on, .. } => can_place_on.validate()?,
             Self::Spring {
                 state,
                 valid_blocks,

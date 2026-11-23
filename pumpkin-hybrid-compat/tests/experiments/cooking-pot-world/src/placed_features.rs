@@ -879,6 +879,15 @@ impl Compiler<'_> {
                 xz_offset: xz_offset.clone(),
                 y_offset: y_offset.clone(),
             }),
+            FeatureDefinition::BlockBlob {
+                state,
+                can_place_on,
+            } => ConfiguredFeature::ForestRock(
+                pumpkin_world::generation::feature::features::forest_rock::ForestRockFeature {
+                    state: super::material::block_state(state.clone())?,
+                    can_place_on: block_predicate(can_place_on, &mut sources.hash)?,
+                },
+            ),
             FeatureDefinition::Spring {
                 state,
                 requires_block_below,

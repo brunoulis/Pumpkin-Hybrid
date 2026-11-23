@@ -53,7 +53,7 @@ fn attach_direction(direction: AttachmentDirection) -> BlockDirection {
 
 fn compile_decorator(decorator: &Decorator, sources: &mut String) -> Result<TreeDecorator> {
     Ok(match decorator {
-        Decorator::TrunkVine {} => TreeDecorator::TrunkVine(TrunkVineTreeDecorator),
+        Decorator::TrunkVine(_) => TreeDecorator::TrunkVine(TrunkVineTreeDecorator),
         Decorator::LeaveVine { probability } => TreeDecorator::LeaveVine(LeavesVineTreeDecorator {
             probability: *probability,
         }),

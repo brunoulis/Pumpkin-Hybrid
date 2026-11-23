@@ -3,8 +3,9 @@ use crate::Result;
 use pumpkin_util::math::int_provider::IntProvider;
 use serde::Deserialize;
 
+/// Every field of 26.3's `TreeFeature` codec. Like that record codec, other fields (such as
+/// 1.20's `force_dirt`) are ignored.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TreeDefinition {
     pub trunk_provider: StateProvider,
     pub trunk_placer: TrunkDefinition,
@@ -264,8 +265,9 @@ fn place_on_ground_tries() -> u16 {
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Decorator {
+    /// Vanilla reads it with `MapCodec.unit`, which ignores every other field.
     #[serde(rename = "minecraft:trunk_vine", alias = "trunk_vine")]
-    TrunkVine {},
+    TrunkVine(serde::de::IgnoredAny),
     #[serde(rename = "minecraft:leave_vine", alias = "leave_vine")]
     LeaveVine { probability: f32 },
     #[serde(rename = "minecraft:cocoa", alias = "cocoa")]
@@ -445,10 +447,16 @@ impl TreeDefinition {
             } => {
                 bounds(height, "height", 4, 16)?;
                 for (name, chance) in [
-                    ("wide_bottom_layer_hole_chance", wide_bottom_layer_hole_chance),
+                    (
+                        "wide_bottom_layer_hole_chance",
+                        wide_bottom_layer_hole_chance,
+                    ),
                     ("corner_hole_chance", corner_hole_chance),
                     ("hanging_leaves_chance", hanging_leaves_chance),
-                    ("hanging_leaves_extension_chance", hanging_leaves_extension_chance),
+                    (
+                        "hanging_leaves_extension_chance",
+                        hanging_leaves_extension_chance,
+                    ),
                 ] {
                     probability(name, *chance)?;
                 }
@@ -487,7 +495,7 @@ impl TreeDefinition {
         }
         for decorator in &mut self.decorators {
             match decorator {
-                Decorator::TrunkVine {} => {}
+                Decorator::TrunkVine(_) => {}
                 Decorator::LeaveVine {
                     probability: chance,
                 }
@@ -519,7 +527,9 @@ impl TreeDefinition {
                     block_state_provider,
                 } => {
                     if *tries == 0 || *radius > 16 || *height > 16 {
-                        return Err("tree: place_on_ground fuera del contrato de intentos o radios".into());
+                        return Err(
+                            "tree: place_on_ground fuera del contrato de intentos o radios".into(),
+                        );
                     }
                     block_state_provider.validate()?;
                 }
@@ -637,15 +647,16 @@ mod tests {
         for name in ["minecraft:trunk_vine", "trunk_vine"] {
             assert!(matches!(
                 serde_json::from_value::<Decorator>(json!({"type":name})).unwrap(),
-                Decorator::TrunkVine {}
+                Decorator::TrunkVine(_)
             ));
         }
-        assert!(
+        assert!(matches!(
             serde_json::from_value::<Decorator>(
                 json!({"type":"minecraft:trunk_vine","probability":0.5})
             )
-            .is_err()
-        );
+            .unwrap(),
+            Decorator::TrunkVine(_)
+        ));
     }
 
     #[test]

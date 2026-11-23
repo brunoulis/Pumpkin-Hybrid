@@ -2271,6 +2271,9 @@ pub(crate) fn read_fabric_worldgen(
             });
             continue;
         }
+        if outside_worldgen_registries(&name) {
+            continue;
+        }
         return Err(format!("{physical}: recurso fuera del contrato de generación").into());
     }
     for (name, entry) in definitions {
@@ -2438,4 +2441,60 @@ fn validate_climate_biomes(biomes: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Worldgen registry directories of 26.3. Vanilla reads nothing else under `worldgen/`, so a
+/// pack's older or foreign folders there (`configured_feature/` from 1.20, `biome_overlays/`) are
+/// ignored like the server ignores them.
+const WORLDGEN_REGISTRIES: [&str; 17] = [
+    "biome",
+    "block_state_provider",
+    "carver",
+    "density_function",
+    "feature",
+    "flat_level_generator_preset",
+    "material_condition",
+    "material_rule",
+    "multi_noise_biome_source_parameter_list",
+    "noise",
+    "noise_settings",
+    "placed_feature",
+    "processor_list",
+    "structure",
+    "structure_set",
+    "template_pool",
+    "world_preset",
+];
+
+fn outside_worldgen_registries(name: &str) -> bool {
+    let mut parts = name.splitn(5, '/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some("data"), Some(_), Some("worldgen"), Some(registry), Some(_))
+            if !WORLDGEN_REGISTRIES.contains(&registry)
+    )
+}
+
+#[cfg(test)]
+mod worldgen_registry_tests {
+    use super::outside_worldgen_registries;
+
+    #[test]
+    fn only_folders_outside_the_26_3_worldgen_registries_are_ignored() {
+        assert!(outside_worldgen_registries(
+            "data/geophilic/worldgen/configured_feature/a.json"
+        ));
+        assert!(outside_worldgen_registries(
+            "data/geophilic/worldgen/biome_overlays/b/c.json"
+        ));
+        assert!(!outside_worldgen_registries(
+            "data/geophilic/worldgen/placed_feature/a.json"
+        ));
+        assert!(!outside_worldgen_registries(
+            "data/geophilic/worldgen/feature/a.json"
+        ));
+        assert!(!outside_worldgen_registries(
+            "data/geophilic/loot_table/a.json"
+        ));
+    }
 }
