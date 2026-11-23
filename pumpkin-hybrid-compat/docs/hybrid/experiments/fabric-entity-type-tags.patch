@@ -54,6 +54,10 @@ diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/opti
 -                if let Some(entity_type) = entity_type {
 -                    if entity_type.id == EntityType::PLAYER.id && !invert {
 -                        parser.limit_to_players();
+-                    }
+-                    parser.add_predicate(EntitySelectorPredicate::EntityType(entity_type, invert));
+-                    if invert {
+-                        parser.set_flag(Flags::ENTITY_TYPE_INVERTED, true);
 +                if let Ok(identifier) = Identifier::parse(&string) {
 +                    if is_tag {
 +                        parser.add_predicate(EntitySelectorPredicate::EntityTypeTag(
@@ -72,17 +76,12 @@ diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/opti
 +                        if !invert {
 +                            parser.entity_type = Some(entity_type);
 +                        }
-+                    } else {
+                     } else {
+-                        parser.entity_type = Some(entity_type);
 +                        parser.reader.set_cursor(start);
 +                        return Err(TYPE_INVALID_ERROR_TYPE
 +                            .create(parser.reader, TextComponent::text(string)));
                      }
--                    parser.add_predicate(EntitySelectorPredicate::EntityType(entity_type, invert));
--                    if invert {
--                        parser.set_flag(Flags::ENTITY_TYPE_INVERTED, true);
--                    } else {
--                        parser.entity_type = Some(entity_type);
--                    }
 +                    parser.set_flag(Flags::ENTITY_TYPE_INVERTED, invert);
                      Ok(())
                  } else {
@@ -90,26 +89,25 @@ diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/opti
 diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
 --- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
 +++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
-@@ -1,6 +1,7 @@
- use pumpkin_data::{
-     advancement_data::{AdvancementProgressCheck, CombatLocationCondition, LocationFilters},
-     data_component_impl::CustomDataImpl,
-+    entity::EntityType,
-     item::Item,
-     item_stack::ItemStack,
-     tag::{RegistryKey, Taggable, get_tag_values},
-@@ -33,6 +34,11 @@
-         if registry_key == RegistryKey::Item {
-             return Item::from_registry_key(actual)
+@@ -1,5 +1,6 @@
+ use std::sync::Arc;
+
++use pumpkin_data::entity::EntityType;
+ use pumpkin_data::advancement_data::LocationFilters;
+ use pumpkin_data::advancement_data::CombatLocationCondition;
+ use pumpkin_data::advancement_data::AdvancementProgressCheck;
+@@ -44,6 +45,11 @@
                  .and_then(|item| item.is_tagged_with(tag_name))
-+                .unwrap_or(false);
-+        }
+                 .unwrap_or(false);
+         }
 +        if registry_key == RegistryKey::EntityType {
 +            return EntityType::from_name(actual)
 +                .and_then(|entity_type| entity_type.is_tagged_with(tag_name))
-                 .unwrap_or(false);
-         }
++                .unwrap_or(false);
++        }
          if let Some(values) = get_tag_values(registry_key, tag_name) {
+             let act_clean = actual.strip_prefix("minecraft:").unwrap_or(actual);
+             return values.iter().any(|v| {
 diff --git a/crates/pumpkin-data/build.rs b/crates/pumpkin-data/build.rs
 --- a/crates/pumpkin-data/build.rs
 +++ b/crates/pumpkin-data/build.rs
@@ -124,17 +122,17 @@ diff --git a/crates/pumpkin-data/build.rs b/crates/pumpkin-data/build.rs
 diff --git a/crates/pumpkin-data/src/dynamic_tag.rs b/crates/pumpkin-data/src/dynamic_tag.rs
 --- a/crates/pumpkin-data/src/dynamic_tag.rs
 +++ b/crates/pumpkin-data/src/dynamic_tag.rs
-@@ -23,6 +23,10 @@
- /// Parent item tags and their direct references in Pumpkin's shipped data.
+@@ -24,6 +24,10 @@
  pub const VANILLA_ITEM_TAG_REFERENCES: &[(&str, &str)] =
      include!(concat!(env!("OUT_DIR"), "/item_tag_references.rs"));
-+
+
 +/// Parent entity type tags and their direct references in Pumpkin's shipped data.
 +pub const VANILLA_ENTITY_TYPE_TAG_REFERENCES: &[(&str, &str)] =
 +    include!(concat!(env!("OUT_DIR"), "/entity_type_tag_references.rs"));
-
++
  type Tags = HashMap<(RegistryKey, String), Vec<String>>;
 
+ #[derive(Default)]
 @@ -82,18 +86,24 @@
          RegistryKey::Item => crate::item::Item::from_registry_key(location).map(|item| item.id),
          #[cfg(feature = "block")]

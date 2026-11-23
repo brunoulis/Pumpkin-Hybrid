@@ -15,11 +15,10 @@ diff --git a/crates/pumpkin-core/src/block/blocks/vault.rs b/crates/pumpkin-core
  use pumpkin_world::world::BlockFlags;
 
  use crate::block::entities::vault::VaultBlockEntity;
-@@ -15,6 +18,32 @@
-
+@@ -16,6 +19,32 @@
  #[pumpkin_block("minecraft:vault")]
  pub struct VaultBlock;
-+
+
 +fn matches_key(held: &ItemStack, required: &ItemStack) -> bool {
 +    held.item == required.item
 +        && held.item_count >= required.item_count
@@ -45,9 +44,10 @@ diff --git a/crates/pumpkin-core/src/block/blocks/vault.rs b/crates/pumpkin-core
 +    }
 +    ItemStack::read_item_stack_template(tag)
 +}
-
++
  impl BlockBehaviour for VaultBlock {
      fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
+         let mut props = LadderLikeProperties::default(args.block);
 @@ -50,21 +79,39 @@
              return BlockActionResult::PassToDefaultBlockAction;
          };
@@ -363,33 +363,45 @@ diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-c
                      LootFunctionKind::EnchantRandomly {
                          options,
                          only_compatible,
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -123,6 +123,10 @@
+     ApplyBonus(LootBonusFormula),
+     FurnaceSmelt,
+     SetStewEffect(Cow<'static, [LootStewEffect]>),
++    SetEnchantments {
++        levels: Cow<'static, [(Cow<'static, str>, LootNumberProvider)]>,
++        add: bool,
++    },
+     EnchantRandomly {
+         options: Option<LootEnchantmentOptions>,
+         only_compatible: bool,
 diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
 --- a/crates/pumpkin-util/src/loot_table/parser.rs
 +++ b/crates/pumpkin-util/src/loot_table/parser.rs
-@@ -284,9 +284,19 @@
-         Some(match kind(value) {
-             "survives_explosion" => Condition::SurvivesExplosion,
-             "killed_by_player" => Condition::KilledByPlayer,
--            "random_chance" => Condition::RandomChance {
--                chance: value.get("chance").and_then(Value::as_f64).unwrap_or(0.0) as f32,
--            },
-+            "random_chance" => {
-+                let chance = value
-+                    .get("chance")
-+                    .filter(|chance| chance.is_number() || kind(chance) == "constant")
-+                    .and_then(scalar)
-+                    .filter(|chance| (0.0..=1.0).contains(chance));
-+                if self.checked && chance.is_none() {
-+                    return None;
+@@ -307,9 +307,17 @@
+                     }
+                 }
+                 // Other number providers can't be rolled here, so the condition is rejected.
+-                Some(chance) => Condition::RandomChance {
+-                    chance: scalar(chance)? as f32,
+-                },
++                Some(chance) => {
++                    let raw = scalar(chance)?;
++                    // Checked datapack tables also need a constant probability in 0..=1.
++                    if self.checked
++                        && !((chance.is_number() || kind(chance) == "constant")
++                            && (0.0..=1.0).contains(&raw))
++                    {
++                        return None;
++                    }
++                    Condition::RandomChance { chance: raw as f32 }
 +                }
-+                Condition::RandomChance {
-+                    chance: chance.unwrap_or(0.0) as f32,
-+                }
-+            }
+                 None => return None,
+             },
              "random_chance_with_enchanted_bonus" => {
-                 let unenchanted_chance = value
-                     .get("unenchanted_chance")
-@@ -612,6 +622,30 @@
+@@ -642,6 +650,30 @@
                  "set_stew_effect" => {
                      LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
                  }
@@ -420,11 +432,10 @@ diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/
                  _ => return None,
              };
              let enchantment = function
-@@ -643,6 +677,45 @@
- mod enchantment_tests {
+@@ -674,6 +706,45 @@
      use super::*;
      use serde_json::json;
-+
+
 +    #[test]
 +    fn checked_vault_pool_reads_constant_chance_and_set_enchantments() {
 +        let mut table = json!({
@@ -463,31 +474,17 @@ diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/
 +        table["pools"][0]["entries"][0]["modifier"]["enchantments"] = json!({"example:unknown": 1});
 +        assert!(parse(&table).is_none());
 +    }
-
++
      #[test]
      fn checked_enchantment_options_use_the_registry_validator() {
-diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
---- a/crates/pumpkin-util/src/loot_table.rs
-+++ b/crates/pumpkin-util/src/loot_table.rs
-@@ -119,6 +119,10 @@
-     ApplyBonus(LootBonusFormula),
-     FurnaceSmelt,
-     SetStewEffect(Cow<'static, [LootStewEffect]>),
-+    SetEnchantments {
-+        levels: Cow<'static, [(Cow<'static, str>, LootNumberProvider)]>,
-+        add: bool,
-+    },
-     EnchantRandomly {
-         options: Option<LootEnchantmentOptions>,
-         only_compatible: bool,
+         let table = |options: Value| {
 diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
 --- a/tools/pumpkin-codegen/src/loot_table.rs
 +++ b/tools/pumpkin-codegen/src/loot_table.rs
-@@ -265,6 +265,16 @@
-                             quote! { LootStewEffect { effect: std::borrow::Cow::Borrowed(#name), duration: #duration } }
+@@ -272,6 +272,16 @@
                          });
                          quote! { LootFunctionKind::SetStewEffect(std::borrow::Cow::Borrowed(&[#(#effects),*])) }
-+                    }
+                     }
 +                    LootFunctionKind::SetEnchantments { ref levels, add } => {
 +                        let levels = levels.iter().map(|(id, level)| {
 +                            let id = id.as_ref();
@@ -497,6 +494,7 @@ diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src
 +                        quote! { LootFunctionKind::SetEnchantments {
 +                            levels: std::borrow::Cow::Borrowed(&[#(#levels),*]), add: #add
 +                        } }
-                     }
++                    }
                  };
                  let condition = self.condition(&function.condition);
+                 let enchantment = function.enchantment.as_ref().map_or_else(|| quote! {None}, |name| quote! {Some(#name)});

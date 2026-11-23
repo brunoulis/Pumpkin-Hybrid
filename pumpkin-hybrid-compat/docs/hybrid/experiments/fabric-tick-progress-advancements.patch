@@ -1,33 +1,39 @@
 diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
 --- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
 +++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
-@@ -1,3 +1,4 @@
- use pumpkin_data::{
-+    advancement_data::AdvancementProgressCheck,
-     data_component_impl::CustomDataImpl,
-     item::Item,
-@@ -6,4 +7,5 @@
- };
+@@ -1,10 +1,12 @@
+ use std::sync::Arc;
+
++use pumpkin_data::advancement_data::AdvancementProgressCheck;
+ use pumpkin_data::data_component_impl::EquipmentSlot;
+ use pumpkin_data::data_component_impl::CustomDataImpl;
+ use pumpkin_data::item::Item;
+ use pumpkin_data::item_stack::ItemStack;
  use pumpkin_nbt::NbtCompound;
 +use pumpkin_util::identifier::Identifier;
- use serde_json::Value;
-
-@@ -1302,4 +1304,5 @@
+ use pumpkin_data::tag::{self, RegistryKey, Taggable, get_tag_values};
+ use pumpkin_util::math::boundingbox::BoundingBox;
+ use pumpkin_util::math::vector3::Vector3;
+@@ -1589,6 +1591,7 @@
+     },
      Impossible,
      Tick,
 +    TickWithAdvancementProgress(&'static [(Identifier, AdvancementProgressCheck)]),
      Custom {
          trigger: String,
-@@ -1700,4 +1703,5 @@
+         conditions: Value,
+@@ -2001,6 +2004,7 @@
+             AC::SpearMobs { count } => Self::SpearMobs { count },
              AC::Impossible => Self::Impossible,
              AC::Empty | AC::Tick => Self::Tick,
 +            AC::TickWithAdvancementProgress(checks) => Self::TickWithAdvancementProgress(checks),
              AC::Custom(raw) => Self::parse("", raw),
          }
+     }
 diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
 --- a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
 +++ b/crates/pumpkin-core/src/entity/player/advancement/trigger.rs
-@@ -1,14 +1,38 @@
+@@ -1,16 +1,40 @@
  use crate::entity::player::advancement::predicate::{self, CriterionConditions};
 -use crate::entity::player::advancement::{AdvancementAward, PlayerAdvancement};
 +use crate::entity::player::advancement::{
@@ -45,7 +51,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crat
  use std::sync::Arc;
 
  type CompletedAward = (Arc<Player>, &'static Advancement, AdvancementAward);
-+
+
 +fn matches_advancement_progress(
 +    progress: &AdvancementProgressMap,
 +    checks: &[(Identifier, AdvancementProgressCheck)],
@@ -67,9 +73,12 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crat
 +        }
 +    })
 +}
-
++
  fn matches_combat_entity(types: &[&str], actual: &str) -> bool {
-@@ -239,5 +263,7 @@
+     types.is_empty()
+         || types
+@@ -237,14 +261,16 @@
+         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
      ) {
          Self::finish_criterion_awards(
 -            self.collect_criterion_awards(trigger_type, predicate_matcher),
@@ -78,28 +87,35 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crat
 +            }),
          );
      }
-@@ -246,5 +272,5 @@
+
+     fn collect_criterion_awards(
          &self,
          trigger_type: &str,
 -        predicate_matcher: impl Fn(&CriterionConditions) -> bool,
 +        predicate_matcher: impl Fn(&CriterionConditions, &AdvancementProgressMap) -> bool,
      ) -> Vec<CompletedAward> {
          let Ok(mut adv) = self.advancements.try_lock() else {
-@@ -262,5 +288,5 @@
+             return Vec::new();
+@@ -260,7 +286,7 @@
+
          let mut matched = Vec::new();
          for listener in listeners {
 -            if predicate_matcher(&listener.conditions) {
 +            if predicate_matcher(&listener.conditions, &adv.progress) {
                  matched.push((listener.advancement, listener.criterion));
              }
-@@ -327,5 +353,5 @@
+         }
+@@ -325,7 +351,7 @@
+                 ));
              }
          }
 -        self.collect_criterion_awards("minecraft:inventory_changed", |cond| match cond {
 +        self.collect_criterion_awards("minecraft:inventory_changed", |cond, _| match cond {
              CriterionConditions::InventoryChanged(pred) => {
                  pred.matches(&items, slots_full, slots_empty, slots_occupied)
-@@ -1097,5 +1123,13 @@
+             }
+@@ -1095,7 +1121,15 @@
+             }
 
              AdvancementTrigger::Tick => {
 -                self.trigger_criterion_event("minecraft:tick", |_cond| true);
@@ -114,10 +130,12 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crat
 +                ));
              }
          }
+     }
 diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
 --- a/crates/pumpkin-data/src/advancement_data.rs
 +++ b/crates/pumpkin-data/src/advancement_data.rs
-@@ -231,4 +231,10 @@
+@@ -230,6 +230,12 @@
+     pub conditions: AdvancementCondition,
  }
 
 +#[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,7 +146,9 @@ diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/s
 +
  #[derive(Clone, Copy, Debug, PartialEq, Default)]
  pub enum AdvancementCondition {
-@@ -349,4 +355,5 @@
+     #[default]
+@@ -351,5 +357,6 @@
+     },
      Impossible,
      Tick,
 +    TickWithAdvancementProgress(&'static [(Identifier, AdvancementProgressCheck)]),

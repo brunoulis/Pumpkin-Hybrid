@@ -1,15 +1,19 @@
 diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
 --- a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
 +++ b/crates/pumpkin-core/src/entity/player/advancement/predicate.rs
-@@ -1,11 +1,19 @@
- use pumpkin_data::{
-+    data_component_impl::CustomDataImpl,
-     item::Item,
-+    item_stack::ItemStack,
-     tag::{RegistryKey, Taggable, get_tag_values},
- };
+@@ -1,7 +1,10 @@
+ use std::sync::Arc;
+
+ use pumpkin_data::data_component_impl::EquipmentSlot;
++use pumpkin_data::data_component_impl::CustomDataImpl;
+ use pumpkin_data::item::Item;
++use pumpkin_data::item_stack::ItemStack;
 +use pumpkin_nbt::NbtCompound;
- use serde_json::Value;
+ use pumpkin_data::tag::{self, RegistryKey, Taggable, get_tag_values};
+ use pumpkin_util::math::boundingbox::BoundingBox;
+ use pumpkin_util::math::vector3::Vector3;
+@@ -12,7 +15,12 @@
+ use crate::entity::player::Player;
 
  pub type ItemEnchantment<'a> = (&'a str, u32);
 -pub type InventoryItemSnapshot<'a> = (&'a str, u32, &'a [ItemEnchantment<'a>]);
@@ -22,7 +26,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/cr
 
  /// Checks if an expected identifier equals the actual identifier, ignoring "minecraft:" prefix.
  #[must_use]
-@@ -264,10 +272,11 @@
+@@ -271,10 +279,11 @@
  }
 
  /// Strongly-typed condition for `minecraft:inventory_changed`.
@@ -35,7 +39,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/cr
  }
 
  impl InventoryChangedPredicate {
-@@ -297,10 +306,18 @@
+@@ -304,10 +313,18 @@
              }
          }
 
@@ -58,7 +62,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/cr
              if !matched {
                  return false;
              }
-@@ -330,7 +347,11 @@
+@@ -337,7 +354,11 @@
              }
          }
 
@@ -71,7 +75,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/cr
      }
  }
 
-@@ -1289,7 +1310,11 @@
+@@ -1577,7 +1598,11 @@
      fn from(cond: pumpkin_data::advancement_data::AdvancementCondition) -> Self {
          use pumpkin_data::advancement_data::AdvancementCondition as AC;
          match cond {
@@ -84,7 +88,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/cr
                  let items =
                      ic.items
                          .iter()
-@@ -1338,7 +1363,11 @@
+@@ -1626,7 +1651,11 @@
                          },
                      ),
                  });
@@ -97,7 +101,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/cr
              }
              AC::RecipeUnlocked(r) => Self::RecipeUnlocked(RecipePredicate {
                  recipes: vec![r.to_string()],
-@@ -2276,7 +2305,7 @@
+@@ -2620,7 +2649,7 @@
                  {"items": "minecraft:crafting_table"}
              ]
          });
@@ -106,7 +110,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/predicate.rs b/cr
          assert!(matches_inventory_condition(&cond, &inv, 0, 35, 1));
 
          let empty_inv = [];
-@@ -2389,9 +2418,9 @@
+@@ -2733,9 +2762,9 @@
          );
          match &cond {
              CriterionConditions::InventoryChanged(pred) => {
@@ -134,7 +138,7 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crat
 
  #[derive(Debug, Clone)]
  pub enum AdvancementTrigger {
-@@ -175,49 +179,104 @@
+@@ -174,49 +178,104 @@
          trigger_type: &str,
          predicate_matcher: impl Fn(&CriterionConditions) -> bool,
      ) {
@@ -142,18 +146,14 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crat
 -            let Ok(mut adv) = self.advancements.try_lock() else {
 -                return;
 -            };
--
--            let Some(listeners) = adv.active_listeners.get(trigger_type) else {
--                return;
--            };
 +        Self::finish_criterion_awards(
 +            self.collect_criterion_awards(trigger_type, predicate_matcher),
 +        );
 +    }
 
--            if listeners.is_empty() {
+-            let Some(listeners) = adv.active_listeners.get(trigger_type) else {
 -                return;
--            }
+-            };
 +    fn collect_criterion_awards(
 +        &self,
 +        trigger_type: &str,
@@ -163,45 +163,47 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crat
 +            return Vec::new();
 +        };
 
+-            if listeners.is_empty() {
+-                return;
+-            }
++        let Some(listeners) = adv.active_listeners.get(trigger_type) else {
++            return Vec::new();
++        };
+
 -            let mut matched = Vec::new();
 -            for listener in listeners {
 -                if predicate_matcher(&listener.conditions) {
 -                    matched.push((listener.advancement, listener.criterion));
 -                }
 -            }
-+        let Some(listeners) = adv.active_listeners.get(trigger_type) else {
++        if listeners.is_empty() {
 +            return Vec::new();
-+        };
++        }
 
 -            if matched.is_empty() {
 -                return;
--            }
-+        if listeners.is_empty() {
-+            return Vec::new();
++        let mut matched = Vec::new();
++        for listener in listeners {
++            if predicate_matcher(&listener.conditions) {
++                matched.push((listener.advancement, listener.criterion));
+             }
 +        }
 
 -            let Some(player) = adv.player.upgrade() else {
 -                return;
 -            };
--
++        if matched.is_empty() {
++            return Vec::new();
++        }
+
 -            let mut awards = Vec::with_capacity(matched.len());
 -            for (advancement, criterion) in matched {
 -                let award = adv.award(advancement, criterion);
 -                if award.completed {
 -                    awards.push((player.clone(), advancement, award));
 -                }
-+        let mut matched = Vec::new();
-+        for listener in listeners {
-+            if predicate_matcher(&listener.conditions) {
-+                matched.push((listener.advancement, listener.criterion));
-             }
+-            }
 -            awards
-+        }
-+
-+        if matched.is_empty() {
-+            return Vec::new();
-+        }
-+
 +        let Some(player) = adv.player.upgrade() else {
 +            return Vec::new();
          };
@@ -268,10 +270,10 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crat
 +        })
 +    }
 +
-     /// Evaluates data-driven advancement triggers for the player.
-     #[expect(
-         clippy::too_many_lines,
-@@ -226,47 +285,7 @@
+     /// Evaluates `minecraft:effects_changed` against the player's current effects and source.
+     pub fn trigger_effects_changed(&self, source: Option<&dyn crate::entity::EntityBase>) {
+         let effects = self.get_active_effects();
+@@ -245,47 +304,7 @@
      pub fn trigger_advancement(&self, trigger: AdvancementTrigger) {
          match trigger {
              AdvancementTrigger::InventoryChanged => {
@@ -320,28 +322,6 @@ diff --git a/crates/pumpkin-core/src/entity/player/advancement/trigger.rs b/crat
              }
 
              AdvancementTrigger::Location => {
-diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
---- a/crates/pumpkin-core/src/world/loot/predicates.rs
-+++ b/crates/pumpkin-core/src/world/loot/predicates.rs
-@@ -410,6 +410,9 @@
-             matches_nbt_compound(expected_comp, actual_comp)
-         }
-         (NbtTag::List(expected_list), NbtTag::List(actual_list)) => {
-+            if expected_list.is_empty() {
-+                return actual_list.is_empty();
-+            }
-             for expected_val in expected_list {
-                 if !actual_list
-                     .iter()
-@@ -424,7 +427,7 @@
-     }
- }
-
--pub(super) fn matches_nbt_compound(expected: &NbtCompound, actual: &NbtCompound) -> bool {
-+pub(crate) fn matches_nbt_compound(expected: &NbtCompound, actual: &NbtCompound) -> bool {
-     for (key, expected_val) in &expected.child_tags {
-         if let Some(actual_val) = actual.child_tags.get(key) {
-             if !matches_nbt(expected_val, actual_val) {
 diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
 --- a/crates/pumpkin-core/src/world/loot.rs
 +++ b/crates/pumpkin-core/src/world/loot.rs
@@ -353,6 +333,28 @@ diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/wor
 
  #[derive(Default, Clone)]
  pub struct LootContextParameters<'a> {
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -416,6 +416,9 @@
+             matches_nbt_compound(expected_comp, actual_comp)
+         }
+         (NbtTag::List(expected_list), NbtTag::List(actual_list)) => {
++            if expected_list.is_empty() {
++                return actual_list.is_empty();
++            }
+             for expected_val in expected_list {
+                 if !actual_list
+                     .iter()
+@@ -430,7 +433,7 @@
+     }
+ }
+
+-pub(super) fn matches_nbt_compound(expected: &NbtCompound, actual: &NbtCompound) -> bool {
++pub(crate) fn matches_nbt_compound(expected: &NbtCompound, actual: &NbtCompound) -> bool {
+     for (key, expected_val) in &expected.child_tags {
+         if let Some(actual_val) = actual.child_tags.get(key) {
+             if !matches_nbt(expected_val, actual_val) {
 diff --git a/crates/pumpkin-data/src/advancement_data.rs b/crates/pumpkin-data/src/advancement_data.rs
 --- a/crates/pumpkin-data/src/advancement_data.rs
 +++ b/crates/pumpkin-data/src/advancement_data.rs
