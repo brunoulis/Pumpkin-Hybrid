@@ -449,6 +449,46 @@ fn location_effects(
     Ok((entity.leak(), attributes.leak()))
 }
 
+/// `tick`: entity effects run every tick while their requirements hold.
+fn tick_effects(
+    entries: Option<&Vec<Value>>,
+) -> Result<&'static [ConditionalEffect<pumpkin_data::enchantment::EnchantmentEntityEffect>]> {
+    let effects = entries
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            Ok(ConditionalEffect {
+                effect: entity_effect(&entry["effect"])?,
+                requirements: None,
+                dynamic_requirements: requirements(entry)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(effects.leak())
+}
+
+/// `damage_immunity`: the effect is a unit, only the requirements decide.
+fn immunity_effects(entries: Option<&Vec<Value>>) -> Result<&'static [ConditionalEffect<()>]> {
+    let effects = entries
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            if entry["effect"]
+                .as_object()
+                .is_none_or(|effect| !effect.is_empty())
+            {
+                return Err("damage_immunity requiere un effect vacío".into());
+            }
+            Ok(ConditionalEffect {
+                effect: (),
+                requirements: None,
+                dynamic_requirements: requirements(entry)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(effects.leak())
+}
+
 fn attribute_effects(
     entries: Option<&Vec<Value>>,
 ) -> Result<&'static [EnchantmentAttributeEffect]> {
@@ -528,6 +568,8 @@ fn definition(
             post_attack: post_attack_effects(source.effects.get("minecraft:post_attack"))?,
             location_changed,
             location_attributes,
+            tick: tick_effects(source.effects.get("minecraft:tick"))?,
+            damage_immunity: immunity_effects(source.effects.get("minecraft:damage_immunity"))?,
             ..EnchantmentEffects::EMPTY
         },
     })

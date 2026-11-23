@@ -1,0 +1,672 @@
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -699,6 +699,104 @@ impl LivingEntity {
+         }
+     }
+
++    /// Whether an installed datapack enchantment has these effects, so entities skip the
++    /// equipment scan otherwise (the list is empty on a vanilla server).
++    fn datapack_enchantments_with(
++        effects: fn(&pumpkin_data::enchantment::EnchantmentEffects) -> bool,
++    ) -> bool {
++        pumpkin_data::Enchantment::dynamic_entries()
++            .iter()
++            .any(|enchantment| effects(&enchantment.effects))
++    }
++
++    /// Vanilla `EnchantmentHelper.tickEffects`: the tick effects of the equipped enchantments
++    /// whose requirements hold for the entity.
++    pub(crate) fn run_datapack_tick_effects(&self, caller: &dyn EntityBase) {
++        use crate::enchantment::{EnchantmentHelper, effects::EnchantmentEntityEffectExt};
++        if !Self::datapack_enchantments_with(|effects| !effects.tick.is_empty()) {
++            return;
++        }
++        let world = self.entity.world.load_full();
++        let position = self.entity.pos.load();
++        for (slot, stack) in EnchantmentHelper::equipped_stacks(self, caller.get_player()) {
++            EnchantmentHelper::run_iteration_on_item(&stack, |enchantment, level| {
++                if !enchantment
++                    .slots
++                    .iter()
++                    .any(|group| attribute_modifier_slot_matches(group, &slot))
++                {
++                    return;
++                }
++                let params = crate::world::loot::LootContextParameters {
++                    world: Some(&world),
++                    this_entity: Some(caller),
++                    position: Some(position),
++                    ..Default::default()
++                };
++                for effect in enchantment.effects.tick {
++                    if EnchantmentHelper::requirements_match(
++                        effect.requirements,
++                        effect.dynamic_requirements,
++                        &params,
++                        level,
++                    ) {
++                        effect
++                            .effect
++                            .apply(&world, level, None, Some(&self.entity), position);
++                    }
++                }
++            });
++        }
++    }
++
++    /// Vanilla `EnchantmentHelper.isImmuneToDamage`: an equipped enchantment's damage immunity
++    /// whose requirements hold in the damage context.
++    pub(crate) fn is_immune_by_enchantment(
++        &self,
++        caller: &dyn EntityBase,
++        damage_type: DamageType,
++        position: Option<Vector3<f64>>,
++        source: Option<&dyn EntityBase>,
++        cause: Option<&dyn EntityBase>,
++    ) -> bool {
++        use crate::enchantment::EnchantmentHelper;
++        if !Self::datapack_enchantments_with(|effects| !effects.damage_immunity.is_empty()) {
++            return false;
++        }
++        let world = self.entity.world.load_full();
++        let params = crate::world::loot::LootContextParameters {
++            world: Some(&world),
++            this_entity: Some(caller),
++            killer_entity: cause,
++            direct_killer_entity: source,
++            position: position.or_else(|| Some(self.entity.pos.load())),
++            damage_type: Some(damage_type),
++            ..Default::default()
++        };
++        let mut immune = false;
++        for (slot, stack) in EnchantmentHelper::equipped_stacks(self, caller.get_player()) {
++            EnchantmentHelper::run_iteration_on_item(&stack, |enchantment, level| {
++                if immune
++                    || !enchantment
++                        .slots
++                        .iter()
++                        .any(|group| attribute_modifier_slot_matches(group, &slot))
++                {
++                    return;
++                }
++                immune = enchantment.effects.damage_immunity.iter().any(|effect| {
++                    EnchantmentHelper::requirements_match(
++                        effect.requirements,
++                        effect.dynamic_requirements,
++                        &params,
++                        level,
++                    )
++                });
++            });
++        }
++        immune
++    }
++
+     /// Triggers location-based enchantment effects (e.g. Frost Walker) when the entity's block position changes.
+     pub fn on_changed_block(&self, caller: &dyn EntityBase, _pos: BlockPos) {
+         let pos_f64 = self.entity.pos.load();
+@@ -4188,7 +4286,9 @@ impl LivingEntity {
+         let mut amount = amount;
+
+         // Check invulnerability before applying damage
+-        if self.entity.is_invulnerable_to(&damage_type, cause) {
++        if self.entity.is_invulnerable_to(&damage_type, cause)
++            || self.is_immune_by_enchantment(caller, damage_type, position, source, cause)
++        {
+             return false;
+         }
+
+@@ -4681,6 +4781,7 @@ impl EntityBase for LivingEntity {
+
+         let pre_tick_pos = self.entity.last_pos.load();
+         self.entity.tick(caller, server);
++        self.run_datapack_tick_effects(caller);
+         self.tick_last_hurt_by_mob();
+         if let Some(mob) = caller.get_mob() {
+             mob.tick_ambient_sound();
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1164,6 +1164,25 @@ fn install_test_enchantments() {
+             requirements: None,
+             dynamic_requirements: Some(Box::leak(Box::new(undead))),
+         }]));
++        let fire = pumpkin_util::loot_table::parser::parse_condition(&serde_json::json!({
++            "type": "minecraft:damage_source_properties",
++            "predicate": {"tags": [{"id": "minecraft:is_fire", "expected": true}]}
++        }))
++        .unwrap();
++        let damage_immunity: &'static [ConditionalEffect<()>] =
++            Box::leak(Box::new([ConditionalEffect {
++                effect: (),
++                requirements: None,
++                dynamic_requirements: Some(Box::leak(Box::new(fire))),
++            }]));
++        let tick: &'static [ConditionalEffect<EnchantmentEntityEffect>] =
++            Box::leak(Box::new([ConditionalEffect {
++                effect: EnchantmentEntityEffect::Ignite {
++                    duration: LevelBasedValue::Constant(1.0),
++                },
++                requirements: None,
++                dynamic_requirements: None,
++            }]));
+         let enchantment = |name: &'static str, effects: EnchantmentEffects| Enchantment {
+             id: 0,
+             name,
+@@ -1194,6 +1213,20 @@ fn install_test_enchantments() {
+                     ..EnchantmentEffects::EMPTY
+                 },
+             ),
++            enchantment(
++                "example:ward",
++                EnchantmentEffects {
++                    damage_immunity,
++                    ..EnchantmentEffects::EMPTY
++                },
++            ),
++            enchantment(
++                "example:glow",
++                EnchantmentEffects {
++                    tick,
++                    ..EnchantmentEffects::EMPTY
++                },
++            ),
+             enchantment(
+                 "example:stride",
+                 EnchantmentEffects {
+@@ -1282,3 +1315,52 @@ async fn datapack_location_attributes_follow_their_requirements() {
+     let (pig, _) = step(&EntityType::PIG);
+     assert!((pig - base).abs() < 1.0e-6, "{pig}");
+ }
++
++#[tokio::test]
++async fn datapack_tick_and_damage_immunity_effects_apply() {
++    use crate::entity::living::LivingEntity;
++    use pumpkin_data::Enchantment;
++    use pumpkin_data::damage::DamageType;
++    use pumpkin_data::data_component_impl::EquipmentSlot;
++    install_test_enchantments();
++    let folder = tempfile::tempdir().unwrap();
++    let world = world(&folder);
++    let wearing = |name: &str| {
++        let living = LivingEntity::new(Entity::new(
++            world.clone(),
++            Vector3::default(),
++            &EntityType::ZOMBIE,
++        ));
++        let mut boots = ItemStack::new(1, &Item::IRON_BOOTS);
++        boots.enchant(Enchantment::from_name(name).unwrap(), 1);
++        living
++            .entity_equipment
++            .lock()
++            .unwrap()
++            .put(&EquipmentSlot::FEET, boots);
++        living
++    };
++    // Ward blocks fire-tagged damage only.
++    let warded = wearing("example:ward");
++    let immune = |living: &LivingEntity, damage| {
++        living.is_immune_by_enchantment(living, damage, None, None, None)
++    };
++    assert!(immune(&warded, DamageType::IN_FIRE));
++    assert!(!immune(&warded, DamageType::GENERIC));
++    let plain = LivingEntity::new(Entity::new(
++        world.clone(),
++        Vector3::default(),
++        &EntityType::ZOMBIE,
++    ));
++    assert!(!immune(&plain, DamageType::IN_FIRE));
++    // Glow sets its wearer on fire for one second each tick.
++    let glowing = wearing("example:glow");
++    glowing.run_datapack_tick_effects(&glowing);
++    assert_eq!(
++        glowing
++            .entity
++            .fire_ticks
++            .load(std::sync::atomic::Ordering::Relaxed),
++        20
++    );
++}
+diff --git a/crates/pumpkin-data/src/generated/enchantment.rs b/crates/pumpkin-data/src/generated/enchantment.rs
+--- a/crates/pumpkin-data/src/generated/enchantment.rs
++++ b/crates/pumpkin-data/src/generated/enchantment.rs
+@@ -488,6 +488,10 @@ pub struct EnchantmentEffects {
+     pub attributes: &'static [EnchantmentAttributeEffect],
+     #[doc = r" `location_changed` attribute effects, active while their requirements hold."]
+     pub location_attributes: &'static [ConditionalEffect<EnchantmentAttributeEffect>],
++    #[doc = r" Entity effects run every tick (no vanilla enchantment has any)."]
++    pub tick: &'static [ConditionalEffect<EnchantmentEntityEffect>],
++    #[doc = r" Damage the holder is immune to while the requirements hold (none in vanilla)."]
++    pub damage_immunity: &'static [ConditionalEffect<()>],
+ }
+ #[doc = r" Vanilla `EnchantmentAttributeEffect`: a modifier per equipment slot, its id suffixed"]
+ #[doc = r" with `/<slot>`."]
+@@ -530,6 +534,8 @@ impl EnchantmentEffects {
+         prevent_equipment_drop: false,
+         attributes: &[],
+         location_attributes: &[],
++        tick: &[],
++        damage_immunity: &[],
+     };
+ }
+ pub struct Enchantment {
+@@ -702,6 +708,8 @@ impl Enchantment {
+                 operation: crate::data_component_impl::Operation::AddMultipliedTotal,
+             }],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const BANE_OF_ARTHROPODS: Self = Self {
+@@ -783,6 +791,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const BINDING_CURSE: Self = Self {
+@@ -833,6 +843,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const BLAST_PROTECTION: Self = Self {
+@@ -898,6 +910,8 @@ impl Enchantment {
+                 operation: crate::data_component_impl::Operation::AddValue,
+             }],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const BREACH: Self = Self {
+@@ -955,6 +969,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const CHANNELING: Self = Self {
+@@ -1044,6 +1060,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const DENSITY: Self = Self {
+@@ -1101,6 +1119,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const DEPTH_STRIDER: Self = Self {
+@@ -1159,6 +1179,8 @@ impl Enchantment {
+                 operation: crate::data_component_impl::Operation::AddValue,
+             }],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const EFFICIENCY: Self = Self {
+@@ -1214,6 +1236,8 @@ impl Enchantment {
+                 operation: crate::data_component_impl::Operation::AddValue,
+             }],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const FEATHER_FALLING: Self = Self {
+@@ -1271,6 +1295,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const FIRE_ASPECT: Self = Self {
+@@ -1332,6 +1358,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const FIRE_PROTECTION: Self = Self {
+@@ -1397,6 +1425,8 @@ impl Enchantment {
+                 operation: crate::data_component_impl::Operation::AddMultipliedBase,
+             }],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const FLAME: Self = Self {
+@@ -1453,6 +1483,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const FORTUNE: Self = Self {
+@@ -1503,6 +1535,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const FROST_WALKER: Self = Self {
+@@ -1587,6 +1621,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const IMPALING: Self = Self {
+@@ -1647,6 +1683,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const INFINITY: Self = Self {
+@@ -1701,6 +1739,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const KNOCKBACK: Self = Self {
+@@ -1758,6 +1798,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const LOOTING: Self = Self {
+@@ -1820,6 +1862,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const LOYALTY: Self = Self {
+@@ -1877,6 +1921,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const LUCK_OF_THE_SEA: Self = Self {
+@@ -1934,6 +1980,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const LUNGE: Self = Self {
+@@ -1984,6 +2032,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const LURE: Self = Self {
+@@ -2041,6 +2091,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const MENDING: Self = Self {
+@@ -2095,6 +2147,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const MULTISHOT: Self = Self {
+@@ -2159,6 +2213,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const PIERCING: Self = Self {
+@@ -2216,6 +2272,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const POWER: Self = Self {
+@@ -2276,6 +2334,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const PROJECTILE_PROTECTION: Self = Self {
+@@ -2333,6 +2393,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const PROTECTION: Self = Self {
+@@ -2390,6 +2452,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const PUNCH: Self = Self {
+@@ -2447,6 +2511,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const QUICK_CHARGE: Self = Self {
+@@ -2503,6 +2569,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const RESPIRATION: Self = Self {
+@@ -2561,6 +2629,8 @@ impl Enchantment {
+                 operation: crate::data_component_impl::Operation::AddValue,
+             }],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const RIPTIDE: Self = Self {
+@@ -2616,6 +2686,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const SHARPNESS: Self = Self {
+@@ -2673,6 +2745,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const SILK_TOUCH: Self = Self {
+@@ -2727,6 +2801,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const SMITE: Self = Self {
+@@ -2787,6 +2863,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const SOUL_SPEED: Self = Self {
+@@ -2853,6 +2931,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const SWEEPING_EDGE: Self = Self {
+@@ -2917,6 +2997,8 @@ impl Enchantment {
+                 operation: crate::data_component_impl::Operation::AddValue,
+             }],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const SWIFT_SNEAK: Self = Self {
+@@ -2975,6 +3057,8 @@ impl Enchantment {
+                 operation: crate::data_component_impl::Operation::AddValue,
+             }],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const THORNS: Self = Self {
+@@ -3043,6 +3127,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const UNBREAKING: Self = Self {
+@@ -3122,6 +3208,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const VANISHING_CURSE: Self = Self {
+@@ -3172,6 +3260,8 @@ impl Enchantment {
+             prevent_equipment_drop: true,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub const WIND_BURST: Self = Self {
+@@ -3251,6 +3341,8 @@ impl Enchantment {
+             prevent_equipment_drop: false,
+             attributes: &[],
+             location_attributes: &[],
++            tick: &[],
++            damage_immunity: &[],
+         },
+     };
+     pub fn from_name(name: &str) -> Option<&'static Self> {
+diff --git a/tools/pumpkin-codegen/src/enchantments.rs b/tools/pumpkin-codegen/src/enchantments.rs
+--- a/tools/pumpkin-codegen/src/enchantments.rs
++++ b/tools/pumpkin-codegen/src/enchantments.rs
+@@ -1254,6 +1254,8 @@ pub fn build() -> TokenStream {
+                 prevent_equipment_drop: #prevent_equipment_drop,
+                 attributes: #attributes,
+                 location_attributes: &[],
++                tick: &[],
++                damage_immunity: &[],
+             }
+         };
+
+@@ -1726,6 +1728,10 @@ pub fn build() -> TokenStream {
+             // shortcut: generated (vanilla) data leaves this empty; Soul Speed's requirements use
+             // conditions the loot parser does not read yet.
+             pub location_attributes: &'static [ConditionalEffect<EnchantmentAttributeEffect>],
++            /// Entity effects run every tick (no vanilla enchantment has any).
++            pub tick: &'static [ConditionalEffect<EnchantmentEntityEffect>],
++            /// Damage the holder is immune to while the requirements hold (none in vanilla).
++            pub damage_immunity: &'static [ConditionalEffect<()>],
+         }
+
+         /// Vanilla `EnchantmentAttributeEffect`: a modifier per equipment slot, its id suffixed
+@@ -1771,6 +1777,8 @@ pub fn build() -> TokenStream {
+                 prevent_equipment_drop: false,
+                 attributes: &[],
+                 location_attributes: &[],
++                tick: &[],
++                damage_immunity: &[],
+             };
+         }
+

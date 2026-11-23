@@ -9,7 +9,10 @@ use crate::Result;
 const SUPPORTED_EFFECTS: &[&str] = &[
     "minecraft:attributes",
     "minecraft:damage",
+    "minecraft:damage_immunity",
+    "minecraft:location_changed",
     "minecraft:post_attack",
+    "minecraft:tick",
 ];
 
 const SLOTS: &[&str] = &[
@@ -182,9 +185,9 @@ mod tests {
             r#""minecraft:attributes":[{"id":"nova:reach","attribute":"minecraft:entity_interaction_range","amount":0.5,"operation":"add_value"}],"minecraft:damage":[{"effect""#,
         );
         assert!(FabricEnchantment::parse("nova_structures", attributes.as_bytes()).is_ok());
-        let tick = String::from_utf8_lossy(json).replace("minecraft:damage", "minecraft:tick");
+        let tick = String::from_utf8_lossy(json).replace("minecraft:damage", "minecraft:hit_block");
         let error = FabricEnchantment::parse("nova_structures", tick.as_bytes()).unwrap_err();
-        assert!(error.to_string().contains("minecraft:tick"), "{error}");
+        assert!(error.to_string().contains("minecraft:hit_block"), "{error}");
         let bad_weight = String::from_utf8_lossy(json).replace("\"weight\":2", "\"weight\":0");
         assert!(FabricEnchantment::parse("nova_structures", bad_weight.as_bytes()).is_err());
     }
