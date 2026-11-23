@@ -1,0 +1,279 @@
+diff --git a/crates/pumpkin-core/src/enchantment/helper.rs b/crates/pumpkin-core/src/enchantment/helper.rs
+--- a/crates/pumpkin-core/src/enchantment/helper.rs
++++ b/crates/pumpkin-core/src/enchantment/helper.rs
+@@ -761,6 +761,10 @@ impl EnchantmentHelper {
+     ) {
+         let world = entity.world.load_full();
+         Self::run_iteration_on_item(item, |enchantment, level| {
++            // Datapack enchantments run with their requirements in `run_datapack_location_effects`.
++            if !pumpkin_data::Enchantment::ALL.contains(&enchantment) {
++                return;
++            }
+             for conditional_effect in enchantment.effects.location_changed {
+                 conditional_effect
+                     .effect
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -163,6 +163,11 @@ pub struct LivingEntity {
+     /// Modifier ids applied from the current item in each equipment slot.
+     /// Used to remove them on unequip without the previous stack.
+     equipment_attribute_modifier_ids: std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
++    /// Datapack location effects active after the last block change, keyed by slot,
++    /// enchantment, effect list (0 entity, 1 attribute) and index, like vanilla's
++    /// `activeLocationDependentEnchantments`.
++    active_location_effects:
++        std::sync::Mutex<rustc_hash::FxHashSet<(EquipmentSlot, &'static str, u8, usize)>>,
+ }
+
+ #[derive(Clone)]
+@@ -532,6 +537,7 @@ impl LivingEntity {
+             auto_spin_attack_dmg: AtomicCell::new(0.0),
+             auto_spin_attack_item_stack: std::sync::Mutex::new(None),
+             equipment_attribute_modifier_ids: std::sync::Mutex::new(FxHashMap::default()),
++            active_location_effects: std::sync::Mutex::new(rustc_hash::FxHashSet::default()),
+         }
+     }
+
+@@ -624,6 +630,13 @@ impl LivingEntity {
+         let owner = caller.get_player();
+         let world = self.entity.world.load_full();
+         let mut touched = Vec::new();
++        let previous = std::mem::take(
++            &mut *self
++                .active_location_effects
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner),
++        );
++        let mut current = rustc_hash::FxHashSet::default();
+         for (slot, stack) in EnchantmentHelper::equipped_stacks(self, owner) {
+             EnchantmentHelper::run_iteration_on_item(&stack, |enchantment, level| {
+                 if pumpkin_data::Enchantment::ALL.contains(&enchantment)
+@@ -640,21 +653,34 @@ impl LivingEntity {
+                     position: Some(position),
+                     ..Default::default()
+                 };
+-                for effect in enchantment.effects.location_changed {
++                for (index, effect) in enchantment.effects.location_changed.iter().enumerate() {
++                    let key = (slot.clone(), enchantment.name, 0, index);
++                    let params = crate::world::loot::LootContextParameters {
++                        enchantment_active: Some(previous.contains(&key)),
++                        ..params.clone()
++                    };
+                     if EnchantmentHelper::requirements_match(
+                         effect.requirements,
+                         effect.dynamic_requirements,
+                         &params,
+                         level,
+                     ) {
++                        current.insert(key);
+                         effect
+                             .effect
+                             .apply(&world, level, None, Some(&self.entity), position);
+                     }
+                 }
+-                for conditional in enchantment.effects.location_attributes {
++                for (index, conditional) in
++                    enchantment.effects.location_attributes.iter().enumerate()
++                {
+                     let effect = &conditional.effect;
+                     let id = format!("{}/{}", effect.id, equipment_slot_name(&slot));
++                    let key = (slot.clone(), enchantment.name, 1, index);
++                    let params = crate::world::loot::LootContextParameters {
++                        enchantment_active: Some(previous.contains(&key)),
++                        ..params.clone()
++                    };
+                     let active = EnchantmentHelper::requirements_match(
+                         conditional.requirements,
+                         conditional.dynamic_requirements,
+@@ -679,6 +705,7 @@ impl LivingEntity {
+                         }
+                     });
+                     if active {
++                        current.insert(key);
+                         // Recorded with the slot's modifiers so unequipping removes it.
+                         let mut recorded = self
+                             .equipment_attribute_modifier_ids
+@@ -694,6 +721,10 @@ impl LivingEntity {
+                 }
+             });
+         }
++        *self
++            .active_location_effects
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner) = current;
+         if !touched.is_empty() {
+             crate::entity::attributes::send_attribute_updates_for_living(self, touched);
+         }
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1183,6 +1183,18 @@ fn install_test_enchantments() {
+                 requirements: None,
+                 dynamic_requirements: None,
+             }]));
++        let inactive = pumpkin_util::loot_table::parser::parse_condition(&serde_json::json!({
++            "type": "minecraft:enchantment_active_check", "active": false
++        }))
++        .unwrap();
++        let location_changed: &'static [ConditionalEffect<EnchantmentEntityEffect>] =
++            Box::leak(Box::new([ConditionalEffect {
++                effect: EnchantmentEntityEffect::Ignite {
++                    duration: LevelBasedValue::Constant(1.0),
++                },
++                requirements: None,
++                dynamic_requirements: Some(Box::leak(Box::new(inactive))),
++            }]));
+         let enchantment = |name: &'static str, effects: EnchantmentEffects| Enchantment {
+             id: 0,
+             name,
+@@ -1227,6 +1239,13 @@ fn install_test_enchantments() {
+                     ..EnchantmentEffects::EMPTY
+                 },
+             ),
++            enchantment(
++                "example:spark",
++                EnchantmentEffects {
++                    location_changed,
++                    ..EnchantmentEffects::EMPTY
++                },
++            ),
+             enchantment(
+                 "example:stride",
+                 EnchantmentEffects {
+@@ -1316,6 +1335,42 @@ async fn datapack_location_attributes_follow_their_requirements() {
+     assert!((pig - base).abs() < 1.0e-6, "{pig}");
+ }
+
++#[tokio::test]
++async fn datapack_enchantment_active_check_alternates_like_vanilla() {
++    use crate::entity::living::LivingEntity;
++    use pumpkin_data::Enchantment;
++    use pumpkin_data::data_component_impl::EquipmentSlot;
++    install_test_enchantments();
++    let folder = tempfile::tempdir().unwrap();
++    let world = world(&folder);
++    let mut boots = ItemStack::new(1, &Item::IRON_BOOTS);
++    boots.enchant(Enchantment::from_name("example:spark").unwrap(), 1);
++    let living = LivingEntity::new(Entity::new(
++        world.clone(),
++        Vector3::default(),
++        &EntityType::ZOMBIE,
++    ));
++    living
++        .entity_equipment
++        .lock()
++        .unwrap()
++        .put(&EquipmentSlot::FEET, boots);
++    // `active: false` holds when the effect was not active, so it fires every other change.
++    let fired = || {
++        living
++            .entity
++            .fire_ticks
++            .store(-1, std::sync::atomic::Ordering::Relaxed);
++        living.on_changed_block(&living, pumpkin_util::math::position::BlockPos::ZERO);
++        living
++            .entity
++            .fire_ticks
++            .load(std::sync::atomic::Ordering::Relaxed)
++            > 0
++    };
++    assert_eq!([fired(), fired(), fired()], [true, false, true]);
++}
++
+ #[tokio::test]
+ async fn datapack_tick_and_damage_immunity_effects_apply() {
+     use crate::entity::living::LivingEntity;
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -41,6 +41,8 @@ pub struct LootContextParameters<'a> {
+     pub is_on_fire: Option<bool>,
+     pub direct_attacker_weapon: Option<ItemStack>,
+     pub enchantment_level: Option<i32>,
++    /// Whether a location-based enchantment effect was active before this block change.
++    pub enchantment_active: Option<bool>,
+ }
+
+ fn enchantment_level_chance(
+@@ -183,6 +185,9 @@ fn check_dynamic_condition(
+         DynamicLootCondition::SilkTouchOrShears => has_silk_touch || has_shears,
+         DynamicLootCondition::NoSilkTouchOrShears => !has_silk_touch && !has_shears,
+         DynamicLootCondition::KilledByPlayer => params.killed_by_player.unwrap_or(false),
++        DynamicLootCondition::EnchantmentActiveCheck { active } => {
++            params.enchantment_active == Some(*active)
++        }
+         DynamicLootCondition::SurvivesExplosion => params
+             .explosion_radius
+             .is_none_or(|radius| radius <= 1.0 || rng.next_f32() <= 1.0 / radius),
+@@ -290,6 +295,9 @@ fn check_condition(
+         LootCondition::SilkTouchOrShears => has_silk_touch || has_shears,
+         LootCondition::NoSilkTouchOrShears => !has_silk_touch && !has_shears,
+         LootCondition::KilledByPlayer => params.killed_by_player.unwrap_or(false),
++        LootCondition::EnchantmentActiveCheck { active } => {
++            params.enchantment_active == Some(active)
++        }
+         LootCondition::SurvivesExplosion => params
+             .explosion_radius
+             .is_none_or(|radius| radius <= 1.0 || rng.next_f32() <= 1.0 / radius),
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -370,6 +370,9 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+         Some(match kind(value) {
+             "survives_explosion" => Condition::SurvivesExplosion,
+             "killed_by_player" => Condition::KilledByPlayer,
++            "enchantment_active_check" => Condition::EnchantmentActiveCheck {
++                active: value.get("active")?.as_bool()?,
++            },
+             "random_chance" => match value.get("chance") {
+                 Some(chance)
+                     if kind(chance) == "enchantment_level"
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -15,6 +15,10 @@ pub enum LootCondition {
+     NoSilkTouchOrShears,
+     SurvivesExplosion,
+     KilledByPlayer,
++    /// Vanilla `enchantment_active_check`: whether the location effect was already active.
++    EnchantmentActiveCheck {
++        active: bool,
++    },
+     RandomChance {
+         chance: f32,
+     },
+@@ -242,6 +246,10 @@ pub enum DynamicLootCondition {
+     NoSilkTouchOrShears,
+     SurvivesExplosion,
+     KilledByPlayer,
++    /// Vanilla `enchantment_active_check`: whether the location effect was already active.
++    EnchantmentActiveCheck {
++        active: bool,
++    },
+     RandomChance {
+         chance: f32,
+     },
+@@ -314,6 +322,9 @@ impl From<LootCondition> for DynamicLootCondition {
+             LootCondition::NoSilkTouchOrShears => Self::NoSilkTouchOrShears,
+             LootCondition::SurvivesExplosion => Self::SurvivesExplosion,
+             LootCondition::KilledByPlayer => Self::KilledByPlayer,
++            LootCondition::EnchantmentActiveCheck { active } => {
++                Self::EnchantmentActiveCheck { active }
++            }
+             LootCondition::RandomChance { chance } => Self::RandomChance { chance },
+             LootCondition::RandomChanceWithEnchantmentLevel {
+                 base,
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -119,6 +119,9 @@ impl Generator {
+             }
+             DynamicLootCondition::SurvivesExplosion => quote! { LootCondition::SurvivesExplosion },
+             DynamicLootCondition::KilledByPlayer => quote! { LootCondition::KilledByPlayer },
++            DynamicLootCondition::EnchantmentActiveCheck { active } => {
++                quote! { LootCondition::EnchantmentActiveCheck { active: #active } }
++            }
+             DynamicLootCondition::RandomChance { chance } => {
+                 quote! { LootCondition::RandomChance { chance: #chance } }
+             }
