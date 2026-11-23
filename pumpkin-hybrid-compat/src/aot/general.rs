@@ -252,6 +252,8 @@ struct Plain {
     implements: HashMap<String, BTreeSet<String>>,
     /// `LambdaMetafactory` call sites by class and bootstrap index.
     lambdas: HashMap<(String, u16), Lambda>,
+    /// The JAR's interfaces whose default and private methods compile.
+    defaults: BTreeSet<String>,
     /// `StringConcatFactory` call sites by class and bootstrap index.
     concats: HashMap<(String, u16), Vec<strings::Piece>>,
 }
@@ -281,10 +283,23 @@ impl Plain {
     }
 
     /// The method Java selects on an object of `class`, if a plain class declares it.
+    /// The class chain first; then, as Java, the default method of the class's interfaces,
+    /// left out when several interfaces declare one.
     fn resolve(&self, class: &str, name: &str, descriptor: &str) -> Option<Key> {
+        let key = |owner: &str| (owner.to_owned(), name.to_owned(), descriptor.to_owned());
         self.chain(class)
-            .map(|owner| (owner.to_owned(), name.to_owned(), descriptor.to_owned()))
-            .find(|key| self.methods.contains(key))
+            .map(key)
+            .find(|found| self.methods.contains(found))
+            .or_else(|| {
+                let mut defaults = self
+                    .implements
+                    .get(class)?
+                    .iter()
+                    .map(|interface| key(interface))
+                    .filter(|found| self.methods.contains(found));
+                let first = defaults.next()?;
+                defaults.next().is_none().then_some(first)
+            })
     }
 
     fn is_reference(&self, name: &str) -> bool {
@@ -599,6 +614,33 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             .filter(|class| class.access_flags.contains(ClassAccessFlags::INTERFACE))
             .map(|class| class.this_class.to_string()),
     );
+    // Default and private methods of the JAR's interfaces. An interface with a `<clinit>`
+    // would be initialized by its defaults' first use, so it stays out.
+    for class in parsed.iter().filter(|class| {
+        class.access_flags.contains(ClassAccessFlags::INTERFACE)
+            && !class.methods.iter().any(|method| method.name == "<clinit>")
+    }) {
+        let name = class.this_class.to_string();
+        plain.defaults.insert(name.clone());
+        for method in &class.methods {
+            if method.name.starts_with('<')
+                || method
+                    .access_flags
+                    .intersects(MethodAccessFlags::STATIC | MethodAccessFlags::ABSTRACT)
+            {
+                continue;
+            }
+            let key = (
+                name.clone(),
+                method.name.to_string(),
+                method.descriptor.to_string(),
+            );
+            if method.access_flags.contains(MethodAccessFlags::PRIVATE) {
+                plain.private.insert(key.clone());
+            }
+            plain.methods.insert(key);
+        }
+    }
     let sites = lambda_sites(parsed);
     plain
         .interfaces
@@ -643,6 +685,19 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
         },
     );
     plain.concats = strings::concat_sites(parsed);
+    // `StringBuilder`: its `char[]` is a reference field, so no static field may hold one.
+    plain.ids.insert(
+        strings::STRING_BUILDER.to_owned(),
+        plain.ids.len() as i64 + 1,
+    );
+    plain.classes.insert(
+        strings::STRING_BUILDER.to_owned(),
+        Layout {
+            size: strings::BUILDER_BYTES,
+            fields: HashMap::from([("value".to_owned(), (Kind::Ref, Narrow::None, OBJECT_HEADER))]),
+        },
+    );
+    plain.concrete.insert(strings::STRING_BUILDER.to_owned());
     // Layouts, superclasses first: inherited fields keep their offsets after the header.
     let mut done: BTreeSet<String> = BTreeSet::new();
     while done.len() < names.len() {
@@ -1137,6 +1192,21 @@ fn step(
             }
         }
         Opcode::Invokespecial(member) if is_object_init(member) => pop(stack, Ref)?,
+        Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
+            if strings::builder_call(member, matches!(opcode, Opcode::Invokespecial(_)))
+                .is_some() =>
+        {
+            let call = strings::builder_call(member, matches!(opcode, Opcode::Invokespecial(_)))
+                .expect("llamada");
+            let (arguments, returned) = call.signature();
+            for &kind in arguments.iter().rev() {
+                pop(stack, kind)?;
+            }
+            pop(stack, Ref)?;
+            if returned != Kind::Void {
+                stack.push(returned);
+            }
+        }
         Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
             let call = strings::string_call(member).expect("llamada");
             let (arguments, returned) = call.signature();
@@ -1157,7 +1227,10 @@ fn step(
                     && context
                         .plain
                         .interfaces
-                        .contains(member.class_name.as_ref())) =>
+                        .contains(member.class_name.as_ref()))
+                // `Interface.super.m()` names the interface whose default it runs.
+                || (matches!(opcode, Opcode::Invokespecial(_))
+                    && context.plain.defaults.contains(member.class_name.as_ref())) =>
         {
             let targets = context
                 .plain
@@ -1461,7 +1534,8 @@ fn candidates<'a, 'bytes>(
     rejected: &mut BTreeMap<String, usize>,
 ) -> Vec<Candidate<'a, 'bytes>> {
     let mut found = Vec::new();
-    let is_plain = plain.classes.contains_key(&class.this_class.to_string());
+    let is_plain = plain.classes.contains_key(&class.this_class.to_string())
+        || plain.defaults.contains(&class.this_class.to_string());
     for method in &class.methods {
         let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
         // Instance methods and constructors only of plain classes, whose objects the arena holds.
@@ -1689,6 +1763,7 @@ struct Emitter<'m> {
     /// Interned string literals by their UTF-16 units.
     strings: HashMap<Vec<u16>, cranelift_module::DataId>,
     helpers: Option<strings::Helpers>,
+    builder_helpers: Option<strings::BuilderHelpers>,
     string_id: i64,
 }
 
@@ -2667,6 +2742,18 @@ impl Emitter<'_> {
                     let call = strings::string_call(member).expect("llamada");
                     self.string_call(&mut b, call, &mut stack, status, candidate.result)?;
                 }
+                Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
+                    if strings::builder_call(
+                        member,
+                        matches!(opcode, Opcode::Invokespecial(_)),
+                    )
+                    .is_some() =>
+                {
+                    let call =
+                        strings::builder_call(member, matches!(opcode, Opcode::Invokespecial(_)))
+                            .expect("llamada");
+                    self.builder_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                }
                 Opcode::Invokespecial(member)
                 | Opcode::Invokevirtual(member)
                 | Opcode::Invokeinterface(member, _) => {
@@ -3147,6 +3234,7 @@ pub fn compile_classes(
         initializers: HashMap::new(),
         strings: HashMap::new(),
         helpers: None,
+        builder_helpers: None,
         string_id: 0,
     };
     let mut rejected = BTreeMap::new();
@@ -3168,6 +3256,7 @@ pub fn compile_classes(
     let plain = plain_classes(&parsed);
     emitter.string_id = plain.ids[strings::STRING];
     emitter.helpers = Some(emitter.string_helpers(emitter.string_id)?);
+    emitter.builder_helpers = Some(emitter.builder_helpers()?);
     let statics = static_fields(&parsed, &plain);
     let classes: BTreeMap<String, ClassInfo> = parsed
         .iter()
@@ -3397,6 +3486,17 @@ mod tests {
         assert_eq!(call("roundD", &[2.5_f64.to_bits() as i64]), (0, 3));
         assert_eq!(call("roundD", &[(-2.5_f64).to_bits() as i64]), (0, -2));
         assert_eq!(call("clamp", &[5, 10, 1]).0, 9, "IllegalArgumentException");
+        // Default methods, `Interface.super.m()` and `StringBuilder`.
+        assert_eq!(call("defaults", &[2, 3]), (0, 6));
+        assert_eq!(call("defaults", &[3, 3]), (0, 18));
+        assert_eq!(call("seeded", &[0, 4]), (0, i64::from(b'0') + 6));
+        assert_eq!(
+            call("seeded", &[0, 6]).0,
+            8,
+            "StringIndexOutOfBoundsException"
+        );
+        assert_eq!(call("seeded", &[3, 0]).0, 2, "NullPointerException");
+        assert_eq!(call("capacity", &[-3]).0, 4, "NegativeArraySizeException");
     }
 
     #[test]

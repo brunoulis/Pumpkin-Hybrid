@@ -650,3 +650,357 @@ fn magnitude(b: &mut FunctionBuilder<'_>, value: Value) -> (Value, Value) {
     let negated = b.ins().ineg(value);
     (negative, b.ins().select(negative, negated, value))
 }
+
+pub(super) const STRING_BUILDER: &str = "java/lang/StringBuilder";
+/// A builder: its `char[]` at 8 and its count, as a `long`, at 16.
+pub(super) const BUILDER_BYTES: i32 = 24;
+const BUILDER_COUNT: i32 = 16;
+/// `new StringBuilder()`'s capacity.
+const DEFAULT_CAPACITY: i64 = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BuilderCall {
+    Init,
+    InitCapacity,
+    InitString,
+    AppendString,
+    AppendInt,
+    AppendLong,
+    AppendChar,
+    AppendBoolean,
+    ToString,
+    Length,
+    CharAt,
+}
+
+impl BuilderCall {
+    /// Arguments after the receiver, and the result.
+    pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
+        match self {
+            Self::Init => (&[], Kind::Void),
+            Self::InitCapacity => (&[Kind::Int], Kind::Void),
+            Self::InitString => (&[Kind::Ref], Kind::Void),
+            Self::AppendString => (&[Kind::Ref], Kind::Ref),
+            Self::AppendInt | Self::AppendChar | Self::AppendBoolean => (&[Kind::Int], Kind::Ref),
+            Self::AppendLong => (&[Kind::Long], Kind::Ref),
+            Self::ToString => (&[], Kind::Ref),
+            Self::Length => (&[], Kind::Int),
+            Self::CharAt => (&[Kind::Int], Kind::Int),
+        }
+    }
+}
+
+/// `invokespecial` reaches the constructors and `invokevirtual` the other methods.
+pub(super) fn builder_call(member: &MemberRef<'_>, special: bool) -> Option<BuilderCall> {
+    if member.class_name != STRING_BUILDER {
+        return None;
+    }
+    let call = match (
+        member.name_and_type.name.as_ref(),
+        member.name_and_type.descriptor.as_ref(),
+    ) {
+        ("<init>", "()V") => BuilderCall::Init,
+        ("<init>", "(I)V") => BuilderCall::InitCapacity,
+        ("<init>", "(Ljava/lang/String;)V") => BuilderCall::InitString,
+        ("append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;") => BuilderCall::AppendString,
+        ("append", "(I)Ljava/lang/StringBuilder;") => BuilderCall::AppendInt,
+        ("append", "(J)Ljava/lang/StringBuilder;") => BuilderCall::AppendLong,
+        ("append", "(C)Ljava/lang/StringBuilder;") => BuilderCall::AppendChar,
+        ("append", "(Z)Ljava/lang/StringBuilder;") => BuilderCall::AppendBoolean,
+        ("toString", "()Ljava/lang/String;") => BuilderCall::ToString,
+        ("length", "()I") => BuilderCall::Length,
+        ("charAt", "(I)C") => BuilderCall::CharAt,
+        _ => return None,
+    };
+    let constructor = matches!(
+        call,
+        BuilderCall::Init | BuilderCall::InitCapacity | BuilderCall::InitString
+    );
+    (constructor == special).then_some(call)
+}
+
+/// Module functions of `StringBuilder`.
+pub(super) struct BuilderHelpers {
+    copy_units: FuncId,
+    room: FuncId,
+}
+
+impl Emitter<'_> {
+    pub(super) fn builder_helpers(&mut self) -> Result<BuilderHelpers> {
+        let flags = MemFlagsData::new;
+        let p = types::I64;
+        // `count` units from `from` to `to`; returns the address after them.
+        let copy_units = self.helper(
+            &[p, p, types::I64],
+            p,
+            |b, params, _| {
+                let (from, to, count) = (params[0], params[1], params[2]);
+                let head = b.create_block();
+                let i = b.append_block_param(head, types::I64);
+                let body = b.create_block();
+                let exit = b.create_block();
+                let zero = b.ins().iconst(types::I64, 0);
+                b.ins().jump(head, &[zero.into()]);
+                b.switch_to_block(head);
+                let more = b.ins().icmp(IntCC::SignedLessThan, i, count);
+                b.ins().brif(more, body, &[], exit, &[]);
+                b.switch_to_block(body);
+                let offset = b.ins().imul_imm_s(i, 2);
+                let source = b.ins().iadd(from, offset);
+                let unit = b.ins().uload16(types::I32, flags(), source, 0);
+                let target = b.ins().iadd(to, offset);
+                b.ins().istore16(flags(), unit, target, 0);
+                let next = b.ins().iadd_imm_s(i, 1);
+                b.ins().jump(head, &[next.into()]);
+                b.switch_to_block(exit);
+                let bytes = b.ins().imul_imm_s(count, 2);
+                let end = b.ins().iadd(to, bytes);
+                b.ins().return_(&[end]);
+            },
+            None,
+        )?;
+        // Room for `extra` units: grows the array to `max(needed, 2 * capacity + 2)` as the
+        // JDK does, moves the count, and returns where the new units go.
+        let room = self.helper(
+            &[p, types::I64, p, p],
+            p,
+            |b, params, copy| {
+                let (builder, extra, status, arena) = (params[0], params[1], params[2], params[3]);
+                let array = b.ins().load(types::I64, flags(), builder, OBJECT_HEADER);
+                let count = b.ins().load(types::I64, flags(), builder, BUILDER_COUNT);
+                let capacity = b.ins().load(types::I32, flags(), array, 0);
+                let capacity = b.ins().uextend(types::I64, capacity);
+                let needed = b.ins().iadd(count, extra);
+                let grow = b.create_block();
+                let ready = b.create_block();
+                let current = b.append_block_param(ready, p);
+                let full = b.ins().icmp(IntCC::SignedGreaterThan, needed, capacity);
+                b.ins().brif(full, grow, &[], ready, &[array.into()]);
+                b.switch_to_block(grow);
+                let doubled = b.ins().imul_imm_s(capacity, 2);
+                let doubled = b.ins().iadd_imm_s(doubled, 2);
+                let size = b.ins().smax(doubled, needed);
+                let units = b.ins().imul_imm_s(size, 2);
+                let bytes = b.ins().iadd_imm_s(units, i64::from(ARRAY_HEADER));
+                let grown = super::allocate(b, arena, status, Kind::Long, bytes);
+                let length = b.ins().ireduce(types::I32, size);
+                b.ins().store(flags(), length, grown, 0);
+                let tag = b.ins().iconst(types::I32, Element::Char as i64 + 1);
+                b.ins().store(flags(), tag, grown, 4);
+                let from = b.ins().iadd_imm_s(array, i64::from(ARRAY_HEADER));
+                let to = b.ins().iadd_imm_s(grown, i64::from(ARRAY_HEADER));
+                b.ins().call(copy.expect("copia"), &[from, to, count]);
+                b.ins().store(flags(), grown, builder, OBJECT_HEADER);
+                b.ins().jump(ready, &[grown.into()]);
+                b.switch_to_block(ready);
+                b.ins().store(flags(), needed, builder, BUILDER_COUNT);
+                let offset = b.ins().imul_imm_s(count, 2);
+                let at = b.ins().iadd(current, offset);
+                let at = b.ins().iadd_imm_s(at, i64::from(ARRAY_HEADER));
+                b.ins().return_(&[at]);
+            },
+            Some(copy_units),
+        )?;
+        Ok(BuilderHelpers { copy_units, room })
+    }
+
+    fn builders(&self) -> &BuilderHelpers {
+        self.builder_helpers
+            .as_ref()
+            .expect("funciones de StringBuilder")
+    }
+
+    /// The units a builder's new `char[]` of `capacity` holds, as `new StringBuilder(n)`.
+    fn builder_array(
+        b: &mut FunctionBuilder<'_>,
+        builder: Value,
+        capacity: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) {
+        let units = b.ins().imul_imm_s(capacity, 2);
+        let bytes = b.ins().iadd_imm_s(units, i64::from(ARRAY_HEADER));
+        let array = super::allocate(b, arena, status, result, bytes);
+        let length = b.ins().ireduce(types::I32, capacity);
+        b.ins().store(MemFlagsData::new(), length, array, 0);
+        let tag = b.ins().iconst(types::I32, Element::Char as i64 + 1);
+        b.ins().store(MemFlagsData::new(), tag, array, 4);
+        b.ins()
+            .store(MemFlagsData::new(), array, builder, OBJECT_HEADER);
+    }
+
+    /// Reserves `extra` units, leaving the caller when the arena is full.
+    fn room(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        builder: Value,
+        extra: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Value {
+        let room = self
+            .module
+            .declare_func_in_func(self.builders().room, b.func);
+        let call = b.ins().call(room, &[builder, extra, status, arena]);
+        let at = b.inst_results(call)[0];
+        let thrown = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+        let propagate = b.create_block();
+        let next = b.create_block();
+        b.ins().brif(thrown, propagate, &[], next, &[]);
+        b.switch_to_block(propagate);
+        super::return_zero(b, result);
+        b.switch_to_block(next);
+        at
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(super) fn builder_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: BuilderCall,
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let argument = (!call.signature().0.is_empty())
+            .then(|| stack.pop())
+            .flatten();
+        let this = stack.pop().ok_or("pila vacía")?;
+        super::null_check(b, status, result, this);
+        let flags = MemFlagsData::new;
+        match call {
+            BuilderCall::Init => {
+                let capacity = b.ins().iconst(types::I64, DEFAULT_CAPACITY);
+                Self::builder_array(b, this, capacity, status, arena, result);
+            }
+            BuilderCall::InitCapacity => {
+                let capacity = argument.ok_or("capacidad")?;
+                let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, capacity, 0);
+                let fail = b.create_block();
+                let next = b.create_block();
+                b.ins().brif(negative, fail, &[], next, &[]);
+                b.switch_to_block(fail);
+                throw(b, status, result, super::NEGATIVE_ARRAY_SIZE);
+                b.switch_to_block(next);
+                let capacity = b.ins().sextend(types::I64, capacity);
+                Self::builder_array(b, this, capacity, status, arena, result);
+            }
+            BuilderCall::InitString => {
+                let string = argument.ok_or("cadena")?;
+                super::null_check(b, status, result, string);
+                let length = string_length(b, string);
+                let capacity = b.ins().iadd_imm_s(length, DEFAULT_CAPACITY);
+                Self::builder_array(b, this, capacity, status, arena, result);
+                self.append_string(b, this, string, status, arena, result)?;
+            }
+            BuilderCall::AppendString | BuilderCall::AppendBoolean => {
+                let value = argument.ok_or("valor")?;
+                let string = if call == BuilderCall::AppendString {
+                    let null = self.literal(b, &utf16("null"))?;
+                    b.ins().select(value, value, null)
+                } else {
+                    let truth = self.literal(b, &utf16("true"))?;
+                    let falsity = self.literal(b, &utf16("false"))?;
+                    b.ins().select(value, truth, falsity)
+                };
+                self.append_string(b, this, string, status, arena, result)?;
+                stack.push(this);
+            }
+            BuilderCall::AppendInt | BuilderCall::AppendLong => {
+                let value = argument.ok_or("valor")?;
+                let wide = if call == BuilderCall::AppendInt {
+                    b.ins().sextend(types::I64, value)
+                } else {
+                    value
+                };
+                let digits = self
+                    .module
+                    .declare_func_in_func(self.helpers().digits, b.func);
+                let count = b.ins().call(digits, &[wide]);
+                let count = b.inst_results(count)[0];
+                let at = self.room(b, this, count, status, arena, result);
+                let put_long = self
+                    .module
+                    .declare_func_in_func(self.helpers().put_long, b.func);
+                b.ins().call(put_long, &[wide, at]);
+                stack.push(this);
+            }
+            BuilderCall::AppendChar => {
+                let value = argument.ok_or("valor")?;
+                let one = b.ins().iconst(types::I64, 1);
+                let at = self.room(b, this, one, status, arena, result);
+                b.ins().istore16(flags(), value, at, 0);
+                stack.push(this);
+            }
+            BuilderCall::ToString => {
+                let count = b.ins().load(types::I64, flags(), this, BUILDER_COUNT);
+                let units = b.ins().imul_imm_s(count, 2);
+                let bytes = b.ins().iadd_imm_s(units, i64::from(ARRAY_HEADER));
+                let array = super::allocate(b, arena, status, result, bytes);
+                let length = b.ins().ireduce(types::I32, count);
+                b.ins().store(flags(), length, array, 0);
+                let tag = b.ins().iconst(types::I32, Element::Char as i64 + 1);
+                b.ins().store(flags(), tag, array, 4);
+                let source = b.ins().load(types::I64, flags(), this, OBJECT_HEADER);
+                let from = b.ins().iadd_imm_s(source, i64::from(ARRAY_HEADER));
+                let to = b.ins().iadd_imm_s(array, i64::from(ARRAY_HEADER));
+                let copy = self
+                    .module
+                    .declare_func_in_func(self.builders().copy_units, b.func);
+                b.ins().call(copy, &[from, to, count]);
+                let size = b.ins().iconst(types::I64, i64::from(STRING_BYTES));
+                let string = super::allocate(b, arena, status, result, size);
+                let id = b.ins().iconst(types::I64, self.string_id);
+                b.ins().store(flags(), id, string, 0);
+                b.ins().store(flags(), array, string, OBJECT_HEADER);
+                stack.push(string);
+            }
+            BuilderCall::Length => {
+                let count = b.ins().load(types::I64, flags(), this, BUILDER_COUNT);
+                stack.push(b.ins().ireduce(types::I32, count));
+            }
+            BuilderCall::CharAt => {
+                let index = argument.ok_or("índice")?;
+                let count = b.ins().load(types::I64, flags(), this, BUILDER_COUNT);
+                let count = b.ins().ireduce(types::I32, count);
+                let outside = b
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThanOrEqual, index, count);
+                let fail = b.create_block();
+                let inside = b.create_block();
+                b.ins().brif(outside, fail, &[], inside, &[]);
+                b.switch_to_block(fail);
+                throw(b, status, result, STRING_INDEX);
+                b.switch_to_block(inside);
+                let array = b.ins().load(types::I64, flags(), this, OBJECT_HEADER);
+                let address = unit_address(b, array, index);
+                stack.push(b.ins().uload16(types::I32, flags(), address, ARRAY_HEADER));
+            }
+        }
+        Ok(())
+    }
+
+    fn append_string(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        builder: Value,
+        string: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let length = string_length(b, string);
+        let at = self.room(b, builder, length, status, arena, result);
+        let chars = b
+            .ins()
+            .load(types::I64, MemFlagsData::new(), string, OBJECT_HEADER);
+        let put_chars = self
+            .module
+            .declare_func_in_func(self.helpers().put_chars, b.func);
+        b.ins().call(put_chars, &[chars, at]);
+        Ok(())
+    }
+}
