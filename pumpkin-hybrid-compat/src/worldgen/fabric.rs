@@ -50,6 +50,7 @@ const NOISE_SETTINGS_LIMIT: u64 = 64 * 1024;
 const MATERIAL_RULE_LIMIT: u64 = 64 * 1024;
 const ADVANCEMENT_LIMIT: u64 = 128 * 1024;
 const LOOT_TABLE_LIMIT: u64 = 128 * 1024;
+const ENCHANTMENT_LIMIT: u64 = 128 * 1024;
 
 fn read_feature_json(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
@@ -1768,9 +1769,11 @@ pub(crate) fn read_fabric_worldgen(
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "enchantment/") {
-            let enchantment =
-                FabricEnchantment::parse(namespace, &read_resource(archive, &physical)?)
-                    .map_err(|error| format!("{physical}: {error}"))?;
+            let enchantment = FabricEnchantment::parse(
+                namespace,
+                &read_resource_with_limit(archive, &physical, ENCHANTMENT_LIMIT)?,
+            )
+            .map_err(|error| format!("{physical}: {error}"))?;
             result
                 .enchantments
                 .insert(format!("{namespace}:{key}"), enchantment);

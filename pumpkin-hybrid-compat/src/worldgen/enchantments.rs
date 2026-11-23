@@ -8,11 +8,34 @@ use crate::Result;
 /// Effect components the engine applies for a datapack enchantment.
 const SUPPORTED_EFFECTS: &[&str] = &[
     "minecraft:attributes",
+    "minecraft:crossbow_charge_time",
     "minecraft:damage",
     "minecraft:damage_immunity",
+    "minecraft:damage_protection",
+    "minecraft:hit_block",
+    "minecraft:item_damage",
     "minecraft:location_changed",
     "minecraft:post_attack",
+    "minecraft:prevent_armor_change",
+    "minecraft:prevent_equipment_drop",
+    "minecraft:projectile_count",
+    "minecraft:projectile_piercing",
+    "minecraft:projectile_spawned",
+    "minecraft:projectile_spread",
     "minecraft:tick",
+];
+
+/// Value effects the engine applies without checking requirements, so entries must have none.
+const UNCONDITIONAL_EFFECTS: &[&str] = &[
+    "minecraft:projectile_count",
+    "minecraft:projectile_piercing",
+    "minecraft:projectile_spread",
+];
+
+/// Effect components whose value is a unit (`{}`), not a list.
+const UNIT_EFFECTS: &[&str] = &[
+    "minecraft:prevent_armor_change",
+    "minecraft:prevent_equipment_drop",
 ];
 
 const SLOTS: &[&str] = &[
@@ -37,7 +60,7 @@ pub struct FabricEnchantment {
     pub anvil_cost: i32,
     pub slots: Vec<String>,
     #[serde(default)]
-    pub effects: BTreeMap<String, Vec<Value>>,
+    pub effects: BTreeMap<String, Value>,
     /// The entry as read, sent to clients in the registry data.
     #[serde(skip)]
     pub raw: Value,
@@ -78,6 +101,18 @@ impl FabricEnchantment {
         enchantment.raw = raw;
         enchantment.validate()?;
         Ok(enchantment)
+    }
+
+    /// The entries of a list-valued effect component.
+    #[must_use]
+    pub fn effect_list(&self, kind: &str) -> Option<&Vec<Value>> {
+        self.effects.get(kind).and_then(Value::as_array)
+    }
+
+    /// Whether a unit effect component (`prevent_equipment_drop`, ...) is present.
+    #[must_use]
+    pub fn has_unit_effect(&self, kind: &str) -> bool {
+        self.effects.contains_key(kind)
     }
 
     /// The translation key the server names the enchantment with.
@@ -124,7 +159,29 @@ impl FabricEnchantment {
         {
             return Err(format!("efecto de encantamiento {effect} fuera del contrato").into());
         }
-        for (kind, entries) in &self.effects {
+        for (kind, value) in &self.effects {
+            if UNIT_EFFECTS.contains(&kind.as_str()) {
+                if value.as_object().is_none_or(|unit| !unit.is_empty()) {
+                    return Err(format!("{kind} requiere un objeto vacío").into());
+                }
+                continue;
+            }
+            if kind == "minecraft:crossbow_charge_time" {
+                if value.get("type").is_none() {
+                    return Err(format!("{kind} requiere un efecto de valor").into());
+                }
+                continue;
+            }
+            let Some(entries) = value.as_array() else {
+                return Err(format!("{kind} requiere una lista de efectos").into());
+            };
+            if UNCONDITIONAL_EFFECTS.contains(&kind.as_str())
+                && entries
+                    .iter()
+                    .any(|entry| entry.get("requirements").is_some())
+            {
+                return Err(format!("{kind} con requirements fuera del contrato").into());
+            }
             for entry in entries {
                 let valid = if kind == "minecraft:attributes" {
                     ["id", "attribute", "amount", "operation"]
@@ -185,9 +242,13 @@ mod tests {
             r#""minecraft:attributes":[{"id":"nova:reach","attribute":"minecraft:entity_interaction_range","amount":0.5,"operation":"add_value"}],"minecraft:damage":[{"effect""#,
         );
         assert!(FabricEnchantment::parse("nova_structures", attributes.as_bytes()).is_ok());
-        let tick = String::from_utf8_lossy(json).replace("minecraft:damage", "minecraft:hit_block");
+        let tick = String::from_utf8_lossy(json)
+            .replace("minecraft:damage", "minecraft:crossbow_charge_time");
         let error = FabricEnchantment::parse("nova_structures", tick.as_bytes()).unwrap_err();
-        assert!(error.to_string().contains("minecraft:hit_block"), "{error}");
+        assert!(
+            error.to_string().contains("minecraft:crossbow_charge_time"),
+            "{error}"
+        );
         let bad_weight = String::from_utf8_lossy(json).replace("\"weight\":2", "\"weight\":0");
         assert!(FabricEnchantment::parse("nova_structures", bad_weight.as_bytes()).is_err());
     }

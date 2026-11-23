@@ -1,0 +1,242 @@
+diff --git a/crates/pumpkin-core/src/enchantment/helper.rs b/crates/pumpkin-core/src/enchantment/helper.rs
+--- a/crates/pumpkin-core/src/enchantment/helper.rs
++++ b/crates/pumpkin-core/src/enchantment/helper.rs
+@@ -93,8 +93,23 @@ impl EnchantmentHelper {
+         arrow: Option<&ArrowEntity>,
+     ) {
+         let world = projectile_entity.world.load_full();
++        let position = projectile_entity.pos.load();
++        let params = LootContextParameters {
++            world: Some(&world),
++            this_entity: Some(projectile_entity),
++            position: Some(position),
++            ..Default::default()
++        };
+         Self::run_iteration_on_item(weapon, |enchantment, level| {
+             for conditional_effect in enchantment.effects.projectile_spawned {
++                if !Self::requirements_match(
++                    conditional_effect.requirements,
++                    conditional_effect.dynamic_requirements,
++                    &params,
++                    level,
++                ) {
++                    continue;
++                }
+                 conditional_effect.effect.apply(
+                     &world,
+                     level,
+@@ -492,6 +507,10 @@ impl EnchantmentHelper {
+         let clamped_block_pos = BlockPos::floored_v(compensated_pos);
+
+         Self::run_iteration_on_item(weapon, |enchantment, level| {
++            // Datapack enchantments go through `on_projectile_hit_block` with their requirements.
++            if !Enchantment::ALL.contains(&enchantment) {
++                return;
++            }
+             for conditional_effect in enchantment.effects.hit_block {
+                 if *enchantment == Enchantment::CHANNELING {
+                     if world.is_thunderstorm()
+@@ -521,6 +540,44 @@ impl EnchantmentHelper {
+         });
+     }
+
++    /// Vanilla `EnchantmentHelper.onHitBlock` for datapack enchantments on the weapon that fired
++    /// `projectile`: each `hit_block` effect whose requirements hold for the projectile, the hit
++    /// position and the block runs at the hit position.
++    pub fn on_projectile_hit_block(
++        world: &Arc<World>,
++        projectile: &Entity,
++        owner: Option<&Arc<Player>>,
++        block_pos: &BlockPos,
++        hit_pos: Vector3<f64>,
++        weapon: &ItemStack,
++    ) {
++        let block_state = pumpkin_data::BlockState::from_id(world.get_block_state_id(block_pos));
++        let params = LootContextParameters {
++            world: Some(world),
++            this_entity: Some(projectile),
++            position: Some(hit_pos),
++            block_state: Some(block_state),
++            ..Default::default()
++        };
++        Self::run_iteration_on_item(weapon, |enchantment, level| {
++            if Enchantment::ALL.contains(&enchantment) {
++                return;
++            }
++            for effect in enchantment.effects.hit_block {
++                if Self::requirements_match(
++                    effect.requirements,
++                    effect.dynamic_requirements,
++                    &params,
++                    level,
++                ) {
++                    effect
++                        .effect
++                        .apply(world, level, owner, Some(projectile), hit_pos);
++                }
++            }
++        });
++    }
++
+     /// Modifies smash / fall-based damage using data-driven effects (e.g. Density).
+     #[must_use]
+     pub fn modify_fall_based_damage(weapon: &ItemStack, base_damage: f64) -> f64 {
+@@ -576,9 +633,17 @@ impl EnchantmentHelper {
+     pub fn modify_durability_change(item: &ItemStack, base_change: f32) -> f32 {
+         let mut change = base_change;
+         if let Some(enchantments) = item.get_data_component::<EnchantmentsImpl>() {
++            // Vanilla `itemContext`: datapack requirements see the item as the tool.
++            let params = LootContextParameters {
++                tool: Some(item.clone()),
++                ..Default::default()
++            };
+             for (enchantment, level) in enchantments.enchantment.iter() {
+                 for effect in enchantment.effects.item_damage {
+-                    change = effect.effect.process(*level, change);
++                    if Self::requirements_match(None, effect.dynamic_requirements, &params, *level)
++                    {
++                        change = effect.effect.process(*level, change);
++                    }
+                 }
+             }
+         }
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -4260,7 +4260,35 @@ impl LivingEntity {
+                     && let Some(enchantments) = stack.get_data_component::<EnchantmentsImpl>()
+                 {
+                     for (enchantment, level) in enchantments.enchantment.iter() {
+-                        enchantment.modify_damage_protection_against(*level, damage_type, &mut epf);
++                        if pumpkin_data::Enchantment::ALL.contains(enchantment) {
++                            enchantment.modify_damage_protection_against(
++                                *level,
++                                damage_type,
++                                &mut epf,
++                            );
++                            continue;
++                        }
++                        // Datapack enchantments: vanilla `modifyDamageProtection` with the
++                        // damage context and each effect's requirements.
++                        let world = self.entity.world.load_full();
++                        let params = crate::world::loot::LootContextParameters {
++                            world: Some(&world),
++                            this_entity: Some(caller),
++                            killer_entity: cause,
++                            position: Some(self.entity.pos.load()),
++                            damage_type: Some(*damage_type),
++                            ..Default::default()
++                        };
++                        for effect in enchantment.effects.damage_protection {
++                            if crate::enchantment::EnchantmentHelper::requirements_match(
++                                effect.requirements,
++                                effect.dynamic_requirements,
++                                &params,
++                                *level,
++                            ) {
++                                epf = effect.effect.process(*level, epf);
++                            }
++                        }
+                     }
+                 }
+             }
+diff --git a/crates/pumpkin-core/src/entity/projectile/arrow.rs b/crates/pumpkin-core/src/entity/projectile/arrow.rs
+--- a/crates/pumpkin-core/src/entity/projectile/arrow.rs
++++ b/crates/pumpkin-core/src/entity/projectile/arrow.rs
+@@ -617,6 +617,19 @@ impl ArrowEntity {
+             );
+         }
+
++        // Vanilla `AbstractArrow.hitBlockEnchantmentEffects`, with the weapon that fired it.
++        if let Some(weapon) = self.get_weapon_item() {
++            let world = entity.world.load_full();
++            let owner = self.owner.get_player(&world);
++            crate::enchantment::EnchantmentHelper::on_projectile_hit_block(
++                &world,
++                entity,
++                owner.as_ref(),
++                pos,
++                entity.pos.load(),
++                &weapon,
++            );
++        }
+         abstract_arrow::stick_in_block(self, Sound::EntityArrowHit);
+         self.set_critical(false);
+         self.set_pierce_level(0);
+diff --git a/crates/pumpkin-core/src/entity/projectile/trident.rs b/crates/pumpkin-core/src/entity/projectile/trident.rs
+--- a/crates/pumpkin-core/src/entity/projectile/trident.rs
++++ b/crates/pumpkin-core/src/entity/projectile/trident.rs
+@@ -358,6 +358,14 @@ impl TridentEntity {
+                 hit_pos,
+                 &weapon_stack,
+             );
++            EnchantmentHelper::on_projectile_hit_block(
++                &world,
++                &self.entity,
++                owner_player.as_ref(),
++                pos,
++                hit_pos,
++                &weapon_stack,
++            );
+         }
+         abstract_arrow::stick_in_block(self, Sound::ItemTridentHitGround);
+         self.set_critical(false);
+diff --git a/crates/pumpkin-data/src/generated/enchantment.rs b/crates/pumpkin-data/src/generated/enchantment.rs
+--- a/crates/pumpkin-data/src/generated/enchantment.rs
++++ b/crates/pumpkin-data/src/generated/enchantment.rs
+@@ -3483,15 +3483,22 @@ impl Enchantment {
+             .map_err(|_| "dynamic enchantments already installed")
+     }
+     pub fn can_enchant(&self, item: &'static Item) -> bool {
+-        self.supported_items.1.contains(&item.id)
++        Self::item_tag_contains(self.supported_items, item)
+     }
+     pub fn is_primary_item(&self, item: &'static Item) -> bool {
+         if let Some(primary) = self.primary_items {
+-            primary.1.contains(&item.id)
++            Self::item_tag_contains(primary, item)
+         } else {
+             self.can_enchant(item)
+         }
+     }
++    #[doc = r" An item tag's generated members, or the runtime ones a datapack declared."]
++    fn item_tag_contains(tag: &crate::tag::Tag, item: &'static Item) -> bool {
++        tag.1.contains(&item.id)
++            || (!tag.2.is_empty()
++                && crate::dynamic_tag::contains_id(crate::tag::RegistryKey::Item, tag.2, item.id)
++                    == Some(true))
++    }
+     pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
+         let excludes = |tag: &crate::tag::Tag, id: u8| {
+             tag.1.contains(&u16::from(id))
+diff --git a/tools/pumpkin-codegen/src/enchantments.rs b/tools/pumpkin-codegen/src/enchantments.rs
+--- a/tools/pumpkin-codegen/src/enchantments.rs
++++ b/tools/pumpkin-codegen/src/enchantments.rs
+@@ -1905,15 +1905,25 @@ pub fn build() -> TokenStream {
+             }
+
+             pub fn can_enchant(&self, item: &'static Item) -> bool {
+-                self.supported_items.1.contains(&item.id)
++                Self::item_tag_contains(self.supported_items, item)
+             }
+             pub fn is_primary_item(&self, item: &'static Item) -> bool {
+                 if let Some(primary) = self.primary_items {
+-                    primary.1.contains(&item.id)
++                    Self::item_tag_contains(primary, item)
+                 } else {
+                     self.can_enchant(item)
+                 }
+             }
++            /// An item tag's generated members, or the runtime ones a datapack declared.
++            fn item_tag_contains(tag: &crate::tag::Tag, item: &'static Item) -> bool {
++                tag.1.contains(&item.id)
++                    || (!tag.2.is_empty()
++                        && crate::dynamic_tag::contains_id(
++                            crate::tag::RegistryKey::Item,
++                            tag.2,
++                            item.id,
++                        ) == Some(true))
++            }
+             pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
+                 // Datapacks can add enchantments to an exclusive set, so check those too.
+                 let excludes = |tag: &crate::tag::Tag, id: u8| {

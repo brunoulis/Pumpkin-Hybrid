@@ -88,7 +88,10 @@ impl TagDefinition {
     }
 
     pub(super) fn set_name(&mut self, name: String, registry: &str) -> Result<()> {
-        if self.replace {
+        // A pack's own tag has nothing earlier to replace, so `replace` only matters for
+        // vanilla tags.
+        // shortcut: two packs defining the same own tag with `replace` would need pack order.
+        if self.replace && name.starts_with("minecraft:") {
             return Err(
                 format!("replace: true fuera del contrato de etiquetas de {registry}").into(),
             );

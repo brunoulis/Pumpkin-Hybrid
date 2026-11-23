@@ -32,9 +32,12 @@ fn item_set(set: &HolderSet) -> Result<&'static Tag> {
     if let [entry] = set.entries()
         && let Some(name) = entry.strip_prefix('#')
     {
-        let values = get_tag_values(RegistryKey::Item, name)
-            .ok_or_else(|| format!("etiqueta de ítems {entry} desconocida"))?;
+        // A JAR's own item tag has no generated members; `can_enchant` reads it at runtime.
+        let values = get_tag_values(RegistryKey::Item, name).unwrap_or_default();
         let ids = get_tag_ids(RegistryKey::Item, name).unwrap_or_default();
+        if values.is_empty() && name.starts_with("minecraft:") {
+            return Err(format!("etiqueta de ítems {entry} desconocida").into());
+        }
         return Ok(leak((values, ids, leak_str(name))));
     }
     let mut names = Vec::new();
@@ -449,7 +452,7 @@ fn location_effects(
     Ok((entity.leak(), attributes.leak()))
 }
 
-/// `tick`: entity effects run every tick while their requirements hold.
+/// Conditional entity effects (`tick`, `hit_block`, `projectile_spawned`) with their requirements.
 fn tick_effects(
     entries: Option<&Vec<Value>>,
 ) -> Result<&'static [ConditionalEffect<pumpkin_data::enchantment::EnchantmentEntityEffect>]> {
@@ -533,7 +536,7 @@ fn definition(
         per_level_above_first: cost.per_level_above_first,
     };
     let (location_changed, location_attributes) =
-        location_effects(source.effects.get("minecraft:location_changed"))?;
+        location_effects(source.effect_list("minecraft:location_changed"))?;
     Ok(Enchantment {
         // `install_dynamic` assigns the id from the position.
         id: 0,
@@ -563,13 +566,29 @@ fn definition(
         min_cost: cost(source.min_cost),
         max_cost: cost(source.max_cost),
         effects: EnchantmentEffects {
-            damage: value_effects(source.effects.get("minecraft:damage"))?,
-            attributes: attribute_effects(source.effects.get("minecraft:attributes"))?,
-            post_attack: post_attack_effects(source.effects.get("minecraft:post_attack"))?,
+            damage: value_effects(source.effect_list("minecraft:damage"))?,
+            attributes: attribute_effects(source.effect_list("minecraft:attributes"))?,
+            post_attack: post_attack_effects(source.effect_list("minecraft:post_attack"))?,
             location_changed,
             location_attributes,
-            tick: tick_effects(source.effects.get("minecraft:tick"))?,
-            damage_immunity: immunity_effects(source.effects.get("minecraft:damage_immunity"))?,
+            tick: tick_effects(source.effect_list("minecraft:tick"))?,
+            hit_block: tick_effects(source.effect_list("minecraft:hit_block"))?,
+            projectile_spawned: tick_effects(source.effect_list("minecraft:projectile_spawned"))?,
+            projectile_count: value_effects(source.effect_list("minecraft:projectile_count"))?,
+            damage_protection: value_effects(source.effect_list("minecraft:damage_protection"))?,
+            item_damage: value_effects(source.effect_list("minecraft:item_damage"))?,
+            projectile_spread: value_effects(source.effect_list("minecraft:projectile_spread"))?,
+            projectile_piercing: value_effects(
+                source.effect_list("minecraft:projectile_piercing"),
+            )?,
+            crossbow_charge_time: source
+                .effects
+                .get("minecraft:crossbow_charge_time")
+                .map(value_effect)
+                .transpose()?,
+            prevent_equipment_drop: source.has_unit_effect("minecraft:prevent_equipment_drop"),
+            prevent_armor_change: source.has_unit_effect("minecraft:prevent_armor_change"),
+            damage_immunity: immunity_effects(source.effect_list("minecraft:damage_immunity"))?,
             ..EnchantmentEffects::EMPTY
         },
     })
@@ -666,5 +685,38 @@ mod tests {
         )
         .unwrap();
         assert!(post_attack_effects(Some(&tick)).is_err());
+    }
+
+    /// Converts every enchantment of a JAR named by `DNT_JAR`; run with `--ignored`.
+    #[test]
+    #[ignore = "needs a local JAR"]
+    fn converts_the_enchantments_of_a_local_jar() {
+        let Ok(jar) = std::env::var("DNT_JAR") else {
+            return;
+        };
+        let data = pumpkin_hybrid_compat::worldgen::fabric_worldgen(std::path::Path::new(&jar));
+        let enchantments = match data {
+            Ok(Some(data)) => data.enchantments,
+            other => panic!("{:?}", other.err().map(|error| error.to_string())),
+        };
+        let ids: BTreeMap<String, u8> = enchantments
+            .keys()
+            .enumerate()
+            .map(|(index, name)| (name.clone(), (Enchantment::ALL.len() + index) as u8))
+            .collect();
+        let mut failed = Vec::new();
+        for (name, source) in &enchantments {
+            if let Err(error) = definition(name, source, &ids) {
+                failed.push(format!("{name}: {error}"));
+            }
+        }
+        println!(
+            "{} of {} convert",
+            enchantments.len() - failed.len(),
+            enchantments.len()
+        );
+        for failure in &failed {
+            println!("FAIL {failure}");
+        }
     }
 }
