@@ -391,6 +391,64 @@ fn requirements(
         .transpose()
 }
 
+/// One vanilla `minecraft:attribute` location effect, the same fields as an attribute effect.
+fn attribute_effect(entry: &Value) -> Result<EnchantmentAttributeEffect> {
+    let attribute = entry["attribute"].as_str().unwrap_or_default();
+    let attribute = pumpkin_data::attributes::Attributes::ALL
+        .iter()
+        .find(|known| known.name == attribute || known.name == format!("minecraft:{attribute}"))
+        .ok_or_else(|| format!("atributo {attribute} desconocido"))?;
+    let operation = match entry["operation"].as_str() {
+        Some("add_value") => pumpkin_data::data_component_impl::Operation::AddValue,
+        Some("add_multiplied_base") => {
+            pumpkin_data::data_component_impl::Operation::AddMultipliedBase
+        }
+        Some("add_multiplied_total") => {
+            pumpkin_data::data_component_impl::Operation::AddMultipliedTotal
+        }
+        other => return Err(format!("operación {other:?} fuera del contrato").into()),
+    };
+    Ok(EnchantmentAttributeEffect {
+        id: leak_str(entry["id"].as_str().ok_or("atributo sin id")?),
+        attribute,
+        amount: level_based(&entry["amount"])?,
+        operation,
+    })
+}
+
+/// `location_changed`: attribute effects active while their requirements hold, and entity
+/// effects that run on each block change while theirs hold.
+#[allow(clippy::type_complexity)]
+fn location_effects(
+    entries: Option<&Vec<Value>>,
+) -> Result<(
+    &'static [ConditionalEffect<pumpkin_data::enchantment::EnchantmentEntityEffect>],
+    &'static [ConditionalEffect<EnchantmentAttributeEffect>],
+)> {
+    let (mut entity, mut attributes) = (Vec::new(), Vec::new());
+    for entry in entries.into_iter().flatten() {
+        let effect = &entry["effect"];
+        let kind = effect
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if bare(kind) == "attribute" {
+            attributes.push(ConditionalEffect {
+                effect: attribute_effect(effect)?,
+                requirements: None,
+                dynamic_requirements: requirements(entry)?,
+            });
+        } else {
+            entity.push(ConditionalEffect {
+                effect: entity_effect(effect)?,
+                requirements: None,
+                dynamic_requirements: requirements(entry)?,
+            });
+        }
+    }
+    Ok((entity.leak(), attributes.leak()))
+}
+
 fn attribute_effects(
     entries: Option<&Vec<Value>>,
 ) -> Result<&'static [EnchantmentAttributeEffect]> {
@@ -434,6 +492,8 @@ fn definition(
         base: cost.base,
         per_level_above_first: cost.per_level_above_first,
     };
+    let (location_changed, location_attributes) =
+        location_effects(source.effects.get("minecraft:location_changed"))?;
     Ok(Enchantment {
         // `install_dynamic` assigns the id from the position.
         id: 0,
@@ -466,6 +526,8 @@ fn definition(
             damage: value_effects(source.effects.get("minecraft:damage"))?,
             attributes: attribute_effects(source.effects.get("minecraft:attributes"))?,
             post_attack: post_attack_effects(source.effects.get("minecraft:post_attack"))?,
+            location_changed,
+            location_attributes,
             ..EnchantmentEffects::EMPTY
         },
     })
