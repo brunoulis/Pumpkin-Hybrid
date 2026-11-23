@@ -1,0 +1,241 @@
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -19,6 +19,34 @@ use serde_json::Value;
+
+ use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World, Xoroshiro};
+
++/// Vanilla `EntityHasScoreCondition`: every objective has a score within its range.
++pub(super) fn matches_scores<'s>(
++    target: LootEntityTarget,
++    mut scores: impl Iterator<Item = (&'s str, Option<i32>, Option<i32>)>,
++    params: &LootContextParameters<'_>,
++) -> bool {
++    let entity = match target {
++        LootEntityTarget::This => params.this_entity,
++        LootEntityTarget::Attacker => params.killer_entity,
++        LootEntityTarget::DirectAttacker => params.direct_killer_entity,
++    };
++    let (Some(entity), Some(world)) = (entity, params.world) else {
++        return false;
++    };
++    let holder = entity.get_scoreboard_name();
++    let scoreboard = world
++        .scoreboard
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    scores.all(|(objective, min, max)| {
++        scoreboard
++            .get_score_value(&holder, objective)
++            .is_some_and(|score| {
++                min.is_none_or(|min| score >= min) && max.is_none_or(|max| score <= max)
++            })
++    })
++}
++
+ pub(super) fn matches_entity(
+     target: LootEntityTarget,
+     predicate: &Value,
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -1335,6 +1335,55 @@ async fn datapack_location_attributes_follow_their_requirements() {
+     assert!((pig - base).abs() < 1.0e-6, "{pig}");
+ }
+
++#[tokio::test]
++async fn entity_scores_conditions_read_the_world_scoreboard() {
++    use crate::world::scoreboard::{NoTarget, ScoreboardObjective};
++    use pumpkin_util::text::TextComponent;
++    let folder = tempfile::tempdir().unwrap();
++    let world = world(&folder);
++    let zombie = Entity::new(world.clone(), Vector3::default(), &EntityType::ZOMBIE);
++    let condition = pumpkin_util::loot_table::parser::parse_condition(&serde_json::json!({
++        "type": "minecraft:entity_scores", "entity": "this",
++        "scores": {"dnt_health": {"min": 0, "max": 5}}
++    }))
++    .unwrap();
++    let matches = || {
++        let params = LootContextParameters {
++            world: Some(&world),
++            this_entity: Some(&zombie),
++            ..Default::default()
++        };
++        test_dynamic_loot_condition(&condition, &params)
++    };
++    // No score at all fails, like vanilla.
++    assert!(!matches());
++    let set = |value| {
++        let mut scoreboard = world.scoreboard.lock().unwrap();
++        if scoreboard.get_objective("dnt_health").is_none() {
++            scoreboard.add_objective(
++                &NoTarget,
++                ScoreboardObjective::new(
++                    "dnt_health",
++                    TextComponent::text("h"),
++                    pumpkin_protocol::java::client::play::RenderType::Integer,
++                    None,
++                    "dummy",
++                ),
++            );
++        }
++        scoreboard.set_score_value(
++            &NoTarget,
++            zombie.entity_uuid.to_string(),
++            "dnt_health",
++            value,
++        );
++    };
++    set(3);
++    assert!(matches());
++    set(6);
++    assert!(!matches());
++}
++
+ #[tokio::test]
+ async fn datapack_enchantment_active_check_alternates_like_vanilla() {
+     use crate::entity::living::LivingEntity;
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -176,6 +176,13 @@ fn check_dynamic_condition(
+         DynamicLootCondition::EntityProperties { target, predicate } => {
+             predicates::matches_entity(*target, predicate, params)
+         }
++        DynamicLootCondition::EntityScores { target, scores } => predicates::matches_scores(
++            *target,
++            scores
++                .iter()
++                .map(|(name, min, max)| (name.as_str(), *min, *max)),
++            params,
++        ),
+         DynamicLootCondition::DamageSourceTag { tag, expected } => params
+             .damage_type
+             .is_some_and(|damage| damage.is_tagged_with(tag) == Some(*expected)),
+@@ -280,6 +287,9 @@ fn check_condition(
+             raining,
+             thundering,
+         } => weather_matches(params, raining, thundering),
++        LootCondition::EntityScores { target, scores } => {
++            predicates::matches_scores(target, scores.iter().copied(), params)
++        }
+         LootCondition::EntityProperties { target, predicate } => {
+             predicates::matches_entity(target, predicate, params)
+         }
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -490,6 +490,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                 Condition::Inverted(Box::new(self.condition(value.get("term")?, depth + 1)?))
+             }
+             "entity_properties" => Self::entity_properties(value)?,
++            "entity_scores" => Self::entity_scores(value)?,
+             "damage_source_properties" => Self::damage_source_properties(value),
+             "location_check" => self.location_check(value)?,
+             "match_block" | "block_state_property" => {
+@@ -554,13 +555,50 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+         })
+     }
+
+-    fn entity_properties(value: &Value) -> Option<Condition> {
+-        let target = match value.get("entity").and_then(Value::as_str) {
++    fn entity_target(value: &Value) -> Option<LootEntityTarget> {
++        Some(match value.get("entity").and_then(Value::as_str) {
+             Some("this") => LootEntityTarget::This,
+             Some("attacker" | "killer") => LootEntityTarget::Attacker,
+             Some("direct_attacker" | "direct_killer") => LootEntityTarget::DirectAttacker,
+             _ => return None,
++        })
++    }
++
++    /// `entity_scores` with integer ranges; bounds must be constants.
++    fn entity_scores(value: &Value) -> Option<Condition> {
++        let bound = |value: Option<&Value>| -> Option<Option<i32>> {
++            let Some(value) = value else {
++                return Some(None);
++            };
++            let value = if kind(value) == "constant" {
++                value.get("value")?
++            } else {
++                value
++            };
++            Some(Some(i32::try_from(value.as_i64()?).ok()?))
+         };
++        let scores = value
++            .get("scores")?
++            .as_object()?
++            .iter()
++            .map(|(objective, range)| {
++                let (min, max) = if range.is_number() {
++                    let exact = bound(Some(range))?;
++                    (exact, exact)
++                } else {
++                    (bound(range.get("min"))?, bound(range.get("max"))?)
++                };
++                Some((objective.clone(), min, max))
++            })
++            .collect::<Option<_>>()?;
++        Some(Condition::EntityScores {
++            target: Self::entity_target(value)?,
++            scores,
++        })
++    }
++
++    fn entity_properties(value: &Value) -> Option<Condition> {
++        let target = Self::entity_target(value)?;
+         let mut predicate = value.get("predicate")?.as_object()?.clone();
+         let mut conditions = Vec::new();
+         if target == LootEntityTarget::This {
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -54,6 +54,11 @@ pub enum LootCondition {
+         target: LootEntityTarget,
+         predicate: &'static std::sync::LazyLock<serde_json::Value>,
+     },
++    /// Vanilla `entity_scores`: objective name to an inclusive `(min, max)` range.
++    EntityScores {
++        target: LootEntityTarget,
++        scores: &'static [(&'static str, Option<i32>, Option<i32>)],
++    },
+     MatchBlock(&'static std::sync::LazyLock<serde_json::Value>),
+     LocationCheck {
+         offset: [i32; 3],
+@@ -284,6 +289,10 @@ pub enum DynamicLootCondition {
+         target: LootEntityTarget,
+         predicate: serde_json::Value,
+     },
++    EntityScores {
++        target: LootEntityTarget,
++        scores: Vec<(String, Option<i32>, Option<i32>)>,
++    },
+     MatchBlock(serde_json::Value),
+     LocationCheck {
+         offset: [i32; 3],
+@@ -375,6 +384,13 @@ impl From<LootCondition> for DynamicLootCondition {
+             LootCondition::DirectAttackerWeaponEnchantment(tag) => {
+                 Self::DirectAttackerWeaponEnchantment(tag.into())
+             }
++            LootCondition::EntityScores { target, scores } => Self::EntityScores {
++                target,
++                scores: scores
++                    .iter()
++                    .map(|(name, min, max)| ((*name).to_owned(), *min, *max))
++                    .collect(),
++            },
+             LootCondition::EntityProperties { target, predicate } => Self::EntityProperties {
+                 target,
+                 predicate: (**predicate).clone(),
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -185,6 +185,9 @@ impl Generator {
+                 let predicate = self.predicate(predicate);
+                 quote! { LootCondition::EntityProperties { target: #target, predicate: #predicate } }
+             }
++            DynamicLootCondition::EntityScores { .. } => {
++                unreachable!("vanilla loot tables have no entity_scores conditions")
++            }
+             DynamicLootCondition::LocationCheck { offset, predicate } => {
+                 let predicate = self.predicate(predicate);
+                 quote! {LootCondition::LocationCheck {offset: [#(#offset),*], predicate: #predicate}}

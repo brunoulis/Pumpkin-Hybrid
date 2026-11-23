@@ -438,7 +438,11 @@ fn requirements(
         .map(|requirements| {
             pumpkin_util::loot_table::parser::parse_condition(requirements)
                 .map(leak)
-                .ok_or_else(|| "requisito de encantamiento fuera del contrato".into())
+                .ok_or_else(|| {
+                    let mut shown = requirements.to_string();
+                    shown.truncate(shown.floor_char_boundary(200));
+                    format!("requisito de encantamiento fuera del contrato: {shown}").into()
+                })
         })
         .transpose()
 }
