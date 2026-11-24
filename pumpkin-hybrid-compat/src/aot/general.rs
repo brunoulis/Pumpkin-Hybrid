@@ -28,6 +28,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[path = "general_boxes.rs"]
 mod boxes;
+#[path = "general_collections.rs"]
+mod collections;
 #[path = "general_exceptions.rs"]
 mod exceptions;
 #[path = "general_library.rs"]
@@ -708,6 +710,51 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
         },
     );
     plain.concrete.insert(strings::STRING_BUILDER.to_owned());
+    // `ArrayList` and its iterator, behind `List`, `Collection`, `Iterable` and `Iterator`.
+    // Both hold references, so no static field may keep one.
+    for (name, size, concrete, interfaces) in [
+        (
+            collections::ARRAY_LIST,
+            collections::LIST_BYTES,
+            true,
+            &collections::INTERFACES[..3],
+        ),
+        (
+            collections::ITERATOR,
+            collections::ITERATOR_BYTES,
+            false,
+            &collections::INTERFACES[3..],
+        ),
+    ] {
+        plain
+            .ids
+            .insert(name.to_owned(), plain.ids.len() as i64 + 1);
+        plain.classes.insert(
+            name.to_owned(),
+            Layout {
+                size,
+                fields: HashMap::from([(
+                    "elements".to_owned(),
+                    (Kind::Ref, Narrow::None, OBJECT_HEADER),
+                )]),
+            },
+        );
+        if concrete {
+            plain.concrete.insert(name.to_owned());
+        }
+        plain.implements.insert(
+            name.to_owned(),
+            interfaces
+                .iter()
+                .map(|interface| (*interface).to_owned())
+                .collect(),
+        );
+    }
+    plain.interfaces.extend(
+        collections::INTERFACES
+            .iter()
+            .map(|interface| (*interface).to_owned()),
+    );
     // The boxes: immutable, built only by `valueOf`. `Number` is their abstract superclass.
     plain
         .ids
@@ -935,6 +982,15 @@ struct Context<'s> {
     callable: &'s BTreeSet<String>,
     plain: &'s Plain,
     statics: &'s Statics,
+}
+
+/// How an instance call names its method, for the library intrinsics.
+const fn via(opcode: &Opcode<'_>) -> collections::Via {
+    match opcode {
+        Opcode::Invokespecial(_) => collections::Via::Special,
+        Opcode::Invokeinterface(..) => collections::Via::Interface,
+        _ => collections::Via::Virtual,
+    }
 }
 
 fn member_key(member: &MemberRef<'_>) -> Key {
@@ -1280,6 +1336,22 @@ fn step(
         {
             let call = strings::builder_call(member, matches!(opcode, Opcode::Invokespecial(_)))
                 .expect("llamada");
+            let (arguments, returned) = call.signature();
+            for &kind in arguments.iter().rev() {
+                pop(stack, kind)?;
+            }
+            pop(stack, Ref)?;
+            if returned != Kind::Void {
+                stack.push(returned);
+            }
+        }
+        Opcode::Invokespecial(member)
+        | Opcode::Invokevirtual(member)
+        | Opcode::Invokeinterface(member, _)
+            if collections::collection_call(member, via(opcode), context.plain).is_some() =>
+        {
+            let call =
+                collections::collection_call(member, via(opcode), context.plain).expect("llamada");
             let (arguments, returned) = call.signature();
             for &kind in arguments.iter().rev() {
                 pop(stack, kind)?;
@@ -1897,6 +1969,8 @@ struct Emitter<'m> {
     /// The JDK's cached boxes, by box, and each box's class id.
     box_caches: HashMap<boxes::BoxType, cranelift_module::DataId>,
     box_ids: HashMap<boxes::BoxType, i64>,
+    collection_helpers: Option<collections::CollectionHelpers>,
+    iterator_id: i64,
     helpers: Option<strings::Helpers>,
     builder_helpers: Option<strings::BuilderHelpers>,
     string_id: i64,
@@ -2902,6 +2976,22 @@ impl Emitter<'_> {
                 Opcode::Invokespecial(member) if is_object_init(member) => {
                     pop(&mut stack)?;
                 }
+                Opcode::Invokespecial(member)
+                | Opcode::Invokevirtual(member)
+                | Opcode::Invokeinterface(member, _)
+                    if collections::collection_call(member, via(opcode), plain).is_some() =>
+                {
+                    let call =
+                        collections::collection_call(member, via(opcode), plain).expect("llamada");
+                    self.collection_call(
+                        &mut b,
+                        call,
+                        &mut stack,
+                        status,
+                        arena,
+                        candidate.result,
+                    )?;
+                }
                 Opcode::Invokevirtual(member) if boxes::box_call(member, true).is_some() => {
                     let call = boxes::box_call(member, true).expect("llamada");
                     self.box_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
@@ -3452,6 +3542,8 @@ pub fn compile_classes(
         strings: HashMap::new(),
         box_caches: HashMap::new(),
         box_ids: HashMap::new(),
+        collection_helpers: None,
+        iterator_id: 0,
         helpers: None,
         builder_helpers: None,
         string_id: 0,
@@ -3474,6 +3566,8 @@ pub fn compile_classes(
     let _ = callable;
     let plain = plain_classes(&parsed);
     emitter.string_id = plain.ids[strings::STRING];
+    emitter.iterator_id = plain.ids[collections::ITERATOR];
+    emitter.collection_helpers = Some(emitter.collection_helpers()?);
     emitter.box_ids = boxes::BOXES
         .into_iter()
         .map(|kind| (kind, plain.ids[kind.class()]))
@@ -3740,6 +3834,16 @@ mod tests {
         }
         assert_eq!(call("unboxed", &[1]).0, 2, "NullPointerException");
         assert_eq!(call("flags", &[1]), (0, 1));
+        // `ArrayList` through `List`, with the JDK's exceptions.
+        assert_eq!(call("grown", &[2]), (0, 2 * 1000 + 2));
+        assert_eq!(call("indexed", &[3, 1]), (0, 1100 - 1 + 70 + 2));
+        assert_eq!(call("indexed", &[3, 3]).0, 12, "IndexOutOfBoundsException");
+        assert_eq!(
+            call("modified", &[5]).0,
+            14,
+            "ConcurrentModificationException"
+        );
+        assert_eq!(call("drained", &[2]).0, 13, "NoSuchElementException");
     }
 
     #[test]

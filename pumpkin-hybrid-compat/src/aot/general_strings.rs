@@ -209,7 +209,7 @@ pub(super) struct Helpers {
 }
 
 impl Emitter<'_> {
-    fn helper(
+    pub(super) fn helper(
         &mut self,
         parameters: &[types::Type],
         result: types::Type,

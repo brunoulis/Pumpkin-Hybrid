@@ -1,0 +1,402 @@
+//! `java.util.ArrayList` and its iterator in the general frontend, through the class and
+//! through `List`, `Collection`, `Iterable` and `Iterator`. A list is `[id, Object[], size,
+//! modCount]`; its iterator checks `modCount` as the JDK's does. The interfaces bind to these
+//! classes only while no other class of the JAR implements them.
+
+use super::{ARRAY_HEADER, Element, Emitter, Kind, MemberRef, Plain, Value};
+use crate::Result;
+use cranelift_codegen::ir::{InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_frontend::FunctionBuilder;
+use cranelift_module::{FuncId, Module};
+
+pub(super) const ARRAY_LIST: &str = "java/util/ArrayList";
+pub(super) const ITERATOR: &str = "java/util/ArrayList$Itr";
+pub(super) const INTERFACES: [&str; 4] = [
+    "java/util/List",
+    "java/util/Collection",
+    "java/lang/Iterable",
+    "java/util/Iterator",
+];
+pub(super) const LIST_BYTES: i32 = 32;
+const ELEMENTS: i32 = 8;
+const SIZE: i32 = 16;
+const MODS: i32 = 24;
+pub(super) const ITERATOR_BYTES: i32 = 32;
+const LIST: i32 = 8;
+const CURSOR: i32 = 16;
+const EXPECTED: i32 = 24;
+/// The JDK's first capacity of a list built without one.
+const DEFAULT_CAPACITY: i64 = 10;
+const ILLEGAL_ARGUMENT: i64 = 9;
+const INDEX_OUT_OF_BOUNDS: i64 = 12;
+const NO_SUCH_ELEMENT: i64 = 13;
+const CONCURRENT_MODIFICATION: i64 = 14;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CollectionCall {
+    Init,
+    InitCapacity,
+    Add,
+    Get,
+    Set,
+    Size,
+    IsEmpty,
+    Clear,
+    Remove,
+    Iterator,
+    HasNext,
+    Next,
+}
+
+impl CollectionCall {
+    /// Arguments after the receiver, and the result.
+    pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
+        match self {
+            Self::Init | Self::Clear => (&[], Kind::Void),
+            Self::InitCapacity => (&[Kind::Int], Kind::Void),
+            Self::Add => (&[Kind::Ref], Kind::Int),
+            Self::Get | Self::Remove => (&[Kind::Int], Kind::Ref),
+            Self::Set => (&[Kind::Int, Kind::Ref], Kind::Ref),
+            Self::Size | Self::IsEmpty | Self::HasNext => (&[], Kind::Int),
+            Self::Iterator | Self::Next => (&[], Kind::Ref),
+        }
+    }
+}
+
+/// How the call names its method.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Via {
+    Special,
+    Virtual,
+    Interface,
+}
+
+pub(super) fn collection_call(
+    member: &MemberRef<'_>,
+    via: Via,
+    plain: &Plain,
+) -> Option<CollectionCall> {
+    use CollectionCall as C;
+    let class = member.class_name.as_ref();
+    let method = (
+        member.name_and_type.name.as_ref(),
+        member.name_and_type.descriptor.as_ref(),
+    );
+    // Another implementation of the interfaces would need dispatch between them.
+    let foreign = plain.implements.iter().any(|(implementor, all)| {
+        implementor != ARRAY_LIST
+            && implementor != ITERATOR
+            && INTERFACES.iter().any(|interface| all.contains(*interface))
+    });
+    if foreign {
+        return None;
+    }
+    let call = match (via, class, method) {
+        (Via::Special, ARRAY_LIST, ("<init>", "()V")) => C::Init,
+        (Via::Special, ARRAY_LIST, ("<init>", "(I)V")) => C::InitCapacity,
+        (Via::Interface, "java/util/Iterator", ("hasNext", "()Z")) => C::HasNext,
+        (Via::Interface, "java/util/Iterator", ("next", "()Ljava/lang/Object;")) => C::Next,
+        (
+            Via::Interface,
+            "java/lang/Iterable" | "java/util/Collection" | "java/util/List",
+            ("iterator", "()Ljava/util/Iterator;"),
+        )
+        | (Via::Virtual, ARRAY_LIST, ("iterator", "()Ljava/util/Iterator;")) => C::Iterator,
+        (Via::Virtual, ARRAY_LIST, method)
+        | (Via::Interface, "java/util/List" | "java/util/Collection", method) => match method {
+            ("add", "(Ljava/lang/Object;)Z") => C::Add,
+            ("size", "()I") => C::Size,
+            ("isEmpty", "()Z") => C::IsEmpty,
+            ("clear", "()V") => C::Clear,
+            ("get", "(I)Ljava/lang/Object;") if class != "java/util/Collection" => C::Get,
+            ("set", "(ILjava/lang/Object;)Ljava/lang/Object;")
+                if class != "java/util/Collection" =>
+            {
+                C::Set
+            }
+            ("remove", "(I)Ljava/lang/Object;") if class != "java/util/Collection" => C::Remove,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(call)
+}
+
+/// Module functions of the lists.
+pub(super) struct CollectionHelpers {
+    reserve: FuncId,
+    remove: FuncId,
+}
+
+fn slot(b: &mut FunctionBuilder<'_>, elements: Value, index: Value) -> Value {
+    let offset = b.ins().imul_imm_s(index, 8);
+    let at = b.ins().iadd(elements, offset);
+    b.ins().iadd_imm_s(at, i64::from(ARRAY_HEADER))
+}
+
+impl Emitter<'_> {
+    pub(super) fn collection_helpers(&mut self) -> Result<CollectionHelpers> {
+        let flags = MemFlagsData::new;
+        let p = types::I64;
+        // Capacity for `needed` elements: `max(needed, 1.5 × capacity, 10)`, copying the old.
+        let reserve = self.helper(
+            &[p, types::I64, p, p],
+            types::I64,
+            |b, params, _| {
+                let (list, needed, status, arena) = (params[0], params[1], params[2], params[3]);
+                let elements = b.ins().load(types::I64, flags(), list, ELEMENTS);
+                let size = b.ins().load(types::I64, flags(), list, SIZE);
+                let present = b.create_block();
+                let measured = b.create_block();
+                let capacity = b.append_block_param(measured, types::I64);
+                let zero = b.ins().iconst(types::I64, 0);
+                b.ins()
+                    .brif(elements, present, &[], measured, &[zero.into()]);
+                b.switch_to_block(present);
+                let length = b.ins().load(types::I32, flags(), elements, 0);
+                let length = b.ins().uextend(types::I64, length);
+                b.ins().jump(measured, &[length.into()]);
+                b.switch_to_block(measured);
+                let grow = b.create_block();
+                let done = b.create_block();
+                let full = b.ins().icmp(IntCC::SignedGreaterThan, needed, capacity);
+                b.ins().brif(full, grow, &[], done, &[]);
+                b.switch_to_block(grow);
+                let half = b.ins().sshr_imm_s(capacity, 1);
+                let larger = b.ins().iadd(capacity, half);
+                let larger = b.ins().smax(larger, needed);
+                let minimum = b.ins().iconst(types::I64, DEFAULT_CAPACITY);
+                let larger = b.ins().smax(larger, minimum);
+                let bytes = b.ins().imul_imm_s(larger, 8);
+                let bytes = b.ins().iadd_imm_s(bytes, i64::from(ARRAY_HEADER));
+                let grown = super::allocate(b, arena, status, Kind::Long, bytes);
+                let length = b.ins().ireduce(types::I32, larger);
+                b.ins().store(flags(), length, grown, 0);
+                let tag = b.ins().iconst(types::I32, Element::Ref as i64 + 1);
+                b.ins().store(flags(), tag, grown, 4);
+                let head = b.create_block();
+                let i = b.append_block_param(head, types::I64);
+                let body = b.create_block();
+                let copied = b.create_block();
+                b.ins().jump(head, &[zero.into()]);
+                b.switch_to_block(head);
+                let more = b.ins().icmp(IntCC::SignedLessThan, i, size);
+                b.ins().brif(more, body, &[], copied, &[]);
+                b.switch_to_block(body);
+                let from = slot(b, elements, i);
+                let value = b.ins().load(types::I64, flags(), from, 0);
+                let to = slot(b, grown, i);
+                b.ins().store(flags(), value, to, 0);
+                let next = b.ins().iadd_imm_s(i, 1);
+                b.ins().jump(head, &[next.into()]);
+                b.switch_to_block(copied);
+                b.ins().store(flags(), grown, list, ELEMENTS);
+                b.ins().jump(done, &[]);
+                b.switch_to_block(done);
+                let zero = b.ins().iconst(types::I64, 0);
+                b.ins().return_(&[zero]);
+            },
+            None,
+        )?;
+        // `remove(index)` on a checked index: shifts the tail left and returns the element.
+        let remove = self.helper(
+            &[p, types::I64],
+            p,
+            |b, params, _| {
+                let (list, index) = (params[0], params[1]);
+                let elements = b.ins().load(types::I64, flags(), list, ELEMENTS);
+                let size = b.ins().load(types::I64, flags(), list, SIZE);
+                let at = slot(b, elements, index);
+                let removed = b.ins().load(types::I64, flags(), at, 0);
+                let last = b.ins().iadd_imm_s(size, -1);
+                let head = b.create_block();
+                let i = b.append_block_param(head, types::I64);
+                let body = b.create_block();
+                let shifted = b.create_block();
+                b.ins().jump(head, &[index.into()]);
+                b.switch_to_block(head);
+                let more = b.ins().icmp(IntCC::SignedLessThan, i, last);
+                b.ins().brif(more, body, &[], shifted, &[]);
+                b.switch_to_block(body);
+                let next = b.ins().iadd_imm_s(i, 1);
+                let from = slot(b, elements, next);
+                let value = b.ins().load(types::I64, flags(), from, 0);
+                let to = slot(b, elements, i);
+                b.ins().store(flags(), value, to, 0);
+                b.ins().jump(head, &[next.into()]);
+                b.switch_to_block(shifted);
+                let end = slot(b, elements, last);
+                let null = b.ins().iconst(types::I64, 0);
+                b.ins().store(flags(), null, end, 0);
+                b.ins().store(flags(), last, list, SIZE);
+                let mods = b.ins().load(types::I64, flags(), list, MODS);
+                let mods = b.ins().iadd_imm_s(mods, 1);
+                b.ins().store(flags(), mods, list, MODS);
+                b.ins().return_(&[removed]);
+            },
+            None,
+        )?;
+        Ok(CollectionHelpers { reserve, remove })
+    }
+
+    fn collections(&self) -> &CollectionHelpers {
+        self.collection_helpers
+            .as_ref()
+            .expect("funciones de colecciones")
+    }
+
+    /// `Objects.checkIndex(index, size)`.
+    fn check_index(
+        b: &mut FunctionBuilder<'_>,
+        list: Value,
+        index: Value,
+        status: Value,
+        result: Kind,
+    ) -> Value {
+        let size = b.ins().load(types::I64, MemFlagsData::new(), list, SIZE);
+        let index = b.ins().sextend(types::I64, index);
+        let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, size);
+        fail_if(b, outside, status, result, INDEX_OUT_OF_BOUNDS);
+        index
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(super) fn collection_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: CollectionCall,
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        use CollectionCall as C;
+        let flags = MemFlagsData::new;
+        let arguments = stack.split_off(stack.len() - call.signature().0.len());
+        let this = stack.pop().ok_or("pila vacía")?;
+        super::null_check(b, status, result, this);
+        let value = match call {
+            C::Init => None,
+            C::InitCapacity => {
+                let capacity = arguments[0];
+                let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, capacity, 0);
+                fail_if(b, negative, status, result, ILLEGAL_ARGUMENT);
+                let capacity = b.ins().sextend(types::I64, capacity);
+                let bytes = b.ins().imul_imm_s(capacity, 8);
+                let bytes = b.ins().iadd_imm_s(bytes, i64::from(ARRAY_HEADER));
+                let elements = super::allocate(b, arena, status, result, bytes);
+                let length = b.ins().ireduce(types::I32, capacity);
+                b.ins().store(flags(), length, elements, 0);
+                let tag = b.ins().iconst(types::I32, Element::Ref as i64 + 1);
+                b.ins().store(flags(), tag, elements, 4);
+                b.ins().store(flags(), elements, this, ELEMENTS);
+                None
+            }
+            C::Add => {
+                let size = b.ins().load(types::I64, flags(), this, SIZE);
+                let needed = b.ins().iadd_imm_s(size, 1);
+                let reserve = self
+                    .module
+                    .declare_func_in_func(self.collections().reserve, b.func);
+                b.ins().call(reserve, &[this, needed, status, arena]);
+                let thrown = b.ins().load(types::I32, flags(), status, 0);
+                let propagate = b.create_block();
+                let next = b.create_block();
+                b.ins().brif(thrown, propagate, &[], next, &[]);
+                b.switch_to_block(propagate);
+                super::exceptions::unwind(b, result);
+                b.switch_to_block(next);
+                let elements = b.ins().load(types::I64, flags(), this, ELEMENTS);
+                let at = slot(b, elements, size);
+                b.ins().store(flags(), arguments[0], at, 0);
+                b.ins().store(flags(), needed, this, SIZE);
+                bump(b, this);
+                Some(b.ins().iconst(types::I32, 1))
+            }
+            C::Get | C::Set => {
+                let index = Self::check_index(b, this, arguments[0], status, result);
+                let elements = b.ins().load(types::I64, flags(), this, ELEMENTS);
+                let at = slot(b, elements, index);
+                let old = b.ins().load(types::I64, flags(), at, 0);
+                if call == C::Set {
+                    b.ins().store(flags(), arguments[1], at, 0);
+                }
+                Some(old)
+            }
+            C::Remove => {
+                let index = Self::check_index(b, this, arguments[0], status, result);
+                let remove = self
+                    .module
+                    .declare_func_in_func(self.collections().remove, b.func);
+                let removed = b.ins().call(remove, &[this, index]);
+                Some(b.inst_results(removed)[0])
+            }
+            C::Size => {
+                let size = b.ins().load(types::I64, flags(), this, SIZE);
+                Some(b.ins().ireduce(types::I32, size))
+            }
+            C::IsEmpty => {
+                let size = b.ins().load(types::I64, flags(), this, SIZE);
+                let empty = b.ins().icmp_imm_s(IntCC::Equal, size, 0);
+                Some(b.ins().uextend(types::I32, empty))
+            }
+            // The slots past the size are never read again, so they keep their values.
+            C::Clear => {
+                let zero = b.ins().iconst(types::I64, 0);
+                b.ins().store(flags(), zero, this, SIZE);
+                bump(b, this);
+                None
+            }
+            C::Iterator => {
+                let size = b.ins().iconst(types::I64, i64::from(ITERATOR_BYTES));
+                let iterator = super::allocate(b, arena, status, result, size);
+                let id = b.ins().iconst(types::I64, self.iterator_id);
+                b.ins().store(flags(), id, iterator, 0);
+                b.ins().store(flags(), this, iterator, LIST);
+                let mods = b.ins().load(types::I64, flags(), this, MODS);
+                b.ins().store(flags(), mods, iterator, EXPECTED);
+                Some(iterator)
+            }
+            C::HasNext => {
+                let list = b.ins().load(types::I64, flags(), this, LIST);
+                let cursor = b.ins().load(types::I64, flags(), this, CURSOR);
+                let size = b.ins().load(types::I64, flags(), list, SIZE);
+                let more = b.ins().icmp(IntCC::NotEqual, cursor, size);
+                Some(b.ins().uextend(types::I32, more))
+            }
+            C::Next => {
+                let list = b.ins().load(types::I64, flags(), this, LIST);
+                let mods = b.ins().load(types::I64, flags(), list, MODS);
+                let expected = b.ins().load(types::I64, flags(), this, EXPECTED);
+                let changed = b.ins().icmp(IntCC::NotEqual, mods, expected);
+                fail_if(b, changed, status, result, CONCURRENT_MODIFICATION);
+                let cursor = b.ins().load(types::I64, flags(), this, CURSOR);
+                let size = b.ins().load(types::I64, flags(), list, SIZE);
+                let past = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, cursor, size);
+                fail_if(b, past, status, result, NO_SUCH_ELEMENT);
+                let next = b.ins().iadd_imm_s(cursor, 1);
+                b.ins().store(flags(), next, this, CURSOR);
+                let elements = b.ins().load(types::I64, flags(), list, ELEMENTS);
+                let at = slot(b, elements, cursor);
+                Some(b.ins().load(types::I64, flags(), at, 0))
+            }
+        };
+        stack.extend(value);
+        Ok(())
+    }
+}
+
+fn bump(b: &mut FunctionBuilder<'_>, list: Value) {
+    let mods = b.ins().load(types::I64, MemFlagsData::new(), list, MODS);
+    let mods = b.ins().iadd_imm_s(mods, 1);
+    b.ins().store(MemFlagsData::new(), mods, list, MODS);
+}
+
+fn fail_if(b: &mut FunctionBuilder<'_>, condition: Value, status: Value, result: Kind, code: i64) {
+    let fail = b.create_block();
+    let next = b.create_block();
+    b.ins().brif(condition, fail, &[], next, &[]);
+    b.switch_to_block(fail);
+    super::throw(b, status, result, code);
+    b.switch_to_block(next);
+}

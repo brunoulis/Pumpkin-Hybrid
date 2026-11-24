@@ -154,6 +154,18 @@ El destino puede ser un método estático del JAR o un cuerpo privado que captur
 
 `tests/fixtures/general-aot-objects` reúne puntos, una lista enlazada, campos estrechados, comparación de referencias, un acceso nulo y una lista mayor que el área. Ahora incluye también arrays de cada tipo, matrices, arrays de objetos y sus excepciones. Compilado con `javac --release 25`, sus 15 métodos coinciden con la JVM en los 702 casos comparados, 110 de ellos excepciones; 20 casos se descartan por no caber en el área. La prueba `runs_plain_objects_in_the_call_arena_like_java`, con `PUMPKIN_AOT_OBJECTS_JAR`, lo comprueba enlazado. En Minecraft el resultado no cambia (353 compilados y 307 iguales), porque sus clases con objetos tienen superclases o `<clinit>`.
 
+#### Listas
+
+`java.util.ArrayList` es un objeto `[id, Object[], tamaño, modCount]` que se usa desde la clase o desde `List`, `Collection` e `Iterable`. Su iterador comprueba `modCount` como el de la JDK. Se compilan:
+
+- `new ArrayList()` y `new ArrayList(n)`, con `IllegalArgumentException` si `n` es negativo;
+- `add`, `get`, `set`, `remove(int)` con `IndexOutOfBoundsException` (estado 12), `size`, `isEmpty` y `clear`;
+- `iterator`, `hasNext` y `next`, con `NoSuchElementException` (estado 13) al agotarse y `ConcurrentModificationException` (estado 14) si la lista cambia durante el recorrido.
+
+La capacidad crece a `max(necesaria, 1,5 × actual, 10)` copiando en el área de la llamada, y no es observable. Las interfaces solo se enlazan con estas clases mientras ninguna otra clase del JAR, ni una lambda, implemente `List`, `Collection`, `Iterable` o `Iterator`. Si alguna lo hace, la llamada se rechaza. Una lista guarda referencias, así que ningún campo estático puede guardarla. Faltan `contains`, `indexOf` y `remove(Object)`, que necesitan `equals` de cualquier objeto, además de `Iterator.remove`, `HashMap` y el resto de colecciones.
+
+`Lists.java` prueba el crecimiento, los índices fuera de rango, el `for-each`, la modificación durante el recorrido, un iterador agotado y la capacidad negativa. Las cinco excepciones aparecen en los casos. Los 78 métodos del fixture coinciden con la JVM en 3 717 casos.
+
 #### Cajas
 
 `Boolean`, `Byte`, `Short`, `Character`, `Integer`, `Long`, `Float` y `Double` son objetos inmutables con su valor detrás del identificador de clase, y `Number` es la superclase abstracta de los numéricos. Se compilan:

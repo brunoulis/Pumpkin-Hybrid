@@ -342,6 +342,9 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
             7 => "exc:ClassCastException".to_owned(),
             8 => "exc:StringIndexOutOfBoundsException".to_owned(),
             9 => "exc:IllegalArgumentException".to_owned(),
+            12 => "exc:IndexOutOfBoundsException".to_owned(),
+            13 => "exc:NoSuchElementException".to_owned(),
+            14 => "exc:ConcurrentModificationException".to_owned(),
             10 => classes
                 .get(&result)
                 .map_or_else(|| "skip".to_owned(), |name| format!("exc:{name}")),

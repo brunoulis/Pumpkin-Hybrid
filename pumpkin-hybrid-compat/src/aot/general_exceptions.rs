@@ -73,6 +73,14 @@ pub(super) const THROWABLES: &[(&str, Option<&str>)] = &[
         "java/lang/UnsupportedOperationException",
         Some("java/lang/RuntimeException"),
     ),
+    (
+        "java/util/NoSuchElementException",
+        Some("java/lang/RuntimeException"),
+    ),
+    (
+        "java/util/ConcurrentModificationException",
+        Some("java/lang/RuntimeException"),
+    ),
 ];
 
 pub(super) fn is_throwable(name: &str) -> bool {
@@ -88,6 +96,9 @@ pub(super) const RAISED: &[(i64, &str)] = &[
     (7, "java/lang/ClassCastException"),
     (8, "java/lang/StringIndexOutOfBoundsException"),
     (9, "java/lang/IllegalArgumentException"),
+    (12, "java/lang/IndexOutOfBoundsException"),
+    (13, "java/util/NoSuchElementException"),
+    (14, "java/util/ConcurrentModificationException"),
 ];
 
 thread_local! {
