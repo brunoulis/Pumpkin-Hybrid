@@ -315,60 +315,79 @@ impl Emitter<'_> {
             BoxCall::HashCode(kind) => {
                 let this = stack.pop().ok_or("pila vacía")?;
                 super::null_check(b, status, result, this);
-                let value = b.ins().load(kind.kind().ty(), flags(), this, OBJECT_HEADER);
-                match kind {
-                    BoxType::Boolean => {
-                        let truth = b.ins().iconst(types::I32, 1231);
-                        let falsity = b.ins().iconst(types::I32, 1237);
-                        b.ins().select(value, truth, falsity)
-                    }
-                    BoxType::Float => canonical(b, value, kind),
-                    BoxType::Long | BoxType::Double => {
-                        let bits = if kind == BoxType::Double {
-                            canonical(b, value, kind)
-                        } else {
-                            value
-                        };
-                        let high = b.ins().ushr_imm_s(bits, 32);
-                        let mixed = b.ins().bxor(bits, high);
-                        b.ins().ireduce(types::I32, mixed)
-                    }
-                    _ => value,
-                }
+                box_hash(b, kind, this)
             }
             BoxCall::Equals(kind) => {
                 let other = stack.pop().ok_or("pila vacía")?;
                 let this = stack.pop().ok_or("pila vacía")?;
                 super::null_check(b, status, result, this);
-                let present = b.create_block();
-                let joined = b.create_block();
-                let equal = b.append_block_param(joined, types::I32);
-                let zero = b.ins().iconst(types::I32, 0);
-                b.ins().brif(other, present, &[], joined, &[zero.into()]);
-                b.switch_to_block(present);
-                let id = b.ins().load(types::I64, flags(), other, 0);
-                let same_class = b.ins().icmp_imm_s(IntCC::Equal, id, self.box_ids[&kind]);
-                let compare = b.create_block();
-                b.ins()
-                    .brif(same_class, compare, &[], joined, &[zero.into()]);
-                b.switch_to_block(compare);
-                let ty = kind.kind().ty();
-                let mine = b.ins().load(ty, flags(), this, OBJECT_HEADER);
-                let theirs = b.ins().load(ty, flags(), other, OBJECT_HEADER);
-                // `Float` and `Double` compare their bits: NaN equals NaN, 0.0 is not -0.0.
-                let (mine, theirs) = if matches!(kind, BoxType::Float | BoxType::Double) {
-                    (canonical(b, mine, kind), canonical(b, theirs, kind))
-                } else {
-                    (mine, theirs)
-                };
-                let same = b.ins().icmp(IntCC::Equal, mine, theirs);
-                let same = b.ins().uextend(types::I32, same);
-                b.ins().jump(joined, &[same.into()]);
-                b.switch_to_block(joined);
-                equal
+                box_equals(b, kind, this, other, self.box_ids[&kind])
             }
         };
         stack.push(value);
         Ok(())
     }
+}
+
+/// `hashCode` of a box of `kind`.
+pub(super) fn box_hash(b: &mut FunctionBuilder<'_>, kind: BoxType, this: Value) -> Value {
+    let value = b
+        .ins()
+        .load(kind.kind().ty(), MemFlagsData::new(), this, OBJECT_HEADER);
+    match kind {
+        BoxType::Boolean => {
+            let truth = b.ins().iconst(types::I32, 1231);
+            let falsity = b.ins().iconst(types::I32, 1237);
+            b.ins().select(value, truth, falsity)
+        }
+        BoxType::Float => canonical(b, value, kind),
+        BoxType::Long | BoxType::Double => {
+            let bits = if kind == BoxType::Double {
+                canonical(b, value, kind)
+            } else {
+                value
+            };
+            let high = b.ins().ushr_imm_s(bits, 32);
+            let mixed = b.ins().bxor(bits, high);
+            b.ins().ireduce(types::I32, mixed)
+        }
+        _ => value,
+    }
+}
+
+/// `equals` of a box of `kind`, whose class id is `id`, with any other object.
+pub(super) fn box_equals(
+    b: &mut FunctionBuilder<'_>,
+    kind: BoxType,
+    this: Value,
+    other: Value,
+    id: i64,
+) -> Value {
+    let flags = MemFlagsData::new;
+    let present = b.create_block();
+    let joined = b.create_block();
+    let equal = b.append_block_param(joined, types::I32);
+    let zero = b.ins().iconst(types::I32, 0);
+    b.ins().brif(other, present, &[], joined, &[zero.into()]);
+    b.switch_to_block(present);
+    let class = b.ins().load(types::I64, flags(), other, 0);
+    let same_class = b.ins().icmp_imm_s(IntCC::Equal, class, id);
+    let compare = b.create_block();
+    b.ins()
+        .brif(same_class, compare, &[], joined, &[zero.into()]);
+    b.switch_to_block(compare);
+    let ty = kind.kind().ty();
+    let mine = b.ins().load(ty, flags(), this, OBJECT_HEADER);
+    let theirs = b.ins().load(ty, flags(), other, OBJECT_HEADER);
+    // `Float` and `Double` compare their bits: NaN equals NaN, 0.0 is not -0.0.
+    let (mine, theirs) = if matches!(kind, BoxType::Float | BoxType::Double) {
+        (canonical(b, mine, kind), canonical(b, theirs, kind))
+    } else {
+        (mine, theirs)
+    };
+    let same = b.ins().icmp(IntCC::Equal, mine, theirs);
+    let same = b.ins().uextend(types::I32, same);
+    b.ins().jump(joined, &[same.into()]);
+    b.switch_to_block(joined);
+    equal
 }

@@ -162,7 +162,19 @@ El destino puede ser un método estático del JAR o un cuerpo privado que captur
 - `add`, `get`, `set`, `remove(int)` con `IndexOutOfBoundsException` (estado 12), `size`, `isEmpty` y `clear`;
 - `iterator`, `hasNext` y `next`, con `NoSuchElementException` (estado 13) al agotarse y `ConcurrentModificationException` (estado 14) si la lista cambia durante el recorrido.
 
-La capacidad crece a `max(necesaria, 1,5 × actual, 10)` copiando en el área de la llamada, y no es observable. Las interfaces solo se enlazan con estas clases mientras ninguna otra clase del JAR, ni una lambda, implemente `List`, `Collection`, `Iterable` o `Iterator`. Si alguna lo hace, la llamada se rechaza. Una lista guarda referencias, así que ningún campo estático puede guardarla. Faltan `contains`, `indexOf` y `remove(Object)`, que necesitan `equals` de cualquier objeto, además de `Iterator.remove`, `HashMap` y el resto de colecciones.
+La capacidad crece a `max(necesaria, 1,5 × actual, 10)` copiando en el área de la llamada, y no es observable. Las interfaces solo se enlazan con estas clases mientras ninguna otra clase del JAR, ni una lambda, implemente `List`, `Collection`, `Iterable` o `Iterator`. Si alguna lo hace, la llamada se rechaza. Una lista guarda referencias, así que ningún campo estático puede guardarla. `contains`, `indexOf` y `remove(Object)` comparan con `equals` sobre el objeto buscado, como `ArrayList.indexOf`, y con `==` si es `null`. Faltan `Iterator.remove`, `HashMap` y el resto de colecciones.
+
+#### `equals` y `hashCode` de cualquier objeto
+
+Una llamada a `equals` o `hashCode` sobre `Object`, una interfaz o una clase del JAR va a una función del módulo que elige por el identificador de clase:
+
+- las cadenas y las cajas usan su comparación;
+- una clase del JAR que sobrescribe el método, o lo hereda de una superclase que lo hace, llama a esa versión compilada;
+- el resto usa la de `Object`: `equals` compara identidad.
+
+`Object.hashCode` es el *hash* de identidad de la JVM, que nadie puede reproducir, así que da el estado 11 (fuera del frontend). Lo mismo ocurre con una sobrescritura que no se compiló y con `ArrayList`, que compara y resume sus elementos. El grafo de llamadas cuenta cada sobrescritura como destino posible de esas llamadas y de las búsquedas en listas, así que una recursión a través de ellas se rechaza.
+
+`Equality.java` prueba una sobrescritura heredada en ambos sentidos, la identidad de una clase sin sobrescritura, `equals(null)`, y `indexOf`, `contains` y `remove(Object)` sobre cadenas, cajas, objetos propios y `null`. Los 81 métodos del fixture coinciden con la JVM en 3 871 casos.
 
 `Lists.java` prueba el crecimiento, los índices fuera de rango, el `for-each`, la modificación durante el recorrido, un iterador agotado y la capacidad negativa. Las cinco excepciones aparecen en los casos. Los 78 métodos del fixture coinciden con la JVM en 3 717 casos.
 

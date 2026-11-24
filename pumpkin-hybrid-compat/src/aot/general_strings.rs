@@ -201,8 +201,8 @@ fn recipe(descriptor: &str, arguments: &[BootstrapArgument<'_>]) -> Option<Vec<P
 
 /// Module functions the string lowering calls.
 pub(super) struct Helpers {
-    hash: FuncId,
-    equals: FuncId,
+    pub(super) hash: FuncId,
+    pub(super) equals: FuncId,
     digits: FuncId,
     put_long: FuncId,
     put_chars: FuncId,

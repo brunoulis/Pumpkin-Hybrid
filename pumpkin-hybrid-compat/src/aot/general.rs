@@ -34,6 +34,8 @@ mod collections;
 mod exceptions;
 #[path = "general_library.rs"]
 mod library;
+#[path = "general_objects.rs"]
+mod objects;
 #[path = "general_strings.rs"]
 mod strings;
 
@@ -1379,6 +1381,17 @@ fn step(
             pop(stack, Ref)?;
             stack.push(returned);
         }
+        Opcode::Invokevirtual(member) | Opcode::Invokeinterface(member, _)
+            if objects::object_call(member, context.plain).is_some() =>
+        {
+            let call = objects::object_call(member, context.plain).expect("llamada");
+            let (arguments, returned) = call.signature();
+            for &kind in arguments.iter().rev() {
+                pop(stack, kind)?;
+            }
+            pop(stack, Ref)?;
+            stack.push(returned);
+        }
         Opcode::Invokespecial(member)
         | Opcode::Invokevirtual(member)
         | Opcode::Invokeinterface(member, _)
@@ -1816,6 +1829,29 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
         .code
         .iter()
         .flat_map(|(_, opcode)| match opcode {
+            // A call through `Object` or a list search can reach every override of `equals`.
+            Opcode::Invokevirtual(member) | Opcode::Invokeinterface(member, _)
+                if objects::object_call(member, plain).is_some()
+                    || matches!(
+                        collections::collection_call(member, via(opcode), plain),
+                        Some(
+                            collections::CollectionCall::Contains
+                                | collections::CollectionCall::IndexOf
+                                | collections::CollectionCall::RemoveObject
+                        )
+                    ) =>
+            {
+                let hash =
+                    objects::object_call(member, plain) == Some(objects::ObjectCall::HashCode);
+                objects::overrides(
+                    plain,
+                    if hash {
+                        objects::HASH_CODE
+                    } else {
+                        objects::EQUALS
+                    },
+                )
+            }
             Opcode::Invokespecial(member)
             | Opcode::Invokevirtual(member)
             | Opcode::Invokeinterface(member, _)
@@ -1971,6 +2007,8 @@ struct Emitter<'m> {
     box_ids: HashMap<boxes::BoxType, i64>,
     collection_helpers: Option<collections::CollectionHelpers>,
     iterator_id: i64,
+    object_helpers: Option<objects::ObjectHelpers>,
+    search: Option<collections::Search>,
     helpers: Option<strings::Helpers>,
     builder_helpers: Option<strings::BuilderHelpers>,
     string_id: i64,
@@ -1992,6 +2030,19 @@ const CLASS_CAST: i64 = 7;
 const PERMANENT_BYTES: i64 = 16 << 20;
 
 /// Calls a class's initialization function and returns at once if it failed.
+/// After a call that may throw: leaves through the unwind block when the status is set.
+fn propagate(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
+    let thrown = builder
+        .ins()
+        .load(types::I32, MemFlagsData::new(), status, 0);
+    let leave = builder.create_block();
+    let next = builder.create_block();
+    builder.ins().brif(thrown, leave, &[], next, &[]);
+    builder.switch_to_block(leave);
+    exceptions::unwind(builder, result);
+    builder.switch_to_block(next);
+}
+
 fn ensure_initialized(
     builder: &mut FunctionBuilder<'_>,
     initializer: Option<cranelift_codegen::ir::FuncRef>,
@@ -3032,6 +3083,12 @@ impl Emitter<'_> {
                             .expect("llamada");
                     self.builder_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
                 }
+                Opcode::Invokevirtual(member) | Opcode::Invokeinterface(member, _)
+                    if objects::object_call(member, plain).is_some() =>
+                {
+                    let call = objects::object_call(member, plain).expect("llamada");
+                    self.object_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                }
                 Opcode::Invokespecial(member)
                 | Opcode::Invokevirtual(member)
                 | Opcode::Invokeinterface(member, _) => {
@@ -3544,6 +3601,8 @@ pub fn compile_classes(
         box_ids: HashMap::new(),
         collection_helpers: None,
         iterator_id: 0,
+        object_helpers: None,
+        search: None,
         helpers: None,
         builder_helpers: None,
         string_id: 0,
@@ -3668,6 +3727,10 @@ pub fn compile_classes(
         let id = emitter.module.declare_anonymous_function(&signature)?;
         ids.insert(method, (id, parameters, result));
     }
+    // `equals` and `hashCode` through `Object` call the compiled overrides.
+    let object_helpers = emitter.object_helpers(&plain, &ids)?;
+    emitter.search = Some(emitter.search_helper(object_helpers.equals)?);
+    emitter.object_helpers = Some(object_helpers);
     for lambda in plain.lambdas.values() {
         if let Some(&(id, ..)) = ids.get(&lambda.method) {
             emitter.lambda(lambda, id, &ids)?;
@@ -3844,6 +3907,8 @@ mod tests {
             "ConcurrentModificationException"
         );
         assert_eq!(call("drained", &[2]).0, 13, "NoSuchElementException");
+        // `equals` through `Object`: an inherited override, identity without one.
+        assert_eq!(call("objects", &[2, 3]), (0, 1 | 2 | 8 | 16));
     }
 
     #[test]

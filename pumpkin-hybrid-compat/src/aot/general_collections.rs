@@ -46,6 +46,9 @@ pub(super) enum CollectionCall {
     Iterator,
     HasNext,
     Next,
+    Contains,
+    IndexOf,
+    RemoveObject,
 }
 
 impl CollectionCall {
@@ -59,6 +62,7 @@ impl CollectionCall {
             Self::Set => (&[Kind::Int, Kind::Ref], Kind::Ref),
             Self::Size | Self::IsEmpty | Self::HasNext => (&[], Kind::Int),
             Self::Iterator | Self::Next => (&[], Kind::Ref),
+            Self::Contains | Self::IndexOf | Self::RemoveObject => (&[Kind::Ref], Kind::Int),
         }
     }
 }
@@ -108,6 +112,9 @@ pub(super) fn collection_call(
             ("size", "()I") => C::Size,
             ("isEmpty", "()Z") => C::IsEmpty,
             ("clear", "()V") => C::Clear,
+            ("contains", "(Ljava/lang/Object;)Z") => C::Contains,
+            ("remove", "(Ljava/lang/Object;)Z") => C::RemoveObject,
+            ("indexOf", "(Ljava/lang/Object;)I") if class != "java/util/Collection" => C::IndexOf,
             ("get", "(I)Ljava/lang/Object;") if class != "java/util/Collection" => C::Get,
             ("set", "(ILjava/lang/Object;)Ljava/lang/Object;")
                 if class != "java/util/Collection" =>
@@ -127,6 +134,9 @@ pub(super) struct CollectionHelpers {
     reserve: FuncId,
     remove: FuncId,
 }
+
+/// `indexOf(list, o, status, arena)`, which calls `equals` on `o` as `ArrayList` does.
+pub(super) struct Search(pub(super) FuncId);
 
 fn slot(b: &mut FunctionBuilder<'_>, elements: Value, index: Value) -> Value {
     let offset = b.ins().imul_imm_s(index, 8);
@@ -237,6 +247,60 @@ impl Emitter<'_> {
             None,
         )?;
         Ok(CollectionHelpers { reserve, remove })
+    }
+
+    /// The first index whose element equals `o` (`==` for null), or -1.
+    pub(super) fn search_helper(&mut self, equals: FuncId) -> Result<Search> {
+        let flags = MemFlagsData::new;
+        let p = types::I64;
+        let id = self.helper(
+            &[p, p, p, p],
+            types::I64,
+            |b, params, equals| {
+                let (list, wanted, status, arena) = (params[0], params[1], params[2], params[3]);
+                let elements = b.ins().load(types::I64, flags(), list, ELEMENTS);
+                let size = b.ins().load(types::I64, flags(), list, SIZE);
+                let head = b.create_block();
+                let i = b.append_block_param(head, types::I64);
+                let body = b.create_block();
+                let null = b.create_block();
+                let compare = b.create_block();
+                let matched = b.create_block();
+                let next = b.create_block();
+                let missing = b.create_block();
+                let zero = b.ins().iconst(types::I64, 0);
+                b.ins().jump(head, &[zero.into()]);
+                b.switch_to_block(head);
+                let more = b.ins().icmp(IntCC::SignedLessThan, i, size);
+                b.ins().brif(more, body, &[], missing, &[]);
+                b.switch_to_block(body);
+                let at = slot(b, elements, i);
+                let element = b.ins().load(types::I64, flags(), at, 0);
+                b.ins().brif(wanted, compare, &[], null, &[]);
+                b.switch_to_block(null);
+                b.ins().brif(element, next, &[], matched, &[]);
+                b.switch_to_block(compare);
+                let found = b
+                    .ins()
+                    .call(equals.expect("equals"), &[wanted, element, status, arena]);
+                let equal = b.inst_results(found)[0];
+                let thrown = b.ins().load(types::I32, flags(), status, 0);
+                let fine = b.create_block();
+                b.ins().brif(thrown, missing, &[], fine, &[]);
+                b.switch_to_block(fine);
+                b.ins().brif(equal, matched, &[], next, &[]);
+                b.switch_to_block(next);
+                let following = b.ins().iadd_imm_s(i, 1);
+                b.ins().jump(head, &[following.into()]);
+                b.switch_to_block(matched);
+                b.ins().return_(&[i]);
+                b.switch_to_block(missing);
+                let none = b.ins().iconst(types::I64, -1);
+                b.ins().return_(&[none]);
+            },
+            Some(equals),
+        )?;
+        Ok(Search(id))
     }
 
     fn collections(&self) -> &CollectionHelpers {
@@ -363,6 +427,36 @@ impl Emitter<'_> {
                 let size = b.ins().load(types::I64, flags(), list, SIZE);
                 let more = b.ins().icmp(IntCC::NotEqual, cursor, size);
                 Some(b.ins().uextend(types::I32, more))
+            }
+            C::Contains | C::IndexOf | C::RemoveObject => {
+                let search = self.search.as_ref().ok_or("búsqueda")?.0;
+                let search = self.module.declare_func_in_func(search, b.func);
+                let found = b.ins().call(search, &[this, arguments[0], status, arena]);
+                let index = b.inst_results(found)[0];
+                super::propagate(b, status, result);
+                let present = b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, index, 0);
+                match call {
+                    C::Contains => Some(b.ins().uextend(types::I32, present)),
+                    C::IndexOf => Some(b.ins().ireduce(types::I32, index)),
+                    _ => {
+                        let remove = b.create_block();
+                        let joined = b.create_block();
+                        let removed = b.append_block_param(joined, types::I32);
+                        let zero = b.ins().iconst(types::I32, 0);
+                        b.ins().brif(present, remove, &[], joined, &[zero.into()]);
+                        b.switch_to_block(remove);
+                        let helper = self
+                            .module
+                            .declare_func_in_func(self.collections().remove, b.func);
+                        b.ins().call(helper, &[this, index]);
+                        let one = b.ins().iconst(types::I32, 1);
+                        b.ins().jump(joined, &[one.into()]);
+                        b.switch_to_block(joined);
+                        Some(removed)
+                    }
+                }
             }
             C::Next => {
                 let list = b.ins().load(types::I64, flags(), this, LIST);
