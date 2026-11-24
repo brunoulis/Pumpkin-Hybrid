@@ -26,6 +26,8 @@ use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[path = "general_boxes.rs"]
+mod boxes;
 #[path = "general_exceptions.rs"]
 mod exceptions;
 #[path = "general_library.rs"]
@@ -706,6 +708,34 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
         },
     );
     plain.concrete.insert(strings::STRING_BUILDER.to_owned());
+    // The boxes: immutable, built only by `valueOf`. `Number` is their abstract superclass.
+    plain
+        .ids
+        .insert("java/lang/Number".to_owned(), plain.ids.len() as i64 + 1);
+    plain.classes.insert(
+        "java/lang/Number".to_owned(),
+        Layout {
+            size: OBJECT_HEADER,
+            fields: HashMap::new(),
+        },
+    );
+    for kind in boxes::BOXES {
+        let name = kind.class().to_owned();
+        plain.ids.insert(name.clone(), plain.ids.len() as i64 + 1);
+        plain.classes.insert(
+            name.clone(),
+            Layout {
+                size: boxes::BOX_BYTES,
+                fields: HashMap::from([(
+                    "value".to_owned(),
+                    (kind.kind(), Narrow::None, OBJECT_HEADER),
+                )]),
+            },
+        );
+        if !matches!(kind, boxes::BoxType::Boolean | boxes::BoxType::Character) {
+            plain.supers.insert(name, "java/lang/Number".to_owned());
+        }
+    }
     // Layouts, superclasses first: inherited fields keep their offsets after the header.
     let mut done: BTreeSet<String> = BTreeSet::new();
     // The JDK exceptions: `detailMessage` and `cause` before a subclass's own fields.
@@ -1191,6 +1221,9 @@ fn step(
             } else if let Some(call) = library::library_call(member) {
                 let (parameters, returned) = call.signature();
                 (parameters.to_vec(), returned)
+            } else if let Some(call) = boxes::box_call(member, false) {
+                let (parameters, returned) = call.signature();
+                (parameters.to_vec(), returned)
             } else if member.class_name == class
                 || callable.contains(member.class_name.as_ref())
                 || context
@@ -1256,6 +1289,15 @@ fn step(
                 stack.push(returned);
             }
         }
+        Opcode::Invokevirtual(member) if boxes::box_call(member, true).is_some() => {
+            let (parameters, returned) =
+                boxes::box_call(member, true).expect("llamada").signature();
+            for &kind in parameters.iter().rev() {
+                pop(stack, kind)?;
+            }
+            stack.push(returned);
+        }
+        Opcode::Getstatic(member) if boxes::constant(member).is_some() => stack.push(Ref),
         Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
             let call = strings::string_call(member).expect("llamada");
             let (arguments, returned) = call.signature();
@@ -1721,6 +1763,7 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
             | Opcode::Invokevirtual(member)
                 if math_call(member).is_none()
                     && library::library_call(member).is_none()
+                    && boxes::box_call(member, false).is_none()
                     && !is_object_init(member) =>
             {
                 vec![member_key(member)]
@@ -1851,6 +1894,9 @@ struct Emitter<'m> {
     initializers: HashMap<String, FuncId>,
     /// Interned string literals by their UTF-16 units.
     strings: HashMap<Vec<u16>, cranelift_module::DataId>,
+    /// The JDK's cached boxes, by box, and each box's class id.
+    box_caches: HashMap<boxes::BoxType, cranelift_module::DataId>,
+    box_ids: HashMap<boxes::BoxType, i64>,
     helpers: Option<strings::Helpers>,
     builder_helpers: Option<strings::BuilderHelpers>,
     string_id: i64,
@@ -2166,7 +2212,9 @@ impl Emitter<'_> {
                     owner
                 }
                 Opcode::Invokestatic(member)
-                    if math_call(member).is_none() && library::library_call(member).is_none() =>
+                    if math_call(member).is_none()
+                        && library::library_call(member).is_none()
+                        && boxes::box_call(member, false).is_none() =>
                 {
                     member.class_name.to_string()
                 }
@@ -2568,7 +2616,10 @@ impl Emitter<'_> {
                     }
                     reachable = false;
                 }
-                Opcode::Getstatic(member) | Opcode::Putstatic(member) => {
+                Opcode::Getstatic(member) | Opcode::Putstatic(member)
+                    if !matches!(opcode, Opcode::Getstatic(_))
+                        || boxes::constant(member).is_none() =>
+                {
                     let field = statics.resolve(member).ok_or("campo estático")?;
                     ensure_initialized(
                         &mut b,
@@ -2851,6 +2902,14 @@ impl Emitter<'_> {
                 Opcode::Invokespecial(member) if is_object_init(member) => {
                     pop(&mut stack)?;
                 }
+                Opcode::Invokevirtual(member) if boxes::box_call(member, true).is_some() => {
+                    let call = boxes::box_call(member, true).expect("llamada");
+                    self.box_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                }
+                Opcode::Getstatic(member) if boxes::constant(member).is_some() => {
+                    let value = boxes::constant(member).expect("constante");
+                    stack.push(self.boolean_box(&mut b, value)?);
+                }
                 Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
                     let call = strings::string_call(member).expect("llamada");
                     self.string_call(&mut b, call, &mut stack, status, candidate.result)?;
@@ -3033,6 +3092,8 @@ impl Emitter<'_> {
                             ),
                         };
                         stack.push(value);
+                    } else if let Some(call) = boxes::box_call(member, false) {
+                        self.box_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
                     } else if let Some(call) = library::library_call(member) {
                         let (parameters, _) = call.signature();
                         let arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
@@ -3389,6 +3450,8 @@ pub fn compile_classes(
         statics: HashMap::new(),
         initializers: HashMap::new(),
         strings: HashMap::new(),
+        box_caches: HashMap::new(),
+        box_ids: HashMap::new(),
         helpers: None,
         builder_helpers: None,
         string_id: 0,
@@ -3411,6 +3474,10 @@ pub fn compile_classes(
     let _ = callable;
     let plain = plain_classes(&parsed);
     emitter.string_id = plain.ids[strings::STRING];
+    emitter.box_ids = boxes::BOXES
+        .into_iter()
+        .map(|kind| (kind, plain.ids[kind.class()]))
+        .collect();
     emitter.helpers = Some(emitter.string_helpers(emitter.string_id)?);
     emitter.builder_helpers = Some(emitter.builder_helpers()?);
     let statics = static_fields(&parsed, &plain);
@@ -3667,6 +3734,12 @@ mod tests {
         assert_eq!(call("raised", &[1, 1]), (0, -3));
         assert_eq!(call("cleaned", &[-5]), (0, -10 + 7));
         assert_eq!(call("rethrown", &[0]).0, 10, "IllegalStateException");
+        // `valueOf` returns the JDK's cached boxes exactly from -128 to 127.
+        for (value, cached) in [(127, 1), (128, 0), (-128, 1), (-129, 0)] {
+            assert_eq!(call("identity", &[value]).1 & 1, cached, "{value}");
+        }
+        assert_eq!(call("unboxed", &[1]).0, 2, "NullPointerException");
+        assert_eq!(call("flags", &[1]), (0, 1));
     }
 
     #[test]

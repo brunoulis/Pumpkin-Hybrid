@@ -154,6 +154,19 @@ El destino puede ser un método estático del JAR o un cuerpo privado que captur
 
 `tests/fixtures/general-aot-objects` reúne puntos, una lista enlazada, campos estrechados, comparación de referencias, un acceso nulo y una lista mayor que el área. Ahora incluye también arrays de cada tipo, matrices, arrays de objetos y sus excepciones. Compilado con `javac --release 25`, sus 15 métodos coinciden con la JVM en los 702 casos comparados, 110 de ellos excepciones; 20 casos se descartan por no caber en el área. La prueba `runs_plain_objects_in_the_call_arena_like_java`, con `PUMPKIN_AOT_OBJECTS_JAR`, lo comprueba enlazado. En Minecraft el resultado no cambia (353 compilados y 307 iguales), porque sus clases con objetos tienen superclases o `<clinit>`.
 
+#### Cajas
+
+`Boolean`, `Byte`, `Short`, `Character`, `Integer`, `Long`, `Float` y `Double` son objetos inmutables con su valor detrás del identificador de clase, y `Number` es la superclase abstracta de los numéricos. Se compilan:
+
+- `valueOf` (el *autoboxing* de javac), que devuelve el objeto de la caché de la JDK para los valores que esta guarda: de -128 a 127, `char` de 0 a 127 y los dos `Boolean`. Esos objetos son datos del módulo, así que `==` entre cajas da lo mismo que en Java. Los demás valores se crean en el área de la llamada;
+- `booleanValue`, `charValue` y las conversiones de `Number` (`intValue`, `longValue`, `doubleValue`…), con la conversión primitiva de Java, saturación incluida;
+- `equals`, que en `Float` y `Double` compara los bits (NaN igual a NaN, 0.0 distinto de -0.0), y `hashCode`;
+- `Boolean.TRUE` y `Boolean.FALSE`.
+
+Desempaquetar `null` da `NullPointerException`. Como son inmutables y sus campos son primitivos, un campo estático puede guardar una caja. Faltan `compareTo`, `toString` y las llamadas a través de `Number` cuyo receptor no es una caja concreta.
+
+`Boxes.java` prueba la identidad a ambos lados de la caché, `equals` con NaN y -0.0, los `hashCode`, las conversiones de `Number`, `Boolean.TRUE`, el desempaquetado de `null` y un acumulador `Long` en un bucle. La prueba enlazada comprueba los bordes 127, 128, -128 y -129. Los 73 métodos del fixture coinciden con la JVM en 3 476 casos.
+
 #### Excepciones
 
 `athrow` deja el objeto lanzado en la tercera palabra del área, que ahora es `[siguiente, fin, excepción]`, con el estado 10. Las excepciones que lanza la propia JVM conservan su estado (1, 2, 4, 5, 7, 8 y 9) y solo se convierten en objeto si un manejador las captura. En un método con tabla de excepciones, cada lanzamiento, en el propio método o en una llamada, salta a un único bloque de desenrollado. Ese bloque lee el índice de la instrucción y elige la primera entrada de la tabla que la cubre y cuya clase coincide, como la JVM. Si ninguna coincide, el método vuelve con la excepción. `finally` funciona igual, con su entrada sin tipo. Un área llena o un inicializador fallido no son excepciones Java y nunca se capturan.
