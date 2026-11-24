@@ -118,7 +118,7 @@ Resultados de una ejecución:
 
 | JAR | Compilados | Ejecutados por la JVM | Iguales |
 | --- | --- | --- | --- |
-| Minecraft server 26.3 | 381 | 337 (16 137 casos) | 337 |
+| Minecraft server 26.3 | 387 | 343 (16 425 casos) | 343 |
 | CommandWhitelist 2.13.1 | 9 | 9 | 9 |
 | Chunky 1.5.66 | 5 | 5 | 5 |
 | Create 6.0.10 | 7 | 1 | 1 |
@@ -153,6 +153,16 @@ Las interfaces y `Object` también son tipos de referencia, del JAR o de fuera (
 El destino puede ser un método estático del JAR o un cuerpo privado que captura `this`. Las conversiones de *boxing* quedan fuera, y el método sintético existe mientras su destino se compila. La cabecera de un array guarda su etiqueta más uno, para que nunca coincida con el identificador de una clase. `dup_x1`, `dup_x2` y `dup2_x1` se admiten. Las formas de `pop2`, `dup2`, `dup_x2` y `dup2_x1` cuya forma depende de la categoría de una referencia se rechazan, porque las referencias comparten 64 bits con `long` y `double`. Los puntos de entrada reciben y devuelven primitivos, y solo `<clinit>` guarda objetos en campos estáticos (ver abajo). Así ningún objeto del área de una llamada sobrevive a ella: cada llamada exportada reserva un área de 1 MiB con `calloc`, la usa por desplazamiento y la libera al volver. Una referencia nula en un acceso o una llamada da el estado 2 (`NullPointerException`). Si los objetos de una llamada no caben en el área, el estado 3 marca el caso como fuera del frontend.
 
 `tests/fixtures/general-aot-objects` reúne puntos, una lista enlazada, campos estrechados, comparación de referencias, un acceso nulo y una lista mayor que el área. Ahora incluye también arrays de cada tipo, matrices, arrays de objetos y sus excepciones. Compilado con `javac --release 25`, sus 15 métodos coinciden con la JVM en los 702 casos comparados, 110 de ellos excepciones; 20 casos se descartan por no caber en el área. La prueba `runs_plain_objects_in_the_call_arena_like_java`, con `PUMPKIN_AOT_OBJECTS_JAR`, lo comprueba enlazado. En Minecraft el resultado no cambia (353 compilados y 307 iguales), porque sus clases con objetos tienen superclases o `<clinit>`.
+
+#### Excepciones
+
+`athrow` deja el objeto lanzado en la tercera palabra del área, que ahora es `[siguiente, fin, excepción]`, con el estado 10. Las excepciones que lanza la propia JVM conservan su estado (1, 2, 4, 5, 7, 8 y 9) y solo se convierten en objeto si un manejador las captura. En un método con tabla de excepciones, cada lanzamiento, en el propio método o en una llamada, salta a un único bloque de desenrollado. Ese bloque lee el índice de la instrucción y elige la primera entrada de la tabla que la cubre y cuya clase coincide, como la JVM. Si ninguna coincide, el método vuelve con la excepción. `finally` funciona igual, con su entrada sin tipo. Un área llena o un inicializador fallido no son excepciones Java y nunca se capturan.
+
+Las clases de la JDK que se crean, lanzan y capturan son `Throwable`, `Exception`, `RuntimeException`, `IllegalArgumentException`, `NumberFormatException`, `IllegalStateException`, `ArithmeticException`, `NullPointerException`, `IndexOutOfBoundsException` y sus dos variantes, `NegativeArraySizeException`, `ClassCastException` y `UnsupportedOperationException`. Guardan `detailMessage` y `cause` delante de los campos de sus subclases del JAR. Sus constructores se compilan y `getMessage` también, si ninguna clase del JAR lo sobrescribe. El mensaje de una excepción de la JVM, como `/ by zero`, no se reproduce: leerlo da el estado 11 y el caso queda fuera. Un manejador de una clase que el frontend no puede lanzar, como `IOException`, deja fuera el método.
+
+Un método exportado que termina con una excepción devuelve el estado 10 y el identificador de su clase. `aot-general-compile` escribe `classes.tsv` y `aot-general-run` informa `exc:` con el nombre simple, como `Class.getSimpleName`. `Oracle.java` informa así cualquier excepción que no sea un `Error`.
+
+`Exceptions.java` prueba excepciones propias con jerarquía que escapan o se capturan desde otro método, capturas de lo que lanza la JVM, `finally` anidado, una excepción lanzada desde un manejador y manejadores dentro de un bucle. Los 66 métodos del fixture coinciden con la JVM en 3 145 casos. En Minecraft se compilan 387 métodos y coinciden los 343 que la JVM ejecuta (antes 337), en 16 425 casos, con 57 `IllegalArgumentException`.
 
 #### Bibliotecas
 

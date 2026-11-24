@@ -26,6 +26,8 @@ use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[path = "general_exceptions.rs"]
+mod exceptions;
 #[path = "general_library.rs"]
 mod library;
 #[path = "general_strings.rs"]
@@ -130,6 +132,8 @@ pub struct Compiled {
     pub object: Vec<u8>,
     pub exports: Vec<Export>,
     pub rejected: BTreeMap<String, usize>,
+    /// Class ids, which a `THROWN` status reports in the result slot.
+    pub classes: BTreeMap<i64, String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -210,6 +214,7 @@ struct Candidate<'a, 'bytes> {
     result: Kind,
     code: &'a [(usize, Opcode<'bytes>)],
     max_locals: u16,
+    handlers: Vec<exceptions::Handler>,
 }
 
 /// Class, method name and descriptor.
@@ -527,10 +532,11 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
         let current = names.clone();
         names.retain(|name| {
             let class = by_name[name];
-            let parent = class
-                .super_class
-                .as_deref()
-                .is_some_and(|parent| parent == "java/lang/Object" || current.contains(parent));
+            let parent = class.super_class.as_deref().is_some_and(|parent| {
+                parent == "java/lang/Object"
+                    || current.contains(parent)
+                    || exceptions::is_throwable(parent)
+            });
             parent
                 && class
                     .fields
@@ -559,7 +565,7 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
         if let Some(parent) = class
             .super_class
             .as_deref()
-            .filter(|parent| names.contains(*parent))
+            .filter(|parent| names.contains(*parent) || exceptions::is_throwable(parent))
         {
             plain.supers.insert(name.clone(), parent.to_owned());
         }
@@ -601,7 +607,9 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
         let mut start = Vec::new();
         let mut current = Some(name.as_str());
         while let Some(class) = current {
-            start.extend(by_name[class].interfaces.iter().map(ToString::to_string));
+            if let Some(class) = by_name.get(class) {
+                start.extend(class.interfaces.iter().map(ToString::to_string));
+            }
             current = plain.supers.get(class).map(String::as_str);
         }
         let all = closure(start);
@@ -700,7 +708,25 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
     plain.concrete.insert(strings::STRING_BUILDER.to_owned());
     // Layouts, superclasses first: inherited fields keep their offsets after the header.
     let mut done: BTreeSet<String> = BTreeSet::new();
-    while done.len() < names.len() {
+    // The JDK exceptions: `detailMessage` and `cause` before a subclass's own fields.
+    for &(name, parent) in exceptions::THROWABLES {
+        plain
+            .ids
+            .insert(name.to_owned(), plain.ids.len() as i64 + 1);
+        plain.classes.insert(
+            name.to_owned(),
+            Layout {
+                size: exceptions::THROWABLE_BYTES,
+                fields: HashMap::new(),
+            },
+        );
+        plain.concrete.insert(name.to_owned());
+        if let Some(parent) = parent {
+            plain.supers.insert(name.to_owned(), parent.to_owned());
+        }
+        done.insert(name.to_owned());
+    }
+    while names.iter().any(|name| !done.contains(name)) {
         for name in &names {
             if done.contains(name)
                 || plain
@@ -1193,6 +1219,29 @@ fn step(
         }
         Opcode::Invokespecial(member) if is_object_init(member) => pop(stack, Ref)?,
         Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
+            if exceptions::throwable_call(
+                member,
+                matches!(opcode, Opcode::Invokespecial(_)),
+                context.plain,
+            )
+            .is_some() =>
+        {
+            let call = exceptions::throwable_call(
+                member,
+                matches!(opcode, Opcode::Invokespecial(_)),
+                context.plain,
+            )
+            .expect("llamada");
+            let (arguments, returned) = call.signature();
+            for &kind in arguments.iter().rev() {
+                pop(stack, kind)?;
+            }
+            pop(stack, Ref)?;
+            if returned != Kind::Void {
+                stack.push(returned);
+            }
+        }
+        Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
             if strings::builder_call(member, matches!(opcode, Opcode::Invokespecial(_)))
                 .is_some() =>
         {
@@ -1308,6 +1357,7 @@ fn step(
         }
         Opcode::AconstNull | Opcode::Aload(_) => stack.push(Ref),
         Opcode::Astore(_) => pop(stack, Ref)?,
+        Opcode::Athrow => pop(stack, Ref)?,
         Opcode::Invokedynamic(call)
             if context
                 .plain
@@ -1449,6 +1499,7 @@ const fn ends_block(opcode: &Opcode<'_>) -> bool {
             | Opcode::Dreturn
             | Opcode::Areturn
             | Opcode::Return
+            | Opcode::Athrow
     )
 }
 
@@ -1477,6 +1528,13 @@ fn entry_stacks(
     }
     let mut stacks: BTreeMap<usize, Vec<Kind>> = BTreeMap::from([(0, Vec::new())]);
     let mut work = vec![0];
+    // A handler starts with only the exception on the stack.
+    for handler in &candidate.handlers {
+        leaders.insert(handler.target);
+        if stacks.insert(handler.target, vec![Kind::Ref]).is_none() {
+            work.push(handler.target);
+        }
+    }
     let merge = |stacks: &mut BTreeMap<usize, Vec<Kind>>,
                  work: &mut Vec<usize>,
                  at: usize,
@@ -1573,13 +1631,43 @@ fn candidates<'a, 'bytes>(
             *rejected.entry("sin cuerpo único".to_owned()).or_default() += 1;
             continue;
         };
-        if !body.exception_table.is_empty() {
-            *rejected
-                .entry("manejadores de excepciones".to_owned())
-                .or_default() += 1;
-            continue;
-        }
         let Some(code) = body.bytecode.as_ref() else {
+            continue;
+        };
+        let index_of = |pc: u16| {
+            let pc = usize::from(pc);
+            code.opcodes
+                .binary_search_by_key(&pc, |(offset, _)| *offset)
+                .ok()
+                .or_else(|| {
+                    (pc >= code.opcodes.last().map_or(0, |(offset, _)| *offset))
+                        .then_some(code.opcodes.len())
+                })
+        };
+        let handlers: Option<Vec<exceptions::Handler>> = body
+            .exception_table
+            .iter()
+            .map(|entry| {
+                let catch = entry.catch_type.as_ref().map(ToString::to_string);
+                // Only exceptions the frontend can throw are caught.
+                if catch.as_ref().is_some_and(|class| {
+                    !plain.classes.contains_key(class) || !plain.is_a(class, "java/lang/Throwable")
+                }) {
+                    return None;
+                }
+                Some(exceptions::Handler {
+                    start: index_of(entry.start_pc)?,
+                    end: index_of(entry.end_pc)?,
+                    target: index_of(entry.handler_pc)
+                        .filter(|&target| target < code.opcodes.len())?,
+                    catch,
+                })
+            })
+            .collect();
+        let Some(handlers) = handlers else {
+            *rejected
+                .entry("manejador de una excepción fuera del perfil".to_owned())
+                .or_default() += 1;
             continue;
         };
         if code.opcodes.len() > 4096 {
@@ -1595,6 +1683,7 @@ fn candidates<'a, 'bytes>(
             result,
             code: &code.opcodes,
             max_locals: body.max_locals,
+            handlers,
         });
     }
     found
@@ -1800,7 +1889,7 @@ fn ensure_initialized(
     let done = builder.create_block();
     builder.ins().brif(failed, propagate, &[], done, &[]);
     builder.switch_to_block(propagate);
-    return_zero(builder, result);
+    exceptions::unwind(builder, result);
     builder.switch_to_block(done);
 }
 
@@ -1844,7 +1933,7 @@ fn return_zero(builder: &mut FunctionBuilder<'_>, result: Kind) {
 fn throw(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind, code: i64) {
     let code = builder.ins().iconst(types::I32, code);
     builder.ins().store(MemFlagsData::new(), code, status, 0);
-    return_zero(builder, result);
+    exceptions::unwind(builder, result);
 }
 
 /// Bump-allocates `size` zeroed bytes, rounded up to 8, in the call's arena.
@@ -2163,6 +2252,16 @@ impl Emitter<'_> {
             b.def_var(var, value);
             slot += if kind.wide() { 2 } else { 1 };
         }
+        // With handlers, every throw jumps to one unwind block, which reads the instruction
+        // index the code keeps in `at`.
+        let at = (!candidate.handlers.is_empty()).then(|| {
+            let at = b.declare_var(types::I32);
+            let zero = b.ins().iconst(types::I32, 0);
+            b.def_var(at, zero);
+            at
+        });
+        let unwind_block = at.map(|_| b.create_block());
+        let _unwinding = exceptions::Unwinding::to(unwind_block);
         b.ins().jump(blocks[&0], &[]);
 
         let mut stack: Vec<Value> = Vec::new();
@@ -2179,6 +2278,15 @@ impl Emitter<'_> {
             }
             if !reachable {
                 continue;
+            }
+            if let Some(at) = at
+                && candidate
+                    .handlers
+                    .iter()
+                    .any(|handler| (handler.start..handler.end).contains(&index))
+            {
+                let here = b.ins().iconst(types::I32, index as i64);
+                b.def_var(at, here);
             }
             let pop = |stack: &mut Vec<Value>| stack.pop().ok_or("pila vacía");
             macro_rules! binary {
@@ -2731,6 +2839,11 @@ impl Emitter<'_> {
                     b.ins().return_(&[value]);
                     reachable = false;
                 }
+                Opcode::Athrow => {
+                    let object = pop(&mut stack)?;
+                    exceptions::athrow(&mut b, object, status, arena, candidate.result);
+                    reachable = false;
+                }
                 Opcode::Return => {
                     b.ins().return_(&[]);
                     reachable = false;
@@ -2741,6 +2854,22 @@ impl Emitter<'_> {
                 Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
                     let call = strings::string_call(member).expect("llamada");
                     self.string_call(&mut b, call, &mut stack, status, candidate.result)?;
+                }
+                Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
+                    if exceptions::throwable_call(
+                        member,
+                        matches!(opcode, Opcode::Invokespecial(_)),
+                        plain,
+                    )
+                    .is_some() =>
+                {
+                    let call = exceptions::throwable_call(
+                        member,
+                        matches!(opcode, Opcode::Invokespecial(_)),
+                        plain,
+                    )
+                    .expect("llamada");
+                    self.throwable_call(&mut b, call, &mut stack, status, candidate.result)?;
                 }
                 Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
                     if strings::builder_call(
@@ -2806,7 +2935,7 @@ impl Emitter<'_> {
                     let continue_block = b.create_block();
                     b.ins().brif(thrown, propagate, &[], continue_block, &[]);
                     b.switch_to_block(propagate);
-                    return_zero(&mut b, candidate.result);
+                    exceptions::unwind(&mut b, candidate.result);
                     b.switch_to_block(continue_block);
                     if returned != Kind::Void {
                         stack.push(value.ok_or("llamada sin resultado")?);
@@ -2935,7 +3064,7 @@ impl Emitter<'_> {
                         let continue_block = b.create_block();
                         b.ins().brif(thrown, propagate, &[], continue_block, &[]);
                         b.switch_to_block(propagate);
-                        return_zero(&mut b, candidate.result);
+                        exceptions::unwind(&mut b, candidate.result);
                         b.switch_to_block(continue_block);
                         if returned != Kind::Void {
                             stack.push(value.ok_or("llamada sin resultado")?);
@@ -2944,6 +3073,19 @@ impl Emitter<'_> {
                 }
                 _ => return Err(format!("instrucción {} sin lowering", opcode_name(opcode)).into()),
             }
+        }
+        if let (Some(at), Some(unwind_block)) = (at, unwind_block) {
+            exceptions::lower_unwind(
+                &mut b,
+                unwind_block,
+                &candidate.handlers,
+                &blocks,
+                plain,
+                at,
+                status,
+                arena,
+                candidate.result,
+            );
         }
         b.seal_all_blocks();
         b.finalize(config);
@@ -3097,8 +3239,11 @@ impl Emitter<'_> {
         let zero_pointer = b.ins().iconst(pointer, 0);
         let limit = b.ins().iadd(base, bytes);
         let end = b.ins().select(base, limit, zero_pointer);
-        let arena_slot =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+        let arena_slot = b.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            exceptions::ARENA_HEADER as u32,
+            3,
+        ));
         let arena = b.ins().stack_addr(pointer, arena_slot, 0);
         b.ins().store(MemFlagsData::new(), base, arena, 0);
         b.ins().store(MemFlagsData::new(), end, arena, 8);
@@ -3133,7 +3278,6 @@ impl Emitter<'_> {
         }
         let call = b.ins().call(callee, &arguments);
         let value = b.inst_results(call)[0];
-        b.ins().call(free, &[base]);
         let raw = match result {
             Kind::Long => value,
             Kind::Double => b.ins().bitcast(types::I64, MemFlagsData::new(), value),
@@ -3146,6 +3290,18 @@ impl Emitter<'_> {
         };
         b.ins().store(MemFlagsData::new(), raw, out, 0);
         let code = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+        // A thrown object reports its class id, read before the arena is freed.
+        let thrown = b.ins().icmp_imm_s(IntCC::Equal, code, exceptions::THROWN);
+        let read = b.create_block();
+        let done = b.create_block();
+        b.ins().brif(thrown, read, &[], done, &[]);
+        b.switch_to_block(read);
+        let object = b.ins().load(types::I64, MemFlagsData::new(), arena, 16);
+        let class = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
+        b.ins().store(MemFlagsData::new(), class, out, 0);
+        b.ins().jump(done, &[]);
+        b.switch_to_block(done);
+        b.ins().call(free, &[base]);
         b.ins().return_(&[code]);
         b.seal_all_blocks();
         b.finalize(config);
@@ -3316,7 +3472,7 @@ pub fn compile_classes(
             .module
             .declare_data("pumpkin_aot_permanent_arena", Linkage::Local, true, false)?;
     let mut description = cranelift_module::DataDescription::new();
-    description.define_zeroinit(16);
+    description.define_zeroinit(exceptions::ARENA_HEADER as usize);
     emitter.module.define_data(permanent, &description)?;
     let mut flags = BTreeMap::new();
     for class in ready.iter().filter(|class| chain_initializes(class)) {
@@ -3404,6 +3560,11 @@ pub fn compile_classes(
         object: module.finish().emit()?,
         exports,
         rejected,
+        classes: plain
+            .ids
+            .iter()
+            .map(|(name, &id)| (id, name.clone()))
+            .collect(),
     })
 }
 
@@ -3497,6 +3658,15 @@ mod tests {
         );
         assert_eq!(call("seeded", &[3, 0]).0, 2, "NullPointerException");
         assert_eq!(call("capacity", &[-3]).0, 4, "NegativeArraySizeException");
+        // Exceptions: thrown objects escape with their class, handlers catch them from callees,
+        // `finally` runs, and what the JVM raises is caught by class.
+        assert_eq!(call("escapes", &[-1]).0, 10, "IllegalArgumentException");
+        assert_eq!(call("caught", &[2000]), (0, -2000));
+        assert_eq!(call("caught", &[15]), (0, 7 * 100 + 15));
+        assert_eq!(call("raised", &[1, 0]), (0, -1));
+        assert_eq!(call("raised", &[1, 1]), (0, -3));
+        assert_eq!(call("cleaned", &[-5]), (0, -10 + 7));
+        assert_eq!(call("rethrown", &[0]).0, 10, "IllegalStateException");
     }
 
     #[test]

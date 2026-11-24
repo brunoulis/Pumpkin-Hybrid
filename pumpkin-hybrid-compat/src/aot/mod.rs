@@ -288,6 +288,12 @@ pub fn general_compile(jar: &Path, out: &Path, libraries: &[&Path]) -> Result<()
         })
         .collect();
     fs::write(out.join("manifest.tsv"), manifest)?;
+    let classes: String = compiled
+        .classes
+        .iter()
+        .map(|(id, name)| format!("{id}\t{name}\n"))
+        .collect();
+    fs::write(out.join("classes.tsv"), classes)?;
     println!("Compilados: {}", compiled.exports.len());
     for (reason, count) in &compiled.rejected {
         println!("Rechazados ({reason}): {count}");
@@ -301,6 +307,17 @@ pub fn general_compile(jar: &Path, out: &Path, libraries: &[&Path]) -> Result<()
 pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
     type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
     let library = native::load_library(&out.join("module.so"))?;
+    // A thrown exception's class by id, named as `Class.getSimpleName` names it.
+    let classes: std::collections::HashMap<i64, String> =
+        fs::read_to_string(out.join("classes.tsv"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let (id, name) = line.split_once('\t')?;
+                let simple = name.rsplit(['/', '$']).next().unwrap_or(name);
+                Some((id.parse().ok()?, simple.to_owned()))
+            })
+            .collect();
     let mut text = String::new();
     for line in fs::read_to_string(cases)?.lines() {
         let Some((symbol, args)) = line.split_once('\t') else {
@@ -325,6 +342,9 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
             7 => "exc:ClassCastException".to_owned(),
             8 => "exc:StringIndexOutOfBoundsException".to_owned(),
             9 => "exc:IllegalArgumentException".to_owned(),
+            10 => classes
+                .get(&result)
+                .map_or_else(|| "skip".to_owned(), |name| format!("exc:{name}")),
             // The call's objects outgrew the arena: not a Java outcome.
             _ => "skip".to_owned(),
         };

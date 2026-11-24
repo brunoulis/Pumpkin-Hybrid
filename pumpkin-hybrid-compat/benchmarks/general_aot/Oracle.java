@@ -68,6 +68,9 @@ public class Oracle {
                     return "exc:StringIndexOutOfBoundsException";
                 } catch (IllegalArgumentException e) {
                     return "exc:IllegalArgumentException";
+                } catch (Exception e) {
+                    // Exceptions of the JAR too; errors such as ExceptionInInitializerError skip.
+                    return "exc:" + e.getClass().getSimpleName();
                 } catch (Throwable e) {
                     throw new RuntimeException(e);
                 }

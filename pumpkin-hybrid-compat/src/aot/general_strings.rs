@@ -850,7 +850,7 @@ impl Emitter<'_> {
         let next = b.create_block();
         b.ins().brif(thrown, propagate, &[], next, &[]);
         b.switch_to_block(propagate);
-        super::return_zero(b, result);
+        super::exceptions::unwind(b, result);
         b.switch_to_block(next);
         at
     }
