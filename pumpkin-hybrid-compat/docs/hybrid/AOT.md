@@ -118,12 +118,12 @@ Resultados de una ejecución:
 
 | JAR | Compilados | Ejecutados por la JVM | Iguales |
 | --- | --- | --- | --- |
-| Minecraft server 26.3 | 388 | 344 (16 473 casos) | 344 |
-| CommandWhitelist 2.13.1 | 12 | 12 | 12 |
-| Chunky 1.5.66 | 5 | 5 | 5 |
+| Minecraft server 26.3 | 450 | 399 (18 690 casos) | 399 |
+| CommandWhitelist 2.13.1 | 18 | 18 | 18 |
+| Chunky 1.5.66 | 7 | 7 | 7 |
 | Create 6.0.10 | 7 | 1 | 1 |
 | Tech Reborn 6.2.1 | 4 | 2 | 2 |
-| LuckPerms 5.5.71 | 2 | 2 | 2 |
+| LuckPerms 5.5.71 | 12 | 12 | 12 |
 
 #### Objetos de clases simples
 
@@ -222,9 +222,17 @@ Un método exportado que termina con una excepción devuelve el estado 10 y el i
 
 `Exceptions.java` prueba excepciones propias con jerarquía que escapan o se capturan desde otro método, capturas de lo que lanza la JVM, `finally` anidado, una excepción lanzada desde un manejador y manejadores dentro de un bucle. Los 66 métodos del fixture coinciden con la JVM en 3 145 casos. En Minecraft se compilan 387 métodos y coinciden los 343 que la JVM ejecuta (antes 337), en 16 425 casos, con 57 `IllegalArgumentException`.
 
+#### Interfaces del servidor
+
+Una interfaz de fuera de la JDK a la que se llama con `invokeinterface` y que ninguna clase conocida implementa, como las de Bukkit, es una interfaz del servidor. Sus objetos pertenecen al servidor, que guarda en su memoria una envoltura `[id de pumpkin/Foreign, identificador]` por objeto. Así `==` entre ellos es la identidad de Java. Cada método llamado tiene una posición en la tabla exportada `pumpkin_aot_host`, que el servidor rellena antes de la primera llamada. La posición `i` es `fn(posición, receptor, argumentos…, estado, área) -> i64`, y las referencias van como su puntero. Pasan enteros de hasta 64 bits, cadenas y objetos del servidor, hasta cuatro argumentos. Un receptor nulo da `NullPointerException`, y el estado se comprueba después de la llamada, por si el servidor lanza. Las cadenas que el servidor devuelve o pasa son objetos inmutables con la disposición del módulo, construidos en su memoria con los identificadores de clase que el módulo exporta (`pumpkin_aot_string_id`, `pumpkin_aot_foreign_id`). `aot-general-compile` escribe las posiciones en `host.tsv`. Un método exportado puede recibir ahora cadenas y objetos del servidor. `instanceof` y `checkcast` sobre estas interfaces, `equals` y `hashCode` de sus objetos y los decimales en sus llamadas quedan fuera.
+
+Para comparar con la JVM sin servidor, `aot-general-run` y `Oracle.java` usan el mismo anfitrión determinista. Cada llamada se anota como `nombre#identificador(argumentos)`. Una cadena devuelta es `nombre#identificador`, un booleano la paridad del identificador, un número `identificador × 10 + argumentos` y un objeto el del identificador + 100. En la JVM es un `java.lang.reflect.Proxy` por identificador. El resultado de cada caso lleva detrás sus llamadas en orden (`ok:…;llamada|llamada`), y `compare.py` compara también eso. `cases.py` genera cadenas (`s` y UTF-8 en hexadecimal) y objetos (`h` e identificador, `h0` es nulo).
+
+`tests/fixtures/general-aot-host` imita un plugin y su API. La API tiene las interfaces `Sender` y `Player`, y el plugin comprueba permisos, envía mensajes, encadena objetos, compara identidad y desreferencia un `null`. Sus 4 métodos coinciden con la JVM en 192 casos, llamadas incluidas. La prueba `calls_the_server_through_its_interfaces_like_java`, con `PUMPKIN_AOT_HOST_JARS`, comprueba el registro de llamadas. En Minecraft entran los métodos que reciben objetos de fuera del código compilado: se compilan 450 métodos y coinciden los 399 que la JVM ejecuta, en 18 690 casos.
+
 #### Plugins Bukkit con la API de Paper
 
-Con `paper-api-26.3.build.205-stable.jar` como biblioteca, el frontend compila 12 métodos de CommandWhitelist 2.13.1, 5 de Chunky 1.5.66 y 2 de LuckPerms 5.5.71. Todos coinciden con la JVM. Lo que deja fuera el resto es la propia API: `new` de clases que no son simples (735 a 966 por plugin), llamadas a objetos de Bukkit, Paper o de bibliotecas incluidas (667 a 1 065) y clases con `<clinit>` de fuera del JAR. Ese es el paso de la fila 11: un puente entre las interfaces de Bukkit y Pumpkin.
+Con `paper-api-26.3.build.205-stable.jar` como biblioteca, el frontend compila 18 métodos de CommandWhitelist 2.13.1, 7 de Chunky 1.5.66 y 12 de LuckPerms 5.5.71, ya con las interfaces del servidor (antes 12, 5 y 2). Todos coinciden con la JVM, también en las llamadas al servidor. Lo que deja fuera el resto es la propia API: `new` de clases que no son simples (735 a 966 por plugin), llamadas a objetos de Bukkit, Paper o de bibliotecas incluidas (667 a 1 065) y clases con `<clinit>` de fuera del JAR. Ese es el paso de la fila 11: un puente entre las interfaces de Bukkit y Pumpkin.
 
 Medirlo destapó un fallo. `calls` cuenta como destino posible de un `equals` a través de `Object` cada sobrescritura, aunque no se haya compilado, y el emisor intentaba llamarlas todas directamente. Ahora solo declara las compiladas; la función de despacho ya informaba de las demás como no soportadas. `Equality.java` incluye una sobrescritura `synchronized`, que no se compila, como prueba de regresión.
 

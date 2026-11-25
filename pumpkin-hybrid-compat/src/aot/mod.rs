@@ -7,6 +7,8 @@ mod energy;
 pub mod fabric_command;
 mod flow;
 pub mod general;
+#[cfg(target_os = "linux")]
+mod general_harness;
 mod homes;
 pub(crate) mod inert_fabric;
 mod integer;
@@ -286,6 +288,12 @@ pub fn general_compile(jar: &Path, out: &Path, libraries: &[&Path]) -> Result<()
         .map(|(id, name)| format!("{id}\t{name}\n"))
         .collect();
     fs::write(out.join("classes.tsv"), classes)?;
+    let host: String = compiled
+        .host_slots
+        .iter()
+        .map(|(slot, (class, name, descriptor))| format!("{slot}\t{class}\t{name}\t{descriptor}\n"))
+        .collect();
+    fs::write(out.join("host.tsv"), host)?;
     println!("Compilados: {}", compiled.exports.len());
     for (reason, count) in &compiled.rejected {
         println!("Rechazados ({reason}): {count}");
@@ -310,16 +318,13 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
                 Some((id.parse().ok()?, simple.to_owned()))
             })
             .collect();
+    general_harness::prepare(&library, out)?;
     let mut text = String::new();
     for line in fs::read_to_string(cases)?.lines() {
         let Some((symbol, args)) = line.split_once('\t') else {
             continue;
         };
-        let arguments = args
-            .split(',')
-            .filter(|arg| !arg.is_empty())
-            .map(|arg| u64::from_str_radix(arg, 16).map(|bits| bits as i64))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let arguments = general_harness::arguments(args)?;
         // SAFETY: the symbol comes from the module's manifest and takes this ABI.
         let entry: libloading::Symbol<'_, Entry> = unsafe { library.get(symbol.as_bytes())? };
         let mut result = 0i64;
@@ -344,6 +349,13 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
                 .map_or_else(|| "skip".to_owned(), |name| format!("exc:{name}")),
             // The call's objects outgrew the arena: not a Java outcome.
             _ => "skip".to_owned(),
+        };
+        // The server calls the case made, in order, after its outcome.
+        let calls = general_harness::finish();
+        let outcome = if calls.is_empty() {
+            outcome
+        } else {
+            format!("{outcome};{calls}")
         };
         text.push_str(&format!("{symbol}\t{args}\t{outcome}\n"));
     }

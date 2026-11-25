@@ -154,7 +154,10 @@ impl Emitter<'_> {
             cases.push((case(&mut b, class_id), target));
         }
         // Lists, maps, views and entries compare and hash their contents, which this does not do.
-        for class in std::iter::once(super::collections::ARRAY_LIST).chain(super::maps::CLASSES) {
+        for class in [super::collections::ARRAY_LIST, super::host::FOREIGN]
+            .into_iter()
+            .chain(super::maps::CLASSES)
+        {
             cases.push((case(&mut b, plain.ids[class]), None));
         }
         switch.emit(&mut b, class, fallback);

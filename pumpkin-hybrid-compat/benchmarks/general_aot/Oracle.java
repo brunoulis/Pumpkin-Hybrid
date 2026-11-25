@@ -1,4 +1,5 @@
 import java.io.*;
+import java.lang.reflect.*;
 import java.lang.invoke.*;
 import java.net.*;
 import java.nio.file.*;
@@ -17,6 +18,8 @@ public class Oracle {
             manifest.put(f[0], f);
         }
         Map<String, MethodHandle> handles = new HashMap<>();
+        // The server behind host interfaces: a recording proxy per handle, as the native host.
+        Host host = new Host(loader);
         Set<String> broken = new HashSet<>();
         ExecutorService pool = Executors.newCachedThreadPool(r -> { Thread t = new Thread(r); t.setDaemon(true); return t; });
         PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), false);
@@ -34,12 +37,22 @@ public class Oracle {
                     h = MethodHandles.privateLookupIn(owner, MethodHandles.lookup()).findStatic(owner, m[2], type);
                     handles.put(symbol, h);
                 }
-                String params = descriptor.substring(1, descriptor.indexOf(')'));
+                Class<?>[] params = MethodType.fromMethodDescriptorString(descriptor, loader).parameterArray();
                 String[] raw = f[1].isEmpty() ? new String[0] : f[1].split(",");
-                Object[] args = new Object[params.length()];
+                Object[] args = new Object[params.length];
+                host.calls.clear();
                 for (int i = 0; i < args.length; i++) {
+                    if (raw[i].startsWith("s")) {
+                        args[i] = new String(HexFormat.of().parseHex(raw[i].substring(1)), java.nio.charset.StandardCharsets.UTF_8);
+                        continue;
+                    }
+                    if (raw[i].startsWith("h")) {
+                        long handle = Long.parseLong(raw[i].substring(1));
+                        args[i] = handle == 0 ? null : host.object(handle, params[i]);
+                        continue;
+                    }
                     long bits = Long.parseUnsignedLong(raw[i], 16);
-                    args[i] = switch (params.charAt(i)) {
+                    args[i] = switch (params[i].descriptorString().charAt(0)) {
                         case 'Z' -> bits != 0;
                         case 'B' -> (byte) bits;
                         case 'C' -> (char) bits;
@@ -85,7 +98,8 @@ public class Oracle {
                     case 'D' -> Double.doubleToRawLongBits((Double) value);
                     default -> throw new IllegalStateException();
                 };
-                return String.format("ok:%016x", bits);
+                String outcome = String.format("ok:%016x", bits);
+                return host.calls.isEmpty() ? outcome : outcome + ";" + String.join("|", host.calls);
             });
             String outcome;
             try {
@@ -99,5 +113,60 @@ public class Oracle {
         }
         out.flush();
         System.exit(0);
+    }
+
+    /** Records each call as `name#handle(arguments)` and answers from the receiver's handle. */
+    static final class Host {
+        final ClassLoader loader;
+        final Map<Long, Object> objects = new HashMap<>();
+        final Map<Object, Long> handles = new IdentityHashMap<>();
+        final List<String> calls = new ArrayList<>();
+
+        Host(ClassLoader loader) {
+            this.loader = loader;
+        }
+
+        /** The handle's object, made again for a type the earlier one does not implement. */
+        Object object(long handle, Class<?> type) {
+            Object known = objects.get(handle);
+            if (known != null && type.isInstance(known)) return known;
+            Object proxy = java.lang.reflect.Proxy.newProxyInstance(loader, new Class<?>[] {type}, (self, method, args) -> answer(handle, method, args));
+            handles.put(proxy, handle);
+            objects.put(handle, proxy);
+            return proxy;
+        }
+
+        Object answer(long handle, Method method, Object[] args) {
+            switch (method.getName()) {
+                case "equals": if (method.getParameterCount() == 1) return args[0] == objects.get(handle); break;
+                case "hashCode": if (method.getParameterCount() == 0) return (int) handle; break;
+                case "toString": if (method.getParameterCount() == 0) return "#" + handle; break;
+                default: break;
+            }
+            StringBuilder rendered = new StringBuilder();
+            int count = args == null ? 0 : args.length;
+            for (int i = 0; i < count; i++) {
+                if (i > 0) rendered.append(',');
+                Object arg = args[i];
+                if (arg == null) rendered.append("null");
+                else if (arg instanceof String text) rendered.append('"').append(text).append('"');
+                else if (arg instanceof Boolean flag) rendered.append(flag ? 1 : 0);
+                else if (arg instanceof Character unit) rendered.append((int) unit);
+                else if (arg instanceof Number number) rendered.append(number.longValue());
+                else rendered.append('#').append(handles.get(arg));
+            }
+            calls.add(method.getName() + "#" + handle + "(" + rendered + ")");
+            long value = handle * 10 + count;
+            Class<?> type = method.getReturnType();
+            if (type == void.class) return null;
+            if (type == boolean.class) return (handle & 1) == 1;
+            if (type == byte.class) return (byte) value;
+            if (type == short.class) return (short) value;
+            if (type == char.class) return (char) value;
+            if (type == int.class) return (int) value;
+            if (type == long.class) return value;
+            if (type == String.class) return method.getName() + "#" + handle;
+            return object(handle + 100, type);
+        }
     }
 }

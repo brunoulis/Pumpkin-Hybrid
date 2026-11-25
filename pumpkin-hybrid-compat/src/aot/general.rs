@@ -32,6 +32,8 @@ mod boxes;
 mod collections;
 #[path = "general_exceptions.rs"]
 mod exceptions;
+#[path = "general_host.rs"]
+mod host;
 #[path = "general_library.rs"]
 mod library;
 #[path = "general_maps.rs"]
@@ -142,6 +144,8 @@ pub struct Compiled {
     pub rejected: BTreeMap<String, usize>,
     /// Class ids, which a `THROWN` status reports in the result slot.
     pub classes: BTreeMap<i64, String>,
+    /// The server's methods by table slot: class, name and descriptor.
+    pub host_slots: BTreeMap<usize, (String, String, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,6 +269,9 @@ struct Plain {
     implements: HashMap<String, BTreeSet<String>>,
     /// `LambdaMetafactory` call sites by class and bootstrap index.
     lambdas: HashMap<(String, u16, String), Lambda>,
+    /// Interfaces of the server, and the table slot of each of their methods called.
+    foreign: BTreeSet<String>,
+    host_slots: BTreeMap<Key, usize>,
     /// The JAR's interfaces whose default and private methods compile.
     defaults: BTreeSet<String>,
     /// `StringConcatFactory` call sites by class and bootstrap index.
@@ -321,6 +328,7 @@ impl Plain {
         name == "java/lang/Object"
             || self.classes.contains_key(name)
             || self.interfaces.contains(name)
+            || self.foreign.contains(name)
     }
 
     /// Whether objects of `class` are instances of `of`, a class or an interface.
@@ -917,6 +925,23 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             done.insert(name.clone());
         }
     }
+    // The server's wrappers: a reference field keeps them out of static fields.
+    plain
+        .ids
+        .insert(host::FOREIGN.to_owned(), plain.ids.len() as i64 + 1);
+    plain.classes.insert(
+        host::FOREIGN.to_owned(),
+        Layout {
+            size: host::FOREIGN_BYTES,
+            fields: HashMap::from([(
+                "handle".to_owned(),
+                (Kind::Ref, Narrow::None, OBJECT_HEADER),
+            )]),
+        },
+    );
+    let (foreign, slots) = host::host_interfaces(parsed, &plain);
+    plain.foreign = foreign;
+    plain.host_slots = slots;
     plain
 }
 
@@ -1385,6 +1410,20 @@ fn step(
             }
         }
         Opcode::Invokespecial(member) if is_object_init(member) => pop(stack, Ref)?,
+        Opcode::Invokeinterface(member, _)
+            if context.plain.host_slots.contains_key(&member_key(member)) =>
+        {
+            let (arguments, returned) =
+                host::wires(&member.name_and_type.descriptor, &context.plain.foreign)
+                    .ok_or("tipos del servidor")?;
+            for wire in arguments.iter().rev() {
+                pop(stack, wire.kind())?;
+            }
+            pop(stack, Ref)?;
+            if returned != host::Wire::Void {
+                stack.push(returned.kind());
+            }
+        }
         Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
             if exceptions::throwable_call(
                 member,
@@ -1612,13 +1651,15 @@ fn step(
             stack.push(Ref);
         }
         Opcode::Checkcast(ObjectArrayType::BinaryName(name))
-            if context.plain.is_reference(name.as_ref()) =>
+            if context.plain.is_reference(name.as_ref())
+                && !context.plain.foreign.contains(name.as_ref()) =>
         {
             pop(stack, Ref)?;
             stack.push(Ref);
         }
         Opcode::Instanceof(ObjectArrayType::BinaryName(name))
-            if context.plain.is_reference(name.as_ref()) =>
+            if context.plain.is_reference(name.as_ref())
+                && !context.plain.foreign.contains(name.as_ref()) =>
         {
             pop(stack, Ref)?;
             stack.push(Int);
@@ -2115,6 +2156,7 @@ struct Emitter<'m> {
     collection_helpers: Option<collections::CollectionHelpers>,
     iterator_id: i64,
     map_helpers: Option<maps::MapHelpers>,
+    host: Option<host::HostData>,
     map_ids: maps::MapIds,
     object_helpers: Option<objects::ObjectHelpers>,
     search: Option<collections::Search>,
@@ -3148,6 +3190,24 @@ impl Emitter<'_> {
                     b.ins().return_(&[]);
                     reachable = false;
                 }
+                Opcode::Invokeinterface(member, _)
+                    if plain.host_slots.contains_key(&member_key(member)) =>
+                {
+                    let slot = plain.host_slots[&member_key(member)];
+                    let (arguments, returned) =
+                        host::wires(&member.name_and_type.descriptor, &plain.foreign)
+                            .ok_or("tipos del servidor")?;
+                    self.host_call(
+                        &mut b,
+                        slot,
+                        &arguments,
+                        returned,
+                        &mut stack,
+                        status,
+                        arena,
+                        candidate.result,
+                    )?;
+                }
                 Opcode::Invokespecial(member) if is_object_init(member) => {
                     pop(&mut stack)?;
                 }
@@ -3611,7 +3671,9 @@ impl Emitter<'_> {
                     let bits = b.ins().ireduce(types::I32, raw);
                     b.ins().bitcast(types::F32, MemFlagsData::new(), bits)
                 }
-                Kind::Ref | Kind::Void => return Err("exportación con objetos".into()),
+                // A string or a server object, which the server owns.
+                Kind::Ref => raw,
+                Kind::Void => return Err("exportación con objetos".into()),
             });
         }
         arguments.extend([status, arena]);
@@ -3659,6 +3721,11 @@ impl Emitter<'_> {
         self.module.define_function(id, &mut context)?;
         Ok(())
     }
+}
+
+/// The tag of a `char[]` header, for strings the server builds in the module's layout.
+pub fn char_tag() -> i32 {
+    Element::Char as i32 + 1
 }
 
 /// The C routines the generated code imports, compiled into every general module.
@@ -3773,6 +3840,7 @@ pub fn compile_classes(
         collection_helpers: None,
         iterator_id: 0,
         map_helpers: None,
+        host: None,
         map_ids: maps::MapIds::default(),
         object_helpers: None,
         search: None,
@@ -3799,6 +3867,11 @@ pub fn compile_classes(
     let plain = plain_classes(&parsed);
     emitter.string_id = plain.ids[strings::STRING];
     emitter.iterator_id = plain.ids[collections::ITERATOR];
+    emitter.host = Some(emitter.host_data(
+        plain.host_slots.len(),
+        plain.ids[strings::STRING],
+        plain.ids[host::FOREIGN],
+    )?);
     emitter.map_ids = maps::MapIds {
         node: plain.ids[maps::NODE],
         list: plain.ids[collections::ARRAY_LIST],
@@ -3929,7 +4002,7 @@ pub fn compile_classes(
                 .method
                 .access_flags
                 .contains(MethodAccessFlags::STATIC)
-            || !candidate.parameters.iter().all(primitive)
+            || !host::exportable(&candidate.method.descriptor.to_string(), &plain.foreign)
             || !primitive(&candidate.result)
         {
             continue;
@@ -3971,6 +4044,11 @@ pub fn compile_classes(
             .ids
             .iter()
             .map(|(name, &id)| (id, name.clone()))
+            .collect(),
+        host_slots: plain
+            .host_slots
+            .iter()
+            .map(|(key, &slot)| (slot, key.clone()))
             .collect(),
     })
 }
