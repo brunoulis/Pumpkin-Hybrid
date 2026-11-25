@@ -15,11 +15,13 @@ use std::collections::HashMap;
 
 pub(super) const EQUALS: (&str, &str) = ("equals", "(Ljava/lang/Object;)Z");
 pub(super) const HASH_CODE: (&str, &str) = ("hashCode", "()I");
+pub(super) const TO_STRING: (&str, &str) = ("toString", "()Ljava/lang/String;");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ObjectCall {
     Equals,
     HashCode,
+    ToString,
 }
 
 impl ObjectCall {
@@ -28,6 +30,7 @@ impl ObjectCall {
         match self {
             Self::Equals => (&[Kind::Ref], Kind::Int),
             Self::HashCode => (&[], Kind::Int),
+            Self::ToString => (&[], Kind::Ref),
         }
     }
 
@@ -35,6 +38,7 @@ impl ObjectCall {
         match self {
             Self::Equals => EQUALS,
             Self::HashCode => HASH_CODE,
+            Self::ToString => TO_STRING,
         }
     }
 }
@@ -49,6 +53,8 @@ pub(super) fn object_call(member: &MemberRef<'_>, plain: &Plain) -> Option<Objec
         ObjectCall::Equals
     } else if method == HASH_CODE {
         ObjectCall::HashCode
+    } else if method == TO_STRING {
+        ObjectCall::ToString
     } else {
         return None;
     };
@@ -72,6 +78,7 @@ pub(super) fn overrides(plain: &Plain, method: (&str, &str)) -> Vec<Key> {
 pub(super) struct ObjectHelpers {
     pub(super) equals: FuncId,
     pub(super) hash: FuncId,
+    pub(super) to_string: FuncId,
 }
 
 impl Emitter<'_> {
@@ -82,7 +89,127 @@ impl Emitter<'_> {
     ) -> Result<ObjectHelpers> {
         let equals = self.object_helper(plain, ids, ObjectCall::Equals)?;
         let hash = self.object_helper(plain, ids, ObjectCall::HashCode)?;
-        Ok(ObjectHelpers { equals, hash })
+        let to_string = self.string_helper(plain, ids)?;
+        Ok(ObjectHelpers {
+            equals,
+            hash,
+            to_string,
+        })
+    }
+
+    /// `toString(this, status, arena)`: a string is itself, a box its value as the box's
+    /// `toString` writes it, a builder its contents and a class of the JAR its compiled
+    /// override. `Object.toString` holds the identity hash, and lists, maps and exceptions
+    /// write their contents: those report `UNSUPPORTED`.
+    fn string_helper(
+        &mut self,
+        plain: &Plain,
+        ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
+    ) -> Result<FuncId> {
+        use super::boxes::BoxType;
+        use super::strings::Piece;
+        let pointer = types::I64;
+        let mut context = self.module.make_context();
+        context
+            .func
+            .signature
+            .params
+            .extend((0..3).map(|_| AbiParam::new(pointer)));
+        context.func.signature.returns.push(AbiParam::new(pointer));
+        let id = self
+            .module
+            .declare_anonymous_function(&context.func.signature)?;
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let mut targets: Vec<(i64, Option<cranelift_codegen::ir::FuncRef>)> = Vec::new();
+        for (class, &class_id) in &plain.ids {
+            if let Some(key) = plain.resolve(class, TO_STRING.0, TO_STRING.1) {
+                let reference = ids.get(&key).map(|(function, ..)| {
+                    self.module
+                        .declare_func_in_func(*function, &mut context.func)
+                });
+                targets.push((class_id, reference));
+            }
+        }
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        let (this, status, arena) = (params[0], params[1], params[2]);
+        let class = b.ins().load(types::I64, MemFlagsData::new(), this, 0);
+        let mut switch = cranelift_frontend::Switch::new();
+        let fallback = b.create_block();
+        let mut case = |b: &mut FunctionBuilder<'_>, class_id: i64| {
+            let block = b.create_block();
+            switch.set_entry(class_id as u128, block);
+            block
+        };
+        let string_block = case(&mut b, self.string_id);
+        let builder_block = case(&mut b, plain.ids[super::strings::STRING_BUILDER]);
+        let box_blocks: Vec<_> = BOXES
+            .into_iter()
+            .map(|kind| (kind, case(&mut b, self.box_ids[&kind])))
+            .collect();
+        let cases: Vec<_> = targets
+            .iter()
+            .map(|&(class_id, target)| (case(&mut b, class_id), target))
+            .collect();
+        switch.emit(&mut b, class, fallback);
+        b.switch_to_block(string_block);
+        b.ins().return_(&[this]);
+        b.switch_to_block(builder_block);
+        let mut stack = vec![this];
+        self.builder_call(
+            &mut b,
+            super::strings::BuilderCall::ToString,
+            &mut stack,
+            status,
+            arena,
+            Kind::Long,
+        )?;
+        b.ins().return_(&[stack[0]]);
+        for (kind, block) in box_blocks {
+            b.switch_to_block(block);
+            let value = b
+                .ins()
+                .load(kind.kind().ty(), MemFlagsData::new(), this, OBJECT_HEADER);
+            let piece = match kind {
+                BoxType::Long => Piece::Long,
+                BoxType::Character => Piece::Char,
+                BoxType::Boolean => Piece::Boolean,
+                BoxType::Float => Piece::Float,
+                BoxType::Double => Piece::Double,
+                BoxType::Byte | BoxType::Short | BoxType::Integer => Piece::Int,
+            };
+            let mut stack = vec![value];
+            self.concat(&mut b, &[piece], &mut stack, status, arena, Kind::Long)?;
+            b.ins().return_(&[stack[0]]);
+        }
+        let unsupported = |b: &mut FunctionBuilder<'_>| {
+            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            b.ins().store(MemFlagsData::new(), code, status, 0);
+            let zero = b.ins().iconst(types::I64, 0);
+            b.ins().return_(&[zero]);
+        };
+        for (block, target) in cases {
+            b.switch_to_block(block);
+            match target {
+                Some(target) => {
+                    let found = b.ins().call(target, &[this, status, arena]);
+                    let value = b.inst_results(found)[0];
+                    b.ins().return_(&[value]);
+                }
+                None => unsupported(&mut b),
+            }
+        }
+        b.switch_to_block(fallback);
+        unsupported(&mut b);
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(id)
     }
 
     fn object_helper(
@@ -230,10 +357,10 @@ impl Emitter<'_> {
         let mut values = stack.split_off(stack.len() - call.signature().0.len() - 1);
         super::null_check(b, status, result, values[0]);
         let helpers = self.object_helpers.as_ref().ok_or("funciones de objetos")?;
-        let helper = if call == ObjectCall::Equals {
-            helpers.equals
-        } else {
-            helpers.hash
+        let helper = match call {
+            ObjectCall::Equals => helpers.equals,
+            ObjectCall::HashCode => helpers.hash,
+            ObjectCall::ToString => helpers.to_string,
         };
         let helper = self.module.declare_func_in_func(helper, b.func);
         values.extend([status, arena]);

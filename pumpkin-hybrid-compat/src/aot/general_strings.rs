@@ -75,6 +75,8 @@ pub(super) enum Piece {
     /// `Float.toString` and `Double.toString`, from the module's C routine.
     Float,
     Double,
+    /// Any other reference: `String.valueOf(object)`, so `null` or its `toString`.
+    Object,
 }
 
 impl Piece {
@@ -86,6 +88,7 @@ impl Piece {
             Self::Str => Some(Kind::Ref),
             Self::Float => Some(Kind::Float),
             Self::Double => Some(Kind::Double),
+            Self::Object => Some(Kind::Ref),
         }
     }
 }
@@ -163,6 +166,17 @@ fn recipe(descriptor: &str, arguments: &[BootstrapArgument<'_>]) -> Option<Vec<P
             'C' => (Piece::Char, 1),
             'Z' => (Piece::Boolean, 1),
             _ if rest.starts_with("Ljava/lang/String;") => (Piece::Str, 18),
+            'L' => (Piece::Object, rest.find(';')? + 1),
+            '[' => {
+                let element = rest.trim_start_matches('[');
+                let dimensions = rest.len() - element.len();
+                let length = if element.starts_with('L') {
+                    element.find(';')? + 1
+                } else {
+                    1
+                };
+                (Piece::Object, dimensions + length)
+            }
             _ => return None,
         };
         kinds.push(piece);
@@ -222,6 +236,35 @@ pub(super) struct Helpers {
 }
 
 impl Emitter<'_> {
+    /// `String.valueOf(object)`: `"null"` or the object's `toString`.
+    fn value_of(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        value: Value,
+        null: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<Value> {
+        let present = b.create_block();
+        let joined = b.create_block();
+        let string = b.append_block_param(joined, types::I64);
+        b.ins().brif(value, present, &[], joined, &[null.into()]);
+        b.switch_to_block(present);
+        let helper = self
+            .object_helpers
+            .as_ref()
+            .ok_or("funciones de objetos")?
+            .to_string;
+        let helper = self.module.declare_func_in_func(helper, b.func);
+        let call = b.ins().call(helper, &[value, status, arena]);
+        let found = b.inst_results(call)[0];
+        super::propagate(b, status, result);
+        b.ins().jump(joined, &[found.into()]);
+        b.switch_to_block(joined);
+        Ok(string)
+    }
+
     /// `Double.toString` or `Float.toString` of `value` into a scratch buffer of the arena:
     /// the buffer and its length in units.
     fn decimal(
@@ -618,6 +661,11 @@ impl Emitter<'_> {
                     let object = b.ins().select(value, value, null);
                     (object, string_length(b, object))
                 }
+                Piece::Object => {
+                    let value = arguments.next().ok_or("argumento")?;
+                    let object = self.value_of(b, value, null, status, arena, result)?;
+                    (object, string_length(b, object))
+                }
                 Piece::Boolean => {
                     let value = arguments.next().ok_or("argumento")?;
                     let object = b.ins().select(value, truth, falsity);
@@ -664,7 +712,7 @@ impl Emitter<'_> {
             .declare_func_in_func(self.builders().copy_units, b.func);
         for (piece, (part, length)) in pieces.iter().zip(parts) {
             at = match piece {
-                Piece::Text(_) | Piece::Str | Piece::Boolean => {
+                Piece::Text(_) | Piece::Str | Piece::Boolean | Piece::Object => {
                     let chars = b
                         .ins()
                         .load(types::I64, MemFlagsData::new(), part, OBJECT_HEADER);
@@ -696,6 +744,12 @@ pub(super) fn static_call(member: &MemberRef<'_>) -> Option<Piece> {
     let argument = descriptor
         .strip_prefix('(')?
         .strip_suffix(")Ljava/lang/String;")?;
+    if member.class_name == STRING
+        && member.name_and_type.name == "valueOf"
+        && argument == "Ljava/lang/Object;"
+    {
+        return Some(Piece::Object);
+    }
     let piece = match argument {
         "I" => Piece::Int,
         "J" => Piece::Long,

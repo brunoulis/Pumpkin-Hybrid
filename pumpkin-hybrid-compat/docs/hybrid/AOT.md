@@ -185,6 +185,19 @@ Se compilan `put`, `get`, `getOrDefault`, `containsKey`, `containsValue`, `remov
 
 `Maps.java` compara el orden de las tres vistas tras varios redimensionados, claves que chocan en una cubeta (9 y 10 claves redimensionan en lugar de crear un árbol; 15 darían un árbol), `remove`, claves y valores `null`, `setValue`, `clear` seguido de nuevas inserciones, la modificación durante el recorrido y la capacidad negativa. Los 87 métodos del fixture coinciden con la JVM en 4 132 casos. La prueba enlazada fija el orden de las claves que chocan con los valores que imprimió la JVM.
 
+#### `toString` de cualquier objeto
+
+Una tercera función del módulo resuelve `toString` por el identificador de clase:
+
+- una cadena se devuelve a sí misma;
+- una caja escribe su valor como su `toString`, decimales incluidos;
+- un `StringBuilder` devuelve su contenido;
+- una clase del JAR llama a su sobrescritura compilada, propia o heredada.
+
+`Object.toString` lleva el *hash* de identidad, y las listas, los mapas y las excepciones escriben su contenido. Esos casos, igual que una sobrescritura que no compiló, dan el estado 11. La concatenación con `+` admite ahora cualquier referencia, con `"null"` para `null`, y también `String.valueOf(Object)`. El grafo de llamadas cuenta cada `toString` del JAR como destino de esas llamadas.
+
+`Texts.java` prueba una sobrescritura heredada, cajas de todos los tipos, un `StringBuilder` y `null` dentro de una concatenación, `String.valueOf` de `null` y un objeto sin sobrescritura, que queda fuera. Los 103 métodos comparados del fixture coinciden con la JVM en 4 902 casos.
+
 #### `equals` y `hashCode` de cualquier objeto
 
 Una llamada a `equals` o `hashCode` sobre `Object`, una interfaz o una clase del JAR va a una función del módulo que elige por el identificador de clase:
@@ -268,7 +281,7 @@ El resto de funciones trascendentes sigue fuera. La misma comparación con el *c
 
 `benchmarks/general_aot/dtoa` compara la rutina con la JVM en 196 319 valores: patrones de bits aleatorios, todas las potencias de dos con sus vecinos, los bordes de la notación y los casos especiales. No hay diferencias en `double` ni en `float`. La primera versión, sin los vecinos, fallaba en 55 potencias de dos.
 
-Los decimales entran en la concatenación, en `StringBuilder.append(float)` y `append(double)` y en `String.valueOf`. También en `Integer.toString`, `Long.toString`, `Float.toString`, `Double.toString`, `Boolean.toString` y `Character.toString`, que se compilan como una concatenación de una pieza. Quedan fuera `toString` de otros objetos y el resto de métodos de `String`.
+Los decimales entran en la concatenación, en `StringBuilder.append(float)` y `append(double)` y en `String.valueOf`. También en `Integer.toString`, `Long.toString`, `Float.toString`, `Double.toString`, `Boolean.toString` y `Character.toString`, que se compilan como una concatenación de una pieza. Quedan fuera el resto de métodos de `String`.
 
 Los sitios de concatenación y de lambdas se identifican por clase, índice de *bootstrap* y descriptor, porque javac comparte una entrada de *bootstrap* entre concatenaciones con la misma receta y distintos tipos. Al admitir decimales, `ContextIntProvider.longToIntSafe` dejó de compilar: su sitio con `long` comparte entrada con el de `float` de `floatToIntSafe`. Ahora compilan los dos. `Decimals.java` prueba concatenaciones, `append` y conversiones con los valores especiales. Los 99 métodos del fixture coinciden con la JVM en 4 708 casos, y Minecraft pasa a 344 iguales en 16 473 casos.
 

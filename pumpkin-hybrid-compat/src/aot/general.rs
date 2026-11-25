@@ -1997,7 +1997,30 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                 // Keys hash and compare: both overrides are reachable.
                 let mut reached = objects::overrides(plain, objects::EQUALS);
                 reached.extend(objects::overrides(plain, objects::HASH_CODE));
+                reached.extend(objects::overrides(plain, objects::TO_STRING));
                 reached
+            }
+            // `String.valueOf(object)` and `"" + object` reach every `toString`.
+            Opcode::Invokestatic(member)
+                if matches!(strings::static_call(member), Some(strings::Piece::Object)) =>
+            {
+                objects::overrides(plain, objects::TO_STRING)
+            }
+            Opcode::Invokedynamic(call)
+                if plain
+                    .concats
+                    .get(&(
+                        candidate.class.clone(),
+                        call.attr_index,
+                        call.name_and_type.descriptor.to_string(),
+                    ))
+                    .is_some_and(|pieces| {
+                        pieces
+                            .iter()
+                            .any(|piece| matches!(piece, strings::Piece::Object))
+                    }) =>
+            {
+                objects::overrides(plain, objects::TO_STRING)
             }
             Opcode::Invokespecial(member)
             | Opcode::Invokevirtual(member)
@@ -4163,6 +4186,10 @@ mod tests {
         assert_eq!(call("drained", &[2]).0, 13, "NoSuchElementException");
         // `equals` through `Object`: an inherited override, identity without one.
         assert_eq!(call("objects", &[2, 3]), (0, 1 | 2 | 8 | 16));
+        // `toString` of an inherited override and `String.valueOf(null)`, as the JVM printed;
+        // `Object.toString` holds the identity hash and is reported.
+        assert_eq!(call("explicit", &[7]), (0, 0x1f8a_04f5));
+        assert_eq!(call("objectText", &[7]).0, 11, "Object.toString");
         // An override that did not compile is reported, not replaced by identity.
         assert_eq!(call("locked", &[4]).0, 11, "unsupported");
         // `HashMap` iterates in the JDK's order, values printed by the JVM: nine and ten
