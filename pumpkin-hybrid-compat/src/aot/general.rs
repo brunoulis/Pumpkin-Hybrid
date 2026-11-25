@@ -5827,8 +5827,16 @@ mod tests {
         assert_eq!(call("resets", &[0]), (0, 5));
         // `@Accessor` and `@Invoker` through the interface the target now implements.
         assert_eq!(call("accessed", &[2]), (0, 21));
-        // `@Redirect` is not woven yet: its target reports instead of running as vanilla.
+        // `@ModifyVariable` is not woven yet: its target reports instead of running as vanilla.
         assert_eq!(call("guarded", &[-4]).0, 11, "UNSUPPORTED");
+        // `@Redirect`, `@ModifyArg`, `@ModifyReturnValue`, `@ModifyExpressionValue` and
+        // `@Inject` before a call.
+        assert_eq!(call("shop", &[0, 7]), (0, 700));
+        assert_eq!(call("shop", &[1, 7]), (0, 1003));
+        assert_eq!(call("shop", &[2, 57]), (0, 10));
+        assert_eq!(call("shop", &[3, 7]), (0, 5));
+        assert_eq!(call("shop", &[4, 4]), (0, 12));
+        assert_eq!(call("shop", &[4, 9]), (0, -5));
     }
 
     #[test]

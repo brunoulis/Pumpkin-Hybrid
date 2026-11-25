@@ -31,4 +31,14 @@ public final class Entry {
     public static int guarded(int n) {
         return Guarded.value(n);
     }
+
+    public static int shop(int which, int n) {
+        return switch (which & 7) {
+            case 0 -> Shop.price(n);
+            case 1 -> Shop.total(n, n / 2);
+            case 2 -> Shop.tax(n);
+            case 3 -> Shop.discounted(n);
+            default -> Shop.audited(n);
+        };
+    }
 }

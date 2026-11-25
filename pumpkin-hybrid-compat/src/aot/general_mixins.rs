@@ -135,12 +135,30 @@ fn targets(class: &ClassFile<'_>) -> Vec<String> {
     found
 }
 
-/// What the mixin asks of a target method.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Where in a target method an injector acts.
+#[derive(Clone, PartialEq, Eq)]
 enum Point {
     Head,
     Return,
     Tail,
+    /// A call: its owner when the target names one, name and descriptor, which match (all
+    /// when `ordinal` is absent) and whether the code goes after it (`shift = AFTER`).
+    Invoke {
+        owner: Option<String>,
+        name: String,
+        descriptor: String,
+        ordinal: Option<usize>,
+        after: bool,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Inject { cancellable: bool },
+    Redirect,
+    ModifyReturnValue,
+    ModifyExpressionValue,
+    ModifyArg { index: Option<usize> },
 }
 
 struct Injection {
@@ -148,7 +166,7 @@ struct Injection {
     method: String,
     descriptor: Option<String>,
     point: Point,
-    cancellable: bool,
+    action: Action,
     handler: String,
     handler_descriptor: String,
 }
@@ -162,6 +180,64 @@ enum Member {
     Accessor { field: String, setter: bool },
     Invoker { method: String },
     Unsupported(String),
+}
+
+/// `@At`: one point, as the supported injectors take.
+fn point(at: Option<&AnnotationElementValue<'_>>) -> Result<Point, String> {
+    let at = match at {
+        Some(AnnotationElementValue::AnnotationValue(at)) => at,
+        Some(AnnotationElementValue::ArrayValue(items)) => match items.as_slice() {
+            [AnnotationElementValue::AnnotationValue(at)] => at,
+            _ => return Err("varios @At".into()),
+        },
+        _ => return Err("sin @At".into()),
+    };
+    let value = strings(element(at, "value"))
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    Ok(match value.as_str() {
+        "HEAD" => Point::Head,
+        "RETURN" => Point::Return,
+        "TAIL" => Point::Tail,
+        "INVOKE" => {
+            let target = strings(element(at, "target"))
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            let (owner, rest) = match target.split_once(';') {
+                Some((owner, rest)) if owner.starts_with('L') => {
+                    (Some(owner[1..].to_owned()), rest)
+                }
+                _ => (None, target.as_str()),
+            };
+            let Some(open) = rest.find('(') else {
+                return Err(format!("@At(INVOKE) sin descriptor: {target}"));
+            };
+            let ordinal = match element(at, "ordinal") {
+                Some(AnnotationElementValue::IntConstant(n)) if *n >= 0 => Some(*n as usize),
+                _ => None,
+            };
+            let after = matches!(
+                element(at, "shift"),
+                Some(AnnotationElementValue::EnumConstant { const_name, .. }) if const_name == "AFTER"
+            );
+            if matches!(
+                element(at, "shift"),
+                Some(AnnotationElementValue::EnumConstant { const_name, .. }) if const_name == "BY"
+            ) {
+                return Err("@At con shift BY".into());
+            }
+            Point::Invoke {
+                owner,
+                name: rest[..open].to_owned(),
+                descriptor: rest[open..].to_owned(),
+                ordinal,
+                after,
+            }
+        }
+        other => return Err(format!("@At(\"{other}\")")),
+    })
 }
 
 fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
@@ -188,39 +264,51 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
             .unwrap_or_else(|| invoker_method(&method.name));
         return Member::Invoker { method: name };
     }
-    if let Some(inject) = named("Inject") {
-        let point = match element(inject, "at") {
-            Some(AnnotationElementValue::AnnotationValue(at)) => strings(element(at, "value")),
-            Some(AnnotationElementValue::ArrayValue(items)) => items
-                .iter()
-                .filter_map(|item| match item {
-                    AnnotationElementValue::AnnotationValue(at) => {
-                        strings(element(at, "value")).into_iter().next()
-                    }
+    let injector = [
+        "Inject",
+        "Redirect",
+        "ModifyReturnValue",
+        "ModifyExpressionValue",
+        "ModifyArg",
+    ]
+    .into_iter()
+    .find_map(|name| named(name).map(|annotation| (name, annotation)));
+    if let Some((kind, annotation)) = injector {
+        let at = match point(element(annotation, "at")) {
+            Ok(at) => at,
+            Err(reason) => return Member::Unsupported(format!("@{kind}: {reason}")),
+        };
+        let action = match kind {
+            "Inject" => Action::Inject {
+                cancellable: matches!(
+                    element(annotation, "cancellable"),
+                    Some(AnnotationElementValue::BooleanConstant(1))
+                ),
+            },
+            "Redirect" => Action::Redirect,
+            "ModifyReturnValue" => Action::ModifyReturnValue,
+            "ModifyExpressionValue" => Action::ModifyExpressionValue,
+            _ => Action::ModifyArg {
+                index: match element(annotation, "index") {
+                    Some(AnnotationElementValue::IntConstant(n)) if *n >= 0 => Some(*n as usize),
                     _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
+                },
+            },
         };
-        let [point] = point.as_slice() else {
-            return Member::Unsupported("@Inject con varios @At".into());
-        };
-        let point = match point.as_str() {
-            "HEAD" => Point::Head,
-            "RETURN" => Point::Return,
-            "TAIL" => Point::Tail,
-            other => return Member::Unsupported(format!("@At(\"{other}\")")),
-        };
-        let cancellable = matches!(
-            element(inject, "cancellable"),
-            Some(AnnotationElementValue::BooleanConstant(1))
+        let fits = matches!(
+            (action, &at),
+            (Action::Inject { .. }, _)
+                | (Action::ModifyReturnValue, Point::Return | Point::Tail)
+                | (
+                    Action::Redirect | Action::ModifyExpressionValue | Action::ModifyArg { .. },
+                    Point::Invoke { after: false, .. }
+                )
         );
-        let locals = element(inject, "locals").is_some();
-        if locals {
-            return Member::Unsupported("@Inject con locals".into());
+        if !fits || element(annotation, "locals").is_some() {
+            return Member::Unsupported(format!("@{kind} en este punto"));
         }
         let mut injections = Vec::new();
-        for selector in strings(element(inject, "method")) {
+        for selector in strings(element(annotation, "method")) {
             // `name`, `name(desc)ret` or `Lowner;name(desc)ret`.
             let selector = selector.rsplit(';').next().unwrap_or_default().to_owned();
             let (name, descriptor) = match selector.find('(') {
@@ -233,8 +321,8 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
             injections.push(Injection {
                 method: name,
                 descriptor,
-                point,
-                cancellable,
+                point: at.clone(),
+                action,
                 handler: method.name.to_string(),
                 handler_descriptor: method.descriptor.to_string(),
             });
@@ -408,25 +496,134 @@ fn returnable_value(result: &ReturnDescriptor<'_>) -> Option<(String, String, Op
     Some((code.clone(), format!("getReturnValue{code}"), None))
 }
 
-/// The instructions an injection adds: the callback, the handler's call and, when it may
-/// cancel, the early return. `value` is the slot of a returned value, stored just before.
+/// The kinds and slot widths of a method descriptor's parameters.
+fn parameter_slots(descriptor: &str) -> Vec<(FieldType<'static>, u8)> {
+    let inner = descriptor
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .map_or("", |(parameters, _)| parameters);
+    let mut found = Vec::new();
+    let mut rest = inner;
+    while !rest.is_empty() {
+        let dimensions = rest.len() - rest.trim_start_matches('[').len();
+        rest = &rest[dimensions..];
+        let field = match rest.as_bytes().first() {
+            Some(b'B') => FieldType::Byte,
+            Some(b'C') => FieldType::Char,
+            Some(b'D') => FieldType::Double,
+            Some(b'F') => FieldType::Float,
+            Some(b'I') => FieldType::Integer,
+            Some(b'J') => FieldType::Long,
+            Some(b'S') => FieldType::Short,
+            Some(b'Z') => FieldType::Boolean,
+            Some(b'L') => {
+                let Some((name, after)) = rest[1..].split_once(';') else {
+                    return Vec::new();
+                };
+                let Ok(class) = ClassName::try_from(Cow::Owned(name.to_owned())) else {
+                    return Vec::new();
+                };
+                rest = after;
+                found.push((FieldType::Object(class), dimensions as u8));
+                continue;
+            }
+            _ => return Vec::new(),
+        };
+        rest = &rest[1..];
+        found.push((field, dimensions as u8));
+    }
+    found
+}
+
+fn owned_type(field: &FieldType<'_>) -> FieldType<'static> {
+    match field {
+        FieldType::Byte => FieldType::Byte,
+        FieldType::Char => FieldType::Char,
+        FieldType::Double => FieldType::Double,
+        FieldType::Float => FieldType::Float,
+        FieldType::Integer => FieldType::Integer,
+        FieldType::Long => FieldType::Long,
+        FieldType::Short => FieldType::Short,
+        FieldType::Boolean => FieldType::Boolean,
+        FieldType::Object(name) => match ClassName::try_from(Cow::Owned(name.to_string())) {
+            Ok(class) => FieldType::Object(class),
+            // A name that parsed once parses again.
+            Err(_) => FieldType::Integer,
+        },
+    }
+}
+
+const fn width(field: &FieldType<'_>, dimensions: u8) -> u16 {
+    if wide(field, dimensions) { 2 } else { 1 }
+}
+
+/// Fresh local slots past the method's own, one block per use.
+struct Locals {
+    next: u16,
+}
+
+impl Locals {
+    fn take(&mut self, slots: u16) -> u16 {
+        let at = self.next;
+        self.next += slots;
+        at
+    }
+}
+
+/// The handler's call: `this` for an instance target, then `values`, then as many of the
+/// target method's own parameters as the handler takes beyond them.
+fn call_handler<'a>(
+    target: &str,
+    method: &MethodInfo<'_>,
+    injection: &Injection,
+    values: Vec<Opcode<'a>>,
+    taken: usize,
+) -> Vec<Opcode<'a>> {
+    let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
+    let mut ops = Vec::new();
+    if !is_static {
+        ops.push(Opcode::Aload(0));
+    }
+    ops.extend(values);
+    let wanted = parameter_slots(&injection.handler_descriptor).len();
+    let mut slot = u16::from(!is_static);
+    for parameter in method
+        .descriptor
+        .parameters
+        .iter()
+        .take(wanted.saturating_sub(taken))
+    {
+        ops.push(load(&parameter.field_type, parameter.dimensions, slot));
+        slot += width(&parameter.field_type, parameter.dimensions);
+    }
+    let handler = member_ref(target, &injection.handler, &injection.handler_descriptor);
+    ops.push(if is_static {
+        Opcode::Invokestatic(handler)
+    } else {
+        Opcode::Invokevirtual(handler)
+    });
+    ops
+}
+
+/// The `@Inject` callback: create it, call the handler with the target's arguments and,
+/// when it may cancel, return what it set. `value` is the slot of a returned value.
 fn injected<'a>(
     target: &str,
     method: &MethodInfo<'_>,
     injection: &Injection,
+    cancellable: bool,
     callback_slot: u16,
     value: Option<u16>,
 ) -> Vec<Opcode<'a>> {
     let returnable = method.descriptor.return_type != ReturnDescriptor::Void;
     let callback = if returnable { RETURNABLE } else { CALLBACK };
-    let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
     let mut ops: Vec<Opcode<'a>> = vec![
         Opcode::New(Cow::Owned(callback.to_owned())),
         Opcode::Dup,
         Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(
             Cow::Owned(method.name.to_string()),
         ))),
-        if injection.cancellable {
+        if cancellable {
             Opcode::Iconst1
         } else {
             Opcode::Iconst0
@@ -447,33 +644,24 @@ fn injected<'a>(
         &constructor,
     )));
     ops.push(Opcode::Astore(callback_slot));
+    // The handler takes the target's parameters, then the callback.
+    let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
     if !is_static {
         ops.push(Opcode::Aload(0));
     }
     let mut slot = u16::from(!is_static);
     for parameter in &method.descriptor.parameters {
         ops.push(load(&parameter.field_type, parameter.dimensions, slot));
-        slot += if wide(&parameter.field_type, parameter.dimensions) {
-            2
-        } else {
-            1
-        };
+        slot += width(&parameter.field_type, parameter.dimensions);
     }
     ops.push(Opcode::Aload(callback_slot));
+    let handler = member_ref(target, &injection.handler, &injection.handler_descriptor);
     ops.push(if is_static {
-        Opcode::Invokestatic(member_ref(
-            target,
-            &injection.handler,
-            &injection.handler_descriptor,
-        ))
+        Opcode::Invokestatic(handler)
     } else {
-        Opcode::Invokevirtual(member_ref(
-            target,
-            &injection.handler,
-            &injection.handler_descriptor,
-        ))
+        Opcode::Invokevirtual(handler)
     });
-    if injection.cancellable {
+    if cancellable {
         let mut early = Vec::new();
         if returnable {
             early.push(Opcode::Aload(callback_slot));
@@ -496,11 +684,9 @@ fn injected<'a>(
                         .and_then(|n| n.strip_suffix(';'))
                         .map_or_else(|| cast.clone(), ToOwned::to_owned);
                     if name != "java/lang/Object" {
-                        early.push(if cast.starts_with('[') {
-                            Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(cast.clone())))
-                        } else {
-                            Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(name)))
-                        });
+                        early.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(
+                            name,
+                        ))));
                     }
                 }
             }
@@ -522,72 +708,93 @@ fn injected<'a>(
     ops
 }
 
-/// Rebuilds a method's code with `before[i]` inserted ahead of instruction `i`: offsets are
-/// renumbered, a jump to `i` lands on what was inserted before it, as on Mixin's labels.
-fn splice<'a>(code: &mut CodeData<'a>, mut before: HashMap<usize, Vec<Opcode<'a>>>) {
+/// Code around instruction `i`: `before` runs first and a jump to `i` lands on it, as on
+/// Mixin's labels; `replace` stands for the instruction; `after` follows it, and a jump to
+/// the next instruction skips it.
+#[derive(Default)]
+struct Edits<'a> {
+    before: HashMap<usize, Vec<Opcode<'a>>>,
+    replace: HashMap<usize, Vec<Opcode<'a>>>,
+    after: HashMap<usize, Vec<Opcode<'a>>>,
+}
+
+/// Rebuilds a method's code with its edits: offsets are renumbered and every jump and
+/// exception range follows its instruction.
+fn splice<'a>(code: &mut CodeData<'a>, mut edits: Edits<'a>) {
     let Some(bytecode) = code.bytecode.as_mut() else {
         return;
     };
     let old = std::mem::take(&mut bytecode.opcodes);
     let old_offsets: Vec<usize> = old.iter().map(|(offset, _)| *offset).collect();
     let index_of = |offset: usize| old_offsets.binary_search(&offset).ok();
-    // Where each old instruction's inserted code starts, and the old instruction itself.
+    // Where each old instruction's code starts (its `before`), and where the instruction or
+    // its replacement sits.
     let mut starts = Vec::with_capacity(old.len() + 1);
     let mut placed = Vec::with_capacity(old.len());
     let mut next = 0;
     for index in 0..old.len() {
         starts.push(next);
-        next += before.get(&index).map_or(0, Vec::len);
+        next += edits.before.get(&index).map_or(0, Vec::len);
         placed.push(next);
-        next += 1;
+        next += edits.replace.get(&index).map_or(1, Vec::len);
+        next += edits.after.get(&index).map_or(0, Vec::len);
     }
     starts.push(next);
     let total = next;
     let mut opcodes = Vec::with_capacity(total);
     for (index, (offset, mut opcode)) in old.into_iter().enumerate() {
-        for inserted in before.remove(&index).unwrap_or_default() {
+        for inserted in edits.before.remove(&index).unwrap_or_default() {
             opcodes.push((opcodes.len() * STEP, inserted));
         }
-        let here = placed[index];
-        let moved = |delta: i32| -> i32 {
-            let target = offset.checked_add_signed(delta as isize).and_then(index_of);
-            target.map_or(delta, |target| {
-                ((starts[target] as i64 - here as i64) * STEP as i64) as i32
-            })
-        };
-        match &mut opcode {
-            Opcode::Goto(delta)
-            | Opcode::Ifeq(delta)
-            | Opcode::Ifne(delta)
-            | Opcode::Iflt(delta)
-            | Opcode::Ifge(delta)
-            | Opcode::Ifgt(delta)
-            | Opcode::Ifle(delta)
-            | Opcode::IfIcmpeq(delta)
-            | Opcode::IfIcmpne(delta)
-            | Opcode::IfIcmplt(delta)
-            | Opcode::IfIcmpge(delta)
-            | Opcode::IfIcmpgt(delta)
-            | Opcode::IfIcmple(delta)
-            | Opcode::Ifnull(delta)
-            | Opcode::Ifnonnull(delta)
-            | Opcode::IfAcmpeq(delta)
-            | Opcode::IfAcmpne(delta) => *delta = moved(*delta),
-            Opcode::Tableswitch(table) => {
-                table.default = moved(table.default);
-                for jump in &mut table.jumps {
-                    *jump = moved(*jump);
-                }
+        if let Some(replacement) = edits.replace.remove(&index) {
+            for inserted in replacement {
+                opcodes.push((opcodes.len() * STEP, inserted));
             }
-            Opcode::Lookupswitch(table) => {
-                table.default = moved(table.default);
-                for (_, jump) in &mut table.match_offsets {
-                    *jump = moved(*jump);
+        } else {
+            let here = placed[index];
+            let moved = |delta: i32| -> i32 {
+                let target = offset.checked_add_signed(delta as isize).and_then(index_of);
+                target.map_or(delta, |target| {
+                    ((starts[target] as i64 - here as i64) * STEP as i64) as i32
+                })
+            };
+            match &mut opcode {
+                Opcode::Goto(delta)
+                | Opcode::Ifeq(delta)
+                | Opcode::Ifne(delta)
+                | Opcode::Iflt(delta)
+                | Opcode::Ifge(delta)
+                | Opcode::Ifgt(delta)
+                | Opcode::Ifle(delta)
+                | Opcode::IfIcmpeq(delta)
+                | Opcode::IfIcmpne(delta)
+                | Opcode::IfIcmplt(delta)
+                | Opcode::IfIcmpge(delta)
+                | Opcode::IfIcmpgt(delta)
+                | Opcode::IfIcmple(delta)
+                | Opcode::Ifnull(delta)
+                | Opcode::Ifnonnull(delta)
+                | Opcode::IfAcmpeq(delta)
+                | Opcode::IfAcmpne(delta) => *delta = moved(*delta),
+                Opcode::Tableswitch(table) => {
+                    table.default = moved(table.default);
+                    for jump in &mut table.jumps {
+                        *jump = moved(*jump);
+                    }
                 }
+                Opcode::Lookupswitch(table) => {
+                    table.default = moved(table.default);
+                    for (_, jump) in &mut table.match_offsets {
+                        *jump = moved(*jump);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+            opcodes.push((here * STEP, opcode));
         }
-        opcodes.push((here * STEP, opcode));
+        for inserted in edits.after.remove(&index).unwrap_or_default() {
+            opcodes.push((opcodes.len() * STEP, inserted));
+        }
     }
     let new_offset = |offset: u16| -> u16 {
         let at = index_of(usize::from(offset)).map_or(total, |index| starts[index]);
@@ -606,24 +813,30 @@ fn splice<'a>(code: &mut CodeData<'a>, mut before: HashMap<usize, Vec<Opcode<'a>
     code.attributes.clear();
 }
 
-/// The `@Inject`s of a mixin on one target method.
-fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) {
+/// The call an `@At(INVOKE)` names, as `(owner, name, descriptor, static, receiver)`.
+fn invoked<'p>(opcode: &'p Opcode<'_>) -> Option<(&'p MemberRef<'p>, bool)> {
+    match opcode {
+        Opcode::Invokestatic(member) => Some((member, true)),
+        Opcode::Invokevirtual(member)
+        | Opcode::Invokespecial(member)
+        | Opcode::Invokeinterface(member, _) => Some((member, false)),
+        _ => None,
+    }
+}
+
+/// The injectors of one target method, woven in order. `None` when one cannot apply.
+fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) -> Option<()> {
     let snapshot = MethodInfo {
         access_flags: method.access_flags,
         name: method.name.clone(),
         descriptor: method.descriptor.clone(),
         attributes: Vec::new(),
     };
-    let Some(code) = code_of(method) else {
-        return;
+    let code = code_of(method)?;
+    let mut locals = Locals {
+        next: code.max_locals,
     };
-    let callback_slot = code.max_locals;
-    let value_slot = callback_slot + 1;
-    code.max_locals += 3;
-    code.max_stack = code.max_stack.saturating_add(8);
-    let Some(bytecode) = code.bytecode.as_ref() else {
-        return;
-    };
+    let bytecode = code.bytecode.as_ref()?;
     let returns: Vec<usize> = bytecode
         .opcodes
         .iter()
@@ -631,27 +844,199 @@ fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) 
         .filter(|(_, (_, opcode))| is_return(opcode))
         .map(|(index, _)| index)
         .collect();
-    let mut before: HashMap<usize, Vec<Opcode<'_>>> = HashMap::new();
-    let returns_value = snapshot.descriptor.return_type != ReturnDescriptor::Void;
+    let returned = match &snapshot.descriptor.return_type {
+        ReturnDescriptor::Return(field) => Some((owned_type(&field.field_type), field.dimensions)),
+        ReturnDescriptor::Void => None,
+    };
+    let mut edits = Edits::default();
     for injection in injections {
-        let at: Vec<usize> = match injection.point {
+        let at: Vec<usize> = match &injection.point {
             Point::Head => vec![0],
             Point::Return => returns.clone(),
             Point::Tail => returns.last().copied().into_iter().collect(),
-        };
-        for index in at {
-            let mut ops = Vec::new();
-            let value = (injection.point != Point::Head && returns_value).then_some(value_slot);
-            if let (Some(slot), ReturnDescriptor::Return(field)) =
-                (value, &snapshot.descriptor.return_type)
-            {
-                ops.push(store(&field.field_type, field.dimensions, slot));
+            Point::Invoke {
+                owner,
+                name,
+                descriptor,
+                ordinal,
+                ..
+            } => {
+                let found: Vec<usize> = bytecode
+                    .opcodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, opcode))| {
+                        invoked(opcode).is_some_and(|(member, _)| {
+                            member.name_and_type.name == name.as_str()
+                                && member.name_and_type.descriptor == descriptor.as_str()
+                                && owner
+                                    .as_ref()
+                                    .is_none_or(|owner| member.class_name == owner.as_str())
+                        })
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                match ordinal {
+                    Some(nth) => found.get(*nth).copied().into_iter().collect(),
+                    None => found,
+                }
             }
-            ops.extend(injected(target, &snapshot, injection, callback_slot, value));
-            before.entry(index).or_default().extend(ops);
+        };
+        if at.is_empty() {
+            return None;
+        }
+        for index in at {
+            let opcode = &bytecode.opcodes[index].1;
+            match injection.action {
+                Action::Inject { cancellable } => {
+                    let callback = locals.take(1);
+                    let value_slot = locals.take(2);
+                    let mut ops = Vec::new();
+                    let value = matches!(injection.point, Point::Return | Point::Tail)
+                        .then_some(())
+                        .and(returned.as_ref())
+                        .map(|_| value_slot);
+                    if let (Some(slot), Some((field, dimensions))) = (value, &returned) {
+                        ops.push(store(field, *dimensions, slot));
+                    }
+                    ops.extend(injected(
+                        target,
+                        &snapshot,
+                        injection,
+                        cancellable,
+                        callback,
+                        value,
+                    ));
+                    let after = matches!(injection.point, Point::Invoke { after: true, .. });
+                    let list = if after {
+                        &mut edits.after
+                    } else {
+                        &mut edits.before
+                    };
+                    list.entry(index).or_default().extend(ops);
+                }
+                Action::ModifyReturnValue => {
+                    let (field, dimensions) = returned.as_ref()?;
+                    let slot = locals.take(2);
+                    let mut ops = vec![store(field, *dimensions, slot)];
+                    ops.extend(call_handler(
+                        target,
+                        &snapshot,
+                        injection,
+                        vec![load(field, *dimensions, slot)],
+                        1,
+                    ));
+                    edits.before.entry(index).or_default().extend(ops);
+                }
+                Action::Redirect | Action::ModifyExpressionValue | Action::ModifyArg { .. } => {
+                    let (member, is_static) = invoked(opcode)?;
+                    let arguments = parameter_slots(&member.name_and_type.descriptor);
+                    let result = member
+                        .name_and_type
+                        .descriptor
+                        .rsplit(')')
+                        .next()
+                        .unwrap_or("V")
+                        .to_owned();
+                    match injection.action {
+                        Action::ModifyExpressionValue => {
+                            let returned = parameter_slots(&format!("({result})V"));
+                            let [(field, dimensions)] = returned.as_slice() else {
+                                return None;
+                            };
+                            let slot = locals.take(2);
+                            let mut ops = vec![store(field, *dimensions, slot)];
+                            ops.extend(call_handler(
+                                target,
+                                &snapshot,
+                                injection,
+                                vec![load(field, *dimensions, slot)],
+                                1,
+                            ));
+                            edits.after.entry(index).or_default().extend(ops);
+                        }
+                        Action::Redirect | Action::ModifyArg { .. } => {
+                            // The call's operands go to fresh locals, last first.
+                            let mut slots = Vec::new();
+                            for (field, dimensions) in &arguments {
+                                slots.push(locals.take(width(field, *dimensions)));
+                            }
+                            let receiver = (!is_static).then(|| locals.take(1));
+                            let mut ops = Vec::new();
+                            for ((field, dimensions), slot) in arguments.iter().zip(&slots).rev() {
+                                ops.push(store(field, *dimensions, *slot));
+                            }
+                            let reload = |ops: &mut Vec<Opcode<'_>>| {
+                                for ((field, dimensions), slot) in arguments.iter().zip(&slots) {
+                                    ops.push(load(field, *dimensions, *slot));
+                                }
+                            };
+                            if let Action::ModifyArg { index: chosen } = injection.action {
+                                let handler = parameter_slots(&injection.handler_descriptor);
+                                let all = handler.len() == arguments.len() && arguments.len() > 1;
+                                let changed = match chosen {
+                                    Some(chosen) => chosen,
+                                    None => {
+                                        let wanted = injection
+                                            .handler_descriptor
+                                            .rsplit(')')
+                                            .next()
+                                            .unwrap_or_default();
+                                        let mut fitting = arguments.iter().enumerate().filter(
+                                            |(_, (field, dimensions))| {
+                                                let mut text = "[".repeat(usize::from(*dimensions));
+                                                text.push_str(&field.to_string());
+                                                text == wanted
+                                            },
+                                        );
+                                        let first = fitting.next()?.0;
+                                        if fitting.next().is_some() {
+                                            return None;
+                                        }
+                                        first
+                                    }
+                                };
+                                let (field, dimensions) = arguments.get(changed)?;
+                                let values = if all {
+                                    let mut values = Vec::new();
+                                    reload(&mut values);
+                                    values
+                                } else {
+                                    vec![load(field, *dimensions, slots[changed])]
+                                };
+                                let taken = if all { arguments.len() } else { 1 };
+                                ops.extend(call_handler(
+                                    target, &snapshot, injection, values, taken,
+                                ));
+                                ops.push(store(field, *dimensions, slots[changed]));
+                                reload(&mut ops);
+                                edits.before.entry(index).or_default().extend(ops);
+                            } else {
+                                if let Some(receiver) = receiver {
+                                    ops.push(Opcode::Astore(receiver));
+                                }
+                                let mut values = Vec::new();
+                                if let Some(receiver) = receiver {
+                                    values.push(Opcode::Aload(receiver));
+                                }
+                                reload(&mut values);
+                                let taken = arguments.len() + usize::from(receiver.is_some());
+                                ops.extend(call_handler(
+                                    target, &snapshot, injection, values, taken,
+                                ));
+                                edits.replace.insert(index, ops);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
-    splice(code, before);
+    code.max_locals = locals.next;
+    code.max_stack = code.max_stack.saturating_add(16);
+    splice(code, edits);
+    Some(())
 }
 
 /// Weaves the configured mixins into their targets and drops the mixin classes. Returns the
@@ -781,7 +1166,12 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
                 ));
             }
             for found in matches {
-                inject(target, &mut target_class.methods[found], &[injection]);
+                if inject(target, &mut target_class.methods[found], &[injection]).is_none() {
+                    refused.push((
+                        target.clone(),
+                        format!("@At sin coincidencia en {}", injection.method),
+                    ));
+                }
             }
         }
     }
