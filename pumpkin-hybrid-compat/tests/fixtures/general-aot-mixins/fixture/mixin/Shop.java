@@ -16,6 +16,8 @@ public class Shop {
 
     public static int discounted(int n) { return base(n) - 2; }
 
+    public static int wrapped(int n) { return base(n); }
+
     public static int audited(int n) {
         record(n);
         return n * 3;

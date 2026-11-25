@@ -5291,12 +5291,15 @@ const ENUM_CLASS: &[u8] = include_bytes!("jdk/Enum.class");
 /// `jdk/java/lang/Record.java`, compiled.
 const RECORD_CLASS: &[u8] = include_bytes!("jdk/Record.class");
 /// Mixin's callback types, as `jdk/org/spongepowered/…` compiles them.
-const MIXIN_CLASSES: [&[u8]; 4] = [
+const MIXIN_CLASSES: [&[u8]; 5] = [
     include_bytes!("jdk/mixin/Cancellable.class"),
     include_bytes!("jdk/mixin/CancellationException.class"),
     include_bytes!("jdk/mixin/CallbackInfo.class"),
     include_bytes!("jdk/mixin/CallbackInfoReturnable.class"),
+    include_bytes!("jdk/mixin/Operation.class"),
 ];
+/// The class each `@WrapOperation` copies: see `mixins::weave`.
+const OPERATION_TEMPLATE: &[u8] = include_bytes!("jdk/mixin/OperationTemplate.class");
 /// HotSpot's x86_64 `Math` stubs, made by `benchmarks/general_aot/hotspot/translate.py`.
 const LIBM: &str = include_str!("general_libm.S");
 
@@ -5312,7 +5315,7 @@ pub const LINK_OPTIONS: [&str; 5] = [
 
 /// What the general compiler is made of, for the module cache's identity: its sources, the
 /// C runtime, HotSpot's routines and the JDK classes it embeds.
-pub const COMPILER_SOURCES: [&[u8]; 18] = [
+pub const COMPILER_SOURCES: [&[u8]; 22] = [
     include_bytes!("general.rs"),
     include_bytes!("general_boxes.rs"),
     include_bytes!("general_collections.rs"),
@@ -5328,6 +5331,10 @@ pub const COMPILER_SOURCES: [&[u8]; 18] = [
     include_bytes!("general_libm.S"),
     include_bytes!("jdk/Enum.class"),
     include_bytes!("jdk/Record.class"),
+    include_bytes!("jdk/mixin/CallbackInfo.class"),
+    include_bytes!("jdk/mixin/CallbackInfoReturnable.class"),
+    include_bytes!("jdk/mixin/OperationTemplate.class"),
+    include_bytes!("general_mixins.rs"),
     include_bytes!("native.rs"),
     include_bytes!("bytecode.rs"),
     include_bytes!("../../Cargo.lock"),
@@ -5837,6 +5844,9 @@ mod tests {
         assert_eq!(call("shop", &[3, 7]), (0, 5));
         assert_eq!(call("shop", &[4, 4]), (0, 12));
         assert_eq!(call("shop", &[4, 9]), (0, -5));
+        // `@WrapOperation`: the handler runs the original call through `Operation.call`.
+        assert_eq!(call("shop", &[5, 7]), (0, 1015));
+        assert_eq!(call("shop", &[6, 2]), (0, 60));
     }
 
     #[test]

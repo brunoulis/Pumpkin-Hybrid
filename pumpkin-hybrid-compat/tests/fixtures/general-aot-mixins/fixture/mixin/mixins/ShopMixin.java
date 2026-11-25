@@ -2,6 +2,8 @@ package fixture.mixin.mixins;
 
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import fixture.mixin.Shop;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -30,6 +32,12 @@ public abstract class ShopMixin {
     @ModifyExpressionValue(method = "discounted", at = @At(value = "INVOKE", target = "Lfixture/mixin/Shop;base(I)I"))
     private static int lower(int value) {
         return value - 1;
+    }
+
+    /** Runs the original with another argument, then adds to it. */
+    @WrapOperation(method = "wrapped", at = @At(value = "INVOKE", target = "Lfixture/mixin/Shop;base(I)I"))
+    private static int wrap(int n, Operation<Integer> original) {
+        return original.call(n * 2) + 1000;
     }
 
     @Inject(method = "audited", at = @At(value = "INVOKE", target = "Lfixture/mixin/Shop;record(I)V"), cancellable = true)

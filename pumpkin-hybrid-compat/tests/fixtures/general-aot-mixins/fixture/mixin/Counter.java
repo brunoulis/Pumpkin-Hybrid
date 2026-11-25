@@ -21,6 +21,10 @@ public class Counter {
         count = 0;
     }
 
+    public int triple() {
+        return count() * 3;
+    }
+
     public int count() {
         return count;
     }

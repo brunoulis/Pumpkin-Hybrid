@@ -38,6 +38,8 @@ public final class Entry {
             case 1 -> Shop.total(n, n / 2);
             case 2 -> Shop.tax(n);
             case 3 -> Shop.discounted(n);
+            case 5 -> Shop.wrapped(n);
+            case 6 -> new Counter(n).triple();
             default -> Shop.audited(n);
         };
     }

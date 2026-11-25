@@ -1,6 +1,8 @@
 package fixture.mixin.mixins;
 
 import fixture.mixin.Counter;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -34,6 +36,12 @@ public abstract class CounterMixin {
     private void countResets(CallbackInfo ci) {
         resets = bumpResets();
         count = resets;
+    }
+
+    /** The receiver of a wrapped instance call comes first. */
+    @WrapOperation(method = "triple", at = @At(value = "INVOKE", target = "Lfixture/mixin/Counter;count()I"))
+    private int tenfold(Counter self, Operation<Integer> original) {
+        return original.call(self) * 10;
     }
 
     @Unique

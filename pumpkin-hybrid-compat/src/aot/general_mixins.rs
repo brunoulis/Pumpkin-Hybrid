@@ -159,6 +159,7 @@ enum Action {
     ModifyReturnValue,
     ModifyExpressionValue,
     ModifyArg { index: Option<usize> },
+    WrapOperation,
 }
 
 struct Injection {
@@ -270,6 +271,7 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
         "ModifyReturnValue",
         "ModifyExpressionValue",
         "ModifyArg",
+        "WrapOperation",
     ]
     .into_iter()
     .find_map(|name| named(name).map(|annotation| (name, annotation)));
@@ -288,6 +290,7 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
             "Redirect" => Action::Redirect,
             "ModifyReturnValue" => Action::ModifyReturnValue,
             "ModifyExpressionValue" => Action::ModifyExpressionValue,
+            "WrapOperation" => Action::WrapOperation,
             _ => Action::ModifyArg {
                 index: match element(annotation, "index") {
                     Some(AnnotationElementValue::IntConstant(n)) if *n >= 0 => Some(*n as usize),
@@ -300,7 +303,10 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
             (Action::Inject { .. }, _)
                 | (Action::ModifyReturnValue, Point::Return | Point::Tail)
                 | (
-                    Action::Redirect | Action::ModifyExpressionValue | Action::ModifyArg { .. },
+                    Action::Redirect
+                        | Action::ModifyExpressionValue
+                        | Action::ModifyArg { .. }
+                        | Action::WrapOperation,
                     Point::Invoke { after: false, .. }
                 )
         );
@@ -813,6 +819,78 @@ fn splice<'a>(code: &mut CodeData<'a>, mut edits: Edits<'a>) {
     code.attributes.clear();
 }
 
+/// The box of a primitive descriptor, with its unboxing method.
+fn boxing(code: &str) -> Option<(&'static str, &'static str)> {
+    Some(match code {
+        "Z" => ("java/lang/Boolean", "booleanValue"),
+        "B" => ("java/lang/Byte", "byteValue"),
+        "C" => ("java/lang/Character", "charValue"),
+        "S" => ("java/lang/Short", "shortValue"),
+        "I" => ("java/lang/Integer", "intValue"),
+        "J" => ("java/lang/Long", "longValue"),
+        "F" => ("java/lang/Float", "floatValue"),
+        "D" => ("java/lang/Double", "doubleValue"),
+        _ => return None,
+    })
+}
+
+/// `Operation.call(Object[])` for a wrapped call: each operand from the array, unboxed or
+/// cast, then the call itself and its result boxed (`null` for `void`).
+fn operation_body<'a>(
+    call: &Opcode<'a>,
+    receiver: Option<&str>,
+    descriptor: &str,
+) -> Vec<Opcode<'a>> {
+    let mut ops = Vec::new();
+    let mut operands: Vec<String> = receiver
+        .map(|owner| format!("L{owner};"))
+        .into_iter()
+        .collect();
+    for (field, dimensions) in parameter_slots(descriptor) {
+        let mut text = "[".repeat(usize::from(dimensions));
+        text.push_str(&field.to_string());
+        operands.push(text);
+    }
+    for (index, operand) in operands.iter().enumerate() {
+        ops.push(Opcode::Aload(1));
+        ops.push(Opcode::Ldc(Loadable::LiteralConstant(
+            LiteralConstant::Integer(index as i32),
+        )));
+        ops.push(Opcode::Aaload);
+        if let Some((boxed, unbox)) = boxing(operand) {
+            ops.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(
+                boxed.to_owned(),
+            ))));
+            ops.push(Opcode::Invokevirtual(member_ref(
+                boxed,
+                unbox,
+                &format!("(){operand}"),
+            )));
+        } else if operand != "Ljava/lang/Object;" {
+            let name = operand
+                .strip_prefix('L')
+                .and_then(|n| n.strip_suffix(';'))
+                .map_or_else(|| operand.clone(), ToOwned::to_owned);
+            ops.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(
+                name,
+            ))));
+        }
+    }
+    ops.push(call.clone());
+    let result = descriptor.rsplit(')').next().unwrap_or("V");
+    if result == "V" {
+        ops.push(Opcode::AconstNull);
+    } else if let Some((boxed, _)) = boxing(result) {
+        ops.push(Opcode::Invokestatic(member_ref(
+            boxed,
+            "valueOf",
+            &format!("({result})L{boxed};"),
+        )));
+    }
+    ops.push(Opcode::Areturn);
+    ops
+}
+
 /// The call an `@At(INVOKE)` names, as `(owner, name, descriptor, static, receiver)`.
 fn invoked<'p>(opcode: &'p Opcode<'_>) -> Option<(&'p MemberRef<'p>, bool)> {
     match opcode {
@@ -824,8 +902,18 @@ fn invoked<'p>(opcode: &'p Opcode<'_>) -> Option<(&'p MemberRef<'p>, bool)> {
     }
 }
 
-/// The injectors of one target method, woven in order. `None` when one cannot apply.
-fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) -> Option<()> {
+/// The classes a `@WrapOperation` needs: a name and the body of its `call`.
+type Operations<'a> = Vec<(String, Vec<Opcode<'a>>)>;
+
+/// The injectors of one target method, woven in order, and the operation classes they need.
+/// `None` when one cannot apply.
+fn inject<'a>(
+    target: &str,
+    method: &mut MethodInfo<'a>,
+    injections: &[&Injection],
+    next_operation: &mut usize,
+) -> Option<Operations<'a>> {
+    let mut operations: Operations<'a> = Vec::new();
     let snapshot = MethodInfo {
         access_flags: method.access_flags,
         name: method.name.clone(),
@@ -928,7 +1016,10 @@ fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) 
                     ));
                     edits.before.entry(index).or_default().extend(ops);
                 }
-                Action::Redirect | Action::ModifyExpressionValue | Action::ModifyArg { .. } => {
+                Action::Redirect
+                | Action::ModifyExpressionValue
+                | Action::ModifyArg { .. }
+                | Action::WrapOperation => {
                     let (member, is_static) = invoked(opcode)?;
                     let arguments = parameter_slots(&member.name_and_type.descriptor);
                     let result = member
@@ -955,7 +1046,7 @@ fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) 
                             ));
                             edits.after.entry(index).or_default().extend(ops);
                         }
-                        Action::Redirect | Action::ModifyArg { .. } => {
+                        Action::Redirect | Action::ModifyArg { .. } | Action::WrapOperation => {
                             // The call's operands go to fresh locals, last first.
                             let mut slots = Vec::new();
                             for (field, dimensions) in &arguments {
@@ -1020,7 +1111,27 @@ fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) 
                                     values.push(Opcode::Aload(receiver));
                                 }
                                 reload(&mut values);
-                                let taken = arguments.len() + usize::from(receiver.is_some());
+                                let mut taken = arguments.len() + usize::from(receiver.is_some());
+                                if injection.action == Action::WrapOperation {
+                                    // The original call, as an object the handler may run.
+                                    let class =
+                                        format!("pumpkin/mixin/Operation${}", *next_operation);
+                                    *next_operation += 1;
+                                    operations.push((
+                                        class.clone(),
+                                        operation_body(
+                                            opcode,
+                                            receiver.map(|_| member.class_name.as_ref()),
+                                            &member.name_and_type.descriptor,
+                                        ),
+                                    ));
+                                    values.push(Opcode::New(Cow::Owned(class.clone())));
+                                    values.push(Opcode::Dup);
+                                    values.push(Opcode::Invokespecial(member_ref(
+                                        &class, "<init>", "()V",
+                                    )));
+                                    taken += 1;
+                                }
                                 ops.extend(call_handler(
                                     target, &snapshot, injection, values, taken,
                                 ));
@@ -1036,7 +1147,7 @@ fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) 
     code.max_locals = locals.next;
     code.max_stack = code.max_stack.saturating_add(16);
     splice(code, edits);
-    Some(())
+    Some(operations)
 }
 
 /// Weaves the configured mixins into their targets and drops the mixin classes. Returns the
@@ -1044,6 +1155,8 @@ fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) 
 /// compile as vanilla.
 pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(String, String)> {
     let mut refused = Vec::new();
+    let mut operations: Operations<'_> = Vec::new();
+    let mut next_operation = 0;
     let wanted: BTreeSet<&str> = mixins.iter().map(String::as_str).collect();
     let mut index = 0;
     while index < parsed.len() {
@@ -1166,14 +1279,45 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
                 ));
             }
             for found in matches {
-                if inject(target, &mut target_class.methods[found], &[injection]).is_none() {
-                    refused.push((
+                match inject(
+                    target,
+                    &mut target_class.methods[found],
+                    &[injection],
+                    &mut next_operation,
+                ) {
+                    Some(made) => operations.extend(made),
+                    None => refused.push((
                         target.clone(),
                         format!("@At sin coincidencia en {}", injection.method),
-                    ));
+                    )),
                 }
             }
         }
+    }
+    // Each wrapped operation is a copy of the template with its own name and `call`.
+    for (class, body) in operations {
+        let Ok(mut made) = cafebabe::parse_class(super::OPERATION_TEMPLATE) else {
+            continue;
+        };
+        let Ok(name) = ClassName::try_from(Cow::Owned(class)) else {
+            continue;
+        };
+        made.this_class = name;
+        if let Some(call) = made.methods.iter_mut().find(|method| method.name == "call")
+            && let Some(code) = code_of(call)
+            && let Some(bytecode) = code.bytecode.as_mut()
+        {
+            bytecode.opcodes = body
+                .into_iter()
+                .enumerate()
+                .map(|(index, op)| (index * STEP, op))
+                .collect();
+            code.max_locals = 2;
+            code.max_stack = 16;
+            code.exception_table.clear();
+            code.attributes.clear();
+        }
+        parsed.push(made);
     }
     refused
 }
