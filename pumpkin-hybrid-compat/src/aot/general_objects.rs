@@ -1208,3 +1208,102 @@ impl Emitter<'_> {
         Ok(b.ins().iadd_imm_s(base, id * i64::from(CLASS_BYTES)))
     }
 }
+
+impl Emitter<'_> {
+    /// `fn(receiver, arguments…, status, arena)` with the method's own types, calling `key` on
+    /// a receiver of any class of the JAR (or lambda) that implements its interface; the
+    /// modelled JDK classes and missing bodies report `UNSUPPORTED`. One per method, cached.
+    pub(super) fn typed_interface_helper(
+        &mut self,
+        plain: &Plain,
+        ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
+        key: &Key,
+        parameters: &[Kind],
+        result: Kind,
+    ) -> Result<FuncId> {
+        if let Some(&id) = self.typed_helpers.get(key) {
+            return Ok(id);
+        }
+        let pointer = types::I64;
+        let mut context = self.module.make_context();
+        context.func.signature.params.push(AbiParam::new(pointer));
+        context
+            .func
+            .signature
+            .params
+            .extend(parameters.iter().map(|kind| AbiParam::new(kind.ty())));
+        context
+            .func
+            .signature
+            .params
+            .extend([AbiParam::new(pointer), AbiParam::new(pointer)]);
+        if result != Kind::Void {
+            context
+                .func
+                .signature
+                .returns
+                .push(AbiParam::new(result.ty()));
+        }
+        let id = self
+            .module
+            .declare_anonymous_function(&context.func.signature)?;
+        self.typed_helpers.insert(key.clone(), id);
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let (interface, name, descriptor) = key;
+        let mut targets = Vec::new();
+        for class in &plain.concrete {
+            if super::collections::modelled(class) || !plain.is_a(class, interface) {
+                continue;
+            }
+            let reference = plain
+                .resolve(class, name, descriptor)
+                .and_then(|target| ids.get(&target))
+                .map(|(function, ..)| {
+                    self.module
+                        .declare_func_in_func(*function, &mut context.func)
+                });
+            if let Some(reference) = reference {
+                targets.push((plain.ids[class], reference));
+            }
+        }
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        let status = params[params.len() - 2];
+        let class = b.ins().load(types::I64, MemFlagsData::new(), params[0], 0);
+        let mut switch = cranelift_frontend::Switch::new();
+        let fallback = b.create_block();
+        let cases: Vec<_> = targets
+            .iter()
+            .map(|&(class_id, target)| {
+                let block = b.create_block();
+                switch.set_entry(class_id as u128, block);
+                (block, target)
+            })
+            .collect();
+        switch.emit(&mut b, class, fallback);
+        for (block, target) in cases {
+            b.switch_to_block(block);
+            let found = b.ins().call(target, &params);
+            let values = b.inst_results(found).to_vec();
+            b.ins().return_(&values);
+        }
+        b.switch_to_block(fallback);
+        let code = b.ins().iconst(types::I32, UNSUPPORTED);
+        b.ins().store(MemFlagsData::new(), code, status, 0);
+        if result == Kind::Void {
+            b.ins().return_(&[]);
+        } else {
+            let zero = super::zero(&mut b, result);
+            b.ins().return_(&[zero]);
+        }
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(id)
+    }
+}

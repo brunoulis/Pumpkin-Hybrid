@@ -159,19 +159,7 @@ pub(super) fn collection_call(
         member.name_and_type.name.as_ref(),
         member.name_and_type.descriptor.as_ref(),
     );
-    // Another implementation of the interfaces would need dispatch between them.
-    let foreign = plain.implements.iter().any(|(implementor, all)| {
-        !matches!(implementor.as_str(), ARRAY_LIST | ITERATOR)
-            && !OTHER_LISTS.contains(&implementor.as_str())
-            && !super::maps::CLASSES.contains(&implementor.as_str())
-            && INTERFACES
-                .iter()
-                .chain(&super::maps::INTERFACES)
-                .any(|interface| all.contains(*interface))
-    });
-    if foreign {
-        return None;
-    }
+    let _ = plain;
     let call = match (via, class, method) {
         (Via::Special, ARRAY_LIST, ("<init>", "()V")) => C::Init,
         (Via::Special, ARRAY_LIST, ("<init>", "(I)V")) => C::InitCapacity,
@@ -205,6 +193,22 @@ pub(super) fn collection_call(
         _ => return None,
     };
     Some(call)
+}
+
+/// The JDK classes these modules model: an interface call reaches their code by class id.
+pub(super) fn modelled(class: &str) -> bool {
+    matches!(class, ARRAY_LIST | ITERATOR)
+        || OTHER_LISTS.contains(&class)
+        || super::maps::CLASSES.contains(&class)
+}
+
+/// Whether a class of the JAR (or a lambda) implements `interface`, so a call through it may
+/// reach the JAR's own method instead of a modelled collection.
+pub(super) fn foreign_implementors(plain: &Plain, interface: &str) -> bool {
+    plain
+        .implements
+        .iter()
+        .any(|(class, all)| !modelled(class) && all.contains(interface))
 }
 
 /// Module functions of the lists.

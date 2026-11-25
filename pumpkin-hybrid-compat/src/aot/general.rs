@@ -1094,6 +1094,9 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
     plain
 }
 
+/// Each compiled method's function, parameters and result.
+type CompiledIds = HashMap<Key, (FuncId, Vec<Kind>, Kind)>;
+
 /// Nested calls of recursive methods before one reports `UNSUPPORTED`, as `toString` does.
 const MAX_DEPTH: i64 = 512;
 
@@ -2196,6 +2199,30 @@ fn key(candidate: &Candidate<'_, '_>) -> Key {
 }
 
 fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
+    // A collection interface call may reach the JAR's own implementations.
+    let foreign: Vec<Key> = candidate
+        .code
+        .iter()
+        .filter_map(|(_, opcode)| match opcode {
+            Opcode::Invokeinterface(member, _)
+                if collections::foreign_implementors(plain, &member.class_name)
+                    && (collections::collection_call(member, via(opcode), plain).is_some()
+                        || maps::map_call(member, via(opcode), plain).is_some()) =>
+            {
+                Some(member)
+            }
+            _ => None,
+        })
+        .flat_map(|member| {
+            let key = member_key(member);
+            plain
+                .concrete
+                .iter()
+                .filter(|class| !collections::modelled(class) && plain.is_a(class, &key.0))
+                .filter_map(|class| plain.resolve(class, &key.1, &key.2))
+                .collect::<Vec<_>>()
+        })
+        .collect();
     candidate
         .code
         .iter()
@@ -2297,6 +2324,7 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
             }
             _ => Vec::new(),
         })
+        .chain(foreign)
         .collect()
 }
 
@@ -2424,6 +2452,8 @@ struct Emitter<'m> {
     map_helpers: Option<maps::MapHelpers>,
     host: Option<host::HostData>,
     class_helpers: Option<objects::ClassHelpers>,
+    /// `objects::typed_interface_helper` by interface method.
+    typed_helpers: HashMap<Key, FuncId>,
     map_ids: maps::MapIds,
     object_helpers: Option<objects::ObjectHelpers>,
     search: Option<collections::Search>,
@@ -2772,6 +2802,71 @@ impl Emitter<'_> {
         b.seal_all_blocks();
         b.finalize(config);
         self.module.define_function(id, &mut context)?;
+        Ok(())
+    }
+
+    /// A call through a collection interface that classes of the JAR implement too: the
+    /// modelled JDK classes run `model`, any other receiver its class's own method.
+    #[expect(clippy::too_many_arguments)]
+    fn split_interface_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        opcode: &Opcode<'_>,
+        member: &MemberRef<'_>,
+        (plain, ids): (&Plain, &CompiledIds),
+        stack: &mut Vec<Value>,
+        (status, arena, result): (Value, Value, Kind),
+        model: impl FnOnce(&mut Self, &mut FunctionBuilder<'_>, &mut Vec<Value>) -> Result<()>,
+    ) -> Result<()> {
+        if !matches!(opcode, Opcode::Invokeinterface(..))
+            || !collections::foreign_implementors(plain, &member.class_name)
+        {
+            return model(self, b, stack);
+        }
+        let (parameters, returned) =
+            method_kinds(&member.name_and_type.descriptor, plain).ok_or("tipos de la llamada")?;
+        let receiver_at = stack.len() - parameters.len() - 1;
+        let receiver = stack[receiver_at];
+        null_check(b, status, result, receiver);
+        let class = b.ins().load(types::I64, MemFlagsData::new(), receiver, 0);
+        let mut modelled = b.ins().iconst(types::I8, 0);
+        for (name, &id) in &plain.ids {
+            if collections::modelled(name) {
+                let same = b.ins().icmp_imm_s(IntCC::Equal, class, id);
+                modelled = b.ins().bor(modelled, same);
+            }
+        }
+        let model_block = b.create_block();
+        let foreign_block = b.create_block();
+        let joined = b.create_block();
+        let value = (returned != Kind::Void).then(|| b.append_block_param(joined, returned.ty()));
+        b.ins().brif(modelled, model_block, &[], foreign_block, &[]);
+        b.switch_to_block(model_block);
+        let mut own = stack.clone();
+        model(self, b, &mut own)?;
+        let found: Vec<_> = (returned != Kind::Void)
+            .then(|| own.pop().map(Into::into))
+            .flatten()
+            .into_iter()
+            .collect();
+        b.ins().jump(joined, &found);
+        b.switch_to_block(foreign_block);
+        let helper =
+            self.typed_interface_helper(plain, ids, &member_key(member), &parameters, returned)?;
+        let helper = self.module.declare_func_in_func(helper, b.func);
+        let mut arguments = stack[receiver_at..].to_vec();
+        arguments.extend([status, arena]);
+        let call = b.ins().call(helper, &arguments);
+        let results: Vec<_> = b
+            .inst_results(call)
+            .iter()
+            .map(|&value| value.into())
+            .collect();
+        b.ins().jump(joined, &results);
+        b.switch_to_block(joined);
+        propagate(b, status, result);
+        stack.truncate(receiver_at);
+        stack.extend(value);
         Ok(())
     }
 
@@ -3612,7 +3707,17 @@ impl Emitter<'_> {
                     if maps::map_call(member, via(opcode), plain).is_some() =>
                 {
                     let call = maps::map_call(member, via(opcode), plain).expect("llamada");
-                    self.map_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                    self.split_interface_call(
+                        &mut b,
+                        opcode,
+                        member,
+                        (plain, ids),
+                        &mut stack,
+                        (status, arena, candidate.result),
+                        |emitter, b, stack| {
+                            emitter.map_call(b, call, stack, status, arena, candidate.result)
+                        },
+                    )?;
                 }
                 Opcode::Invokespecial(member)
                 | Opcode::Invokevirtual(member)
@@ -3621,15 +3726,26 @@ impl Emitter<'_> {
                 {
                     let call =
                         collections::collection_call(member, via(opcode), plain).expect("llamada");
-                    self.collection_call(
+                    let shared = matches!(opcode, Opcode::Invokeinterface(..))
+                        && collections::shared(member);
+                    self.split_interface_call(
                         &mut b,
-                        call,
-                        matches!(opcode, Opcode::Invokeinterface(..))
-                            && collections::shared(member),
+                        opcode,
+                        member,
+                        (plain, ids),
                         &mut stack,
-                        status,
-                        arena,
-                        candidate.result,
+                        (status, arena, candidate.result),
+                        |emitter, b, stack| {
+                            emitter.collection_call(
+                                b,
+                                call,
+                                shared,
+                                stack,
+                                status,
+                                arena,
+                                candidate.result,
+                            )
+                        },
                     )?;
                 }
                 Opcode::Invokevirtual(member) if boxes::box_call(member, true).is_some() => {
@@ -4283,6 +4399,7 @@ pub fn compile_classes(
         map_helpers: None,
         host: None,
         class_helpers: None,
+        typed_helpers: HashMap::new(),
         map_ids: maps::MapIds::default(),
         object_helpers: None,
         search: None,

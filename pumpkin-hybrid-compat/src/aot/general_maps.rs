@@ -204,21 +204,7 @@ pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Optio
         member.name_and_type.name.as_ref(),
         member.name_and_type.descriptor.as_ref(),
     );
-    let foreign = plain.implements.iter().any(|(implementor, all)| {
-        !CLASSES.contains(&implementor.as_str())
-            && !matches!(
-                implementor.as_str(),
-                collections::ARRAY_LIST | collections::ITERATOR
-            )
-            && !collections::OTHER_LISTS.contains(&implementor.as_str())
-            && INTERFACES
-                .iter()
-                .chain(&collections::INTERFACES)
-                .any(|interface| all.contains(*interface))
-    });
-    if foreign {
-        return None;
-    }
+    let _ = plain;
     Some(match (via, class, method) {
         (
             Via::Special,
