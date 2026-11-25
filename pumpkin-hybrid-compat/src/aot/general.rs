@@ -790,6 +790,16 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             false,
             &["java/util/Collection", "java/lang/Iterable"][..],
         ),
+        (
+            maps::HASH_SET,
+            maps::MAP_BYTES,
+            true,
+            &[
+                "java/util/Set",
+                "java/util/Collection",
+                "java/lang/Iterable",
+            ][..],
+        ),
     ] {
         plain
             .ids
@@ -1916,8 +1926,14 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                     || maps::map_call(member, via(opcode), plain)
                         .is_some_and(maps::MapCall::compares)
                     || (collections::shared(member)
-                        && collections::collection_call(member, via(opcode), plain)
-                            == Some(collections::CollectionCall::Contains)) =>
+                        && matches!(
+                            collections::collection_call(member, via(opcode), plain),
+                            Some(
+                                collections::CollectionCall::Contains
+                                    | collections::CollectionCall::Add
+                                    | collections::CollectionCall::RemoveObject
+                            )
+                        )) =>
             {
                 // Keys hash and compare: both overrides are reachable.
                 let mut reached = objects::overrides(plain, objects::EQUALS);
@@ -3718,6 +3734,7 @@ pub fn compile_classes(
         iterator: plain.ids[collections::ITERATOR],
         set_view: plain.ids[maps::SET_VIEW],
         values_view: plain.ids[maps::VALUES_VIEW],
+        hash_set: plain.ids[maps::HASH_SET],
     };
     emitter.collection_helpers = Some(emitter.collection_helpers()?);
     emitter.box_ids = boxes::BOXES
@@ -4015,6 +4032,13 @@ mod tests {
             "ConcurrentModificationException"
         );
         assert_eq!(call("mapCapacity", &[-1]).0, 9, "IllegalArgumentException");
+        // `HashSet` on the map's table, and a key view that removes a null value's key.
+        assert_eq!(call("keys", &[0]), (0, 1 + 5 * 10 + 100));
+        assert_eq!(
+            call("addToView", &[1]).0,
+            15,
+            "UnsupportedOperationException"
+        );
     }
 
     #[test]

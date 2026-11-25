@@ -99,6 +99,7 @@ pub(super) const RAISED: &[(i64, &str)] = &[
     (12, "java/lang/IndexOutOfBoundsException"),
     (13, "java/util/NoSuchElementException"),
     (14, "java/util/ConcurrentModificationException"),
+    (15, "java/lang/UnsupportedOperationException"),
 ];
 
 thread_local! {

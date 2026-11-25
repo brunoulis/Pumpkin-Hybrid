@@ -24,7 +24,10 @@ pub(super) const NODE: &str = "java/util/HashMap$Node";
 /// `keySet()` and `entrySet()`, told apart by their kind.
 pub(super) const SET_VIEW: &str = "java/util/HashMap$KeySet";
 pub(super) const VALUES_VIEW: &str = "java/util/HashMap$Values";
-pub(super) const CLASSES: [&str; 4] = [HASH_MAP, NODE, SET_VIEW, VALUES_VIEW];
+/// A set is a map whose keys are its elements, with the map's layout: it acts as the key
+/// view of itself.
+pub(super) const HASH_SET: &str = "java/util/HashSet";
+pub(super) const CLASSES: [&str; 5] = [HASH_MAP, NODE, SET_VIEW, VALUES_VIEW, HASH_SET];
 pub(super) const INTERFACES: [&str; 3] = ["java/util/Map", "java/util/Set", "java/util/Map$Entry"];
 
 /// A map: `[id, table, size, modCount, threshold]`. `MODS` matches the list's offset.
@@ -49,6 +52,8 @@ const TREEIFY_THRESHOLD: i64 = 8;
 const MIN_TREEIFY_CAPACITY: i64 = 64;
 const MAXIMUM_CAPACITY: i64 = 1 << 30;
 const ILLEGAL_ARGUMENT: i64 = 9;
+/// `UnsupportedOperationException`.
+pub(super) const UNSUPPORTED_OPERATION: i64 = 15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MapCall {
@@ -73,6 +78,9 @@ pub(super) enum MapCall {
     ViewSize,
     ViewIsEmpty,
     ViewContains,
+    SetAdd,
+    SetRemove,
+    ViewClear,
 }
 
 impl MapCall {
@@ -80,11 +88,13 @@ impl MapCall {
     pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
         use MapCall as M;
         match self {
-            M::Init | M::Clear => (&[], Kind::Void),
+            M::Init | M::Clear | M::ViewClear => (&[], Kind::Void),
             M::InitCapacity => (&[Kind::Int], Kind::Void),
             M::Put | M::GetOrDefault => (&[Kind::Ref, Kind::Ref], Kind::Ref),
             M::Get | M::Remove | M::EntrySetValue => (&[Kind::Ref], Kind::Ref),
-            M::ContainsKey | M::ContainsValue | M::ViewContains => (&[Kind::Ref], Kind::Int),
+            M::ContainsKey | M::ContainsValue | M::ViewContains | M::SetAdd | M::SetRemove => {
+                (&[Kind::Ref], Kind::Int)
+            }
             M::Size | M::IsEmpty | M::ViewSize | M::ViewIsEmpty => (&[], Kind::Int),
             M::KeySet | M::Values | M::EntrySet | M::EntryKey | M::EntryValue | M::ViewIterator => {
                 (&[], Kind::Ref)
@@ -103,6 +113,8 @@ impl MapCall {
                 | Self::ContainsValue
                 | Self::Remove
                 | Self::ViewContains
+                | Self::SetAdd
+                | Self::SetRemove
         )
     }
 }
@@ -129,8 +141,8 @@ pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Optio
         return None;
     }
     Some(match (via, class, method) {
-        (Via::Special, HASH_MAP, ("<init>", "()V")) => M::Init,
-        (Via::Special, HASH_MAP, ("<init>", "(I)V")) => M::InitCapacity,
+        (Via::Special, HASH_MAP | HASH_SET, ("<init>", "()V")) => M::Init,
+        (Via::Special, HASH_MAP | HASH_SET, ("<init>", "(I)V")) => M::InitCapacity,
         (Via::Virtual, HASH_MAP, method) | (Via::Interface, "java/util/Map", method) => {
             match method {
                 ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => M::Put,
@@ -156,13 +168,18 @@ pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Optio
             ("setValue", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::EntrySetValue,
             _ => return None,
         },
-        (Via::Interface, "java/util/Set", method) => match method {
-            ("iterator", "()Ljava/util/Iterator;") => M::ViewIterator,
-            ("size", "()I") => M::ViewSize,
-            ("isEmpty", "()Z") => M::ViewIsEmpty,
-            ("contains", "(Ljava/lang/Object;)Z") => M::ViewContains,
-            _ => return None,
-        },
+        (Via::Interface, "java/util/Set", method) | (Via::Virtual, HASH_SET, method) => {
+            match method {
+                ("iterator", "()Ljava/util/Iterator;") => M::ViewIterator,
+                ("size", "()I") => M::ViewSize,
+                ("isEmpty", "()Z") => M::ViewIsEmpty,
+                ("contains", "(Ljava/lang/Object;)Z") => M::ViewContains,
+                ("add", "(Ljava/lang/Object;)Z") => M::SetAdd,
+                ("remove", "(Ljava/lang/Object;)Z") => M::SetRemove,
+                ("clear", "()V") => M::ViewClear,
+                _ => return None,
+            }
+        }
         _ => return None,
     })
 }
@@ -187,6 +204,18 @@ pub(super) struct MapIds {
     pub(super) iterator: i64,
     pub(super) set_view: i64,
     pub(super) values_view: i64,
+    pub(super) hash_set: i64,
+}
+
+/// The map and the kind behind a view, or a set itself as its key view.
+fn parts(b: &mut FunctionBuilder<'_>, view: Value, set: i64) -> (Value, Value) {
+    let class = load(b, view, 0);
+    let is_set = b.ins().icmp_imm_s(IntCC::Equal, class, set);
+    let map = load(b, view, VIEW_MAP);
+    let map = b.ins().select(is_set, view, map);
+    let kind = load(b, view, VIEW_KIND);
+    let keys = b.ins().iconst(types::I64, KEYS);
+    (map, b.ins().select(is_set, keys, kind))
 }
 
 fn load(b: &mut FunctionBuilder<'_>, base: Value, offset: i32) -> Value {
@@ -626,7 +655,7 @@ impl Emitter<'_> {
                 b.ins().return_(&[zero]);
             },
         )?;
-        // `HashMap.removeNode`: unlinks the node of `key` and returns its value, or null.
+        // `HashMap.removeNode`: unlinks the node of `key` and returns it, or 0.
         let remove = self.map_helper(4, types::I64, &[spread, same], |b, params, callees| {
             let (map, key, status, arena) = (params[0], params[1], params[2], params[3]);
             let zero = b.ins().iconst(types::I64, 0);
@@ -676,8 +705,7 @@ impl Emitter<'_> {
             let size = load(b, map, SIZE);
             let size = b.ins().iadd_imm_s(size, -1);
             store(b, size, map, SIZE);
-            let value = load(b, node, VALUE);
-            b.ins().return_(&[value]);
+            b.ins().return_(&[node]);
             b.switch_to_block(none);
             b.ins().return_(&[zero]);
         })?;
@@ -825,6 +853,7 @@ impl Emitter<'_> {
             b.switch_to_block(none);
             b.ins().return_(&[zero]);
         })?;
+        let set_id = ids.hash_set;
         // A view's `contains`: a key, a value, or (not reproduced) an entry.
         let view_contains = self.map_helper(
             4,
@@ -832,8 +861,7 @@ impl Emitter<'_> {
             &[spread, find, contains_value],
             |b, params, callees| {
                 let (view, wanted, status, arena) = (params[0], params[1], params[2], params[3]);
-                let map = load(b, view, VIEW_MAP);
-                let kind = load(b, view, VIEW_KIND);
+                let (map, kind) = parts(b, view, set_id);
                 let keys = b.create_block();
                 let values = b.create_block();
                 let entries = b.create_block();
@@ -905,8 +933,7 @@ impl Emitter<'_> {
         arena: Value,
         result: Kind,
     ) -> Result<Value> {
-        let map = load(b, view, VIEW_MAP);
-        let kind = load(b, view, VIEW_KIND);
+        let (map, kind) = parts(b, view, self.map_ids.hash_set);
         let snapshot = self.maps()?.snapshot;
         let list = self.call_helper(b, snapshot, &[map, kind, status, arena], status, result);
         let size = b
@@ -924,8 +951,8 @@ impl Emitter<'_> {
         Ok(iterator)
     }
 
-    pub(super) fn view_size(b: &mut FunctionBuilder<'_>, view: Value, empty: bool) -> Value {
-        let map = load(b, view, VIEW_MAP);
+    pub(super) fn view_size(&self, b: &mut FunctionBuilder<'_>, view: Value, empty: bool) -> Value {
+        let (map, _) = parts(b, view, self.map_ids.hash_set);
         let size = load(b, map, SIZE);
         if empty {
             let none = b.ins().icmp_imm_s(IntCC::Equal, size, 0);
@@ -947,6 +974,67 @@ impl Emitter<'_> {
         let helper = self.maps()?.view_contains;
         let found = self.call_helper(b, helper, &[view, wanted, status, arena], status, result);
         Ok(b.ins().ireduce(types::I32, found))
+    }
+
+    /// `Set.add`: a set puts the element with itself as the hidden value; a view refuses.
+    pub(super) fn set_add(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        this: Value,
+        element: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<Value> {
+        let class = load(b, this, 0);
+        let is_set = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, class, self.map_ids.hash_set);
+        let is_view = b.ins().icmp_imm_s(IntCC::Equal, is_set, 0);
+        collections::fail_if(b, is_view, status, result, UNSUPPORTED_OPERATION);
+        let put = self.maps()?.put;
+        let old = self.call_helper(
+            b,
+            put,
+            &[this, element, this, status, arena],
+            status,
+            result,
+        );
+        let added = b.ins().icmp_imm_s(IntCC::Equal, old, 0);
+        Ok(b.ins().uextend(types::I32, added))
+    }
+
+    /// `Set.remove`: removes the key from the map; a values or entries view is not reproduced.
+    pub(super) fn set_remove(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        this: Value,
+        element: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<Value> {
+        let (map, kind) = parts(b, this, self.map_ids.hash_set);
+        let other = b.ins().icmp_imm_s(IntCC::NotEqual, kind, KEYS);
+        collections::fail_if(b, other, status, result, UNSUPPORTED);
+        let remove = self.maps()?.remove;
+        let node = self.call_helper(b, remove, &[map, element, status, arena], status, result);
+        let removed = b.ins().icmp_imm_s(IntCC::NotEqual, node, 0);
+        Ok(b.ins().uextend(types::I32, removed))
+    }
+
+    /// `clear` on a set or a view empties the map.
+    pub(super) fn view_clear(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        this: Value,
+        status: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let (map, _) = parts(b, this, self.map_ids.hash_set);
+        let clear = self.maps()?.clear;
+        self.call_helper(b, clear, &[map], status, result);
+        Ok(())
     }
 
     #[expect(clippy::too_many_lines)]
@@ -1038,13 +1126,22 @@ impl Emitter<'_> {
             }
             M::Remove => {
                 let remove = self.maps()?.remove;
-                Some(self.call_helper(
+                let node = self.call_helper(
                     b,
                     remove,
                     &[this, arguments[0], status, arena],
                     status,
                     result,
-                ))
+                );
+                let found = b.create_block();
+                let joined = b.create_block();
+                let value = b.append_block_param(joined, types::I64);
+                b.ins().brif(node, found, &[], joined, &[node.into()]);
+                b.switch_to_block(found);
+                let stored = load(b, node, VALUE);
+                b.ins().jump(joined, &[stored.into()]);
+                b.switch_to_block(joined);
+                Some(value)
             }
             M::Size | M::IsEmpty => {
                 let size = load(b, this, SIZE);
@@ -1083,8 +1180,14 @@ impl Emitter<'_> {
                 Some(old)
             }
             M::ViewIterator => Some(self.view_iterator(b, this, status, arena, result)?),
-            M::ViewSize => Some(Self::view_size(b, this, false)),
-            M::ViewIsEmpty => Some(Self::view_size(b, this, true)),
+            M::ViewSize => Some(self.view_size(b, this, false)),
+            M::ViewIsEmpty => Some(self.view_size(b, this, true)),
+            M::SetAdd => Some(self.set_add(b, this, arguments[0], status, arena, result)?),
+            M::SetRemove => Some(self.set_remove(b, this, arguments[0], status, arena, result)?),
+            M::ViewClear => {
+                self.view_clear(b, this, status, result)?;
+                None
+            }
             M::ViewContains => {
                 Some(self.view_contains(b, this, arguments[0], status, arena, result)?)
             }

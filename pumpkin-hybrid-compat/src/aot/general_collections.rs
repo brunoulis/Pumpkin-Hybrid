@@ -347,40 +347,65 @@ impl Emitter<'_> {
         let arguments = stack.split_off(stack.len() - call.signature().0.len());
         let this = stack.pop().ok_or("pila vacía")?;
         super::null_check(b, status, result, this);
-        let value = if shared && matches!(call, C::Iterator | C::Size | C::IsEmpty | C::Contains) {
+        let value = if shared
+            && matches!(
+                call,
+                C::Iterator
+                    | C::Size
+                    | C::IsEmpty
+                    | C::Contains
+                    | C::Add
+                    | C::RemoveObject
+                    | C::Clear
+            ) {
+            // Views and sets share the map functions; the rest is a list.
             let class = b.ins().load(types::I64, MemFlagsData::new(), this, 0);
-            let set = b
-                .ins()
-                .icmp_imm_s(IntCC::Equal, class, self.map_ids.set_view);
-            let values = b
-                .ins()
-                .icmp_imm_s(IntCC::Equal, class, self.map_ids.values_view);
-            let is_view = b.ins().bor(set, values);
+            let mut is_map = b.ins().iconst(types::I8, 0);
+            for id in [
+                self.map_ids.set_view,
+                self.map_ids.values_view,
+                self.map_ids.hash_set,
+            ] {
+                let same = b.ins().icmp_imm_s(IntCC::Equal, class, id);
+                is_map = b.ins().bor(is_map, same);
+            }
             let view = b.create_block();
             let list = b.create_block();
             let joined = b.create_block();
-            let ty = if call == C::Iterator {
-                types::I64
-            } else {
-                types::I32
-            };
-            let value = b.append_block_param(joined, ty);
-            b.ins().brif(is_view, view, &[], list, &[]);
+            let value = (call != C::Clear).then(|| {
+                let ty = if call == C::Iterator {
+                    types::I64
+                } else {
+                    types::I32
+                };
+                b.append_block_param(joined, ty)
+            });
+            b.ins().brif(is_map, view, &[], list, &[]);
             b.switch_to_block(view);
             let found = match call {
-                C::Iterator => self.view_iterator(b, this, status, arena, result)?,
-                C::Size => Self::view_size(b, this, false),
-                C::IsEmpty => Self::view_size(b, this, true),
-                _ => self.view_contains(b, this, arguments[0], status, arena, result)?,
+                C::Iterator => Some(self.view_iterator(b, this, status, arena, result)?),
+                C::Size => Some(self.view_size(b, this, false)),
+                C::IsEmpty => Some(self.view_size(b, this, true)),
+                C::Contains => {
+                    Some(self.view_contains(b, this, arguments[0], status, arena, result)?)
+                }
+                C::Add => Some(self.set_add(b, this, arguments[0], status, arena, result)?),
+                C::RemoveObject => {
+                    Some(self.set_remove(b, this, arguments[0], status, arena, result)?)
+                }
+                _ => {
+                    self.view_clear(b, this, status, result)?;
+                    None
+                }
             };
-            b.ins().jump(joined, &[found.into()]);
+            let args: Vec<_> = found.into_iter().map(Into::into).collect();
+            b.ins().jump(joined, &args);
             b.switch_to_block(list);
-            let found = self
-                .list_call(b, call, this, &arguments, status, arena, result)?
-                .ok_or("resultado")?;
-            b.ins().jump(joined, &[found.into()]);
+            let found = self.list_call(b, call, this, &arguments, status, arena, result)?;
+            let args: Vec<_> = found.into_iter().map(Into::into).collect();
+            b.ins().jump(joined, &args);
             b.switch_to_block(joined);
-            Some(value)
+            value
         } else {
             self.list_call(b, call, this, &arguments, status, arena, result)?
         };
