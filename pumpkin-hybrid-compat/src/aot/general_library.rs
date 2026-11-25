@@ -17,8 +17,17 @@ use cranelift_module::{Linkage, Module};
 pub(super) const ILLEGAL_ARGUMENT: i64 = 9;
 const ARITHMETIC: i64 = 1;
 
+/// `Integer.sum`, `max` and `min` and their `Long` forms, which method references reach.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Combine {
+    Sum,
+    Max,
+    Min,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum LibraryCall {
+    Combine(Combine, Kind),
     Floor,
     Ceil,
     Rint,
@@ -69,6 +78,19 @@ pub(super) enum LibraryCall {
     Fdlibm(&'static str),
 }
 
+/// The call a method key names, for method references whose target is one.
+pub(super) fn library_key(key: &super::Key) -> Option<LibraryCall> {
+    use cafebabe::constant_pool::NameAndType;
+    use std::borrow::Cow;
+    library_call(&MemberRef {
+        class_name: Cow::Borrowed(key.0.as_str()),
+        name_and_type: NameAndType {
+            name: Cow::Borrowed(key.1.as_str()),
+            descriptor: Cow::Borrowed(key.2.as_str()),
+        },
+    })
+}
+
 pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
     use LibraryCall as C;
     let class = member.class_name.as_ref();
@@ -112,6 +134,12 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         ("java/lang/Double", "compare", "(DD)I") => C::CompareDouble,
         ("java/lang/Float", "compare", "(FF)I") => C::CompareFloat,
         ("java/lang/Integer", "compare", "(II)I") => C::CompareInt,
+        ("java/lang/Integer", "sum", "(II)I") => C::Combine(Combine::Sum, Kind::Int),
+        ("java/lang/Integer", "max", "(II)I") => C::Combine(Combine::Max, Kind::Int),
+        ("java/lang/Integer", "min", "(II)I") => C::Combine(Combine::Min, Kind::Int),
+        ("java/lang/Long", "sum", "(JJ)J") => C::Combine(Combine::Sum, Kind::Long),
+        ("java/lang/Long", "max", "(JJ)J") => C::Combine(Combine::Max, Kind::Long),
+        ("java/lang/Long", "min", "(JJ)J") => C::Combine(Combine::Min, Kind::Long),
         ("java/lang/Long", "compare", "(JJ)I") => C::CompareLong,
         ("java/lang/Integer", "signum", "(I)I") => C::SignumInt,
         ("java/lang/Long", "signum", "(J)I") => C::SignumLong,
@@ -153,6 +181,8 @@ impl LibraryCall {
             C::AddExactInt | C::SubtractExactInt | C::MultiplyExactInt | C::CompareInt => {
                 (&[Int, Int], Int)
             }
+            C::Combine(_, Int) => (&[Int, Int], Int),
+            C::Combine(..) => (&[Long, Long], Long),
             C::AddExactLong | C::SubtractExactLong | C::MultiplyExactLong => (&[Long, Long], Long),
             C::CompareLong => (&[Long, Long], Int),
             C::IsNanDouble | C::IsInfiniteDouble | C::IsFiniteDouble | C::HashDouble => {
@@ -354,6 +384,14 @@ impl Emitter<'_> {
                 let by_bits = three_way(b, less_bits, greater_bits);
                 let ordered = b.ins().bor(less, greater);
                 b.ins().select(ordered, by_value, by_bits)
+            }
+            C::Combine(combine, _) => {
+                let y = arguments[1];
+                match combine {
+                    Combine::Sum => b.ins().iadd(x, y),
+                    Combine::Max => b.ins().smax(x, y),
+                    Combine::Min => b.ins().smin(x, y),
+                }
             }
             C::CompareInt | C::CompareLong => {
                 let y = arguments[1];

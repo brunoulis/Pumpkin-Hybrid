@@ -291,6 +291,10 @@ struct Lambda {
     target: Key,
     /// The target takes the receiver as its first value.
     instance: bool,
+    /// The box each interface argument unboxes from, for a primitive target parameter.
+    unbox: Vec<Option<boxes::BoxType>>,
+    /// The box a primitive target result goes into.
+    rebox: Option<boxes::BoxType>,
 }
 
 /// An object's class id, before its fields.
@@ -384,6 +388,37 @@ struct Site {
     method: (String, String),
     target: Key,
     target_kind: cafebabe::constant_pool::ReferenceKind,
+    /// The interface method's types at this site, which say what boxes a primitive target
+    /// unboxes and returns.
+    instantiated: String,
+}
+
+/// The types of a descriptor, one token each (`I`, `Ljava/lang/Integer;`, `[I`…), and its
+/// result.
+fn descriptor_tokens(descriptor: &str) -> Option<(Vec<String>, String)> {
+    let (parameters, result) = descriptor.strip_prefix('(')?.split_once(')')?;
+    let mut tokens = Vec::new();
+    let mut rest = parameters;
+    while !rest.is_empty() {
+        let dimensions = rest.len() - rest.trim_start_matches('[').len();
+        let element = &rest[dimensions..];
+        let length = if element.starts_with('L') {
+            element.find(';')? + 1
+        } else {
+            1
+        };
+        tokens.push(rest[..dimensions + length].to_owned());
+        rest = &rest[dimensions + length..];
+    }
+    Some((tokens, result.to_owned()))
+}
+
+/// The box `LambdaMetafactory` converts through, when `token` names one of `kind`.
+fn adapted_box(token: &str, kind: Kind) -> Option<boxes::BoxType> {
+    let class = token.strip_prefix('L')?.strip_suffix(';')?;
+    boxes::BOXES
+        .into_iter()
+        .find(|candidate| candidate.class() == class && candidate.kind() == kind)
 }
 
 impl Site {
@@ -403,11 +438,33 @@ impl Site {
             }
             _ => return None,
         };
-        // Boxing or a dropped result would need conversions the frontend does not emit.
-        let values: Vec<Kind> = captured.iter().chain(&parameters).copied().collect();
-        if values != target_parameters || (result != target_result && result != Kind::Void) {
+        // `LambdaMetafactory` unboxes a reference argument for a primitive parameter and boxes
+        // a primitive result, through the boxes of the instantiated type; other conversions
+        // stay out.
+        if captured.len() + parameters.len() != target_parameters.len()
+            || captured.iter().zip(&target_parameters).any(|(a, b)| a != b)
+        {
             return None;
         }
+        let (instantiated, instantiated_result) = descriptor_tokens(&self.instantiated)?;
+        let mut unbox = Vec::new();
+        for (index, &kind) in parameters.iter().enumerate() {
+            let target = target_parameters[captured.len() + index];
+            unbox.push(if kind == target {
+                None
+            } else if kind == Kind::Ref {
+                Some(adapted_box(instantiated.get(index)?, target)?)
+            } else {
+                return None;
+            });
+        }
+        let rebox = if result == target_result || result == Kind::Void {
+            None
+        } else if result == Kind::Ref {
+            Some(adapted_box(&instantiated_result, target_result)?)
+        } else {
+            return None;
+        };
         let class = format!("{}$$Lambda${}${}", self.at.0, self.at.1, self.at.2);
         Some(Lambda {
             method: (class.clone(), self.method.0.clone(), self.method.1.clone()),
@@ -417,6 +474,8 @@ impl Site {
             result,
             target: self.target.clone(),
             instance,
+            unbox,
+            rebox,
         })
     }
 }
@@ -458,7 +517,7 @@ fn lambda_sites(parsed: &[ClassFile<'_>]) -> Vec<Site> {
                 let [
                     BootstrapArgument::MethodType(erased),
                     BootstrapArgument::MethodHandle(target),
-                    BootstrapArgument::MethodType(_),
+                    BootstrapArgument::MethodType(instantiated),
                 ] = entry.arguments.as_slice()
                 else {
                     continue;
@@ -487,6 +546,7 @@ fn lambda_sites(parsed: &[ClassFile<'_>]) -> Vec<Site> {
                         target.member_ref.descriptor.to_string(),
                     ),
                     target_kind: target.kind,
+                    instantiated: instantiated.to_string(),
                 });
             }
         }
@@ -2083,7 +2143,7 @@ fn lambda_signatures(
     plain
         .lambdas
         .values()
-        .filter(|lambda| compiled(&lambda.target))
+        .filter(|lambda| compiled(&lambda.target) || library::library_key(&lambda.target).is_some())
         .map(|lambda| {
             let parameters = std::iter::once(Kind::Ref)
                 .chain(lambda.parameters.iter().copied())
@@ -2454,11 +2514,21 @@ impl Emitter<'_> {
         ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
     ) -> Result<()> {
         let (parameters, result) = (&ids[&lambda.method].1, ids[&lambda.method].2);
-        let (target, _, target_result) = &ids[&lambda.target];
+        // A target of `java.lang` (`Integer::sum`) is lowered in place; any other is compiled.
+        let library =
+            library::library_key(&lambda.target).filter(|_| !ids.contains_key(&lambda.target));
+        let (target, target_result) = match library {
+            Some(call) => (None, call.signature().1),
+            None => {
+                let (target, _, target_result) = &ids[&lambda.target];
+                (Some(*target), *target_result)
+            }
+        };
         let mut context = self.module.make_context();
         context.func.signature = java_signature(self.module, parameters, result);
         context.func.name = UserFuncName::user(0, id.as_u32());
-        let target = self.module.declare_func_in_func(*target, &mut context.func);
+        let target =
+            target.map(|target| self.module.declare_func_in_func(target, &mut context.func));
         let config = self.module.target_config();
         let mut frontend = FunctionBuilderContext::new();
         let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -2478,15 +2548,63 @@ impl Emitter<'_> {
                 b.ins().load(kind.ty(), MemFlagsData::new(), *this, offset)
             })
             .collect();
-        values.extend_from_slice(arguments);
+        for (&argument, unbox) in arguments.iter().zip(&lambda.unbox) {
+            let Some(kind) = unbox else {
+                values.push(argument);
+                continue;
+            };
+            // Unboxing null is a `NullPointerException`; another class a `ClassCastException`.
+            null_check(&mut b, status, result, argument);
+            let class = b.ins().load(types::I64, MemFlagsData::new(), argument, 0);
+            let other = b
+                .ins()
+                .icmp_imm_s(IntCC::NotEqual, class, self.box_ids[kind]);
+            let wrong = b.create_block();
+            let right = b.create_block();
+            b.ins().brif(other, wrong, &[], right, &[]);
+            b.switch_to_block(wrong);
+            throw(&mut b, status, result, CLASS_CAST);
+            b.switch_to_block(right);
+            values.push(b.ins().load(
+                kind.kind().ty(),
+                MemFlagsData::new(),
+                argument,
+                OBJECT_HEADER,
+            ));
+        }
         if lambda.instance {
             null_check(&mut b, status, result, values[0]);
         }
-        values.extend([status, arena]);
-        let call = b.ins().call(target, &values);
-        let returned = b.inst_results(call).to_vec();
-        if result == Kind::Void || *target_result == Kind::Void {
+        let returned = match (target, library) {
+            (Some(target), _) => {
+                values.extend([status, arena]);
+                let call = b.ins().call(target, &values);
+                b.inst_results(call).to_vec()
+            }
+            (None, Some(call)) => vec![self.library_call(&mut b, call, &values, status, result)?],
+            (None, None) => return Err("destino de lambda".into()),
+        };
+        if result == Kind::Void || target_result == Kind::Void {
             b.ins().return_(&[]);
+        } else if let Some(kind) = lambda.rebox {
+            // The target's status is the call's: box only a value it returned.
+            let thrown = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+            let leave = b.create_block();
+            let boxed = b.create_block();
+            b.ins().brif(thrown, leave, &[], boxed, &[]);
+            b.switch_to_block(leave);
+            return_zero(&mut b, result);
+            b.switch_to_block(boxed);
+            let mut stack = vec![returned[0]];
+            self.box_call(
+                &mut b,
+                boxes::BoxCall::ValueOf(kind),
+                &mut stack,
+                status,
+                arena,
+                result,
+            )?;
+            b.ins().return_(&[stack[0]]);
         } else {
             b.ins().return_(&returned);
         }
