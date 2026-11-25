@@ -814,6 +814,22 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
                 "java/lang/Iterable",
             ][..],
         ),
+        (
+            maps::LINKED_HASH_MAP,
+            maps::MAP_BYTES,
+            true,
+            &["java/util/Map"][..],
+        ),
+        (
+            maps::LINKED_HASH_SET,
+            maps::MAP_BYTES,
+            true,
+            &[
+                "java/util/Set",
+                "java/util/Collection",
+                "java/lang/Iterable",
+            ][..],
+        ),
     ] {
         plain
             .ids
@@ -839,6 +855,13 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
                 .collect(),
         );
     }
+    // In the JDK both extend their hashed parent: `instanceof HashMap` holds.
+    plain
+        .supers
+        .insert(maps::LINKED_HASH_MAP.to_owned(), maps::HASH_MAP.to_owned());
+    plain
+        .supers
+        .insert(maps::LINKED_HASH_SET.to_owned(), maps::HASH_SET.to_owned());
     // The boxes: immutable, built only by `valueOf`. `Number` is their abstract superclass.
     plain
         .ids
@@ -3902,6 +3925,8 @@ pub fn compile_classes(
         set_view: plain.ids[maps::SET_VIEW],
         values_view: plain.ids[maps::VALUES_VIEW],
         hash_set: plain.ids[maps::HASH_SET],
+        linked_map: plain.ids[maps::LINKED_HASH_MAP],
+        linked_set: plain.ids[maps::LINKED_HASH_SET],
     };
     emitter.collection_helpers = Some(emitter.collection_helpers()?);
     emitter.box_ids = boxes::BOXES

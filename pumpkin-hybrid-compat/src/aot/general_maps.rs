@@ -27,19 +27,37 @@ pub(super) const VALUES_VIEW: &str = "java/util/HashMap$Values";
 /// A set is a map whose keys are its elements, with the map's layout: it acts as the key
 /// view of itself.
 pub(super) const HASH_SET: &str = "java/util/HashSet";
-pub(super) const CLASSES: [&str; 5] = [HASH_MAP, NODE, SET_VIEW, VALUES_VIEW, HASH_SET];
+/// The same map and set threading their nodes in insertion order, which iteration follows.
+pub(super) const LINKED_HASH_MAP: &str = "java/util/LinkedHashMap";
+pub(super) const LINKED_HASH_SET: &str = "java/util/LinkedHashSet";
+pub(super) const CLASSES: [&str; 7] = [
+    HASH_MAP,
+    NODE,
+    SET_VIEW,
+    VALUES_VIEW,
+    HASH_SET,
+    LINKED_HASH_MAP,
+    LINKED_HASH_SET,
+];
 pub(super) const INTERFACES: [&str; 3] = ["java/util/Map", "java/util/Set", "java/util/Map$Entry"];
 
 /// A map: `[id, table, size, modCount, threshold]`. `MODS` matches the list's offset.
 const TABLE: i32 = 8;
 const THRESHOLD: i32 = 32;
-pub(super) const MAP_BYTES: i32 = 40;
+/// A linked map's first and last node, and whether it is linked.
+const HEAD: i32 = 40;
+const TAIL: i32 = 48;
+const LINKED: i32 = 56;
+pub(super) const MAP_BYTES: i32 = 64;
 /// A node: `[id, hash, key, value, next]`.
 const HASH: i32 = 8;
 pub(super) const KEY: i32 = 16;
 pub(super) const VALUE: i32 = 24;
 const NEXT: i32 = 32;
-pub(super) const NODE_BYTES: i32 = 40;
+/// A linked map's neighbours in insertion order.
+const BEFORE: i32 = 40;
+const AFTER: i32 = 48;
+pub(super) const NODE_BYTES: i32 = 56;
 /// A view: `[id, map, kind]`.
 const VIEW_MAP: i32 = 8;
 const VIEW_KIND: i32 = 16;
@@ -141,45 +159,51 @@ pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Optio
         return None;
     }
     Some(match (via, class, method) {
-        (Via::Special, HASH_MAP | HASH_SET, ("<init>", "()V")) => M::Init,
-        (Via::Special, HASH_MAP | HASH_SET, ("<init>", "(I)V")) => M::InitCapacity,
-        (Via::Virtual, HASH_MAP, method) | (Via::Interface, "java/util/Map", method) => {
-            match method {
-                ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => M::Put,
-                ("get", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::Get,
-                ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
-                    M::GetOrDefault
-                }
-                ("containsKey", "(Ljava/lang/Object;)Z") => M::ContainsKey,
-                ("containsValue", "(Ljava/lang/Object;)Z") => M::ContainsValue,
-                ("remove", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::Remove,
-                ("size", "()I") => M::Size,
-                ("isEmpty", "()Z") => M::IsEmpty,
-                ("clear", "()V") => M::Clear,
-                ("keySet", "()Ljava/util/Set;") => M::KeySet,
-                ("values", "()Ljava/util/Collection;") => M::Values,
-                ("entrySet", "()Ljava/util/Set;") => M::EntrySet,
-                _ => return None,
+        (
+            Via::Special,
+            HASH_MAP | HASH_SET | LINKED_HASH_MAP | LINKED_HASH_SET,
+            ("<init>", "()V"),
+        ) => M::Init,
+        (
+            Via::Special,
+            HASH_MAP | HASH_SET | LINKED_HASH_MAP | LINKED_HASH_SET,
+            ("<init>", "(I)V"),
+        ) => M::InitCapacity,
+        (Via::Virtual, HASH_MAP | LINKED_HASH_MAP, method)
+        | (Via::Interface, "java/util/Map", method) => match method {
+            ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => M::Put,
+            ("get", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::Get,
+            ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
+                M::GetOrDefault
             }
-        }
+            ("containsKey", "(Ljava/lang/Object;)Z") => M::ContainsKey,
+            ("containsValue", "(Ljava/lang/Object;)Z") => M::ContainsValue,
+            ("remove", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::Remove,
+            ("size", "()I") => M::Size,
+            ("isEmpty", "()Z") => M::IsEmpty,
+            ("clear", "()V") => M::Clear,
+            ("keySet", "()Ljava/util/Set;") => M::KeySet,
+            ("values", "()Ljava/util/Collection;") => M::Values,
+            ("entrySet", "()Ljava/util/Set;") => M::EntrySet,
+            _ => return None,
+        },
         (Via::Interface, "java/util/Map$Entry", method) => match method {
             ("getKey", "()Ljava/lang/Object;") => M::EntryKey,
             ("getValue", "()Ljava/lang/Object;") => M::EntryValue,
             ("setValue", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::EntrySetValue,
             _ => return None,
         },
-        (Via::Interface, "java/util/Set", method) | (Via::Virtual, HASH_SET, method) => {
-            match method {
-                ("iterator", "()Ljava/util/Iterator;") => M::ViewIterator,
-                ("size", "()I") => M::ViewSize,
-                ("isEmpty", "()Z") => M::ViewIsEmpty,
-                ("contains", "(Ljava/lang/Object;)Z") => M::ViewContains,
-                ("add", "(Ljava/lang/Object;)Z") => M::SetAdd,
-                ("remove", "(Ljava/lang/Object;)Z") => M::SetRemove,
-                ("clear", "()V") => M::ViewClear,
-                _ => return None,
-            }
-        }
+        (Via::Interface, "java/util/Set", method)
+        | (Via::Virtual, HASH_SET | LINKED_HASH_SET, method) => match method {
+            ("iterator", "()Ljava/util/Iterator;") => M::ViewIterator,
+            ("size", "()I") => M::ViewSize,
+            ("isEmpty", "()Z") => M::ViewIsEmpty,
+            ("contains", "(Ljava/lang/Object;)Z") => M::ViewContains,
+            ("add", "(Ljava/lang/Object;)Z") => M::SetAdd,
+            ("remove", "(Ljava/lang/Object;)Z") => M::SetRemove,
+            ("clear", "()V") => M::ViewClear,
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -205,12 +229,16 @@ pub(super) struct MapIds {
     pub(super) set_view: i64,
     pub(super) values_view: i64,
     pub(super) hash_set: i64,
+    pub(super) linked_map: i64,
+    pub(super) linked_set: i64,
 }
 
 /// The map and the kind behind a view, or a set itself as its key view.
-fn parts(b: &mut FunctionBuilder<'_>, view: Value, set: i64) -> (Value, Value) {
+fn parts(b: &mut FunctionBuilder<'_>, view: Value, sets: [i64; 2]) -> (Value, Value) {
     let class = load(b, view, 0);
-    let is_set = b.ins().icmp_imm_s(IntCC::Equal, class, set);
+    let hash = b.ins().icmp_imm_s(IntCC::Equal, class, sets[0]);
+    let linked = b.ins().icmp_imm_s(IntCC::Equal, class, sets[1]);
+    let is_set = b.ins().bor(hash, linked);
     let map = load(b, view, VIEW_MAP);
     let map = b.ins().select(is_set, view, map);
     let kind = load(b, view, VIEW_KIND);
@@ -562,6 +590,25 @@ impl Emitter<'_> {
                     store(b, hash, node, HASH);
                     store(b, key, node, KEY);
                     store(b, value, node, VALUE);
+                    // A linked map appends the node to its insertion order.
+                    let linked = load(b, map, LINKED);
+                    let append = b.create_block();
+                    let appended = b.create_block();
+                    b.ins().brif(linked, append, &[], appended, &[]);
+                    b.switch_to_block(append);
+                    let tail = load(b, map, TAIL);
+                    store(b, tail, node, BEFORE);
+                    store(b, node, map, TAIL);
+                    let first = b.create_block();
+                    let after = b.create_block();
+                    b.ins().brif(tail, after, &[], first, &[]);
+                    b.switch_to_block(first);
+                    store(b, node, map, HEAD);
+                    b.ins().jump(appended, &[]);
+                    b.switch_to_block(after);
+                    store(b, node, tail, AFTER);
+                    b.ins().jump(appended, &[]);
+                    b.switch_to_block(appended);
                     node
                 };
                 let inserted = b.create_block();
@@ -699,6 +746,31 @@ impl Emitter<'_> {
             store(b, next, previous, NEXT);
             b.ins().jump(unlinked, &[]);
             b.switch_to_block(unlinked);
+            // A linked map also takes the node out of its insertion order.
+            let linked = load(b, map, LINKED);
+            let detach = b.create_block();
+            let detached = b.create_block();
+            b.ins().brif(linked, detach, &[], detached, &[]);
+            b.switch_to_block(detach);
+            let before = load(b, node, BEFORE);
+            let after = load(b, node, AFTER);
+            for (neighbour, end, link, other) in
+                [(before, HEAD, AFTER, after), (after, TAIL, BEFORE, before)]
+            {
+                let inner = b.create_block();
+                let edge = b.create_block();
+                let done = b.create_block();
+                b.ins().brif(neighbour, inner, &[], edge, &[]);
+                b.switch_to_block(inner);
+                store(b, other, neighbour, link);
+                b.ins().jump(done, &[]);
+                b.switch_to_block(edge);
+                store(b, other, map, end);
+                b.ins().jump(done, &[]);
+                b.switch_to_block(done);
+            }
+            b.ins().jump(detached, &[]);
+            b.switch_to_block(detached);
             let mods = load(b, map, MODS);
             let mods = b.ins().iadd_imm_s(mods, 1);
             store(b, mods, map, MODS);
@@ -716,6 +788,8 @@ impl Emitter<'_> {
             let mods = load(b, map, MODS);
             let mods = b.ins().iadd_imm_s(mods, 1);
             store(b, mods, map, MODS);
+            store(b, zero, map, HEAD);
+            store(b, zero, map, TAIL);
             let table = load(b, map, TABLE);
             let size = load(b, map, SIZE);
             let filled = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, size, 0);
@@ -755,6 +829,39 @@ impl Emitter<'_> {
             store(b, id, list, 0);
             store(b, elements, list, ELEMENTS);
             store(b, size, list, SIZE);
+            let pick = |b: &mut FunctionBuilder<'_>, node: Value| {
+                let key = load(b, node, KEY);
+                let value = load(b, node, VALUE);
+                let is_key = b.ins().icmp_imm_s(IntCC::Equal, kind, KEYS);
+                let is_value = b.ins().icmp_imm_s(IntCC::Equal, kind, VALUES);
+                let element = b.ins().select(is_value, value, node);
+                b.ins().select(is_key, key, element)
+            };
+            // A linked map walks its insertion order instead of its table.
+            let linked = load(b, map, LINKED);
+            let ordered = b.create_block();
+            let tabled = b.create_block();
+            b.ins().brif(linked, ordered, &[], tabled, &[]);
+            b.switch_to_block(ordered);
+            let walk = b.create_block();
+            let node = b.append_block_param(walk, types::I64);
+            let index = b.append_block_param(walk, types::I64);
+            let take = b.create_block();
+            let finished = b.create_block();
+            let head = load(b, map, HEAD);
+            b.ins().jump(walk, &[head.into(), zero.into()]);
+            b.switch_to_block(walk);
+            b.ins().brif(node, take, &[], finished, &[]);
+            b.switch_to_block(take);
+            let element = pick(b, node);
+            let to = slot(b, elements, index);
+            store(b, element, to, 0);
+            let next = load(b, node, AFTER);
+            let following = b.ins().iadd_imm_s(index, 1);
+            b.ins().jump(walk, &[next.into(), following.into()]);
+            b.switch_to_block(finished);
+            b.ins().return_(&[list]);
+            b.switch_to_block(tabled);
             let table = load(b, map, TABLE);
             let have = b.create_block();
             let done = b.create_block();
@@ -853,7 +960,7 @@ impl Emitter<'_> {
             b.switch_to_block(none);
             b.ins().return_(&[zero]);
         })?;
-        let set_id = ids.hash_set;
+        let set_ids = [ids.hash_set, ids.linked_set];
         // A view's `contains`: a key, a value, or (not reproduced) an entry.
         let view_contains = self.map_helper(
             4,
@@ -861,7 +968,7 @@ impl Emitter<'_> {
             &[spread, find, contains_value],
             |b, params, callees| {
                 let (view, wanted, status, arena) = (params[0], params[1], params[2], params[3]);
-                let (map, kind) = parts(b, view, set_id);
+                let (map, kind) = parts(b, view, set_ids);
                 let keys = b.create_block();
                 let values = b.create_block();
                 let entries = b.create_block();
@@ -903,6 +1010,20 @@ impl Emitter<'_> {
             contains_value,
             view_contains,
         })
+    }
+
+    /// A `LinkedHashMap` or `LinkedHashSet` keeps its insertion order: its constructor marks it.
+    fn mark_linked(&self, b: &mut FunctionBuilder<'_>, this: Value) {
+        let class = load(b, this, 0);
+        let map = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, class, self.map_ids.linked_map);
+        let set = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, class, self.map_ids.linked_set);
+        let linked = b.ins().bor(map, set);
+        let linked = b.ins().uextend(types::I64, linked);
+        store(b, linked, this, LINKED);
     }
 
     /// `HashMap.remove(key)` for an iterator's `remove`.
@@ -948,7 +1069,7 @@ impl Emitter<'_> {
         arena: Value,
         result: Kind,
     ) -> Result<Value> {
-        let (map, kind) = parts(b, view, self.map_ids.hash_set);
+        let (map, kind) = parts(b, view, [self.map_ids.hash_set, self.map_ids.linked_set]);
         let snapshot = self.maps()?.snapshot;
         // The snapshot keeps the nodes, so `remove` can find the key of what `next` returned.
         let nodes = b.ins().iconst(types::I64, ENTRIES);
@@ -970,7 +1091,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn view_size(&self, b: &mut FunctionBuilder<'_>, view: Value, empty: bool) -> Value {
-        let (map, _) = parts(b, view, self.map_ids.hash_set);
+        let (map, _) = parts(b, view, [self.map_ids.hash_set, self.map_ids.linked_set]);
         let size = load(b, map, SIZE);
         if empty {
             let none = b.ins().icmp_imm_s(IntCC::Equal, size, 0);
@@ -1005,9 +1126,13 @@ impl Emitter<'_> {
         result: Kind,
     ) -> Result<Value> {
         let class = load(b, this, 0);
-        let is_set = b
+        let hash_set = b
             .ins()
             .icmp_imm_s(IntCC::Equal, class, self.map_ids.hash_set);
+        let linked_set = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, class, self.map_ids.linked_set);
+        let is_set = b.ins().bor(hash_set, linked_set);
         let is_view = b.ins().icmp_imm_s(IntCC::Equal, is_set, 0);
         collections::fail_if(b, is_view, status, result, UNSUPPORTED_OPERATION);
         let put = self.maps()?.put;
@@ -1032,7 +1157,7 @@ impl Emitter<'_> {
         arena: Value,
         result: Kind,
     ) -> Result<Value> {
-        let (map, kind) = parts(b, this, self.map_ids.hash_set);
+        let (map, kind) = parts(b, this, [self.map_ids.hash_set, self.map_ids.linked_set]);
         let other = b.ins().icmp_imm_s(IntCC::NotEqual, kind, KEYS);
         collections::fail_if(b, other, status, result, UNSUPPORTED);
         let remove = self.maps()?.remove;
@@ -1049,7 +1174,7 @@ impl Emitter<'_> {
         status: Value,
         result: Kind,
     ) -> Result<()> {
-        let (map, _) = parts(b, this, self.map_ids.hash_set);
+        let (map, _) = parts(b, this, [self.map_ids.hash_set, self.map_ids.linked_set]);
         let clear = self.maps()?.clear;
         self.call_helper(b, clear, &[map], status, result);
         Ok(())
@@ -1070,8 +1195,12 @@ impl Emitter<'_> {
         let this = stack.pop().ok_or("pila vacía")?;
         super::null_check(b, status, result, this);
         let value = match call {
-            M::Init => None,
+            M::Init => {
+                self.mark_linked(b, this);
+                None
+            }
             M::InitCapacity => {
+                self.mark_linked(b, this);
                 let asked = arguments[0];
                 let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, asked, 0);
                 collections::fail_if(b, negative, status, result, ILLEGAL_ARGUMENT);

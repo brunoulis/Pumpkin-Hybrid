@@ -373,6 +373,7 @@ impl Emitter<'_> {
                 self.map_ids.set_view,
                 self.map_ids.values_view,
                 self.map_ids.hash_set,
+                self.map_ids.linked_set,
             ] {
                 let same = b.ins().icmp_imm_s(IntCC::Equal, class, id);
                 is_map = b.ins().bor(is_map, same);
