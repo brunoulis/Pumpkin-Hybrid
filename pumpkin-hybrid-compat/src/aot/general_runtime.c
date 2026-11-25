@@ -309,6 +309,377 @@ double pumpkin_fdlibm_atan(double x) {
     return sign != 0 ? -z : z;
 }
 
+/* exp, expm1, log1p, sinh, cosh, hypot and atan2 of fdlibm 5.3, as StrictMath runs them. On
+ * HotSpot Math.sinh, cosh, expm1, log1p, hypot and atan2 give the same bits; Math.exp does
+ * not (its intrinsic stub differs), so only StrictMath.exp maps here. Same Sun notice as
+ * above. Words are Java's: signed 32-bit, with shifts done on unsigned values. */
+
+static int32_t hi_of(double x) { return (int32_t)high_word(x); }
+static int32_t lo_of(double x) { return (int32_t)low_word(x); }
+
+static double with_high(double x, int32_t high) {
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    bits = (bits & 0xffffffffULL) | ((uint64_t)(uint32_t)high << 32);
+    return from_bits(bits);
+}
+
+static int32_t shifted(int32_t k, int by) { return (int32_t)((uint32_t)k << by); }
+
+double pumpkin_fdlibm_exp(double x) {
+    static const double half[2] = {0.5, -0.5};
+    static const double huge = 1.0e+300, twom1000 = 0x1.0p-1000;
+    static const double o_threshold = 0x1.62e42fefa39efp9, u_threshold = -0x1.74910d52d3051p9;
+    static const double ln2HI[2] = {0x1.62e42feep-1, -0x1.62e42feep-1};
+    static const double ln2LO[2] = {0x1.a39ef35793c76p-33, -0x1.a39ef35793c76p-33};
+    static const double invln2 = 0x1.71547652b82fep0;
+    static const double P1 = 0x1.555555555553ep-3, P2 = -0x1.6c16c16bebd93p-9,
+                        P3 = 0x1.1566aaf25de2cp-14, P4 = -0x1.bbd41c5d26bf1p-20,
+                        P5 = 0x1.6376972bea4d0p-25;
+    double y, hi = 0.0, lo = 0.0, c, t;
+    int32_t k = 0, hx = hi_of(x);
+    int xsb = (hx >> 31) & 1;
+    hx &= 0x7fffffff;
+    if (hx >= 0x40862E42) {
+        if (hx >= 0x7ff00000) {
+            if (((hx & 0xfffff) | lo_of(x)) != 0) return x + x;
+            return xsb == 0 ? x : 0.0;
+        }
+        if (x > o_threshold) return huge * huge;
+        if (x < u_threshold) return twom1000 * twom1000;
+    }
+    if (hx > 0x3fd62e42) {
+        if (hx < 0x3FF0A2B2) {
+            hi = x - ln2HI[xsb];
+            lo = ln2LO[xsb];
+            k = 1 - xsb - xsb;
+        } else {
+            k = (int32_t)(invln2 * x + half[xsb]);
+            t = k;
+            hi = x - t * ln2HI[0];
+            lo = t * ln2LO[0];
+        }
+        x = hi - lo;
+    } else if (hx < 0x3e300000) {
+        if (huge + x > 1.0) return 1.0 + x;
+    } else {
+        k = 0;
+    }
+    t = x * x;
+    c = x - t * (P1 + t * (P2 + t * (P3 + t * (P4 + t * P5))));
+    if (k == 0) return 1.0 - ((x * c) / (c - 2.0) - x);
+    y = 1.0 - ((lo - (x * c) / (2.0 - c)) - hi);
+    if (k >= -1021) return with_high(y, hi_of(y) + shifted(k, 20));
+    y = with_high(y, hi_of(y) + shifted(k + 1000, 20));
+    return y * twom1000;
+}
+
+double pumpkin_fdlibm_expm1(double x) {
+    static const double huge = 1.0e+300, tiny = 1.0e-300, o_threshold = 0x1.62e42fefa39efp9;
+    static const double ln2_hi = 0x1.62e42feep-1, ln2_lo = 0x1.a39ef35793c76p-33;
+    static const double invln2 = 0x1.71547652b82fep0;
+    static const double Q1 = -0x1.11111111110f4p-5, Q2 = 0x1.a01a019fe5585p-10,
+                        Q3 = -0x1.4ce199eaadbb7p-14, Q4 = 0x1.0cfca86e65239p-18,
+                        Q5 = -0x1.afdb76e09c32dp-23;
+    double y, hi, lo, c = 0, t, e, hxs, hfx, r1;
+    int32_t k, hx = hi_of(x);
+    int32_t xsb = hx & (int32_t)0x80000000;
+    hx &= 0x7fffffff;
+    if (hx >= 0x4043687A) {
+        if (hx >= 0x40862E42) {
+            if (hx >= 0x7ff00000) {
+                if (((hx & 0xfffff) | lo_of(x)) != 0) return x + x;
+                return xsb == 0 ? x : -1.0;
+            }
+            if (x > o_threshold) return huge * huge;
+        }
+        if (xsb != 0) {
+            if (x + tiny < 0.0) return tiny - 1.0;
+        }
+    }
+    if (hx > 0x3fd62e42) {
+        if (hx < 0x3FF0A2B2) {
+            if (xsb == 0) {
+                hi = x - ln2_hi;
+                lo = ln2_lo;
+                k = 1;
+            } else {
+                hi = x + ln2_hi;
+                lo = -ln2_lo;
+                k = -1;
+            }
+        } else {
+            k = (int32_t)(invln2 * x + (xsb == 0 ? 0.5 : -0.5));
+            t = k;
+            hi = x - t * ln2_hi;
+            lo = t * ln2_lo;
+        }
+        x = hi - lo;
+        c = (hi - x) - lo;
+    } else if (hx < 0x3c900000) {
+        t = huge + x;
+        return x - (t - (huge + x));
+    } else {
+        k = 0;
+    }
+    hfx = 0.5 * x;
+    hxs = x * hfx;
+    r1 = 1.0 + hxs * (Q1 + hxs * (Q2 + hxs * (Q3 + hxs * (Q4 + hxs * Q5))));
+    t = 3.0 - r1 * hfx;
+    e = hxs * ((r1 - t) / (6.0 - x * t));
+    if (k == 0) return x - (x * e - hxs);
+    e = (x * (e - c) - c);
+    e -= hxs;
+    if (k == -1) return 0.5 * (x - e) - 0.5;
+    if (k == 1) {
+        if (x < -0.25) return -2.0 * (e - (x + 0.5));
+        return 1.0 + 2.0 * (x - e);
+    }
+    if (k <= -2 || k > 56) {
+        y = 1.0 - (e - x);
+        y = with_high(y, hi_of(y) + shifted(k, 20));
+        return y - 1.0;
+    }
+    t = 1.0;
+    if (k < 20) {
+        t = with_high(t, 0x3ff00000 - (0x200000 >> k));
+        y = t - (e - x);
+        y = with_high(y, hi_of(y) + shifted(k, 20));
+    } else {
+        t = with_high(t, shifted(0x3ff - k, 20));
+        y = x - (e + t);
+        y += 1.0;
+        y = with_high(y, hi_of(y) + shifted(k, 20));
+    }
+    return y;
+}
+
+double pumpkin_fdlibm_log1p(double x) {
+    static const double ln2_hi = 0x1.62e42feep-1, ln2_lo = 0x1.a39ef35793c76p-33;
+    static const double Lp1 = 0x1.5555555555593p-1, Lp2 = 0x1.999999997fa04p-2,
+                        Lp3 = 0x1.2492494229359p-2, Lp4 = 0x1.c71c51d8e78afp-3,
+                        Lp5 = 0x1.7466496cb03dep-3, Lp6 = 0x1.39a09d078c69fp-3,
+                        Lp7 = 0x1.2f112df3e5244p-3;
+    static const double TWO54 = 0x1.0p54;
+    double hfsq, f = 0, c = 0, s, z, R, u;
+    int32_t k, hx = hi_of(x), hu = 0, ax;
+    ax = hx & 0x7fffffff;
+    k = 1;
+    if (hx < 0x3FDA827A) {
+        if (ax >= 0x3ff00000) {
+            if (x == -1.0) return -INFINITY;
+            return NAN;
+        }
+        if (ax < 0x3e200000) {
+            if (TWO54 + x > 0.0 && ax < 0x3c900000) return x;
+            return x - x * x * 0.5;
+        }
+        if (hx > 0 || hx <= (int32_t)0xbfd2bec3) {
+            k = 0;
+            f = x;
+            hu = 1;
+        }
+    }
+    if (hx >= 0x7ff00000) return x + x;
+    if (k != 0) {
+        if (hx < 0x43400000) {
+            u = 1.0 + x;
+            hu = hi_of(u);
+            k = (hu >> 20) - 1023;
+            c = (k > 0) ? 1.0 - (u - x) : x - (u - 1.0);
+            c /= u;
+        } else {
+            u = x;
+            hu = hi_of(u);
+            k = (hu >> 20) - 1023;
+            c = 0;
+        }
+        hu &= 0x000fffff;
+        if (hu < 0x6a09e) {
+            u = with_high(u, hu | 0x3ff00000);
+        } else {
+            k += 1;
+            u = with_high(u, hu | 0x3fe00000);
+            hu = (0x00100000 - hu) >> 2;
+        }
+        f = u - 1.0;
+    }
+    hfsq = 0.5 * f * f;
+    if (hu == 0) {
+        if (f == 0.0) {
+            if (k == 0) return 0.0;
+            c += k * ln2_lo;
+            return k * ln2_hi + c;
+        }
+        R = hfsq * (1.0 - 0.66666666666666666 * f);
+        if (k == 0) return f - R;
+        return k * ln2_hi - ((R - (k * ln2_lo + c)) - f);
+    }
+    s = f / (2.0 + f);
+    z = s * s;
+    R = z * (Lp1 + z * (Lp2 + z * (Lp3 + z * (Lp4 + z * (Lp5 + z * (Lp6 + z * Lp7))))));
+    if (k == 0) return f - (hfsq - s * (hfsq + R));
+    return k * ln2_hi - ((hfsq - (s * (hfsq + R) + (k * ln2_lo + c))) - f);
+}
+
+double pumpkin_fdlibm_sinh(double x) {
+    static const double shuge = 1.0e307;
+    double t, w, h;
+    int32_t jx = hi_of(x), ix = jx & 0x7fffffff;
+    if (ix >= 0x7ff00000) return x + x;
+    h = 0.5;
+    if (jx < 0) h = -h;
+    if (ix < 0x40360000) {
+        if (ix < 0x3e300000)
+            if (shuge + x > 1.0) return x;
+        t = pumpkin_fdlibm_expm1(fabs(x));
+        if (ix < 0x3ff00000) return h * (2.0 * t - t * t / (t + 1.0));
+        return h * (t + t / (t + 1.0));
+    }
+    if (ix < 0x40862E42) return h * pumpkin_fdlibm_exp(fabs(x));
+    uint32_t lx = low_word(x);
+    if (ix < 0x408633CE || (ix == 0x408633ce && lx <= 0x8fb9f87dU)) {
+        w = pumpkin_fdlibm_exp(0.5 * fabs(x));
+        t = h * w;
+        return t * w;
+    }
+    return x * shuge;
+}
+
+double pumpkin_fdlibm_cosh(double x) {
+    static const double huge = 1.0e300;
+    double t, w;
+    int32_t ix = hi_of(x) & 0x7fffffff;
+    if (ix >= 0x7ff00000) return x * x;
+    if (ix < 0x3fd62e43) {
+        t = pumpkin_fdlibm_expm1(fabs(x));
+        w = 1.0 + t;
+        if (ix < 0x3c800000) return w;
+        return 1.0 + (t * t) / (w + w);
+    }
+    if (ix < 0x40360000) {
+        t = pumpkin_fdlibm_exp(fabs(x));
+        return 0.5 * t + 0.5 / t;
+    }
+    if (ix < 0x40862E42) return 0.5 * pumpkin_fdlibm_exp(fabs(x));
+    uint32_t lx = low_word(x);
+    if (ix < 0x408633CE || (ix == 0x408633ce && lx <= 0x8fb9f87dU)) {
+        w = pumpkin_fdlibm_exp(0.5 * fabs(x));
+        t = 0.5 * w;
+        return t * w;
+    }
+    return huge * huge;
+}
+
+double pumpkin_fdlibm_hypot(double x, double y) {
+    double a = fabs(x), b = fabs(y);
+    if (!isfinite(a) || !isfinite(b)) {
+        if (a == INFINITY || b == INFINITY) return INFINITY;
+        return a + b;
+    }
+    if (b > a) {
+        double tmp = a;
+        a = b;
+        b = tmp;
+    }
+    int32_t ha = hi_of(a), hb = hi_of(b);
+    if ((ha - hb) > 0x3c00000) return a + b;
+    int k = 0;
+    if (a > 0x1.00000ffffffffp500) {
+        ha -= 0x25800000;
+        hb -= 0x25800000;
+        a = a * 0x1.0p-600;
+        b = b * 0x1.0p-600;
+        k += 600;
+    }
+    double t1, t2;
+    if (b < 0x1.0p-500) {
+        if (b < 0x1.0p-1022) {
+            if (b == 0.0) return a;
+            t1 = 0x1.0p1022;
+            b *= t1;
+            a *= t1;
+            k -= 1022;
+        } else {
+            ha += 0x25800000;
+            hb += 0x25800000;
+            a = a * 0x1.0p600;
+            b = b * 0x1.0p600;
+            k -= 600;
+        }
+    }
+    double w = a - b;
+    if (w > b) {
+        t1 = with_high(0.0, ha);
+        t2 = a - t1;
+        w = sqrt(t1 * t1 - (b * (-b) - t2 * (a + t1)));
+    } else {
+        double y1, y2;
+        a = a + a;
+        y1 = with_high(0.0, hb);
+        y2 = b - y1;
+        t1 = with_high(0.0, ha + 0x00100000);
+        t2 = a - t1;
+        w = sqrt(t1 * y1 - (w * (-w) - (t1 * y2 + t2 * b)));
+    }
+    /* Math.powerOfTwoD(k): k stays within the normal exponents here. */
+    if (k != 0) return from_bits((uint64_t)(k + 1023) << 52) * w;
+    return w;
+}
+
+double pumpkin_fdlibm_atan2(double y, double x) {
+    static const double tiny = 1.0e-300, pi_o_4 = 0x1.921fb54442d18p-1,
+                        pi_o_2 = 0x1.921fb54442d18p0, pi_lo = 0x1.1a62633145c07p-53,
+                        pi = 0x1.921fb54442d18p1;
+    double z;
+    int32_t hx = hi_of(x), ix = hx & 0x7fffffff, lx = lo_of(x);
+    int32_t hy = hi_of(y), iy = hy & 0x7fffffff, ly = lo_of(y);
+    if (isnan(x) || isnan(y)) return x + y;
+    if (((hx - 0x3ff00000) | lx) == 0) return pumpkin_fdlibm_atan(y);
+    int m = ((hy >> 31) & 1) | ((hx >> 30) & 2);
+    if ((iy | ly) == 0) {
+        switch (m) {
+        case 0:
+        case 1: return y;
+        case 2: return pi + tiny;
+        case 3: return -pi - tiny;
+        }
+    }
+    if ((ix | lx) == 0) return hy < 0 ? -pi_o_2 - tiny : pi_o_2 + tiny;
+    if (ix == 0x7ff00000) {
+        if (iy == 0x7ff00000) {
+            switch (m) {
+            case 0: return pi_o_4 + tiny;
+            case 1: return -pi_o_4 - tiny;
+            case 2: return 3.0 * pi_o_4 + tiny;
+            case 3: return -3.0 * pi_o_4 - tiny;
+            }
+        } else {
+            switch (m) {
+            case 0: return 0.0;
+            case 1: return -0.0;
+            case 2: return pi + tiny;
+            case 3: return -pi - tiny;
+            }
+        }
+    }
+    if (iy == 0x7ff00000) return hy < 0 ? -pi_o_2 - tiny : pi_o_2 + tiny;
+    int32_t k = (iy - ix) >> 20;
+    if (k > 60) {
+        z = pi_o_2 + 0.5 * pi_lo;
+    } else if (hx < 0 && k < -60) {
+        z = 0.0;
+    } else {
+        z = pumpkin_fdlibm_atan(fabs(y / x));
+    }
+    switch (m) {
+    case 0: return z;
+    case 1: return -z;
+    case 2: return pi - (z - pi_lo);
+    default: return (z - pi_lo) - pi;
+    }
+}
+
 /* java.util.TreeMap: the red-black tree of the JDK (Cormen, Leiserson and Rivest), with the
  * map's layout [id, root, size, modCount, comparator, head, tail, mark, load] and the hash
  * map's nodes [id, color, key, value, left, right, parent]. `compare` is the module's

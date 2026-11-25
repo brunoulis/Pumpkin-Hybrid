@@ -76,6 +76,8 @@ pub(super) enum LibraryCall {
     /// `asin`, `acos` or `atan` of `Math` or `StrictMath`: fdlibm, ported to the module's C
     /// runtime, whose results match the JDK's bit for bit.
     Fdlibm(&'static str),
+    /// A runtime routine of two `double`s, as fdlibm's `hypot` and `atan2`.
+    Fdlibm2(&'static str),
 }
 
 /// The call a method key names, for method references whose target is one.
@@ -119,6 +121,14 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         (_, "asin", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_asin"),
         (_, "acos", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_acos"),
         (_, "atan", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_atan"),
+        // HotSpot's `Math` gives fdlibm's bits for these; its `exp` stub does not.
+        (_, "sinh", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_sinh"),
+        (_, "cosh", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_cosh"),
+        (_, "expm1", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_expm1"),
+        (_, "log1p", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_log1p"),
+        ("java/lang/StrictMath", "exp", "(D)D") => C::Fdlibm("pumpkin_fdlibm_exp"),
+        (_, "hypot", "(DD)D") if math => C::Fdlibm2("pumpkin_fdlibm_hypot"),
+        (_, "atan2", "(DD)D") if math => C::Fdlibm2("pumpkin_fdlibm_atan2"),
         ("java/lang/Double", "isNaN", "(D)Z") => C::IsNanDouble,
         ("java/lang/Float", "isNaN", "(F)Z") => C::IsNanFloat,
         ("java/lang/Double", "isInfinite", "(D)Z") => C::IsInfiniteDouble,
@@ -164,6 +174,7 @@ impl LibraryCall {
             C::Floor | C::Ceil | C::Rint | C::SignumDouble | C::NextUp | C::Fdlibm(_) => {
                 (&[Double], Double)
             }
+            C::Fdlibm2(_) => (&[Double, Double], Double),
             C::RoundDouble => (&[Double], Long),
             C::RoundFloat | C::FloatToRawIntBits | C::FloatToIntBits | C::HashFloat => {
                 (&[Float], Int)
@@ -439,6 +450,21 @@ impl Emitter<'_> {
                     .declare_function(name, Linkage::Import, &signature)?;
                 let routine = self.module.declare_func_in_func(routine, b.func);
                 let call = b.ins().call(routine, &[x]);
+                b.inst_results(call)[0]
+            }
+            C::Fdlibm2(name) => {
+                let mut signature = self.module.make_signature();
+                signature
+                    .params
+                    .extend([types::F64, types::F64].map(cranelift_codegen::ir::AbiParam::new));
+                signature
+                    .returns
+                    .push(cranelift_codegen::ir::AbiParam::new(types::F64));
+                let routine = self
+                    .module
+                    .declare_function(name, Linkage::Import, &signature)?;
+                let routine = self.module.declare_func_in_func(routine, b.func);
+                let call = b.ins().call(routine, &[x, arguments[1]]);
                 b.inst_results(call)[0]
             }
         })
