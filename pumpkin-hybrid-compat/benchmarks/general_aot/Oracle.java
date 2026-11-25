@@ -40,7 +40,7 @@ public class Oracle {
                 Class<?>[] params = MethodType.fromMethodDescriptorString(descriptor, loader).parameterArray();
                 String[] raw = f[1].isEmpty() ? new String[0] : f[1].split(",");
                 Object[] args = new Object[params.length];
-                host.calls.clear();
+                host.calls.get().clear();
                 for (int i = 0; i < args.length; i++) {
                     if (raw[i].startsWith("s")) {
                         args[i] = new String(HexFormat.of().parseHex(raw[i].substring(1)), java.nio.charset.StandardCharsets.UTF_8);
@@ -99,15 +99,20 @@ public class Oracle {
                     default -> throw new IllegalStateException();
                 };
                 String outcome = String.format("ok:%016x", bits);
-                return host.calls.isEmpty() ? outcome : outcome + ";" + String.join("|", host.calls);
+                List<String> calls = host.calls.get();
+                return calls.isEmpty() ? outcome : outcome + ";" + String.join("|", calls);
             });
             String outcome;
             try {
                 outcome = result.get(2, TimeUnit.SECONDS);
             } catch (TimeoutException e) {
+                result.cancel(true);
                 broken.add(symbol); outcome = "skip";
+                System.err.println(symbol + "\ttimeout");
             } catch (ExecutionException e) {
                 broken.add(symbol); outcome = "skip";
+                System.err.println(symbol + "\t" + e.getCause());
+                if (System.getenv("ORACLE_TRACE") != null) e.getCause().printStackTrace();
             }
             out.println(symbol + "\t" + f[1] + "\t" + outcome);
         }
@@ -120,7 +125,8 @@ public class Oracle {
         final ClassLoader loader;
         final Map<Long, Object> objects = new HashMap<>();
         final Map<Object, Long> handles = new IdentityHashMap<>();
-        final List<String> calls = new ArrayList<>();
+        /** Per case thread: a case that timed out keeps running and must not touch the next one's. */
+        final ThreadLocal<List<String>> calls = ThreadLocal.withInitial(ArrayList::new);
 
         Host(ClassLoader loader) {
             this.loader = loader;
@@ -155,7 +161,7 @@ public class Oracle {
                 else if (arg instanceof Number number) rendered.append(number.longValue());
                 else rendered.append('#').append(handles.get(arg));
             }
-            calls.add(method.getName() + "#" + handle + "(" + rendered + ")");
+            calls.get().add(method.getName() + "#" + handle + "(" + rendered + ")");
             long value = handle * 10 + count;
             Class<?> type = method.getReturnType();
             if (type == void.class) return null;

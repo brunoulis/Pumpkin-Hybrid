@@ -1619,6 +1619,8 @@ fn step(
                         member.name_and_type.descriptor.to_string(),
                     ))
                     .cloned()
+                    // A callee that did not compile reports `UNSUPPORTED` when the call comes.
+                    .or_else(|| method_kinds(&member.name_and_type.descriptor, context.plain))
                     .ok_or_else(|| "llamada a un método no compilado".to_owned())?
             } else {
                 return Err("llamada a una clase con inicializador o de fuera del JAR".to_owned());
@@ -1787,6 +1789,12 @@ fn step(
                 .iter()
                 .find_map(|(_, target)| signatures.get(target))
                 .cloned()
+                .or_else(|| {
+                    let (mut parameters, returned) =
+                        method_kinds(&member.name_and_type.descriptor, context.plain)?;
+                    parameters.insert(0, Ref);
+                    Some((parameters, returned))
+                })
                 .ok_or_else(|| "llamada a un método de objeto no compilado".to_owned())?;
             for &kind in parameters.iter().rev() {
                 pop(stack, kind)?;
@@ -2398,6 +2406,79 @@ fn lambda_signatures(
         .collect()
 }
 
+/// The nodes on a cycle: Tarjan's strongly connected components, iterative and linear in the
+/// graph, since a search from every node takes hours on Minecraft's.
+fn on_cycles(graph: &BTreeMap<Key, BTreeSet<Key>>) -> BTreeSet<Key> {
+    let nodes: Vec<&Key> = graph.keys().collect();
+    let position: HashMap<&Key, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(at, &node)| (node, at))
+        .collect();
+    let edges: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|node| {
+            graph[*node]
+                .iter()
+                .filter_map(|target| position.get(target).copied())
+                .collect()
+        })
+        .collect();
+    let unvisited = usize::MAX;
+    let mut index = vec![unvisited; nodes.len()];
+    let mut low = vec![0; nodes.len()];
+    let mut on_stack = vec![false; nodes.len()];
+    let mut stack = Vec::new();
+    let mut next = 0;
+    let mut found = BTreeSet::new();
+    for root in 0..nodes.len() {
+        if index[root] != unvisited {
+            continue;
+        }
+        index[root] = next;
+        low[root] = next;
+        next += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        let mut work = vec![(root, 0)];
+        while let Some(top) = work.last_mut() {
+            let node = top.0;
+            if let Some(&target) = edges[node].get(top.1) {
+                top.1 += 1;
+                if index[target] == unvisited {
+                    index[target] = next;
+                    low[target] = next;
+                    next += 1;
+                    stack.push(target);
+                    on_stack[target] = true;
+                    work.push((target, 0));
+                } else if on_stack[target] {
+                    low[node] = low[node].min(index[target]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(parent, _)) = work.last() {
+                low[parent] = low[parent].min(low[node]);
+            }
+            if low[node] == index[node] {
+                let mut component = Vec::new();
+                while let Some(member) = stack.pop() {
+                    on_stack[member] = false;
+                    component.push(member);
+                    if member == node {
+                        break;
+                    }
+                }
+                if component.len() > 1 || edges[node].contains(&node) {
+                    found.extend(component.into_iter().map(|member| nodes[member].clone()));
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The methods of a class the frontend compiles: their stacks type-check and every call reaches
 /// a compiled method. The methods on a call cycle go into `recursive`: they run behind a depth
 /// count, since a native stack overflow would not be Java's `StackOverflowError`.
@@ -2424,20 +2505,8 @@ fn select<'a, 'bytes>(
             )
         }))
         .collect();
-    let reaches_itself = |start: &Key| {
-        let mut seen = BTreeSet::new();
-        let mut work: Vec<&Key> = graph.get(start).into_iter().flatten().collect();
-        while let Some(next) = work.pop() {
-            if next == start {
-                return true;
-            }
-            if seen.insert(next) {
-                work.extend(graph.get(next).into_iter().flatten());
-            }
-        }
-        false
-    };
-    recursive.extend(alive.keys().filter(|key| reaches_itself(key)).cloned());
+    let cycles = on_cycles(&graph);
+    recursive.extend(alive.keys().filter(|key| cycles.contains(*key)).cloned());
     loop {
         let mut signatures: HashMap<Key, (Vec<Kind>, Kind)> = alive
             .iter()
@@ -3951,11 +4020,17 @@ impl Emitter<'_> {
                     let targets = plain
                         .dispatch(member, !matches!(opcode, Opcode::Invokespecial(_)))
                         .ok_or("despacho")?;
-                    let (_, parameters, returned) = targets
-                        .iter()
-                        .find_map(|(_, target)| ids.get(target))
-                        .ok_or("despacho")?;
-                    let returned = *returned;
+                    let (parameters, returned) =
+                        match targets.iter().find_map(|(_, target)| ids.get(target)) {
+                            Some((_, parameters, returned)) => (parameters.clone(), *returned),
+                            None => {
+                                let (mut parameters, returned) =
+                                    method_kinds(&member.name_and_type.descriptor, plain)
+                                        .ok_or("despacho")?;
+                                parameters.insert(0, Kind::Ref);
+                                (parameters, returned)
+                            }
+                        };
                     let mut arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
                     null_check(&mut b, status, candidate.result, arguments[0]);
                     arguments.extend([status, arena]);
@@ -4157,13 +4232,22 @@ impl Emitter<'_> {
                             member.name_and_type.name.to_string(),
                             member.name_and_type.descriptor.to_string(),
                         );
-                        let (_, parameters, returned) = &ids[&callee];
-                        let returned = *returned;
+                        let (parameters, returned) = match ids.get(&callee) {
+                            Some((_, parameters, returned)) => (parameters.clone(), *returned),
+                            None => method_kinds(&callee.2, plain).ok_or("llamada")?,
+                        };
                         let mut arguments: Vec<Value> =
                             stack.split_off(stack.len() - parameters.len());
                         arguments.extend([status, arena]);
-                        let call = b.ins().call(references[&callee], &arguments);
-                        let value = b.inst_results(call).first().copied();
+                        let value = if let Some(&reference) = references.get(&callee) {
+                            let call = b.ins().call(reference, &arguments);
+                            b.inst_results(call).first().copied()
+                        } else {
+                            // The callee did not compile: the check below returns at once.
+                            let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+                            b.ins().store(MemFlagsData::new(), code, status, 0);
+                            (returned != Kind::Void).then(|| zero(&mut b, returned))
+                        };
                         // A callee that threw leaves the status set: return at once.
                         let thrown = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
                         let propagate = b.create_block();
@@ -4859,6 +4943,25 @@ mod tests {
         super::link_module(&object_path, &library).unwrap();
         // SAFETY: the module was just linked from this compiler's output.
         unsafe { libloading::Library::new(&library) }.unwrap()
+    }
+
+    #[test]
+    fn finds_the_methods_on_call_cycles() {
+        let key = |name: &str| ("C".to_owned(), name.to_owned(), "()V".to_owned());
+        use super::Key;
+        use std::collections::{BTreeMap, BTreeSet};
+        let graph: BTreeMap<Key, BTreeSet<Key>> = [
+            ("a", vec!["b"]),
+            ("b", vec!["a", "e"]),
+            ("c", vec!["c"]),
+            ("d", vec!["a"]),
+            ("e", vec!["f"]),
+        ]
+        .into_iter()
+        .map(|(from, to)| (key(from), to.into_iter().map(key).collect()))
+        .collect();
+        let expected: BTreeSet<Key> = ["a", "b", "c"].into_iter().map(key).collect();
+        assert_eq!(super::on_cycles(&graph), expected);
     }
 
     #[test]
