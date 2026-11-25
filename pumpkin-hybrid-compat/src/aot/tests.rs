@@ -2409,3 +2409,54 @@ fn compiles_published_fabric_statistic_command() {
             && error.to_string().contains("divisor positivo")
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn general_module_cache_follows_every_input() {
+    let scratch = tempfile::tempdir().unwrap();
+    let write_jar = |name: &str, entries: &[(&str, &[u8])]| {
+        let path = scratch.path().join(name);
+        let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (entry, bytes) in entries {
+            archive
+                .start_file(*entry, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(bytes).unwrap();
+        }
+        archive.finish().unwrap();
+        path
+    };
+    let enum_class: &[u8] = include_bytes!("jdk/Enum.class");
+    let record_class: &[u8] = include_bytes!("jdk/Record.class");
+    let app = write_jar("app.jar", &[("java/lang/Enum.class", enum_class)]);
+    let library = write_jar("lib.jar", &[("java/lang/Record.class", record_class)]);
+    let cache = scratch.path().join("cache");
+    let (first, reused) = super::general_cached(&app, &cache, &[]).unwrap();
+    assert!(!reused && first.join("module.so").is_file());
+    assert_eq!(
+        super::general_cached(&app, &cache, &[]).unwrap(),
+        (first.clone(), true)
+    );
+    // A library, a changed JAR and other options each give another module.
+    let (with_library, reused) = super::general_cached(&app, &cache, &[&library]).unwrap();
+    assert!(!reused && with_library != first);
+    let changed = write_jar(
+        "app.jar",
+        &[("java/lang/Enum.class", enum_class), ("extra.txt", b"x")],
+    );
+    let (after_change, reused) = super::general_cached(&changed, &cache, &[]).unwrap();
+    assert!(!reused && after_change != first);
+    let options = super::general::LINK_OPTIONS;
+    assert_ne!(
+        super::general_identity(&[&changed], &options).unwrap(),
+        super::general_identity(&[&changed], &options[..4]).unwrap()
+    );
+    // No partial directory is left behind.
+    assert!(fs::read_dir(&cache).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("partial")
+    }));
+}

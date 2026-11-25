@@ -267,6 +267,14 @@ fn execute() -> Result<()> {
             aot::general_compile(Path::new(jar), Path::new(out), &libraries)?;
         }
         #[cfg(target_os = "linux")]
+        ["aot-general-cache", jar, cache, libraries @ ..] => {
+            let libraries: Vec<&Path> = libraries.iter().map(Path::new).collect();
+            let (module, reused) =
+                aot::general_cached(Path::new(jar), Path::new(cache), &libraries)?;
+            let state = if reused { "reutilizado" } else { "compilado" };
+            println!("Módulo general {state} en {}", module.display());
+        }
+        #[cfg(target_os = "linux")]
         ["aot-general-run", out, cases] => {
             aot::general_run(Path::new(out), Path::new(cases))?;
         }

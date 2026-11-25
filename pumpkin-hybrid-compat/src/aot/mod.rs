@@ -262,6 +262,58 @@ pub fn print_execution(jar: &Path, cache: &Path, input: Option<[f64; 3]>) -> Res
     Ok(())
 }
 
+/// The identity of a general module: the compiler, the ABI, the target, the link options and
+/// the bytes of every JAR in order (the application, then its libraries). Mappings and
+/// dependencies are JARs too, so a change to any of them gives another module.
+#[cfg(target_os = "linux")]
+pub fn general_identity(jars: &[&Path], options: &[&str]) -> Result<String> {
+    let target = native::target()?;
+    let mut key = Sha256::new();
+    key.update(native::ABI_VERSION.to_le_bytes());
+    for source in general::COMPILER_SOURCES {
+        key.update(Sha256::digest(source));
+    }
+    key.update(target.triple().to_string());
+    key.update(target.flags().to_string());
+    for flag in target.isa_flags() {
+        key.update(flag.to_string());
+    }
+    for option in options {
+        key.update(option.as_bytes());
+        key.update([0]);
+    }
+    for jar in jars {
+        key.update(Sha256::digest(fs::read(jar)?));
+    }
+    Ok(key
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// The general module of a JAR in `<cache>/<identity>`, compiled only when that directory
+/// is missing. It is written beside and renamed into place, so a reader never sees half of it.
+/// Returns the directory and whether it was reused.
+#[cfg(target_os = "linux")]
+pub fn general_cached(jar: &Path, cache: &Path, libraries: &[&Path]) -> Result<(PathBuf, bool)> {
+    let jars: Vec<&Path> = std::iter::once(jar)
+        .chain(libraries.iter().copied())
+        .collect();
+    let identity = general_identity(&jars, &general::LINK_OPTIONS)?;
+    let out = cache.join(&identity);
+    if out.join("manifest.tsv").is_file() && out.join("module.so").is_file() {
+        return Ok((out, true));
+    }
+    fs::create_dir_all(cache)?;
+    let partial = cache.join(format!("{identity}.partial-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&partial);
+    general_compile(jar, &partial, libraries)?;
+    let _ = fs::remove_dir_all(&out);
+    fs::rename(&partial, &out)?;
+    Ok((out, false))
+}
+
 /// Compiles every eligible static primitive method of a JAR (see `general`) into
 /// `<out>/module.so`, with `<out>/manifest.tsv` naming the symbol, class, method and descriptor.
 #[cfg(target_os = "linux")]

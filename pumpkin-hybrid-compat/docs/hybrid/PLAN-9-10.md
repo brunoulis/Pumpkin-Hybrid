@@ -46,7 +46,7 @@ La fila se cierra cuando se cumplen los cinco criterios. Cada uno se comprueba c
 | 9.6 | Contratos de los tipos de Mojang más usados (`Identifier`, `BlockPos`, `Vec3`, `Direction`, `Mth` y `Holder`), compilados desde el JAR cuando sus inicializadores lo permitan o servidos por el motor como objetos del servidor. | Minecraft y una acción de juego. |
 | 9.7 | Reflexión limitada a clases del JAR (`Class.forName`, `getSimpleName`, constructores sin argumentos) y `ServiceLoader` sobre `META-INF/services`. | Fixture y plantilla MultiLoader. |
 | 9.8 | Aplicación de Mixins (`@Inject`, `@Redirect`, `@ModifyVariable`, `@Overwrite`, `@Accessor` e `@Invoker`) y `accessWidener` al bytecode, antes del frontend. | Comparación con la referencia Fabric. |
-| 9.9 | Identidad de caché por JAR, dependencias, mappings, ABI y opciones. | Prueba de invalidación. |
+| 9.9 (hecho) | Identidad de caché por JAR, dependencias, mappings, ABI y opciones. | Prueba de invalidación. |
 | 9.10 | Recorrido del corpus: los 12 mods y tres acciones de juego en Pumpkin. | Ensayos con cliente y reinicio. |
 
 ## Fila 10: especificación

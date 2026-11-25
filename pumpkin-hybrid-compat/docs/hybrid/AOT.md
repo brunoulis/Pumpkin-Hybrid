@@ -343,6 +343,28 @@ Muchos `<clinit>` se compilan así y dan el estado 11 al llegar a algo sin model
 
 El oráculo informaba cualquier subclase de `IllegalArgumentException` como su superclase, y `NumberFormatException` aparecía como diferencia en `ISO8601Utils.parseInt` de Gson. Ahora conserva el nombre de la clase lanzada. En Minecraft se compilan 702 métodos y coinciden con la JVM los 461 que esta ejecuta, en 20 064 casos, sin diferencias. En CommandWhitelist coinciden 24, en Chunky 10 y en LuckPerms 13. Los 252 métodos comparados del fixture coinciden en 11 835 casos.
 
+## Constantes, estáticos y arrays sin modelar
+
+Un `ldc` de algo que el módulo no puede crear da el estado 11 al ejecutarse: un literal de una clase que no modela, un `MethodHandle`, un `MethodType` o una constante dinámica. Un `putstatic` de referencia fuera de `<clinit>` se compila con una barrera para el valor. `null`, un objeto permanente, un literal o un objeto del servidor se guardan; un objeto del área de la llamada, que desaparecería al volver, da el estado 11.
+
+Un `anewarray` de un tipo que el frontend no modela crea un array con una etiqueta propia, que solo puede contener `null`. Un `aastore` de un objeto en él da el estado 11, porque Java lanzaría `ArrayStoreException`, y `Object[]` lo acepta como array de referencias.
+
+Un manejador de una clase que el frontend no modela, como `UncheckedIOException`, nunca captura nada. Todas las excepciones que lanza el módulo son de clases modeladas, con sus superclases, así que se omite en vez de dejar fuera al método. `Unmodelled.java` prueba los cuatro casos.
+
+## Caché de los módulos generales
+
+`aot-general-cache <jar> <caché> [bibliotecas]` guarda el módulo en `<caché>/<identidad>` y lo reutiliza mientras esa identidad no cambie. La identidad es el SHA-256 de:
+
+- la ABI del runtime;
+- las fuentes del compilador general, el runtime en C, `general_libm.S`, los `Enum` y `Record` propios, `native.rs`, `bytecode.rs` y `Cargo.lock`;
+- el destino (triple y opciones de Cranelift);
+- las opciones de enlace de `cc`;
+- los bytes de cada JAR en orden, el de la aplicación y los de sus bibliotecas.
+
+Las dependencias y los *mappings* son JAR, así que cambiarlos da otro módulo. El módulo se escribe en un directorio aparte y se renombra al terminar, así que nunca se lee a medias. `general_module_cache_follows_every_input` comprueba que se reutiliza y que se recompila con otra biblioteca, con otro contenido del JAR o con otras opciones.
+
+En Minecraft se compilan 706 métodos y coinciden con la JVM los 462 que esta ejecuta, en 20 102 casos. En Chunky coinciden 11. Los 256 métodos comparados del fixture coinciden en 11 957 casos.
+
 ## Rutinas de Math de HotSpot
 
 En x86_64, HotSpot sustituye `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10`, `pow`, `cbrt` y `tanh` por rutinas propias, derivadas de la libm de Intel, que no redondean igual que fdlibm. El intérprete usa las mismas rutinas que el JIT. `benchmarks/general_aot/hotspot/translate.py` traduce instrucción a instrucción los `stubGenerator_x86_64_*.cpp` de `jdk-25.0.5+8` (openjdk/jdk25u, GPLv2) a ensamblador de GNU en `src/aot/general_libm.S`, con sus tablas. El archivo generado conserva el aviso de licencia y se enlaza con cada módulo en x86_64. En otras arquitecturas esas funciones siguen fuera. Se supone SSE3: con o sin él, `movddup` y su alternativa dan los mismos bits. `Bits.java` y `bits.c` comparan las nueve funciones con `Math` en 100 031 valores: valores especiales, rangos, magnitudes de 10⁻³²⁰ a 10³⁰⁸ y patrones de bits aleatorios, con pares para `pow`. No hubo ninguna diferencia, ni con el JIT ni con `-Xint`. `Transcendental.java` las prueba a través del compilador. Con ellas y la barrera de escritura, en Minecraft se compilan 471 métodos y coinciden los 419 que la JVM ejecuta, en 19 650 casos. En Chunky se compilan 10, CommandWhitelist mantiene 21 y LuckPerms 12, todos idénticos a la JVM.

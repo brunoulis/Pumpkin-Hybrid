@@ -99,6 +99,9 @@ fn kind_of(descriptor: &cafebabe::descriptors::FieldDescriptor<'_>, plain: &Plai
     })
 }
 
+/// The tag of an array of a class the frontend does not model, after the elements' tags.
+const OPAQUE_TAG: i64 = Element::Ref as i64 + 2;
+
 /// An array element: its size, how it loads and stores, and the tag in the array header.
 #[derive(Clone, Copy)]
 enum Element {
@@ -1390,7 +1393,6 @@ fn step(
     opcode: &Opcode<'_>,
     stack: &mut Vec<Kind>,
     class: &str,
-    in_clinit: bool,
     context: &Context<'_>,
     result: Kind,
 ) -> std::result::Result<(), String> {
@@ -1439,6 +1441,11 @@ fn step(
             LiteralConstant::String(_) => Ref,
             _ => return Err("constante no primitiva".to_owned()),
         }),
+        // Constants the module cannot make: a class it does not model, a method handle or
+        // type, or a dynamic constant. They report `UNSUPPORTED`.
+        Opcode::Ldc(loadable) | Opcode::LdcW(loadable) | Opcode::Ldc2W(loadable) => {
+            stack.push(unmade_constant(loadable).ok_or_else(|| opcode_name(opcode))?);
+        }
         Opcode::Iload(_) => stack.push(Int),
         Opcode::Lload(_) => stack.push(Long),
         Opcode::Fload(_) => stack.push(Float),
@@ -1867,7 +1874,9 @@ fn step(
             pop(stack, Int)?;
             stack.push(Ref);
         }
-        Opcode::Anewarray(element) if array_element_plain(element, context.plain) => {
+        // An element type the frontend does not model makes an array of `null`s: see
+        // `OPAQUE_TAG`.
+        Opcode::Anewarray(_) => {
             pop(stack, Int)?;
             stack.push(Ref);
         }
@@ -1924,12 +1933,7 @@ fn step(
             if matches!(opcode, Opcode::Getstatic(_)) {
                 stack.push(kind);
             } else {
-                if kind == Ref
-                    && known.is_some()
-                    && !(in_clinit && field.is_some_and(|(owner, _)| owner == class))
-                {
-                    return Err("referencia en un campo estático fuera de <clinit>".to_owned());
-                }
+                // A reference outside `<clinit>` passes `static_store_barrier` at run time.
                 pop(stack, kind)?;
             }
         }
@@ -2244,14 +2248,7 @@ fn entry_stacks(
             if index != start && casts_clone(&code[index - 1].1, opcode) {
                 // The clone's own type: the cast cannot fail.
             } else {
-                step(
-                    opcode,
-                    &mut stack,
-                    class,
-                    candidate.method.name == "<clinit>",
-                    context,
-                    candidate.result,
-                )?;
+                step(opcode, &mut stack, class, context, candidate.result)?;
             }
             if stack.len() > 64 {
                 return Err("pila demasiado profunda".to_owned());
@@ -2336,14 +2333,16 @@ fn candidates<'a, 'bytes>(
         let handlers: Option<Vec<exceptions::Handler>> = body
             .exception_table
             .iter()
+            .filter(|entry| {
+                // A class the frontend does not model never catches: every exception the
+                // module throws is of a modelled class, whose superclasses are modelled too.
+                entry.catch_type.as_ref().is_none_or(|class| {
+                    plain.classes.contains_key(class.as_ref())
+                        && plain.is_a(class.as_ref(), "java/lang/Throwable")
+                })
+            })
             .map(|entry| {
                 let catch = entry.catch_type.as_ref().map(ToString::to_string);
-                // Only exceptions the frontend can throw are caught.
-                if catch.as_ref().is_some_and(|class| {
-                    !plain.classes.contains_key(class) || !plain.is_a(class, "java/lang/Throwable")
-                }) {
-                    return None;
-                }
                 Some(exceptions::Handler {
                     start: index_of(entry.start_pc)?,
                     end: index_of(entry.end_pc)?,
@@ -2803,7 +2802,12 @@ fn array_test(
     b.switch_to_block(present);
     let tag = b.ins().load(types::I32, MemFlagsData::new(), object, 4);
     let expected = exact.unwrap_or(reference_tag);
-    let fits = b.ins().icmp_imm_s(IntCC::Equal, tag, expected);
+    let mut fits = b.ins().icmp_imm_s(IntCC::Equal, tag, expected);
+    if expected == reference_tag {
+        // An array of a class the frontend does not model is an array of references too.
+        let opaque = b.ins().icmp_imm_s(IntCC::Equal, tag, OPAQUE_TAG);
+        fits = b.ins().bor(fits, opaque);
+    }
     let fitting = b.create_block();
     let wrong = b.create_block();
     b.ins().brif(fits, fitting, &[], wrong, &[]);
@@ -2826,6 +2830,18 @@ fn array_test(
     b.ins().jump(done, &[fit_result.into()]);
     b.switch_to_block(done);
     b.block_params(done)[0]
+}
+
+/// The kind of a constant the module cannot make, which reports `UNSUPPORTED`.
+fn unmade_constant(loadable: &Loadable<'_>) -> Option<Kind> {
+    match loadable {
+        Loadable::ClassInfo(_)
+        | Loadable::MethodHandle(_)
+        | Loadable::MethodType(_)
+        | Loadable::LiteralConstant(LiteralConstant::StringBytes(_)) => Some(Kind::Ref),
+        Loadable::Dynamic(constant) => field_kind(&constant.name_and_type.descriptor),
+        Loadable::LiteralConstant(_) => None,
+    }
 }
 
 /// Whether a `checkcast` or `instanceof` can test its type: one the frontend models.
@@ -2932,6 +2948,37 @@ fn write_barrier(
     builder.switch_to_block(refuse);
     throw(builder, status, result, exceptions::UNSUPPORTED);
     builder.switch_to_block(fine);
+}
+
+/// A reference stored into a static field: one of the call's objects would be gone when the
+/// call returns, so it reports `UNSUPPORTED`; `null`, a permanent object, a literal or a
+/// server object stays. A `<clinit>` runs in the permanent arena and stores freely.
+fn static_store_barrier(
+    builder: &mut FunctionBuilder<'_>,
+    arena: Value,
+    permanent: Value,
+    status: Value,
+    result: Kind,
+    value: Value,
+) {
+    let end = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), arena, 8);
+    let start = builder.ins().iadd_imm_s(end, -ARENA_BYTES);
+    let above = builder
+        .ins()
+        .icmp(IntCC::UnsignedGreaterThanOrEqual, value, start);
+    let below = builder.ins().icmp(IntCC::UnsignedLessThan, value, end);
+    let inside = builder.ins().band(above, below);
+    let initializing = builder.ins().icmp(IntCC::Equal, arena, permanent);
+    let outside = builder.ins().icmp_imm_s(IntCC::Equal, inside, 0);
+    let fine = builder.ins().bor(outside, initializing);
+    let refuse_block = builder.create_block();
+    let next = builder.create_block();
+    builder.ins().brif(fine, next, &[], refuse_block, &[]);
+    builder.switch_to_block(refuse_block);
+    throw(builder, status, result, exceptions::UNSUPPORTED);
+    builder.switch_to_block(next);
 }
 
 /// Sets the exception status and returns.
@@ -3569,7 +3616,9 @@ impl Emitter<'_> {
                 Opcode::Dconst0 => stack.push(b.ins().f64const(0.0)),
                 Opcode::Dconst1 => stack.push(b.ins().f64const(1.0)),
                 Opcode::Ldc(Loadable::ClassInfo(name))
-                | Opcode::LdcW(Loadable::ClassInfo(name)) => {
+                | Opcode::LdcW(Loadable::ClassInfo(name))
+                    if objects::class_literal(name, plain) =>
+                {
                     let id = plain.ids[name.as_ref()];
                     let value = self.class_literal(&mut b, id)?;
                     stack.push(value);
@@ -3593,6 +3642,11 @@ impl Emitter<'_> {
                     }
                     _ => return Err("constante".into()),
                 }),
+                Opcode::Ldc(loadable) | Opcode::LdcW(loadable) | Opcode::Ldc2W(loadable) => {
+                    let kind = unmade_constant(loadable).ok_or("constante")?;
+                    refuse(&mut b, status, candidate.result);
+                    stack.push(zero(&mut b, kind));
+                }
                 Opcode::Iload(slot)
                 | Opcode::Lload(slot)
                 | Opcode::Fload(slot)
@@ -3857,6 +3911,17 @@ impl Emitter<'_> {
                                 }
                             };
                         }
+                        if kind == Kind::Ref {
+                            let permanent = self.permanent_arena(&mut b)?;
+                            static_store_barrier(
+                                &mut b,
+                                arena,
+                                permanent,
+                                status,
+                                candidate.result,
+                                value,
+                            );
+                        }
                         b.ins().store(MemFlagsData::new(), value, address, 0);
                     }
                 }
@@ -4053,7 +4118,16 @@ impl Emitter<'_> {
                     let total = b.ins().iadd_imm_s(bytes, i64::from(ARRAY_HEADER));
                     let array = allocate(&mut b, arena, status, candidate.result, total);
                     b.ins().store(MemFlagsData::new(), count, array, 0);
-                    let tag = b.ins().iconst(types::I32, element as i64 + 1);
+                    let opaque = matches!(opcode, Opcode::Anewarray(element)
+                        if !array_element_plain(element, plain));
+                    let tag = b.ins().iconst(
+                        types::I32,
+                        if opaque {
+                            OPAQUE_TAG
+                        } else {
+                            element as i64 + 1
+                        },
+                    );
                     b.ins().store(MemFlagsData::new(), tag, array, 4);
                     stack.push(array);
                 }
@@ -4159,6 +4233,20 @@ impl Emitter<'_> {
                     }
                     let address =
                         element_address(&mut b, status, candidate.result, array, index, element);
+                    if matches!(element, Element::Ref) {
+                        // An array of a type the frontend does not model holds only `null`:
+                        // any object would be Java's `ArrayStoreException`.
+                        let tag = b.ins().load(types::I32, MemFlagsData::new(), array, 4);
+                        let opaque = b.ins().icmp_imm_s(IntCC::Equal, tag, OPAQUE_TAG);
+                        let present = b.ins().icmp_imm_s(IntCC::NotEqual, value, 0);
+                        let wrong = b.ins().band(opaque, present);
+                        let refuse_block = b.create_block();
+                        let fine = b.create_block();
+                        b.ins().brif(wrong, refuse_block, &[], fine, &[]);
+                        b.switch_to_block(refuse_block);
+                        throw(&mut b, status, candidate.result, exceptions::UNSUPPORTED);
+                        b.switch_to_block(fine);
+                    }
                     let flags = MemFlagsData::new();
                     match element {
                         Element::Byte => {
@@ -4987,6 +5075,39 @@ const RECORD_CLASS: &[u8] = include_bytes!("jdk/Record.class");
 /// HotSpot's x86_64 `Math` stubs, made by `benchmarks/general_aot/hotspot/translate.py`.
 const LIBM: &str = include_str!("general_libm.S");
 
+/// The C compiler's options for the module. No fused multiply-add: fdlibm's results depend on
+/// each rounding.
+pub const LINK_OPTIONS: [&str; 5] = [
+    "-shared",
+    "-fPIC",
+    "-O2",
+    "-ffp-contract=off",
+    "-Wl,-z,defs",
+];
+
+/// What the general compiler is made of, for the module cache's identity: its sources, the
+/// C runtime, HotSpot's routines and the JDK classes it embeds.
+pub const COMPILER_SOURCES: [&[u8]; 18] = [
+    include_bytes!("general.rs"),
+    include_bytes!("general_boxes.rs"),
+    include_bytes!("general_collections.rs"),
+    include_bytes!("general_exceptions.rs"),
+    include_bytes!("general_host.rs"),
+    include_bytes!("general_library.rs"),
+    include_bytes!("general_maps.rs"),
+    include_bytes!("general_objects.rs"),
+    include_bytes!("general_records.rs"),
+    include_bytes!("general_strings.rs"),
+    include_bytes!("general_harness.rs"),
+    include_bytes!("general_runtime.c"),
+    include_bytes!("general_libm.S"),
+    include_bytes!("jdk/Enum.class"),
+    include_bytes!("jdk/Record.class"),
+    include_bytes!("native.rs"),
+    include_bytes!("bytecode.rs"),
+    include_bytes!("../../Cargo.lock"),
+];
+
 /// Links a general module's object, with the runtime routines, into a shared library.
 pub fn link_module(object: &std::path::Path, library: &std::path::Path) -> Result<()> {
     let runtime = object.with_file_name("runtime.c");
@@ -4994,15 +5115,8 @@ pub fn link_module(object: &std::path::Path, library: &std::path::Path) -> Resul
     let libm = object.with_file_name("libm.S");
     std::fs::write(&libm, LIBM)?;
     let status = std::process::Command::new("cc")
-        // No fused multiply-add: fdlibm's results depend on each rounding.
-        .args([
-            "-shared",
-            "-fPIC",
-            "-O2",
-            "-ffp-contract=off",
-            "-Wl,-z,defs",
-            "-o",
-        ])
+        .args(LINK_OPTIONS)
+        .arg("-o")
         .arg(library)
         .arg(object)
         .arg(&runtime)
@@ -5460,13 +5574,8 @@ mod tests {
         assert_eq!(call("dot", &[1, 2, 3, 4]), (0, 11));
         // The write barrier: a static keeps the initializer's objects, never a call's.
         assert_eq!(call("kept", &[1]), (0, 6));
-        // `putstatic` of a reference outside `<clinit>` is not compiled at all.
-        assert!(
-            !compiled
-                .exports
-                .iter()
-                .any(|export| export.name == "stored")
-        );
+        // A static field may not keep one of the call's objects.
+        assert_eq!(call("stored", &[1]).0, 11, "UNSUPPORTED");
         assert_eq!(call("holder", &[1]).0, 11, "UNSUPPORTED");
         // Permanent collections: read from any call, changed only by the initializer.
         assert_eq!(call("tableSum", &[2]), (0, 6 + 10 + 2));
