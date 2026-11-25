@@ -2465,8 +2465,12 @@ impl Emitter<'_> {
             }
         }
         let mut references = HashMap::new();
+        // `calls` also lists every override a call through `Object` could reach, compiled or
+        // not; only the compiled ones are called directly, the dispatch function does the rest.
         for callee in calls(candidate, plain) {
-            let (callee_id, ..) = ids[&callee];
+            let Some(&(callee_id, ..)) = ids.get(&callee) else {
+                continue;
+            };
             references.insert(
                 callee,
                 self.module
@@ -4081,6 +4085,8 @@ mod tests {
         assert_eq!(call("drained", &[2]).0, 13, "NoSuchElementException");
         // `equals` through `Object`: an inherited override, identity without one.
         assert_eq!(call("objects", &[2, 3]), (0, 1 | 2 | 8 | 16));
+        // An override that did not compile is reported, not replaced by identity.
+        assert_eq!(call("locked", &[4]).0, 11, "unsupported");
         // `HashMap` iterates in the JDK's order, values printed by the JVM: nine and ten
         // colliding keys resize the table instead of making a tree; fifteen would need one.
         assert_eq!(call("collided", &[9]), (0, 0x2ab_feb2_d399));

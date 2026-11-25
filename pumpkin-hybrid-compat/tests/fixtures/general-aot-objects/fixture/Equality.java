@@ -21,6 +21,14 @@ final class Token {
     Token(int value) { this.value = value; }
 }
 
+/** Its `equals` does not compile (synchronized): calls through `Object` report it unsupported. */
+final class Locked {
+    final int value;
+    Locked(int value) { this.value = value; }
+    @Override public synchronized boolean equals(Object other) { return other instanceof Locked locked && locked.value == value; }
+    @Override public int hashCode() { return value; }
+}
+
 public final class Equality {
     public static int objects(int a, int b) {
         Object first = new Cell(a, b);
@@ -47,5 +55,10 @@ public final class Equality {
     public static int hashed(int n) {
         Object o = (n & 1) == 0 ? new Cell(n, -n) : Integer.valueOf(n);
         return o.hashCode();
+    }
+
+    public static int locked(int n) {
+        Object a = new Locked(n);
+        return a.equals(new Locked(n)) ? 1 : 0;
     }
 }

@@ -119,7 +119,7 @@ Resultados de una ejecución:
 | JAR | Compilados | Ejecutados por la JVM | Iguales |
 | --- | --- | --- | --- |
 | Minecraft server 26.3 | 388 | 344 (16 473 casos) | 344 |
-| CommandWhitelist 2.13.1 | 9 | 9 | 9 |
+| CommandWhitelist 2.13.1 | 12 | 12 | 12 |
 | Chunky 1.5.66 | 5 | 5 | 5 |
 | Create 6.0.10 | 7 | 1 | 1 |
 | Tech Reborn 6.2.1 | 4 | 2 | 2 |
@@ -221,6 +221,12 @@ Las clases de la JDK que se crean, lanzan y capturan son `Throwable`, `Exception
 Un método exportado que termina con una excepción devuelve el estado 10 y el identificador de su clase. `aot-general-compile` escribe `classes.tsv` y `aot-general-run` informa `exc:` con el nombre simple, como `Class.getSimpleName`. `Oracle.java` informa así cualquier excepción que no sea un `Error`.
 
 `Exceptions.java` prueba excepciones propias con jerarquía que escapan o se capturan desde otro método, capturas de lo que lanza la JVM, `finally` anidado, una excepción lanzada desde un manejador y manejadores dentro de un bucle. Los 66 métodos del fixture coinciden con la JVM en 3 145 casos. En Minecraft se compilan 387 métodos y coinciden los 343 que la JVM ejecuta (antes 337), en 16 425 casos, con 57 `IllegalArgumentException`.
+
+#### Plugins Bukkit con la API de Paper
+
+Con `paper-api-26.3.build.205-stable.jar` como biblioteca, el frontend compila 12 métodos de CommandWhitelist 2.13.1, 5 de Chunky 1.5.66 y 2 de LuckPerms 5.5.71. Todos coinciden con la JVM. Lo que deja fuera el resto es la propia API: `new` de clases que no son simples (735 a 966 por plugin), llamadas a objetos de Bukkit, Paper o de bibliotecas incluidas (667 a 1 065) y clases con `<clinit>` de fuera del JAR. Ese es el paso de la fila 11: un puente entre las interfaces de Bukkit y Pumpkin.
+
+Medirlo destapó un fallo. `calls` cuenta como destino posible de un `equals` a través de `Object` cada sobrescritura, aunque no se haya compilado, y el emisor intentaba llamarlas todas directamente. Ahora solo declara las compiladas; la función de despacho ya informaba de las demás como no soportadas. `Equality.java` incluye una sobrescritura `synchronized`, que no se compila, como prueba de regresión.
 
 #### Bibliotecas
 
