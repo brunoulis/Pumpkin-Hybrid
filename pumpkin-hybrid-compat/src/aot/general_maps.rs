@@ -47,8 +47,12 @@ const THRESHOLD: i32 = 32;
 /// A linked map's first and last node, and whether it is linked.
 const HEAD: i32 = 40;
 const TAIL: i32 = 48;
+/// 0 for a hashed map, 1 in insertion order and 2 in access order.
 const LINKED: i32 = 56;
-pub(super) const MAP_BYTES: i32 = 64;
+/// The load factor's `float` bits; 0 is the default 0.75.
+const LOAD: i32 = 64;
+pub(super) const MAP_BYTES: i32 = 72;
+const ACCESS_ORDER: i64 = 2;
 /// A node: `[id, hash, key, value, next]`.
 const HASH: i32 = 8;
 pub(super) const KEY: i32 = 16;
@@ -77,6 +81,10 @@ pub(super) const UNSUPPORTED_OPERATION: i64 = 15;
 pub(super) enum MapCall {
     Init,
     InitCapacity,
+    /// `(int, float)`: a capacity and a load factor.
+    InitLoad,
+    /// `LinkedHashMap(int, float, boolean accessOrder)`.
+    InitAccess,
     Put,
     PutIfAbsent,
     Get,
@@ -109,6 +117,8 @@ impl MapCall {
         match self {
             M::Init | M::Clear | M::ViewClear => (&[], Kind::Void),
             M::InitCapacity => (&[Kind::Int], Kind::Void),
+            M::InitLoad => (&[Kind::Int, Kind::Float], Kind::Void),
+            M::InitAccess => (&[Kind::Int, Kind::Float, Kind::Int], Kind::Void),
             M::Put | M::PutIfAbsent | M::GetOrDefault => (&[Kind::Ref, Kind::Ref], Kind::Ref),
             M::Get | M::Remove | M::EntrySetValue => (&[Kind::Ref], Kind::Ref),
             M::ContainsKey | M::ContainsValue | M::ViewContains | M::SetAdd | M::SetRemove => {
@@ -171,6 +181,12 @@ pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Optio
             HASH_MAP | HASH_SET | LINKED_HASH_MAP | LINKED_HASH_SET,
             ("<init>", "(I)V"),
         ) => M::InitCapacity,
+        (
+            Via::Special,
+            HASH_MAP | HASH_SET | LINKED_HASH_MAP | LINKED_HASH_SET,
+            ("<init>", "(IF)V"),
+        ) => M::InitLoad,
+        (Via::Special, LINKED_HASH_MAP, ("<init>", "(IFZ)V")) => M::InitAccess,
         (Via::Virtual, HASH_MAP | LINKED_HASH_MAP, method)
         | (Via::Interface, "java/util/Map", method) => match method {
             ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => M::Put,
@@ -221,6 +237,7 @@ pub(super) struct MapHelpers {
     remove: FuncId,
     clear: FuncId,
     snapshot: FuncId,
+    access: FuncId,
     contains_value: FuncId,
     view_contains: FuncId,
 }
@@ -451,11 +468,32 @@ impl Emitter<'_> {
             let fresh_threshold = b.ins().select(had_threshold, zero, default_threshold);
             let new_capacity = b.ins().select(had_table, doubled, fresh_capacity);
             let threshold = b.ins().select(had_table, grown_threshold, fresh_threshold);
-            // `(int) (capacity * 0.75f)`, exact for powers of two.
-            let three = b.ins().imul_imm_s(new_capacity, 3);
-            let quarters = b.ins().sshr_imm_s(three, 2);
+            // `(int) (capacity * loadFactor)` in `float`, or `Integer.MAX_VALUE` from 2^30.
+            let bits = b.ins().load(types::I32, MemFlagsData::new(), map, LOAD);
+            let default = b.ins().iconst(types::I32, i64::from(0.75_f32.to_bits()));
+            let bits = b.ins().select(bits, bits, default);
+            let factor = b.ins().bitcast(types::F32, MemFlagsData::new(), bits);
+            let wide = b.ins().fcvt_from_sint(types::F32, new_capacity);
+            let product = b.ins().fmul(wide, factor);
+            let limit = b
+                .ins()
+                .f32const(cranelift_codegen::ir::immediates::Ieee32::with_float(
+                    MAXIMUM_CAPACITY as f32,
+                ));
+            let fits = b.ins().fcmp(
+                cranelift_codegen::ir::condcodes::FloatCC::LessThan,
+                product,
+                limit,
+            );
+            let small = b
+                .ins()
+                .icmp_imm_s(IntCC::SignedLessThan, new_capacity, MAXIMUM_CAPACITY);
+            let fits = b.ins().band(fits, small);
+            let truncated = b.ins().fcvt_to_sint_sat(types::I64, product);
+            let largest = b.ins().iconst(types::I64, i64::from(i32::MAX));
+            let computed = b.ins().select(fits, truncated, largest);
             let unset = b.ins().icmp_imm_s(IntCC::Equal, threshold, 0);
-            let threshold = b.ins().select(unset, quarters, threshold);
+            let threshold = b.ins().select(unset, computed, threshold);
             store(b, threshold, map, THRESHOLD);
             let table = new_array(b, new_capacity, status, arena);
             store(b, table, map, TABLE);
@@ -559,17 +597,73 @@ impl Emitter<'_> {
             b.ins().return_(&[zero]);
         })?;
         let node_id = ids.node;
+        // `LinkedHashMap.afterNodeAccess`: in access order, a used node moves to the end and
+        // counts as a modification, unless it is already last.
+        let access = self.map_helper(2, types::I64, &[], |b, params, _| {
+            let (map, node) = (params[0], params[1]);
+            let zero = b.ins().iconst(types::I64, 0);
+            let done = b.create_block();
+            let check = b.create_block();
+            let linked = load(b, map, LINKED);
+            let ordered = b.ins().icmp_imm_s(IntCC::Equal, linked, ACCESS_ORDER);
+            b.ins().brif(ordered, check, &[], done, &[]);
+            b.switch_to_block(check);
+            let last = load(b, map, TAIL);
+            let already = b.ins().icmp(IntCC::Equal, last, node);
+            let mov = b.create_block();
+            b.ins().brif(already, done, &[], mov, &[]);
+            b.switch_to_block(mov);
+            let before = load(b, node, BEFORE);
+            let after = load(b, node, AFTER);
+            store(b, zero, node, AFTER);
+            for (neighbour, end, link, other) in
+                [(before, HEAD, AFTER, after), (after, TAIL, BEFORE, before)]
+            {
+                let inner = b.create_block();
+                let edge = b.create_block();
+                let next = b.create_block();
+                b.ins().brif(neighbour, inner, &[], edge, &[]);
+                b.switch_to_block(inner);
+                store(b, other, neighbour, link);
+                b.ins().jump(next, &[]);
+                b.switch_to_block(edge);
+                store(b, other, map, end);
+                b.ins().jump(next, &[]);
+                b.switch_to_block(next);
+            }
+            let last = load(b, map, TAIL);
+            let empty = b.create_block();
+            let append = b.create_block();
+            let appended = b.create_block();
+            b.ins().brif(last, append, &[], empty, &[]);
+            b.switch_to_block(empty);
+            store(b, node, map, HEAD);
+            b.ins().jump(appended, &[]);
+            b.switch_to_block(append);
+            store(b, last, node, BEFORE);
+            store(b, node, last, AFTER);
+            b.ins().jump(appended, &[]);
+            b.switch_to_block(appended);
+            store(b, node, map, TAIL);
+            let mods = load(b, map, MODS);
+            let mods = b.ins().iadd_imm_s(mods, 1);
+            store(b, mods, map, MODS);
+            b.ins().jump(done, &[]);
+            b.switch_to_block(done);
+            b.ins().return_(&[zero]);
+        })?;
         // `HashMap.putVal`: the old value of an equal key, or null after inserting.
         // `only` is `putVal`'s `onlyIfAbsent`: an existing non-null value stays.
         let put = self.map_helper(
             6,
             types::I64,
-            &[spread, same, resize],
+            &[spread, same, resize, access],
             |b, params, callees| {
                 let (map, key, value, only, status, arena) = (
                     params[0], params[1], params[2], params[3], params[4], params[5],
                 );
-                let (spread, same, resize) = (callees[0], callees[1], callees[2]);
+                let (spread, same, resize, access) =
+                    (callees[0], callees[1], callees[2], callees[3]);
                 let zero = b.ins().iconst(types::I64, 0);
                 let found = b.ins().call(spread, &[key, status, arena]);
                 let hash = b.inst_results(found)[0];
@@ -692,6 +786,7 @@ impl Emitter<'_> {
                 let keep = b.ins().band(present, asked);
                 let stored = b.ins().select(keep, old, value);
                 store(b, stored, found_node, VALUE);
+                b.ins().call(access, &[map, found_node]);
                 b.ins().return_(&[old]);
                 b.switch_to_block(inserted);
                 let mods = load(b, map, MODS);
@@ -1018,6 +1113,7 @@ impl Emitter<'_> {
             remove,
             clear,
             snapshot,
+            access,
             contains_value,
             view_contains,
         })
@@ -1216,7 +1312,7 @@ impl Emitter<'_> {
                 self.mark_linked(b, this);
                 None
             }
-            M::InitCapacity => {
+            M::InitCapacity | M::InitLoad | M::InitAccess => {
                 self.mark_linked(b, this);
                 let asked = arguments[0];
                 let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, asked, 0);
@@ -1233,6 +1329,28 @@ impl Emitter<'_> {
                 let one = b.ins().iconst(types::I64, 1);
                 let power = b.ins().ishl(one, bits);
                 let threshold = b.ins().select(small, one, power);
+                if call != M::InitCapacity {
+                    // `loadFactor <= 0 || Float.isNaN(loadFactor)` is refused.
+                    let factor = arguments[1];
+                    let zero = b
+                        .ins()
+                        .f32const(cranelift_codegen::ir::immediates::Ieee32::with_float(0.0));
+                    let positive = b.ins().fcmp(
+                        cranelift_codegen::ir::condcodes::FloatCC::GreaterThan,
+                        factor,
+                        zero,
+                    );
+                    let refused = b.ins().icmp_imm_s(IntCC::Equal, positive, 0);
+                    collections::fail_if(b, refused, status, result, ILLEGAL_ARGUMENT);
+                    let bits = b.ins().bitcast(types::I32, MemFlagsData::new(), factor);
+                    b.ins().store(MemFlagsData::new(), bits, this, LOAD);
+                }
+                if call == M::InitAccess {
+                    let linked = load(b, this, LINKED);
+                    let access = b.ins().uextend(types::I64, arguments[2]);
+                    let order = b.ins().iadd(linked, access);
+                    store(b, order, this, LINKED);
+                }
                 store(b, threshold, this, THRESHOLD);
                 None
             }
@@ -1274,6 +1392,9 @@ impl Emitter<'_> {
                     };
                     b.ins().brif(node, found, &[], joined, &[fallback.into()]);
                     b.switch_to_block(found);
+                    let access = self.maps()?.access;
+                    let access = self.module.declare_func_in_func(access, b.func);
+                    b.ins().call(access, &[this, node]);
                     let stored = load(b, node, VALUE);
                     b.ins().jump(joined, &[stored.into()]);
                     b.switch_to_block(joined);
