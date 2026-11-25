@@ -32,6 +32,8 @@ mod boxes;
 mod collections;
 #[path = "general_exceptions.rs"]
 mod exceptions;
+#[path = "general_fold.rs"]
+mod fold;
 #[path = "general_host.rs"]
 mod host;
 #[path = "general_library.rs"]
@@ -2891,6 +2893,10 @@ struct Emitter<'m> {
     /// Classes of the JAR whose `<clinit>` chain did not compile: a use from another class
     /// reports `UNSUPPORTED` where Java would initialize them.
     refusals: HashMap<String, FuncId>,
+    /// The final primitive statics that a `<clinit>` computes from known values. A read
+    /// initializes the class as a call does, so a refused initialization still gives the value
+    /// Java's complete one stores, and a failed one throws.
+    folded: HashMap<(String, String), fold::Folded>,
     /// Interned string literals by their UTF-16 units.
     strings: HashMap<Vec<u16>, cranelift_module::DataId>,
     /// The JDK's cached boxes, by box, and each box's class id.
@@ -4079,6 +4085,27 @@ impl Emitter<'_> {
                             && library::locale_constant(member).is_none()) =>
                 {
                     let field = statics.resolve(member);
+                    if matches!(opcode, Opcode::Getstatic(_))
+                        && let Some((field, value)) = field
+                            .as_ref()
+                            .and_then(|field| Some((field, self.folded.get(field)?)))
+                    {
+                        initialize_for_use(
+                            &mut b,
+                            initializer_refs.get(&field.0).copied(),
+                            status,
+                            candidate.result,
+                        );
+                        stack.push(match *value {
+                            fold::Folded::Int(value) => {
+                                b.ins().iconst(types::I32, i64::from(value))
+                            }
+                            fold::Folded::Long(value) => b.ins().iconst(types::I64, value),
+                            fold::Folded::Float(value) => b.ins().f32const(value),
+                            fold::Folded::Double(value) => b.ins().f64const(value),
+                        });
+                        continue;
+                    }
                     let known = field.as_ref().and_then(|field| {
                         let own_refused =
                             field.0 == candidate.class && self.refusals.contains_key(&field.0);
@@ -5475,6 +5502,7 @@ fn compile_woven(
         statics: HashMap::new(),
         initializers: HashMap::new(),
         refusals: HashMap::new(),
+        folded: HashMap::new(),
         strings: HashMap::new(),
         box_caches: HashMap::new(),
         box_ids: HashMap::new(),
@@ -5677,6 +5705,10 @@ fn compile_woven(
         let id = emitter.refusal()?;
         emitter.refusals.insert(class.clone(), id);
     }
+    emitter.folded = fold::fold(
+        &parsed,
+        emitter.initializers.keys().chain(emitter.refusals.keys()),
+    );
 
     let mut ids = HashMap::new();
     // A recursive method's body, behind the depth-counting function its callers call.

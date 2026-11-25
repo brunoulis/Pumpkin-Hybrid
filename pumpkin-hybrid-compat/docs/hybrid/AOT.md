@@ -394,6 +394,16 @@ Así, `Util.make`, cuyo `Util` tiene un `<clinit>` con *pools* de hilos y `LOGGE
 
 En Minecraft se exportan 926 métodos y coinciden con la JVM los 542 que esta ejecuta, en 24 304 casos, sin diferencias. Son el 80 % de los 679 que la JVM puede ejecutar sin el `Bootstrap` del juego. En CommandWhitelist coinciden 48, en Chunky 11 y en LuckPerms 15.
 
+## Estáticos finales plegados
+
+`BlockPos.getX` solo lee campos `static final int` como `X_OFFSET` y `PACKED_HORIZONTAL_LENGTH`. Su `<clinit>` los calcula con `Mth.log2(Mth.smallestEncompassingPowerOfTwo(30000000))` después de crear códecs, que el frontend no modela. Al ejecutarse se queda en el estado 11 y la lectura estricta daba el estado 11.
+
+El compilador ahora ejecuta, al compilar, el `<clinit>` de cada clase con un intérprete pequeño. Lo que no modela es un valor desconocido, y se detiene en un salto sobre un valor desconocido, en un `throw` o al agotar un millón de pasos por inicializador. Sigue las llamadas estáticas del JAR con argumentos conocidos. Cada campo `static final` de tipo primitivo que ve guardar queda con ese valor, porque Java solo lo guarda en el `<clinit>` de su clase y una vez. `getstatic` de ese campo inicializa la clase como una llamada. Un rechazo no lo impide y una excepción de la inicialización se propaga, y después da la constante.
+
+Solo se leen campos finales, porque una llamada que no sigue podría cambiar cualquier otro. Un array pierde su contenido cuando va a donde el intérprete no ve. También lo pierde en una llamada que no sigue mientras un campo estático lo guarda, salvo que el campo sea privado y ningún otro método de su clase o de sus clases anidadas lo lea y escriba en un array. Así, la tabla de De Bruijn privada de `Mth.ceillog2` sobrevive a la lambda de la tabla de senos. Se supone que el resto del `<clinit>` termina como en el juego. Si en el oráculo no terminara, la diferencia aparecería en la comparación.
+
+En Minecraft se pliegan 2484 campos, y `BlockPos` obtiene sus valores reales (26, 12, 38 y las máscaras). Coinciden con la JVM 551 métodos, 9 más, en 24 736 casos y sin diferencias. La JVM ejecuta al menos un caso en 707 métodos exportados, así que coincide el 78 %. La cifra anterior del 80 % (542 de 679) dejaba fuera del total los métodos con algún caso que la JVM salta. El fixture y los tres plugins siguen sin diferencias.
+
 ## Índices de despacho
 
 El despacho a través de una interfaz recorría todas las clases concretas en cada llamada, y `overrides` todos los métodos del programa en cada llamada a través de `Object`. Ahora los dos usan índices que se calculan una vez: las clases concretas que implementan cada interfaz, lambdas incluidas, y los métodos de instancia por nombre y descriptor. La compilación de Minecraft bajó de cinco minutos a 70 segundos (*release*) con los mismos 926 métodos exportados, y la verificación completa a menos de siete minutos.
