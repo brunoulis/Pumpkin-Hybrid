@@ -1,1 +1,1 @@
-{"schemaVersion":1,"id":"mixinfixture","version":"1","mixins":["fixture.mixins.json"]}
+{"schemaVersion": 1, "id": "mixinfixture", "version": "1", "mixins": ["fixture.mixins.json"], "entrypoints": {"main": ["fixture.mixin.Reference"]}, "depends": {"fabricloader": "*"}}

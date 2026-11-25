@@ -431,7 +431,13 @@ Un mixin que usa algo más deja sin compilar todos los métodos de su objetivo, 
 - **`@ModifyVariable` en `HEAD`:** sustituye un parámetro por el resultado del manejador. El parámetro se elige por `index` (la ranura local, como en Mixin), por `ordinal` entre los del tipo del manejador o por ser el único de ese tipo.
 - **Marcadores:** `@Mutable`, `@Final` y `@Dynamic` se aceptan, porque no cambian nada.
 
-`Shop.quoted` y `Counter.scaled` prueban `@WrapMethod`, estático y de instancia, y `Shop.recorded` y `Shop.adjusted` prueban los otros dos. `@ModifyConstant` sigue rechazado. Quedan `@ModifyVariable` fuera de `HEAD`, `@ModifyConstant`, `@ModifyReceiver`, las expresiones de MixinExtras y el `accessWidener`.
+`Shop.quoted` y `Counter.scaled` prueban `@WrapMethod`, estático y de instancia, y `Shop.recorded` y `Shop.adjusted` prueban los otros dos. `@ModifyConstant` sigue rechazado.
+
+### Referencia con Mixin real
+
+`benchmarks/general_aot/mixin_reference.sh` compara el tejido con el Mixin de verdad. Compila el mod de prueba, lo compila también a código nativo, genera sus casos y arranca un servidor Fabric 26.3 aislado con solo ese mod. El servidor usa las bibliotecas de `fabric-oracle`, Fabric Loader 0.20.1, Mixin 0.8.7 y MixinExtras 0.5.5, y Knot aplica los mixins al cargar las clases. Su punto de entrada `fixture.mixin.Reference` ejecuta los casos con el formato del oráculo y el script compara los dos resultados. Los cinco métodos de `Entry` que cubren todos los inyectores coinciden en 232 casos. `guarded` queda fuera porque su `@ModifyConstant` no tiene objetivo y Mixin real fallaría al cargar la clase. El único descarte nativo es `resets` con cuentas enormes, de 65 535 a 2³¹. Cada vuelta crea un `CallbackInfo` en el área de la llamada, que se llena: la JVM termina porque recoge la basura, y el módulo da «área llena».
+
+Quedan `@ModifyVariable` fuera de `HEAD`, `@ModifyConstant`, `@ModifyReceiver`, las expresiones de MixinExtras y el `accessWidener`.
 
 En CommandWhitelist se exportan 85 métodos y coinciden 44, frente a 89 y 48. Con los campos `Object`, clases de Adventure, la biblioteca incluida en el plugin, pasan a ser simples e implementan interfaces que antes se trataban como del servidor. Los métodos que recibían esos objetos ya no se exportan como objetos del servidor, que es lo correcto, porque en el plugin real esos objetos vienen de la biblioteca. Minecraft sigue con 926 exportados y 542 idénticos.
 
