@@ -90,6 +90,15 @@ impl Kind {
 }
 
 /// A descriptor's kind: arrays of primitives or of plain classes, at any depth, are references.
+/// `kind_of`, with a class the frontend does not model as an opaque reference: see
+/// `method_kinds`.
+fn opaque_kind(
+    descriptor: &cafebabe::descriptors::FieldDescriptor<'_>,
+    plain: &Plain,
+) -> Option<Kind> {
+    kind_of(descriptor, plain).or(Some(Kind::Ref))
+}
+
 fn kind_of(descriptor: &cafebabe::descriptors::FieldDescriptor<'_>, plain: &Plain) -> Option<Kind> {
     let element = Kind::of(&descriptor.field_type, plain)?;
     Some(if descriptor.dimensions > 0 {
@@ -2303,11 +2312,11 @@ fn candidates<'a, 'bytes>(
                     .descriptor
                     .parameters
                     .iter()
-                    .map(|parameter| kind_of(parameter, plain)),
+                    .map(|parameter| opaque_kind(parameter, plain)),
             )
             .collect();
         let result = match &method.descriptor.return_type {
-            ReturnDescriptor::Return(field) => kind_of(field, plain),
+            ReturnDescriptor::Return(field) => opaque_kind(field, plain),
             ReturnDescriptor::Void => Some(Kind::Void),
         };
         let (Some(parameters), Some(result)) = (parameters, result) else {
@@ -2544,6 +2553,103 @@ fn lambda_signatures(
                 .collect();
             (lambda.method.clone(), (parameters, lambda.result))
         })
+        .collect()
+}
+
+/// Whether a method becomes an entry point. Entry points take and return primitives, strings
+/// and server objects, so no object outlives the call's arena; a `void` one returns nothing.
+fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain) -> bool {
+    candidate.method.name != "<clinit>"
+        && candidate
+            .method
+            .access_flags
+            .contains(MethodAccessFlags::STATIC)
+        && host::exportable(&candidate.method.descriptor.to_string(), &plain.foreign)
+        && candidate.result != Kind::Ref
+}
+
+/// The candidates an entry point can reach, so only those are typed and compiled: calls,
+/// lambdas and their targets, the `<clinit>` chain of each class used, and the `equals`,
+/// `hashCode`, `toString` and `compareTo` overrides the collections and helpers may call.
+fn reachable<'a, 'bytes>(
+    candidates: Vec<Candidate<'a, 'bytes>>,
+    plain: &Plain,
+    classes: &BTreeMap<String, ClassInfo>,
+    exported: Option<&BTreeSet<String>>,
+) -> Vec<Candidate<'a, 'bytes>> {
+    let by_key: HashMap<Key, usize> = candidates
+        .iter()
+        .enumerate()
+        .map(|(at, candidate)| (key(candidate), at))
+        .collect();
+    let helpers = [
+        objects::EQUALS,
+        objects::HASH_CODE,
+        objects::TO_STRING,
+        ("compareTo", "(Ljava/lang/Object;)I"),
+    ];
+    let mut work: Vec<Key> = candidates
+        .iter()
+        .filter(|candidate| {
+            exported.is_none_or(|own| own.contains(&candidate.class))
+                && entry_point(candidate, plain)
+                || helpers.contains(&(
+                    candidate.method.name.as_ref(),
+                    candidate.method.descriptor.to_string().as_str(),
+                ))
+        })
+        .map(key)
+        .collect();
+    let mut seen: BTreeSet<Key> = work.iter().cloned().collect();
+    let initializers = |class: &str| {
+        let mut chain = Vec::new();
+        let mut current = Some(class.to_owned());
+        while let Some(name) = current {
+            chain.push((name.clone(), "<clinit>".to_owned(), "()V".to_owned()));
+            current = classes.get(&name).and_then(|info| info.super_class.clone());
+        }
+        chain
+    };
+    while let Some(next) = work.pop() {
+        let Some(&at) = by_key.get(&next) else {
+            continue;
+        };
+        let candidate = &candidates[at];
+        let mut edges: Vec<Key> = calls(candidate, plain).into_iter().collect();
+        edges.extend(initializers(&candidate.class));
+        for (_, opcode) in candidate.code {
+            match opcode {
+                Opcode::New(name) => edges.extend(initializers(name)),
+                Opcode::Getstatic(member)
+                | Opcode::Putstatic(member)
+                | Opcode::Invokestatic(member) => {
+                    edges.extend(initializers(&member.class_name));
+                }
+                Opcode::Invokedynamic(call) => {
+                    if let Some(lambda) = plain.lambdas.get(&(
+                        candidate.class.clone(),
+                        call.attr_index,
+                        call.name_and_type.descriptor.to_string(),
+                    )) {
+                        edges.push(lambda.method.clone());
+                        edges.push(lambda.target.clone());
+                        if lambda.construct.is_some() {
+                            edges.extend(initializers(&lambda.target.0));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for edge in edges {
+            if seen.insert(edge.clone()) {
+                work.push(edge);
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|candidate| seen.contains(&key(candidate)))
         .collect()
 }
 
@@ -5028,16 +5134,21 @@ impl Emitter<'_> {
             b.switch_to_block(run);
         }
         let call = b.ins().call(callee, &arguments);
-        let value = b.inst_results(call)[0];
-        let raw = match result {
-            Kind::Long => value,
-            Kind::Double => b.ins().bitcast(types::I64, MemFlagsData::new(), value),
-            Kind::Int => b.ins().sextend(types::I64, value),
-            Kind::Float => {
-                let bits = b.ins().bitcast(types::I32, MemFlagsData::new(), value);
-                b.ins().uextend(types::I64, bits)
-            }
-            Kind::Ref | Kind::Void => return Err("exportación con objetos".into()),
+        let value = b.inst_results(call).first().copied();
+        let raw = match (result, value) {
+            // A `void` method reports through its status and the server's calls only.
+            (Kind::Void, _) => b.ins().iconst(types::I64, 0),
+            (_, None) => return Err("exportación sin resultado".into()),
+            (result, Some(value)) => match result {
+                Kind::Long => value,
+                Kind::Double => b.ins().bitcast(types::I64, MemFlagsData::new(), value),
+                Kind::Int => b.ins().sextend(types::I64, value),
+                Kind::Float => {
+                    let bits = b.ins().bitcast(types::I32, MemFlagsData::new(), value);
+                    b.ins().uextend(types::I64, bits)
+                }
+                Kind::Ref | Kind::Void => return Err("exportación con objetos".into()),
+            },
         };
         b.ins().store(MemFlagsData::new(), raw, out, 0);
         let code = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
@@ -5321,6 +5432,7 @@ pub fn compile_classes(
         .iter()
         .flat_map(|class| candidates(class, &plain, &mut rejected))
         .collect();
+    let found = reachable(found, &plain, &classes, exported);
     let mut recursive = BTreeSet::new();
     let selected = select(
         found,
@@ -5459,15 +5571,8 @@ pub fn compile_classes(
         } else {
             emitter.method(candidate, stacks, &ids, &plain, &statics, id)?;
         }
-        // Entry points take and return primitives, so no object outlives the call's arena.
-        let primitive = |kind: &Kind| !matches!(kind, Kind::Ref | Kind::Void);
         if exported.is_some_and(|own| !own.contains(&candidate.class))
-            || !candidate
-                .method
-                .access_flags
-                .contains(MethodAccessFlags::STATIC)
-            || !host::exportable(&candidate.method.descriptor.to_string(), &plain.foreign)
-            || !primitive(&candidate.result)
+            || !entry_point(candidate, &plain)
         {
             continue;
         }

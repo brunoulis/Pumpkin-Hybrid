@@ -365,6 +365,27 @@ Las dependencias y los *mappings* son JAR, así que cambiarlos da otro módulo. 
 
 En Minecraft se compilan 706 métodos y coinciden con la JVM los 462 que esta ejecuta, en 20 102 casos. En Chunky coinciden 11. Los 256 métodos comparados del fixture coinciden en 11 957 casos.
 
+## Métodos alcanzables y métodos `void`
+
+Una firma con un tipo que el frontend no modela ya no descarta el método: el tipo cuenta como referencia opaca, igual que en las llamadas. Los candidatos de Minecraft pasan así de unos 12 700 a 30 700, y tiparlos y generarlos todos llevaba más de diez minutos. Ahora solo se tipan y compilan los que alcanza un punto de entrada:
+
+- sus llamadas;
+- las lambdas, con su cuerpo y su destino;
+- el `<clinit>` de cada clase que usan, con sus superclases;
+- los `equals`, `hashCode`, `toString` y `compareTo` que pueden llamar las colecciones y las funciones de objetos.
+
+Un método inalcanzable nunca se llama, así que podarlo no cambia ningún resultado. Los métodos estáticos `void` también son puntos de entrada: se comparan por su estado, sus excepciones y sus llamadas al servidor. `<clinit>` no lo es. En Minecraft se exportan 932 métodos en unos cinco minutos (*release*) y solo quedan 10 rechazos: 8 métodos demasiado largos y 2 `multianewarray`.
+
+### Oráculo aislado
+
+El oráculo ejecuta en la JVM cada método exportado con argumentos generados, y algunos de Minecraft escriben en el sistema de archivos. Al exportar los métodos `void`, uno borró los archivos del directorio de trabajo del oráculo y creó directorios con los nombres de los casos. No tocó nada fuera de ese directorio. Desde entonces la JVM del oráculo se ejecuta con todo el sistema de archivos en solo lectura, sin red y con un `/tmp` privado:
+
+    bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --unshare-all --die-with-parent --chdir "$PWD" java -cp <oracle> Oracle manifest.tsv cases.tsv <classpath>
+
+Una escritura da `IOException` en la JVM, y el módulo, que no tiene entrada ni salida, da el estado 11, así que ese caso no se compara. El oráculo escribe sus resultados y motivos en sus propios descriptores y descarta lo que imprime el código probado, que antes se mezclaba con los resultados. También adjunta las llamadas al servidor a un resultado de excepción, como el host nativo: `TranslatableTag.lambda$claim$0` de CommandWhitelist llama a `tag` antes de su `NullPointerException`.
+
+En Minecraft coinciden con la JVM los 485 métodos que esta ejecuta, en 21 190 casos, sin diferencias. La JVM descarta 247 porque su `<clinit>` necesita el `Bootstrap` del juego, y el módulo da el estado 11 en todos los casos de otros 276. En CommandWhitelist coinciden 46 métodos, en Chunky 11 y en LuckPerms 15.
+
 ## Rutinas de Math de HotSpot
 
 En x86_64, HotSpot sustituye `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10`, `pow`, `cbrt` y `tanh` por rutinas propias, derivadas de la libm de Intel, que no redondean igual que fdlibm. El intérprete usa las mismas rutinas que el JIT. `benchmarks/general_aot/hotspot/translate.py` traduce instrucción a instrucción los `stubGenerator_x86_64_*.cpp` de `jdk-25.0.5+8` (openjdk/jdk25u, GPLv2) a ensamblador de GNU en `src/aot/general_libm.S`, con sus tablas. El archivo generado conserva el aviso de licencia y se enlaza con cada módulo en x86_64. En otras arquitecturas esas funciones siguen fuera. Se supone SSE3: con o sin él, `movddup` y su alternativa dan los mismos bits. `Bits.java` y `bits.c` comparan las nueve funciones con `Math` en 100 031 valores: valores especiales, rangos, magnitudes de 10⁻³²⁰ a 10³⁰⁸ y patrones de bits aleatorios, con pares para `pow`. No hubo ninguna diferencia, ni con el JIT ni con `-Xint`. `Transcendental.java` las prueba a través del compilador. Con ellas y la barrera de escritura, en Minecraft se compilan 471 métodos y coinciden los 419 que la JVM ejecuta, en 19 650 casos. En Chunky se compilan 10, CommandWhitelist mantiene 21 y LuckPerms 12, todos idénticos a la JVM.

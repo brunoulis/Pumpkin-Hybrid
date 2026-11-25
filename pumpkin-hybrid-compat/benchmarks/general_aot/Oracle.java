@@ -23,6 +23,11 @@ public class Oracle {
         Set<String> broken = new HashSet<>();
         ExecutorService pool = Executors.newCachedThreadPool(r -> { Thread t = new Thread(r); t.setDaemon(true); return t; });
         PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), false);
+        // The results and the reasons go to the process's own descriptors; what the code under
+        // test prints is dropped, so it cannot mix into them.
+        PrintStream reasons = new PrintStream(new FileOutputStream(FileDescriptor.err), true);
+        System.setOut(new PrintStream(OutputStream.nullOutputStream()));
+        System.setErr(new PrintStream(OutputStream.nullOutputStream()));
         for (String line : Files.readAllLines(Path.of(a[1]))) {
             String[] f = line.split("\t", -1);
             String symbol = f[0];
@@ -68,24 +73,24 @@ public class Oracle {
                 try {
                     value = h.invokeWithArguments(args);
                 } catch (ArithmeticException e) {
-                    return "exc:ArithmeticException";
+                    return withCalls(host, "exc:ArithmeticException");
                 } catch (NullPointerException e) {
-                    return "exc:NullPointerException";
+                    return withCalls(host, "exc:NullPointerException");
                 } catch (NegativeArraySizeException e) {
-                    return "exc:NegativeArraySizeException";
+                    return withCalls(host, "exc:NegativeArraySizeException");
                 } catch (ArrayIndexOutOfBoundsException e) {
-                    return "exc:ArrayIndexOutOfBoundsException";
+                    return withCalls(host, "exc:ArrayIndexOutOfBoundsException");
                 } catch (ClassCastException e) {
-                    return "exc:ClassCastException";
+                    return withCalls(host, "exc:ClassCastException");
                 } catch (StringIndexOutOfBoundsException e) {
-                    return "exc:StringIndexOutOfBoundsException";
+                    return withCalls(host, "exc:StringIndexOutOfBoundsException");
                 } catch (IllegalArgumentException e) {
                     // A subclass the code throws itself, such as NumberFormatException, keeps its name.
-                    return "exc:" + (e.getClass() == IllegalArgumentException.class
-                        ? "IllegalArgumentException" : e.getClass().getSimpleName());
+                    return withCalls(host, "exc:" + (e.getClass() == IllegalArgumentException.class
+                        ? "IllegalArgumentException" : e.getClass().getSimpleName()));
                 } catch (Exception e) {
                     // Exceptions of the JAR too; errors such as ExceptionInInitializerError skip.
-                    return "exc:" + e.getClass().getSimpleName();
+                    return withCalls(host, "exc:" + e.getClass().getSimpleName());
                 } catch (Throwable e) {
                     throw new RuntimeException(e);
                 }
@@ -98,6 +103,7 @@ public class Oracle {
                     case 'J' -> (Long) value;
                     case 'F' -> Float.floatToRawIntBits((Float) value) & 0xffffffffL;
                     case 'D' -> Double.doubleToRawLongBits((Double) value);
+                    case 'V' -> 0L;
                     default -> throw new IllegalStateException();
                 };
                 String outcome = String.format("ok:%016x", bits);
@@ -110,16 +116,22 @@ public class Oracle {
             } catch (TimeoutException e) {
                 result.cancel(true);
                 broken.add(symbol); outcome = "skip";
-                System.err.println(symbol + "\ttimeout");
+                reasons.println(symbol + "\ttimeout");
             } catch (ExecutionException e) {
                 broken.add(symbol); outcome = "skip";
-                System.err.println(symbol + "\t" + e.getCause());
-                if (System.getenv("ORACLE_TRACE") != null) e.getCause().printStackTrace();
+                reasons.println(symbol + "\t" + e.getCause());
+                if (System.getenv("ORACLE_TRACE") != null) e.getCause().printStackTrace(reasons);
             }
             out.println(symbol + "\t" + f[1] + "\t" + outcome);
         }
         out.flush();
         System.exit(0);
+    }
+
+    /** An outcome with the server calls the case made before it, as the native host prints. */
+    static String withCalls(Host host, String outcome) {
+        List<String> calls = host.calls.get();
+        return calls.isEmpty() ? outcome : outcome + ";" + String.join("|", calls);
     }
 
     /** Records each call as `name#handle(arguments)` and answers from the receiver's handle. */
