@@ -1012,3 +1012,258 @@ int64_t pumpkin_compare_string(int64_t a, int64_t b) {
     }
     return (int64_t)lx - (int64_t)ly;
 }
+
+/* java.lang.String methods over the module's strings: [id, char[]], the array
+ * [length i32, tag i32, units...]. `op` picks the method; `a` and `b` are its arguments (int
+ * arguments sign-extended); strings it makes go to the arena with the string's id and the
+ * char array's tag. Case changes outside ASCII depend on Unicode tables and the locale, so
+ * they report UNSUPPORTED (11), as does a CharSequence that is not a string. */
+
+enum { STATUS_NPE = 2, STATUS_ILLEGAL_ARGUMENT = 9, STATUS_STRING_INDEX = 8, STATUS_UNSUPPORTED = 11 };
+
+static void set_status(int64_t status, int code) { *(int32_t *)(intptr_t)status = code; }
+static int32_t length_of(int64_t s) { return *(int32_t *)(intptr_t)ptr(s)[1]; }
+static const uint16_t *units_of(int64_t s) { return (const uint16_t *)(intptr_t)(ptr(s)[1] + 8); }
+
+static int64_t allocate(int64_t arena, int64_t status, int64_t bytes) {
+    int64_t *a = ptr(arena);
+    bytes = (bytes + 7) & ~7LL;
+    if ((uint64_t)(a[0] + bytes) > (uint64_t)a[1]) {
+        set_status(status, ARENA_FULL);
+        return 0;
+    }
+    int64_t at = a[0];
+    a[0] += bytes;
+    return at;
+}
+
+/* A char[] of `count` units, or 0 with the status set. */
+static int64_t new_chars(int64_t count, int64_t status, int64_t arena, int64_t tag) {
+    int64_t array = allocate(arena, status, 8 + 2 * count);
+    if (!array) return 0;
+    *(int32_t *)(intptr_t)array = (int32_t)count;
+    *(int32_t *)(intptr_t)(array + 4) = (int32_t)tag;
+    return array;
+}
+
+/* A string of `count` units copied from `from`. */
+static int64_t new_string(const uint16_t *from, int64_t count, int64_t status, int64_t arena,
+                          int64_t id, int64_t tag) {
+    int64_t array = new_chars(count, status, arena, tag);
+    if (!array) return 0;
+    int64_t object = allocate(arena, status, 16);
+    if (!object) return 0;
+    if (count) memcpy((void *)(intptr_t)(array + 8), from, (size_t)count * 2);
+    ptr(object)[0] = id;
+    ptr(object)[1] = array;
+    return object;
+}
+
+/* Character.isWhitespace for a char. */
+static int whitespace(uint16_t c) {
+    if ((c >= 0x09 && c <= 0x0D) || (c >= 0x1C && c <= 0x20)) return 1;
+    return c == 0x1680 || (c >= 0x2000 && c <= 0x2006) || (c >= 0x2008 && c <= 0x200A) ||
+           c == 0x2028 || c == 0x2029 || c == 0x205F || c == 0x3000;
+}
+
+static int64_t index_of_char(const uint16_t *u, int32_t n, int64_t ch, int64_t from) {
+    if (from < 0) from = 0;
+    if (ch >= 0 && ch < 0x10000) {
+        for (int64_t i = from; i < n; i++)
+            if (u[i] == ch) return i;
+        return -1;
+    }
+    if (ch < 0x10000 || ch > 0x10FFFF) return -1;
+    uint16_t hi = (uint16_t)(0xD800 + ((ch - 0x10000) >> 10)), lo = (uint16_t)(0xDC00 + ((ch - 0x10000) & 0x3FF));
+    for (int64_t i = from; i + 1 < n; i++)
+        if (u[i] == hi && u[i + 1] == lo) return i;
+    return -1;
+}
+
+static int64_t last_index_of_char(const uint16_t *u, int32_t n, int64_t ch, int64_t from) {
+    if (from >= n) from = n - 1;
+    if (ch >= 0 && ch < 0x10000) {
+        for (int64_t i = from; i >= 0; i--)
+            if (u[i] == ch) return i;
+        return -1;
+    }
+    if (ch < 0x10000 || ch > 0x10FFFF) return -1;
+    uint16_t hi = (uint16_t)(0xD800 + ((ch - 0x10000) >> 10)), lo = (uint16_t)(0xDC00 + ((ch - 0x10000) & 0x3FF));
+    if (from >= n - 1) from = n - 2;
+    for (int64_t i = from; i >= 0; i--)
+        if (u[i] == hi && u[i + 1] == lo) return i;
+    return -1;
+}
+
+static int64_t index_of_string(const uint16_t *u, int32_t n, const uint16_t *v, int32_t m,
+                               int64_t from) {
+    if (from < 0) from = 0;
+    if (from >= n) return m == 0 ? n : -1;
+    if (m == 0) return from;
+    for (int64_t i = from; i + m <= n; i++)
+        if (!memcmp(u + i, v, (size_t)m * 2)) return i;
+    return -1;
+}
+
+static int64_t last_index_of_string(const uint16_t *u, int32_t n, const uint16_t *v, int32_t m,
+                                    int64_t from) {
+    int64_t right = (int64_t)n - m;
+    if (from > right) from = right;
+    if (from < 0) return -1;
+    for (int64_t i = from; i >= 0; i--)
+        if (!memcmp(u + i, v, (size_t)m * 2)) return i;
+    return -1;
+}
+
+static int starts_with(const uint16_t *u, int32_t n, const uint16_t *v, int32_t m, int64_t at) {
+    if (at < 0 || at > (int64_t)n - m) return 0;
+    return !memcmp(u + at, v, (size_t)m * 2);
+}
+
+int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t status,
+                          int64_t arena, int64_t id, int64_t tag) {
+    int32_t n = length_of(s);
+    const uint16_t *u = units_of(s);
+    /* Operations whose first argument is a string refuse null, as the JDK's do. */
+    int string_argument = op <= 7 || op == 18;
+    if (string_argument && !a) {
+        set_status(status, STATUS_NPE);
+        return 0;
+    }
+    if (string_argument && ptr(a)[0] != id) {
+        set_status(status, STATUS_UNSUPPORTED);
+        return 0;
+    }
+    int32_t m = string_argument ? length_of(a) : 0;
+    const uint16_t *v = string_argument ? units_of(a) : 0;
+    switch (op) {
+    case 0: return starts_with(u, n, v, m, 0);                   /* startsWith(String) */
+    case 1: return starts_with(u, n, v, m, b);                   /* startsWith(String, int) */
+    case 2: return starts_with(u, n, v, m, (int64_t)n - m);      /* endsWith */
+    case 3: return index_of_string(u, n, v, m, 0);               /* indexOf(String) */
+    case 4: return index_of_string(u, n, v, m, b);               /* indexOf(String, int) */
+    case 5: return last_index_of_string(u, n, v, m, n);          /* lastIndexOf(String) */
+    case 6: return index_of_string(u, n, v, m, 0) >= 0;          /* contains */
+    case 7: {                                                    /* compareTo */
+        int32_t k = n < m ? n : m;
+        for (int32_t i = 0; i < k; i++)
+            if (u[i] != v[i]) return (int64_t)u[i] - (int64_t)v[i];
+        return (int64_t)n - m;
+    }
+    case 8: {                                                    /* equalsIgnoreCase */
+        if (a == s) return 1;
+        if (!a) return 0;
+        if (ptr(a)[0] != id) return 0;
+        int32_t k = length_of(a);
+        const uint16_t *w = units_of(a);
+        if (k != n) return 0;
+        for (int32_t i = 0; i < n; i++) {
+            uint16_t x = u[i], y = w[i];
+            if (x == y) continue;
+            if (x >= 0x80 || y >= 0x80) {
+                set_status(status, STATUS_UNSUPPORTED);
+                return 0;
+            }
+            if (x >= 'a' && x <= 'z') x -= 32;
+            if (y >= 'a' && y <= 'z') y -= 32;
+            if (x != y) return 0;
+        }
+        return 1;
+    }
+    case 9: return index_of_char(u, n, a, 0);                    /* indexOf(int) */
+    case 10: return index_of_char(u, n, a, b);                   /* indexOf(int, int) */
+    case 11: return last_index_of_char(u, n, a, (int64_t)n - 1); /* lastIndexOf(int) */
+    case 12: {                                                   /* isBlank */
+        for (int32_t i = 0; i < n; i++)
+            if (!whitespace(u[i])) return 0;
+        return 1;
+    }
+    case 13:                                                     /* substring(int) */
+    case 14: {                                                   /* substring(int, int) */
+        int64_t end = op == 13 ? n : b;
+        if (a < 0 || a > end || end > n) {
+            set_status(status, STATUS_STRING_INDEX);
+            return 0;
+        }
+        if (a == 0 && end == n) return s;
+        return new_string(u + a, end - a, status, arena, id, tag);
+    }
+    case 15:                                                     /* trim */
+    case 16: {                                                   /* strip */
+        int32_t start = 0, end = n;
+        if (op == 15) {
+            while (start < end && u[start] <= ' ') start++;
+            while (start < end && u[end - 1] <= ' ') end--;
+        } else {
+            while (start < end && whitespace(u[start])) start++;
+            while (start < end && whitespace(u[end - 1])) end--;
+        }
+        if (start == 0 && end == n) return s;
+        return new_string(u + start, end - start, status, arena, id, tag);
+    }
+    case 17:                                                     /* toLowerCase */
+    case 19: {                                                   /* toUpperCase */
+        int changed = 0;
+        for (int32_t i = 0; i < n; i++) {
+            if (u[i] >= 0x80) {
+                set_status(status, STATUS_UNSUPPORTED);
+                return 0;
+            }
+            if (op == 17 ? (u[i] >= 'A' && u[i] <= 'Z') : (u[i] >= 'a' && u[i] <= 'z')) changed = 1;
+        }
+        if (!changed) return s;
+        int64_t made = new_string(u, n, status, arena, id, tag);
+        if (!made) return 0;
+        uint16_t *w = (uint16_t *)(intptr_t)(ptr(made)[1] + 8);
+        for (int32_t i = 0; i < n; i++) {
+            if (op == 17 && w[i] >= 'A' && w[i] <= 'Z') w[i] += 32;
+            if (op == 19 && w[i] >= 'a' && w[i] <= 'z') w[i] -= 32;
+        }
+        return made;
+    }
+    case 18: {                                                   /* concat */
+        if (m == 0) return s;
+        int64_t made = new_string(u, (int64_t)n + m, status, arena, id, tag);
+        if (!made) return 0;
+        memcpy((void *)(intptr_t)(ptr(made)[1] + 8 + 2 * (int64_t)n), v, (size_t)m * 2);
+        return made;
+    }
+    case 20: {                                                   /* replace(char, char) */
+        uint16_t from = (uint16_t)a, to = (uint16_t)b;
+        if (from == to || index_of_char(u, n, from, 0) < 0) return s;
+        int64_t made = new_string(u, n, status, arena, id, tag);
+        if (!made) return 0;
+        uint16_t *w = (uint16_t *)(intptr_t)(ptr(made)[1] + 8);
+        for (int32_t i = 0; i < n; i++)
+            if (w[i] == from) w[i] = to;
+        return made;
+    }
+    case 21: {                                                   /* repeat */
+        if (a < 0) {
+            set_status(status, STATUS_ILLEGAL_ARGUMENT);
+            return 0;
+        }
+        if (a == 1) return s;
+        int64_t total = (int64_t)n * a;
+        if (total > 0x7fffffff) {
+            set_status(status, STATUS_UNSUPPORTED);
+            return 0;
+        }
+        int64_t made = new_string(u, 0, status, arena, id, tag);
+        if (!made) return 0;
+        int64_t array = new_chars(total, status, arena, tag);
+        if (!array) return 0;
+        for (int64_t i = 0; i < a; i++)
+            memcpy((void *)(intptr_t)(array + 8 + 2 * i * n), u, (size_t)n * 2);
+        ptr(made)[1] = array;
+        return made;
+    }
+    case 22: {                                                   /* toCharArray */
+        int64_t array = new_chars(n, status, arena, tag);
+        if (array && n) memcpy((void *)(intptr_t)(array + 8), u, (size_t)n * 2);
+        return array;
+    }
+    }
+    set_status(status, STATUS_UNSUPPORTED);
+    return 0;
+}

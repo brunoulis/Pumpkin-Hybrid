@@ -3585,7 +3585,7 @@ impl Emitter<'_> {
                 }
                 Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
                     let call = strings::string_call(member).expect("llamada");
-                    self.string_call(&mut b, call, &mut stack, status, candidate.result)?;
+                    self.string_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
                 }
                 Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
                     if exceptions::throwable_call(

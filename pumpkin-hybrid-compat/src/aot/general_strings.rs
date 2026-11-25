@@ -30,7 +30,91 @@ pub(super) enum StringCall {
     CharAt,
     HashCode,
     Equals,
+    /// A method of the runtime's `pumpkin_string_op`, by its operation number.
+    Runtime(u8),
 }
+
+/// The runtime's string methods: name, descriptor, arguments and result, in operation order.
+const RUNTIME: [(&str, &str, &[Kind], Kind); 23] = [
+    (
+        "startsWith",
+        "(Ljava/lang/String;)Z",
+        &[Kind::Ref],
+        Kind::Int,
+    ),
+    (
+        "startsWith",
+        "(Ljava/lang/String;I)Z",
+        &[Kind::Ref, Kind::Int],
+        Kind::Int,
+    ),
+    ("endsWith", "(Ljava/lang/String;)Z", &[Kind::Ref], Kind::Int),
+    ("indexOf", "(Ljava/lang/String;)I", &[Kind::Ref], Kind::Int),
+    (
+        "indexOf",
+        "(Ljava/lang/String;I)I",
+        &[Kind::Ref, Kind::Int],
+        Kind::Int,
+    ),
+    (
+        "lastIndexOf",
+        "(Ljava/lang/String;)I",
+        &[Kind::Ref],
+        Kind::Int,
+    ),
+    (
+        "contains",
+        "(Ljava/lang/CharSequence;)Z",
+        &[Kind::Ref],
+        Kind::Int,
+    ),
+    (
+        "compareTo",
+        "(Ljava/lang/String;)I",
+        &[Kind::Ref],
+        Kind::Int,
+    ),
+    (
+        "equalsIgnoreCase",
+        "(Ljava/lang/String;)Z",
+        &[Kind::Ref],
+        Kind::Int,
+    ),
+    ("indexOf", "(I)I", &[Kind::Int], Kind::Int),
+    ("indexOf", "(II)I", &[Kind::Int, Kind::Int], Kind::Int),
+    ("lastIndexOf", "(I)I", &[Kind::Int], Kind::Int),
+    ("isBlank", "()Z", &[], Kind::Int),
+    (
+        "substring",
+        "(I)Ljava/lang/String;",
+        &[Kind::Int],
+        Kind::Ref,
+    ),
+    (
+        "substring",
+        "(II)Ljava/lang/String;",
+        &[Kind::Int, Kind::Int],
+        Kind::Ref,
+    ),
+    ("trim", "()Ljava/lang/String;", &[], Kind::Ref),
+    ("strip", "()Ljava/lang/String;", &[], Kind::Ref),
+    ("toLowerCase", "()Ljava/lang/String;", &[], Kind::Ref),
+    (
+        "concat",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        &[Kind::Ref],
+        Kind::Ref,
+    ),
+    ("toUpperCase", "()Ljava/lang/String;", &[], Kind::Ref),
+    (
+        "replace",
+        "(CC)Ljava/lang/String;",
+        &[Kind::Int, Kind::Int],
+        Kind::Ref,
+    ),
+    ("repeat", "(I)Ljava/lang/String;", &[Kind::Int], Kind::Ref),
+    ("toCharArray", "()[C", &[], Kind::Ref),
+];
 
 impl StringCall {
     /// Arguments after the receiver, and the result.
@@ -39,6 +123,7 @@ impl StringCall {
             Self::Length | Self::IsEmpty | Self::HashCode => (&[], Kind::Int),
             Self::CharAt => (&[Kind::Int], Kind::Int),
             Self::Equals => (&[Kind::Ref], Kind::Int),
+            Self::Runtime(op) => (RUNTIME[op as usize].2, RUNTIME[op as usize].3),
         }
     }
 }
@@ -57,7 +142,12 @@ pub(super) fn string_call(member: &MemberRef<'_>) -> Option<StringCall> {
             ("charAt", "(I)C") => StringCall::CharAt,
             ("hashCode", "()I") => StringCall::HashCode,
             ("equals", "(Ljava/lang/Object;)Z") => StringCall::Equals,
-            _ => return None,
+            (name, descriptor) => StringCall::Runtime(
+                RUNTIME
+                    .iter()
+                    .position(|entry| entry.0 == name && entry.1 == descriptor)?
+                    as u8,
+            ),
         },
     )
 }
@@ -569,8 +659,12 @@ impl Emitter<'_> {
         call: StringCall,
         stack: &mut Vec<Value>,
         status: Value,
+        arena: Value,
         result: Kind,
     ) -> Result<()> {
+        if let StringCall::Runtime(op) = call {
+            return self.runtime_string_call(b, op, stack, status, arena, result);
+        }
         let argument = match call {
             StringCall::CharAt | StringCall::Equals => Some(stack.pop().ok_or("pila vacía")?),
             _ => None,
@@ -617,8 +711,61 @@ impl Emitter<'_> {
                 let call = b.ins().call(equals, &[this, argument.expect("otro")]);
                 b.inst_results(call)[0]
             }
+            StringCall::Runtime(_) => unreachable!("lowered above"),
         };
         stack.push(value);
+        Ok(())
+    }
+
+    /// `pumpkin_string_op(op, this, a, b, status, arena, string id, char[] tag)`.
+    fn runtime_string_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        op: u8,
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let (parameters, returned) = StringCall::Runtime(op).signature();
+        let arguments = stack.split_off(stack.len() - parameters.len());
+        let this = stack.pop().ok_or("pila vacía")?;
+        super::null_check(b, status, result, this);
+        let mut signature = self.module.make_signature();
+        signature
+            .params
+            .extend((0..8).map(|_| cranelift_codegen::ir::AbiParam::new(types::I64)));
+        signature
+            .returns
+            .push(cranelift_codegen::ir::AbiParam::new(types::I64));
+        let routine = self.module.declare_function(
+            "pumpkin_string_op",
+            cranelift_module::Linkage::Import,
+            &signature,
+        )?;
+        let routine = self.module.declare_func_in_func(routine, b.func);
+        let mut words = vec![b.ins().iconst(types::I64, i64::from(op)), this];
+        for (&kind, &value) in parameters.iter().zip(&arguments) {
+            words.push(if kind == Kind::Int {
+                b.ins().sextend(types::I64, value)
+            } else {
+                value
+            });
+        }
+        while words.len() < 4 {
+            words.push(b.ins().iconst(types::I64, 0));
+        }
+        let id = b.ins().iconst(types::I64, self.string_id);
+        let tag = b.ins().iconst(types::I64, i64::from(super::char_tag()));
+        words.extend([status, arena, id, tag]);
+        let call = b.ins().call(routine, &words);
+        let word = b.inst_results(call)[0];
+        super::propagate(b, status, result);
+        stack.push(if returned == Kind::Int {
+            b.ins().ireduce(types::I32, word)
+        } else {
+            word
+        });
         Ok(())
     }
 
