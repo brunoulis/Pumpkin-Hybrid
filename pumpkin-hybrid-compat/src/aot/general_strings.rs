@@ -615,7 +615,7 @@ impl Emitter<'_> {
     }
 
     /// The interned literal: the object at 0 and its `char[]` at 16.
-    fn literal_data(&mut self, text: &[u16]) -> Result<DataId> {
+    pub(super) fn literal_data(&mut self, text: &[u16]) -> Result<DataId> {
         if let Some(&data) = self.strings.get(text) {
             return Ok(data);
         }

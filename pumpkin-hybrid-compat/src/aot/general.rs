@@ -961,6 +961,17 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             plain.supers.insert(name, "java/lang/Number".to_owned());
         }
     }
+    // `java.lang.Class`: the module's class objects, which nothing creates at run time.
+    plain
+        .ids
+        .insert(objects::CLASS.to_owned(), plain.ids.len() as i64 + 1);
+    plain.classes.insert(
+        objects::CLASS.to_owned(),
+        Layout {
+            size: objects::CLASS_BYTES,
+            fields: HashMap::new(),
+        },
+    );
     // `java.util.Random`: primitive fields only, so a static field may keep one.
     plain
         .ids
@@ -1347,6 +1358,11 @@ fn step(
         Opcode::Lconst0 | Opcode::Lconst1 => stack.push(Long),
         Opcode::Fconst0 | Opcode::Fconst1 | Opcode::Fconst2 => stack.push(Float),
         Opcode::Dconst0 | Opcode::Dconst1 => stack.push(Double),
+        Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name))
+            if objects::class_literal(name, context.plain) =>
+        {
+            stack.push(Ref);
+        }
         Opcode::Ldc(Loadable::LiteralConstant(literal))
         | Opcode::LdcW(Loadable::LiteralConstant(literal))
         | Opcode::Ldc2W(Loadable::LiteralConstant(literal)) => stack.push(match literal {
@@ -1693,6 +1709,12 @@ fn step(
             stack.push(returned);
         }
         Opcode::Getstatic(member) if boxes::constant(member).is_some() => stack.push(Ref),
+        Opcode::Invokevirtual(member) | Opcode::Invokeinterface(member, _)
+            if objects::class_call(member).is_some() =>
+        {
+            pop(stack, Ref)?;
+            stack.push(Ref);
+        }
         Opcode::Invokevirtual(member) | Opcode::Invokespecial(member)
             if library::random_call(member).is_some() =>
         {
@@ -2401,6 +2423,7 @@ struct Emitter<'m> {
     other_list_ids: [i64; 4],
     map_helpers: Option<maps::MapHelpers>,
     host: Option<host::HostData>,
+    class_helpers: Option<objects::ClassHelpers>,
     map_ids: maps::MapIds,
     object_helpers: Option<objects::ObjectHelpers>,
     search: Option<collections::Search>,
@@ -3027,6 +3050,12 @@ impl Emitter<'_> {
                 Opcode::Fconst2 => stack.push(b.ins().f32const(2.0)),
                 Opcode::Dconst0 => stack.push(b.ins().f64const(0.0)),
                 Opcode::Dconst1 => stack.push(b.ins().f64const(1.0)),
+                Opcode::Ldc(Loadable::ClassInfo(name))
+                | Opcode::LdcW(Loadable::ClassInfo(name)) => {
+                    let id = plain.ids[name.as_ref()];
+                    let value = self.class_literal(&mut b, id)?;
+                    stack.push(value);
+                }
                 Opcode::Ldc(Loadable::LiteralConstant(literal))
                 | Opcode::LdcW(Loadable::LiteralConstant(literal))
                 | Opcode::Ldc2W(Loadable::LiteralConstant(literal)) => stack.push(match literal {
@@ -3610,6 +3639,12 @@ impl Emitter<'_> {
                 Opcode::Getstatic(member) if boxes::constant(member).is_some() => {
                     let value = boxes::constant(member).expect("constante");
                     stack.push(self.boolean_box(&mut b, value)?);
+                }
+                Opcode::Invokevirtual(member) | Opcode::Invokeinterface(member, _)
+                    if objects::class_call(member).is_some() =>
+                {
+                    let call = objects::class_call(member).expect("llamada");
+                    self.class_call(&mut b, call, &mut stack, status, candidate.result)?;
                 }
                 Opcode::Invokevirtual(member) | Opcode::Invokespecial(member)
                     if library::random_call(member).is_some() =>
@@ -4247,6 +4282,7 @@ pub fn compile_classes(
         other_list_ids: [0; 4],
         map_helpers: None,
         host: None,
+        class_helpers: None,
         map_ids: maps::MapIds::default(),
         object_helpers: None,
         search: None,
@@ -4274,6 +4310,28 @@ pub fn compile_classes(
     emitter.string_id = plain.ids[strings::STRING];
     emitter.iterator_id = plain.ids[collections::ITERATOR];
     emitter.other_list_ids = collections::OTHER_LISTS.map(|list| plain.ids[list]);
+    // `getSimpleName` of nested classes, as `InnerClasses` names them; "" when anonymous.
+    let simple: HashMap<String, String> = parsed
+        .iter()
+        .filter_map(|class| {
+            class
+                .attributes
+                .iter()
+                .find_map(|attribute| match &attribute.data {
+                    cafebabe::attributes::AttributeData::InnerClasses(entries) => entries
+                        .iter()
+                        .find(|entry| *entry.inner_class_info == *class.this_class)
+                        .map(|entry| {
+                            (
+                                class.this_class.to_string(),
+                                entry.inner_name.as_deref().unwrap_or("").to_owned(),
+                            )
+                        }),
+                    _ => None,
+                })
+        })
+        .collect();
+    emitter.class_helpers = Some(emitter.class_helpers(&plain, &simple)?);
     emitter.host = Some(emitter.host_data(
         plain.host_slots.len(),
         plain.ids[strings::STRING],

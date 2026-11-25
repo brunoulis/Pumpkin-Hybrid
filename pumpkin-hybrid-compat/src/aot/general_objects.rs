@@ -970,3 +970,241 @@ impl Emitter<'_> {
         Ok(())
     }
 }
+
+/// `java.lang.Class`: one object per class in module data, `[Class id, class id]`, so
+/// `getClass()` and `Foo.class` give the same object and `==` holds as in Java.
+pub(super) const CLASS: &str = "java/lang/Class";
+pub(super) const CLASS_BYTES: i32 = 16;
+/// Objects that stand for several JDK classes (a node is a `HashMap` or a `TreeMap` entry, a
+/// view a key or entry set, an iterator a list's or a map's), or for none: no `Class`.
+const SHARED: [&str; 5] = [
+    super::maps::NODE,
+    super::maps::SET_VIEW,
+    super::maps::VALUES_VIEW,
+    super::collections::ITERATOR,
+    super::host::FOREIGN,
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClassCall {
+    Of,
+    Name,
+    SimpleName,
+}
+
+pub(super) fn class_call(member: &MemberRef<'_>) -> Option<ClassCall> {
+    match (
+        member.class_name.as_ref(),
+        member.name_and_type.name.as_ref(),
+        member.name_and_type.descriptor.as_ref(),
+    ) {
+        (_, "getClass", "()Ljava/lang/Class;") => Some(ClassCall::Of),
+        (CLASS, "getName", "()Ljava/lang/String;") => Some(ClassCall::Name),
+        (CLASS, "getSimpleName", "()Ljava/lang/String;") => Some(ClassCall::SimpleName),
+        _ => None,
+    }
+}
+
+/// Whether `Foo.class` has an object here.
+pub(super) fn class_literal(name: &str, plain: &Plain) -> bool {
+    plain.ids.contains_key(name) && !SHARED.contains(&name)
+}
+
+/// The class table, `getClass(object, status)` and `name(class, simple, status)`.
+pub(super) struct ClassHelpers {
+    pub(super) table: cranelift_module::DataId,
+    get_class: FuncId,
+    name: FuncId,
+}
+
+impl Emitter<'_> {
+    /// `simple` holds `getSimpleName` of the JAR's nested classes, from `InnerClasses`.
+    pub(super) fn class_helpers(
+        &mut self,
+        plain: &Plain,
+        simple: &HashMap<String, String>,
+    ) -> Result<ClassHelpers> {
+        let count = plain.ids.values().copied().max().unwrap_or(0) + 1;
+        let class_id = plain.ids[CLASS];
+        let table = self.module.declare_anonymous_data(false, false)?;
+        let mut bytes = Vec::with_capacity(16 * count as usize);
+        for id in 0..count {
+            bytes.extend(class_id.to_le_bytes());
+            bytes.extend(id.to_le_bytes());
+        }
+        let mut description = cranelift_module::DataDescription::new();
+        description.define(bytes.into_boxed_slice());
+        self.module.define_data(table, &description)?;
+        let shared: Vec<i64> = SHARED.iter().map(|name| plain.ids[*name]).collect();
+        // Names of the classes the JVM names the same way: not lambdas, which are hidden.
+        let mut names = Vec::new();
+        for (name, &id) in &plain.ids {
+            if SHARED.contains(&name.as_str()) || name.contains("$$Lambda$") {
+                continue;
+            }
+            let full: Vec<u16> = name.replace('/', ".").encode_utf16().collect();
+            let short = simple.get(name).cloned().unwrap_or_else(|| {
+                let tail = name.rsplit('/').next().unwrap_or(name);
+                if name.starts_with("java/") {
+                    tail.rsplit('$').next().unwrap_or(tail).to_owned()
+                } else {
+                    tail.to_owned()
+                }
+            });
+            let short: Vec<u16> = short.encode_utf16().collect();
+            names.push((id, self.literal_data(&full)?, self.literal_data(&short)?));
+        }
+        let pointer = types::I64;
+        let get_class = {
+            let mut context = self.module.make_context();
+            context
+                .func
+                .signature
+                .params
+                .extend([AbiParam::new(pointer), AbiParam::new(pointer)]);
+            context.func.signature.returns.push(AbiParam::new(pointer));
+            let id = self
+                .module
+                .declare_anonymous_function(&context.func.signature)?;
+            context.func.name = UserFuncName::user(0, id.as_u32());
+            let table = self.module.declare_data_in_func(table, &mut context.func);
+            let config = self.module.target_config();
+            let mut frontend = FunctionBuilderContext::new();
+            let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let (object, status) = (b.block_params(entry)[0], b.block_params(entry)[1]);
+            let class = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
+            // An array's header is its length and tag, which no class id reaches.
+            let low = b.ins().icmp_imm_s(IntCC::SignedLessThan, class, 1);
+            let high = b
+                .ins()
+                .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, class, count);
+            let mut bad = b.ins().bor(low, high);
+            for &other in &shared {
+                let same = b.ins().icmp_imm_s(IntCC::Equal, class, other);
+                bad = b.ins().bor(bad, same);
+            }
+            let refuse = b.create_block();
+            let known = b.create_block();
+            b.ins().brif(bad, refuse, &[], known, &[]);
+            b.switch_to_block(refuse);
+            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            b.ins().store(MemFlagsData::new(), code, status, 0);
+            let zero = b.ins().iconst(types::I64, 0);
+            b.ins().return_(&[zero]);
+            b.switch_to_block(known);
+            let base = b.ins().symbol_value(types::I64, table);
+            let offset = b.ins().imul_imm_s(class, i64::from(CLASS_BYTES));
+            let address = b.ins().iadd(base, offset);
+            b.ins().return_(&[address]);
+            b.seal_all_blocks();
+            b.finalize(config);
+            self.module.define_function(id, &mut context)?;
+            id
+        };
+        let name = {
+            let mut context = self.module.make_context();
+            context
+                .func
+                .signature
+                .params
+                .extend((0..3).map(|_| AbiParam::new(pointer)));
+            context.func.signature.returns.push(AbiParam::new(pointer));
+            let id = self
+                .module
+                .declare_anonymous_function(&context.func.signature)?;
+            context.func.name = UserFuncName::user(0, id.as_u32());
+            let globals: Vec<_> = names
+                .iter()
+                .map(|&(class, full, short)| {
+                    (
+                        class,
+                        self.module.declare_data_in_func(full, &mut context.func),
+                        self.module.declare_data_in_func(short, &mut context.func),
+                    )
+                })
+                .collect();
+            let config = self.module.target_config();
+            let mut frontend = FunctionBuilderContext::new();
+            let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let params = b.block_params(entry).to_vec();
+            let (class_object, simple, status) = (params[0], params[1], params[2]);
+            let class = b
+                .ins()
+                .load(types::I64, MemFlagsData::new(), class_object, 8);
+            let mut switch = cranelift_frontend::Switch::new();
+            let fallback = b.create_block();
+            let blocks: Vec<_> = globals
+                .iter()
+                .map(|&(class, full, short)| {
+                    let block = b.create_block();
+                    switch.set_entry(class as u128, block);
+                    (block, full, short)
+                })
+                .collect();
+            switch.emit(&mut b, class, fallback);
+            for (block, full, short) in blocks {
+                b.switch_to_block(block);
+                let full = b.ins().symbol_value(types::I64, full);
+                let short = b.ins().symbol_value(types::I64, short);
+                let chosen = b.ins().select(simple, short, full);
+                b.ins().return_(&[chosen]);
+            }
+            b.switch_to_block(fallback);
+            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            b.ins().store(MemFlagsData::new(), code, status, 0);
+            let zero = b.ins().iconst(types::I64, 0);
+            b.ins().return_(&[zero]);
+            b.seal_all_blocks();
+            b.finalize(config);
+            self.module.define_function(id, &mut context)?;
+            id
+        };
+        Ok(ClassHelpers {
+            table,
+            get_class,
+            name,
+        })
+    }
+
+    pub(super) fn class_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: ClassCall,
+        stack: &mut Vec<Value>,
+        status: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let this = stack.pop().ok_or("pila vacía")?;
+        super::null_check(b, status, result, this);
+        let helpers = self.class_helpers.as_ref().ok_or("clases")?;
+        let (get_class, name) = (helpers.get_class, helpers.name);
+        let found = if call == ClassCall::Of {
+            let get_class = self.module.declare_func_in_func(get_class, b.func);
+            b.ins().call(get_class, &[this, status])
+        } else {
+            let name = self.module.declare_func_in_func(name, b.func);
+            let simple = b
+                .ins()
+                .iconst(types::I64, i64::from(call == ClassCall::SimpleName));
+            b.ins().call(name, &[this, simple, status])
+        };
+        let value = b.inst_results(found)[0];
+        super::propagate(b, status, result);
+        stack.push(value);
+        Ok(())
+    }
+
+    /// `ldc Foo.class`.
+    pub(super) fn class_literal(&mut self, b: &mut FunctionBuilder<'_>, id: i64) -> Result<Value> {
+        let table = self.class_helpers.as_ref().ok_or("clases")?.table;
+        let table = self.module.declare_data_in_func(table, b.func);
+        let base = b.ins().symbol_value(types::I64, table);
+        Ok(b.ins().iadd_imm_s(base, id * i64::from(CLASS_BYTES)))
+    }
+}
