@@ -28,6 +28,17 @@ pub(super) const JVM_MESSAGE: i64 = 1;
 /// The JDK exceptions the frontend creates and catches, with their superclasses.
 pub(super) const THROWABLES: &[(&str, Option<&str>)] = &[
     ("java/lang/Throwable", None),
+    ("java/lang/Error", Some("java/lang/Throwable")),
+    ("java/lang/LinkageError", Some("java/lang/Error")),
+    (
+        "java/lang/IncompatibleClassChangeError",
+        Some("java/lang/LinkageError"),
+    ),
+    // What javac's `$SwitchMap$` tables catch for a constant a newer enum removed.
+    (
+        "java/lang/NoSuchFieldError",
+        Some("java/lang/IncompatibleClassChangeError"),
+    ),
     ("java/lang/Exception", Some("java/lang/Throwable")),
     ("java/lang/RuntimeException", Some("java/lang/Exception")),
     (
@@ -40,6 +51,11 @@ pub(super) const THROWABLES: &[(&str, Option<&str>)] = &[
     ),
     (
         "java/lang/IllegalStateException",
+        Some("java/lang/RuntimeException"),
+    ),
+    // An exhaustive `switch` that meets a value no case covers.
+    (
+        "java/lang/MatchException",
         Some("java/lang/RuntimeException"),
     ),
     (

@@ -626,7 +626,11 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
                     .iter()
                     .filter(|field| !field.access_flags.contains(FieldAccessFlags::STATIC))
                     .all(|field| match &field.descriptor.field_type {
-                        FieldType::Object(other) => current.contains(&other.to_string()),
+                        // Strings are immutable, so a field may keep one.
+                        FieldType::Object(other) => {
+                            current.contains(&other.to_string())
+                                || other.to_string() == strings::STRING
+                        }
                         _ => true,
                     })
         });
@@ -1803,6 +1807,10 @@ fn step(
             pop(stack, Ref)?;
             stack.push(Int);
         }
+        Opcode::Invokevirtual(member) if array_clone(member).is_some() => {
+            pop(stack, Ref)?;
+            stack.push(Ref);
+        }
         Opcode::Iaload
         | Opcode::Baload
         | Opcode::Caload
@@ -1927,6 +1935,38 @@ fn step(
         other => return Err(opcode_name(other)),
     }
     Ok(())
+}
+
+/// `clone()` of an array: the element its copy moves.
+fn array_clone(member: &MemberRef<'_>) -> Option<Element> {
+    let element = member.class_name.strip_prefix('[')?;
+    if member.name_and_type.name != "clone"
+        || member.name_and_type.descriptor != "()Ljava/lang/Object;"
+    {
+        return None;
+    }
+    Some(match element.as_bytes().first()? {
+        b'Z' => Element::Boolean,
+        b'B' => Element::Byte,
+        b'C' => Element::Char,
+        b'S' => Element::Short,
+        b'I' => Element::Int,
+        b'J' => Element::Long,
+        b'F' => Element::Float,
+        b'D' => Element::Double,
+        _ => Element::Ref,
+    })
+}
+
+/// `checkcast` to the array type a `clone()` just returned, as `values()` of an enum does.
+fn casts_clone(previous: &Opcode<'_>, opcode: &Opcode<'_>) -> bool {
+    use cafebabe::constant_pool::ObjectArrayType;
+    let (Opcode::Invokevirtual(member), Opcode::Checkcast(ObjectArrayType::ArrayType(target))) =
+        (previous, opcode)
+    else {
+        return false;
+    };
+    array_clone(member).is_some() && member.class_name == target.to_string()
 }
 
 /// `anewarray` of a plain class, or of arrays of primitives or plain classes.
@@ -2064,14 +2104,18 @@ fn entry_stacks(
         let mut index = start;
         loop {
             let opcode = &code[index].1;
-            step(
-                opcode,
-                &mut stack,
-                class,
-                candidate.method.name == "<clinit>",
-                context,
-                candidate.result,
-            )?;
+            if index != start && casts_clone(&code[index - 1].1, opcode) {
+                // The clone's own type: the cast cannot fail.
+            } else {
+                step(
+                    opcode,
+                    &mut stack,
+                    class,
+                    candidate.method.name == "<clinit>",
+                    context,
+                    candidate.result,
+                )?;
+            }
             if stack.len() > 64 {
                 return Err("pila demasiado profunda".to_owned());
             }
@@ -3594,6 +3638,41 @@ impl Emitter<'_> {
                     null_check(&mut b, status, candidate.result, array);
                     stack.push(b.ins().load(types::I32, MemFlagsData::new(), array, 0));
                 }
+                // A word-by-word copy in the call's arena: arrays are allocated in whole words.
+                Opcode::Invokevirtual(member) if array_clone(member).is_some() => {
+                    let element = array_clone(member).ok_or("clon")?;
+                    let array = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, array);
+                    let count = b.ins().load(types::I32, MemFlagsData::new(), array, 0);
+                    let wide = b.ins().sextend(types::I64, count);
+                    let bytes = b.ins().imul_imm_s(wide, element.size());
+                    let total = b.ins().iadd_imm_s(bytes, i64::from(ARRAY_HEADER));
+                    let copy = allocate(&mut b, arena, status, candidate.result, total);
+                    let rounded = b.ins().iadd_imm_s(total, 7);
+                    let words = b.ins().ushr_imm_u(rounded, 3);
+                    let head = b.create_block();
+                    b.append_block_param(head, types::I64);
+                    let body = b.create_block();
+                    let exit = b.create_block();
+                    let zero = b.ins().iconst(types::I64, 0);
+                    b.ins().jump(head, &[zero.into()]);
+                    b.switch_to_block(head);
+                    let at = b.block_params(head)[0];
+                    let more = b.ins().icmp(IntCC::UnsignedLessThan, at, words);
+                    b.ins().brif(more, body, &[], exit, &[]);
+                    b.switch_to_block(body);
+                    let offset = b.ins().ishl_imm_u(at, 3);
+                    let from = b.ins().iadd(array, offset);
+                    let to = b.ins().iadd(copy, offset);
+                    let word = b.ins().load(types::I64, MemFlagsData::new(), from, 0);
+                    b.ins().store(MemFlagsData::new(), word, to, 0);
+                    let next = b.ins().iadd_imm_s(at, 1);
+                    b.ins().jump(head, &[next.into()]);
+                    b.switch_to_block(exit);
+                    stack.push(copy);
+                }
+                // Only after the `clone()` of the same type, which the checker allows.
+                Opcode::Checkcast(cafebabe::constant_pool::ObjectArrayType::ArrayType(_)) => {}
                 Opcode::Iaload
                 | Opcode::Baload
                 | Opcode::Caload
@@ -4355,6 +4434,8 @@ pub fn char_tag() -> i32 {
 
 /// The C routines the generated code imports, compiled into every general module.
 const RUNTIME: &str = include_str!("general_runtime.c");
+/// `jdk/java/lang/Enum.java`, compiled.
+const ENUM_CLASS: &[u8] = include_bytes!("jdk/Enum.class");
 /// HotSpot's x86_64 `Math` stubs, made by `benchmarks/general_aot/hotspot/translate.py`.
 const LIBM: &str = include_str!("general_libm.S");
 
@@ -4485,6 +4566,8 @@ pub fn compile_classes(
     let mut rejected = BTreeMap::new();
     let mut exports = Vec::new();
     let mut parsed = Vec::new();
+    // `java.lang.Enum` as the frontend models it, behind every enum of the JAR.
+    parsed.push(cafebabe::parse_class(ENUM_CLASS)?);
     for bytes in classes {
         match cafebabe::parse_class(bytes) {
             Ok(class) => parsed.push(class),
@@ -4811,6 +4894,9 @@ mod tests {
                 .any(|export| export.name == "stored")
         );
         assert_eq!(call("holder", &[1]).0, 11, "UNSUPPORTED");
+        // Enums over the frontend's `java.lang.Enum`: `values()` copies, `ordinal()` switches.
+        assert_eq!(call("switched", &[1]), (0, 11));
+        assert_eq!(call("valuesCopy", &[0]), (0, 13));
         assert_eq!(call("npe", &[4]), (0, 5));
         assert_eq!(call("npe", &[3]).0, 2, "NullPointerException");
         assert_eq!(call("same", &[2]), (0, 1));
