@@ -71,6 +71,16 @@ De los 4041 JAR del corpus local, incluidos los anidados, 1511 traen Mixins:
 
 La primera entrega cubre `@Inject` en `HEAD`, `RETURN` y `TAIL` con `CallbackInfo` y `CallbackInfoReturnable`, `@Shadow`, `@Unique`, `@Accessor` e `@Invoker`. El tejido se hace en el frontend, sobre el bytecode ya leído y antes del tipado. Después vienen `@Redirect` y `@WrapOperation` sobre `INVOKE`, y los `@Modify*`.
 
+### Estado de la fila 9 (25-11-2026)
+
+| Criterio | Estado |
+| --- | --- |
+| 1. Semántica | Cumplido: ninguna diferencia con la JVM en el fixture, Minecraft, los tres plugins y la referencia con Mixin real. |
+| 2. Cobertura | Rechazos de unos 7000 a 10. El 80 % de lo que la JVM ejecuta fuera del juego coincide (542 de 679); el objetivo es el 90 %. Casi todo lo que falta son los `bootstrap` de los datos de generación, que registran en los registros del juego, y los *datafixers*. |
+| 3. Transformaciones | Mixins tejidos, con los inyectores más usados, y comparados con Mixin real. Falta aplicarlos a Minecraft con un mod del corpus. El `accessWidener` no cambia nada en el compilador, que no impone la visibilidad. |
+| 4. Corpus | Pendiente. Un mod como First Join Message depende de Collective, que instala sus eventos con Mixins en `PlayerList`, y de Fabric API. Para que actúe en Pumpkin, las clases de Minecraft que toca (`ServerPlayer`, `PlayerList`, `Component`) tienen que pasar de bytecode compilado a contratos contra el motor, que [ARCHITECTURE.md](ARCHITECTURE.md) ya prevé. Esa capa es la parte que falta de la fila y se solapa con la fase 10.3. |
+| 5. Caché | Cumplido. |
+
 ## Fila 10: especificación
 
 La fila se cierra cuando se cumplen los cuatro criterios.
