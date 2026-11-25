@@ -34,6 +34,8 @@ mod collections;
 mod exceptions;
 #[path = "general_library.rs"]
 mod library;
+#[path = "general_maps.rs"]
+mod maps;
 #[path = "general_objects.rs"]
 mod objects;
 #[path = "general_strings.rs"]
@@ -755,8 +757,64 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
     plain.interfaces.extend(
         collections::INTERFACES
             .iter()
+            .chain(&maps::INTERFACES)
             .map(|interface| (*interface).to_owned()),
     );
+    // `HashMap`, its nodes (`Map.Entry`) and its views; all hold references.
+    for (name, size, concrete, interfaces) in [
+        (
+            maps::HASH_MAP,
+            maps::MAP_BYTES,
+            true,
+            &["java/util/Map"][..],
+        ),
+        (
+            maps::NODE,
+            maps::NODE_BYTES,
+            false,
+            &["java/util/Map$Entry"][..],
+        ),
+        (
+            maps::SET_VIEW,
+            maps::VIEW_BYTES,
+            false,
+            &[
+                "java/util/Set",
+                "java/util/Collection",
+                "java/lang/Iterable",
+            ][..],
+        ),
+        (
+            maps::VALUES_VIEW,
+            maps::VIEW_BYTES,
+            false,
+            &["java/util/Collection", "java/lang/Iterable"][..],
+        ),
+    ] {
+        plain
+            .ids
+            .insert(name.to_owned(), plain.ids.len() as i64 + 1);
+        plain.classes.insert(
+            name.to_owned(),
+            Layout {
+                size,
+                fields: HashMap::from([(
+                    "contents".to_owned(),
+                    (Kind::Ref, Narrow::None, OBJECT_HEADER),
+                )]),
+            },
+        );
+        if concrete {
+            plain.concrete.insert(name.to_owned());
+        }
+        plain.implements.insert(
+            name.to_owned(),
+            interfaces
+                .iter()
+                .map(|interface| (*interface).to_owned())
+                .collect(),
+        );
+    }
     // The boxes: immutable, built only by `valueOf`. `Number` is their abstract superclass.
     plain
         .ids
@@ -1350,6 +1408,21 @@ fn step(
         Opcode::Invokespecial(member)
         | Opcode::Invokevirtual(member)
         | Opcode::Invokeinterface(member, _)
+            if maps::map_call(member, via(opcode), context.plain).is_some() =>
+        {
+            let call = maps::map_call(member, via(opcode), context.plain).expect("llamada");
+            let (arguments, returned) = call.signature();
+            for &kind in arguments.iter().rev() {
+                pop(stack, kind)?;
+            }
+            pop(stack, Ref)?;
+            if returned != Kind::Void {
+                stack.push(returned);
+            }
+        }
+        Opcode::Invokespecial(member)
+        | Opcode::Invokevirtual(member)
+        | Opcode::Invokeinterface(member, _)
             if collections::collection_call(member, via(opcode), context.plain).is_some() =>
         {
             let call =
@@ -1839,18 +1912,17 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                                 | collections::CollectionCall::IndexOf
                                 | collections::CollectionCall::RemoveObject
                         )
-                    ) =>
+                    )
+                    || maps::map_call(member, via(opcode), plain)
+                        .is_some_and(maps::MapCall::compares)
+                    || (collections::shared(member)
+                        && collections::collection_call(member, via(opcode), plain)
+                            == Some(collections::CollectionCall::Contains)) =>
             {
-                let hash =
-                    objects::object_call(member, plain) == Some(objects::ObjectCall::HashCode);
-                objects::overrides(
-                    plain,
-                    if hash {
-                        objects::HASH_CODE
-                    } else {
-                        objects::EQUALS
-                    },
-                )
+                // Keys hash and compare: both overrides are reachable.
+                let mut reached = objects::overrides(plain, objects::EQUALS);
+                reached.extend(objects::overrides(plain, objects::HASH_CODE));
+                reached
             }
             Opcode::Invokespecial(member)
             | Opcode::Invokevirtual(member)
@@ -2007,6 +2079,8 @@ struct Emitter<'m> {
     box_ids: HashMap<boxes::BoxType, i64>,
     collection_helpers: Option<collections::CollectionHelpers>,
     iterator_id: i64,
+    map_helpers: Option<maps::MapHelpers>,
+    map_ids: maps::MapIds,
     object_helpers: Option<objects::ObjectHelpers>,
     search: Option<collections::Search>,
     helpers: Option<strings::Helpers>,
@@ -3030,6 +3104,14 @@ impl Emitter<'_> {
                 Opcode::Invokespecial(member)
                 | Opcode::Invokevirtual(member)
                 | Opcode::Invokeinterface(member, _)
+                    if maps::map_call(member, via(opcode), plain).is_some() =>
+                {
+                    let call = maps::map_call(member, via(opcode), plain).expect("llamada");
+                    self.map_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                }
+                Opcode::Invokespecial(member)
+                | Opcode::Invokevirtual(member)
+                | Opcode::Invokeinterface(member, _)
                     if collections::collection_call(member, via(opcode), plain).is_some() =>
                 {
                     let call =
@@ -3037,6 +3119,8 @@ impl Emitter<'_> {
                     self.collection_call(
                         &mut b,
                         call,
+                        matches!(opcode, Opcode::Invokeinterface(..))
+                            && collections::shared(member),
                         &mut stack,
                         status,
                         arena,
@@ -3601,6 +3685,8 @@ pub fn compile_classes(
         box_ids: HashMap::new(),
         collection_helpers: None,
         iterator_id: 0,
+        map_helpers: None,
+        map_ids: maps::MapIds::default(),
         object_helpers: None,
         search: None,
         helpers: None,
@@ -3626,6 +3712,13 @@ pub fn compile_classes(
     let plain = plain_classes(&parsed);
     emitter.string_id = plain.ids[strings::STRING];
     emitter.iterator_id = plain.ids[collections::ITERATOR];
+    emitter.map_ids = maps::MapIds {
+        node: plain.ids[maps::NODE],
+        list: plain.ids[collections::ARRAY_LIST],
+        iterator: plain.ids[collections::ITERATOR],
+        set_view: plain.ids[maps::SET_VIEW],
+        values_view: plain.ids[maps::VALUES_VIEW],
+    };
     emitter.collection_helpers = Some(emitter.collection_helpers()?);
     emitter.box_ids = boxes::BOXES
         .into_iter()
@@ -3730,6 +3823,8 @@ pub fn compile_classes(
     // `equals` and `hashCode` through `Object` call the compiled overrides.
     let object_helpers = emitter.object_helpers(&plain, &ids)?;
     emitter.search = Some(emitter.search_helper(object_helpers.equals)?);
+    emitter.map_helpers =
+        Some(emitter.map_helpers(object_helpers.equals, object_helpers.hash, emitter.map_ids)?);
     emitter.object_helpers = Some(object_helpers);
     for lambda in plain.lambdas.values() {
         if let Some(&(id, ..)) = ids.get(&lambda.method) {
@@ -3909,6 +4004,17 @@ mod tests {
         assert_eq!(call("drained", &[2]).0, 13, "NoSuchElementException");
         // `equals` through `Object`: an inherited override, identity without one.
         assert_eq!(call("objects", &[2, 3]), (0, 1 | 2 | 8 | 16));
+        // `HashMap` iterates in the JDK's order, values printed by the JVM: nine and ten
+        // colliding keys resize the table instead of making a tree; fifteen would need one.
+        assert_eq!(call("collided", &[9]), (0, 0x2ab_feb2_d399));
+        assert_eq!(call("collided", &[10]), (0, 0x52d3_d7a7_a1fe));
+        assert_eq!(call("collided", &[15]).0, 11, "tree bin");
+        assert_eq!(
+            call("mapModified", &[10]).0,
+            14,
+            "ConcurrentModificationException"
+        );
+        assert_eq!(call("mapCapacity", &[-1]).0, 9, "IllegalArgumentException");
     }
 
     #[test]

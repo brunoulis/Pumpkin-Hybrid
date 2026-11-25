@@ -153,9 +153,10 @@ impl Emitter<'_> {
         for &(class_id, target) in &targets {
             cases.push((case(&mut b, class_id), target));
         }
-        // `ArrayList` compares and hashes its elements, which this function does not do.
-        let list = plain.ids[super::collections::ARRAY_LIST];
-        cases.push((case(&mut b, list), None));
+        // Lists, maps, views and entries compare and hash their contents, which this does not do.
+        for class in std::iter::once(super::collections::ARRAY_LIST).chain(super::maps::CLASSES) {
+            cases.push((case(&mut b, plain.ids[class]), None));
+        }
         switch.emit(&mut b, class, fallback);
         b.switch_to_block(string_block);
         let value = if let Some(other) = other {

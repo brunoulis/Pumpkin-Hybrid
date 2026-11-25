@@ -1,0 +1,1095 @@
+//! `java.util.HashMap` with the JDK's table, so iteration follows the same order: the spread
+//! hash `h ^ (h >>> 16)`, a power-of-two table made at 16 (or `tableSizeFor` of the asked
+//! capacity) on the first put, resizing at three quarters, bins split in order on resize and
+//! new nodes at the end of their bin. A bin of 8 in a table under 64 resizes as the JDK does;
+//! from 64 the JDK makes it a tree, which this map reports as `UNSUPPORTED`.
+//!
+//! `keySet`, `values` and `entrySet` are live views. Their iterators walk a snapshot list but
+//! check the map's `modCount` as the JDK's do, and the entries are the map's own nodes.
+
+use super::collections::{
+    self, ELEMENTS, EXPECTED, LIST, LIST_BYTES, MAP, MAP_EXPECTED, MODS, SIZE, Via, slot,
+};
+use super::exceptions::UNSUPPORTED;
+use super::{ARRAY_HEADER, Element, Emitter, FuncId, Kind, MemberRef, Plain, Value};
+use crate::Result;
+use cranelift_codegen::ir::{
+    AbiParam, FuncRef, InstBuilder, MemFlagsData, UserFuncName, condcodes::IntCC, types,
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::Module;
+
+pub(super) const HASH_MAP: &str = "java/util/HashMap";
+pub(super) const NODE: &str = "java/util/HashMap$Node";
+/// `keySet()` and `entrySet()`, told apart by their kind.
+pub(super) const SET_VIEW: &str = "java/util/HashMap$KeySet";
+pub(super) const VALUES_VIEW: &str = "java/util/HashMap$Values";
+pub(super) const CLASSES: [&str; 4] = [HASH_MAP, NODE, SET_VIEW, VALUES_VIEW];
+pub(super) const INTERFACES: [&str; 3] = ["java/util/Map", "java/util/Set", "java/util/Map$Entry"];
+
+/// A map: `[id, table, size, modCount, threshold]`. `MODS` matches the list's offset.
+const TABLE: i32 = 8;
+const THRESHOLD: i32 = 32;
+pub(super) const MAP_BYTES: i32 = 40;
+/// A node: `[id, hash, key, value, next]`.
+const HASH: i32 = 8;
+const KEY: i32 = 16;
+const VALUE: i32 = 24;
+const NEXT: i32 = 32;
+pub(super) const NODE_BYTES: i32 = 40;
+/// A view: `[id, map, kind]`.
+const VIEW_MAP: i32 = 8;
+const VIEW_KIND: i32 = 16;
+pub(super) const VIEW_BYTES: i32 = 24;
+const KEYS: i64 = 0;
+const VALUES: i64 = 1;
+const ENTRIES: i64 = 2;
+const DEFAULT_CAPACITY: i64 = 16;
+const TREEIFY_THRESHOLD: i64 = 8;
+const MIN_TREEIFY_CAPACITY: i64 = 64;
+const MAXIMUM_CAPACITY: i64 = 1 << 30;
+const ILLEGAL_ARGUMENT: i64 = 9;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MapCall {
+    Init,
+    InitCapacity,
+    Put,
+    Get,
+    GetOrDefault,
+    ContainsKey,
+    ContainsValue,
+    Remove,
+    Size,
+    IsEmpty,
+    Clear,
+    KeySet,
+    Values,
+    EntrySet,
+    EntryKey,
+    EntryValue,
+    EntrySetValue,
+    ViewIterator,
+    ViewSize,
+    ViewIsEmpty,
+    ViewContains,
+}
+
+impl MapCall {
+    /// Arguments after the receiver, and the result.
+    pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
+        use MapCall as M;
+        match self {
+            M::Init | M::Clear => (&[], Kind::Void),
+            M::InitCapacity => (&[Kind::Int], Kind::Void),
+            M::Put | M::GetOrDefault => (&[Kind::Ref, Kind::Ref], Kind::Ref),
+            M::Get | M::Remove | M::EntrySetValue => (&[Kind::Ref], Kind::Ref),
+            M::ContainsKey | M::ContainsValue | M::ViewContains => (&[Kind::Ref], Kind::Int),
+            M::Size | M::IsEmpty | M::ViewSize | M::ViewIsEmpty => (&[], Kind::Int),
+            M::KeySet | M::Values | M::EntrySet | M::EntryKey | M::EntryValue | M::ViewIterator => {
+                (&[], Kind::Ref)
+            }
+        }
+    }
+
+    /// Whether the call hashes keys or compares them with `equals`.
+    pub(super) const fn compares(self) -> bool {
+        matches!(
+            self,
+            Self::Put
+                | Self::Get
+                | Self::GetOrDefault
+                | Self::ContainsKey
+                | Self::ContainsValue
+                | Self::Remove
+                | Self::ViewContains
+        )
+    }
+}
+
+pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Option<MapCall> {
+    use MapCall as M;
+    let class = member.class_name.as_ref();
+    let method = (
+        member.name_and_type.name.as_ref(),
+        member.name_and_type.descriptor.as_ref(),
+    );
+    let foreign = plain.implements.iter().any(|(implementor, all)| {
+        !CLASSES.contains(&implementor.as_str())
+            && !matches!(
+                implementor.as_str(),
+                collections::ARRAY_LIST | collections::ITERATOR
+            )
+            && INTERFACES
+                .iter()
+                .chain(&collections::INTERFACES)
+                .any(|interface| all.contains(*interface))
+    });
+    if foreign {
+        return None;
+    }
+    Some(match (via, class, method) {
+        (Via::Special, HASH_MAP, ("<init>", "()V")) => M::Init,
+        (Via::Special, HASH_MAP, ("<init>", "(I)V")) => M::InitCapacity,
+        (Via::Virtual, HASH_MAP, method) | (Via::Interface, "java/util/Map", method) => {
+            match method {
+                ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => M::Put,
+                ("get", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::Get,
+                ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
+                    M::GetOrDefault
+                }
+                ("containsKey", "(Ljava/lang/Object;)Z") => M::ContainsKey,
+                ("containsValue", "(Ljava/lang/Object;)Z") => M::ContainsValue,
+                ("remove", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::Remove,
+                ("size", "()I") => M::Size,
+                ("isEmpty", "()Z") => M::IsEmpty,
+                ("clear", "()V") => M::Clear,
+                ("keySet", "()Ljava/util/Set;") => M::KeySet,
+                ("values", "()Ljava/util/Collection;") => M::Values,
+                ("entrySet", "()Ljava/util/Set;") => M::EntrySet,
+                _ => return None,
+            }
+        }
+        (Via::Interface, "java/util/Map$Entry", method) => match method {
+            ("getKey", "()Ljava/lang/Object;") => M::EntryKey,
+            ("getValue", "()Ljava/lang/Object;") => M::EntryValue,
+            ("setValue", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::EntrySetValue,
+            _ => return None,
+        },
+        (Via::Interface, "java/util/Set", method) => match method {
+            ("iterator", "()Ljava/util/Iterator;") => M::ViewIterator,
+            ("size", "()I") => M::ViewSize,
+            ("isEmpty", "()Z") => M::ViewIsEmpty,
+            ("contains", "(Ljava/lang/Object;)Z") => M::ViewContains,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// The module functions of the maps.
+pub(super) struct MapHelpers {
+    spread: FuncId,
+    find: FuncId,
+    put: FuncId,
+    remove: FuncId,
+    clear: FuncId,
+    snapshot: FuncId,
+    contains_value: FuncId,
+    view_contains: FuncId,
+}
+
+/// Ids the map functions write into objects.
+#[derive(Clone, Copy, Default)]
+pub(super) struct MapIds {
+    pub(super) node: i64,
+    pub(super) list: i64,
+    pub(super) iterator: i64,
+    pub(super) set_view: i64,
+    pub(super) values_view: i64,
+}
+
+fn load(b: &mut FunctionBuilder<'_>, base: Value, offset: i32) -> Value {
+    b.ins().load(types::I64, MemFlagsData::new(), base, offset)
+}
+
+fn store(b: &mut FunctionBuilder<'_>, value: Value, base: Value, offset: i32) {
+    b.ins().store(MemFlagsData::new(), value, base, offset);
+}
+
+/// Returns 0 when a callee left the status set.
+fn leave_if_thrown(b: &mut FunctionBuilder<'_>, status: Value) {
+    let thrown = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+    let leave = b.create_block();
+    let next = b.create_block();
+    b.ins().brif(thrown, leave, &[], next, &[]);
+    b.switch_to_block(leave);
+    let zero = b.ins().iconst(types::I64, 0);
+    b.ins().return_(&[zero]);
+    b.switch_to_block(next);
+}
+
+fn capacity(b: &mut FunctionBuilder<'_>, table: Value) -> Value {
+    let length = b.ins().load(types::I32, MemFlagsData::new(), table, 0);
+    b.ins().uextend(types::I64, length)
+}
+
+/// A zeroed `Object[]` of `length` in the arena.
+fn new_array(b: &mut FunctionBuilder<'_>, length: Value, status: Value, arena: Value) -> Value {
+    let bytes = b.ins().imul_imm_s(length, 8);
+    let bytes = b.ins().iadd_imm_s(bytes, i64::from(ARRAY_HEADER));
+    let array = super::allocate(b, arena, status, Kind::Long, bytes);
+    let narrow = b.ins().ireduce(types::I32, length);
+    b.ins().store(MemFlagsData::new(), narrow, array, 0);
+    let tag = b.ins().iconst(types::I32, Element::Ref as i64 + 1);
+    b.ins().store(MemFlagsData::new(), tag, array, 4);
+    array
+}
+
+impl Emitter<'_> {
+    /// A module function of pointer-sized arguments that calls `callees`.
+    fn map_helper(
+        &mut self,
+        arguments: usize,
+        result: types::Type,
+        callees: &[FuncId],
+        body: impl FnOnce(&mut FunctionBuilder<'_>, &[Value], &[FuncRef]),
+    ) -> Result<FuncId> {
+        let mut context = self.module.make_context();
+        context
+            .func
+            .signature
+            .params
+            .extend((0..arguments).map(|_| AbiParam::new(types::I64)));
+        context.func.signature.returns.push(AbiParam::new(result));
+        let id = self
+            .module
+            .declare_anonymous_function(&context.func.signature)?;
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let callees: Vec<FuncRef> = callees
+            .iter()
+            .map(|callee| self.module.declare_func_in_func(*callee, &mut context.func))
+            .collect();
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        body(&mut b, &params, &callees);
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(id)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(super) fn map_helpers(
+        &mut self,
+        equals: FuncId,
+        hash_code: FuncId,
+        ids: MapIds,
+    ) -> Result<MapHelpers> {
+        // `HashMap.hash(key)`: `h ^ (h >>> 16)`, and 0 for null.
+        let spread = self.map_helper(3, types::I64, &[hash_code], |b, params, callees| {
+            let (key, status, arena) = (params[0], params[1], params[2]);
+            let present = b.create_block();
+            let zero = b.ins().iconst(types::I64, 0);
+            let null = b.create_block();
+            b.ins().brif(key, present, &[], null, &[]);
+            b.switch_to_block(null);
+            b.ins().return_(&[zero]);
+            b.switch_to_block(present);
+            let found = b.ins().call(callees[0], &[key, status, arena]);
+            let hash = b.inst_results(found)[0];
+            leave_if_thrown(b, status);
+            let high = b.ins().ushr_imm_s(hash, 16);
+            let mixed = b.ins().bxor(hash, high);
+            let wide = b.ins().sextend(types::I64, mixed);
+            b.ins().return_(&[wide]);
+        })?;
+        // `node.hash == hash && (node.key == key || key != null && key.equals(node.key))`.
+        let same = self.map_helper(5, types::I64, &[equals], |b, params, callees| {
+            let (node, key, hash, status, arena) =
+                (params[0], params[1], params[2], params[3], params[4]);
+            let yes = b.create_block();
+            let no = b.create_block();
+            let keys = b.create_block();
+            let compare = b.create_block();
+            let own = load(b, node, HASH);
+            let same_hash = b.ins().icmp(IntCC::Equal, own, hash);
+            b.ins().brif(same_hash, keys, &[], no, &[]);
+            b.switch_to_block(keys);
+            let other = load(b, node, KEY);
+            let same_key = b.ins().icmp(IntCC::Equal, other, key);
+            let present = b.create_block();
+            b.ins().brif(same_key, yes, &[], present, &[]);
+            b.switch_to_block(present);
+            b.ins().brif(key, compare, &[], no, &[]);
+            b.switch_to_block(compare);
+            let found = b.ins().call(callees[0], &[key, other, status, arena]);
+            let equal = b.inst_results(found)[0];
+            let equal = b.ins().uextend(types::I64, equal);
+            b.ins().return_(&[equal]);
+            b.switch_to_block(yes);
+            let one = b.ins().iconst(types::I64, 1);
+            b.ins().return_(&[one]);
+            b.switch_to_block(no);
+            let zero = b.ins().iconst(types::I64, 0);
+            b.ins().return_(&[zero]);
+        })?;
+        // The node of `key` with its spread `hash`, or 0.
+        let find = self.map_helper(5, types::I64, &[same], |b, params, callees| {
+            let (map, key, hash, status, arena) =
+                (params[0], params[1], params[2], params[3], params[4]);
+            let zero = b.ins().iconst(types::I64, 0);
+            let table = load(b, map, TABLE);
+            let have = b.create_block();
+            let none = b.create_block();
+            b.ins().brif(table, have, &[], none, &[]);
+            b.switch_to_block(have);
+            let n = capacity(b, table);
+            let mask = b.ins().iadd_imm_s(n, -1);
+            let index = b.ins().band(mask, hash);
+            let at = slot(b, table, index);
+            let first = load(b, at, 0);
+            let head = b.create_block();
+            let node = b.append_block_param(head, types::I64);
+            let check = b.create_block();
+            let found = b.create_block();
+            b.ins().jump(head, &[first.into()]);
+            b.switch_to_block(head);
+            b.ins().brif(node, check, &[], none, &[]);
+            b.switch_to_block(check);
+            let result = b.ins().call(callees[0], &[node, key, hash, status, arena]);
+            let matched = b.inst_results(result)[0];
+            leave_if_thrown(b, status);
+            let next = load(b, node, NEXT);
+            b.ins().brif(matched, found, &[], head, &[next.into()]);
+            b.switch_to_block(found);
+            b.ins().return_(&[node]);
+            b.switch_to_block(none);
+            b.ins().return_(&[zero]);
+        })?;
+        // `HashMap.resize()`: the first table, or twice the capacity with each bin split in
+        // order between its index and index + old capacity.
+        let resize = self.map_helper(3, types::I64, &[], |b, params, _| {
+            let (map, status, arena) = (params[0], params[1], params[2]);
+            let old = load(b, map, TABLE);
+            let measured = b.create_block();
+            let old_capacity = b.append_block_param(measured, types::I64);
+            let zero = b.ins().iconst(types::I64, 0);
+            let present = b.create_block();
+            b.ins().brif(old, present, &[], measured, &[zero.into()]);
+            b.switch_to_block(present);
+            let length = capacity(b, old);
+            b.ins().jump(measured, &[length.into()]);
+            b.switch_to_block(measured);
+            let old_threshold = load(b, map, THRESHOLD);
+            let had_table = b
+                .ins()
+                .icmp_imm_s(IntCC::SignedGreaterThan, old_capacity, 0);
+            let had_threshold = b
+                .ins()
+                .icmp_imm_s(IntCC::SignedGreaterThan, old_threshold, 0);
+            let doubled = b.ins().ishl_imm_s(old_capacity, 1);
+            let large = b.ins().icmp_imm_s(
+                IntCC::SignedGreaterThanOrEqual,
+                old_capacity,
+                DEFAULT_CAPACITY,
+            );
+            let twice = b.ins().ishl_imm_s(old_threshold, 1);
+            let grown_threshold = b.ins().select(large, twice, zero);
+            let default_capacity = b.ins().iconst(types::I64, DEFAULT_CAPACITY);
+            let default_threshold = b.ins().iconst(types::I64, DEFAULT_CAPACITY * 3 / 4);
+            let fresh_capacity = b
+                .ins()
+                .select(had_threshold, old_threshold, default_capacity);
+            let fresh_threshold = b.ins().select(had_threshold, zero, default_threshold);
+            let new_capacity = b.ins().select(had_table, doubled, fresh_capacity);
+            let threshold = b.ins().select(had_table, grown_threshold, fresh_threshold);
+            // `(int) (capacity * 0.75f)`, exact for powers of two.
+            let three = b.ins().imul_imm_s(new_capacity, 3);
+            let quarters = b.ins().sshr_imm_s(three, 2);
+            let unset = b.ins().icmp_imm_s(IntCC::Equal, threshold, 0);
+            let threshold = b.ins().select(unset, quarters, threshold);
+            store(b, threshold, map, THRESHOLD);
+            let table = new_array(b, new_capacity, status, arena);
+            store(b, table, map, TABLE);
+            let split = b.create_block();
+            let done = b.create_block();
+            b.ins().brif(old, split, &[], done, &[]);
+            b.switch_to_block(split);
+            let bins = b.create_block();
+            let j = b.append_block_param(bins, types::I64);
+            let bin = b.create_block();
+            b.ins().jump(bins, &[zero.into()]);
+            b.switch_to_block(bins);
+            let more = b.ins().icmp(IntCC::SignedLessThan, j, old_capacity);
+            b.ins().brif(more, bin, &[], done, &[]);
+            b.switch_to_block(bin);
+            let at = slot(b, old, j);
+            let first = load(b, at, 0);
+            let walk = b.create_block();
+            let lo_head = b.append_block_param(walk, types::I64);
+            let lo_tail = b.append_block_param(walk, types::I64);
+            let hi_head = b.append_block_param(walk, types::I64);
+            let hi_tail = b.append_block_param(walk, types::I64);
+            let node = b.append_block_param(walk, types::I64);
+            let step = b.create_block();
+            let place = b.create_block();
+            b.ins().jump(
+                walk,
+                &[
+                    zero.into(),
+                    zero.into(),
+                    zero.into(),
+                    zero.into(),
+                    first.into(),
+                ],
+            );
+            b.switch_to_block(walk);
+            b.ins().brif(node, step, &[], place, &[]);
+            b.switch_to_block(step);
+            let next = load(b, node, NEXT);
+            let hash = load(b, node, HASH);
+            let bit = b.ins().band(hash, old_capacity);
+            let high = b.ins().icmp_imm_s(IntCC::NotEqual, bit, 0);
+            // Appends `node` to the lo or hi list, keeping the bin's order.
+            let to_high = b.create_block();
+            let to_low = b.create_block();
+            b.ins().brif(high, to_high, &[], to_low, &[]);
+            for (block, is_high) in [(to_low, false), (to_high, true)] {
+                b.switch_to_block(block);
+                let (head, tail) = if is_high {
+                    (hi_head, hi_tail)
+                } else {
+                    (lo_head, lo_tail)
+                };
+                let link = b.create_block();
+                let linked = b.create_block();
+                let new_head = b.append_block_param(linked, types::I64);
+                b.ins().brif(tail, link, &[], linked, &[node.into()]);
+                b.switch_to_block(link);
+                store(b, node, tail, NEXT);
+                b.ins().jump(linked, &[head.into()]);
+                b.switch_to_block(linked);
+                let args: [cranelift_codegen::ir::BlockArg; 5] = if is_high {
+                    [
+                        lo_head.into(),
+                        lo_tail.into(),
+                        new_head.into(),
+                        node.into(),
+                        next.into(),
+                    ]
+                } else {
+                    [
+                        new_head.into(),
+                        node.into(),
+                        hi_head.into(),
+                        hi_tail.into(),
+                        next.into(),
+                    ]
+                };
+                b.ins().jump(walk, &args);
+            }
+            b.switch_to_block(place);
+            for (head, tail, offset) in [(lo_head, lo_tail, 0), (hi_head, hi_tail, 1)] {
+                let end = b.create_block();
+                let after = b.create_block();
+                b.ins().brif(tail, end, &[], after, &[]);
+                b.switch_to_block(end);
+                store(b, zero, tail, NEXT);
+                let index = if offset == 0 {
+                    j
+                } else {
+                    b.ins().iadd(j, old_capacity)
+                };
+                let at = slot(b, table, index);
+                store(b, head, at, 0);
+                b.ins().jump(after, &[]);
+                b.switch_to_block(after);
+            }
+            let following = b.ins().iadd_imm_s(j, 1);
+            b.ins().jump(bins, &[following.into()]);
+            b.switch_to_block(done);
+            b.ins().return_(&[zero]);
+        })?;
+        let node_id = ids.node;
+        // `HashMap.putVal`: the old value of an equal key, or null after inserting.
+        let put = self.map_helper(
+            5,
+            types::I64,
+            &[spread, same, resize],
+            |b, params, callees| {
+                let (map, key, value, status, arena) =
+                    (params[0], params[1], params[2], params[3], params[4]);
+                let (spread, same, resize) = (callees[0], callees[1], callees[2]);
+                let zero = b.ins().iconst(types::I64, 0);
+                let found = b.ins().call(spread, &[key, status, arena]);
+                let hash = b.inst_results(found)[0];
+                leave_if_thrown(b, status);
+                let table = load(b, map, TABLE);
+                let make = b.create_block();
+                let ready = b.create_block();
+                b.ins().brif(table, ready, &[], make, &[]);
+                b.switch_to_block(make);
+                b.ins().call(resize, &[map, status, arena]);
+                leave_if_thrown(b, status);
+                b.ins().jump(ready, &[]);
+                b.switch_to_block(ready);
+                let table = load(b, map, TABLE);
+                let n = capacity(b, table);
+                let mask = b.ins().iadd_imm_s(n, -1);
+                let index = b.ins().band(mask, hash);
+                let at = slot(b, table, index);
+                let first = load(b, at, 0);
+                let new_node = |b: &mut FunctionBuilder<'_>| {
+                    let size = b.ins().iconst(types::I64, i64::from(NODE_BYTES));
+                    let node = super::allocate(b, arena, status, Kind::Long, size);
+                    let id = b.ins().iconst(types::I64, node_id);
+                    store(b, id, node, 0);
+                    store(b, hash, node, HASH);
+                    store(b, key, node, KEY);
+                    store(b, value, node, VALUE);
+                    node
+                };
+                let inserted = b.create_block();
+                let existing = b.create_block();
+                let found_node = b.append_block_param(existing, types::I64);
+                let empty = b.create_block();
+                let occupied = b.create_block();
+                b.ins().brif(first, occupied, &[], empty, &[]);
+                b.switch_to_block(empty);
+                let node = new_node(b);
+                store(b, node, at, 0);
+                b.ins().jump(inserted, &[]);
+                b.switch_to_block(occupied);
+                let result = b.ins().call(same, &[first, key, hash, status, arena]);
+                let matched = b.inst_results(result)[0];
+                leave_if_thrown(b, status);
+                let walk = b.create_block();
+                let previous = b.append_block_param(walk, types::I64);
+                let count = b.append_block_param(walk, types::I64);
+                b.ins().brif(
+                    matched,
+                    existing,
+                    &[first.into()],
+                    walk,
+                    &[first.into(), zero.into()],
+                );
+                b.switch_to_block(walk);
+                let next = load(b, previous, NEXT);
+                let append = b.create_block();
+                let compare = b.create_block();
+                b.ins().brif(next, compare, &[], append, &[]);
+                b.switch_to_block(append);
+                let node = new_node(b);
+                store(b, node, previous, NEXT);
+                // A bin of `TREEIFY_THRESHOLD` nodes: `treeifyBin`.
+                let crowded = b.ins().icmp_imm_s(
+                    IntCC::SignedGreaterThanOrEqual,
+                    count,
+                    TREEIFY_THRESHOLD - 1,
+                );
+                let treeify = b.create_block();
+                b.ins().brif(crowded, treeify, &[], inserted, &[]);
+                b.switch_to_block(treeify);
+                let small = b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedLessThan, n, MIN_TREEIFY_CAPACITY);
+                let grow = b.create_block();
+                let tree = b.create_block();
+                b.ins().brif(small, grow, &[], tree, &[]);
+                b.switch_to_block(grow);
+                b.ins().call(resize, &[map, status, arena]);
+                leave_if_thrown(b, status);
+                b.ins().jump(inserted, &[]);
+                b.switch_to_block(tree);
+                let code = b.ins().iconst(types::I32, UNSUPPORTED);
+                b.ins().store(MemFlagsData::new(), code, status, 0);
+                b.ins().return_(&[zero]);
+                b.switch_to_block(compare);
+                let result = b.ins().call(same, &[next, key, hash, status, arena]);
+                let matched = b.inst_results(result)[0];
+                leave_if_thrown(b, status);
+                let counted = b.ins().iadd_imm_s(count, 1);
+                b.ins().brif(
+                    matched,
+                    existing,
+                    &[next.into()],
+                    walk,
+                    &[next.into(), counted.into()],
+                );
+                b.switch_to_block(existing);
+                let old = load(b, found_node, VALUE);
+                store(b, value, found_node, VALUE);
+                b.ins().return_(&[old]);
+                b.switch_to_block(inserted);
+                let mods = load(b, map, MODS);
+                let mods = b.ins().iadd_imm_s(mods, 1);
+                store(b, mods, map, MODS);
+                let size = load(b, map, SIZE);
+                let size = b.ins().iadd_imm_s(size, 1);
+                store(b, size, map, SIZE);
+                let threshold = load(b, map, THRESHOLD);
+                let over = b.ins().icmp(IntCC::SignedGreaterThan, size, threshold);
+                let grow = b.create_block();
+                let done = b.create_block();
+                b.ins().brif(over, grow, &[], done, &[]);
+                b.switch_to_block(grow);
+                b.ins().call(resize, &[map, status, arena]);
+                leave_if_thrown(b, status);
+                b.ins().jump(done, &[]);
+                b.switch_to_block(done);
+                b.ins().return_(&[zero]);
+            },
+        )?;
+        // `HashMap.removeNode`: unlinks the node of `key` and returns its value, or null.
+        let remove = self.map_helper(4, types::I64, &[spread, same], |b, params, callees| {
+            let (map, key, status, arena) = (params[0], params[1], params[2], params[3]);
+            let zero = b.ins().iconst(types::I64, 0);
+            let found = b.ins().call(callees[0], &[key, status, arena]);
+            let hash = b.inst_results(found)[0];
+            leave_if_thrown(b, status);
+            let table = load(b, map, TABLE);
+            let have = b.create_block();
+            let none = b.create_block();
+            b.ins().brif(table, have, &[], none, &[]);
+            b.switch_to_block(have);
+            let n = capacity(b, table);
+            let mask = b.ins().iadd_imm_s(n, -1);
+            let index = b.ins().band(mask, hash);
+            let at = slot(b, table, index);
+            let first = load(b, at, 0);
+            let walk = b.create_block();
+            let previous = b.append_block_param(walk, types::I64);
+            let node = b.append_block_param(walk, types::I64);
+            let check = b.create_block();
+            let unlink = b.create_block();
+            b.ins().jump(walk, &[zero.into(), first.into()]);
+            b.switch_to_block(walk);
+            b.ins().brif(node, check, &[], none, &[]);
+            b.switch_to_block(check);
+            let result = b.ins().call(callees[1], &[node, key, hash, status, arena]);
+            let matched = b.inst_results(result)[0];
+            leave_if_thrown(b, status);
+            let next = load(b, node, NEXT);
+            b.ins()
+                .brif(matched, unlink, &[], walk, &[node.into(), next.into()]);
+            b.switch_to_block(unlink);
+            let head = b.create_block();
+            let middle = b.create_block();
+            let unlinked = b.create_block();
+            b.ins().brif(previous, middle, &[], head, &[]);
+            b.switch_to_block(head);
+            store(b, next, at, 0);
+            b.ins().jump(unlinked, &[]);
+            b.switch_to_block(middle);
+            store(b, next, previous, NEXT);
+            b.ins().jump(unlinked, &[]);
+            b.switch_to_block(unlinked);
+            let mods = load(b, map, MODS);
+            let mods = b.ins().iadd_imm_s(mods, 1);
+            store(b, mods, map, MODS);
+            let size = load(b, map, SIZE);
+            let size = b.ins().iadd_imm_s(size, -1);
+            store(b, size, map, SIZE);
+            let value = load(b, node, VALUE);
+            b.ins().return_(&[value]);
+            b.switch_to_block(none);
+            b.ins().return_(&[zero]);
+        })?;
+        // `HashMap.clear()`: the table keeps its capacity, so later order is the JDK's.
+        let clear = self.map_helper(1, types::I64, &[], |b, params, _| {
+            let map = params[0];
+            let zero = b.ins().iconst(types::I64, 0);
+            let mods = load(b, map, MODS);
+            let mods = b.ins().iadd_imm_s(mods, 1);
+            store(b, mods, map, MODS);
+            let table = load(b, map, TABLE);
+            let size = load(b, map, SIZE);
+            let filled = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, size, 0);
+            let present = b.ins().icmp_imm_s(IntCC::NotEqual, table, 0);
+            let wipe = b.ins().band(filled, present);
+            let start = b.create_block();
+            let done = b.create_block();
+            b.ins().brif(wipe, start, &[], done, &[]);
+            b.switch_to_block(start);
+            store(b, zero, map, SIZE);
+            let n = capacity(b, table);
+            let head = b.create_block();
+            let i = b.append_block_param(head, types::I64);
+            let body = b.create_block();
+            b.ins().jump(head, &[zero.into()]);
+            b.switch_to_block(head);
+            let more = b.ins().icmp(IntCC::SignedLessThan, i, n);
+            b.ins().brif(more, body, &[], done, &[]);
+            b.switch_to_block(body);
+            let at = slot(b, table, i);
+            store(b, zero, at, 0);
+            let next = b.ins().iadd_imm_s(i, 1);
+            b.ins().jump(head, &[next.into()]);
+            b.switch_to_block(done);
+            b.ins().return_(&[zero]);
+        })?;
+        // The keys, values or nodes in table order, as a new list.
+        let list_id = ids.list;
+        let snapshot = self.map_helper(4, types::I64, &[], |b, params, _| {
+            let (map, kind, status, arena) = (params[0], params[1], params[2], params[3]);
+            let zero = b.ins().iconst(types::I64, 0);
+            let size = load(b, map, SIZE);
+            let elements = new_array(b, size, status, arena);
+            let bytes = b.ins().iconst(types::I64, i64::from(LIST_BYTES));
+            let list = super::allocate(b, arena, status, Kind::Long, bytes);
+            let id = b.ins().iconst(types::I64, list_id);
+            store(b, id, list, 0);
+            store(b, elements, list, ELEMENTS);
+            store(b, size, list, SIZE);
+            let table = load(b, map, TABLE);
+            let have = b.create_block();
+            let done = b.create_block();
+            b.ins().brif(table, have, &[], done, &[]);
+            b.switch_to_block(have);
+            let n = capacity(b, table);
+            let bins = b.create_block();
+            let j = b.append_block_param(bins, types::I64);
+            let k = b.append_block_param(bins, types::I64);
+            let bin = b.create_block();
+            b.ins().jump(bins, &[zero.into(), zero.into()]);
+            b.switch_to_block(bins);
+            let more = b.ins().icmp(IntCC::SignedLessThan, j, n);
+            b.ins().brif(more, bin, &[], done, &[]);
+            b.switch_to_block(bin);
+            let at = slot(b, table, j);
+            let first = load(b, at, 0);
+            let walk = b.create_block();
+            let node = b.append_block_param(walk, types::I64);
+            let index = b.append_block_param(walk, types::I64);
+            let take = b.create_block();
+            let next_bin = b.create_block();
+            let taken = b.append_block_param(next_bin, types::I64);
+            b.ins().jump(walk, &[first.into(), k.into()]);
+            b.switch_to_block(walk);
+            b.ins().brif(node, take, &[], next_bin, &[index.into()]);
+            b.switch_to_block(take);
+            let key = load(b, node, KEY);
+            let value = load(b, node, VALUE);
+            let is_key = b.ins().icmp_imm_s(IntCC::Equal, kind, KEYS);
+            let is_value = b.ins().icmp_imm_s(IntCC::Equal, kind, VALUES);
+            let element = b.ins().select(is_value, value, node);
+            let element = b.ins().select(is_key, key, element);
+            let to = slot(b, elements, index);
+            store(b, element, to, 0);
+            let next = load(b, node, NEXT);
+            let following = b.ins().iadd_imm_s(index, 1);
+            b.ins().jump(walk, &[next.into(), following.into()]);
+            b.switch_to_block(next_bin);
+            let next_j = b.ins().iadd_imm_s(j, 1);
+            b.ins().jump(bins, &[next_j.into(), taken.into()]);
+            b.switch_to_block(done);
+            b.ins().return_(&[list]);
+        })?;
+        // `containsValue`: `v == value || value != null && value.equals(v)`.
+        let contains_value = self.map_helper(4, types::I64, &[equals], |b, params, callees| {
+            let (map, wanted, status, arena) = (params[0], params[1], params[2], params[3]);
+            let zero = b.ins().iconst(types::I64, 0);
+            let one = b.ins().iconst(types::I64, 1);
+            let table = load(b, map, TABLE);
+            let have = b.create_block();
+            let none = b.create_block();
+            let yes = b.create_block();
+            b.ins().brif(table, have, &[], none, &[]);
+            b.switch_to_block(have);
+            let n = capacity(b, table);
+            let bins = b.create_block();
+            let j = b.append_block_param(bins, types::I64);
+            let bin = b.create_block();
+            b.ins().jump(bins, &[zero.into()]);
+            b.switch_to_block(bins);
+            let more = b.ins().icmp(IntCC::SignedLessThan, j, n);
+            b.ins().brif(more, bin, &[], none, &[]);
+            b.switch_to_block(bin);
+            let at = slot(b, table, j);
+            let first = load(b, at, 0);
+            let walk = b.create_block();
+            let node = b.append_block_param(walk, types::I64);
+            let check = b.create_block();
+            let compare = b.create_block();
+            let next_node = b.create_block();
+            let next_bin = b.create_block();
+            b.ins().jump(walk, &[first.into()]);
+            b.switch_to_block(walk);
+            b.ins().brif(node, check, &[], next_bin, &[]);
+            b.switch_to_block(check);
+            let value = load(b, node, VALUE);
+            let same = b.ins().icmp(IntCC::Equal, value, wanted);
+            let other = b.create_block();
+            b.ins().brif(same, yes, &[], other, &[]);
+            b.switch_to_block(other);
+            b.ins().brif(wanted, compare, &[], next_node, &[]);
+            b.switch_to_block(compare);
+            let found = b.ins().call(callees[0], &[wanted, value, status, arena]);
+            let equal = b.inst_results(found)[0];
+            leave_if_thrown(b, status);
+            b.ins().brif(equal, yes, &[], next_node, &[]);
+            b.switch_to_block(next_node);
+            let next = load(b, node, NEXT);
+            b.ins().jump(walk, &[next.into()]);
+            b.switch_to_block(next_bin);
+            let next_j = b.ins().iadd_imm_s(j, 1);
+            b.ins().jump(bins, &[next_j.into()]);
+            b.switch_to_block(yes);
+            b.ins().return_(&[one]);
+            b.switch_to_block(none);
+            b.ins().return_(&[zero]);
+        })?;
+        // A view's `contains`: a key, a value, or (not reproduced) an entry.
+        let view_contains = self.map_helper(
+            4,
+            types::I64,
+            &[spread, find, contains_value],
+            |b, params, callees| {
+                let (view, wanted, status, arena) = (params[0], params[1], params[2], params[3]);
+                let map = load(b, view, VIEW_MAP);
+                let kind = load(b, view, VIEW_KIND);
+                let keys = b.create_block();
+                let values = b.create_block();
+                let entries = b.create_block();
+                let is_key = b.ins().icmp_imm_s(IntCC::Equal, kind, KEYS);
+                let not_key = b.create_block();
+                b.ins().brif(is_key, keys, &[], not_key, &[]);
+                b.switch_to_block(not_key);
+                let is_value = b.ins().icmp_imm_s(IntCC::Equal, kind, VALUES);
+                b.ins().brif(is_value, values, &[], entries, &[]);
+                b.switch_to_block(keys);
+                let found = b.ins().call(callees[0], &[wanted, status, arena]);
+                let hash = b.inst_results(found)[0];
+                leave_if_thrown(b, status);
+                let found = b
+                    .ins()
+                    .call(callees[1], &[map, wanted, hash, status, arena]);
+                let node = b.inst_results(found)[0];
+                let present = b.ins().icmp_imm_s(IntCC::NotEqual, node, 0);
+                let present = b.ins().uextend(types::I64, present);
+                b.ins().return_(&[present]);
+                b.switch_to_block(values);
+                let found = b.ins().call(callees[2], &[map, wanted, status, arena]);
+                let present = b.inst_results(found)[0];
+                b.ins().return_(&[present]);
+                b.switch_to_block(entries);
+                let code = b.ins().iconst(types::I32, UNSUPPORTED);
+                b.ins().store(MemFlagsData::new(), code, status, 0);
+                let zero = b.ins().iconst(types::I64, 0);
+                b.ins().return_(&[zero]);
+            },
+        )?;
+        Ok(MapHelpers {
+            spread,
+            find,
+            put,
+            remove,
+            clear,
+            snapshot,
+            contains_value,
+            view_contains,
+        })
+    }
+
+    fn maps(&self) -> Result<&MapHelpers> {
+        Ok(self.map_helpers.as_ref().ok_or("funciones de mapas")?)
+    }
+
+    fn call_helper(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        helper: FuncId,
+        arguments: &[Value],
+        status: Value,
+        result: Kind,
+    ) -> Value {
+        let helper = self.module.declare_func_in_func(helper, b.func);
+        let found = b.ins().call(helper, arguments);
+        let value = b.inst_results(found)[0];
+        super::propagate(b, status, result);
+        value
+    }
+
+    /// A view's iterator: a snapshot list's iterator that also checks the map.
+    pub(super) fn view_iterator(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        view: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<Value> {
+        let map = load(b, view, VIEW_MAP);
+        let kind = load(b, view, VIEW_KIND);
+        let snapshot = self.maps()?.snapshot;
+        let list = self.call_helper(b, snapshot, &[map, kind, status, arena], status, result);
+        let size = b
+            .ins()
+            .iconst(types::I64, i64::from(collections::ITERATOR_BYTES));
+        let iterator = super::allocate(b, arena, status, result, size);
+        let id = b.ins().iconst(types::I64, self.map_ids.iterator);
+        store(b, id, iterator, 0);
+        store(b, list, iterator, LIST);
+        let zero = b.ins().iconst(types::I64, 0);
+        store(b, zero, iterator, EXPECTED);
+        store(b, map, iterator, MAP);
+        let mods = load(b, map, MODS);
+        store(b, mods, iterator, MAP_EXPECTED);
+        Ok(iterator)
+    }
+
+    pub(super) fn view_size(b: &mut FunctionBuilder<'_>, view: Value, empty: bool) -> Value {
+        let map = load(b, view, VIEW_MAP);
+        let size = load(b, map, SIZE);
+        if empty {
+            let none = b.ins().icmp_imm_s(IntCC::Equal, size, 0);
+            b.ins().uextend(types::I32, none)
+        } else {
+            b.ins().ireduce(types::I32, size)
+        }
+    }
+
+    pub(super) fn view_contains(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        view: Value,
+        wanted: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<Value> {
+        let helper = self.maps()?.view_contains;
+        let found = self.call_helper(b, helper, &[view, wanted, status, arena], status, result);
+        Ok(b.ins().ireduce(types::I32, found))
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(super) fn map_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: MapCall,
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        use MapCall as M;
+        let arguments = stack.split_off(stack.len() - call.signature().0.len());
+        let this = stack.pop().ok_or("pila vacía")?;
+        super::null_check(b, status, result, this);
+        let value = match call {
+            M::Init => None,
+            M::InitCapacity => {
+                let asked = arguments[0];
+                let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, asked, 0);
+                collections::fail_if(b, negative, status, result, ILLEGAL_ARGUMENT);
+                // `tableSizeFor`: the next power of two, at least 1 and at most 2^30.
+                let asked = b.ins().sextend(types::I64, asked);
+                let maximum = b.ins().iconst(types::I64, MAXIMUM_CAPACITY);
+                let asked = b.ins().smin(asked, maximum);
+                let minus = b.ins().iadd_imm_s(asked, -1);
+                let small = b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, asked, 1);
+                let zeros = b.ins().clz(minus);
+                let sixty_four = b.ins().iconst(types::I64, 64);
+                let bits = b.ins().isub(sixty_four, zeros);
+                let one = b.ins().iconst(types::I64, 1);
+                let power = b.ins().ishl(one, bits);
+                let threshold = b.ins().select(small, one, power);
+                store(b, threshold, this, THRESHOLD);
+                None
+            }
+            M::Put => {
+                let put = self.maps()?.put;
+                Some(self.call_helper(
+                    b,
+                    put,
+                    &[this, arguments[0], arguments[1], status, arena],
+                    status,
+                    result,
+                ))
+            }
+            M::Get | M::GetOrDefault | M::ContainsKey => {
+                let (spread, find) = (self.maps()?.spread, self.maps()?.find);
+                let hash =
+                    self.call_helper(b, spread, &[arguments[0], status, arena], status, result);
+                let node = self.call_helper(
+                    b,
+                    find,
+                    &[this, arguments[0], hash, status, arena],
+                    status,
+                    result,
+                );
+                if call == M::ContainsKey {
+                    let present = b.ins().icmp_imm_s(IntCC::NotEqual, node, 0);
+                    Some(b.ins().uextend(types::I32, present))
+                } else {
+                    let found = b.create_block();
+                    let joined = b.create_block();
+                    let value = b.append_block_param(joined, types::I64);
+                    let fallback = if call == M::Get {
+                        b.ins().iconst(types::I64, 0)
+                    } else {
+                        arguments[1]
+                    };
+                    b.ins().brif(node, found, &[], joined, &[fallback.into()]);
+                    b.switch_to_block(found);
+                    let stored = load(b, node, VALUE);
+                    b.ins().jump(joined, &[stored.into()]);
+                    b.switch_to_block(joined);
+                    Some(value)
+                }
+            }
+            M::ContainsValue => {
+                let helper = self.maps()?.contains_value;
+                let found = self.call_helper(
+                    b,
+                    helper,
+                    &[this, arguments[0], status, arena],
+                    status,
+                    result,
+                );
+                Some(b.ins().ireduce(types::I32, found))
+            }
+            M::Remove => {
+                let remove = self.maps()?.remove;
+                Some(self.call_helper(
+                    b,
+                    remove,
+                    &[this, arguments[0], status, arena],
+                    status,
+                    result,
+                ))
+            }
+            M::Size | M::IsEmpty => {
+                let size = load(b, this, SIZE);
+                Some(if call == M::IsEmpty {
+                    let none = b.ins().icmp_imm_s(IntCC::Equal, size, 0);
+                    b.ins().uextend(types::I32, none)
+                } else {
+                    b.ins().ireduce(types::I32, size)
+                })
+            }
+            M::Clear => {
+                let clear = self.maps()?.clear;
+                self.call_helper(b, clear, &[this], status, result);
+                None
+            }
+            M::KeySet | M::Values | M::EntrySet => {
+                let size = b.ins().iconst(types::I64, i64::from(VIEW_BYTES));
+                let view = super::allocate(b, arena, status, result, size);
+                let (id, kind) = match call {
+                    M::KeySet => (self.map_ids.set_view, KEYS),
+                    M::Values => (self.map_ids.values_view, VALUES),
+                    _ => (self.map_ids.set_view, ENTRIES),
+                };
+                let id = b.ins().iconst(types::I64, id);
+                store(b, id, view, 0);
+                store(b, this, view, VIEW_MAP);
+                let kind = b.ins().iconst(types::I64, kind);
+                store(b, kind, view, VIEW_KIND);
+                Some(view)
+            }
+            M::EntryKey => Some(load(b, this, KEY)),
+            M::EntryValue => Some(load(b, this, VALUE)),
+            M::EntrySetValue => {
+                let old = load(b, this, VALUE);
+                store(b, arguments[0], this, VALUE);
+                Some(old)
+            }
+            M::ViewIterator => Some(self.view_iterator(b, this, status, arena, result)?),
+            M::ViewSize => Some(Self::view_size(b, this, false)),
+            M::ViewIsEmpty => Some(Self::view_size(b, this, true)),
+            M::ViewContains => {
+                Some(self.view_contains(b, this, arguments[0], status, arena, result)?)
+            }
+        };
+        stack.extend(value);
+        Ok(())
+    }
+}

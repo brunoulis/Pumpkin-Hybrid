@@ -18,19 +18,22 @@ pub(super) const INTERFACES: [&str; 4] = [
     "java/util/Iterator",
 ];
 pub(super) const LIST_BYTES: i32 = 32;
-const ELEMENTS: i32 = 8;
-const SIZE: i32 = 16;
-const MODS: i32 = 24;
-pub(super) const ITERATOR_BYTES: i32 = 32;
-const LIST: i32 = 8;
+pub(super) const ELEMENTS: i32 = 8;
+pub(super) const SIZE: i32 = 16;
+pub(super) const MODS: i32 = 24;
+pub(super) const ITERATOR_BYTES: i32 = 48;
+pub(super) const LIST: i32 = 8;
 const CURSOR: i32 = 16;
-const EXPECTED: i32 = 24;
+pub(super) const EXPECTED: i32 = 24;
+/// A map iterator's map and the `modCount` it expects, or 0 for a list's iterator.
+pub(super) const MAP: i32 = 32;
+pub(super) const MAP_EXPECTED: i32 = 40;
 /// The JDK's first capacity of a list built without one.
 const DEFAULT_CAPACITY: i64 = 10;
 const ILLEGAL_ARGUMENT: i64 = 9;
 const INDEX_OUT_OF_BOUNDS: i64 = 12;
 const NO_SUCH_ELEMENT: i64 = 13;
-const CONCURRENT_MODIFICATION: i64 = 14;
+pub(super) const CONCURRENT_MODIFICATION: i64 = 14;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CollectionCall {
@@ -88,9 +91,12 @@ pub(super) fn collection_call(
     );
     // Another implementation of the interfaces would need dispatch between them.
     let foreign = plain.implements.iter().any(|(implementor, all)| {
-        implementor != ARRAY_LIST
-            && implementor != ITERATOR
-            && INTERFACES.iter().any(|interface| all.contains(*interface))
+        !matches!(implementor.as_str(), ARRAY_LIST | ITERATOR)
+            && !super::maps::CLASSES.contains(&implementor.as_str())
+            && INTERFACES
+                .iter()
+                .chain(&super::maps::INTERFACES)
+                .any(|interface| all.contains(*interface))
     });
     if foreign {
         return None;
@@ -138,7 +144,7 @@ pub(super) struct CollectionHelpers {
 /// `indexOf(list, o, status, arena)`, which calls `equals` on `o` as `ArrayList` does.
 pub(super) struct Search(pub(super) FuncId);
 
-fn slot(b: &mut FunctionBuilder<'_>, elements: Value, index: Value) -> Value {
+pub(super) fn slot(b: &mut FunctionBuilder<'_>, elements: Value, index: Value) -> Value {
     let offset = b.ins().imul_imm_s(index, 8);
     let at = b.ins().iadd(elements, offset);
     b.ins().iadd_imm_s(at, i64::from(ARRAY_HEADER))
@@ -324,21 +330,77 @@ impl Emitter<'_> {
         index
     }
 
-    #[expect(clippy::too_many_lines)]
+    /// `shared` calls name `Collection` or `Iterable`, which a map's views implement too: the
+    /// receiver's class picks the list or the view at run time.
+    #[expect(clippy::too_many_arguments)]
     pub(super) fn collection_call(
         &mut self,
         b: &mut FunctionBuilder<'_>,
         call: CollectionCall,
+        shared: bool,
         stack: &mut Vec<Value>,
         status: Value,
         arena: Value,
         result: Kind,
     ) -> Result<()> {
         use CollectionCall as C;
-        let flags = MemFlagsData::new;
         let arguments = stack.split_off(stack.len() - call.signature().0.len());
         let this = stack.pop().ok_or("pila vacía")?;
         super::null_check(b, status, result, this);
+        let value = if shared && matches!(call, C::Iterator | C::Size | C::IsEmpty | C::Contains) {
+            let class = b.ins().load(types::I64, MemFlagsData::new(), this, 0);
+            let set = b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, class, self.map_ids.set_view);
+            let values = b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, class, self.map_ids.values_view);
+            let is_view = b.ins().bor(set, values);
+            let view = b.create_block();
+            let list = b.create_block();
+            let joined = b.create_block();
+            let ty = if call == C::Iterator {
+                types::I64
+            } else {
+                types::I32
+            };
+            let value = b.append_block_param(joined, ty);
+            b.ins().brif(is_view, view, &[], list, &[]);
+            b.switch_to_block(view);
+            let found = match call {
+                C::Iterator => self.view_iterator(b, this, status, arena, result)?,
+                C::Size => Self::view_size(b, this, false),
+                C::IsEmpty => Self::view_size(b, this, true),
+                _ => self.view_contains(b, this, arguments[0], status, arena, result)?,
+            };
+            b.ins().jump(joined, &[found.into()]);
+            b.switch_to_block(list);
+            let found = self
+                .list_call(b, call, this, &arguments, status, arena, result)?
+                .ok_or("resultado")?;
+            b.ins().jump(joined, &[found.into()]);
+            b.switch_to_block(joined);
+            Some(value)
+        } else {
+            self.list_call(b, call, this, &arguments, status, arena, result)?
+        };
+        stack.extend(value);
+        Ok(())
+    }
+
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn list_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: CollectionCall,
+        this: Value,
+        arguments: &[Value],
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<Option<Value>> {
+        use CollectionCall as C;
+        let flags = MemFlagsData::new;
         let value = match call {
             C::Init => None,
             C::InitCapacity => {
@@ -459,6 +521,18 @@ impl Emitter<'_> {
                 }
             }
             C::Next => {
+                // A map's iterator walks a snapshot but fails as the map's own would.
+                let map = b.ins().load(types::I64, flags(), this, MAP);
+                let check = b.create_block();
+                let checked = b.create_block();
+                b.ins().brif(map, check, &[], checked, &[]);
+                b.switch_to_block(check);
+                let map_mods = b.ins().load(types::I64, flags(), map, MODS);
+                let map_expected = b.ins().load(types::I64, flags(), this, MAP_EXPECTED);
+                let map_changed = b.ins().icmp(IntCC::NotEqual, map_mods, map_expected);
+                fail_if(b, map_changed, status, result, CONCURRENT_MODIFICATION);
+                b.ins().jump(checked, &[]);
+                b.switch_to_block(checked);
                 let list = b.ins().load(types::I64, flags(), this, LIST);
                 let mods = b.ins().load(types::I64, flags(), list, MODS);
                 let expected = b.ins().load(types::I64, flags(), this, EXPECTED);
@@ -475,9 +549,16 @@ impl Emitter<'_> {
                 Some(b.ins().load(types::I64, flags(), at, 0))
             }
         };
-        stack.extend(value);
-        Ok(())
+        Ok(value)
     }
+}
+
+/// Calls through `Collection` or `Iterable`, which a map's views share with the list.
+pub(super) fn shared(member: &MemberRef<'_>) -> bool {
+    matches!(
+        member.class_name.as_ref(),
+        "java/util/Collection" | "java/lang/Iterable"
+    )
 }
 
 fn bump(b: &mut FunctionBuilder<'_>, list: Value) {
@@ -486,7 +567,13 @@ fn bump(b: &mut FunctionBuilder<'_>, list: Value) {
     b.ins().store(MemFlagsData::new(), mods, list, MODS);
 }
 
-fn fail_if(b: &mut FunctionBuilder<'_>, condition: Value, status: Value, result: Kind, code: i64) {
+pub(super) fn fail_if(
+    b: &mut FunctionBuilder<'_>,
+    condition: Value,
+    status: Value,
+    result: Kind,
+    code: i64,
+) {
     let fail = b.create_block();
     let next = b.create_block();
     b.ins().brif(condition, fail, &[], next, &[]);

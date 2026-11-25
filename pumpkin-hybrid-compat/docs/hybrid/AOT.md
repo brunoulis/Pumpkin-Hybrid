@@ -164,6 +164,23 @@ El destino puede ser un método estático del JAR o un cuerpo privado que captur
 
 La capacidad crece a `max(necesaria, 1,5 × actual, 10)` copiando en el área de la llamada, y no es observable. Las interfaces solo se enlazan con estas clases mientras ninguna otra clase del JAR, ni una lambda, implemente `List`, `Collection`, `Iterable` o `Iterator`. Si alguna lo hace, la llamada se rechaza. Una lista guarda referencias, así que ningún campo estático puede guardarla. `contains`, `indexOf` y `remove(Object)` comparan con `equals` sobre el objeto buscado, como `ArrayList.indexOf`, y con `==` si es `null`. Faltan `Iterator.remove`, `HashMap` y el resto de colecciones.
 
+#### Mapas
+
+`java.util.HashMap`, desde la clase o desde `Map`, reproduce la tabla de la JDK, y por eso se recorre en el mismo orden:
+
+- el *hash* repartido `h ^ (h >>> 16)`, con 0 para `null`;
+- una tabla de potencia de dos que se crea en el primer `put`, con 16 posiciones o con `tableSizeFor` de la capacidad pedida (`IllegalArgumentException` si es negativa);
+- el redimensionado al pasar de tres cuartos, con el umbral calculado como la JDK;
+- cada cubeta repartida en orden entre su índice y el índice más la capacidad antigua;
+- los nodos nuevos al final de su cubeta;
+- `clear`, que conserva la capacidad.
+
+Una cubeta que llega a 8 nodos en una tabla de menos de 64 posiciones redimensiona la tabla, como la JDK. A partir de 64, la JDK la convierte en árbol y su orden cambia, así que ese caso da el estado 11.
+
+Se compilan `put`, `get`, `getOrDefault`, `containsKey`, `containsValue`, `remove`, `size`, `isEmpty`, `clear`, `keySet`, `values` y `entrySet`. Las claves se comparan con el `hashCode` y el `equals` de cualquier objeto. Las vistas son objetos vivos sobre el mapa con `iterator`, `size`, `isEmpty` y `contains` (de claves y valores). Su iterador recorre una instantánea en orden de tabla, pero comprueba el `modCount` del mapa como el de la JDK (`ConcurrentModificationException`). Las entradas son los propios nodos, así que `setValue` escribe en el mapa. Como `Collection` e `Iterable` tienen ahora dos implementaciones, la lista y las vistas, sus llamadas eligen por el identificador de clase en tiempo de ejecución. Faltan `Iterator.remove`, `putIfAbsent`, `merge`, `compute*` (que llaman a lambdas), `LinkedHashMap`, `TreeMap` y `HashSet`.
+
+`Maps.java` compara el orden de las tres vistas tras varios redimensionados, claves que chocan en una cubeta (9 y 10 claves redimensionan en lugar de crear un árbol; 15 darían un árbol), `remove`, claves y valores `null`, `setValue`, `clear` seguido de nuevas inserciones, la modificación durante el recorrido y la capacidad negativa. Los 87 métodos del fixture coinciden con la JVM en 4 132 casos. La prueba enlazada fija el orden de las claves que chocan con los valores que imprimió la JVM.
+
 #### `equals` y `hashCode` de cualquier objeto
 
 Una llamada a `equals` o `hashCode` sobre `Object`, una interfaz o una clase del JAR va a una función del módulo que elige por el identificador de clase:
