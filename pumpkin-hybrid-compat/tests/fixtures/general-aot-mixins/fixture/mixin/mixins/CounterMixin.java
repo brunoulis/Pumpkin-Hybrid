@@ -18,6 +18,9 @@ public abstract class CounterMixin {
 
     @Unique private int resets;
 
+    /** Initialized in the target's static initializer. */
+    @Unique private static int created = 7;
+
     /** A negative step is refused: the call returns -1 without running. */
     @Inject(method = "bump", at = @At("HEAD"), cancellable = true)
     private void refuseNegative(int by, CallbackInfoReturnable<Integer> cir) {
@@ -49,6 +52,12 @@ public abstract class CounterMixin {
     @WrapOperation(method = "triple", at = @At(value = "INVOKE", target = "Lfixture/mixin/Counter;count()I"))
     private int tenfold(Counter self, Operation<Integer> original) {
         return original.call(self) * 10;
+    }
+
+    /** Every result of `count()` gains the static field the mixin's initializer set. */
+    @Inject(method = "count", at = @At("RETURN"), cancellable = true)
+    private void plusCreated(CallbackInfoReturnable<Integer> cir) {
+        cir.setReturnValue(cir.getReturnValue() + created);
     }
 
     @Unique

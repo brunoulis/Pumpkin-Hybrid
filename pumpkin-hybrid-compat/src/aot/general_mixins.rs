@@ -184,6 +184,12 @@ struct Injection {
     handler_descriptor: String,
 }
 
+/// Whether a copied method replaces one of the target or is new to it.
+enum PlanKind {
+    Overwrite,
+    Added,
+}
+
 /// The work for one mixin class, read before anything moves.
 enum Member {
     Shadow,
@@ -427,16 +433,72 @@ fn rename_member<'a>(member: &mut MemberRef<'a>, from: &str, to: &str) {
     }
 }
 
-/// References to the mixin class become references to its target.
-fn retarget(method: &mut MethodInfo<'_>, mixin: &str, target: &str) {
-    let Some(code) = code_of(method) else {
-        return;
+/// The part of a mixin constructor after `super(...)`, or a static initializer, without its
+/// `return`: straight-line code that touches no local but `this`, as field initializers are.
+fn snippet<'a>(ops: Vec<Opcode<'a>>, constructor: bool) -> Option<Vec<Opcode<'a>>> {
+    let start = if constructor {
+        ops.iter().position(
+            |op| matches!(op, Opcode::Invokespecial(m) if m.name_and_type.name == "<init>"),
+        )? + 1
+    } else {
+        0
     };
-    for (_, opcode) in code
-        .bytecode
-        .iter_mut()
-        .flat_map(|code| code.opcodes.iter_mut())
-    {
+    let mut code: Vec<Opcode<'a>> = ops.into_iter().skip(start).collect();
+    if !matches!(code.pop(), Some(Opcode::Return)) {
+        return None;
+    }
+    let straight = code.iter().all(|op| {
+        !is_return(op)
+            && jump(op).is_none()
+            && !matches!(
+                op,
+                Opcode::Tableswitch(_) | Opcode::Lookupswitch(_) | Opcode::Athrow
+            )
+            && match op {
+                Opcode::Aload(slot) => constructor && *slot == 0,
+                Opcode::Iload(_)
+                | Opcode::Lload(_)
+                | Opcode::Fload(_)
+                | Opcode::Dload(_)
+                | Opcode::Astore(_)
+                | Opcode::Istore(_)
+                | Opcode::Lstore(_)
+                | Opcode::Fstore(_)
+                | Opcode::Dstore(_)
+                | Opcode::Iinc(..) => false,
+                _ => true,
+            }
+    });
+    straight.then_some(code)
+}
+
+/// The relative jump of an instruction, if it has one.
+const fn jump(op: &Opcode<'_>) -> Option<i32> {
+    match op {
+        Opcode::Goto(delta)
+        | Opcode::Jsr(delta)
+        | Opcode::Ifeq(delta)
+        | Opcode::Ifne(delta)
+        | Opcode::Iflt(delta)
+        | Opcode::Ifge(delta)
+        | Opcode::Ifgt(delta)
+        | Opcode::Ifle(delta)
+        | Opcode::IfIcmpeq(delta)
+        | Opcode::IfIcmpne(delta)
+        | Opcode::IfIcmplt(delta)
+        | Opcode::IfIcmpge(delta)
+        | Opcode::IfIcmpgt(delta)
+        | Opcode::IfIcmple(delta)
+        | Opcode::Ifnull(delta)
+        | Opcode::Ifnonnull(delta)
+        | Opcode::IfAcmpeq(delta)
+        | Opcode::IfAcmpne(delta) => Some(*delta),
+        _ => None,
+    }
+}
+
+fn retarget_ops(ops: &mut [Opcode<'_>], mixin: &str, target: &str) {
+    for opcode in ops {
         match opcode {
             Opcode::Getfield(member)
             | Opcode::Putfield(member)
@@ -453,6 +515,18 @@ fn retarget(method: &mut MethodInfo<'_>, mixin: &str, target: &str) {
                 *name = Cow::Owned(target.to_owned());
             }
             _ => {}
+        }
+    }
+}
+
+/// References to the mixin class become references to its target.
+fn retarget(method: &mut MethodInfo<'_>, mixin: &str, target: &str) {
+    let Some(code) = code_of(method) else {
+        return;
+    };
+    for bytecode in code.bytecode.iter_mut() {
+        for (_, opcode) in &mut bytecode.opcodes {
+            retarget_ops(std::slice::from_mut(opcode), mixin, target);
         }
     }
 }
@@ -1395,11 +1469,18 @@ fn inject<'a>(
     Some(operations)
 }
 
-/// Weaves the configured mixins into their targets and drops the mixin classes. Returns the
-/// targets whose mixins use something unsupported, with the reason; their methods must not
-/// compile as vanilla.
-pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(String, String)> {
+/// What weaving left: the targets whose mixins use something unsupported, with the reason
+/// (their methods must not compile as vanilla), and the methods it added to its targets as
+/// class, name and descriptor, which are not part of their classes' API.
+pub(super) struct Woven {
+    pub(super) refused: Vec<(String, String)>,
+    pub(super) added: BTreeSet<(String, String, String)>,
+}
+
+/// Weaves the configured mixins into their targets and drops the mixin classes.
+pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Woven {
     let mut refused = Vec::new();
+    let mut added = BTreeSet::new();
     let mut operations: Operations<'_> = Vec::new();
     let mut next_operation = 0;
     let wanted: BTreeSet<&str> = mixins.iter().map(String::as_str).collect();
@@ -1437,24 +1518,45 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
             refused.push((target.clone(), reason));
             continue;
         }
-        // A mixin constructor may only call its superclass; a static initializer is not woven.
-        if let Some(reason) = mixin
-            .methods
-            .iter()
-            .find_map(|method| match method.name.as_ref() {
-                "<clinit>" => Some("Mixin con inicializador estático".to_owned()),
-                "<init>" => {
-                    let ops = super::unique_code_body(method)
-                        .ok()
-                        .and_then(|body| body.bytecode.as_ref())
-                        .map(|code| code.opcodes.len())
-                        .unwrap_or(0);
-                    (ops > 3).then(|| "Mixin con constructor propio".to_owned())
+        // A static initializer joins the target's, when it is straight-line code; a
+        // constructor may only call its superclass.
+        let mut static_code = None;
+        let mut refusal = None;
+        for method in &mixin.methods {
+            let kind = match method.name.as_ref() {
+                "<init>" => true,
+                "<clinit>" => false,
+                _ => continue,
+            };
+            let Some(ops) = super::unique_code_body(method)
+                .ok()
+                .and_then(|body| body.bytecode.as_ref())
+                .map(|code| {
+                    code.opcodes
+                        .iter()
+                        .map(|(_, op)| op.clone())
+                        .collect::<Vec<_>>()
+                })
+            else {
+                continue;
+            };
+            match snippet(ops, kind) {
+                // Real Mixin did not merge an instance field initializer into the target's
+                // constructor in the reference, so a mixin constructor with code refuses.
+                Some(code) if kind && code.is_empty() => {}
+                Some(_) if kind => refusal = Some("Mixin con constructor propio"),
+                Some(code) => static_code = Some(code),
+                None => {
+                    refusal = Some(if kind {
+                        "Mixin con constructor propio"
+                    } else {
+                        "Mixin con inicializador estático"
+                    });
                 }
-                _ => None,
-            })
-        {
-            refused.push((target.clone(), reason));
+            }
+        }
+        if let Some(reason) = refusal {
+            refused.push((target.clone(), reason.to_owned()));
             continue;
         }
         let target_class = &mut parsed[at];
@@ -1473,8 +1575,13 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
         for (mut method, plan) in std::mem::take(&mut mixin.methods).into_iter().zip(plan) {
             match plan {
                 Member::Shadow | Member::Unsupported(_) => {}
-                _ if method.name == "<init>" => {}
+                _ if method.name == "<init>" || method.name == "<clinit>" => {}
                 Member::Copy | Member::Inject(_) | Member::Overwrite => {
+                    let plan_kind = if matches!(plan, Member::Overwrite) {
+                        PlanKind::Overwrite
+                    } else {
+                        PlanKind::Added
+                    };
                     retarget(&mut method, &name, target);
                     if let Member::Inject(found) = plan {
                         injections.extend(found);
@@ -1486,11 +1593,52 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
                     {
                         target_class.methods.remove(old);
                     }
+                    // An `@Overwrite` keeps the method the class already had.
+                    if !matches!(plan_kind, PlanKind::Overwrite) {
+                        added.insert((
+                            target.clone(),
+                            method.name.to_string(),
+                            method.descriptor.to_string(),
+                        ));
+                    }
                     target_class.methods.push(method);
                 }
                 accessor @ (Member::Accessor { .. } | Member::Invoker { .. }) => {
                     accessors.push((method, accessor));
                 }
+            }
+        }
+        if let Some(mut code) = static_code {
+            retarget_ops(&mut code, &name, target);
+            if let Some(method) = target_class
+                .methods
+                .iter_mut()
+                .find(|m| m.name == "<clinit>")
+            {
+                if let Some(body) = code_of(method)
+                    && let Some(bytecode) = body.bytecode.as_ref()
+                {
+                    let mut edits = Edits::default();
+                    for (index, (_, op)) in bytecode.opcodes.iter().enumerate() {
+                        if matches!(op, Opcode::Return) {
+                            edits.before.insert(index, code.clone());
+                        }
+                    }
+                    body.max_stack = body.max_stack.saturating_add(8);
+                    splice(body, edits);
+                }
+            } else {
+                code.push(Opcode::Return);
+                let initializer = MethodInfo {
+                    access_flags: MethodAccessFlags::STATIC,
+                    name: Cow::Borrowed("<clinit>"),
+                    descriptor: cafebabe::descriptors::MethodDescriptor {
+                        parameters: Vec::new(),
+                        return_type: ReturnDescriptor::Void,
+                    },
+                    attributes: vec![code_attribute(code, 0)],
+                };
+                target_class.methods.push(initializer);
             }
         }
         for (method, accessor) in accessors {
@@ -1525,6 +1673,12 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
             }
             if injection.action == Action::WrapMethod {
                 for found in matches {
+                    let original = &target_class.methods[found];
+                    added.insert((
+                        target.clone(),
+                        format!("wrapped$original${}", original.name),
+                        original.descriptor.to_string(),
+                    ));
                     let made =
                         wrap_method(target, target_class, found, injection, &mut next_operation);
                     operations.push(made);
@@ -1585,7 +1739,7 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
         }
         parsed.push(made);
     }
-    refused
+    Woven { refused, added }
 }
 
 /// The method an accessor interface declares, implemented on the target.

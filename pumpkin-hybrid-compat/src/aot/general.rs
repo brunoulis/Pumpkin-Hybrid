@@ -2584,8 +2584,9 @@ fn lambda_signatures(
 
 /// Whether a method becomes an entry point. Entry points take and return primitives, strings
 /// and server objects, so no object outlives the call's arena; a `void` one returns nothing.
-fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain) -> bool {
-    candidate.method.name != "<clinit>"
+fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Key>) -> bool {
+    !added.contains(&key(candidate))
+        && candidate.method.name != "<clinit>"
         && candidate
             .method
             .access_flags
@@ -2605,6 +2606,7 @@ fn reachable<'a, 'bytes>(
     plain: &Plain,
     classes: &BTreeMap<String, ClassInfo>,
     exported: Option<&BTreeSet<String>>,
+    added: &BTreeSet<Key>,
 ) -> Vec<Candidate<'a, 'bytes>> {
     let by_key: HashMap<Key, usize> = candidates
         .iter()
@@ -2670,7 +2672,7 @@ fn reachable<'a, 'bytes>(
     };
     for candidate in &candidates {
         let root = exported.is_none_or(|own| own.contains(&candidate.class))
-            && entry_point(candidate, plain)
+            && entry_point(candidate, plain, added)
             || helpers.contains(&(
                 candidate.method.name.as_ref(),
                 candidate.method.descriptor.to_string().as_str(),
@@ -5512,10 +5514,13 @@ fn compile_woven(
     // A target whose mixins could not be woven compiles none of its methods: as vanilla they
     // would not be what the mod makes them.
     let mut unwoven: BTreeSet<String> = BTreeSet::new();
-    for (target, reason) in mixins::weave(&mut parsed, mixin_classes) {
+    let woven = mixins::weave(&mut parsed, mixin_classes);
+    for (target, reason) in woven.refused {
         *rejected.entry(format!("Mixin: {reason}")).or_default() += 1;
         unwoven.insert(target);
     }
+    // What the mixins added is not part of their targets' API: it is no entry point.
+    let added = woven.added;
     // Classes whose static methods another class may call: no `<clinit>` runs on the call.
     let callable: BTreeSet<String> = parsed
         .iter()
@@ -5599,7 +5604,7 @@ fn compile_woven(
         .filter(|class| !unwoven.contains(&class.this_class.to_string()))
         .flat_map(|class| candidates(class, &plain, &mut rejected))
         .collect();
-    let found = reachable(found, &plain, &classes, exported);
+    let found = reachable(found, &plain, &classes, exported, &added);
     let mut recursive = BTreeSet::new();
     let selected = select(
         found,
@@ -5739,7 +5744,7 @@ fn compile_woven(
             emitter.method(candidate, stacks, &ids, &plain, &statics, id)?;
         }
         if exported.is_some_and(|own| !own.contains(&candidate.class))
-            || !entry_point(candidate, &plain)
+            || !entry_point(candidate, &plain, &added)
         {
             continue;
         }
@@ -5830,8 +5835,9 @@ mod tests {
         // At RETURN, the callback sees and replaces the value.
         assert_eq!(call("doubled", &[4]), (0, 9));
         // At TAIL of a `void` method, with `@Shadow` and `@Unique` members.
-        assert_eq!(call("resets", &[3]), (0, 3));
-        assert_eq!(call("resets", &[0]), (0, 5));
+        // `count()` gains the static field the mixin's initializer set.
+        assert_eq!(call("resets", &[3]), (0, 3 + 7));
+        assert_eq!(call("resets", &[0]), (0, 5 + 7));
         // `@Accessor` and `@Invoker` through the interface the target now implements.
         assert_eq!(call("accessed", &[2]), (0, 21));
         // `@ModifyConstant` is not woven yet: its target reports instead of running as vanilla.
@@ -5846,7 +5852,7 @@ mod tests {
         assert_eq!(call("shop", &[4, 9]), (0, -5));
         // `@WrapOperation`: the handler runs the original call through `Operation.call`.
         assert_eq!(call("shop", &[5, 7]), (0, 1015));
-        assert_eq!(call("shop", &[6, 2]), (0, 60));
+        assert_eq!(call("shop", &[6, 2]), (0, (2 + 7) * 3 * 10));
         // `@WrapWithCondition` skips odd records; `@ModifyVariable` clamps the second argument.
         assert_eq!(call("shop", &[7, 3]), (0, 4 * 1000 + 300 + 9));
         assert_eq!(call("shop", &[7, 2]), (0, 2 * 1000 + 200 + 6));
