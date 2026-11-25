@@ -42,4 +42,21 @@ public final class Unmodelled {
             return -1;
         }
     }
+
+    /** A `<clinit>` that reaches what the frontend does not model is refused. */
+    static final class Refused {
+        static final Optional<String> NAME = Optional.of("x");
+        static int twice(int n) { return n * 2; }
+        static int named() { return NAME.isPresent() ? 1 : 0; }
+    }
+
+    /** A static call into the refused class still runs: its value does not need it. */
+    public static int refusedCall(int n) {
+        return Refused.twice(n) + new Box(n).v;
+    }
+
+    /** Its static field reports. */
+    public static int refusedStatic(int n) {
+        return Refused.named() + n;
+    }
 }

@@ -386,6 +386,14 @@ Una escritura da `IOException` en la JVM, y el módulo, que no tiene entrada ni 
 
 En Minecraft coinciden con la JVM los 485 métodos que esta ejecuta, en 21 190 casos, sin diferencias. La JVM descarta 247 porque su `<clinit>` necesita el `Bootstrap` del juego, y el módulo da el estado 11 en todos los casos de otros 276. En CommandWhitelist coinciden 46 métodos, en Chunky 11 y en LuckPerms 15.
 
+## Clases rechazadas y bibliotecas de Minecraft
+
+Un `new` o una llamada estática a una clase cuya inicialización está rechazada se ejecutan sin esa inicialización. Da igual que el rechazo venga de un `<clinit>` que no compila o de uno que da el estado 11 al ejecutarse. El valor del objeto o de la llamada no depende de ella, y cada campo estático de la clase sigue comprobándola y da el estado 11. Es lo que ya hacían las exportaciones de la propia clase. `getstatic` y `putstatic` siguen siendo estrictos.
+
+Así, `Util.make`, cuyo `Util` tiene un `<clinit>` con *pools* de hilos y `LOGGER`, se ejecuta dentro del `<clinit>` de `Mth`. Minecraft se compila además con JOML como biblioteca, porque `Mth` crea tres `Vector3f`. `Unmodelled.java` prueba una llamada y un campo estático de una clase rechazada.
+
+En Minecraft se exportan 926 métodos y coinciden con la JVM los 542 que esta ejecuta, en 24 304 casos, sin diferencias. Son el 80 % de los 679 que la JVM puede ejecutar sin el `Bootstrap` del juego. En CommandWhitelist coinciden 48, en Chunky 11 y en LuckPerms 15.
+
 ## Rutinas de Math de HotSpot
 
 En x86_64, HotSpot sustituye `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10`, `pow`, `cbrt` y `tanh` por rutinas propias, derivadas de la libm de Intel, que no redondean igual que fdlibm. El intérprete usa las mismas rutinas que el JIT. `benchmarks/general_aot/hotspot/translate.py` traduce instrucción a instrucción los `stubGenerator_x86_64_*.cpp` de `jdk-25.0.5+8` (openjdk/jdk25u, GPLv2) a ensamblador de GNU en `src/aot/general_libm.S`, con sus tablas. El archivo generado conserva el aviso de licencia y se enlaza con cada módulo en x86_64. En otras arquitecturas esas funciones siguen fuera. Se supone SSE3: con o sin él, `movddup` y su alternativa dan los mismos bits. `Bits.java` y `bits.c` comparan las nueve funciones con `Math` en 100 031 valores: valores especiales, rangos, magnitudes de 10⁻³²⁰ a 10³⁰⁸ y patrones de bits aleatorios, con pares para `pow`. No hubo ninguna diferencia, ni con el JIT ni con `-Xint`. `Transcendental.java` las prueba a través del compilador. Con ellas y la barrera de escritura, en Minecraft se compilan 471 métodos y coinciden los 419 que la JVM ejecuta, en 19 650 casos. En Chunky se compilan 10, CommandWhitelist mantiene 21 y LuckPerms 12, todos idénticos a la JVM.

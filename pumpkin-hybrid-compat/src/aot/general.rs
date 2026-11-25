@@ -2967,6 +2967,36 @@ fn propagate(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
     builder.switch_to_block(next);
 }
 
+/// The initialization before `new` or a static call. A class whose `<clinit>` reports
+/// `UNSUPPORTED` stays refused, but the object or the call goes on: its value does not depend
+/// on that initialization, and every static field of the class still checks it and reports.
+fn initialize_for_use(
+    builder: &mut FunctionBuilder<'_>,
+    initializer: Option<cranelift_codegen::ir::FuncRef>,
+    status: Value,
+    result: Kind,
+) {
+    let Some(initializer) = initializer else {
+        return;
+    };
+    builder.ins().call(initializer, &[status]);
+    let failed = builder
+        .ins()
+        .load(types::I32, MemFlagsData::new(), status, 0);
+    let refused = builder
+        .ins()
+        .icmp_imm_s(IntCC::Equal, failed, exceptions::UNSUPPORTED);
+    let zero = builder.ins().iconst(types::I32, 0);
+    let kept = builder.ins().select(refused, zero, failed);
+    builder.ins().store(MemFlagsData::new(), kept, status, 0);
+    let propagate = builder.create_block();
+    let done = builder.create_block();
+    builder.ins().brif(kept, propagate, &[], done, &[]);
+    builder.switch_to_block(propagate);
+    exceptions::unwind(builder, result);
+    builder.switch_to_block(done);
+}
+
 fn ensure_initialized(
     builder: &mut FunctionBuilder<'_>,
     initializer: Option<cranelift_codegen::ir::FuncRef>,
@@ -3320,7 +3350,7 @@ impl Emitter<'_> {
         // `new`, as the bytecode would: initialize, allocate, then `<init>`.
         let made = match &lambda.construct {
             Some(class) => {
-                ensure_initialized(&mut b, initializer, status, result);
+                initialize_for_use(&mut b, initializer, status, result);
                 let size = b
                     .ins()
                     .iconst(types::I64, i64::from(plain.classes[class].size));
@@ -4054,7 +4084,7 @@ impl Emitter<'_> {
                     stack.push(b.ins().iconst(types::I64, 0));
                 }
                 Opcode::New(name) => {
-                    ensure_initialized(
+                    initialize_for_use(
                         &mut b,
                         initializer_refs
                             .get(name.as_ref())
@@ -4803,7 +4833,7 @@ impl Emitter<'_> {
                             self.library_call(&mut b, call, &arguments, status, candidate.result)?;
                         stack.push(value);
                     } else {
-                        ensure_initialized(
+                        initialize_for_use(
                             &mut b,
                             initializer_refs
                                 .get(member.class_name.as_ref())
