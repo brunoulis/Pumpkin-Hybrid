@@ -21,6 +21,10 @@ public class Counter {
         count = 0;
     }
 
+    public int scaled(int by) {
+        return count * by;
+    }
+
     public int triple() {
         return count() * 3;
     }

@@ -154,12 +154,24 @@ enum Point {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
-    Inject { cancellable: bool },
+    Inject {
+        cancellable: bool,
+    },
     Redirect,
     ModifyReturnValue,
     ModifyExpressionValue,
-    ModifyArg { index: Option<usize> },
+    ModifyArg {
+        index: Option<usize>,
+    },
     WrapOperation,
+    /// A parameter, by local slot or by ordinal among those of the handler's type.
+    ModifyVariable {
+        index: Option<usize>,
+        ordinal: Option<usize>,
+    },
+    WrapWithCondition,
+    /// The whole method, behind the handler and an `Operation` that runs its body.
+    WrapMethod,
 }
 
 struct Injection {
@@ -272,11 +284,18 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
         "ModifyExpressionValue",
         "ModifyArg",
         "WrapOperation",
+        "ModifyVariable",
+        "WrapWithCondition",
+        "WrapMethod",
     ]
     .into_iter()
     .find_map(|name| named(name).map(|annotation| (name, annotation)));
     if let Some((kind, annotation)) = injector {
-        let at = match point(element(annotation, "at")) {
+        let at = match if kind == "WrapMethod" {
+            Ok(Point::Head)
+        } else {
+            point(element(annotation, "at"))
+        } {
             Ok(at) => at,
             Err(reason) => return Member::Unsupported(format!("@{kind}: {reason}")),
         };
@@ -291,6 +310,18 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
             "ModifyReturnValue" => Action::ModifyReturnValue,
             "ModifyExpressionValue" => Action::ModifyExpressionValue,
             "WrapOperation" => Action::WrapOperation,
+            "WrapWithCondition" => Action::WrapWithCondition,
+            "WrapMethod" => Action::WrapMethod,
+            "ModifyVariable" => {
+                let int = |name: &str| match element(annotation, name) {
+                    Some(AnnotationElementValue::IntConstant(n)) if *n >= 0 => Some(*n as usize),
+                    _ => None,
+                };
+                Action::ModifyVariable {
+                    index: int("index"),
+                    ordinal: int("ordinal"),
+                }
+            }
             _ => Action::ModifyArg {
                 index: match element(annotation, "index") {
                     Some(AnnotationElementValue::IntConstant(n)) if *n >= 0 => Some(*n as usize),
@@ -306,8 +337,13 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
                     Action::Redirect
                         | Action::ModifyExpressionValue
                         | Action::ModifyArg { .. }
-                        | Action::WrapOperation,
+                        | Action::WrapOperation
+                        | Action::WrapWithCondition,
                     Point::Invoke { after: false, .. }
+                )
+                | (
+                    Action::ModifyVariable { .. } | Action::WrapMethod,
+                    Point::Head
                 )
         );
         if !fits || element(annotation, "locals").is_some() {
@@ -339,7 +375,8 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
     if let Some(other) = found.iter().find(|a| {
         let name = a.type_descriptor.to_string();
         (name.contains("spongepowered") || name.contains("llamalad7"))
-            && annotation_name(a) != "Unique"
+            // Markers that change nothing woven here.
+            && !matches!(annotation_name(a).as_str(), "Unique" | "Mutable" | "Final" | "Dynamic")
     }) {
         return Member::Unsupported(format!("@{}", annotation_name(other)));
     }
@@ -891,6 +928,144 @@ fn operation_body<'a>(
     ops
 }
 
+/// The field where a `@WrapMethod` operation keeps the receiver.
+const RECEIVER: &str = "receiver";
+
+fn code_attribute<'a>(ops: Vec<Opcode<'a>>, max_locals: u16) -> AttributeInfo<'a> {
+    AttributeInfo {
+        name: Cow::Borrowed("Code"),
+        data: AttributeData::Code(CodeData {
+            max_stack: 32,
+            max_locals,
+            code: &[],
+            bytecode: Some(ByteCode {
+                opcodes: ops
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, op)| (index * STEP, op))
+                    .collect(),
+            }),
+            exception_table: Vec::new(),
+            attributes: Vec::new(),
+        }),
+    }
+}
+
+/// `@WrapMethod`: the body moves to `wrapped$original$<name>`, and the method calls the
+/// handler with its arguments and an `Operation` that runs that body with the arguments
+/// `call` gets, on the same receiver.
+fn wrap_method<'a>(
+    target: &str,
+    class: &mut ClassFile<'a>,
+    at: usize,
+    injection: &Injection,
+    next_operation: &mut usize,
+) -> (String, Vec<Opcode<'a>>, Option<String>) {
+    let method = &mut class.methods[at];
+    let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
+    let original = format!("wrapped$original${}", method.name);
+    let descriptor = method.descriptor.to_string();
+    let operation = format!("pumpkin/mixin/Operation${}", *next_operation);
+    *next_operation += 1;
+    let moved = MethodInfo {
+        access_flags: MethodAccessFlags::PRIVATE
+            | if is_static {
+                MethodAccessFlags::STATIC
+            } else {
+                MethodAccessFlags::empty()
+            },
+        name: Cow::Owned(original.clone()),
+        descriptor: method.descriptor.clone(),
+        attributes: std::mem::take(&mut method.attributes),
+    };
+    // The operation's `call`: the receiver from its field, the arguments from the array.
+    let mut call = Vec::new();
+    if !is_static {
+        call.push(Opcode::Aload(0));
+        call.push(Opcode::Getfield(member_ref(
+            &operation,
+            RECEIVER,
+            &format!("L{target};"),
+        )));
+    }
+    for (index, parameter) in method.descriptor.parameters.iter().enumerate() {
+        let operand = parameter.to_string();
+        call.push(Opcode::Aload(1));
+        call.push(Opcode::Ldc(Loadable::LiteralConstant(
+            LiteralConstant::Integer(index as i32),
+        )));
+        call.push(Opcode::Aaload);
+        if let Some((boxed, unbox)) = boxing(&operand) {
+            call.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(
+                boxed.to_owned(),
+            ))));
+            call.push(Opcode::Invokevirtual(member_ref(
+                boxed,
+                unbox,
+                &format!("(){operand}"),
+            )));
+        } else if operand != "Ljava/lang/Object;" {
+            let name = operand
+                .strip_prefix('L')
+                .and_then(|n| n.strip_suffix(';'))
+                .map_or_else(|| operand.clone(), ToOwned::to_owned);
+            call.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(
+                name,
+            ))));
+        }
+    }
+    call.push(if is_static {
+        Opcode::Invokestatic(member_ref(target, &original, &descriptor))
+    } else {
+        Opcode::Invokevirtual(member_ref(target, &original, &descriptor))
+    });
+    let result = descriptor.rsplit(')').next().unwrap_or("V").to_owned();
+    if result == "V" {
+        call.push(Opcode::AconstNull);
+    } else if let Some((boxed, _)) = boxing(&result) {
+        call.push(Opcode::Invokestatic(member_ref(
+            boxed,
+            "valueOf",
+            &format!("({result})L{boxed};"),
+        )));
+    }
+    call.push(Opcode::Areturn);
+    // The method itself: the handler with the arguments and the operation.
+    let mut body = Vec::new();
+    if !is_static {
+        body.push(Opcode::Aload(0));
+    }
+    let mut slot = u16::from(!is_static);
+    for parameter in &method.descriptor.parameters {
+        body.push(load(&parameter.field_type, parameter.dimensions, slot));
+        slot += width(&parameter.field_type, parameter.dimensions);
+    }
+    body.push(Opcode::New(Cow::Owned(operation.clone())));
+    body.push(Opcode::Dup);
+    body.push(Opcode::Invokespecial(member_ref(
+        &operation, "<init>", "()V",
+    )));
+    if !is_static {
+        body.push(Opcode::Dup);
+        body.push(Opcode::Aload(0));
+        body.push(Opcode::Putfield(member_ref(
+            &operation,
+            RECEIVER,
+            &format!("L{target};"),
+        )));
+    }
+    let handler = member_ref(target, &injection.handler, &injection.handler_descriptor);
+    body.push(if is_static {
+        Opcode::Invokestatic(handler)
+    } else {
+        Opcode::Invokevirtual(handler)
+    });
+    body.push(returning(&method.descriptor.return_type));
+    method.attributes = vec![code_attribute(body, slot + 1)];
+    class.methods.push(moved);
+    (operation, call, (!is_static).then(|| target.to_owned()))
+}
+
 /// The call an `@At(INVOKE)` names, as `(owner, name, descriptor, static, receiver)`.
 fn invoked<'p>(opcode: &'p Opcode<'_>) -> Option<(&'p MemberRef<'p>, bool)> {
     match opcode {
@@ -903,7 +1078,8 @@ fn invoked<'p>(opcode: &'p Opcode<'_>) -> Option<(&'p MemberRef<'p>, bool)> {
 }
 
 /// The classes a `@WrapOperation` needs: a name and the body of its `call`.
-type Operations<'a> = Vec<(String, Vec<Opcode<'a>>)>;
+/// With the class of the receiver a `@WrapMethod` operation keeps in a field.
+type Operations<'a> = Vec<(String, Vec<Opcode<'a>>, Option<String>)>;
 
 /// The injectors of one target method, woven in order, and the operation classes they need.
 /// `None` when one cannot apply.
@@ -1003,6 +1179,49 @@ fn inject<'a>(
                     };
                     list.entry(index).or_default().extend(ops);
                 }
+                // Woven by `wrap_method` before any other injector.
+                Action::WrapMethod => return None,
+                Action::ModifyVariable {
+                    index: slot_index,
+                    ordinal,
+                } => {
+                    // The parameter's slot: the one named, or among those of the handler's type.
+                    let wanted = injection
+                        .handler_descriptor
+                        .rsplit(')')
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let is_static = snapshot.access_flags.contains(MethodAccessFlags::STATIC);
+                    let mut slot = u16::from(!is_static);
+                    let mut fitting = Vec::new();
+                    for parameter in &snapshot.descriptor.parameters {
+                        if parameter.to_string() == wanted {
+                            fitting.push((
+                                slot,
+                                parameter.field_type.clone(),
+                                parameter.dimensions,
+                            ));
+                        }
+                        slot += width(&parameter.field_type, parameter.dimensions);
+                    }
+                    let chosen = match (slot_index, ordinal) {
+                        (Some(at), _) => fitting.iter().find(|(slot, ..)| usize::from(*slot) == at),
+                        (None, Some(nth)) => fitting.get(nth),
+                        (None, None) if fitting.len() == 1 => fitting.first(),
+                        _ => None,
+                    };
+                    let (slot, field, dimensions) = chosen?.clone();
+                    let mut ops = call_handler(
+                        target,
+                        &snapshot,
+                        injection,
+                        vec![load(&field, dimensions, slot)],
+                        1,
+                    );
+                    ops.push(store(&field, dimensions, slot));
+                    edits.before.entry(index).or_default().extend(ops);
+                }
                 Action::ModifyReturnValue => {
                     let (field, dimensions) = returned.as_ref()?;
                     let slot = locals.take(2);
@@ -1019,7 +1238,8 @@ fn inject<'a>(
                 Action::Redirect
                 | Action::ModifyExpressionValue
                 | Action::ModifyArg { .. }
-                | Action::WrapOperation => {
+                | Action::WrapOperation
+                | Action::WrapWithCondition => {
                     let (member, is_static) = invoked(opcode)?;
                     let arguments = parameter_slots(&member.name_and_type.descriptor);
                     let result = member
@@ -1046,7 +1266,10 @@ fn inject<'a>(
                             ));
                             edits.after.entry(index).or_default().extend(ops);
                         }
-                        Action::Redirect | Action::ModifyArg { .. } | Action::WrapOperation => {
+                        Action::Redirect
+                        | Action::ModifyArg { .. }
+                        | Action::WrapOperation
+                        | Action::WrapWithCondition => {
                             // The call's operands go to fresh locals, last first.
                             let mut slots = Vec::new();
                             for (field, dimensions) in &arguments {
@@ -1112,6 +1335,26 @@ fn inject<'a>(
                                 }
                                 reload(&mut values);
                                 let mut taken = arguments.len() + usize::from(receiver.is_some());
+                                if injection.action == Action::WrapWithCondition {
+                                    // The call runs only when the handler says so; it returns
+                                    // nothing, as `@WrapWithCondition` requires.
+                                    if !result.ends_with('V') {
+                                        return None;
+                                    }
+                                    ops.extend(call_handler(
+                                        target, &snapshot, injection, values, taken,
+                                    ));
+                                    let mut call = Vec::new();
+                                    if let Some(receiver) = receiver {
+                                        call.push(Opcode::Aload(receiver));
+                                    }
+                                    reload(&mut call);
+                                    call.push(opcode.clone());
+                                    ops.push(Opcode::Ifeq(((call.len() + 1) * STEP) as i32));
+                                    ops.extend(call);
+                                    edits.replace.insert(index, ops);
+                                    continue;
+                                }
                                 if injection.action == Action::WrapOperation {
                                     // The original call, as an object the handler may run.
                                     let class =
@@ -1124,6 +1367,7 @@ fn inject<'a>(
                                             receiver.map(|_| member.class_name.as_ref()),
                                             &member.name_and_type.descriptor,
                                         ),
+                                        None,
                                     ));
                                     values.push(Opcode::New(Cow::Owned(class.clone())));
                                     values.push(Opcode::Dup);
@@ -1278,6 +1522,14 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
                     format!("@Inject sin destino {}", injection.method),
                 ));
             }
+            if injection.action == Action::WrapMethod {
+                for found in matches {
+                    let made =
+                        wrap_method(target, target_class, found, injection, &mut next_operation);
+                    operations.push(made);
+                }
+                continue;
+            }
             for found in matches {
                 match inject(
                     target,
@@ -1295,7 +1547,7 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
         }
     }
     // Each wrapped operation is a copy of the template with its own name and `call`.
-    for (class, body) in operations {
+    for (class, body, receiver) in operations {
         let Ok(mut made) = cafebabe::parse_class(super::OPERATION_TEMPLATE) else {
             continue;
         };
@@ -1303,6 +1555,19 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(
             continue;
         };
         made.this_class = name;
+        if let Some(owner) = receiver
+            && let Ok(owner) = ClassName::try_from(Cow::Owned(owner))
+        {
+            made.fields.push(cafebabe::FieldInfo {
+                access_flags: cafebabe::FieldAccessFlags::PRIVATE,
+                name: Cow::Borrowed(RECEIVER),
+                descriptor: cafebabe::descriptors::FieldDescriptor {
+                    dimensions: 0,
+                    field_type: FieldType::Object(owner),
+                },
+                attributes: Vec::new(),
+            });
+        }
         if let Some(call) = made.methods.iter_mut().find(|method| method.name == "call")
             && let Some(code) = code_of(call)
             && let Some(bytecode) = code.bytecode.as_mut()

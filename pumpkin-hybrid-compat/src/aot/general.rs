@@ -5834,7 +5834,7 @@ mod tests {
         assert_eq!(call("resets", &[0]), (0, 5));
         // `@Accessor` and `@Invoker` through the interface the target now implements.
         assert_eq!(call("accessed", &[2]), (0, 21));
-        // `@ModifyVariable` is not woven yet: its target reports instead of running as vanilla.
+        // `@ModifyConstant` is not woven yet: its target reports instead of running as vanilla.
         assert_eq!(call("guarded", &[-4]).0, 11, "UNSUPPORTED");
         // `@Redirect`, `@ModifyArg`, `@ModifyReturnValue`, `@ModifyExpressionValue` and
         // `@Inject` before a call.
@@ -5847,6 +5847,12 @@ mod tests {
         // `@WrapOperation`: the handler runs the original call through `Operation.call`.
         assert_eq!(call("shop", &[5, 7]), (0, 1015));
         assert_eq!(call("shop", &[6, 2]), (0, 60));
+        // `@WrapWithCondition` skips odd records; `@ModifyVariable` clamps the second argument.
+        assert_eq!(call("shop", &[7, 3]), (0, 4 * 1000 + 300 + 9));
+        assert_eq!(call("shop", &[7, 2]), (0, 2 * 1000 + 200 + 6));
+        // `@WrapMethod`, static and on an instance.
+        assert_eq!(call("shop", &[8, 3]), (0, 74));
+        assert_eq!(call("shop", &[9, 4]), (0, 13));
     }
 
     #[test]

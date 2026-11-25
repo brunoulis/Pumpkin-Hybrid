@@ -4,6 +4,10 @@ import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import org.spongepowered.asm.mixin.Dynamic;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import fixture.mixin.Shop;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -38,6 +42,25 @@ public abstract class ShopMixin {
     @WrapOperation(method = "wrapped", at = @At(value = "INVOKE", target = "Lfixture/mixin/Shop;base(I)I"))
     private static int wrap(int n, Operation<Integer> original) {
         return original.call(n * 2) + 1000;
+    }
+
+    /** The whole method behind the handler, which runs it with another argument. */
+    @WrapMethod(method = "quoted")
+    private static int wrapQuoted(int n, Operation<Integer> original) {
+        return original.call(n * 10) * 2;
+    }
+
+    /** Only even amounts are recorded. */
+    @WrapWithCondition(method = "recorded", at = @At(value = "INVOKE", target = "Lfixture/mixin/Shop;record(I)V"))
+    private static boolean evenOnly(int n) {
+        return n % 2 == 0;
+    }
+
+    /** The second parameter is clamped before the body runs; `@Dynamic` is only a marker. */
+    @Dynamic
+    @ModifyVariable(method = "adjusted", at = @At("HEAD"), ordinal = 1)
+    private static int clampSecond(int m) {
+        return Math.min(m, 9);
     }
 
     @Inject(method = "audited", at = @At(value = "INVOKE", target = "Lfixture/mixin/Shop;record(I)V"), cancellable = true)

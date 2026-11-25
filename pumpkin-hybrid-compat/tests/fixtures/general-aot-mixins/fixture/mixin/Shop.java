@@ -18,6 +18,19 @@ public class Shop {
 
     public static int wrapped(int n) { return base(n); }
 
+    /** Records unless a mixin says otherwise, then reports the total. */
+    public static int recorded(int n) {
+        records = 0;
+        record(n);
+        record(n + 1);
+        return records;
+    }
+
+    public static int quoted(int n) { return n + 7; }
+
+    /** Its argument goes through a mixin first. */
+    public static int adjusted(int n, int m) { return n * 100 + m; }
+
     public static int audited(int n) {
         record(n);
         return n * 3;

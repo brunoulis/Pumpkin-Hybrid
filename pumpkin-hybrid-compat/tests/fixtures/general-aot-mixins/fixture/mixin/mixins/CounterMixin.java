@@ -3,6 +3,7 @@ package fixture.mixin.mixins;
 import fixture.mixin.Counter;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -36,6 +37,12 @@ public abstract class CounterMixin {
     private void countResets(CallbackInfo ci) {
         resets = bumpResets();
         count = resets;
+    }
+
+    /** An instance method wrapped whole: the operation keeps the receiver. */
+    @WrapMethod(method = "scaled")
+    private int wrapScaled(int by, Operation<Integer> original) {
+        return original.call(by + 1) + 1;
     }
 
     /** The receiver of a wrapped instance call comes first. */
