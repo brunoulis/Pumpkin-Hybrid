@@ -351,12 +351,13 @@ fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
         }
         let mut injections = Vec::new();
         for selector in strings(element(annotation, "method")) {
-            // `name`, `name(desc)ret` or `Lowner;name(desc)ret`.
-            let selector = selector.rsplit(';').next().unwrap_or_default().to_owned();
-            let (name, descriptor) = match selector.find('(') {
-                Some(at) => (selector[..at].to_owned(), Some(selector[at..].to_owned())),
-                None => (selector, None),
+            // `name`, `name(desc)ret` or `Lowner;name(desc)ret`: the owner ends before the name,
+            // and the descriptor has its own `;`.
+            let (head, descriptor) = match selector.find('(') {
+                Some(at) => (&selector[..at], Some(selector[at..].to_owned())),
+                None => (selector.as_str(), None),
             };
+            let name = head.rsplit(';').next().unwrap_or_default().to_owned();
             if name.contains('*') || name.is_empty() {
                 return Member::Unsupported("selector con comodín".into());
             }

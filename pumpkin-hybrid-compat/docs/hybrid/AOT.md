@@ -437,6 +437,15 @@ Un mixin que usa algo más deja sin compilar todos los métodos de su objetivo, 
 
 `benchmarks/general_aot/mixin_reference.sh` compara el tejido con el Mixin de verdad. Compila el mod de prueba, lo compila también a código nativo, genera sus casos y arranca un servidor Fabric 26.3 aislado con solo ese mod. El servidor usa las bibliotecas de `fabric-oracle`, Fabric Loader 0.20.1, Mixin 0.8.7 y MixinExtras 0.5.5, y Knot aplica los mixins al cargar las clases. Su punto de entrada `fixture.mixin.Reference` ejecuta los casos con el formato del oráculo y el script compara los dos resultados. Los cinco métodos de `Entry` que cubren todos los inyectores coinciden en 232 casos. `guarded` queda fuera porque su `@ModifyConstant` no tiene objetivo y Mixin real fallaría al cargar la clase. El único descarte nativo es `resets` con cuentas enormes, de 65 535 a 2³¹. Cada vuelta crea un `CallbackInfo` en el área de la llamada, que se llena: la JVM termina porque recoge la basura, y el módulo da «área llena».
 
+Con un mod real, Lithium 0.26.4 (sin cambiar su JAR), Minecraft se compila con Lithium como biblioteca y el compilador teje sus Mixins. Lithium declara 273 en `lithium.mixins.json`. Los que usan lo que aún no se teje rechazan su objetivo, y esos métodos dan el estado 11:
+
+- constructor propio: 52;
+- inicializador estático: 11;
+- `@At` en `NEW`, `FIELD`, `INVOKE_ASSIGN`, `CONSTANT` o expresiones de MixinExtras;
+- `@ModifyReceiver` e `@Intrinsic`.
+
+`MthMixin` sustituye `Mth.sin` y `Mth.cos` con `@Overwrite` por la tabla de `CompactSineLUT`, e inyecta en `Mth.<clinit>`. El mismo `Reference`, ahora genérico para cualquier clase, ejecuta en un servidor Fabric con Lithium instalado los 107 métodos exportados de `Mth`. Coinciden los 99 que la JVM ejecuta, en 4732 casos, también `sin` y `cos`. La tabla de Lithium está hecha para dar los mismos valores que la de vanilla. El ensayo encontró un error del tejido: un selector como `name(Ljava/lang/String;)V` perdía el nombre, porque el propietario se separaba por el último `;` del descriptor.
+
 Quedan `@ModifyVariable` fuera de `HEAD`, `@ModifyConstant`, `@ModifyReceiver`, las expresiones de MixinExtras y el `accessWidener`.
 
 En CommandWhitelist se exportan 85 métodos y coinciden 44, frente a 89 y 48. Con los campos `Object`, clases de Adventure, la biblioteca incluida en el plugin, pasan a ser simples e implementan interfaces que antes se trataban como del servidor. Los métodos que recibían esos objetos ya no se exportan como objetos del servidor, que es lo correcto, porque en el plugin real esos objetos vienen de la biblioteca. Minecraft sigue con 926 exportados y 542 idénticos.
