@@ -1924,6 +1924,7 @@ fn step(
         Opcode::AconstNull | Opcode::Aload(_) => stack.push(Ref),
         Opcode::Astore(_) => pop(stack, Ref)?,
         Opcode::Athrow => pop(stack, Ref)?,
+        Opcode::Monitorenter | Opcode::Monitorexit => pop(stack, Ref)?,
         Opcode::Invokedynamic(call)
             if context.plain.concats.contains_key(&(
                 class.to_owned(),
@@ -2235,11 +2236,10 @@ fn candidates<'a, 'bytes>(
         let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
         // Instance methods and constructors only of plain classes, whose objects the arena holds.
         if (!is_static && !is_plain)
-            || method.access_flags.intersects(
-                MethodAccessFlags::NATIVE
-                    | MethodAccessFlags::ABSTRACT
-                    | MethodAccessFlags::SYNCHRONIZED,
-            )
+            // `synchronized` stays: see `Monitorenter`.
+            || method
+                .access_flags
+                .intersects(MethodAccessFlags::NATIVE | MethodAccessFlags::ABSTRACT)
             || (method.name.starts_with('<')
                 && !(method.name == "<init>" && !is_static)
                 && !(method.name == "<clinit>" && is_static))
@@ -3705,6 +3705,14 @@ impl Emitter<'_> {
                     }
                 }
                 Opcode::AconstNull => stack.push(b.ins().iconst(types::I64, 0)),
+                // The host calls a module from one thread at a time, as its initialization
+                // flags and permanent arena already require, so no other thread can hold a
+                // monitor: only `null` is observable. javac pairs every exit with its entry, so
+                // `IllegalMonitorStateException` cannot come.
+                Opcode::Monitorenter | Opcode::Monitorexit => {
+                    let object = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, object);
+                }
                 Opcode::Aload(slot) => {
                     let var = variable(&mut b, *slot, Kind::Ref);
                     stack.push(b.use_var(var));
@@ -5289,8 +5297,8 @@ mod tests {
         // `Object.toString` holds the identity hash and is reported.
         assert_eq!(call("explicit", &[7]), (0, 0x1f8a_04f5));
         assert_eq!(call("objectText", &[7]).0, 11, "Object.toString");
-        // An override that did not compile is reported, not replaced by identity.
-        assert_eq!(call("locked", &[4]).0, 11, "unsupported");
+        // A `synchronized` override runs: only a `null` monitor is observable.
+        assert_eq!(call("locked", &[4]), (0, 1));
         // `HashMap` iterates in the JDK's order, values printed by the JVM: nine and ten
         // colliding keys resize the table instead of making a tree; fifteen would need one.
         assert_eq!(call("collided", &[9]), (0, 0x2ab_feb2_d399));
