@@ -1,7 +1,8 @@
 //! Static methods of `java.lang` the general frontend lowers in place: the exact operations of
 //! `Math` and `StrictMath`, and the bit, comparison and hash methods of the boxes. The
-//! transcendental functions stay out: the JDK computes them with its fdlibm port or HotSpot's
-//! own routines, and the C library differs from both in the last bit.
+//! transcendental functions never use the C library, which differs from the JDK in the last
+//! bit: they call fdlibm, ported to the C runtime, or HotSpot's own x86_64 stubs, translated
+//! into `general_libm.S`, as the JVM does.
 
 use super::{Emitter, Kind, Value, throw};
 use crate::Result;
@@ -16,6 +17,8 @@ use cranelift_module::{Linkage, Module};
 /// `IllegalArgumentException`.
 pub(super) const ILLEGAL_ARGUMENT: i64 = 9;
 const ARITHMETIC: i64 = 1;
+/// HotSpot's libm stubs exist for x86_64 only.
+const HOTSPOT: bool = cfg!(target_arch = "x86_64");
 
 /// `Integer.sum`, `max` and `min` and their `Long` forms, which method references reach.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,8 +76,8 @@ pub(super) enum LibraryCall {
     HashLong,
     HashDouble,
     HashFloat,
-    /// `asin`, `acos` or `atan` of `Math` or `StrictMath`: fdlibm, ported to the module's C
-    /// runtime, whose results match the JDK's bit for bit.
+    /// A runtime routine of one `double`, fdlibm's or HotSpot's, whose results match the JDK's
+    /// bit for bit.
     Fdlibm(&'static str),
     /// A runtime routine of two `double`s, as fdlibm's `hypot` and `atan2`.
     Fdlibm2(&'static str),
@@ -128,6 +131,16 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         (_, "log1p", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_log1p"),
         ("java/lang/StrictMath", "exp", "(D)D") => C::Fdlibm("pumpkin_fdlibm_exp"),
         ("java/lang/StrictMath", "log", "(D)D") => C::Fdlibm("pumpkin_fdlibm_log"),
+        // HotSpot's own x86_64 stubs, translated into `general_libm.S`.
+        ("java/lang/Math", "sin", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_sin"),
+        ("java/lang/Math", "cos", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_cos"),
+        ("java/lang/Math", "tan", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_tan"),
+        ("java/lang/Math", "exp", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_exp"),
+        ("java/lang/Math", "log", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_log"),
+        ("java/lang/Math", "log10", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_log10"),
+        ("java/lang/Math", "cbrt", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_cbrt"),
+        ("java/lang/Math", "tanh", "(D)D") if HOTSPOT => C::Fdlibm("pumpkin_hotspot_tanh"),
+        ("java/lang/Math", "pow", "(DD)D") if HOTSPOT => C::Fdlibm2("pumpkin_hotspot_pow"),
         (_, "hypot", "(DD)D") if math => C::Fdlibm2("pumpkin_fdlibm_hypot"),
         (_, "atan2", "(DD)D") if math => C::Fdlibm2("pumpkin_fdlibm_atan2"),
         ("java/lang/Double", "isNaN", "(D)Z") => C::IsNanDouble,

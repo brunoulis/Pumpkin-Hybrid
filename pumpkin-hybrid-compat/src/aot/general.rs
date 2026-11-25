@@ -1146,31 +1146,27 @@ fn static_fields(parsed: &[ClassFile<'_>], plain: &Plain) -> Statics {
                 continue;
             }
             let descriptor = &field.descriptor;
+            // Reference stores pass the write barrier, so a static field may keep any object
+            // the frontend compiles, and arrays of them; not the collections and builders,
+            // whose module functions store without it, nor `Object` and the array interfaces,
+            // which could hold them.
+            let safe = |name: &str| {
+                plain.is_reference(name)
+                    && !matches!(
+                        name,
+                        "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
+                    )
+                    && plain
+                        .classes
+                        .keys()
+                        .filter(|class| plain.is_a(class, name))
+                        .all(|class| {
+                            !collections::modelled(class) && class != strings::STRING_BUILDER
+                        })
+            };
             let allowed = match (descriptor.dimensions, &descriptor.field_type) {
-                // Every class a value could have keeps no reference a later call could set:
-                // its fields are primitive, or it is immutable (strings and lambdas). `Object`
-                // and the array interfaces could hold an array of references.
-                (0, FieldType::Object(name)) => {
-                    let name = name.as_ref();
-                    plain.is_reference(name)
-                        && !matches!(
-                            name,
-                            "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
-                        )
-                        && plain
-                            .classes
-                            .iter()
-                            .filter(|(class, _)| plain.is_a(class, name))
-                            .all(|(class, layout)| {
-                                class == strings::STRING
-                                    || plain.lambdas.values().any(|lambda| lambda.class == *class)
-                                    || layout.fields.values().all(|(kind, ..)| *kind != Kind::Ref)
-                            })
-                }
-                (0, _) => true,
-                (1, FieldType::Object(_)) => false,
-                (1, _) => true,
-                _ => false,
+                (_, FieldType::Object(name)) => safe(name.as_ref()),
+                _ => true,
             };
             if !allowed {
                 continue;
@@ -2490,6 +2486,7 @@ const INITIALIZATION_ERROR: i64 = 6;
 const CLASS_CAST: i64 = 7;
 /// The permanent arena `<clinit>` allocates in, which lives as long as the module.
 const PERMANENT_BYTES: i64 = 16 << 20;
+const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
 
 /// Calls a class's initialization function and returns at once if it failed.
 /// After a call that may throw: leaves through the unwind block when the status is set.
@@ -2560,6 +2557,38 @@ fn return_zero(builder: &mut FunctionBuilder<'_>, result: Kind) {
         let value = zero(builder, result);
         builder.ins().return_(&[value]);
     }
+}
+
+/// A reference stored into an object outside the current arena: an object of the permanent
+/// arena (reached from a static field) may not come to point at a call's objects, which go
+/// when the call returns, so that store reports `UNSUPPORTED`. A call's objects lie in the
+/// `ARENA_BYTES` before its `end`; a `<clinit>` runs in the permanent arena, whose header is
+/// `permanent`, and builds its objects freely.
+fn write_barrier(
+    builder: &mut FunctionBuilder<'_>,
+    arena: Value,
+    permanent: Value,
+    status: Value,
+    result: Kind,
+    object: Value,
+) {
+    let end = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), arena, 8);
+    let start = builder.ins().iadd_imm_s(end, -ARENA_BYTES);
+    let above = builder
+        .ins()
+        .icmp(IntCC::UnsignedGreaterThanOrEqual, object, start);
+    let below = builder.ins().icmp(IntCC::UnsignedLessThan, object, end);
+    let inside = builder.ins().band(above, below);
+    let initializing = builder.ins().icmp(IntCC::Equal, arena, permanent);
+    let inside = builder.ins().bor(inside, initializing);
+    let refuse = builder.create_block();
+    let fine = builder.create_block();
+    builder.ins().brif(inside, fine, &[], refuse, &[]);
+    builder.switch_to_block(refuse);
+    throw(builder, status, result, exceptions::UNSUPPORTED);
+    builder.switch_to_block(fine);
 }
 
 /// Sets the exception status and returns.
@@ -3605,6 +3634,10 @@ impl Emitter<'_> {
                     let index = pop(&mut stack)?;
                     let array = pop(&mut stack)?;
                     null_check(&mut b, status, candidate.result, array);
+                    if matches!(element, Element::Ref) {
+                        let permanent = self.permanent_arena(&mut b)?;
+                        write_barrier(&mut b, arena, permanent, status, candidate.result, array);
+                    }
                     let address =
                         element_address(&mut b, status, candidate.result, array, index, element);
                     let flags = MemFlagsData::new();
@@ -3638,6 +3671,10 @@ impl Emitter<'_> {
                     let mut value = pop(&mut stack)?;
                     let object = pop(&mut stack)?;
                     null_check(&mut b, status, candidate.result, object);
+                    if kind == Kind::Ref {
+                        let permanent = self.permanent_arena(&mut b)?;
+                        write_barrier(&mut b, arena, permanent, status, candidate.result, object);
+                    }
                     if kind == Kind::Int {
                         value = match narrow {
                             Narrow::None => value,
@@ -4083,6 +4120,15 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// The address of the permanent arena's header.
+    fn permanent_arena(&mut self, b: &mut FunctionBuilder<'_>) -> Result<Value> {
+        let data = self
+            .module
+            .declare_data(PERMANENT_ARENA, Linkage::Local, true, false)?;
+        let data = self.module.declare_data_in_func(data, b.func);
+        Ok(b.ins().symbol_value(types::I64, data))
+    }
+
     /// A class's initialization: superclass first, then its `<clinit>` once, in the permanent
     /// arena. `flag` is 0 before, 1 once started (a recursive use proceeds, as in Java) and 2
     /// after a failure, which every later use reports.
@@ -4309,11 +4355,15 @@ pub fn char_tag() -> i32 {
 
 /// The C routines the generated code imports, compiled into every general module.
 const RUNTIME: &str = include_str!("general_runtime.c");
+/// HotSpot's x86_64 `Math` stubs, made by `benchmarks/general_aot/hotspot/translate.py`.
+const LIBM: &str = include_str!("general_libm.S");
 
 /// Links a general module's object, with the runtime routines, into a shared library.
 pub fn link_module(object: &std::path::Path, library: &std::path::Path) -> Result<()> {
     let runtime = object.with_file_name("runtime.c");
     std::fs::write(&runtime, RUNTIME)?;
+    let libm = object.with_file_name("libm.S");
+    std::fs::write(&libm, LIBM)?;
     let status = std::process::Command::new("cc")
         // No fused multiply-add: fdlibm's results depend on each rounding.
         .args([
@@ -4327,6 +4377,7 @@ pub fn link_module(object: &std::path::Path, library: &std::path::Path) -> Resul
         .arg(library)
         .arg(object)
         .arg(&runtime)
+        .args(cfg!(target_arch = "x86_64").then_some(&libm))
         .arg("-lm")
         .status()?;
     if !status.success() {
@@ -4567,10 +4618,9 @@ pub fn compile_classes(
         }
         false
     };
-    let permanent =
-        emitter
-            .module
-            .declare_data("pumpkin_aot_permanent_arena", Linkage::Local, true, false)?;
+    let permanent = emitter
+        .module
+        .declare_data(PERMANENT_ARENA, Linkage::Local, true, false)?;
     let mut description = cranelift_module::DataDescription::new();
     description.define_zeroinit(exceptions::ARENA_HEADER as usize);
     emitter.module.define_data(permanent, &description)?;
@@ -4751,6 +4801,16 @@ mod tests {
             (status, out)
         };
         assert_eq!(call("dot", &[1, 2, 3, 4]), (0, 11));
+        // The write barrier: a static keeps the initializer's objects, never a call's.
+        assert_eq!(call("kept", &[1]), (0, 6));
+        // `putstatic` of a reference outside `<clinit>` is not compiled at all.
+        assert!(
+            !compiled
+                .exports
+                .iter()
+                .any(|export| export.name == "stored")
+        );
+        assert_eq!(call("holder", &[1]).0, 11, "UNSUPPORTED");
         assert_eq!(call("npe", &[4]), (0, 5));
         assert_eq!(call("npe", &[3]).0, 2, "NullPointerException");
         assert_eq!(call("same", &[2]), (0, 1));
