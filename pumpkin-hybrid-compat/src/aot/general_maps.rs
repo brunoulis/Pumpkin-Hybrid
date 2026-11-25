@@ -78,6 +78,7 @@ pub(super) enum MapCall {
     Init,
     InitCapacity,
     Put,
+    PutIfAbsent,
     Get,
     GetOrDefault,
     ContainsKey,
@@ -108,7 +109,7 @@ impl MapCall {
         match self {
             M::Init | M::Clear | M::ViewClear => (&[], Kind::Void),
             M::InitCapacity => (&[Kind::Int], Kind::Void),
-            M::Put | M::GetOrDefault => (&[Kind::Ref, Kind::Ref], Kind::Ref),
+            M::Put | M::PutIfAbsent | M::GetOrDefault => (&[Kind::Ref, Kind::Ref], Kind::Ref),
             M::Get | M::Remove | M::EntrySetValue => (&[Kind::Ref], Kind::Ref),
             M::ContainsKey | M::ContainsValue | M::ViewContains | M::SetAdd | M::SetRemove => {
                 (&[Kind::Ref], Kind::Int)
@@ -125,6 +126,7 @@ impl MapCall {
         matches!(
             self,
             Self::Put
+                | Self::PutIfAbsent
                 | Self::Get
                 | Self::GetOrDefault
                 | Self::ContainsKey
@@ -172,6 +174,9 @@ pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Optio
         (Via::Virtual, HASH_MAP | LINKED_HASH_MAP, method)
         | (Via::Interface, "java/util/Map", method) => match method {
             ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => M::Put,
+            ("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
+                M::PutIfAbsent
+            }
             ("get", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::Get,
             ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
                 M::GetOrDefault
@@ -555,13 +560,15 @@ impl Emitter<'_> {
         })?;
         let node_id = ids.node;
         // `HashMap.putVal`: the old value of an equal key, or null after inserting.
+        // `only` is `putVal`'s `onlyIfAbsent`: an existing non-null value stays.
         let put = self.map_helper(
-            5,
+            6,
             types::I64,
             &[spread, same, resize],
             |b, params, callees| {
-                let (map, key, value, status, arena) =
-                    (params[0], params[1], params[2], params[3], params[4]);
+                let (map, key, value, only, status, arena) = (
+                    params[0], params[1], params[2], params[3], params[4], params[5],
+                );
                 let (spread, same, resize) = (callees[0], callees[1], callees[2]);
                 let zero = b.ins().iconst(types::I64, 0);
                 let found = b.ins().call(spread, &[key, status, arena]);
@@ -680,7 +687,11 @@ impl Emitter<'_> {
                 );
                 b.switch_to_block(existing);
                 let old = load(b, found_node, VALUE);
-                store(b, value, found_node, VALUE);
+                let present = b.ins().icmp_imm_s(IntCC::NotEqual, old, 0);
+                let asked = b.ins().icmp_imm_s(IntCC::NotEqual, only, 0);
+                let keep = b.ins().band(present, asked);
+                let stored = b.ins().select(keep, old, value);
+                store(b, stored, found_node, VALUE);
                 b.ins().return_(&[old]);
                 b.switch_to_block(inserted);
                 let mods = load(b, map, MODS);
@@ -1136,10 +1147,11 @@ impl Emitter<'_> {
         let is_view = b.ins().icmp_imm_s(IntCC::Equal, is_set, 0);
         collections::fail_if(b, is_view, status, result, UNSUPPORTED_OPERATION);
         let put = self.maps()?.put;
+        let zero = b.ins().iconst(types::I64, 0);
         let old = self.call_helper(
             b,
             put,
-            &[this, element, this, status, arena],
+            &[this, element, this, zero, status, arena],
             status,
             result,
         );
@@ -1219,12 +1231,15 @@ impl Emitter<'_> {
                 store(b, threshold, this, THRESHOLD);
                 None
             }
-            M::Put => {
+            M::Put | M::PutIfAbsent => {
                 let put = self.maps()?.put;
+                let only = b
+                    .ins()
+                    .iconst(types::I64, i64::from(call == M::PutIfAbsent));
                 Some(self.call_helper(
                     b,
                     put,
-                    &[this, arguments[0], arguments[1], status, arena],
+                    &[this, arguments[0], arguments[1], only, status, arena],
                     status,
                     result,
                 ))

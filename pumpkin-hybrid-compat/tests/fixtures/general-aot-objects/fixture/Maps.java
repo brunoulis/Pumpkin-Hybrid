@@ -72,4 +72,18 @@ public final class Maps {
         for (int key : map.keySet()) order = order * 7 + key;
         return order;
     }
+
+    /** `putIfAbsent` keeps a present value but replaces a null one, in either map. */
+    public static long absent(int n) {
+        Map<Integer, String> map = (n & 1) == 0 ? new HashMap<>() : new java.util.LinkedHashMap<>();
+        for (int i = 0; i < (n & 15); i++) map.put(i, (i & 3) == 0 ? null : "v" + i);
+        long changed = 0;
+        for (int i = 0; i < 20; i++) {
+            String old = map.putIfAbsent(i, "new" + i);
+            changed = changed * 3 + (old == null ? 1 : old.length());
+        }
+        long order = 0;
+        for (Map.Entry<Integer, String> entry : map.entrySet()) order = order * 31 + entry.getKey() + entry.getValue().hashCode();
+        return order ^ changed;
+    }
 }
