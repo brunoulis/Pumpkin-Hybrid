@@ -391,6 +391,89 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// `fn(receiver, arguments…, status, arena) -> i64` calling `interface.name` on a receiver
+    /// of any class implementing it, lambdas included. A class whose method did not compile
+    /// reports `UNSUPPORTED`; the caller checks the receiver for null.
+    pub(super) fn interface_helper(
+        &mut self,
+        plain: &Plain,
+        ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
+        (interface, name, descriptor): (&str, &str, &str),
+        arguments: usize,
+    ) -> Result<FuncId> {
+        let pointer = types::I64;
+        let mut context = self.module.make_context();
+        context
+            .func
+            .signature
+            .params
+            .extend((0..arguments + 3).map(|_| AbiParam::new(pointer)));
+        context.func.signature.returns.push(AbiParam::new(pointer));
+        let id = self
+            .module
+            .declare_anonymous_function(&context.func.signature)?;
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let mut targets: Vec<(i64, Option<cranelift_codegen::ir::FuncRef>)> = Vec::new();
+        for class in &plain.concrete {
+            if !plain.is_a(class, interface) {
+                continue;
+            }
+            let reference = plain
+                .resolve(class, name, descriptor)
+                .and_then(|key| ids.get(&key))
+                .map(|(function, ..)| {
+                    self.module
+                        .declare_func_in_func(*function, &mut context.func)
+                });
+            targets.push((plain.ids[class], reference));
+        }
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        let (status, arena) = (params[arguments + 1], params[arguments + 2]);
+        let class = b.ins().load(types::I64, MemFlagsData::new(), params[0], 0);
+        let mut switch = cranelift_frontend::Switch::new();
+        let fallback = b.create_block();
+        let cases: Vec<_> = targets
+            .iter()
+            .map(|&(class_id, target)| {
+                let block = b.create_block();
+                switch.set_entry(class_id as u128, block);
+                (block, target)
+            })
+            .collect();
+        switch.emit(&mut b, class, fallback);
+        let unsupported = |b: &mut FunctionBuilder<'_>| {
+            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            b.ins().store(MemFlagsData::new(), code, status, 0);
+            let zero = b.ins().iconst(types::I64, 0);
+            b.ins().return_(&[zero]);
+        };
+        for (block, target) in cases {
+            b.switch_to_block(block);
+            match target {
+                Some(target) => {
+                    let mut values = params[..=arguments].to_vec();
+                    values.extend([status, arena]);
+                    let found = b.ins().call(target, &values);
+                    let value = b.inst_results(found)[0];
+                    b.ins().return_(&[value]);
+                }
+                None => unsupported(&mut b),
+            }
+        }
+        b.switch_to_block(fallback);
+        unsupported(&mut b);
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(id)
+    }
+
     fn new_builder(
         &mut self,
         b: &mut FunctionBuilder<'_>,

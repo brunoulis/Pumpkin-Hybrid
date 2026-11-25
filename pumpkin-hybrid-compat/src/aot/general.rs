@@ -735,33 +735,6 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
     plain
         .interfaces
         .extend(sites.iter().map(|site| site.interface.clone()));
-    for site in sites {
-        let Some(lambda) = site.lambda(&plain) else {
-            continue;
-        };
-        let id = plain.ids.len() as i64 + 1;
-        let mut fields = HashMap::new();
-        for (index, &kind) in lambda.captured.iter().enumerate() {
-            fields.insert(
-                format!("captured{index}"),
-                (kind, Narrow::None, OBJECT_HEADER + 8 * index as i32),
-            );
-        }
-        plain.classes.insert(
-            lambda.class.clone(),
-            Layout {
-                size: OBJECT_HEADER + 8 * lambda.captured.len() as i32,
-                fields,
-            },
-        );
-        plain.ids.insert(lambda.class.clone(), id);
-        plain.concrete.insert(lambda.class.clone());
-        plain
-            .implements
-            .insert(lambda.class.clone(), closure(vec![site.interface.clone()]));
-        plain.methods.insert(lambda.method.clone());
-        plain.lambdas.insert(site.at, lambda);
-    }
     // `String`: a reserved id and its `char[]`; code builds strings only through literals
     // and concatenation, so the class is not concrete for `new`.
     plain
@@ -1008,6 +981,34 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             done.insert(name.clone());
         }
     }
+    // Lambdas once every class is known: their types may name the JDK's boxes and collections.
+    for site in sites {
+        let Some(lambda) = site.lambda(&plain) else {
+            continue;
+        };
+        let id = plain.ids.len() as i64 + 1;
+        let mut fields = HashMap::new();
+        for (index, &kind) in lambda.captured.iter().enumerate() {
+            fields.insert(
+                format!("captured{index}"),
+                (kind, Narrow::None, OBJECT_HEADER + 8 * index as i32),
+            );
+        }
+        plain.classes.insert(
+            lambda.class.clone(),
+            Layout {
+                size: OBJECT_HEADER + 8 * lambda.captured.len() as i32,
+                fields,
+            },
+        );
+        plain.ids.insert(lambda.class.clone(), id);
+        plain.concrete.insert(lambda.class.clone());
+        plain
+            .implements
+            .insert(lambda.class.clone(), closure(vec![site.interface.clone()]));
+        plain.methods.insert(lambda.method.clone());
+        plain.lambdas.insert(site.at, lambda);
+    }
     // The server's wrappers: a reference field keeps them out of static fields.
     plain
         .ids
@@ -1166,6 +1167,31 @@ struct Context<'s> {
     callable: &'s BTreeSet<String>,
     plain: &'s Plain,
     statics: &'s Statics,
+}
+
+const FUNCTION_APPLY: (&str, &str, &str) = (
+    "java/util/function/Function",
+    "apply",
+    "(Ljava/lang/Object;)Ljava/lang/Object;",
+);
+const BI_FUNCTION_APPLY: (&str, &str, &str) = (
+    "java/util/function/BiFunction",
+    "apply",
+    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+);
+
+/// The compiled `apply` methods a map's `compute*` and `merge` can reach.
+fn function_targets(plain: &Plain) -> Vec<Key> {
+    [FUNCTION_APPLY, BI_FUNCTION_APPLY]
+        .into_iter()
+        .flat_map(|(interface, name, descriptor)| {
+            plain
+                .concrete
+                .iter()
+                .filter(move |class| plain.is_a(class, interface))
+                .filter_map(move |class| plain.resolve(class, name, descriptor))
+        })
+        .collect()
 }
 
 /// How an instance call names its method, for the library intrinsics.
@@ -2081,6 +2107,10 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                 let mut reached = objects::overrides(plain, objects::EQUALS);
                 reached.extend(objects::overrides(plain, objects::HASH_CODE));
                 reached.extend(objects::overrides(plain, objects::TO_STRING));
+                // `compute*` and `merge` call the functions they are given.
+                if maps::map_call(member, via(opcode), plain).is_some_and(maps::MapCall::applies) {
+                    reached.extend(function_targets(plain));
+                }
                 reached
             }
             // `String.valueOf(object)` and `"" + object` reach every `toString`.
@@ -4150,8 +4180,18 @@ pub fn compile_classes(
     // `equals` and `hashCode` through `Object` call the compiled overrides.
     let object_helpers = emitter.object_helpers(&plain, &ids)?;
     emitter.search = Some(emitter.search_helper(object_helpers.equals)?);
-    emitter.map_helpers =
-        Some(emitter.map_helpers(object_helpers.equals, object_helpers.hash, emitter.map_ids)?);
+    // The functions `compute*` and `merge` call: `Function.apply` and `BiFunction.apply` on
+    // any class that implements them, lambdas included.
+    let functions = [
+        emitter.interface_helper(&plain, &ids, FUNCTION_APPLY, 1)?,
+        emitter.interface_helper(&plain, &ids, BI_FUNCTION_APPLY, 2)?,
+    ];
+    emitter.map_helpers = Some(emitter.map_helpers(
+        object_helpers.equals,
+        object_helpers.hash,
+        functions,
+        emitter.map_ids,
+    )?);
     emitter.object_helpers = Some(object_helpers);
     emitter.define_string_helper(&plain, &ids)?;
     for lambda in plain.lambdas.values() {

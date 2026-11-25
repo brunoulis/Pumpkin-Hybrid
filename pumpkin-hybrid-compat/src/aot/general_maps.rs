@@ -8,7 +8,8 @@
 //! check the map's `modCount` as the JDK's do, and the entries are the map's own nodes.
 
 use super::collections::{
-    self, ELEMENTS, EXPECTED, LIST, LIST_BYTES, MAP, MAP_EXPECTED, MODS, SIZE, Via, slot,
+    self, CONCURRENT_MODIFICATION, ELEMENTS, EXPECTED, LIST, LIST_BYTES, MAP, MAP_EXPECTED, MODS,
+    SIZE, Via, slot,
 };
 use super::exceptions::UNSUPPORTED;
 use super::{ARRAY_HEADER, Element, Emitter, FuncId, Kind, MemberRef, Plain, Value};
@@ -108,6 +109,10 @@ pub(super) enum MapCall {
     SetAdd,
     SetRemove,
     ViewClear,
+    ComputeIfAbsent,
+    ComputeIfPresent,
+    Compute,
+    Merge,
 }
 
 impl MapCall {
@@ -116,6 +121,10 @@ impl MapCall {
         use MapCall as M;
         match self {
             M::Init | M::Clear | M::ViewClear => (&[], Kind::Void),
+            M::ComputeIfAbsent | M::ComputeIfPresent | M::Compute => {
+                (&[Kind::Ref, Kind::Ref], Kind::Ref)
+            }
+            M::Merge => (&[Kind::Ref, Kind::Ref, Kind::Ref], Kind::Ref),
             M::InitCapacity => (&[Kind::Int], Kind::Void),
             M::InitLoad => (&[Kind::Int, Kind::Float], Kind::Void),
             M::InitAccess => (&[Kind::Int, Kind::Float, Kind::Int], Kind::Void),
@@ -129,6 +138,14 @@ impl MapCall {
                 (&[], Kind::Ref)
             }
         }
+    }
+
+    /// Whether the call runs a function it is given.
+    pub(super) const fn applies(self) -> bool {
+        matches!(
+            self,
+            Self::ComputeIfAbsent | Self::ComputeIfPresent | Self::Compute | Self::Merge
+        )
     }
 
     /// Whether the call hashes keys or compares them with `equals`.
@@ -145,6 +162,10 @@ impl MapCall {
                 | Self::ViewContains
                 | Self::SetAdd
                 | Self::SetRemove
+                | Self::ComputeIfAbsent
+                | Self::ComputeIfPresent
+                | Self::Compute
+                | Self::Merge
         )
     }
 }
@@ -193,6 +214,22 @@ pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Optio
             ("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
                 M::PutIfAbsent
             }
+            (
+                "computeIfAbsent",
+                "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;",
+            ) => M::ComputeIfAbsent,
+            (
+                "computeIfPresent",
+                "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;",
+            ) => M::ComputeIfPresent,
+            (
+                "compute",
+                "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;",
+            ) => M::Compute,
+            (
+                "merge",
+                "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;",
+            ) => M::Merge,
             ("get", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::Get,
             ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
                 M::GetOrDefault
@@ -238,8 +275,324 @@ pub(super) struct MapHelpers {
     clear: FuncId,
     snapshot: FuncId,
     access: FuncId,
+    /// `computeIfAbsent`, `computeIfPresent`, `compute` and `merge`.
+    compute: [FuncId; 4],
     contains_value: FuncId,
     view_contains: FuncId,
+}
+
+/// Which of `HashMap`'s compute methods a function runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Compute {
+    IfAbsent,
+    IfPresent,
+    Always,
+    Merge,
+}
+
+/// `HashMap.computeIfAbsent`, `computeIfPresent`, `compute` and `merge` as the JDK writes them:
+/// the table grows first when `size > threshold`, a new node goes at the head of its bin, the
+/// function's run must leave `modCount` alone, and a null result removes the key.
+#[expect(clippy::too_many_lines)]
+fn emit_compute(
+    b: &mut FunctionBuilder<'_>,
+    mode: Compute,
+    params: &[Value],
+    callees: &[FuncRef],
+    node_id: i64,
+) {
+    let (map, key, value, function, status, arena) = (
+        params[0], params[1], params[2], params[3], params[4], params[5],
+    );
+    let (spread, same, resize, remove, access, find) = (
+        callees[0], callees[1], callees[2], callees[3], callees[4], callees[5],
+    );
+    let (apply1, apply2) = (callees[6], callees[7]);
+    let zero = b.ins().iconst(types::I64, 0);
+    let fail = |b: &mut FunctionBuilder<'_>, condition: Value, code: i64| {
+        let refuse = b.create_block();
+        let next = b.create_block();
+        b.ins().brif(condition, refuse, &[], next, &[]);
+        b.switch_to_block(refuse);
+        let code = b.ins().iconst(types::I32, code);
+        b.ins().store(MemFlagsData::new(), code, status, 0);
+        let zero = b.ins().iconst(types::I64, 0);
+        b.ins().return_(&[zero]);
+        b.switch_to_block(next);
+    };
+    // A null function, or a null value for `merge`, is a `NullPointerException`.
+    let missing = b.ins().icmp_imm_s(IntCC::Equal, function, 0);
+    fail(b, missing, 2);
+    if mode == Compute::Merge {
+        let missing = b.ins().icmp_imm_s(IntCC::Equal, value, 0);
+        fail(b, missing, 2);
+    }
+    let found = b.ins().call(spread, &[key, status, arena]);
+    let hash = b.inst_results(found)[0];
+    leave_if_thrown(b, status);
+    let check_modified = |b: &mut FunctionBuilder<'_>, before: Value| {
+        let now = load(b, map, MODS);
+        let changed = b.ins().icmp(IntCC::NotEqual, now, before);
+        fail(b, changed, CONCURRENT_MODIFICATION);
+    };
+    if mode == Compute::IfPresent {
+        // `getNode(key)`: no growth, no insertion.
+        let found = b.ins().call(find, &[map, key, hash, status, arena]);
+        let node = b.inst_results(found)[0];
+        leave_if_thrown(b, status);
+        let present = b.create_block();
+        let absent = b.create_block();
+        b.ins().brif(node, present, &[], absent, &[]);
+        b.switch_to_block(absent);
+        b.ins().return_(&[zero]);
+        b.switch_to_block(present);
+        let old = load(b, node, VALUE);
+        let has = b.create_block();
+        b.ins().brif(old, has, &[], absent, &[]);
+        b.switch_to_block(has);
+        let before = load(b, map, MODS);
+        let found = b.ins().call(apply2, &[function, key, old, status, arena]);
+        let fresh = b.inst_results(found)[0];
+        leave_if_thrown(b, status);
+        check_modified(b, before);
+        let keep = b.create_block();
+        let drop = b.create_block();
+        b.ins().brif(fresh, keep, &[], drop, &[]);
+        b.switch_to_block(keep);
+        store(b, fresh, node, VALUE);
+        b.ins().call(access, &[map, node]);
+        b.ins().return_(&[fresh]);
+        b.switch_to_block(drop);
+        b.ins().call(remove, &[map, key, status, arena]);
+        leave_if_thrown(b, status);
+        b.ins().return_(&[zero]);
+        return;
+    }
+    // The table first: `size > threshold`, or none yet, grows it.
+    let size = load(b, map, SIZE);
+    let threshold = load(b, map, THRESHOLD);
+    let over = b.ins().icmp(IntCC::SignedGreaterThan, size, threshold);
+    let table = load(b, map, TABLE);
+    let none = b.ins().icmp_imm_s(IntCC::Equal, table, 0);
+    let grow = b.ins().bor(over, none);
+    let growing = b.create_block();
+    let ready = b.create_block();
+    b.ins().brif(grow, growing, &[], ready, &[]);
+    b.switch_to_block(growing);
+    b.ins().call(resize, &[map, status, arena]);
+    leave_if_thrown(b, status);
+    b.ins().jump(ready, &[]);
+    b.switch_to_block(ready);
+    let table = load(b, map, TABLE);
+    let n = capacity(b, table);
+    let mask = b.ins().iadd_imm_s(n, -1);
+    let index = b.ins().band(mask, hash);
+    let at = slot(b, table, index);
+    let first = load(b, at, 0);
+    // The bin: the node of `key`, and how many came before it (or the whole bin).
+    let walk = b.create_block();
+    let node = b.append_block_param(walk, types::I64);
+    let count = b.append_block_param(walk, types::I64);
+    let located = b.create_block();
+    let old = b.append_block_param(located, types::I64);
+    let bin = b.append_block_param(located, types::I64);
+    let check = b.create_block();
+    b.ins().jump(walk, &[first.into(), zero.into()]);
+    b.switch_to_block(walk);
+    b.ins()
+        .brif(node, check, &[], located, &[zero.into(), count.into()]);
+    b.switch_to_block(check);
+    let found = b.ins().call(same, &[node, key, hash, status, arena]);
+    let matched = b.inst_results(found)[0];
+    leave_if_thrown(b, status);
+    let next = load(b, node, NEXT);
+    let counted = b.ins().iadd_imm_s(count, 1);
+    b.ins().brif(
+        matched,
+        located,
+        &[node.into(), count.into()],
+        walk,
+        &[next.into(), counted.into()],
+    );
+    b.switch_to_block(located);
+    let insert = |b: &mut FunctionBuilder<'_>, value: Value| {
+        // `newNode(hash, key, value, first)` at the head; a linked map appends it to its order.
+        let size = b.ins().iconst(types::I64, i64::from(NODE_BYTES));
+        let node = super::allocate(b, arena, status, Kind::Long, size);
+        let id = b.ins().iconst(types::I64, node_id);
+        store(b, id, node, 0);
+        store(b, hash, node, HASH);
+        store(b, key, node, KEY);
+        store(b, value, node, VALUE);
+        store(b, first, node, NEXT);
+        store(b, node, at, 0);
+        let linked = load(b, map, LINKED);
+        let append = b.create_block();
+        let appended = b.create_block();
+        b.ins().brif(linked, append, &[], appended, &[]);
+        b.switch_to_block(append);
+        let tail = load(b, map, TAIL);
+        store(b, tail, node, BEFORE);
+        store(b, node, map, TAIL);
+        let head = b.create_block();
+        let after = b.create_block();
+        b.ins().brif(tail, after, &[], head, &[]);
+        b.switch_to_block(head);
+        store(b, node, map, HEAD);
+        b.ins().jump(appended, &[]);
+        b.switch_to_block(after);
+        store(b, node, tail, AFTER);
+        b.ins().jump(appended, &[]);
+        b.switch_to_block(appended);
+        // A full bin: under 64 positions the table grows, from 64 the JDK makes a tree.
+        let crowded =
+            b.ins()
+                .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, bin, TREEIFY_THRESHOLD - 1);
+        let treeify = b.create_block();
+        let settled = b.create_block();
+        b.ins().brif(crowded, treeify, &[], settled, &[]);
+        b.switch_to_block(treeify);
+        let small = b
+            .ins()
+            .icmp_imm_s(IntCC::SignedLessThan, n, MIN_TREEIFY_CAPACITY);
+        let tree = b.create_block();
+        let grow = b.create_block();
+        b.ins().brif(small, grow, &[], tree, &[]);
+        b.switch_to_block(tree);
+        let code = b.ins().iconst(types::I32, UNSUPPORTED);
+        b.ins().store(MemFlagsData::new(), code, status, 0);
+        let zero = b.ins().iconst(types::I64, 0);
+        b.ins().return_(&[zero]);
+        b.switch_to_block(grow);
+        b.ins().call(resize, &[map, status, arena]);
+        leave_if_thrown(b, status);
+        b.ins().jump(settled, &[]);
+        b.switch_to_block(settled);
+        let size = load(b, map, SIZE);
+        let size = b.ins().iadd_imm_s(size, 1);
+        store(b, size, map, SIZE);
+    };
+    let bump = |b: &mut FunctionBuilder<'_>, from: Value| {
+        let mods = b.ins().iadd_imm_s(from, 1);
+        store(b, mods, map, MODS);
+    };
+    match mode {
+        Compute::IfAbsent => {
+            let present = b.create_block();
+            let compute = b.create_block();
+            b.ins().brif(old, present, &[], compute, &[]);
+            b.switch_to_block(present);
+            let value = load(b, old, VALUE);
+            let has = b.create_block();
+            b.ins().brif(value, has, &[], compute, &[]);
+            b.switch_to_block(has);
+            b.ins().call(access, &[map, old]);
+            b.ins().return_(&[value]);
+            b.switch_to_block(compute);
+            let before = load(b, map, MODS);
+            let found = b.ins().call(apply1, &[function, key, status, arena]);
+            let fresh = b.inst_results(found)[0];
+            leave_if_thrown(b, status);
+            check_modified(b, before);
+            let nothing = b.create_block();
+            let something = b.create_block();
+            b.ins().brif(fresh, something, &[], nothing, &[]);
+            b.switch_to_block(nothing);
+            b.ins().return_(&[zero]);
+            b.switch_to_block(something);
+            let replace = b.create_block();
+            let add = b.create_block();
+            b.ins().brif(old, replace, &[], add, &[]);
+            b.switch_to_block(replace);
+            store(b, fresh, old, VALUE);
+            b.ins().call(access, &[map, old]);
+            b.ins().return_(&[fresh]);
+            b.switch_to_block(add);
+            insert(b, fresh);
+            bump(b, before);
+            b.ins().return_(&[fresh]);
+        }
+        Compute::Always => {
+            let present = b.create_block();
+            let joined = b.create_block();
+            let current = b.append_block_param(joined, types::I64);
+            b.ins().brif(old, present, &[], joined, &[zero.into()]);
+            b.switch_to_block(present);
+            let value = load(b, old, VALUE);
+            b.ins().jump(joined, &[value.into()]);
+            b.switch_to_block(joined);
+            let before = load(b, map, MODS);
+            let found = b
+                .ins()
+                .call(apply2, &[function, key, current, status, arena]);
+            let fresh = b.inst_results(found)[0];
+            leave_if_thrown(b, status);
+            check_modified(b, before);
+            let existing = b.create_block();
+            let fresh_key = b.create_block();
+            b.ins().brif(old, existing, &[], fresh_key, &[]);
+            b.switch_to_block(existing);
+            let keep = b.create_block();
+            let drop = b.create_block();
+            b.ins().brif(fresh, keep, &[], drop, &[]);
+            b.switch_to_block(keep);
+            store(b, fresh, old, VALUE);
+            b.ins().call(access, &[map, old]);
+            b.ins().return_(&[fresh]);
+            b.switch_to_block(drop);
+            b.ins().call(remove, &[map, key, status, arena]);
+            leave_if_thrown(b, status);
+            b.ins().return_(&[zero]);
+            b.switch_to_block(fresh_key);
+            let add = b.create_block();
+            let nothing = b.create_block();
+            b.ins().brif(fresh, add, &[], nothing, &[]);
+            b.switch_to_block(nothing);
+            b.ins().return_(&[zero]);
+            b.switch_to_block(add);
+            insert(b, fresh);
+            bump(b, before);
+            b.ins().return_(&[fresh]);
+        }
+        Compute::Merge => {
+            let existing = b.create_block();
+            let add = b.create_block();
+            b.ins().brif(old, existing, &[], add, &[]);
+            b.switch_to_block(add);
+            let before = load(b, map, MODS);
+            insert(b, value);
+            bump(b, before);
+            b.ins().return_(&[value]);
+            b.switch_to_block(existing);
+            let current = load(b, old, VALUE);
+            let remap = b.create_block();
+            let decided = b.create_block();
+            let merged = b.append_block_param(decided, types::I64);
+            b.ins().brif(current, remap, &[], decided, &[value.into()]);
+            b.switch_to_block(remap);
+            let before = load(b, map, MODS);
+            let found = b
+                .ins()
+                .call(apply2, &[function, current, value, status, arena]);
+            let fresh = b.inst_results(found)[0];
+            leave_if_thrown(b, status);
+            check_modified(b, before);
+            b.ins().jump(decided, &[fresh.into()]);
+            b.switch_to_block(decided);
+            let keep = b.create_block();
+            let drop = b.create_block();
+            b.ins().brif(merged, keep, &[], drop, &[]);
+            b.switch_to_block(keep);
+            store(b, merged, old, VALUE);
+            b.ins().call(access, &[map, old]);
+            b.ins().return_(&[merged]);
+            b.switch_to_block(drop);
+            b.ins().call(remove, &[map, key, status, arena]);
+            leave_if_thrown(b, status);
+            b.ins().return_(&[zero]);
+        }
+        Compute::IfPresent => unreachable!("handled above"),
+    }
 }
 
 /// Ids the map functions write into objects.
@@ -348,6 +701,7 @@ impl Emitter<'_> {
         &mut self,
         equals: FuncId,
         hash_code: FuncId,
+        functions: [FuncId; 2],
         ids: MapIds,
     ) -> Result<MapHelpers> {
         // `HashMap.hash(key)`: `h ^ (h >>> 16)`, and 0 for null.
@@ -1106,7 +1460,31 @@ impl Emitter<'_> {
                 b.ins().return_(&[zero]);
             },
         )?;
+        let mut compute = Vec::new();
+        for mode in [
+            Compute::IfAbsent,
+            Compute::IfPresent,
+            Compute::Always,
+            Compute::Merge,
+        ] {
+            compute.push(self.map_helper(
+                6,
+                types::I64,
+                &[
+                    spread,
+                    same,
+                    resize,
+                    remove,
+                    access,
+                    find,
+                    functions[0],
+                    functions[1],
+                ],
+                |b, params, callees| emit_compute(b, mode, params, callees, node_id),
+            )?);
+        }
         Ok(MapHelpers {
+            compute: [compute[0], compute[1], compute[2], compute[3]],
             spread,
             find,
             put,
@@ -1430,6 +1808,28 @@ impl Emitter<'_> {
                 b.ins().jump(joined, &[stored.into()]);
                 b.switch_to_block(joined);
                 Some(value)
+            }
+            M::ComputeIfAbsent | M::ComputeIfPresent | M::Compute | M::Merge => {
+                let mode = match call {
+                    M::ComputeIfAbsent => 0,
+                    M::ComputeIfPresent => 1,
+                    M::Compute => 2,
+                    _ => 3,
+                };
+                let helper = self.maps()?.compute[mode];
+                let zero = b.ins().iconst(types::I64, 0);
+                let (value, function) = if call == M::Merge {
+                    (arguments[1], arguments[2])
+                } else {
+                    (zero, arguments[1])
+                };
+                Some(self.call_helper(
+                    b,
+                    helper,
+                    &[this, arguments[0], value, function, status, arena],
+                    status,
+                    result,
+                ))
             }
             M::Size | M::IsEmpty => {
                 let size = load(b, this, SIZE);
