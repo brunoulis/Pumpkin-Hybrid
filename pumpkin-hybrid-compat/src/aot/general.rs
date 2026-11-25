@@ -4035,6 +4035,7 @@ pub fn compile_classes(
     emitter.map_helpers =
         Some(emitter.map_helpers(object_helpers.equals, object_helpers.hash, emitter.map_ids)?);
     emitter.object_helpers = Some(object_helpers);
+    emitter.define_string_helper(&plain, &ids)?;
     for lambda in plain.lambdas.values() {
         if let Some(&(id, ..)) = ids.get(&lambda.method) {
             emitter.lambda(lambda, id, &ids)?;

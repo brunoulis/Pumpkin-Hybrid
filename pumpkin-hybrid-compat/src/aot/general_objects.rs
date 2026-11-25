@@ -8,10 +8,23 @@ use super::boxes::{BOXES, box_equals, box_hash};
 use super::exceptions::UNSUPPORTED;
 use super::{Emitter, FuncId, Key, Kind, MemberRef, OBJECT_HEADER, Plain, Value};
 use crate::Result;
+use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, UserFuncName, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
 use std::collections::HashMap;
+
+/// Nestings `toString` follows before it reports the JVM's `StackOverflowError` unsupported.
+const MAX_DEPTH: i64 = 512;
+
+/// What the `toString` function passes down while it renders.
+struct Text {
+    own: cranelift_codegen::ir::FuncRef,
+    depth: cranelift_codegen::ir::GlobalValue,
+    builder: i64,
+    status: Value,
+    arena: Value,
+}
 
 pub(super) const EQUALS: (&str, &str) = ("equals", "(Ljava/lang/Object;)Z");
 pub(super) const HASH_CODE: (&str, &str) = ("hashCode", "()I");
@@ -89,7 +102,14 @@ impl Emitter<'_> {
     ) -> Result<ObjectHelpers> {
         let equals = self.object_helper(plain, ids, ObjectCall::Equals)?;
         let hash = self.object_helper(plain, ids, ObjectCall::HashCode)?;
-        let to_string = self.string_helper(plain, ids)?;
+        // Declared now and defined once the maps' functions exist: lists and maps print
+        // through their snapshots.
+        let mut signature = self.module.make_signature();
+        signature
+            .params
+            .extend((0..3).map(|_| AbiParam::new(types::I64)));
+        signature.returns.push(AbiParam::new(types::I64));
+        let to_string = self.module.declare_anonymous_function(&signature)?;
         Ok(ObjectHelpers {
             equals,
             hash,
@@ -97,17 +117,25 @@ impl Emitter<'_> {
         })
     }
 
-    /// `toString(this, status, arena)`: a string is itself, a box its value as the box's
-    /// `toString` writes it, a builder its contents and a class of the JAR its compiled
-    /// override. `Object.toString` holds the identity hash, and lists, maps and exceptions
-    /// write their contents: those report `UNSUPPORTED`.
-    fn string_helper(
+    /// `toString(this, status, arena)`, as the JDK writes it: a string is itself, a box its
+    /// value, a builder its contents and a class of the JAR its compiled override. A list or
+    /// a set is `[a, b]`, a map `{k=v}` and an entry `k=v`, each element through this same
+    /// function in iteration order, and an exception its class with `: message`. The identity
+    /// hash of `Object.toString` and the text of a JVM exception's message report `UNSUPPORTED`,
+    /// as an override that did not compile does, and so does a nesting deeper than
+    /// `MAX_DEPTH`, which the JVM would end with a `StackOverflowError`.
+    pub(super) fn define_string_helper(
         &mut self,
         plain: &Plain,
         ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
-    ) -> Result<FuncId> {
+    ) -> Result<()> {
         use super::boxes::BoxType;
-        use super::strings::Piece;
+        use super::strings::{BuilderCall, Piece};
+        let id = self
+            .object_helpers
+            .as_ref()
+            .ok_or("funciones de objetos")?
+            .to_string;
         let pointer = types::I64;
         let mut context = self.module.make_context();
         context
@@ -116,10 +144,22 @@ impl Emitter<'_> {
             .params
             .extend((0..3).map(|_| AbiParam::new(pointer)));
         context.func.signature.returns.push(AbiParam::new(pointer));
-        let id = self
-            .module
-            .declare_anonymous_function(&context.func.signature)?;
         context.func.name = UserFuncName::user(0, id.as_u32());
+        let own = self.module.declare_func_in_func(id, &mut context.func);
+        let snapshot = self.snapshot_function()?;
+        let snapshot = self
+            .module
+            .declare_func_in_func(snapshot, &mut context.func);
+        let depth = self.module.declare_data(
+            "pumpkin_aot_string_depth",
+            cranelift_module::Linkage::Local,
+            true,
+            false,
+        )?;
+        let mut description = cranelift_module::DataDescription::new();
+        description.define_zeroinit(8);
+        self.module.define_data(depth, &description)?;
+        let depth = self.module.declare_data_in_func(depth, &mut context.func);
         let mut targets: Vec<(i64, Option<cranelift_codegen::ir::FuncRef>)> = Vec::new();
         for (class, &class_id) in &plain.ids {
             if let Some(key) = plain.resolve(class, TO_STRING.0, TO_STRING.1) {
@@ -130,6 +170,22 @@ impl Emitter<'_> {
                 targets.push((class_id, reference));
             }
         }
+        // Exceptions without their own `toString`; one that overrides `getMessage` stays out,
+        // since `Throwable.toString` calls it.
+        let throwables: Vec<(i64, String, bool)> = plain
+            .ids
+            .iter()
+            .filter(|(class, _)| {
+                plain.is_a(class, "java/lang/Throwable")
+                    && plain.resolve(class, TO_STRING.0, TO_STRING.1).is_none()
+            })
+            .map(|(class, &class_id)| {
+                let own_message = plain
+                    .resolve(class, "getMessage", "()Ljava/lang/String;")
+                    .is_some();
+                (class_id, class.replace('/', "."), own_message)
+            })
+            .collect();
         let config = self.module.target_config();
         let mut frontend = FunctionBuilderContext::new();
         let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -156,14 +212,38 @@ impl Emitter<'_> {
             .iter()
             .map(|&(class_id, target)| (case(&mut b, class_id), target))
             .collect();
+        let list_block = case(&mut b, plain.ids[super::collections::ARRAY_LIST]);
+        let view_blocks: Vec<_> = [super::maps::SET_VIEW, super::maps::VALUES_VIEW]
+            .into_iter()
+            .map(|view| case(&mut b, plain.ids[view]))
+            .collect();
+        let set_blocks: Vec<_> = [super::maps::HASH_SET, super::maps::LINKED_HASH_SET]
+            .into_iter()
+            .map(|set| case(&mut b, plain.ids[set]))
+            .collect();
+        let map_blocks: Vec<_> = [super::maps::HASH_MAP, super::maps::LINKED_HASH_MAP]
+            .into_iter()
+            .map(|map| case(&mut b, plain.ids[map]))
+            .collect();
+        let node_block = case(&mut b, plain.ids[super::maps::NODE]);
+        let throwable_blocks: Vec<_> = throwables
+            .iter()
+            .map(|(class_id, name, own_message)| (case(&mut b, *class_id), name, *own_message))
+            .collect();
         switch.emit(&mut b, class, fallback);
+        let unsupported = |b: &mut FunctionBuilder<'_>| {
+            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            b.ins().store(MemFlagsData::new(), code, status, 0);
+            let zero = b.ins().iconst(types::I64, 0);
+            b.ins().return_(&[zero]);
+        };
         b.switch_to_block(string_block);
         b.ins().return_(&[this]);
         b.switch_to_block(builder_block);
         let mut stack = vec![this];
         self.builder_call(
             &mut b,
-            super::strings::BuilderCall::ToString,
+            BuilderCall::ToString,
             &mut stack,
             status,
             arena,
@@ -187,12 +267,6 @@ impl Emitter<'_> {
             self.concat(&mut b, &[piece], &mut stack, status, arena, Kind::Long)?;
             b.ins().return_(&[stack[0]]);
         }
-        let unsupported = |b: &mut FunctionBuilder<'_>| {
-            let code = b.ins().iconst(types::I32, UNSUPPORTED);
-            b.ins().store(MemFlagsData::new(), code, status, 0);
-            let zero = b.ins().iconst(types::I64, 0);
-            b.ins().return_(&[zero]);
-        };
         for (block, target) in cases {
             b.switch_to_block(block);
             match target {
@@ -204,12 +278,280 @@ impl Emitter<'_> {
                 None => unsupported(&mut b),
             }
         }
+        let text = Text {
+            own,
+            depth,
+            builder: plain.ids[super::strings::STRING_BUILDER],
+            status,
+            arena,
+        };
+        // Lists: their own elements.
+        b.switch_to_block(list_block);
+        let string = self.render(&mut b, &text, this, this, ("[", "]", "(this Collection)"))?;
+        b.ins().return_(&[string]);
+        // A view lists its map's keys, values or entries; a set its map's keys.
+        for (index, block) in view_blocks.into_iter().chain(set_blocks).enumerate() {
+            b.switch_to_block(block);
+            let (map, kind) = super::maps::parts(
+                &mut b,
+                this,
+                [self.map_ids.hash_set, self.map_ids.linked_set],
+            );
+            let _ = index;
+            let found = b.ins().call(snapshot, &[map, kind, status, arena]);
+            let list = b.inst_results(found)[0];
+            super::propagate(&mut b, status, Kind::Long);
+            let string = self.render(&mut b, &text, list, this, ("[", "]", "(this Collection)"))?;
+            b.ins().return_(&[string]);
+        }
+        for block in map_blocks {
+            b.switch_to_block(block);
+            let entries = b.ins().iconst(types::I64, super::maps::ENTRIES);
+            let found = b.ins().call(snapshot, &[this, entries, status, arena]);
+            let list = b.inst_results(found)[0];
+            super::propagate(&mut b, status, Kind::Long);
+            let string = self.render(&mut b, &text, list, this, ("{", "}", "(this Map)"))?;
+            b.ins().return_(&[string]);
+        }
+        // `HashMap.Node.toString`: `key=value`.
+        b.switch_to_block(node_block);
+        let sb = self.new_builder(&mut b, plain, status, arena)?;
+        let key = b
+            .ins()
+            .load(types::I64, MemFlagsData::new(), this, super::maps::KEY);
+        let key = self.element(&mut b, &text, key, this, "(this Map)")?;
+        self.append(&mut b, sb, key, status, arena)?;
+        let equals = self.literal(&mut b, &"=".encode_utf16().collect::<Vec<_>>())?;
+        self.append(&mut b, sb, equals, status, arena)?;
+        let value = b
+            .ins()
+            .load(types::I64, MemFlagsData::new(), this, super::maps::VALUE);
+        let value = self.element(&mut b, &text, value, this, "(this Map)")?;
+        self.append(&mut b, sb, value, status, arena)?;
+        let mut stack = vec![sb];
+        self.builder_call(
+            &mut b,
+            BuilderCall::ToString,
+            &mut stack,
+            status,
+            arena,
+            Kind::Long,
+        )?;
+        b.ins().return_(&[stack[0]]);
+        // `Throwable.toString`: the class name, then `: ` and the message when there is one.
+        for (block, name, own_message) in throwable_blocks {
+            b.switch_to_block(block);
+            if own_message {
+                unsupported(&mut b);
+                continue;
+            }
+            let name = self.literal(&mut b, &name.encode_utf16().collect::<Vec<_>>())?;
+            let message = b.ins().load(
+                types::I64,
+                MemFlagsData::new(),
+                this,
+                super::exceptions::MESSAGE,
+            );
+            let from_jvm =
+                b.ins()
+                    .icmp_imm_s(IntCC::Equal, message, super::exceptions::JVM_MESSAGE);
+            let unknown = b.create_block();
+            let known = b.create_block();
+            b.ins().brif(from_jvm, unknown, &[], known, &[]);
+            b.switch_to_block(unknown);
+            unsupported(&mut b);
+            b.switch_to_block(known);
+            let with = b.create_block();
+            let without = b.create_block();
+            b.ins().brif(message, with, &[], without, &[]);
+            b.switch_to_block(without);
+            b.ins().return_(&[name]);
+            b.switch_to_block(with);
+            let sb = self.new_builder(&mut b, plain, status, arena)?;
+            self.append(&mut b, sb, name, status, arena)?;
+            let colon = self.literal(&mut b, &": ".encode_utf16().collect::<Vec<_>>())?;
+            self.append(&mut b, sb, colon, status, arena)?;
+            self.append(&mut b, sb, message, status, arena)?;
+            let mut stack = vec![sb];
+            self.builder_call(
+                &mut b,
+                BuilderCall::ToString,
+                &mut stack,
+                status,
+                arena,
+                Kind::Long,
+            )?;
+            b.ins().return_(&[stack[0]]);
+        }
         b.switch_to_block(fallback);
         unsupported(&mut b);
         b.seal_all_blocks();
         b.finalize(config);
         self.module.define_function(id, &mut context)?;
-        Ok(id)
+        Ok(())
+    }
+
+    fn new_builder(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        plain: &Plain,
+        status: Value,
+        arena: Value,
+    ) -> Result<Value> {
+        let size = b
+            .ins()
+            .iconst(types::I64, i64::from(super::strings::BUILDER_BYTES));
+        let sb = super::allocate(b, arena, status, Kind::Long, size);
+        let id = b
+            .ins()
+            .iconst(types::I64, plain.ids[super::strings::STRING_BUILDER]);
+        b.ins().store(MemFlagsData::new(), id, sb, 0);
+        let mut stack = vec![sb];
+        self.builder_call(
+            b,
+            super::strings::BuilderCall::Init,
+            &mut stack,
+            status,
+            arena,
+            Kind::Long,
+        )?;
+        Ok(sb)
+    }
+
+    fn append(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        sb: Value,
+        string: Value,
+        status: Value,
+        arena: Value,
+    ) -> Result<()> {
+        let mut stack = vec![sb, string];
+        self.builder_call(
+            b,
+            super::strings::BuilderCall::AppendString,
+            &mut stack,
+            status,
+            arena,
+            Kind::Long,
+        )
+    }
+
+    /// `String.valueOf(element)`, with `self_text` for the container itself.
+    fn element(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        text: &Text,
+        element: Value,
+        container: Value,
+        self_text: &str,
+    ) -> Result<Value> {
+        let itself = self.literal(b, &self_text.encode_utf16().collect::<Vec<_>>())?;
+        let null = self.literal(b, &"null".encode_utf16().collect::<Vec<_>>())?;
+        let joined = b.create_block();
+        let result = b.append_block_param(joined, types::I64);
+        let other = b.create_block();
+        let present = b.create_block();
+        let same = b.ins().icmp(IntCC::Equal, element, container);
+        b.ins().brif(same, joined, &[itself.into()], other, &[]);
+        b.switch_to_block(other);
+        b.ins().brif(element, present, &[], joined, &[null.into()]);
+        b.switch_to_block(present);
+        // Each nesting counts against `MAX_DEPTH`.
+        let depth = b.ins().symbol_value(types::I64, text.depth);
+        let level = b.ins().load(types::I64, MemFlagsData::new(), depth, 0);
+        let deep = b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, level, MAX_DEPTH);
+        let refuse = b.create_block();
+        let descend = b.create_block();
+        b.ins().brif(deep, refuse, &[], descend, &[]);
+        b.switch_to_block(refuse);
+        let code = b.ins().iconst(types::I32, UNSUPPORTED);
+        b.ins().store(MemFlagsData::new(), code, text.status, 0);
+        let zero = b.ins().iconst(types::I64, 0);
+        b.ins().return_(&[zero]);
+        b.switch_to_block(descend);
+        let deeper = b.ins().iadd_imm_s(level, 1);
+        b.ins().store(MemFlagsData::new(), deeper, depth, 0);
+        let found = b.ins().call(text.own, &[element, text.status, text.arena]);
+        let string = b.inst_results(found)[0];
+        b.ins().store(MemFlagsData::new(), level, depth, 0);
+        super::propagate(b, text.status, Kind::Long);
+        b.ins().jump(joined, &[string.into()]);
+        b.switch_to_block(joined);
+        Ok(result)
+    }
+
+    /// `AbstractCollection.toString` over a list's elements.
+    fn render(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        text: &Text,
+        list: Value,
+        container: Value,
+        (open, close, self_text): (&str, &str, &str),
+    ) -> Result<Value> {
+        use super::collections::{ELEMENTS, SIZE, slot};
+        let size = b
+            .ins()
+            .iconst(types::I64, i64::from(super::strings::BUILDER_BYTES));
+        let sb = super::allocate(b, text.arena, text.status, Kind::Long, size);
+        let id = b.ins().iconst(types::I64, text.builder);
+        b.ins().store(MemFlagsData::new(), id, sb, 0);
+        let mut stack = vec![sb];
+        self.builder_call(
+            b,
+            super::strings::BuilderCall::Init,
+            &mut stack,
+            text.status,
+            text.arena,
+            Kind::Long,
+        )?;
+        let opening = self.literal(b, &open.encode_utf16().collect::<Vec<_>>())?;
+        self.append(b, sb, opening, text.status, text.arena)?;
+        let count = b.ins().load(types::I64, MemFlagsData::new(), list, SIZE);
+        let elements = b
+            .ins()
+            .load(types::I64, MemFlagsData::new(), list, ELEMENTS);
+        let head = b.create_block();
+        let index = b.append_block_param(head, types::I64);
+        let body = b.create_block();
+        let done = b.create_block();
+        let zero = b.ins().iconst(types::I64, 0);
+        b.ins().jump(head, &[zero.into()]);
+        b.switch_to_block(head);
+        let more = b.ins().icmp(IntCC::SignedLessThan, index, count);
+        b.ins().brif(more, body, &[], done, &[]);
+        b.switch_to_block(body);
+        let separated = b.create_block();
+        let first = b.ins().icmp_imm_s(IntCC::Equal, index, 0);
+        let separate = b.create_block();
+        b.ins().brif(first, separated, &[], separate, &[]);
+        b.switch_to_block(separate);
+        let comma = self.literal(b, &", ".encode_utf16().collect::<Vec<_>>())?;
+        self.append(b, sb, comma, text.status, text.arena)?;
+        b.ins().jump(separated, &[]);
+        b.switch_to_block(separated);
+        let at = slot(b, elements, index);
+        let element = b.ins().load(types::I64, MemFlagsData::new(), at, 0);
+        let string = self.element(b, text, element, container, self_text)?;
+        self.append(b, sb, string, text.status, text.arena)?;
+        let next = b.ins().iadd_imm_s(index, 1);
+        b.ins().jump(head, &[next.into()]);
+        b.switch_to_block(done);
+        let closing = self.literal(b, &close.encode_utf16().collect::<Vec<_>>())?;
+        self.append(b, sb, closing, text.status, text.arena)?;
+        let mut stack = vec![sb];
+        self.builder_call(
+            b,
+            super::strings::BuilderCall::ToString,
+            &mut stack,
+            text.status,
+            text.arena,
+            Kind::Long,
+        )?;
+        Ok(stack[0])
     }
 
     fn object_helper(

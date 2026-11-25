@@ -64,7 +64,7 @@ const VIEW_KIND: i32 = 16;
 pub(super) const VIEW_BYTES: i32 = 24;
 pub(super) const KEYS: i64 = 0;
 pub(super) const VALUES: i64 = 1;
-const ENTRIES: i64 = 2;
+pub(super) const ENTRIES: i64 = 2;
 const DEFAULT_CAPACITY: i64 = 16;
 const TREEIFY_THRESHOLD: i64 = 8;
 const MIN_TREEIFY_CAPACITY: i64 = 64;
@@ -239,7 +239,7 @@ pub(super) struct MapIds {
 }
 
 /// The map and the kind behind a view, or a set itself as its key view.
-fn parts(b: &mut FunctionBuilder<'_>, view: Value, sets: [i64; 2]) -> (Value, Value) {
+pub(super) fn parts(b: &mut FunctionBuilder<'_>, view: Value, sets: [i64; 2]) -> (Value, Value) {
     let class = load(b, view, 0);
     let hash = b.ins().icmp_imm_s(IntCC::Equal, class, sets[0]);
     let linked = b.ins().icmp_imm_s(IntCC::Equal, class, sets[1]);
@@ -1050,6 +1050,11 @@ impl Emitter<'_> {
         let remove = self.maps()?.remove;
         self.call_helper(b, remove, &[map, key, status, arena], status, result);
         Ok(())
+    }
+
+    /// The function that lists a map's keys, values or nodes in iteration order.
+    pub(super) fn snapshot_function(&self) -> Result<FuncId> {
+        Ok(self.maps()?.snapshot)
     }
 
     fn maps(&self) -> Result<&MapHelpers> {

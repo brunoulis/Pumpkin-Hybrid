@@ -18,11 +18,11 @@ pub(super) const UNSUPPORTED: i64 = 11;
 pub(super) const ARENA_HEADER: i32 = 24;
 const EXCEPTION_SLOT: i32 = 16;
 /// `detailMessage` and `cause`, after the class id.
-const MESSAGE: i32 = 8;
+pub(super) const MESSAGE: i32 = 8;
 const CAUSE: i32 = 16;
 pub(super) const THROWABLE_BYTES: i32 = 24;
 /// The message of an exception the JVM raised: its text is not reproduced.
-const JVM_MESSAGE: i64 = 1;
+pub(super) const JVM_MESSAGE: i64 = 1;
 
 /// The JDK exceptions the frontend creates and catches, with their superclasses.
 pub(super) const THROWABLES: &[(&str, Option<&str>)] = &[
