@@ -38,6 +38,8 @@ mod host;
 mod library;
 #[path = "general_maps.rs"]
 mod maps;
+#[path = "general_mixins.rs"]
+mod mixins;
 #[path = "general_objects.rs"]
 mod objects;
 #[path = "general_records.rs"]
@@ -725,9 +727,11 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
                         // the `<clinit>` chains of what its entry points touch then reach 33 000
                         // methods and the compilation takes over ten minutes. Widen it when
                         // generation is cheaper.
+                        // `Object` holds what the module makes, as any modelled type does.
                         FieldType::Object(other) => {
                             current.contains(&other.to_string())
                                 || other.to_string() == strings::STRING
+                                || other.to_string() == "java/lang/Object"
                         }
                         _ => true,
                     })
@@ -5286,6 +5290,13 @@ const RUNTIME: &str = include_str!("general_runtime.c");
 const ENUM_CLASS: &[u8] = include_bytes!("jdk/Enum.class");
 /// `jdk/java/lang/Record.java`, compiled.
 const RECORD_CLASS: &[u8] = include_bytes!("jdk/Record.class");
+/// Mixin's callback types, as `jdk/org/spongepowered/…` compiles them.
+const MIXIN_CLASSES: [&[u8]; 4] = [
+    include_bytes!("jdk/mixin/Cancellable.class"),
+    include_bytes!("jdk/mixin/CancellationException.class"),
+    include_bytes!("jdk/mixin/CallbackInfo.class"),
+    include_bytes!("jdk/mixin/CallbackInfoReturnable.class"),
+];
 /// HotSpot's x86_64 `Math` stubs, made by `benchmarks/general_aot/hotspot/translate.py`.
 const LIBM: &str = include_str!("general_libm.S");
 
@@ -5381,13 +5392,46 @@ pub fn compile_jars(jar: &std::path::Path, libraries: &[&std::path::Path]) -> Re
     for library in libraries {
         jar_classes(library, &mut seen, &mut classes)?;
     }
-    compile_classes(&classes, Some(&own))
+    // Each JAR's mixin configurations name classes of that JAR.
+    let mut mixin_classes = Vec::new();
+    for path in std::iter::once(jar).chain(libraries.iter().copied()) {
+        mixin_classes.extend(mixins::configured(&jar_resources(path)?));
+    }
+    compile_woven(&classes, Some(&own), &mixin_classes)
+}
+
+/// The JSON files of a JAR, as `fabric.mod.json` and its mixin configurations, by path.
+fn jar_resources(jar: &std::path::Path) -> Result<HashMap<String, String>> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;
+    let mut found = HashMap::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let name = entry.name().to_owned();
+        // Configurations are small; a large JSON file is data, not one of them.
+        if !name.ends_with(".json") || name.starts_with("META-INF/") || entry.size() > 1 << 20 {
+            continue;
+        }
+        let mut text = String::new();
+        if std::io::Read::read_to_string(&mut entry, &mut text).is_ok() {
+            found.insert(name, text);
+        }
+    }
+    Ok(found)
 }
 
 /// Compiles the classes; with `exported`, only methods of those classes become entry points.
 pub fn compile_classes(
     classes: &[Vec<u8>],
     exported: Option<&BTreeSet<String>>,
+) -> Result<Compiled> {
+    compile_woven(classes, exported, &[])
+}
+
+/// `compile_classes` with the mixin classes the mods' configurations list woven in first.
+fn compile_woven(
+    classes: &[Vec<u8>],
+    exported: Option<&BTreeSet<String>>,
+    mixin_classes: &[String],
 ) -> Result<Compiled> {
     let target = native::target()?;
     let mut module = native::new_module(target)?;
@@ -5452,6 +5496,18 @@ pub fn compile_classes(
             Ok(class) => parsed.push(class),
             Err(_) => *rejected.entry("clase ilegible".to_owned()).or_default() += 1,
         }
+    }
+    if !mixin_classes.is_empty() {
+        for bytes in MIXIN_CLASSES {
+            parsed.push(cafebabe::parse_class(bytes)?);
+        }
+    }
+    // A target whose mixins could not be woven compiles none of its methods: as vanilla they
+    // would not be what the mod makes them.
+    let mut unwoven: BTreeSet<String> = BTreeSet::new();
+    for (target, reason) in mixins::weave(&mut parsed, mixin_classes) {
+        *rejected.entry(format!("Mixin: {reason}")).or_default() += 1;
+        unwoven.insert(target);
     }
     // Classes whose static methods another class may call: no `<clinit>` runs on the call.
     let callable: BTreeSet<String> = parsed
@@ -5533,6 +5589,7 @@ pub fn compile_classes(
         .collect();
     let found: Vec<_> = parsed
         .iter()
+        .filter(|class| !unwoven.contains(&class.this_class.to_string()))
         .flat_map(|class| candidates(class, &plain, &mut rejected))
         .collect();
     let found = reachable(found, &plain, &classes, exported);
@@ -5736,6 +5793,42 @@ mod tests {
         super::link_module(&object_path, &library).unwrap();
         // SAFETY: the module was just linked from this compiler's output.
         unsafe { libloading::Library::new(&library) }.unwrap()
+    }
+
+    #[test]
+    #[ignore = "set PUMPKIN_AOT_MIXINS_JAR to tests/fixtures/general-aot-mixins built with javac"]
+    fn weaves_mixins_like_mixin() {
+        type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+        let jar = std::env::var("PUMPKIN_AOT_MIXINS_JAR").expect("PUMPKIN_AOT_MIXINS_JAR");
+        let compiled = compile_jar(std::path::Path::new(&jar)).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let module = link(&compiled.object, directory.path());
+        let call = |name: &str, args: &[i64]| {
+            let export = compiled
+                .exports
+                .iter()
+                .find(|export| export.name == name)
+                .unwrap_or_else(|| panic!("{name} not compiled: {:?}", compiled.rejected));
+            // SAFETY: every export takes this ABI.
+            let entry: libloading::Symbol<'_, Entry> =
+                unsafe { module.get(export.symbol.as_bytes()) }.unwrap();
+            let mut out = 0;
+            // SAFETY: one slot per parameter.
+            let status = unsafe { entry(args.as_ptr(), &raw mut out) };
+            (status, out)
+        };
+        // `@Inject` at HEAD, cancellable: a negative step returns -1 without running.
+        assert_eq!(call("bumped", &[5, 3]), (0, 8));
+        assert_eq!(call("bumped", &[5, -2]), (0, -1));
+        // At RETURN, the callback sees and replaces the value.
+        assert_eq!(call("doubled", &[4]), (0, 9));
+        // At TAIL of a `void` method, with `@Shadow` and `@Unique` members.
+        assert_eq!(call("resets", &[3]), (0, 3));
+        assert_eq!(call("resets", &[0]), (0, 5));
+        // `@Accessor` and `@Invoker` through the interface the target now implements.
+        assert_eq!(call("accessed", &[2]), (0, 21));
+        // `@Redirect` is not woven yet: its target reports instead of running as vanilla.
+        assert_eq!(call("guarded", &[-4]).0, 11, "UNSUPPORTED");
     }
 
     #[test]

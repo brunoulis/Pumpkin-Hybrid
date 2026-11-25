@@ -1,0 +1,1 @@
+{"required": true, "package": "fixture.mixin.mixins", "compatibilityLevel": "JAVA_21", "mixins": ["CounterMixin", "CounterAccessor", "GuardedMixin"], "injectors": {"defaultRequire": 1}}

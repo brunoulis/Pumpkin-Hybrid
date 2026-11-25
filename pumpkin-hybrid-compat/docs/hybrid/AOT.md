@@ -402,6 +402,24 @@ La alcanzabilidad usa además análisis rápido de tipos. Un método de instanci
 
 Aceptar campos de cualquier tipo en las clases simples haría simples 23 270 clases de Minecraft y daría 75 000 candidatos. Sin análisis de tipos son alcanzables 47 000 y con él 33 500, porque los `<clinit>` de las clases que tocan los puntos de entrada llegan a gran parte del juego. La compilación sigue sin terminar en diez minutos, así que esa regla sigue fuera.
 
+## Mixins
+
+El compilador general teje los Mixins de un mod antes de leer las clases, como haría Mixin al cargarlas. Lee `fabric.mod.json`, luego cada configuración que nombra (salvo las de cliente), y toma de `mixins`, `server` y `common` las clases que se aplican. Los campos y métodos de un mixin pasan a su objetivo, y las referencias al mixin pasan a ser referencias al objetivo. En esta primera entrega se tejen:
+
+- `@Shadow`, que usa el miembro del objetivo;
+- `@Unique` y los métodos sin anotación, que se añaden;
+- `@Overwrite`, que sustituye el método;
+- `@Inject` en `HEAD`, `RETURN` y `TAIL`, con `cancellable`, `CallbackInfo` y `CallbackInfoReturnable`;
+- las interfaces de acceso, con `@Accessor` (lectura y escritura, de instancia y estáticos) e `@Invoker`, que el objetivo pasa a implementar.
+
+La inyección crea el *callback* con el nombre del método y llama al manejador con los argumentos. Si se puede cancelar y el manejador cancela, devuelve el valor del *callback* sin seguir. En `RETURN` y `TAIL`, el *callback* recibe el valor que se iba a devolver. Al insertar código se renumeran los desplazamientos y se recalculan los saltos y la tabla de excepciones. Un salto a la instrucción donde se inyecta llega al código insertado antes de ella, como las etiquetas de Mixin.
+
+`CallbackInfo`, `CallbackInfoReturnable`, `Cancellable` y `CancellationException` son clases propias del compilador con la API pública de Mixin (`src/aot/jdk/org/spongepowered/…`). Un `cancel()` de un *callback* que no se puede cancelar lanza `CancellationException`, y `getReturnValueI()` devuelve 0 sin valor, como en Mixin. Para que puedan guardar el valor de retorno, las clases simples aceptan campos `Object`.
+
+Un mixin que usa algo más deja sin compilar todos los métodos de su objetivo, que dan el estado 11 a quien los llame. Así nada se ejecuta como en vanilla cuando el mod lo cambia. Ese algo más puede ser `@Redirect`, `@WrapOperation`, `@Modify*`, otro `@At`, `locals`, varios objetivos, un constructor propio o un `<clinit>`. `tests/fixtures/general-aot-mixins` es un mod con un `Counter` y sus mixins. `weaves_mixins_like_mixin` comprueba la cancelación en `HEAD`, el valor de `RETURN`, `TAIL` con `@Shadow` y `@Unique`, `@Accessor`, `@Invoker`, y un `@Redirect` rechazado. Los valores esperados siguen la semántica de Mixin, porque el oráculo no aplica Mixins. Según el [alcance medido](PLAN-9-10.md#alcance-medido-de-la-fase-98), lo siguiente es `@Redirect` y `@WrapOperation` sobre `INVOKE`.
+
+En CommandWhitelist se exportan 85 métodos y coinciden 44, frente a 89 y 48. Con los campos `Object`, clases de Adventure, la biblioteca incluida en el plugin, pasan a ser simples e implementan interfaces que antes se trataban como del servidor. Los métodos que recibían esos objetos ya no se exportan como objetos del servidor, que es lo correcto, porque en el plugin real esos objetos vienen de la biblioteca. Minecraft sigue con 926 exportados y 542 idénticos.
+
 ## Rutinas de Math de HotSpot
 
 En x86_64, HotSpot sustituye `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10`, `pow`, `cbrt` y `tanh` por rutinas propias, derivadas de la libm de Intel, que no redondean igual que fdlibm. El intérprete usa las mismas rutinas que el JIT. `benchmarks/general_aot/hotspot/translate.py` traduce instrucción a instrucción los `stubGenerator_x86_64_*.cpp` de `jdk-25.0.5+8` (openjdk/jdk25u, GPLv2) a ensamblador de GNU en `src/aot/general_libm.S`, con sus tablas. El archivo generado conserva el aviso de licencia y se enlaza con cada módulo en x86_64. En otras arquitecturas esas funciones siguen fuera. Se supone SSE3: con o sin él, `movddup` y su alternativa dan los mismos bits. `Bits.java` y `bits.c` comparan las nueve funciones con `Math` en 100 031 valores: valores especiales, rangos, magnitudes de 10⁻³²⁰ a 10³⁰⁸ y patrones de bits aleatorios, con pares para `pow`. No hubo ninguna diferencia, ni con el JIT ni con `-Xint`. `Transcendental.java` las prueba a través del compilador. Con ellas y la barrera de escritura, en Minecraft se compilan 471 métodos y coinciden los 419 que la JVM ejecuta, en 19 650 casos. En Chunky se compilan 10, CommandWhitelist mantiene 21 y LuckPerms 12, todos idénticos a la JVM.

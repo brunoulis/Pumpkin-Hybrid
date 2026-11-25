@@ -1,0 +1,879 @@
+//! Mixins woven into the classes before the frontend reads them, as Mixin would at load time.
+//! The mod's configurations (`fabric.mod.json`, then each `*.mixins.json`) name the mixin
+//! classes for a server. A mixin's fields and methods join its target, with references to the
+//! mixin renamed to the target. Supported for now: `@Shadow`, `@Unique`, `@Overwrite`,
+//! `@Inject` at `HEAD`, `RETURN` and `TAIL` with `CallbackInfo` and `CallbackInfoReturnable`,
+//! and accessor interfaces with `@Accessor` and `@Invoker`. A mixin that uses anything else
+//! refuses every method of its target, so nothing runs as vanilla where the mod changes it.
+
+use cafebabe::attributes::{
+    Annotation, AnnotationElementValue, AttributeData, AttributeInfo, CodeData, ExceptionTableEntry,
+};
+use cafebabe::bytecode::{ByteCode, Opcode};
+use cafebabe::constant_pool::{LiteralConstant, Loadable, MemberRef, NameAndType, ObjectArrayType};
+use cafebabe::descriptors::ClassName;
+use cafebabe::descriptors::{FieldType, ReturnDescriptor};
+use cafebabe::{ClassFile, MethodAccessFlags, MethodInfo};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
+
+const CALLBACK: &str = "org/spongepowered/asm/mixin/injection/callback/CallbackInfo";
+const RETURNABLE: &str = "org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable";
+/// Spacing of the renumbered offsets: any gap works, as jumps are recomputed from indexes.
+const STEP: usize = 8;
+
+/// The mixin classes a mod's configurations list for a server: `mixins`, `server` and `common`
+/// of every configuration `fabric.mod.json` names, except those for the client alone.
+pub(super) fn configured(resources: &HashMap<String, String>) -> Vec<String> {
+    let Some(metadata) = resources
+        .get("fabric.mod.json")
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+    else {
+        return Vec::new();
+    };
+    let mut classes = Vec::new();
+    for entry in metadata["mixins"].as_array().into_iter().flatten() {
+        let (config, environment) = match entry {
+            serde_json::Value::String(config) => (config.as_str(), "*"),
+            other => (
+                other["config"].as_str().unwrap_or_default(),
+                other["environment"].as_str().unwrap_or("*"),
+            ),
+        };
+        if environment == "client" {
+            continue;
+        }
+        let Some(config) = resources
+            .get(config)
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        else {
+            continue;
+        };
+        let package = config["package"]
+            .as_str()
+            .unwrap_or_default()
+            .replace('.', "/");
+        for list in ["mixins", "server", "common"] {
+            for name in config[list].as_array().into_iter().flatten() {
+                if let Some(name) = name.as_str() {
+                    classes.push(format!("{package}/{}", name.replace('.', "/")));
+                }
+            }
+        }
+    }
+    classes
+}
+
+fn annotations<'p, 'a>(
+    attributes: &'p [AttributeInfo<'a>],
+) -> impl Iterator<Item = &'p Annotation<'a>> {
+    attributes
+        .iter()
+        .flat_map(|attribute| match &attribute.data {
+            AttributeData::RuntimeInvisibleAnnotations(list)
+            | AttributeData::RuntimeVisibleAnnotations(list) => list.as_slice(),
+            _ => &[],
+        })
+}
+
+fn annotation_name(annotation: &Annotation<'_>) -> String {
+    let name = annotation.type_descriptor.to_string();
+    name.strip_prefix('L')
+        .and_then(|rest| rest.strip_suffix(';'))
+        .unwrap_or(&name)
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn element<'p, 'a>(
+    annotation: &'p Annotation<'a>,
+    name: &str,
+) -> Option<&'p AnnotationElementValue<'a>> {
+    annotation
+        .elements
+        .iter()
+        .find(|element| element.name == name)
+        .map(|element| &element.value)
+}
+
+fn strings(value: Option<&AnnotationElementValue<'_>>) -> Vec<String> {
+    match value {
+        Some(AnnotationElementValue::StringConstant(text)) => vec![text.to_string()],
+        Some(AnnotationElementValue::ArrayValue(items)) => {
+            items.iter().flat_map(|item| strings(Some(item))).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `@Mixin`'s targets: class literals in `value` and names in `targets`.
+fn targets(class: &ClassFile<'_>) -> Vec<String> {
+    let Some(mixin) = annotations(&class.attributes).find(|a| annotation_name(a) == "Mixin") else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut classes = |value: &AnnotationElementValue<'_>| {
+        if let AnnotationElementValue::ClassLiteral { class_name } = value {
+            let name = class_name
+                .strip_prefix('L')
+                .and_then(|n| n.strip_suffix(';'));
+            found.push(name.unwrap_or(class_name).to_owned());
+        }
+    };
+    match element(mixin, "value") {
+        Some(AnnotationElementValue::ArrayValue(items)) => items.iter().for_each(&mut classes),
+        Some(other) => classes(other),
+        None => {}
+    }
+    found.extend(
+        strings(element(mixin, "targets"))
+            .into_iter()
+            .map(|name| name.replace('.', "/")),
+    );
+    found
+}
+
+/// What the mixin asks of a target method.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Point {
+    Head,
+    Return,
+    Tail,
+}
+
+struct Injection {
+    /// The target method's name, and its descriptor when the selector gives one.
+    method: String,
+    descriptor: Option<String>,
+    point: Point,
+    cancellable: bool,
+    handler: String,
+    handler_descriptor: String,
+}
+
+/// The work for one mixin class, read before anything moves.
+enum Member {
+    Shadow,
+    Copy,
+    Overwrite,
+    Inject(Vec<Injection>),
+    Accessor { field: String, setter: bool },
+    Invoker { method: String },
+    Unsupported(String),
+}
+
+fn member(method: &MethodInfo<'_>, interface: bool) -> Member {
+    let found: Vec<&Annotation<'_>> = annotations(&method.attributes).collect();
+    let named = |name: &str| found.iter().copied().find(|a| annotation_name(a) == name);
+    if named("Shadow").is_some() {
+        return Member::Shadow;
+    }
+    if named("Overwrite").is_some() {
+        return Member::Overwrite;
+    }
+    if let Some(accessor) = named("Accessor") {
+        let field = strings(element(accessor, "value"))
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| accessor_field(&method.name));
+        let setter = method.descriptor.return_type == ReturnDescriptor::Void;
+        return Member::Accessor { field, setter };
+    }
+    if let Some(invoker) = named("Invoker") {
+        let name = strings(element(invoker, "value"))
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| invoker_method(&method.name));
+        return Member::Invoker { method: name };
+    }
+    if let Some(inject) = named("Inject") {
+        let point = match element(inject, "at") {
+            Some(AnnotationElementValue::AnnotationValue(at)) => strings(element(at, "value")),
+            Some(AnnotationElementValue::ArrayValue(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    AnnotationElementValue::AnnotationValue(at) => {
+                        strings(element(at, "value")).into_iter().next()
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let [point] = point.as_slice() else {
+            return Member::Unsupported("@Inject con varios @At".into());
+        };
+        let point = match point.as_str() {
+            "HEAD" => Point::Head,
+            "RETURN" => Point::Return,
+            "TAIL" => Point::Tail,
+            other => return Member::Unsupported(format!("@At(\"{other}\")")),
+        };
+        let cancellable = matches!(
+            element(inject, "cancellable"),
+            Some(AnnotationElementValue::BooleanConstant(1))
+        );
+        let locals = element(inject, "locals").is_some();
+        if locals {
+            return Member::Unsupported("@Inject con locals".into());
+        }
+        let mut injections = Vec::new();
+        for selector in strings(element(inject, "method")) {
+            // `name`, `name(desc)ret` or `Lowner;name(desc)ret`.
+            let selector = selector.rsplit(';').next().unwrap_or_default().to_owned();
+            let (name, descriptor) = match selector.find('(') {
+                Some(at) => (selector[..at].to_owned(), Some(selector[at..].to_owned())),
+                None => (selector, None),
+            };
+            if name.contains('*') || name.is_empty() {
+                return Member::Unsupported("selector con comodín".into());
+            }
+            injections.push(Injection {
+                method: name,
+                descriptor,
+                point,
+                cancellable,
+                handler: method.name.to_string(),
+                handler_descriptor: method.descriptor.to_string(),
+            });
+        }
+        return Member::Inject(injections);
+    }
+    // Any other annotation of Mixin or MixinExtras changes the method in ways not woven yet.
+    if let Some(other) = found.iter().find(|a| {
+        let name = a.type_descriptor.to_string();
+        (name.contains("spongepowered") || name.contains("llamalad7"))
+            && annotation_name(a) != "Unique"
+    }) {
+        return Member::Unsupported(format!("@{}", annotation_name(other)));
+    }
+    if interface {
+        return Member::Unsupported("método de interfaz sin @Accessor ni @Invoker".into());
+    }
+    Member::Copy
+}
+
+/// `getFoo`, `isFoo` and `setFoo` name the field `foo`.
+fn accessor_field(name: &str) -> String {
+    let rest = ["get", "set", "is"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name);
+    let mut chars = rest.chars();
+    chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// `callFoo` and `invokeFoo` name the method `foo`.
+fn invoker_method(name: &str) -> String {
+    accessor_field(
+        name.strip_prefix("call")
+            .or_else(|| name.strip_prefix("invoke"))
+            .map(|rest| format!("get{rest}"))
+            .as_deref()
+            .unwrap_or(name),
+    )
+}
+
+fn code_of<'p, 'a>(method: &'p mut MethodInfo<'a>) -> Option<&'p mut CodeData<'a>> {
+    method
+        .attributes
+        .iter_mut()
+        .find_map(|attribute| match &mut attribute.data {
+            AttributeData::Code(code) => Some(code),
+            _ => None,
+        })
+}
+
+fn rename_member<'a>(member: &mut MemberRef<'a>, from: &str, to: &str) {
+    if member.class_name == from {
+        member.class_name = Cow::Owned(to.to_owned());
+    }
+}
+
+/// References to the mixin class become references to its target.
+fn retarget(method: &mut MethodInfo<'_>, mixin: &str, target: &str) {
+    let Some(code) = code_of(method) else {
+        return;
+    };
+    for (_, opcode) in code
+        .bytecode
+        .iter_mut()
+        .flat_map(|code| code.opcodes.iter_mut())
+    {
+        match opcode {
+            Opcode::Getfield(member)
+            | Opcode::Putfield(member)
+            | Opcode::Getstatic(member)
+            | Opcode::Putstatic(member)
+            | Opcode::Invokevirtual(member)
+            | Opcode::Invokespecial(member)
+            | Opcode::Invokestatic(member)
+            | Opcode::Invokeinterface(member, _) => rename_member(member, mixin, target),
+            Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+            | Opcode::Instanceof(ObjectArrayType::BinaryName(name))
+                if *name == mixin =>
+            {
+                *name = Cow::Owned(target.to_owned());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn member_ref<'a>(class: &str, name: &str, descriptor: &str) -> MemberRef<'a> {
+    MemberRef {
+        class_name: Cow::Owned(class.to_owned()),
+        name_and_type: NameAndType {
+            name: Cow::Owned(name.to_owned()),
+            descriptor: Cow::Owned(descriptor.to_owned()),
+        },
+    }
+}
+
+/// The load and return of a value of each type.
+fn load<'a>(field: &FieldType<'_>, dimensions: u8, slot: u16) -> Opcode<'a> {
+    if dimensions > 0 {
+        return Opcode::Aload(slot);
+    }
+    match field {
+        FieldType::Long => Opcode::Lload(slot),
+        FieldType::Float => Opcode::Fload(slot),
+        FieldType::Double => Opcode::Dload(slot),
+        FieldType::Object(_) => Opcode::Aload(slot),
+        _ => Opcode::Iload(slot),
+    }
+}
+
+fn store<'a>(field: &FieldType<'_>, dimensions: u8, slot: u16) -> Opcode<'a> {
+    if dimensions > 0 {
+        return Opcode::Astore(slot);
+    }
+    match field {
+        FieldType::Long => Opcode::Lstore(slot),
+        FieldType::Float => Opcode::Fstore(slot),
+        FieldType::Double => Opcode::Dstore(slot),
+        FieldType::Object(_) => Opcode::Astore(slot),
+        _ => Opcode::Istore(slot),
+    }
+}
+
+fn returning<'a>(result: &ReturnDescriptor<'_>) -> Opcode<'a> {
+    match result {
+        ReturnDescriptor::Void => Opcode::Return,
+        ReturnDescriptor::Return(field) if field.dimensions > 0 => Opcode::Areturn,
+        ReturnDescriptor::Return(field) => match field.field_type {
+            FieldType::Long => Opcode::Lreturn,
+            FieldType::Float => Opcode::Freturn,
+            FieldType::Double => Opcode::Dreturn,
+            FieldType::Object(_) => Opcode::Areturn,
+            _ => Opcode::Ireturn,
+        },
+    }
+}
+
+const fn is_return(opcode: &Opcode<'_>) -> bool {
+    matches!(
+        opcode,
+        Opcode::Return
+            | Opcode::Ireturn
+            | Opcode::Lreturn
+            | Opcode::Freturn
+            | Opcode::Dreturn
+            | Opcode::Areturn
+    )
+}
+
+const fn wide(field: &FieldType<'_>, dimensions: u8) -> bool {
+    dimensions == 0 && matches!(field, FieldType::Long | FieldType::Double)
+}
+
+/// The `CallbackInfoReturnable` constructor and getter for a return type, as Mixin picks them.
+fn returnable_value(result: &ReturnDescriptor<'_>) -> Option<(String, String, Option<String>)> {
+    let ReturnDescriptor::Return(field) = result else {
+        return None;
+    };
+    if field.dimensions > 0 || matches!(field.field_type, FieldType::Object(_)) {
+        return Some((
+            "Ljava/lang/Object;".into(),
+            "getReturnValue".into(),
+            Some(field.to_string()),
+        ));
+    }
+    let code = field.to_string();
+    Some((code.clone(), format!("getReturnValue{code}"), None))
+}
+
+/// The instructions an injection adds: the callback, the handler's call and, when it may
+/// cancel, the early return. `value` is the slot of a returned value, stored just before.
+fn injected<'a>(
+    target: &str,
+    method: &MethodInfo<'_>,
+    injection: &Injection,
+    callback_slot: u16,
+    value: Option<u16>,
+) -> Vec<Opcode<'a>> {
+    let returnable = method.descriptor.return_type != ReturnDescriptor::Void;
+    let callback = if returnable { RETURNABLE } else { CALLBACK };
+    let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
+    let mut ops: Vec<Opcode<'a>> = vec![
+        Opcode::New(Cow::Owned(callback.to_owned())),
+        Opcode::Dup,
+        Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(
+            Cow::Owned(method.name.to_string()),
+        ))),
+        if injection.cancellable {
+            Opcode::Iconst1
+        } else {
+            Opcode::Iconst0
+        },
+    ];
+    let constructor = match (value, returnable_value(&method.descriptor.return_type)) {
+        (Some(slot), Some((code, _, _))) => {
+            if let ReturnDescriptor::Return(field) = &method.descriptor.return_type {
+                ops.push(load(&field.field_type, field.dimensions, slot));
+            }
+            format!("(Ljava/lang/String;Z{code})V")
+        }
+        _ => "(Ljava/lang/String;Z)V".to_owned(),
+    };
+    ops.push(Opcode::Invokespecial(member_ref(
+        callback,
+        "<init>",
+        &constructor,
+    )));
+    ops.push(Opcode::Astore(callback_slot));
+    if !is_static {
+        ops.push(Opcode::Aload(0));
+    }
+    let mut slot = u16::from(!is_static);
+    for parameter in &method.descriptor.parameters {
+        ops.push(load(&parameter.field_type, parameter.dimensions, slot));
+        slot += if wide(&parameter.field_type, parameter.dimensions) {
+            2
+        } else {
+            1
+        };
+    }
+    ops.push(Opcode::Aload(callback_slot));
+    ops.push(if is_static {
+        Opcode::Invokestatic(member_ref(
+            target,
+            &injection.handler,
+            &injection.handler_descriptor,
+        ))
+    } else {
+        Opcode::Invokevirtual(member_ref(
+            target,
+            &injection.handler,
+            &injection.handler_descriptor,
+        ))
+    });
+    if injection.cancellable {
+        let mut early = Vec::new();
+        if returnable {
+            early.push(Opcode::Aload(callback_slot));
+            if let Some((_, getter, cast)) = returnable_value(&method.descriptor.return_type) {
+                let descriptor = match &method.descriptor.return_type {
+                    ReturnDescriptor::Return(_) if cast.is_some() => {
+                        "()Ljava/lang/Object;".to_owned()
+                    }
+                    ReturnDescriptor::Return(field) => format!("(){field}"),
+                    ReturnDescriptor::Void => String::new(),
+                };
+                early.push(Opcode::Invokevirtual(member_ref(
+                    RETURNABLE,
+                    &getter,
+                    &descriptor,
+                )));
+                if let Some(cast) = cast {
+                    let name = cast
+                        .strip_prefix('L')
+                        .and_then(|n| n.strip_suffix(';'))
+                        .map_or_else(|| cast.clone(), ToOwned::to_owned);
+                    if name != "java/lang/Object" {
+                        early.push(if cast.starts_with('[') {
+                            Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(cast.clone())))
+                        } else {
+                            Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(name)))
+                        });
+                    }
+                }
+            }
+        }
+        early.push(returning(&method.descriptor.return_type));
+        ops.push(Opcode::Aload(callback_slot));
+        ops.push(Opcode::Invokevirtual(member_ref(
+            CALLBACK,
+            "isCancelled",
+            "()Z",
+        )));
+        // Over the early return, to what follows.
+        ops.push(Opcode::Ifeq(((early.len() + 1) * STEP) as i32));
+        ops.extend(early);
+    }
+    if let (Some(slot), ReturnDescriptor::Return(field)) = (value, &method.descriptor.return_type) {
+        ops.push(load(&field.field_type, field.dimensions, slot));
+    }
+    ops
+}
+
+/// Rebuilds a method's code with `before[i]` inserted ahead of instruction `i`: offsets are
+/// renumbered, a jump to `i` lands on what was inserted before it, as on Mixin's labels.
+fn splice<'a>(code: &mut CodeData<'a>, mut before: HashMap<usize, Vec<Opcode<'a>>>) {
+    let Some(bytecode) = code.bytecode.as_mut() else {
+        return;
+    };
+    let old = std::mem::take(&mut bytecode.opcodes);
+    let old_offsets: Vec<usize> = old.iter().map(|(offset, _)| *offset).collect();
+    let index_of = |offset: usize| old_offsets.binary_search(&offset).ok();
+    // Where each old instruction's inserted code starts, and the old instruction itself.
+    let mut starts = Vec::with_capacity(old.len() + 1);
+    let mut placed = Vec::with_capacity(old.len());
+    let mut next = 0;
+    for index in 0..old.len() {
+        starts.push(next);
+        next += before.get(&index).map_or(0, Vec::len);
+        placed.push(next);
+        next += 1;
+    }
+    starts.push(next);
+    let total = next;
+    let mut opcodes = Vec::with_capacity(total);
+    for (index, (offset, mut opcode)) in old.into_iter().enumerate() {
+        for inserted in before.remove(&index).unwrap_or_default() {
+            opcodes.push((opcodes.len() * STEP, inserted));
+        }
+        let here = placed[index];
+        let moved = |delta: i32| -> i32 {
+            let target = offset.checked_add_signed(delta as isize).and_then(index_of);
+            target.map_or(delta, |target| {
+                ((starts[target] as i64 - here as i64) * STEP as i64) as i32
+            })
+        };
+        match &mut opcode {
+            Opcode::Goto(delta)
+            | Opcode::Ifeq(delta)
+            | Opcode::Ifne(delta)
+            | Opcode::Iflt(delta)
+            | Opcode::Ifge(delta)
+            | Opcode::Ifgt(delta)
+            | Opcode::Ifle(delta)
+            | Opcode::IfIcmpeq(delta)
+            | Opcode::IfIcmpne(delta)
+            | Opcode::IfIcmplt(delta)
+            | Opcode::IfIcmpge(delta)
+            | Opcode::IfIcmpgt(delta)
+            | Opcode::IfIcmple(delta)
+            | Opcode::Ifnull(delta)
+            | Opcode::Ifnonnull(delta)
+            | Opcode::IfAcmpeq(delta)
+            | Opcode::IfAcmpne(delta) => *delta = moved(*delta),
+            Opcode::Tableswitch(table) => {
+                table.default = moved(table.default);
+                for jump in &mut table.jumps {
+                    *jump = moved(*jump);
+                }
+            }
+            Opcode::Lookupswitch(table) => {
+                table.default = moved(table.default);
+                for (_, jump) in &mut table.match_offsets {
+                    *jump = moved(*jump);
+                }
+            }
+            _ => {}
+        }
+        opcodes.push((here * STEP, opcode));
+    }
+    let new_offset = |offset: u16| -> u16 {
+        let at = index_of(usize::from(offset)).map_or(total, |index| starts[index]);
+        u16::try_from(at * STEP).unwrap_or(u16::MAX)
+    };
+    for entry in &mut code.exception_table {
+        *entry = ExceptionTableEntry {
+            start_pc: new_offset(entry.start_pc),
+            end_pc: new_offset(entry.end_pc),
+            handler_pc: new_offset(entry.handler_pc),
+            catch_type: entry.catch_type.take(),
+        };
+    }
+    bytecode.opcodes = opcodes;
+    // Offsets of the old code no longer hold.
+    code.attributes.clear();
+}
+
+/// The `@Inject`s of a mixin on one target method.
+fn inject(target: &str, method: &mut MethodInfo<'_>, injections: &[&Injection]) {
+    let snapshot = MethodInfo {
+        access_flags: method.access_flags,
+        name: method.name.clone(),
+        descriptor: method.descriptor.clone(),
+        attributes: Vec::new(),
+    };
+    let Some(code) = code_of(method) else {
+        return;
+    };
+    let callback_slot = code.max_locals;
+    let value_slot = callback_slot + 1;
+    code.max_locals += 3;
+    code.max_stack = code.max_stack.saturating_add(8);
+    let Some(bytecode) = code.bytecode.as_ref() else {
+        return;
+    };
+    let returns: Vec<usize> = bytecode
+        .opcodes
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, opcode))| is_return(opcode))
+        .map(|(index, _)| index)
+        .collect();
+    let mut before: HashMap<usize, Vec<Opcode<'_>>> = HashMap::new();
+    let returns_value = snapshot.descriptor.return_type != ReturnDescriptor::Void;
+    for injection in injections {
+        let at: Vec<usize> = match injection.point {
+            Point::Head => vec![0],
+            Point::Return => returns.clone(),
+            Point::Tail => returns.last().copied().into_iter().collect(),
+        };
+        for index in at {
+            let mut ops = Vec::new();
+            let value = (injection.point != Point::Head && returns_value).then_some(value_slot);
+            if let (Some(slot), ReturnDescriptor::Return(field)) =
+                (value, &snapshot.descriptor.return_type)
+            {
+                ops.push(store(&field.field_type, field.dimensions, slot));
+            }
+            ops.extend(injected(target, &snapshot, injection, callback_slot, value));
+            before.entry(index).or_default().extend(ops);
+        }
+    }
+    splice(code, before);
+}
+
+/// Weaves the configured mixins into their targets and drops the mixin classes. Returns the
+/// targets whose mixins use something unsupported, with the reason; their methods must not
+/// compile as vanilla.
+pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Vec<(String, String)> {
+    let mut refused = Vec::new();
+    let wanted: BTreeSet<&str> = mixins.iter().map(String::as_str).collect();
+    let mut index = 0;
+    while index < parsed.len() {
+        let name = parsed[index].this_class.to_string();
+        if !wanted.contains(name.as_str()) {
+            index += 1;
+            continue;
+        }
+        let mut mixin = parsed.remove(index);
+        let found = targets(&mixin);
+        let [target] = found.as_slice() else {
+            refused.extend(
+                found
+                    .into_iter()
+                    .map(|t| (t, "Mixin con varios objetivos".to_owned())),
+            );
+            continue;
+        };
+        let Some(at) = parsed
+            .iter()
+            .position(|class| &*class.this_class == target.as_str())
+        else {
+            continue;
+        };
+        let interface = mixin
+            .access_flags
+            .contains(cafebabe::ClassAccessFlags::INTERFACE);
+        let plan: Vec<Member> = mixin.methods.iter().map(|m| member(m, interface)).collect();
+        if let Some(reason) = plan.iter().find_map(|member| match member {
+            Member::Unsupported(reason) => Some(reason.clone()),
+            _ => None,
+        }) {
+            refused.push((target.clone(), reason));
+            continue;
+        }
+        // A mixin constructor may only call its superclass; a static initializer is not woven.
+        if let Some(reason) = mixin
+            .methods
+            .iter()
+            .find_map(|method| match method.name.as_ref() {
+                "<clinit>" => Some("Mixin con inicializador estático".to_owned()),
+                "<init>" => {
+                    let ops = super::unique_code_body(method)
+                        .ok()
+                        .and_then(|body| body.bytecode.as_ref())
+                        .map(|code| code.opcodes.len())
+                        .unwrap_or(0);
+                    (ops > 3).then(|| "Mixin con constructor propio".to_owned())
+                }
+                _ => None,
+            })
+        {
+            refused.push((target.clone(), reason));
+            continue;
+        }
+        let target_class = &mut parsed[at];
+        if interface && let Ok(accessor) = ClassName::try_from(Cow::Owned(name.clone())) {
+            target_class.interfaces.push(accessor);
+        }
+        // Fields not shadowed join the target.
+        for field in std::mem::take(&mut mixin.fields) {
+            let shadow = annotations(&field.attributes).any(|a| annotation_name(a) == "Shadow");
+            if !shadow && !target_class.fields.iter().any(|f| f.name == field.name) {
+                target_class.fields.push(field);
+            }
+        }
+        let mut injections: Vec<Injection> = Vec::new();
+        let mut accessors: Vec<(MethodInfo<'_>, Member)> = Vec::new();
+        for (mut method, plan) in std::mem::take(&mut mixin.methods).into_iter().zip(plan) {
+            match plan {
+                Member::Shadow | Member::Unsupported(_) => {}
+                _ if method.name == "<init>" => {}
+                Member::Copy | Member::Inject(_) | Member::Overwrite => {
+                    retarget(&mut method, &name, target);
+                    if let Member::Inject(found) = plan {
+                        injections.extend(found);
+                    }
+                    if let Some(old) = target_class
+                        .methods
+                        .iter()
+                        .position(|m| m.name == method.name && m.descriptor == method.descriptor)
+                    {
+                        target_class.methods.remove(old);
+                    }
+                    target_class.methods.push(method);
+                }
+                accessor @ (Member::Accessor { .. } | Member::Invoker { .. }) => {
+                    accessors.push((method, accessor));
+                }
+            }
+        }
+        for (method, accessor) in accessors {
+            if let Some(generated) = generate(target, target_class, method, &accessor) {
+                target_class.methods.push(generated);
+            } else {
+                refused.push((
+                    target.clone(),
+                    "@Accessor o @Invoker sin destino".to_owned(),
+                ));
+            }
+        }
+        for injection in &injections {
+            let matches: Vec<usize> = target_class
+                .methods
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| {
+                    m.name == injection.method
+                        && injection
+                            .descriptor
+                            .as_ref()
+                            .is_none_or(|d| m.descriptor.to_string() == *d)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if matches.is_empty() {
+                refused.push((
+                    target.clone(),
+                    format!("@Inject sin destino {}", injection.method),
+                ));
+            }
+            for found in matches {
+                inject(target, &mut target_class.methods[found], &[injection]);
+            }
+        }
+    }
+    refused
+}
+
+/// The method an accessor interface declares, implemented on the target.
+fn generate<'a>(
+    target: &str,
+    class: &ClassFile<'a>,
+    mut method: MethodInfo<'a>,
+    accessor: &Member,
+) -> Option<MethodInfo<'a>> {
+    let mut ops: Vec<Opcode<'a>> = Vec::new();
+    let parameters = method.descriptor.parameters.clone();
+    match accessor {
+        Member::Accessor { field, setter } => {
+            let found = class.fields.iter().find(|f| f.name == field.as_str())?;
+            let is_static = found
+                .access_flags
+                .contains(cafebabe::FieldAccessFlags::STATIC);
+            let reference = member_ref(target, field, &found.descriptor.to_string());
+            if !is_static {
+                ops.push(Opcode::Aload(0));
+            }
+            if *setter {
+                let value = parameters.first()?;
+                ops.push(load(
+                    &value.field_type,
+                    value.dimensions,
+                    u16::from(!is_static),
+                ));
+                ops.push(if is_static {
+                    Opcode::Putstatic(reference)
+                } else {
+                    Opcode::Putfield(reference)
+                });
+                ops.push(Opcode::Return);
+            } else {
+                ops.push(if is_static {
+                    Opcode::Getstatic(reference)
+                } else {
+                    Opcode::Getfield(reference)
+                });
+                ops.push(returning(&method.descriptor.return_type));
+            }
+        }
+        Member::Invoker { method: name } => {
+            let found = class.methods.iter().find(|m| {
+                m.name == name.as_str() && m.descriptor.parameters == method.descriptor.parameters
+            })?;
+            let is_static = found.access_flags.contains(MethodAccessFlags::STATIC);
+            let descriptor = found.descriptor.to_string();
+            if !is_static {
+                ops.push(Opcode::Aload(0));
+            }
+            let mut slot = 1;
+            for parameter in &parameters {
+                ops.push(load(&parameter.field_type, parameter.dimensions, slot));
+                slot += if wide(&parameter.field_type, parameter.dimensions) {
+                    2
+                } else {
+                    1
+                };
+            }
+            ops.push(if is_static {
+                Opcode::Invokestatic(member_ref(target, name, &descriptor))
+            } else {
+                Opcode::Invokevirtual(member_ref(target, name, &descriptor))
+            });
+            ops.push(returning(&method.descriptor.return_type));
+        }
+        _ => return None,
+    }
+    method.access_flags = MethodAccessFlags::PUBLIC;
+    let max_locals = u16::try_from(parameters.len() * 2 + 1).unwrap_or(u16::MAX);
+    method.attributes = vec![AttributeInfo {
+        name: Cow::Borrowed("Code"),
+        data: AttributeData::Code(CodeData {
+            max_stack: max_locals + 2,
+            max_locals,
+            code: &[],
+            bytecode: Some(ByteCode {
+                opcodes: ops
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, op)| (index * STEP, op))
+                    .collect(),
+            }),
+            exception_table: Vec::new(),
+            attributes: Vec::new(),
+        }),
+    }];
+    Some(method)
+}
