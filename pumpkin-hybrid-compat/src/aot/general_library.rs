@@ -11,6 +11,7 @@ use cranelift_codegen::ir::{
     immediates::Ieee64, types,
 };
 use cranelift_frontend::FunctionBuilder;
+use cranelift_module::{Linkage, Module};
 
 /// `IllegalArgumentException`.
 pub(super) const ILLEGAL_ARGUMENT: i64 = 9;
@@ -63,6 +64,9 @@ pub(super) enum LibraryCall {
     HashLong,
     HashDouble,
     HashFloat,
+    /// `asin`, `acos` or `atan` of `Math` or `StrictMath`: fdlibm, ported to the module's C
+    /// runtime, whose results match the JDK's bit for bit.
+    Fdlibm(&'static str),
 }
 
 pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
@@ -90,6 +94,9 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         (_, "subtractExact", "(JJ)J") if math => C::SubtractExactLong,
         (_, "multiplyExact", "(II)I") if math => C::MultiplyExactInt,
         (_, "multiplyExact", "(JJ)J") if math => C::MultiplyExactLong,
+        (_, "asin", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_asin"),
+        (_, "acos", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_acos"),
+        (_, "atan", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_atan"),
         ("java/lang/Double", "isNaN", "(D)Z") => C::IsNanDouble,
         ("java/lang/Float", "isNaN", "(F)Z") => C::IsNanFloat,
         ("java/lang/Double", "isInfinite", "(D)Z") => C::IsInfiniteDouble,
@@ -126,7 +133,9 @@ impl LibraryCall {
         use Kind::{Double, Float, Int, Long};
         use LibraryCall as C;
         match self {
-            C::Floor | C::Ceil | C::Rint | C::SignumDouble | C::NextUp => (&[Double], Double),
+            C::Floor | C::Ceil | C::Rint | C::SignumDouble | C::NextUp | C::Fdlibm(_) => {
+                (&[Double], Double)
+            }
             C::RoundDouble => (&[Double], Long),
             C::RoundFloat | C::FloatToRawIntBits | C::FloatToIntBits | C::HashFloat => {
                 (&[Float], Int)
@@ -379,6 +388,21 @@ impl Emitter<'_> {
                 b.ins().ireduce(types::I32, mixed)
             }
             C::HashFloat => canonical_bits(b, x),
+            C::Fdlibm(name) => {
+                let mut signature = self.module.make_signature();
+                signature
+                    .params
+                    .push(cranelift_codegen::ir::AbiParam::new(types::F64));
+                signature
+                    .returns
+                    .push(cranelift_codegen::ir::AbiParam::new(types::F64));
+                let routine = self
+                    .module
+                    .declare_function(name, Linkage::Import, &signature)?;
+                let routine = self.module.declare_func_in_func(routine, b.func);
+                let call = b.ins().call(routine, &[x]);
+                b.inst_results(call)[0]
+            }
         })
     }
 }

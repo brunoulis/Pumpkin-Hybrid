@@ -242,7 +242,9 @@ Un campo estático puede tener ahora como tipo una interfaz. Para ello, cada cla
 
 De `Double`, `Float`, `Integer` y `Long` traduce `isNaN`, `isInfinite`, `isFinite`, las conversiones de bits (con el NaN canónico de `doubleToLongBits`), `compare` con el orden total de Java, `signum`, `bitCount`, los ceros iniciales y finales y `hashCode`.
 
-Las funciones trascendentes quedan fuera. Se probaron con la libm de C: `asin`, `acos`, `atan`, `atan2`, `cbrt`, `sinh`, `cosh`, `log10` y `sin` difirieron de la JVM en el último bit. La JDK calcula unas con su versión Java de fdlibm y otras con rutinas propias de HotSpot, así que hacen falta implementaciones idénticas a las suyas.
+`asin`, `acos` y `atan` de `Math` y `StrictMath` coinciden bit a bit con la JDK. La JDK los calcula con fdlibm 5.3 (`FdLibm.java`, ya que `Math` no los trata como intrínsecos). El runtime en C del módulo lleva una versión de esas tres funciones portada del *crate* `libm` (MIT), que procede de musl y de FreeBSD msun con el aviso de Sun. Se compila con `-ffp-contract=off` para que ninguna multiplicación y suma se fusione. `benchmarks/general_aot/fdlibm` las compara con `Math` y `StrictMath` en 30 017 valores cada una, sin diferencias.
+
+El resto de funciones trascendentes sigue fuera. La misma comparación con el *crate* `libm` muestra que `sin`, `cos`, `log`, `log10`, `cbrt`, `tanh`, `sinh`, `cosh`, `atan2`, `hypot` y `log1p` difieren de `StrictMath`, porque musl y FreeBSD se separaron de fdlibm. `exp`, `pow` y `tan` coinciden con `StrictMath` pero no con `Math`, que HotSpot sustituye por sus propias rutinas. Reproducir `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10` y `pow` exige reproducir esas rutinas de HotSpot.
 
 `tests/fixtures/general-aot-objects/fixture/Library.java` prueba cada llamada. Con el resto del fixture, los 55 métodos coinciden con la JVM en 2 615 casos. En Minecraft se compilan 381 métodos y coinciden los 337 que la JVM ejecuta (antes 311), en 16 137 casos.
 

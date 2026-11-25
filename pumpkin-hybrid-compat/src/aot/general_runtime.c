@@ -143,3 +143,168 @@ int pumpkin_java_double_to_string(double value, uint16_t *out) {
 int pumpkin_java_float_to_string(float value, uint16_t *out) {
     return format((double)value, 1, out);
 }
+
+/* asin, acos and atan, the same as Java's StrictMath and Math, which run fdlibm 5.3. Ported
+ * from the Rust libm crate (MIT), from musl and FreeBSD msun:
+ * ====================================================
+ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+ *
+ * Developed at SunSoft, a Sun Microsystems, Inc. business.
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ */
+
+static uint32_t high_word(double x) {
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    return (uint32_t)(bits >> 32);
+}
+
+static uint32_t low_word(double x) {
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    return (uint32_t)bits;
+}
+
+static double from_bits(uint64_t bits) {
+    double x;
+    memcpy(&x, &bits, 8);
+    return x;
+}
+
+static double without_low_word(double x) {
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    return from_bits(bits & 0xffffffff00000000ULL);
+}
+
+static const double PIO2_HI = 1.57079632679489655800e+00;
+static const double PIO2_LO = 6.12323399573676603587e-17;
+static const double PS0 = 1.66666666666666657415e-01;
+static const double PS1 = -3.25565818622400915405e-01;
+static const double PS2 = 2.01212532134862925881e-01;
+static const double PS3 = -4.00555345006794114027e-02;
+static const double PS4 = 7.91534994289814532176e-04;
+static const double PS5 = 3.47933107596021167570e-05;
+static const double QS1 = -2.40339491173441421878e+00;
+static const double QS2 = 2.02094576023350569471e+00;
+static const double QS3 = -6.88283971605453293030e-01;
+static const double QS4 = 7.70381505559019352791e-02;
+
+static double rational(double z) {
+    double p = z * (PS0 + z * (PS1 + z * (PS2 + z * (PS3 + z * (PS4 + z * PS5)))));
+    double q = 1.0 + z * (QS1 + z * (QS2 + z * (QS3 + z * QS4)));
+    return p / q;
+}
+
+double pumpkin_fdlibm_asin(double x) {
+    uint32_t hx = high_word(x);
+    uint32_t ix = hx & 0x7fffffff;
+    if (ix >= 0x3ff00000) {
+        uint32_t lx = low_word(x);
+        if (((ix - 0x3ff00000) | lx) == 0) return x * PIO2_HI + from_bits(0x3870000000000000ULL);
+        return 0.0 / (x - x);
+    }
+    if (ix < 0x3fe00000) {
+        if (ix >= 0x00100000 && ix < 0x3e500000) return x;
+        return x + x * rational(x * x);
+    }
+    double z = (1.0 - fabs(x)) * 0.5;
+    double s = sqrt(z);
+    double r = rational(z);
+    if (ix >= 0x3fef3333) {
+        x = PIO2_HI - (2. * (s + s * r) - PIO2_LO);
+    } else {
+        double f = without_low_word(s);
+        double c = (z - f * f) / (s + f);
+        x = 0.5 * PIO2_HI - (2.0 * s * r - (PIO2_LO - 2.0 * c) - (0.5 * PIO2_HI - 2.0 * f));
+    }
+    return (hx >> 31) != 0 ? -x : x;
+}
+
+double pumpkin_fdlibm_acos(double x) {
+    double tiny = from_bits(0x3870000000000000ULL);
+    uint32_t hx = high_word(x);
+    uint32_t ix = hx & 0x7fffffff;
+    if (ix >= 0x3ff00000) {
+        uint32_t lx = low_word(x);
+        if (((ix - 0x3ff00000) | lx) == 0) {
+            if ((hx >> 31) != 0) return 2. * PIO2_HI + tiny;
+            return 0.;
+        }
+        return 0. / (x - x);
+    }
+    if (ix < 0x3fe00000) {
+        if (ix <= 0x3c600000) return PIO2_HI + tiny;
+        return PIO2_HI - (x - (PIO2_LO - x * rational(x * x)));
+    }
+    if ((hx >> 31) != 0) {
+        double z = (1.0 + x) * 0.5;
+        double s = sqrt(z);
+        double w = rational(z) * s - PIO2_LO;
+        return 2. * (PIO2_HI - (s + w));
+    }
+    double z = (1.0 - x) * 0.5;
+    double s = sqrt(z);
+    double df = without_low_word(s);
+    double c = (z - df * df) / (s + df);
+    double w = rational(z) * s + c;
+    return 2. * (df + w);
+}
+
+static const double ATANHI[4] = {
+    4.63647609000806093515e-01, 7.85398163397448278999e-01,
+    9.82793723247329054082e-01, 1.57079632679489655800e+00,
+};
+static const double ATANLO[4] = {
+    2.26987774529616870924e-17, 3.06161699786838301793e-17,
+    1.39033110312309984516e-17, 6.12323399573676603587e-17,
+};
+static const double AT[11] = {
+    3.33333333333329318027e-01,  -1.99999999998764832476e-01, 1.42857142725034663711e-01,
+    -1.11111104054623557880e-01, 9.09088713343650656196e-02,  -7.69187620504482999495e-02,
+    6.66107313738753120669e-02,  -5.83357013379057348645e-02, 4.97687799461593236017e-02,
+    -3.65315727442169155270e-02, 1.62858201153657823623e-02,
+};
+
+double pumpkin_fdlibm_atan(double x) {
+    uint32_t ix = high_word(x);
+    uint32_t sign = ix >> 31;
+    ix &= 0x7fffffff;
+    if (ix >= 0x44100000) {
+        if (isnan(x)) return x;
+        double z = ATANHI[3] + from_bits(0x03800000ULL);
+        return sign != 0 ? -z : z;
+    }
+    int id;
+    if (ix < 0x3fdc0000) {
+        if (ix < 0x3e400000) return x;
+        id = -1;
+    } else {
+        x = fabs(x);
+        if (ix < 0x3ff30000) {
+            if (ix < 0x3fe60000) {
+                x = (2. * x - 1.) / (2. + x);
+                id = 0;
+            } else {
+                x = (x - 1.) / (x + 1.);
+                id = 1;
+            }
+        } else if (ix < 0x40038000) {
+            x = (x - 1.5) / (1. + 1.5 * x);
+            id = 2;
+        } else {
+            x = -1. / x;
+            id = 3;
+        }
+    }
+    double z = x * x;
+    double w = z * z;
+    double s1 = z * (AT[0] + w * (AT[2] + w * (AT[4] + w * (AT[6] + w * (AT[8] + w * AT[10])))));
+    double s2 = w * (AT[1] + w * (AT[3] + w * (AT[5] + w * (AT[7] + w * AT[9]))));
+    if (id < 0) return x - x * (s1 + s2);
+    z = ATANHI[id] - (x * (s1 + s2) - ATANLO[id] - x);
+    return sign != 0 ? -z : z;
+}

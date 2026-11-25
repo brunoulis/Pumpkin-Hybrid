@@ -32,4 +32,7 @@ public final class Library {
             + Integer.numberOfTrailingZeros(i) * 17 + Long.numberOfTrailingZeros(l) * 19;
     }
     public static int hashes(long l, double d, float f) { return Long.hashCode(l) ^ Double.hashCode(d) * 31 ^ Float.hashCode(f); }
+    public static double arcs(double x) { return Math.asin(x) + Math.acos(x) * 3 + Math.atan(x) * 7; }
+    public static double strictArcs(double x) { return StrictMath.asin(x) - StrictMath.acos(x) * 5 + StrictMath.atan(x * 1e3); }
+    public static double angle(double x, double y) { return Math.atan(y / x) * 180 / Math.PI + Math.asin(Math.sin(0.0) + x / (1 + Math.abs(x))); }
 }

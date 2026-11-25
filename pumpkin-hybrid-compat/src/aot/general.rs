@@ -3665,7 +3665,15 @@ pub fn link_module(object: &std::path::Path, library: &std::path::Path) -> Resul
     let runtime = object.with_file_name("runtime.c");
     std::fs::write(&runtime, RUNTIME)?;
     let status = std::process::Command::new("cc")
-        .args(["-shared", "-fPIC", "-O2", "-Wl,-z,defs", "-o"])
+        // No fused multiply-add: fdlibm's results depend on each rounding.
+        .args([
+            "-shared",
+            "-fPIC",
+            "-O2",
+            "-ffp-contract=off",
+            "-Wl,-z,defs",
+            "-o",
+        ])
         .arg(library)
         .arg(object)
         .arg(&runtime)
