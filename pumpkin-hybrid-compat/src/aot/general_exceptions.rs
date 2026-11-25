@@ -21,6 +21,7 @@ const EXCEPTION_SLOT: i32 = 16;
 pub(super) const MESSAGE: i32 = 8;
 const CAUSE: i32 = 16;
 pub(super) const THROWABLE_BYTES: i32 = 24;
+const ILLEGAL_ARGUMENT: i64 = 9;
 /// The message of an exception the JVM raised: its text is not reproduced.
 pub(super) const JVM_MESSAGE: i64 = 1;
 
@@ -150,6 +151,10 @@ pub(super) enum ThrowableCall {
     InitMessageCause,
     InitCause,
     GetMessage,
+    GetCause,
+    /// shortcut: checks its argument as the JDK does but keeps nothing, since no compiled
+    /// method reads `getSuppressed`; store the list when one does.
+    AddSuppressed,
 }
 
 impl ThrowableCall {
@@ -158,7 +163,8 @@ impl ThrowableCall {
             Self::Init => (&[], Kind::Void),
             Self::InitMessage | Self::InitCause => (&[Kind::Ref], Kind::Void),
             Self::InitMessageCause => (&[Kind::Ref, Kind::Ref], Kind::Void),
-            Self::GetMessage => (&[], Kind::Ref),
+            Self::GetMessage | Self::GetCause => (&[], Kind::Ref),
+            Self::AddSuppressed => (&[Kind::Ref], Kind::Void),
         }
     }
 }
@@ -185,15 +191,17 @@ pub(super) fn throwable_call(
             _ => return None,
         });
     }
+    let call = match (name, descriptor) {
+        ("getMessage", "()Ljava/lang/String;") => ThrowableCall::GetMessage,
+        ("getCause", "()Ljava/lang/Throwable;") => ThrowableCall::GetCause,
+        ("addSuppressed", "(Ljava/lang/Throwable;)V") => ThrowableCall::AddSuppressed,
+        _ => return None,
+    };
     let overridden = plain
         .methods
         .iter()
-        .any(|(_, method, signature)| method == "getMessage" && signature == descriptor);
-    (name == "getMessage"
-        && descriptor == "()Ljava/lang/String;"
-        && plain.is_a(class, "java/lang/Throwable")
-        && !overridden)
-        .then_some(ThrowableCall::GetMessage)
+        .any(|(_, method, signature)| method == name && signature == descriptor);
+    (plain.is_a(class, "java/lang/Throwable") && !overridden).then_some(call)
 }
 
 impl Emitter<'_> {
@@ -226,6 +234,17 @@ impl Emitter<'_> {
                 let present = b.ins().select(arguments[0], marker, arguments[0]);
                 b.ins().store(flags(), present, this, MESSAGE);
                 b.ins().store(flags(), arguments[0], this, CAUSE);
+            }
+            // `cause == this ? null : cause`: an unset cause is 0 here.
+            ThrowableCall::GetCause => {
+                stack.push(b.ins().load(types::I64, flags(), this, CAUSE));
+            }
+            // "Self-suppression not permitted", then `requireNonNull`.
+            ThrowableCall::AddSuppressed => {
+                let other = arguments[0];
+                let same = b.ins().icmp(IntCC::Equal, other, this);
+                super::collections::fail_if(b, same, status, result, ILLEGAL_ARGUMENT);
+                super::null_check(b, status, result, other);
             }
             ThrowableCall::GetMessage => {
                 let message = b.ins().load(types::I64, flags(), this, MESSAGE);

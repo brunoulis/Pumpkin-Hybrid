@@ -1501,11 +1501,12 @@ fn step(
             _ => return Err("pila inválida".to_owned()),
         },
         // The lowering tells a wide value by its 64 bits, which references share: forms whose
-        // shape depends on a reference's category are left out.
+        // shape depends on a reference's category are left out. The shape of `pop2`, `dup2`
+        // and `dup2_x1` depends on the top value only, so a reference below it is fine.
         Opcode::Pop2 => match stack.pop() {
             Some(kind) if kind.wide() => {}
             Some(kind) if kind != Ref => match stack.pop() {
-                Some(kind) if !kind.wide() && kind != Ref => {}
+                Some(kind) if !kind.wide() => {}
                 _ => return Err("pila inválida".to_owned()),
             },
             _ => return Err("pila inválida".to_owned()),
@@ -1539,7 +1540,6 @@ fn step(
                 && !top.wide()
                 && len >= 3
                 && !stack[len - 2].wide()
-                && stack[len - 2] != Ref
                 && !stack[len - 3].wide()
             {
                 let pair = [stack[len - 2], top];
@@ -1556,7 +1556,7 @@ fn step(
             Some(&kind) if kind.wide() => stack.push(kind),
             Some(&kind) if kind != Ref => {
                 let len = stack.len();
-                if len < 2 || stack[len - 2].wide() || stack[len - 2] == Ref {
+                if len < 2 || stack[len - 2].wide() {
                     return Err("pila inválida".to_owned());
                 }
                 stack.extend_from_within(len - 2..);

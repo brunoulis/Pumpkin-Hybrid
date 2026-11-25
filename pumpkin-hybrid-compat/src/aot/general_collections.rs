@@ -69,6 +69,9 @@ pub(super) enum CollectionCall {
     IndexOf,
     RemoveObject,
     IteratorRemove,
+    /// `getFirst` and `getLast` of `SequencedCollection`.
+    GetFirst,
+    GetLast,
 }
 
 impl CollectionCall {
@@ -81,7 +84,7 @@ impl CollectionCall {
             Self::Get | Self::Remove => (&[Kind::Int], Kind::Ref),
             Self::Set => (&[Kind::Int, Kind::Ref], Kind::Ref),
             Self::Size | Self::IsEmpty | Self::HasNext => (&[], Kind::Int),
-            Self::Iterator | Self::Next => (&[], Kind::Ref),
+            Self::Iterator | Self::Next | Self::GetFirst | Self::GetLast => (&[], Kind::Ref),
             Self::Contains | Self::IndexOf | Self::RemoveObject => (&[Kind::Ref], Kind::Int),
         }
     }
@@ -188,6 +191,8 @@ pub(super) fn collection_call(
                 C::Set
             }
             ("remove", "(I)Ljava/lang/Object;") if class != "java/util/Collection" => C::Remove,
+            ("getFirst", "()Ljava/lang/Object;") if class != "java/util/Collection" => C::GetFirst,
+            ("getLast", "()Ljava/lang/Object;") if class != "java/util/Collection" => C::GetLast,
             _ => return None,
         },
         _ => return None,
@@ -747,6 +752,20 @@ impl Emitter<'_> {
             C::Size => {
                 let size = b.ins().load(types::I64, flags(), this, SIZE);
                 Some(b.ins().ireduce(types::I32, size))
+            }
+            // Every list the frontend models refuses an empty one the same way.
+            C::GetFirst | C::GetLast => {
+                let size = b.ins().load(types::I64, flags(), this, SIZE);
+                let empty = b.ins().icmp_imm_s(IntCC::Equal, size, 0);
+                fail_if(b, empty, status, result, NO_SUCH_ELEMENT);
+                let index = if call == C::GetFirst {
+                    b.ins().iconst(types::I64, 0)
+                } else {
+                    b.ins().iadd_imm_s(size, -1)
+                };
+                let elements = b.ins().load(types::I64, flags(), this, ELEMENTS);
+                let at = slot(b, elements, index);
+                Some(b.ins().load(types::I64, flags(), at, 0))
             }
             C::IsEmpty => {
                 let size = b.ins().load(types::I64, flags(), this, SIZE);
