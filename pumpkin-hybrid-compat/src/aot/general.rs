@@ -1043,6 +1043,9 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
     plain
 }
 
+/// Nested calls of recursive methods before one reports `UNSUPPORTED`, as `toString` does.
+const MAX_DEPTH: i64 = 512;
+
 /// A JAR class as class initialization sees it.
 struct ClassInfo {
     super_class: Option<String>,
@@ -1532,6 +1535,9 @@ fn step(
                 (parameters.to_vec(), returned)
             } else if let Some(piece) = strings::static_call(member) {
                 (piece.kind().into_iter().collect(), Ref)
+            } else if let Some(call) = objects::objects_call(member) {
+                let (parameters, returned) = call.signature();
+                (parameters.to_vec(), returned)
             } else if member.class_name == class || callable.contains(member.class_name.as_ref()) {
                 // Another class once its `<clinit>` chain compiled; the call runs it first.
                 signatures
@@ -2156,6 +2162,14 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                 }
                 reached
             }
+            // `Objects.equals`, `hashCode` and `hash` reach every `equals` and `hashCode`.
+            Opcode::Invokestatic(member)
+                if objects::objects_call(member).is_some_and(objects::ObjectsCall::compares) =>
+            {
+                let mut reached = objects::overrides(plain, objects::EQUALS);
+                reached.extend(objects::overrides(plain, objects::HASH_CODE));
+                reached
+            }
             // `String.valueOf(object)` and `"" + object` reach every `toString`.
             Opcode::Invokestatic(member)
                 if matches!(strings::static_call(member), Some(strings::Piece::Object)) =>
@@ -2199,6 +2213,7 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                     && library::library_call(member).is_none()
                     && boxes::box_call(member, false).is_none()
                     && strings::static_call(member).is_none()
+                    && objects::objects_call(member).is_none()
                     && !is_object_init(member) =>
             {
                 vec![member_key(member)]
@@ -2226,21 +2241,22 @@ fn lambda_signatures(
         .collect()
 }
 
-/// The methods of a class the frontend compiles: their stacks type-check, every call reaches a
-/// compiled method, and none is recursive (a native stack overflow would not be Java's
-/// `StackOverflowError`).
+/// The methods of a class the frontend compiles: their stacks type-check and every call reaches
+/// a compiled method. The methods on a call cycle go into `recursive`: they run behind a depth
+/// count, since a native stack overflow would not be Java's `StackOverflowError`.
 fn select<'a, 'bytes>(
     candidates: Vec<Candidate<'a, 'bytes>>,
     classes: &BTreeMap<String, ClassInfo>,
     plain: &Plain,
     statics: &Statics,
     rejected: &mut BTreeMap<String, usize>,
+    recursive: &mut BTreeSet<Key>,
 ) -> Vec<(Candidate<'a, 'bytes>, BTreeMap<usize, Vec<Kind>>)> {
     let mut alive: BTreeMap<Key, Candidate<'a, 'bytes>> = candidates
         .into_iter()
         .map(|candidate| (key(&candidate), candidate))
         .collect();
-    // Recursion: drop every method on a call cycle.
+    // Recursion: every method on a call cycle.
     let graph: BTreeMap<Key, BTreeSet<Key>> = alive
         .iter()
         .map(|(key, candidate)| (key.clone(), calls(candidate, plain)))
@@ -2264,15 +2280,7 @@ fn select<'a, 'bytes>(
         }
         false
     };
-    let recursive: Vec<Key> = alive
-        .keys()
-        .filter(|key| reaches_itself(key))
-        .cloned()
-        .collect();
-    for key in recursive {
-        alive.remove(&key);
-        *rejected.entry("recursión".to_owned()).or_default() += 1;
-    }
+    recursive.extend(alive.keys().filter(|key| reaches_itself(key)).cloned());
     loop {
         let mut signatures: HashMap<Key, (Vec<Kind>, Kind)> = alive
             .iter()
@@ -2687,6 +2695,61 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// `id` calls `body` one level deeper; past `MAX_DEPTH` levels it reports `UNSUPPORTED`
+    /// instead of risking the native stack.
+    // shortcut: one count for the process, so concurrent calls share it; make it thread-local
+    // when modules run on several threads.
+    fn depth_guard(
+        &mut self,
+        id: FuncId,
+        body: FuncId,
+        parameters: &[Kind],
+        result: Kind,
+        depth: cranelift_module::DataId,
+    ) -> Result<()> {
+        let mut context = self.module.make_context();
+        context.func.signature = java_signature(self.module, parameters, result);
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let body = self.module.declare_func_in_func(body, &mut context.func);
+        let depth = self.module.declare_data_in_func(depth, &mut context.func);
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        let status = params[params.len() - 2];
+        let address = b.ins().symbol_value(types::I64, depth);
+        let level = b.ins().load(types::I64, MemFlagsData::new(), address, 0);
+        let deeper = b.ins().iadd_imm_s(level, 1);
+        let too_deep = b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThan, deeper, MAX_DEPTH);
+        let refuse = b.create_block();
+        let run = b.create_block();
+        b.ins().brif(too_deep, refuse, &[], run, &[]);
+        b.switch_to_block(refuse);
+        let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+        b.ins().store(MemFlagsData::new(), code, status, 0);
+        if result == Kind::Void {
+            b.ins().return_(&[]);
+        } else {
+            let zero = zero(&mut b, result);
+            b.ins().return_(&[zero]);
+        }
+        b.switch_to_block(run);
+        b.ins().store(MemFlagsData::new(), deeper, address, 0);
+        let call = b.ins().call(body, &params);
+        let results = b.inst_results(call).to_vec();
+        b.ins().store(MemFlagsData::new(), level, address, 0);
+        b.ins().return_(&results);
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(())
+    }
+
     #[expect(clippy::too_many_lines)]
     fn method(
         &mut self,
@@ -2728,7 +2791,8 @@ impl Emitter<'_> {
                     if math_call(member).is_none()
                         && library::library_call(member).is_none()
                         && boxes::box_call(member, false).is_none()
-                        && strings::static_call(member).is_none() =>
+                        && strings::static_call(member).is_none()
+                        && objects::objects_call(member).is_none() =>
                 {
                     member.class_name.to_string()
                 }
@@ -3703,6 +3767,15 @@ impl Emitter<'_> {
                             arena,
                             candidate.result,
                         )?;
+                    } else if let Some(call) = objects::objects_call(member) {
+                        self.objects_call(
+                            &mut b,
+                            call,
+                            &mut stack,
+                            status,
+                            arena,
+                            candidate.result,
+                        )?;
                     } else if let Some(call) = library::library_call(member) {
                         let (parameters, _) = call.signature();
                         let arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
@@ -4165,7 +4238,15 @@ pub fn compile_classes(
         .iter()
         .flat_map(|class| candidates(class, &plain, &mut rejected))
         .collect();
-    let selected = select(found, &classes, &plain, &statics, &mut rejected);
+    let mut recursive = BTreeSet::new();
+    let selected = select(
+        found,
+        &classes,
+        &plain,
+        &statics,
+        &mut rejected,
+        &mut recursive,
+    );
     let compiled_keys: BTreeSet<Key> = selected
         .iter()
         .map(|(candidate, _)| key(candidate))
@@ -4228,6 +4309,8 @@ pub fn compile_classes(
     }
 
     let mut ids = HashMap::new();
+    // A recursive method's body, behind the depth-counting function its callers call.
+    let mut bodies = HashMap::new();
     for (candidate, _) in &selected {
         let signature = java_signature(emitter.module, &candidate.parameters, candidate.result);
         let id = emitter.module.declare_anonymous_function(&signature)?;
@@ -4235,7 +4318,19 @@ pub fn compile_classes(
             key(candidate),
             (id, candidate.parameters.clone(), candidate.result),
         );
+        if recursive.contains(&key(candidate)) {
+            bodies.insert(
+                key(candidate),
+                emitter.module.declare_anonymous_function(&signature)?,
+            );
+        }
     }
+    let depth = emitter
+        .module
+        .declare_data("pumpkin_aot_depth", Linkage::Local, true, false)?;
+    let mut description = cranelift_module::DataDescription::new();
+    description.define_zeroinit(8);
+    emitter.module.define_data(depth, &description)?;
     let compiled: BTreeSet<Key> = ids.keys().cloned().collect();
     for (method, (parameters, result)) in lambda_signatures(&plain, &|key| compiled.contains(key)) {
         let signature = java_signature(emitter.module, &parameters, result);
@@ -4272,7 +4367,12 @@ pub fn compile_classes(
     }
     for (candidate, stacks) in &selected {
         let (id, ..) = ids[&key(candidate)];
-        emitter.method(candidate, stacks, &ids, &plain, &statics, id)?;
+        if let Some(&body) = bodies.get(&key(candidate)) {
+            emitter.method(candidate, stacks, &ids, &plain, &statics, body)?;
+            emitter.depth_guard(id, body, &candidate.parameters, candidate.result, depth)?;
+        } else {
+            emitter.method(candidate, stacks, &ids, &plain, &statics, id)?;
+        }
         // Entry points take and return primitives, so no object outlives the call's arena.
         let primitive = |kind: &Kind| !matches!(kind, Kind::Ref | Kind::Void);
         if exported.is_some_and(|own| !own.contains(&candidate.class))

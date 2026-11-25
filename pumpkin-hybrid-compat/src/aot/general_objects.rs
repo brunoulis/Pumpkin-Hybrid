@@ -57,6 +57,56 @@ impl ObjectCall {
 }
 
 /// `equals` or `hashCode` on a reference whose class the frontend knows.
+/// `java.util.Objects`: the null checks, and `equals`, `hashCode` and `hash` through the
+/// objects' own `equals` and `hashCode`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ObjectsCall {
+    RequireNonNull,
+    RequireNonNullMessage,
+    Equals,
+    HashCode,
+    Hash,
+}
+
+impl ObjectsCall {
+    pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
+        match self {
+            Self::RequireNonNull => (&[Kind::Ref], Kind::Ref),
+            Self::RequireNonNullMessage => (&[Kind::Ref, Kind::Ref], Kind::Ref),
+            Self::Equals => (&[Kind::Ref, Kind::Ref], Kind::Int),
+            Self::HashCode | Self::Hash => (&[Kind::Ref], Kind::Int),
+        }
+    }
+
+    /// Whether the call reaches the objects' `equals` and `hashCode`.
+    pub(super) const fn compares(self) -> bool {
+        matches!(self, Self::Equals | Self::HashCode | Self::Hash)
+    }
+}
+
+pub(super) fn objects_call(member: &MemberRef<'_>) -> Option<ObjectsCall> {
+    if member.class_name != "java/util/Objects" {
+        return None;
+    }
+    Some(
+        match (
+            member.name_and_type.name.as_ref(),
+            member.name_and_type.descriptor.as_ref(),
+        ) {
+            ("requireNonNull", "(Ljava/lang/Object;)Ljava/lang/Object;") => {
+                ObjectsCall::RequireNonNull
+            }
+            ("requireNonNull", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;") => {
+                ObjectsCall::RequireNonNullMessage
+            }
+            ("equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z") => ObjectsCall::Equals,
+            ("hashCode", "(Ljava/lang/Object;)I") => ObjectsCall::HashCode,
+            ("hash", "([Ljava/lang/Object;)I") => ObjectsCall::Hash,
+            _ => return None,
+        },
+    )
+}
+
 pub(super) fn object_call(member: &MemberRef<'_>, plain: &Plain) -> Option<ObjectCall> {
     let method = (
         member.name_and_type.name.as_ref(),
@@ -802,6 +852,115 @@ impl Emitter<'_> {
         let found = b.ins().call(helper, &values);
         let value = b.inst_results(found)[0];
         super::propagate(b, status, result);
+        stack.push(value);
+        Ok(())
+    }
+
+    pub(super) fn objects_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: ObjectsCall,
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let values = stack.split_off(stack.len() - call.signature().0.len());
+        let helpers = self.object_helpers.as_ref().ok_or("funciones de objetos")?;
+        let (equals, hash) = (helpers.equals, helpers.hash);
+        let equals = self.module.declare_func_in_func(equals, b.func);
+        let hash = self.module.declare_func_in_func(hash, b.func);
+        // `hashCode` of a possibly null object, as an `int`.
+        let hash_of = |b: &mut FunctionBuilder<'_>, object: Value| {
+            let present = b.create_block();
+            let joined = b.create_block();
+            let value = b.append_block_param(joined, types::I32);
+            let zero = b.ins().iconst(types::I32, 0);
+            b.ins().brif(object, present, &[], joined, &[zero.into()]);
+            b.switch_to_block(present);
+            let found = b.ins().call(hash, &[object, status, arena]);
+            let code = b.inst_results(found)[0];
+            let code = if b.func.dfg.value_type(code) == types::I32 {
+                code
+            } else {
+                b.ins().ireduce(types::I32, code)
+            };
+            b.ins().jump(joined, &[code.into()]);
+            b.switch_to_block(joined);
+            value
+        };
+        let value = match call {
+            ObjectsCall::RequireNonNull | ObjectsCall::RequireNonNullMessage => {
+                super::null_check(b, status, result, values[0]);
+                values[0]
+            }
+            ObjectsCall::Equals => {
+                // `a == b || (a != null && a.equals(b))`.
+                let (a, other) = (values[0], values[1]);
+                let joined = b.create_block();
+                let value = b.append_block_param(joined, types::I32);
+                let different = b.create_block();
+                let present = b.create_block();
+                let one = b.ins().iconst(types::I32, 1);
+                let zero = b.ins().iconst(types::I32, 0);
+                let same = b.ins().icmp(IntCC::Equal, a, other);
+                b.ins().brif(same, joined, &[one.into()], different, &[]);
+                b.switch_to_block(different);
+                b.ins().brif(a, present, &[], joined, &[zero.into()]);
+                b.switch_to_block(present);
+                let found = b.ins().call(equals, &[a, other, status, arena]);
+                let equal = b.inst_results(found)[0];
+                let equal = if b.func.dfg.value_type(equal) == types::I32 {
+                    equal
+                } else {
+                    b.ins().ireduce(types::I32, equal)
+                };
+                b.ins().jump(joined, &[equal.into()]);
+                b.switch_to_block(joined);
+                super::propagate(b, status, result);
+                value
+            }
+            ObjectsCall::HashCode => {
+                let value = hash_of(b, values[0]);
+                super::propagate(b, status, result);
+                value
+            }
+            ObjectsCall::Hash => {
+                // `Arrays.hashCode`: 0 for null, else `31 * h + hashCode(e)` from 1.
+                let array = values[0];
+                let joined = b.create_block();
+                let value = b.append_block_param(joined, types::I32);
+                let present = b.create_block();
+                let zero = b.ins().iconst(types::I32, 0);
+                b.ins().brif(array, present, &[], joined, &[zero.into()]);
+                b.switch_to_block(present);
+                let length = b.ins().load(types::I32, MemFlagsData::new(), array, 0);
+                let length = b.ins().sextend(types::I64, length);
+                let head = b.create_block();
+                let index = b.append_block_param(head, types::I64);
+                let code = b.append_block_param(head, types::I32);
+                let body = b.create_block();
+                let start = b.ins().iconst(types::I64, 0);
+                let one = b.ins().iconst(types::I32, 1);
+                b.ins().jump(head, &[start.into(), one.into()]);
+                b.switch_to_block(head);
+                let more = b.ins().icmp(IntCC::SignedLessThan, index, length);
+                b.ins().brif(more, body, &[], joined, &[code.into()]);
+                b.switch_to_block(body);
+                let offset = b.ins().imul_imm_s(index, 8);
+                let offset = b.ins().iadd_imm_s(offset, i64::from(super::ARRAY_HEADER));
+                let at = b.ins().iadd(array, offset);
+                let element = b.ins().load(types::I64, MemFlagsData::new(), at, 0);
+                let element_code = hash_of(b, element);
+                super::propagate(b, status, result);
+                let scaled = b.ins().imul_imm_s(code, 31);
+                let next_code = b.ins().iadd(scaled, element_code);
+                let next = b.ins().iadd_imm_s(index, 1);
+                b.ins().jump(head, &[next.into(), next_code.into()]);
+                b.switch_to_block(joined);
+                value
+            }
+        };
         stack.push(value);
         Ok(())
     }

@@ -106,7 +106,7 @@ La pila de cada bloque se tipa por interpretación abstracta. La semántica es l
 - los desplazamientos enmascaran la cuenta y las conversiones a entero saturan, con NaN a 0;
 - `fcmpl`/`fcmpg` ordenan NaN como la JVM y `%` en coma flotante es `fmod`.
 
-Se rechazan las llamadas recursivas, porque un desbordamiento nativo no sería el `StackOverflowError` de Java, y todo lo que no está en el perfil, con la causa contada por tipo. Cada método se exporta como `fn(args: *const i64, out: *mut i64) -> i32`, con bits Java crudos y estado 0 o 1 (excepción). `aot-general-run <dir> <casos>` lo ejecuta sin JVM.
+Los métodos recursivos (los de un ciclo del grafo de llamadas) se compilan tras una función que cuenta la profundidad: pasados 512 niveles devuelve el estado 11 en lugar de arriesgar la pila nativa, porque un desbordamiento nativo no sería el `StackOverflowError` de Java. Se rechaza todo lo que no está en el perfil, con la causa contada por tipo. Cada método se exporta como `fn(args: *const i64, out: *mut i64) -> i32`, con bits Java crudos y estado 0 o 1 (excepción). `aot-general-run <dir> <casos>` lo ejecuta sin JVM.
 
 La referencia diferencial está en `benchmarks/general_aot`:
 
@@ -212,7 +212,7 @@ Una llamada a `equals` o `hashCode` sobre `Object`, una interfaz o una clase del
 - una clase del JAR que sobrescribe el método, o lo hereda de una superclase que lo hace, llama a esa versión compilada;
 - el resto usa la de `Object`: `equals` compara identidad.
 
-`Object.hashCode` es el *hash* de identidad de la JVM, que nadie puede reproducir, así que da el estado 11 (fuera del frontend). Lo mismo ocurre con una sobrescritura que no se compiló y con `ArrayList`, que compara y resume sus elementos. El grafo de llamadas cuenta cada sobrescritura como destino posible de esas llamadas y de las búsquedas en listas, así que una recursión a través de ellas se rechaza.
+`Object.hashCode` es el *hash* de identidad de la JVM, que nadie puede reproducir, así que da el estado 11 (fuera del frontend). Lo mismo ocurre con una sobrescritura que no se compiló y con `ArrayList`, que compara y resume sus elementos. El grafo de llamadas cuenta cada sobrescritura como destino posible de esas llamadas y de las búsquedas en listas, así que una recursión a través de ellas pasa por la cuenta de profundidad. `java.util.Objects` compila `requireNonNull` (con y sin mensaje, `NullPointerException` si es nulo), `equals`, `hashCode` y `hash`, con el `equals` y el `hashCode` de cada objeto; un `hashCode` que usa `Objects.hash` ya no se pierde por recursión. `Checks.java` y `Recursion.java` (Fibonacci, recursión mutua, un árbol y una cuenta que pasa de 512 niveles) coinciden con la JVM: los 160 métodos comparados del fixture, en 7 427 casos.
 
 `Equality.java` prueba una sobrescritura heredada en ambos sentidos, la identidad de una clase sin sobrescritura, `equals(null)`, y `indexOf`, `contains` y `remove(Object)` sobre cadenas, cajas, objetos propios y `null`. Los 81 métodos del fixture coinciden con la JVM en 3 871 casos.
 
