@@ -80,7 +80,9 @@ public class Oracle {
                 } catch (StringIndexOutOfBoundsException e) {
                     return "exc:StringIndexOutOfBoundsException";
                 } catch (IllegalArgumentException e) {
-                    return "exc:IllegalArgumentException";
+                    // A subclass the code throws itself, such as NumberFormatException, keeps its name.
+                    return "exc:" + (e.getClass() == IllegalArgumentException.class
+                        ? "IllegalArgumentException" : e.getClass().getSimpleName());
                 } catch (Exception e) {
                     // Exceptions of the JAR too; errors such as ExceptionInInitializerError skip.
                     return "exc:" + e.getClass().getSimpleName();

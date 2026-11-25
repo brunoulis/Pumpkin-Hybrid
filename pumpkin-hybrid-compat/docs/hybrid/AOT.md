@@ -325,6 +325,24 @@ Las operaciones que cambian una lista, un mapa, un conjunto, un iterador, una en
 
 El servidor llama a un módulo desde un solo hilo a la vez, como ya exigen sus indicadores de inicialización, el área permanente y la cuenta de profundidad. Ningún otro hilo puede tener un monitor, así que de `monitorenter` y `monitorexit` solo se observa el `null`, que da `NullPointerException` como en la JVM. Los métodos `synchronized`, también los estáticos, se compilan igual que los demás. javac empareja cada salida con su entrada, también en el manejador que libera el monitor al salir por una excepción, así que su bytecode no produce `IllegalMonitorStateException`. `Monitors.java` prueba bloques anidados, un método `synchronized` de instancia y otro estático, el `null` y una excepción dentro del bloque. `Equality.locked`, un `equals` sincronizado, ya se ejecuta. Los 250 métodos comparados del fixture coinciden con la JVM en 11 730 casos, y en Minecraft siguen sin diferencias los 416 métodos. Falta `new Object()`, el cerrojo más habitual: `Object` todavía no es una clase instanciable del frontend.
 
+## Operaciones sin modelar
+
+Lo que el frontend no modela ya no deja fuera al método: da el estado 11 al ejecutarse, y el resto del método se compila. Son:
+
+- las llamadas a clases y métodos que no modela, también los estáticos de la JDK y de las bibliotecas;
+- los campos de esas clases y los campos estáticos de esos tipos;
+- `new` de una clase que no puede crear;
+- los `invokedynamic` que no son lambdas, concatenaciones ni records;
+- `checkcast` e `instanceof` a un tipo desconocido o del servidor.
+
+Un objeto de esos tipos solo puede valer `null` en el módulo. Por eso una llamada sobre él comprueba antes el `null` y da `NullPointerException` como la JVM, y `checkcast` e `instanceof` dejan pasar el `null` y solo dan el estado 11 con un objeto. `instanceof` a una interfaz del servidor da ahora el estado 11 en vez de `false`, porque un objeto real del servidor puede implementarla. El oráculo de LuckPerms coincidía antes solo porque su proxy no la implementa.
+
+Muchos `<clinit>` se compilan así y dan el estado 11 al llegar a algo sin modelar. Esa inicialización queda rechazada (estado 3), que no es el fallo de Java (estado 2). Sus métodos se siguen ejecutando como antes, cuando ese `<clinit>` no compilaba, y el acceso a sus campos estáticos pasa por el inicializador y da el estado 11, porque no tienen el valor de Java. Sin este estado, 191 métodos que coincidían con la JVM, como `ChunkPos.getZ`, pasaban a dar siempre el estado 11.
+
+`checkcast` e `instanceof` a un array leen la etiqueta del array, que ocupa el lugar de la mitad alta del identificador de clase de un objeto, siempre 0. Un array de primitivos y `Object[]` se comprueban exactamente. Otro array de referencias no guarda la clase de sus elementos, así que da el estado 11 si no es `null`. `ArrayCasts.java` prueba los dos casos y la `ClassCastException`.
+
+El oráculo informaba cualquier subclase de `IllegalArgumentException` como su superclase, y `NumberFormatException` aparecía como diferencia en `ISO8601Utils.parseInt` de Gson. Ahora conserva el nombre de la clase lanzada. En Minecraft se compilan 702 métodos y coinciden con la JVM los 461 que esta ejecuta, en 20 064 casos, sin diferencias. En CommandWhitelist coinciden 24, en Chunky 10 y en LuckPerms 13. Los 252 métodos comparados del fixture coinciden en 11 835 casos.
+
 ## Rutinas de Math de HotSpot
 
 En x86_64, HotSpot sustituye `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10`, `pow`, `cbrt` y `tanh` por rutinas propias, derivadas de la libm de Intel, que no redondean igual que fdlibm. El intérprete usa las mismas rutinas que el JIT. `benchmarks/general_aot/hotspot/translate.py` traduce instrucción a instrucción los `stubGenerator_x86_64_*.cpp` de `jdk-25.0.5+8` (openjdk/jdk25u, GPLv2) a ensamblador de GNU en `src/aot/general_libm.S`, con sus tablas. El archivo generado conserva el aviso de licencia y se enlaza con cada módulo en x86_64. En otras arquitecturas esas funciones siguen fuera. Se supone SSE3: con o sin él, `movddup` y su alternativa dan los mismos bits. `Bits.java` y `bits.c` comparan las nueve funciones con `Math` en 100 031 valores: valores especiales, rangos, magnitudes de 10⁻³²⁰ a 10³⁰⁸ y patrones de bits aleatorios, con pares para `pow`. No hubo ninguna diferencia, ni con el JIT ni con `-Xint`. `Transcendental.java` las prueba a través del compilador. Con ellas y la barrera de escritura, en Minecraft se compilan 471 métodos y coinciden los 419 que la JVM ejecuta, en 19 650 casos. En Chunky se compilan 10, CommandWhitelist mantiene 21 y LuckPerms 12, todos idénticos a la JVM.

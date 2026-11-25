@@ -38,10 +38,10 @@ La fila se cierra cuando se cumplen los cinco criterios. Cada uno se comprueba c
 
 | Fase | Contenido | Comprobación |
 | --- | --- | --- |
-| 9.1 | Las clases cuyo `<clinit>` no compila dan el estado 11 al usarse desde otra clase, en vez de rechazar el método. | Minecraft y plugins sin diferencias, recuento de rechazos. |
-| 9.2 | `invokedynamic` de lambdas sobre interfaces de la JDK (`Function`, `Supplier`, `Predicate`, `Consumer`, `BiFunction`, `Runnable`, `Comparator` y sus variantes primitivas), y `ObjectMethods` de los `record`. | Fixture nuevo de lambdas y records, y Minecraft. |
-| 9.3 | Campos y estáticos de tipos de la JDK que el frontend ya modela (listas, mapas, `Optional`, cajas), con la barrera de escritura. | Fixture y Minecraft. |
-| 9.4 | `monitorenter`, `monitorexit` y métodos `synchronized`, con la semántica de un solo hilo de la llamada del módulo y `IllegalMonitorStateException` donde la JVM la lanza. | Fixture con bloques anidados y excepciones. |
+| 9.1 (hecho) | Las clases cuyo `<clinit>` no compila dan el estado 11 al usarse desde otra clase, en vez de rechazar el método. | Minecraft y plugins sin diferencias, recuento de rechazos. |
+| 9.2 (hecho: referencias, records y tipos opacos) | `invokedynamic` de lambdas sobre interfaces de la JDK (`Function`, `Supplier`, `Predicate`, `Consumer`, `BiFunction`, `Runnable`, `Comparator` y sus variantes primitivas), y `ObjectMethods` de los `record`. | Fixture nuevo de lambdas y records, y Minecraft. |
+| 9.3 (hecho para colecciones, `StringBuilder` y `Object`) | Campos y estáticos de tipos de la JDK que el frontend ya modela (listas, mapas, `Optional`, cajas), con la barrera de escritura. | Fixture y Minecraft. |
+| 9.4 (hecho) | `monitorenter`, `monitorexit` y métodos `synchronized`, con la semántica de un solo hilo de la llamada del módulo y `IllegalMonitorStateException` donde la JVM la lanza. | Fixture con bloques anidados y excepciones. |
 | 9.5 | Streams secuenciales básicos: `IntStream.range`, `stream()`, `map`, `filter`, `mapToInt`, `sum`, `toList`, `collect(Collectors.toList())` y `forEach`. | Fixture y Minecraft. |
 | 9.6 | Contratos de los tipos de Mojang más usados (`Identifier`, `BlockPos`, `Vec3`, `Direction`, `Mth` y `Holder`), compilados desde el JAR cuando sus inicializadores lo permitan o servidos por el motor como objetos del servidor. | Minecraft y una acción de juego. |
 | 9.7 | Reflexión limitada a clases del JAR (`Class.forName`, `getSimpleName`, constructores sin argumentos) y `ServiceLoader` sobre `META-INF/services`. | Fixture y plantilla MultiLoader. |

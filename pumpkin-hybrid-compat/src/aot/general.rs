@@ -1679,7 +1679,10 @@ fn step(
                 method_kinds(&member.name_and_type.descriptor)
                     .ok_or_else(|| "llamada a un método no compilado".to_owned())?
             } else {
-                return Err("llamada a una clase con inicializador o de fuera del JAR".to_owned());
+                // A class outside the JAR: the call reports `UNSUPPORTED`.
+                method_kinds(&member.name_and_type.descriptor).ok_or_else(|| {
+                    "llamada a una clase con inicializador o de fuera del JAR".to_owned()
+                })?
             };
             for &kind in parameters.iter().rev() {
                 pop(stack, kind)?;
@@ -1836,11 +1839,12 @@ fn step(
                 || (matches!(opcode, Opcode::Invokespecial(_))
                     && context.plain.defaults.contains(member.class_name.as_ref())) =>
         {
+            // No target at all, or a receiver whose method did not compile, reports
+            // `UNSUPPORTED` when it comes.
             let targets = context
                 .plain
                 .dispatch(member, !matches!(opcode, Opcode::Invokespecial(_)))
-                .ok_or_else(|| "llamada de objeto que sale de las clases simples".to_owned())?;
-            // A receiver whose method did not compile reports `UNSUPPORTED` when it comes.
+                .unwrap_or_default();
             let (parameters, returned) = targets
                 .iter()
                 .find_map(|(_, target)| signatures.get(target))
@@ -1901,7 +1905,7 @@ fn step(
         }
         Opcode::Getstatic(member) | Opcode::Putstatic(member) => {
             let field = context.statics.resolve(member);
-            let &(kind, _) = field
+            let known = field
                 .as_ref()
                 .and_then(|field| context.statics.fields.get(field))
                 // Another class's field also when its `<clinit>` did not compile: the access
@@ -1910,12 +1914,20 @@ fn step(
                     field
                         .as_ref()
                         .is_some_and(|(owner, _)| owner != class || callable.contains(owner))
-                })
-                .ok_or_else(|| "campo estático fuera del perfil".to_owned())?;
+                });
+            // Any other field reports `UNSUPPORTED`.
+            let kind = match known {
+                Some(&(kind, _)) => kind,
+                None => field_kind(&member.name_and_type.descriptor)
+                    .ok_or_else(|| "campo estático fuera del perfil".to_owned())?,
+            };
             if matches!(opcode, Opcode::Getstatic(_)) {
                 stack.push(kind);
             } else {
-                if kind == Ref && !(in_clinit && field.is_some_and(|(owner, _)| owner == class)) {
+                if kind == Ref
+                    && known.is_some()
+                    && !(in_clinit && field.is_some_and(|(owner, _)| owner == class))
+                {
                     return Err("referencia en un campo estático fuera de <clinit>".to_owned());
                 }
                 pop(stack, kind)?;
@@ -1965,19 +1977,22 @@ fn step(
             stack.push(returned);
         }
         Opcode::Invokedynamic(call) => {
-            let lambda = context
-                .plain
-                .lambdas
-                .get(&(
-                    class.to_owned(),
-                    call.attr_index,
-                    call.name_and_type.descriptor.to_string(),
-                ))
-                .ok_or_else(|| opcode_name(opcode))?;
-            for &kind in lambda.captured.iter().rev() {
+            // Any other bootstrap, or a lambda that did not compile, reports `UNSUPPORTED`.
+            let (captured, returned) = match context.plain.lambdas.get(&(
+                class.to_owned(),
+                call.attr_index,
+                call.name_and_type.descriptor.to_string(),
+            )) {
+                Some(lambda) => (lambda.captured.clone(), Ref),
+                None => method_kinds(&call.name_and_type.descriptor)
+                    .ok_or_else(|| opcode_name(opcode))?,
+            };
+            for &kind in captured.iter().rev() {
                 pop(stack, kind)?;
             }
-            stack.push(Ref);
+            if returned != Kind::Void {
+                stack.push(returned);
+            }
         }
         // `new` initializes the class first; one whose `<clinit>` did not compile reports
         // `UNSUPPORTED` there.
@@ -1998,14 +2013,19 @@ fn step(
             pop(stack, Ref)?;
             stack.push(Int);
         }
+        // A field of a class the frontend does not model reports `UNSUPPORTED`.
         Opcode::Getfield(member) => {
-            let &(kind, ..) = field_of(context.plain, member)
+            let kind = field_of(context.plain, member)
+                .map(|&(kind, ..)| kind)
+                .or_else(|| field_kind(&member.name_and_type.descriptor))
                 .ok_or_else(|| "campo fuera de las clases simples".to_owned())?;
             pop(stack, Ref)?;
             stack.push(kind);
         }
         Opcode::Putfield(member) => {
-            let &(kind, ..) = field_of(context.plain, member)
+            let kind = field_of(context.plain, member)
+                .map(|&(kind, ..)| kind)
+                .or_else(|| field_kind(&member.name_and_type.descriptor))
                 .ok_or_else(|| "campo fuera de las clases simples".to_owned())?;
             pop(stack, kind)?;
             pop(stack, Ref)?;
@@ -2017,6 +2037,38 @@ fn step(
         }
         Opcode::Areturn if result == Ref => pop(stack, Ref)?,
         Opcode::Return if result == Kind::Void => {}
+        // Calls, objects and casts of what the frontend does not model report `UNSUPPORTED`.
+        Opcode::Invokevirtual(member)
+        | Opcode::Invokeinterface(member, _)
+        | Opcode::Invokespecial(member) => {
+            let (parameters, returned) = method_kinds(&member.name_and_type.descriptor)
+                .ok_or_else(|| opcode_name(opcode))?;
+            for &kind in parameters.iter().rev() {
+                pop(stack, kind)?;
+            }
+            pop(stack, Ref)?;
+            if returned != Kind::Void {
+                stack.push(returned);
+            }
+        }
+        Opcode::New(_) => stack.push(Ref),
+        Opcode::Checkcast(ObjectArrayType::BinaryName(_)) => {
+            pop(stack, Ref)?;
+            stack.push(Ref);
+        }
+        Opcode::Instanceof(ObjectArrayType::BinaryName(_)) => {
+            pop(stack, Ref)?;
+            stack.push(Int);
+        }
+        // Arrays: see `array_test`.
+        Opcode::Checkcast(ObjectArrayType::ArrayType(_)) => {
+            pop(stack, Ref)?;
+            stack.push(Ref);
+        }
+        Opcode::Instanceof(ObjectArrayType::ArrayType(_)) => {
+            pop(stack, Ref)?;
+            stack.push(Int);
+        }
         other => return Err(opcode_name(other)),
     }
     Ok(())
@@ -2697,6 +2749,90 @@ const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
 
 /// Calls a class's initialization function and returns at once if it failed.
 /// After a call that may throw: leaves through the unwind block when the status is set.
+/// An operation the frontend does not model: `UNSUPPORTED`, then the usual status check. Its
+/// operands are popped and its result is a zero nothing reads.
+fn refuse(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
+    let code = builder.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+    builder.ins().store(MemFlagsData::new(), code, status, 0);
+    propagate(builder, status, result);
+}
+
+/// The kind of a field descriptor, a class the frontend does not model being opaque.
+fn field_kind(descriptor: &str) -> Option<Kind> {
+    method_kinds(&format!("(){descriptor}")).map(|(_, kind)| kind)
+}
+
+/// `checkcast` or `instanceof` to an array type. An array's tag (element + 1) sits where an
+/// object's class id has its high half, which is 0. A primitive array and `Object[]` are
+/// tested exactly; another array of references does not record its element class, so it
+/// reports `UNSUPPORTED`.
+fn array_test(
+    b: &mut FunctionBuilder<'_>,
+    object: Value,
+    target: &cafebabe::descriptors::FieldDescriptor<'_>,
+    is_cast: bool,
+    status: Value,
+    result: Kind,
+) -> Value {
+    use cafebabe::descriptors::FieldType;
+    let reference_tag = Element::Ref as i64 + 1;
+    let exact = match (target.dimensions, &target.field_type) {
+        (1, FieldType::Boolean) => Some(Element::Boolean as i64 + 1),
+        (1, FieldType::Byte) => Some(Element::Byte as i64 + 1),
+        (1, FieldType::Char) => Some(Element::Char as i64 + 1),
+        (1, FieldType::Short) => Some(Element::Short as i64 + 1),
+        (1, FieldType::Integer) => Some(Element::Int as i64 + 1),
+        (1, FieldType::Long) => Some(Element::Long as i64 + 1),
+        (1, FieldType::Float) => Some(Element::Float as i64 + 1),
+        (1, FieldType::Double) => Some(Element::Double as i64 + 1),
+        (1, FieldType::Object(name)) if name.to_string() == "java/lang/Object" => {
+            Some(reference_tag)
+        }
+        _ => None,
+    };
+    let present = b.create_block();
+    let done = b.create_block();
+    b.append_block_param(done, if is_cast { types::I64 } else { types::I32 });
+    let null_result = if is_cast {
+        object
+    } else {
+        b.ins().iconst(types::I32, 0)
+    };
+    b.ins()
+        .brif(object, present, &[], done, &[null_result.into()]);
+    b.switch_to_block(present);
+    let tag = b.ins().load(types::I32, MemFlagsData::new(), object, 4);
+    let expected = exact.unwrap_or(reference_tag);
+    let fits = b.ins().icmp_imm_s(IntCC::Equal, tag, expected);
+    let fitting = b.create_block();
+    let wrong = b.create_block();
+    b.ins().brif(fits, fitting, &[], wrong, &[]);
+    b.switch_to_block(wrong);
+    if is_cast {
+        throw(b, status, result, CLASS_CAST);
+    } else {
+        let no = b.ins().iconst(types::I32, 0);
+        b.ins().jump(done, &[no.into()]);
+    }
+    b.switch_to_block(fitting);
+    if exact.is_none() {
+        refuse(b, status, result);
+    }
+    let fit_result = if is_cast {
+        object
+    } else {
+        b.ins().iconst(types::I32, 1)
+    };
+    b.ins().jump(done, &[fit_result.into()]);
+    b.switch_to_block(done);
+    b.block_params(done)[0]
+}
+
+/// Whether a `checkcast` or `instanceof` can test its type: one the frontend models.
+fn testable(name: &str, plain: &Plain) -> bool {
+    plain.is_reference(name) && !plain.foreign.contains(name)
+}
+
 fn propagate(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
     let thrown = builder
         .ins()
@@ -3255,7 +3391,11 @@ impl Emitter<'_> {
                 Opcode::New(name) => name.to_string(),
                 _ => continue,
             };
-            if class != candidate.class
+            // The method's own class too, for its static fields: a refused initialization
+            // reports there. Its other uses need none, as Java ran it before the call.
+            let own_static = class == candidate.class
+                && matches!(opcode, Opcode::Getstatic(_) | Opcode::Putstatic(_));
+            if (class != candidate.class || own_static)
                 && let Some(&initializer) = self
                     .initializers
                     .get(&class)
@@ -3669,14 +3809,30 @@ impl Emitter<'_> {
                         || (boxes::constant(member).is_none()
                             && library::locale_constant(member).is_none()) =>
                 {
-                    let field = statics.resolve(member).ok_or("campo estático")?;
+                    let field = statics.resolve(member);
+                    let known = field.as_ref().and_then(|field| {
+                        let own_refused =
+                            field.0 == candidate.class && self.refusals.contains_key(&field.0);
+                        statics.fields.get(field).filter(|_| !own_refused)
+                    });
+                    let (Some(field), Some(&(kind, narrow))) = (field, known) else {
+                        // Unmodelled: as the checker allowed, `UNSUPPORTED`.
+                        let kind = field_kind(&member.name_and_type.descriptor).ok_or("campo")?;
+                        if matches!(opcode, Opcode::Getstatic(_)) {
+                            refuse(&mut b, status, candidate.result);
+                            stack.push(zero(&mut b, kind));
+                        } else {
+                            pop(&mut stack)?;
+                            refuse(&mut b, status, candidate.result);
+                        }
+                        continue;
+                    };
                     ensure_initialized(
                         &mut b,
                         initializer_refs.get(&field.0).copied(),
                         status,
                         candidate.result,
                     );
-                    let &(kind, narrow) = statics.fields.get(&field).ok_or("campo estático")?;
                     let pointer = config.pointer_type();
                     let address = b.ins().symbol_value(pointer, static_refs[&field]);
                     if matches!(opcode, Opcode::Getstatic(_)) {
@@ -3722,10 +3878,17 @@ impl Emitter<'_> {
                     let var = variable(&mut b, *slot, Kind::Ref);
                     b.def_var(var, value);
                 }
+                Opcode::New(name) if !plain.concrete.contains(name.as_ref()) => {
+                    refuse(&mut b, status, candidate.result);
+                    stack.push(b.ins().iconst(types::I64, 0));
+                }
                 Opcode::New(name) => {
                     ensure_initialized(
                         &mut b,
-                        initializer_refs.get(name.as_ref()).copied(),
+                        initializer_refs
+                            .get(name.as_ref())
+                            .filter(|_| name.as_ref() != candidate.class)
+                            .copied(),
                         status,
                         candidate.result,
                     );
@@ -3772,6 +3935,21 @@ impl Emitter<'_> {
                         candidate.result,
                     )?;
                 }
+                Opcode::Invokedynamic(call)
+                    if !plain.lambdas.contains_key(&(
+                        candidate.class.clone(),
+                        call.attr_index,
+                        call.name_and_type.descriptor.to_string(),
+                    )) =>
+                {
+                    let (captured, returned) =
+                        method_kinds(&call.name_and_type.descriptor).ok_or("invokedynamic")?;
+                    stack.truncate(stack.len() - captured.len());
+                    refuse(&mut b, status, candidate.result);
+                    if returned != Kind::Void {
+                        stack.push(zero(&mut b, returned));
+                    }
+                }
                 Opcode::Invokedynamic(call) => {
                     let lambda = &plain.lambdas[&(
                         candidate.class.clone(),
@@ -3789,6 +3967,26 @@ impl Emitter<'_> {
                         b.ins().store(MemFlagsData::new(), value, object, offset);
                     }
                     stack.push(object);
+                }
+                // A type the frontend does not model: `null` passes or is not an instance, as
+                // in Java; any object reports `UNSUPPORTED`.
+                Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+                | Opcode::Instanceof(ObjectArrayType::BinaryName(name))
+                    if !testable(name, plain) =>
+                {
+                    let object = pop(&mut stack)?;
+                    let present = b.create_block();
+                    let done = b.create_block();
+                    b.ins().brif(object, present, &[], done, &[]);
+                    b.switch_to_block(present);
+                    refuse(&mut b, status, candidate.result);
+                    b.ins().jump(done, &[]);
+                    b.switch_to_block(done);
+                    stack.push(if matches!(opcode, Opcode::Checkcast(_)) {
+                        object
+                    } else {
+                        b.ins().iconst(types::I32, 0)
+                    });
                 }
                 Opcode::Checkcast(ObjectArrayType::BinaryName(name))
                 | Opcode::Instanceof(ObjectArrayType::BinaryName(name)) => {
@@ -3897,8 +4095,24 @@ impl Emitter<'_> {
                     b.switch_to_block(exit);
                     stack.push(copy);
                 }
-                // Only after the `clone()` of the same type, which the checker allows.
-                Opcode::Checkcast(cafebabe::constant_pool::ObjectArrayType::ArrayType(_)) => {}
+                // Right after the `clone()` of the same type, inside one block: it cannot fail.
+                Opcode::Checkcast(ObjectArrayType::ArrayType(_))
+                    if index > 0
+                        && !blocks.contains_key(&index)
+                        && casts_clone(&code[index - 1].1, opcode) => {}
+                Opcode::Checkcast(ObjectArrayType::ArrayType(target))
+                | Opcode::Instanceof(ObjectArrayType::ArrayType(target)) => {
+                    let object = pop(&mut stack)?;
+                    let value = array_test(
+                        &mut b,
+                        object,
+                        target,
+                        matches!(opcode, Opcode::Checkcast(_)),
+                        status,
+                        candidate.result,
+                    );
+                    stack.push(value);
+                }
                 Opcode::Iaload
                 | Opcode::Baload
                 | Opcode::Caload
@@ -3963,6 +4177,20 @@ impl Emitter<'_> {
                         _ => {
                             b.ins().store(flags, value, address, ARRAY_HEADER);
                         }
+                    }
+                }
+                Opcode::Getfield(member) | Opcode::Putfield(member)
+                    if field_of(plain, member).is_none() =>
+                {
+                    let kind = field_kind(&member.name_and_type.descriptor).ok_or("campo")?;
+                    if matches!(opcode, Opcode::Putfield(_)) {
+                        pop(&mut stack)?;
+                    }
+                    let object = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, object);
+                    refuse(&mut b, status, candidate.result);
+                    if matches!(opcode, Opcode::Getfield(_)) {
+                        stack.push(zero(&mut b, kind));
                     }
                 }
                 Opcode::Getfield(member) => {
@@ -4176,7 +4404,7 @@ impl Emitter<'_> {
                 | Opcode::Invokeinterface(member, _) => {
                     let targets = plain
                         .dispatch(member, !matches!(opcode, Opcode::Invokespecial(_)))
-                        .ok_or("despacho")?;
+                        .unwrap_or_default();
                     let (parameters, returned) =
                         match targets.iter().find_map(|(_, target)| ids.get(target)) {
                             Some((_, parameters, returned)) => (parameters.clone(), *returned),
@@ -4191,7 +4419,10 @@ impl Emitter<'_> {
                     let mut arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
                     null_check(&mut b, status, candidate.result, arguments[0]);
                     arguments.extend([status, arena]);
-                    let value = if let [(_, callee)] = targets.as_slice()
+                    let value = if targets.is_empty() {
+                        refuse(&mut b, status, candidate.result);
+                        (returned != Kind::Void).then(|| zero(&mut b, returned))
+                    } else if let [(_, callee)] = targets.as_slice()
                         && references.contains_key(callee)
                     {
                         let call = b.ins().call(references[callee], &arguments);
@@ -4380,7 +4611,10 @@ impl Emitter<'_> {
                     } else {
                         ensure_initialized(
                             &mut b,
-                            initializer_refs.get(member.class_name.as_ref()).copied(),
+                            initializer_refs
+                                .get(member.class_name.as_ref())
+                                .filter(|_| member.class_name != candidate.class)
+                                .copied(),
                             status,
                             candidate.result,
                         );
@@ -4529,7 +4763,17 @@ impl Emitter<'_> {
         b.switch_to_block(started);
         let erroneous = b.ins().icmp_imm_s(IntCC::Equal, state, 2);
         let done = b.create_block();
-        b.ins().brif(erroneous, fail, &[], done, &[]);
+        let other = b.create_block();
+        b.ins().brif(erroneous, fail, &[], other, &[]);
+        b.switch_to_block(other);
+        // 3: refused, as a `<clinit>` that met what the frontend does not model.
+        let refused = b.ins().icmp_imm_s(IntCC::Equal, state, 3);
+        let refuse = b.create_block();
+        b.ins().brif(refused, refuse, &[], done, &[]);
+        b.switch_to_block(refuse);
+        let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+        b.ins().store(MemFlagsData::new(), code, status, 0);
+        b.ins().return_(&[]);
         b.switch_to_block(done);
         b.ins().return_(&[]);
         b.switch_to_block(not_started);
@@ -4568,6 +4812,20 @@ impl Emitter<'_> {
         }
         b.ins().return_(&[]);
         b.switch_to_block(fail);
+        // An `UNSUPPORTED` initialization is refused, not Java's failure: the status stays.
+        let failed = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+        let unsupported = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, failed, exceptions::UNSUPPORTED);
+        let mark_refused = b.create_block();
+        let mark_failed = b.create_block();
+        b.ins()
+            .brif(unsupported, mark_refused, &[], mark_failed, &[]);
+        b.switch_to_block(mark_refused);
+        let three = b.ins().iconst(types::I64, 3);
+        b.ins().store(MemFlagsData::new(), three, flag, 0);
+        b.ins().return_(&[]);
+        b.switch_to_block(mark_failed);
         let two = b.ins().iconst(types::I64, 2);
         b.ins().store(MemFlagsData::new(), two, flag, 0);
         let code = b.ins().iconst(types::I32, INITIALIZATION_ERROR);
@@ -4666,12 +4924,19 @@ impl Emitter<'_> {
         if let Some(initializer) = initializer {
             b.ins().call(initializer, &[status]);
             let failed = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+            // A refused class still runs its methods; its statics report `UNSUPPORTED`.
+            let refused = b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, failed, exceptions::UNSUPPORTED);
+            let zero_status = b.ins().iconst(types::I32, 0);
+            let kept = b.ins().select(refused, zero_status, failed);
+            b.ins().store(MemFlagsData::new(), kept, status, 0);
             let cleanup = b.create_block();
             let run = b.create_block();
-            b.ins().brif(failed, cleanup, &[], run, &[]);
+            b.ins().brif(kept, cleanup, &[], run, &[]);
             b.switch_to_block(cleanup);
             b.ins().call(free, &[base]);
-            b.ins().return_(&[failed]);
+            b.ins().return_(&[kept]);
             b.switch_to_block(run);
         }
         let call = b.ins().call(callee, &arguments);
@@ -5213,12 +5478,8 @@ mod tests {
         // `Type::new` makes the object; `Type::method` on null is a NullPointerException.
         assert_eq!(call("constructed", &[2]), (0, 704));
         assert_eq!(call("constructed", &[1]).0, 2, "NullPointerException");
-        assert!(
-            !compiled
-                .exports
-                .iter()
-                .any(|export| export.name == "overridden")
-        );
+        // A reference that would need dispatch is not made: its `invokedynamic` reports.
+        assert_eq!(call("overridden", &[0]).0, 11, "UNSUPPORTED");
         assert_eq!(call("npe", &[4]), (0, 5));
         assert_eq!(call("npe", &[3]).0, 2, "NullPointerException");
         assert_eq!(call("same", &[2]), (0, 1));
