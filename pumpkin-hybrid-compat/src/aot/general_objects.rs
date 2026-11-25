@@ -129,11 +129,10 @@ pub(super) fn object_call(member: &MemberRef<'_>, plain: &Plain) -> Option<Objec
 /// The JAR's overrides of `method`: what a call through `Object` can reach.
 pub(super) fn overrides(plain: &Plain, method: (&str, &str)) -> Vec<Key> {
     plain
-        .methods
-        .iter()
-        .filter(|(_, name, descriptor)| (name.as_str(), descriptor.as_str()) == method)
+        .by_signature
+        .get(&(method.0.to_owned(), method.1.to_owned()))
         .cloned()
-        .collect()
+        .unwrap_or_default()
 }
 
 /// The module functions `equals(this, other, status, arena)` and `hashCode(this, status,

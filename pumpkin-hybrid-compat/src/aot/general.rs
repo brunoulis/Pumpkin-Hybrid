@@ -295,6 +295,10 @@ struct Plain {
     /// The concrete classes whose superclass chain has each class: what a virtual call on it
     /// may reach. Lambdas extend `Object`, so it holds once they are added.
     instances: HashMap<String, Vec<String>>,
+    /// The concrete classes implementing each interface, lambdas included.
+    implementors: HashMap<String, Vec<String>>,
+    /// The instance methods by name and descriptor: what a call through `Object` may reach.
+    by_signature: HashMap<(String, String), Vec<Key>>,
     /// `ObjectMethods.bootstrap` sites of records.
     records: HashMap<(String, u16, String), records::Site>,
 }
@@ -349,6 +353,7 @@ impl Plain {
 
     fn index_instances(&mut self) {
         let mut instances: HashMap<String, Vec<String>> = HashMap::new();
+        let mut implementors: HashMap<String, Vec<String>> = HashMap::new();
         for receiver in &self.concrete {
             for ancestor in self.chain(receiver) {
                 instances
@@ -356,8 +361,23 @@ impl Plain {
                     .or_default()
                     .push(receiver.clone());
             }
+            for interface in self.implements.get(receiver).into_iter().flatten() {
+                implementors
+                    .entry(interface.clone())
+                    .or_default()
+                    .push(receiver.clone());
+            }
+        }
+        let mut by_signature: HashMap<(String, String), Vec<Key>> = HashMap::new();
+        for key in &self.methods {
+            by_signature
+                .entry((key.1.clone(), key.2.clone()))
+                .or_default()
+                .push(key.clone());
         }
         self.instances = instances;
+        self.implementors = implementors;
+        self.by_signature = by_signature;
     }
 
     /// The method Java selects on an object of `class`, if a plain class declares it.
@@ -420,13 +440,11 @@ impl Plain {
             return Some(vec![(Vec::new(), declared?)]);
         }
         let mut targets: BTreeMap<Key, Vec<i64>> = BTreeMap::new();
+        // A class's chain, or an interface's implementors; both list concrete classes.
         let receivers: Vec<&String> = if self.classes.contains_key(class) {
             self.instances.get(class).into_iter().flatten().collect()
         } else {
-            self.concrete
-                .iter()
-                .filter(|other| self.is_a(other, class))
-                .collect()
+            self.implementors.get(class).into_iter().flatten().collect()
         };
         for receiver in receivers {
             let target = self.resolve(receiver, name, descriptor)?;
@@ -703,6 +721,9 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
                     .filter(|field| !field.access_flags.contains(FieldAccessFlags::STATIC))
                     .all(|field| match &field.descriptor.field_type {
                         // Strings are immutable, so a field may keep one.
+                        // shortcut: any other type would make every class of Minecraft plain
+                        // (23 000) and its compilation take over ten minutes; widen it with a
+                        // cheaper reachability.
                         FieldType::Object(other) => {
                             current.contains(&other.to_string())
                                 || other.to_string() == strings::STRING
