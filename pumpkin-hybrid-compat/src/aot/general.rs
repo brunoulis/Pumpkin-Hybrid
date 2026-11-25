@@ -972,6 +972,17 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             fields: HashMap::new(),
         },
     );
+    // `java.util.Locale`: a few constants in module data, with no reference fields.
+    plain
+        .ids
+        .insert(library::LOCALE.to_owned(), plain.ids.len() as i64 + 1);
+    plain.classes.insert(
+        library::LOCALE.to_owned(),
+        Layout {
+            size: library::LOCALE_BYTES,
+            fields: HashMap::new(),
+        },
+    );
     // `java.util.Random`: primitive fields only, so a static field may keep one.
     plain
         .ids
@@ -1712,6 +1723,7 @@ fn step(
             stack.push(returned);
         }
         Opcode::Getstatic(member) if boxes::constant(member).is_some() => stack.push(Ref),
+        Opcode::Getstatic(member) if library::locale_constant(member).is_some() => stack.push(Ref),
         Opcode::Invokevirtual(member) | Opcode::Invokeinterface(member, _)
             if objects::class_call(member).is_some() =>
         {
@@ -2452,6 +2464,8 @@ struct Emitter<'m> {
     map_helpers: Option<maps::MapHelpers>,
     host: Option<host::HostData>,
     class_helpers: Option<objects::ClassHelpers>,
+    /// `Locale.ROOT`, `ENGLISH`, `US` and `UK`.
+    locales: Option<cranelift_module::DataId>,
     /// `objects::typed_interface_helper` by interface method.
     typed_helpers: HashMap<Key, FuncId>,
     map_ids: maps::MapIds,
@@ -3383,7 +3397,8 @@ impl Emitter<'_> {
                 }
                 Opcode::Getstatic(member) | Opcode::Putstatic(member)
                     if !matches!(opcode, Opcode::Getstatic(_))
-                        || boxes::constant(member).is_none() =>
+                        || (boxes::constant(member).is_none()
+                            && library::locale_constant(member).is_none()) =>
                 {
                     let field = statics.resolve(member).ok_or("campo estático")?;
                     ensure_initialized(
@@ -3751,6 +3766,14 @@ impl Emitter<'_> {
                 Opcode::Invokevirtual(member) if boxes::box_call(member, true).is_some() => {
                     let call = boxes::box_call(member, true).expect("llamada");
                     self.box_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                }
+                Opcode::Getstatic(member) if library::locale_constant(member).is_some() => {
+                    let index = library::locale_constant(member).expect("constante");
+                    let locales = self.locales.ok_or("configuraciones regionales")?;
+                    let locales = self.module.declare_data_in_func(locales, b.func);
+                    let base = b.ins().symbol_value(types::I64, locales);
+                    let offset = index as i64 * i64::from(library::LOCALE_BYTES);
+                    stack.push(b.ins().iadd_imm_s(base, offset));
                 }
                 Opcode::Getstatic(member) if boxes::constant(member).is_some() => {
                     let value = boxes::constant(member).expect("constante");
@@ -4399,6 +4422,7 @@ pub fn compile_classes(
         map_helpers: None,
         host: None,
         class_helpers: None,
+        locales: None,
         typed_helpers: HashMap::new(),
         map_ids: maps::MapIds::default(),
         object_helpers: None,
@@ -4449,6 +4473,16 @@ pub fn compile_classes(
         })
         .collect();
     emitter.class_helpers = Some(emitter.class_helpers(&plain, &simple)?);
+    let locales = emitter.module.declare_anonymous_data(false, false)?;
+    let mut bytes = Vec::new();
+    for index in 0..library::LOCALES.len() as i64 {
+        bytes.extend(plain.ids[library::LOCALE].to_le_bytes());
+        bytes.extend(index.to_le_bytes());
+    }
+    let mut description = cranelift_module::DataDescription::new();
+    description.define(bytes.into_boxed_slice());
+    emitter.module.define_data(locales, &description)?;
+    emitter.locales = Some(locales);
     emitter.host = Some(emitter.host_data(
         plain.host_slots.len(),
         plain.ids[strings::STRING],

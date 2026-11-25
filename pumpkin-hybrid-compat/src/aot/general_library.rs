@@ -565,3 +565,18 @@ impl Emitter<'_> {
         Ok(())
     }
 }
+
+/// `java.util.Locale`: only its constants for English and the root locale, objects
+/// `[id, index]` in module data, whose case mappings agree on ASCII.
+pub(super) const LOCALE: &str = "java/util/Locale";
+pub(super) const LOCALES: [&str; 4] = ["ROOT", "ENGLISH", "US", "UK"];
+pub(super) const LOCALE_BYTES: i32 = 16;
+
+pub(super) fn locale_constant(member: &MemberRef<'_>) -> Option<usize> {
+    if member.class_name != LOCALE || member.name_and_type.descriptor != "Ljava/util/Locale;" {
+        return None;
+    }
+    LOCALES
+        .iter()
+        .position(|name| *name == member.name_and_type.name.as_ref())
+}

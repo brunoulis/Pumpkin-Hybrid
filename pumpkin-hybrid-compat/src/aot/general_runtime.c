@@ -1311,6 +1311,14 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
         ptr(made)[1] = array;
         return made;
     }
+    case 23:                                                     /* toLowerCase(Locale) */
+    case 24:                                                     /* toUpperCase(Locale) */
+        if (!a) {
+            set_status(status, STATUS_NPE);
+            return 0;
+        }
+        /* The locales the frontend has (ROOT, ENGLISH, US, UK) map ASCII alike. */
+        return pumpkin_string_op(op == 23 ? 17 : 19, s, 0, 0, status, arena, id, tag);
     case 22: {                                                   /* toCharArray */
         int64_t array = new_chars(n, status, arena, tag);
         if (array && n) memcpy((void *)(intptr_t)(array + 8), u, (size_t)n * 2);
