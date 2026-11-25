@@ -210,6 +210,7 @@ pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Optio
                 implementor.as_str(),
                 collections::ARRAY_LIST | collections::ITERATOR
             )
+            && !collections::OTHER_LISTS.contains(&implementor.as_str())
             && INTERFACES
                 .iter()
                 .chain(&collections::INTERFACES)

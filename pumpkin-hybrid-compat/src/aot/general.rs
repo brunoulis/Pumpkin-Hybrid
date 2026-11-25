@@ -780,6 +780,30 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             false,
             &collections::INTERFACES[3..],
         ),
+        (
+            collections::LIST12,
+            collections::LIST_BYTES,
+            false,
+            &collections::INTERFACES[..3],
+        ),
+        (
+            collections::LIST_N,
+            collections::LIST_BYTES,
+            false,
+            &collections::INTERFACES[..3],
+        ),
+        (
+            collections::ARRAYS_LIST,
+            collections::LIST_BYTES,
+            false,
+            &collections::INTERFACES[..3],
+        ),
+        (
+            collections::EMPTY_LIST,
+            collections::LIST_BYTES,
+            false,
+            &collections::INTERFACES[..3],
+        ),
     ] {
         plain
             .ids
@@ -1538,6 +1562,8 @@ fn step(
             } else if let Some(call) = objects::objects_call(member) {
                 let (parameters, returned) = call.signature();
                 (parameters.to_vec(), returned)
+            } else if let Some(call) = collections::list_factory(member) {
+                call.signature()
             } else if member.class_name == class || callable.contains(member.class_name.as_ref()) {
                 // Another class once its `<clinit>` chain compiled; the call runs it first.
                 signatures
@@ -2214,6 +2240,7 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                     && boxes::box_call(member, false).is_none()
                     && strings::static_call(member).is_none()
                     && objects::objects_call(member).is_none()
+                    && collections::list_factory(member).is_none()
                     && !is_object_init(member) =>
             {
                 vec![member_key(member)]
@@ -2342,6 +2369,8 @@ struct Emitter<'m> {
     box_ids: HashMap<boxes::BoxType, i64>,
     collection_helpers: Option<collections::CollectionHelpers>,
     iterator_id: i64,
+    /// `List12`, `ListN`, `Arrays$ArrayList` and `EmptyList`, as `collections::OTHER_LISTS`.
+    other_list_ids: [i64; 4],
     map_helpers: Option<maps::MapHelpers>,
     host: Option<host::HostData>,
     map_ids: maps::MapIds,
@@ -2792,7 +2821,8 @@ impl Emitter<'_> {
                         && library::library_call(member).is_none()
                         && boxes::box_call(member, false).is_none()
                         && strings::static_call(member).is_none()
-                        && objects::objects_call(member).is_none() =>
+                        && objects::objects_call(member).is_none()
+                        && collections::list_factory(member).is_none() =>
                 {
                     member.class_name.to_string()
                 }
@@ -3767,6 +3797,15 @@ impl Emitter<'_> {
                             arena,
                             candidate.result,
                         )?;
+                    } else if let Some(call) = collections::list_factory(member) {
+                        self.list_factory(
+                            &mut b,
+                            call,
+                            &mut stack,
+                            status,
+                            arena,
+                            candidate.result,
+                        )?;
                     } else if let Some(call) = objects::objects_call(member) {
                         self.objects_call(
                             &mut b,
@@ -4171,6 +4210,7 @@ pub fn compile_classes(
         box_ids: HashMap::new(),
         collection_helpers: None,
         iterator_id: 0,
+        other_list_ids: [0; 4],
         map_helpers: None,
         host: None,
         map_ids: maps::MapIds::default(),
@@ -4199,6 +4239,7 @@ pub fn compile_classes(
     let plain = plain_classes(&parsed);
     emitter.string_id = plain.ids[strings::STRING];
     emitter.iterator_id = plain.ids[collections::ITERATOR];
+    emitter.other_list_ids = collections::OTHER_LISTS.map(|list| plain.ids[list]);
     emitter.host = Some(emitter.host_data(
         plain.host_slots.len(),
         plain.ids[strings::STRING],

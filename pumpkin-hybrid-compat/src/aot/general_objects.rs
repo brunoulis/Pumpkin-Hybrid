@@ -284,6 +284,10 @@ impl Emitter<'_> {
             .iter()
             .map(|(class_id, name, own_message)| (case(&mut b, *class_id), name, *own_message))
             .collect();
+        // The JDK's other lists print as `ArrayList` does.
+        for list in super::collections::OTHER_LISTS {
+            switch.set_entry(plain.ids[list] as u128, list_block);
+        }
         switch.emit(&mut b, class, fallback);
         let unsupported = |b: &mut FunctionBuilder<'_>| {
             let code = b.ins().iconst(types::I32, UNSUPPORTED);
@@ -768,6 +772,7 @@ impl Emitter<'_> {
         // Lists, maps, views and entries compare and hash their contents, which this does not do.
         for class in [super::collections::ARRAY_LIST, super::host::FOREIGN]
             .into_iter()
+            .chain(super::collections::OTHER_LISTS)
             .chain(super::maps::CLASSES)
         {
             cases.push((case(&mut b, plain.ids[class]), None));

@@ -17,6 +17,13 @@ pub(super) const INTERFACES: [&str; 4] = [
     "java/lang/Iterable",
     "java/util/Iterator",
 ];
+/// The JDK's other lists, with the list's layout: `List.of` with one or two elements and with
+/// any other count, `Arrays.asList` over its array, and `Collections.emptyList()`.
+pub(super) const LIST12: &str = "java/util/ImmutableCollections$List12";
+pub(super) const LIST_N: &str = "java/util/ImmutableCollections$ListN";
+pub(super) const ARRAYS_LIST: &str = "java/util/Arrays$ArrayList";
+pub(super) const EMPTY_LIST: &str = "java/util/Collections$EmptyList";
+pub(super) const OTHER_LISTS: [&str; 4] = [LIST12, LIST_N, ARRAYS_LIST, EMPTY_LIST];
 pub(super) const LIST_BYTES: i32 = 32;
 pub(super) const ELEMENTS: i32 = 8;
 pub(super) const SIZE: i32 = 16;
@@ -39,6 +46,9 @@ const DEFAULT_CAPACITY: i64 = 10;
 const ILLEGAL_ARGUMENT: i64 = 9;
 const INDEX_OUT_OF_BOUNDS: i64 = 12;
 const NO_SUCH_ELEMENT: i64 = 13;
+const NULL_POINTER: i64 = 2;
+const ARRAY_INDEX: i64 = 5;
+const UNSUPPORTED_OPERATION: i64 = 15;
 pub(super) const CONCURRENT_MODIFICATION: i64 = 14;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,6 +87,59 @@ impl CollectionCall {
     }
 }
 
+/// The static methods that make the JDK's other lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListFactory {
+    /// `List.of` with this many elements.
+    Of(usize),
+    OfArray,
+    AsList,
+    Empty,
+}
+
+impl ListFactory {
+    pub(super) fn signature(self) -> (Vec<Kind>, Kind) {
+        match self {
+            Self::Of(count) => (vec![Kind::Ref; count], Kind::Ref),
+            Self::OfArray | Self::AsList => (vec![Kind::Ref], Kind::Ref),
+            Self::Empty => (Vec::new(), Kind::Ref),
+        }
+    }
+}
+
+pub(super) fn list_factory(member: &MemberRef<'_>) -> Option<ListFactory> {
+    let descriptor = member.name_and_type.descriptor.as_ref();
+    Some(
+        match (
+            member.class_name.as_ref(),
+            member.name_and_type.name.as_ref(),
+        ) {
+            ("java/util/List", "of") if descriptor == "([Ljava/lang/Object;)Ljava/util/List;" => {
+                ListFactory::OfArray
+            }
+            ("java/util/List", "of") => {
+                let count = descriptor
+                    .strip_prefix('(')?
+                    .strip_suffix(")Ljava/util/List;")?
+                    .matches("Ljava/lang/Object;")
+                    .count();
+                let exact = "Ljava/lang/Object;".repeat(count);
+                (descriptor == format!("({exact})Ljava/util/List;")).then_some(())?;
+                ListFactory::Of(count)
+            }
+            ("java/util/Arrays", "asList")
+                if descriptor == "([Ljava/lang/Object;)Ljava/util/List;" =>
+            {
+                ListFactory::AsList
+            }
+            ("java/util/Collections", "emptyList") if descriptor == "()Ljava/util/List;" => {
+                ListFactory::Empty
+            }
+            _ => return None,
+        },
+    )
+}
+
 /// How the call names its method.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Via {
@@ -99,6 +162,7 @@ pub(super) fn collection_call(
     // Another implementation of the interfaces would need dispatch between them.
     let foreign = plain.implements.iter().any(|(implementor, all)| {
         !matches!(implementor.as_str(), ARRAY_LIST | ITERATOR)
+            && !OTHER_LISTS.contains(&implementor.as_str())
             && !super::maps::CLASSES.contains(&implementor.as_str())
             && INTERFACES
                 .iter()
@@ -317,6 +381,183 @@ impl Emitter<'_> {
         Ok(Search(id))
     }
 
+    /// Whether `list` is of one of `classes`, among the JDK's other lists.
+    fn other_list(&self, b: &mut FunctionBuilder<'_>, list: Value, classes: &[&str]) -> Value {
+        let class = b.ins().load(types::I64, MemFlagsData::new(), list, 0);
+        let mut found = b.ins().iconst(types::I8, 0);
+        for name in classes {
+            let id = self.other_list_ids[OTHER_LISTS
+                .iter()
+                .position(|other| other == name)
+                .expect("lista")];
+            let same = b.ins().icmp_imm_s(IntCC::Equal, class, id);
+            found = b.ins().bor(found, same);
+        }
+        found
+    }
+
+    /// What the JDK's other lists refuse before the list's own work, as their classes do:
+    /// `List.of` refuses every change and null searches, `Arrays.asList` keeps its size and
+    /// `emptyList` changes nothing. `clear` and `remove(Object)` of the last two fail only when
+    /// there is something to remove, as `AbstractList` does.
+    #[expect(clippy::too_many_arguments)]
+    fn other_list_rules(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: CollectionCall,
+        this: Value,
+        arguments: &[Value],
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        use CollectionCall as C;
+        let flags = MemFlagsData::new;
+        match call {
+            C::Add | C::Remove => {
+                let refused = self.other_list(b, this, &OTHER_LISTS);
+                fail_if(b, refused, status, result, UNSUPPORTED_OPERATION);
+            }
+            C::Set => {
+                let refused = self.other_list(b, this, &[LIST12, LIST_N, EMPTY_LIST]);
+                fail_if(b, refused, status, result, UNSUPPORTED_OPERATION);
+            }
+            C::Clear => {
+                let always = self.other_list(b, this, &[LIST12, LIST_N]);
+                let sized = self.other_list(b, this, &[ARRAYS_LIST, EMPTY_LIST]);
+                let size = b.ins().load(types::I64, flags(), this, SIZE);
+                let filled = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, size, 0);
+                let sized = b.ins().band(sized, filled);
+                let refused = b.ins().bor(always, sized);
+                fail_if(b, refused, status, result, UNSUPPORTED_OPERATION);
+            }
+            C::Contains | C::IndexOf | C::RemoveObject => {
+                let hostile = self.other_list(b, this, &[LIST12, LIST_N]);
+                let missing = b.ins().icmp_imm_s(IntCC::Equal, arguments[0], 0);
+                let refused = b.ins().band(hostile, missing);
+                fail_if(b, refused, status, result, NULL_POINTER);
+                if call == C::RemoveObject {
+                    fail_if(b, hostile, status, result, UNSUPPORTED_OPERATION);
+                    // `AbstractCollection.remove` finds the element before its iterator refuses.
+                    let fixed = self.other_list(b, this, &[ARRAYS_LIST, EMPTY_LIST]);
+                    let check = b.create_block();
+                    let done = b.create_block();
+                    b.ins().brif(fixed, check, &[], done, &[]);
+                    b.switch_to_block(check);
+                    let search = self.search.as_ref().ok_or("búsqueda")?.0;
+                    let search = self.module.declare_func_in_func(search, b.func);
+                    let found = b.ins().call(search, &[this, arguments[0], status, arena]);
+                    let index = b.inst_results(found)[0];
+                    super::propagate(b, status, result);
+                    let present = b
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, index, 0);
+                    fail_if(b, present, status, result, UNSUPPORTED_OPERATION);
+                    b.ins().jump(done, &[]);
+                    b.switch_to_block(done);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// `List.of`, `Arrays.asList` and `Collections.emptyList()`.
+    pub(super) fn list_factory(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: ListFactory,
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let flags = MemFlagsData::new;
+        let arguments = stack.split_off(stack.len() - call.signature().0.len());
+        let [list12, list_n, arrays_list, empty] = self.other_list_ids;
+        let new_array = |b: &mut FunctionBuilder<'_>, length: Value| {
+            let bytes = b.ins().imul_imm_s(length, 8);
+            let bytes = b.ins().iadd_imm_s(bytes, i64::from(ARRAY_HEADER));
+            let array = super::allocate(b, arena, status, result, bytes);
+            let narrow = b.ins().ireduce(types::I32, length);
+            b.ins().store(flags(), narrow, array, 0);
+            let tag = b.ins().iconst(types::I32, Element::Ref as i64 + 1);
+            b.ins().store(flags(), tag, array, 4);
+            array
+        };
+        let (class, elements, size) = match call {
+            ListFactory::Of(count) => {
+                for &element in &arguments {
+                    let missing = b.ins().icmp_imm_s(IntCC::Equal, element, 0);
+                    fail_if(b, missing, status, result, NULL_POINTER);
+                }
+                let length = b.ins().iconst(types::I64, count as i64);
+                let array = new_array(b, length);
+                for (index, &element) in arguments.iter().enumerate() {
+                    let at = b.ins().iconst(types::I64, index as i64);
+                    let at = slot(b, array, at);
+                    b.ins().store(flags(), element, at, 0);
+                }
+                let class = if matches!(count, 1 | 2) {
+                    list12
+                } else {
+                    list_n
+                };
+                (b.ins().iconst(types::I64, class), array, length)
+            }
+            ListFactory::OfArray | ListFactory::AsList => {
+                let source = arguments[0];
+                super::null_check(b, status, result, source);
+                let length = b.ins().load(types::I32, flags(), source, 0);
+                let length = b.ins().uextend(types::I64, length);
+                if call == ListFactory::AsList {
+                    // Backed by the array itself: `set` writes through and the size is fixed.
+                    (b.ins().iconst(types::I64, arrays_list), source, length)
+                } else {
+                    // A copy that refuses nulls; one or two elements make a `List12`.
+                    let array = new_array(b, length);
+                    let head = b.create_block();
+                    let i = b.append_block_param(head, types::I64);
+                    let body = b.create_block();
+                    let copied = b.create_block();
+                    let zero = b.ins().iconst(types::I64, 0);
+                    b.ins().jump(head, &[zero.into()]);
+                    b.switch_to_block(head);
+                    let more = b.ins().icmp(IntCC::SignedLessThan, i, length);
+                    b.ins().brif(more, body, &[], copied, &[]);
+                    b.switch_to_block(body);
+                    let from = slot(b, source, i);
+                    let element = b.ins().load(types::I64, flags(), from, 0);
+                    let missing = b.ins().icmp_imm_s(IntCC::Equal, element, 0);
+                    fail_if(b, missing, status, result, NULL_POINTER);
+                    let to = slot(b, array, i);
+                    b.ins().store(flags(), element, to, 0);
+                    let next = b.ins().iadd_imm_s(i, 1);
+                    b.ins().jump(head, &[next.into()]);
+                    b.switch_to_block(copied);
+                    let small = b.ins().iadd_imm_s(length, -1);
+                    let small = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, small, 2);
+                    let twelve = b.ins().iconst(types::I64, list12);
+                    let many = b.ins().iconst(types::I64, list_n);
+                    (b.ins().select(small, twelve, many), array, length)
+                }
+            }
+            // shortcut: a new empty list per call, where the JDK returns one instance; make it
+            // a permanent object if code compares them with `==`.
+            ListFactory::Empty => {
+                let zero = b.ins().iconst(types::I64, 0);
+                (b.ins().iconst(types::I64, empty), zero, zero)
+            }
+        };
+        let bytes = b.ins().iconst(types::I64, i64::from(LIST_BYTES));
+        let list = super::allocate(b, arena, status, result, bytes);
+        b.ins().store(flags(), class, list, 0);
+        b.ins().store(flags(), elements, list, ELEMENTS);
+        b.ins().store(flags(), size, list, SIZE);
+        stack.push(list);
+        Ok(())
+    }
+
     fn collections(&self) -> &CollectionHelpers {
         self.collection_helpers
             .as_ref()
@@ -435,6 +676,7 @@ impl Emitter<'_> {
     ) -> Result<Option<Value>> {
         use CollectionCall as C;
         let flags = MemFlagsData::new;
+        self.other_list_rules(b, call, this, arguments, status, arena, result)?;
         let value = match call {
             C::Init => None,
             C::InitCapacity => {
@@ -474,6 +716,13 @@ impl Emitter<'_> {
                 Some(b.ins().iconst(types::I32, 1))
             }
             C::Get | C::Set => {
+                // `ListN` and `Arrays.asList` index their array: ArrayIndexOutOfBoundsException.
+                let arrayed = self.other_list(b, this, &[LIST_N, ARRAYS_LIST]);
+                let size = b.ins().load(types::I64, flags(), this, SIZE);
+                let wide = b.ins().sextend(types::I64, arguments[0]);
+                let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, wide, size);
+                let as_array = b.ins().band(outside, arrayed);
+                fail_if(b, as_array, status, result, ARRAY_INDEX);
                 let index = Self::check_index(b, this, arguments[0], status, result);
                 let elements = b.ins().load(types::I64, flags(), this, ELEMENTS);
                 let at = slot(b, elements, index);
@@ -653,6 +902,11 @@ impl Emitter<'_> {
                 b.ins().jump(done, &[]);
                 b.switch_to_block(of_list);
                 let list = b.ins().load(types::I64, flags(), this, LIST);
+                // The JDK's other lists refuse, after the iterator's own check.
+                // shortcut: `List.of`'s iterator refuses before `next` too, with
+                // UnsupportedOperationException instead of IllegalStateException.
+                let refused = self.other_list(b, list, &[LIST12, LIST_N, ARRAYS_LIST, EMPTY_LIST]);
+                fail_if(b, refused, status, result, UNSUPPORTED_OPERATION);
                 let mods = b.ins().load(types::I64, flags(), list, MODS);
                 let expected = b.ins().load(types::I64, flags(), this, EXPECTED);
                 let changed = b.ins().icmp(IntCC::NotEqual, mods, expected);
