@@ -100,6 +100,7 @@ pub(super) const RAISED: &[(i64, &str)] = &[
     (13, "java/util/NoSuchElementException"),
     (14, "java/util/ConcurrentModificationException"),
     (15, "java/lang/UnsupportedOperationException"),
+    (16, "java/lang/IllegalStateException"),
 ];
 
 thread_local! {

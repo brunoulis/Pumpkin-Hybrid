@@ -1932,6 +1932,7 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                                 collections::CollectionCall::Contains
                                     | collections::CollectionCall::Add
                                     | collections::CollectionCall::RemoveObject
+                                    | collections::CollectionCall::IteratorRemove
                             )
                         )) =>
             {
@@ -4038,6 +4039,14 @@ mod tests {
             call("addToView", &[1]).0,
             15,
             "UnsupportedOperationException"
+        );
+        // `Iterator.remove`: once per `next`, and checked against the collection.
+        assert_eq!(call("misused", &[1]), (0, 10 + 2));
+        assert_eq!(call("misused", &[0]).0, 16, "IllegalStateException");
+        assert_eq!(
+            call("changed", &[1]).0,
+            14,
+            "ConcurrentModificationException"
         );
     }
 

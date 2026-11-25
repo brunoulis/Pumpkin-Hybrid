@@ -36,16 +36,16 @@ const THRESHOLD: i32 = 32;
 pub(super) const MAP_BYTES: i32 = 40;
 /// A node: `[id, hash, key, value, next]`.
 const HASH: i32 = 8;
-const KEY: i32 = 16;
-const VALUE: i32 = 24;
+pub(super) const KEY: i32 = 16;
+pub(super) const VALUE: i32 = 24;
 const NEXT: i32 = 32;
 pub(super) const NODE_BYTES: i32 = 40;
 /// A view: `[id, map, kind]`.
 const VIEW_MAP: i32 = 8;
 const VIEW_KIND: i32 = 16;
 pub(super) const VIEW_BYTES: i32 = 24;
-const KEYS: i64 = 0;
-const VALUES: i64 = 1;
+pub(super) const KEYS: i64 = 0;
+pub(super) const VALUES: i64 = 1;
 const ENTRIES: i64 = 2;
 const DEFAULT_CAPACITY: i64 = 16;
 const TREEIFY_THRESHOLD: i64 = 8;
@@ -905,6 +905,21 @@ impl Emitter<'_> {
         })
     }
 
+    /// `HashMap.remove(key)` for an iterator's `remove`.
+    pub(super) fn remove_key(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        map: Value,
+        key: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let remove = self.maps()?.remove;
+        self.call_helper(b, remove, &[map, key, status, arena], status, result);
+        Ok(())
+    }
+
     fn maps(&self) -> Result<&MapHelpers> {
         Ok(self.map_helpers.as_ref().ok_or("funciones de mapas")?)
     }
@@ -935,7 +950,9 @@ impl Emitter<'_> {
     ) -> Result<Value> {
         let (map, kind) = parts(b, view, self.map_ids.hash_set);
         let snapshot = self.maps()?.snapshot;
-        let list = self.call_helper(b, snapshot, &[map, kind, status, arena], status, result);
+        // The snapshot keeps the nodes, so `remove` can find the key of what `next` returned.
+        let nodes = b.ins().iconst(types::I64, ENTRIES);
+        let list = self.call_helper(b, snapshot, &[map, nodes, status, arena], status, result);
         let size = b
             .ins()
             .iconst(types::I64, i64::from(collections::ITERATOR_BYTES));
@@ -948,6 +965,7 @@ impl Emitter<'_> {
         store(b, map, iterator, MAP);
         let mods = load(b, map, MODS);
         store(b, mods, iterator, MAP_EXPECTED);
+        store(b, kind, iterator, collections::KIND);
         Ok(iterator)
     }
 

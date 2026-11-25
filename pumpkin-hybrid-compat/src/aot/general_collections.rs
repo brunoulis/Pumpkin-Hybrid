@@ -21,13 +21,19 @@ pub(super) const LIST_BYTES: i32 = 32;
 pub(super) const ELEMENTS: i32 = 8;
 pub(super) const SIZE: i32 = 16;
 pub(super) const MODS: i32 = 24;
-pub(super) const ITERATOR_BYTES: i32 = 48;
+pub(super) const ITERATOR_BYTES: i32 = 64;
 pub(super) const LIST: i32 = 8;
 const CURSOR: i32 = 16;
 pub(super) const EXPECTED: i32 = 24;
 /// A map iterator's map and the `modCount` it expects, or 0 for a list's iterator.
 pub(super) const MAP: i32 = 32;
 pub(super) const MAP_EXPECTED: i32 = 40;
+/// The index of the element `next` returned, plus one: 0 before `next` and after `remove`.
+const LAST: i32 = 48;
+/// What a map's iterator returns from its snapshot of nodes: keys, values or the nodes.
+pub(super) const KIND: i32 = 56;
+/// `IllegalStateException`.
+const ILLEGAL_STATE: i64 = 16;
 /// The JDK's first capacity of a list built without one.
 const DEFAULT_CAPACITY: i64 = 10;
 const ILLEGAL_ARGUMENT: i64 = 9;
@@ -52,13 +58,14 @@ pub(super) enum CollectionCall {
     Contains,
     IndexOf,
     RemoveObject,
+    IteratorRemove,
 }
 
 impl CollectionCall {
     /// Arguments after the receiver, and the result.
     pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
         match self {
-            Self::Init | Self::Clear => (&[], Kind::Void),
+            Self::Init | Self::Clear | Self::IteratorRemove => (&[], Kind::Void),
             Self::InitCapacity => (&[Kind::Int], Kind::Void),
             Self::Add => (&[Kind::Ref], Kind::Int),
             Self::Get | Self::Remove => (&[Kind::Int], Kind::Ref),
@@ -106,6 +113,7 @@ pub(super) fn collection_call(
         (Via::Special, ARRAY_LIST, ("<init>", "(I)V")) => C::InitCapacity,
         (Via::Interface, "java/util/Iterator", ("hasNext", "()Z")) => C::HasNext,
         (Via::Interface, "java/util/Iterator", ("next", "()Ljava/lang/Object;")) => C::Next,
+        (Via::Interface, "java/util/Iterator", ("remove", "()V")) => C::IteratorRemove,
         (
             Via::Interface,
             "java/lang/Iterable" | "java/util/Collection" | "java/util/List",
@@ -569,9 +577,72 @@ impl Emitter<'_> {
                 fail_if(b, past, status, result, NO_SUCH_ELEMENT);
                 let next = b.ins().iadd_imm_s(cursor, 1);
                 b.ins().store(flags(), next, this, CURSOR);
+                b.ins().store(flags(), next, this, LAST);
                 let elements = b.ins().load(types::I64, flags(), list, ELEMENTS);
                 let at = slot(b, elements, cursor);
-                Some(b.ins().load(types::I64, flags(), at, 0))
+                let element = b.ins().load(types::I64, flags(), at, 0);
+                // A map's snapshot holds nodes: its iterator returns their key or value.
+                let from_map = b.create_block();
+                let joined = b.create_block();
+                let returned = b.append_block_param(joined, types::I64);
+                b.ins().brif(map, from_map, &[], joined, &[element.into()]);
+                b.switch_to_block(from_map);
+                let kind = b.ins().load(types::I64, flags(), this, KIND);
+                let key = b.ins().load(types::I64, flags(), element, super::maps::KEY);
+                let value = b
+                    .ins()
+                    .load(types::I64, flags(), element, super::maps::VALUE);
+                let is_key = b.ins().icmp_imm_s(IntCC::Equal, kind, super::maps::KEYS);
+                let is_value = b.ins().icmp_imm_s(IntCC::Equal, kind, super::maps::VALUES);
+                let chosen = b.ins().select(is_value, value, element);
+                let chosen = b.ins().select(is_key, key, chosen);
+                b.ins().jump(joined, &[chosen.into()]);
+                b.switch_to_block(joined);
+                Some(returned)
+            }
+            // `Itr.remove` and `HashIterator.remove`: once per `next`, after the same check.
+            C::IteratorRemove => {
+                let last = b.ins().load(types::I64, flags(), this, LAST);
+                let none = b.ins().icmp_imm_s(IntCC::Equal, last, 0);
+                fail_if(b, none, status, result, ILLEGAL_STATE);
+                let index = b.ins().iadd_imm_s(last, -1);
+                let zero = b.ins().iconst(types::I64, 0);
+                let map = b.ins().load(types::I64, flags(), this, MAP);
+                let of_map = b.create_block();
+                let of_list = b.create_block();
+                let done = b.create_block();
+                b.ins().brif(map, of_map, &[], of_list, &[]);
+                b.switch_to_block(of_map);
+                let mods = b.ins().load(types::I64, flags(), map, MODS);
+                let expected = b.ins().load(types::I64, flags(), this, MAP_EXPECTED);
+                let changed = b.ins().icmp(IntCC::NotEqual, mods, expected);
+                fail_if(b, changed, status, result, CONCURRENT_MODIFICATION);
+                let list = b.ins().load(types::I64, flags(), this, LIST);
+                let elements = b.ins().load(types::I64, flags(), list, ELEMENTS);
+                let at = slot(b, elements, index);
+                let node = b.ins().load(types::I64, flags(), at, 0);
+                let key = b.ins().load(types::I64, flags(), node, super::maps::KEY);
+                self.remove_key(b, map, key, status, arena, result)?;
+                let mods = b.ins().load(types::I64, flags(), map, MODS);
+                b.ins().store(flags(), mods, this, MAP_EXPECTED);
+                b.ins().jump(done, &[]);
+                b.switch_to_block(of_list);
+                let list = b.ins().load(types::I64, flags(), this, LIST);
+                let mods = b.ins().load(types::I64, flags(), list, MODS);
+                let expected = b.ins().load(types::I64, flags(), this, EXPECTED);
+                let changed = b.ins().icmp(IntCC::NotEqual, mods, expected);
+                fail_if(b, changed, status, result, CONCURRENT_MODIFICATION);
+                let remove = self
+                    .module
+                    .declare_func_in_func(self.collections().remove, b.func);
+                b.ins().call(remove, &[list, index]);
+                b.ins().store(flags(), index, this, CURSOR);
+                let mods = b.ins().load(types::I64, flags(), list, MODS);
+                b.ins().store(flags(), mods, this, EXPECTED);
+                b.ins().jump(done, &[]);
+                b.switch_to_block(done);
+                b.ins().store(flags(), zero, this, LAST);
+                None
             }
         };
         Ok(value)

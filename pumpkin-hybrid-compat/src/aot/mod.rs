@@ -346,6 +346,7 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
             13 => "exc:NoSuchElementException".to_owned(),
             14 => "exc:ConcurrentModificationException".to_owned(),
             15 => "exc:UnsupportedOperationException".to_owned(),
+            16 => "exc:IllegalStateException".to_owned(),
             10 => classes
                 .get(&result)
                 .map_or_else(|| "skip".to_owned(), |name| format!("exc:{name}")),
