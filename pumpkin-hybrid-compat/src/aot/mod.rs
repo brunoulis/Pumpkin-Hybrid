@@ -268,15 +268,7 @@ pub fn general_compile(jar: &Path, out: &Path, libraries: &[&Path]) -> Result<()
     fs::create_dir_all(out)?;
     let object = out.join("module.o");
     fs::write(&object, &compiled.object)?;
-    let status = Command::new("cc")
-        .args(["-shared", "-Wl,-z,defs", "-o"])
-        .arg(out.join("module.so"))
-        .arg(&object)
-        .arg("-lm")
-        .status()?;
-    if !status.success() {
-        return Err(format!("No se pudo enlazar el módulo AOT general ({status})").into());
-    }
+    general::link_module(&object, &out.join("module.so"))?;
     let manifest: String = compiled
         .exports
         .iter()

@@ -17,6 +17,8 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use std::collections::HashMap;
 
 pub(super) const STRING: &str = "java/lang/String";
+/// The longest `Double.toString`, `-2.2250738585072014E-308`, fits with room to spare.
+const DECIMAL_UNITS: i64 = 32;
 /// `StringIndexOutOfBoundsException`.
 pub(super) const STRING_INDEX: i64 = 8;
 const STRING_BYTES: i32 = 16;
@@ -70,6 +72,9 @@ pub(super) enum Piece {
     Char,
     Boolean,
     Str,
+    /// `Float.toString` and `Double.toString`, from the module's C routine.
+    Float,
+    Double,
 }
 
 impl Piece {
@@ -79,6 +84,8 @@ impl Piece {
             Self::Int | Self::Char | Self::Boolean => Some(Kind::Int),
             Self::Long => Some(Kind::Long),
             Self::Str => Some(Kind::Ref),
+            Self::Float => Some(Kind::Float),
+            Self::Double => Some(Kind::Double),
         }
     }
 }
@@ -89,7 +96,7 @@ fn utf16(text: &str) -> Vec<u16> {
 
 /// Concatenations of strings, integers, `char` and `boolean`: other arguments would need
 /// `toString` or the floating-point formatting.
-pub(super) fn concat_sites(parsed: &[ClassFile<'_>]) -> HashMap<(String, u16), Vec<Piece>> {
+pub(super) fn concat_sites(parsed: &[ClassFile<'_>]) -> HashMap<(String, u16, String), Vec<Piece>> {
     use cafebabe::attributes::AttributeData;
     let mut sites = HashMap::new();
     for class in parsed {
@@ -114,7 +121,11 @@ pub(super) fn concat_sites(parsed: &[ClassFile<'_>]) -> HashMap<(String, u16), V
                 let Opcode::Invokedynamic(call) = opcode else {
                     continue;
                 };
-                let at = (class.this_class.to_string(), call.attr_index);
+                let at = (
+                    class.this_class.to_string(),
+                    call.attr_index,
+                    call.name_and_type.descriptor.to_string(),
+                );
                 if sites.contains_key(&at) {
                     continue;
                 }
@@ -147,6 +158,8 @@ fn recipe(descriptor: &str, arguments: &[BootstrapArgument<'_>]) -> Option<Vec<P
         let (piece, length) = match first {
             'I' | 'S' | 'B' => (Piece::Int, 1),
             'J' => (Piece::Long, 1),
+            'F' => (Piece::Float, 1),
+            'D' => (Piece::Double, 1),
             'C' => (Piece::Char, 1),
             'Z' => (Piece::Boolean, 1),
             _ if rest.starts_with("Ljava/lang/String;") => (Piece::Str, 18),
@@ -209,6 +222,41 @@ pub(super) struct Helpers {
 }
 
 impl Emitter<'_> {
+    /// `Double.toString` or `Float.toString` of `value` into a scratch buffer of the arena:
+    /// the buffer and its length in units.
+    fn decimal(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        value: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<(Value, Value)> {
+        let is_float = b.func.dfg.value_type(value) == types::F32;
+        let mut signature = self.module.make_signature();
+        signature.params.push(AbiParam::new(if is_float {
+            types::F32
+        } else {
+            types::F64
+        }));
+        signature.params.push(AbiParam::new(types::I64));
+        signature.returns.push(AbiParam::new(types::I32));
+        let name = if is_float {
+            "pumpkin_java_float_to_string"
+        } else {
+            "pumpkin_java_double_to_string"
+        };
+        let routine = self
+            .module
+            .declare_function(name, Linkage::Import, &signature)?;
+        let routine = self.module.declare_func_in_func(routine, b.func);
+        let bytes = b.ins().iconst(types::I64, DECIMAL_UNITS * 2);
+        let scratch = super::allocate(b, arena, status, result, bytes);
+        let call = b.ins().call(routine, &[value, scratch]);
+        let length = b.inst_results(call)[0];
+        Ok((scratch, b.ins().uextend(types::I64, length)))
+    }
+
     pub(super) fn helper(
         &mut self,
         parameters: &[types::Type],
@@ -555,7 +603,8 @@ impl Emitter<'_> {
         let put_chars = self
             .module
             .declare_func_in_func(self.helpers().put_chars, b.func);
-        // Each piece as a value to write: a string object for texts, strings and booleans.
+        // Each piece as a value to write: a string object for texts, strings and booleans,
+        // and the units the C routine wrote for a float or a double.
         let mut parts = Vec::new();
         let mut total = b.ins().iconst(types::I64, 0);
         for piece in pieces {
@@ -588,9 +637,13 @@ impl Emitter<'_> {
                     let call = b.ins().call(digits, &[wide]);
                     (wide, b.inst_results(call)[0])
                 }
+                Piece::Float | Piece::Double => {
+                    let value = arguments.next().ok_or("argumento")?;
+                    self.decimal(b, value, status, arena, result)?
+                }
             };
             total = b.ins().iadd(total, length);
-            parts.push(part);
+            parts.push((part, length));
         }
         let units = b.ins().imul_imm_s(total, 2);
         let bytes = b.ins().iadd_imm_s(units, i64::from(ARRAY_HEADER));
@@ -606,7 +659,10 @@ impl Emitter<'_> {
         b.ins()
             .store(MemFlagsData::new(), array, string, OBJECT_HEADER);
         let mut at = b.ins().iadd_imm_s(array, i64::from(ARRAY_HEADER));
-        for (piece, part) in pieces.iter().zip(parts) {
+        let copy_units = self
+            .module
+            .declare_func_in_func(self.builders().copy_units, b.func);
+        for (piece, (part, length)) in pieces.iter().zip(parts) {
             at = match piece {
                 Piece::Text(_) | Piece::Str | Piece::Boolean => {
                     let chars = b
@@ -623,11 +679,44 @@ impl Emitter<'_> {
                     let call = b.ins().call(put_long, &[part, at]);
                     b.inst_results(call)[0]
                 }
+                Piece::Float | Piece::Double => {
+                    let call = b.ins().call(copy_units, &[part, at, length]);
+                    b.inst_results(call)[0]
+                }
             };
         }
         stack.push(string);
         Ok(())
     }
+}
+
+/// `String.valueOf` and the `toString` of the boxes, as a concatenation of one piece.
+pub(super) fn static_call(member: &MemberRef<'_>) -> Option<Piece> {
+    let descriptor = member.name_and_type.descriptor.as_ref();
+    let argument = descriptor
+        .strip_prefix('(')?
+        .strip_suffix(")Ljava/lang/String;")?;
+    let piece = match argument {
+        "I" => Piece::Int,
+        "J" => Piece::Long,
+        "C" => Piece::Char,
+        "Z" => Piece::Boolean,
+        "F" => Piece::Float,
+        "D" => Piece::Double,
+        _ => return None,
+    };
+    let owner = match piece {
+        Piece::Int => "java/lang/Integer",
+        Piece::Long => "java/lang/Long",
+        Piece::Char => "java/lang/Character",
+        Piece::Boolean => "java/lang/Boolean",
+        Piece::Float => "java/lang/Float",
+        _ => "java/lang/Double",
+    };
+    let name = member.name_and_type.name.as_ref();
+    let class = member.class_name.as_ref();
+    ((class == STRING && name == "valueOf") || (class == owner && name == "toString"))
+        .then_some(piece)
 }
 
 fn string_length(b: &mut FunctionBuilder<'_>, string: Value) -> Value {
@@ -668,6 +757,8 @@ pub(super) enum BuilderCall {
     AppendLong,
     AppendChar,
     AppendBoolean,
+    AppendFloat,
+    AppendDouble,
     ToString,
     Length,
     CharAt,
@@ -682,6 +773,8 @@ impl BuilderCall {
             Self::InitString => (&[Kind::Ref], Kind::Void),
             Self::AppendString => (&[Kind::Ref], Kind::Ref),
             Self::AppendInt | Self::AppendChar | Self::AppendBoolean => (&[Kind::Int], Kind::Ref),
+            Self::AppendFloat => (&[Kind::Float], Kind::Ref),
+            Self::AppendDouble => (&[Kind::Double], Kind::Ref),
             Self::AppendLong => (&[Kind::Long], Kind::Ref),
             Self::ToString => (&[], Kind::Ref),
             Self::Length => (&[], Kind::Int),
@@ -707,6 +800,8 @@ pub(super) fn builder_call(member: &MemberRef<'_>, special: bool) -> Option<Buil
         ("append", "(J)Ljava/lang/StringBuilder;") => BuilderCall::AppendLong,
         ("append", "(C)Ljava/lang/StringBuilder;") => BuilderCall::AppendChar,
         ("append", "(Z)Ljava/lang/StringBuilder;") => BuilderCall::AppendBoolean,
+        ("append", "(F)Ljava/lang/StringBuilder;") => BuilderCall::AppendFloat,
+        ("append", "(D)Ljava/lang/StringBuilder;") => BuilderCall::AppendDouble,
         ("toString", "()Ljava/lang/String;") => BuilderCall::ToString,
         ("length", "()I") => BuilderCall::Length,
         ("charAt", "(I)C") => BuilderCall::CharAt,
@@ -926,6 +1021,16 @@ impl Emitter<'_> {
                     .module
                     .declare_func_in_func(self.helpers().put_long, b.func);
                 b.ins().call(put_long, &[wide, at]);
+                stack.push(this);
+            }
+            BuilderCall::AppendFloat | BuilderCall::AppendDouble => {
+                let value = argument.ok_or("valor")?;
+                let (scratch, length) = self.decimal(b, value, status, arena, result)?;
+                let at = self.room(b, this, length, status, arena, result);
+                let copy = self
+                    .module
+                    .declare_func_in_func(self.builders().copy_units, b.func);
+                b.ins().call(copy, &[scratch, at, length]);
                 stack.push(this);
             }
             BuilderCall::AppendChar => {

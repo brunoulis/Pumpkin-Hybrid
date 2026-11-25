@@ -118,7 +118,7 @@ Resultados de una ejecución:
 
 | JAR | Compilados | Ejecutados por la JVM | Iguales |
 | --- | --- | --- | --- |
-| Minecraft server 26.3 | 387 | 343 (16 425 casos) | 343 |
+| Minecraft server 26.3 | 388 | 344 (16 473 casos) | 344 |
 | CommandWhitelist 2.13.1 | 9 | 9 | 9 |
 | Chunky 1.5.66 | 5 | 5 | 5 |
 | Create 6.0.10 | 7 | 1 | 1 |
@@ -248,7 +248,13 @@ Las funciones trascendentes quedan fuera. Se probaron con la libm de C: `asin`, 
 
 #### Cadenas
 
-`java.lang.String` es un objeto con un identificador de clase reservado y un campo que apunta a un `char[]` de unidades UTF-16. Cada literal distinto es un dato del módulo, objeto y array juntos, así que dos literales iguales son la misma referencia, como con el *interning* de Java. Se compilan `length`, `isEmpty`, `charAt` (con `StringIndexOutOfBoundsException`, estado 8), `hashCode` y `equals`, con la semántica de la JDK. La concatenación con `+` (`StringConcatFactory.makeConcatWithConstants`) admite cadenas, `null` incluido, enteros, `long`, `char` y `boolean`, con constantes de la receta. Calcula primero la longitud y escribe un único `char[]` en el área de la llamada. Un `switch` sobre cadenas funciona sin más, porque javac lo traduce a `hashCode`, `lookupswitch` y `equals`. Quedan fuera los decimales (`Float.toString` y `Double.toString`), `toString` de otros objetos y el resto de métodos de `String`.
+`java.lang.String` es un objeto con un identificador de clase reservado y un campo que apunta a un `char[]` de unidades UTF-16. Cada literal distinto es un dato del módulo, objeto y array juntos, así que dos literales iguales son la misma referencia, como con el *interning* de Java. Se compilan `length`, `isEmpty`, `charAt` (con `StringIndexOutOfBoundsException`, estado 8), `hashCode` y `equals`, con la semántica de la JDK. La concatenación con `+` (`StringConcatFactory.makeConcatWithConstants`) admite cadenas, `null` incluido, enteros, `long`, `char` y `boolean`, con constantes de la receta. Calcula primero la longitud y escribe un único `char[]` en el área de la llamada. Un `switch` sobre cadenas funciona sin más, porque javac lo traduce a `hashCode`, `lookupswitch` y `equals`. Los decimales siguen a `Double.toString` y `Float.toString` de la JDK 19 y posteriores. Se escribe el decimal más corto que vuelve a dar el valor, el más cercano entre ellos y, si basta un dígito, el más cercano de uno o dos dígitos (`Double.MIN_VALUE` es `4.9E-324`). Entre 10⁻³ y 10⁷ va en notación normal y, fuera, como `d.dddE±n`, con `NaN`, `Infinity` y `-0.0`. Lo hace una rutina en C, `src/aot/general_runtime.c`, que `link_module` compila dentro de cada módulo. Prueba 1, 2, … dígitos con `printf("%.*e")`, que redondea correctamente, y con los dos vecinos de cada candidato, porque junto a una potencia de dos el intervalo de redondeo es asimétrico. Se queda con el primero que `strtod` (o `strtof`) devuelve igual.
+
+`benchmarks/general_aot/dtoa` compara la rutina con la JVM en 196 319 valores: patrones de bits aleatorios, todas las potencias de dos con sus vecinos, los bordes de la notación y los casos especiales. No hay diferencias en `double` ni en `float`. La primera versión, sin los vecinos, fallaba en 55 potencias de dos.
+
+Los decimales entran en la concatenación, en `StringBuilder.append(float)` y `append(double)` y en `String.valueOf`. También en `Integer.toString`, `Long.toString`, `Float.toString`, `Double.toString`, `Boolean.toString` y `Character.toString`, que se compilan como una concatenación de una pieza. Quedan fuera `toString` de otros objetos y el resto de métodos de `String`.
+
+Los sitios de concatenación y de lambdas se identifican por clase, índice de *bootstrap* y descriptor, porque javac comparte una entrada de *bootstrap* entre concatenaciones con la misma receta y distintos tipos. Al admitir decimales, `ContextIntProvider.longToIntSafe` dejó de compilar: su sitio con `long` comparte entrada con el de `float` de `floatToIntSafe`. Ahora compilan los dos. `Decimals.java` prueba concatenaciones, `append` y conversiones con los valores especiales. Los 99 métodos del fixture coinciden con la JVM en 4 708 casos, y Minecraft pasa a 344 iguales en 16 473 casos.
 
 `StringBuilder` es un objeto con su `char[]` y su cuenta, y crece como en la JDK, hasta `max(necesario, 2 × capacidad + 2)`, copiando en el área de la llamada. Admite:
 

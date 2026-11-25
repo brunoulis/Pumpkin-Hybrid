@@ -264,11 +264,13 @@ struct Plain {
     /// Every interface of each class, through superclasses and superinterfaces.
     implements: HashMap<String, BTreeSet<String>>,
     /// `LambdaMetafactory` call sites by class and bootstrap index.
-    lambdas: HashMap<(String, u16), Lambda>,
+    lambdas: HashMap<(String, u16, String), Lambda>,
     /// The JAR's interfaces whose default and private methods compile.
     defaults: BTreeSet<String>,
     /// `StringConcatFactory` call sites by class and bootstrap index.
-    concats: HashMap<(String, u16), Vec<strings::Piece>>,
+    /// Keyed by class, bootstrap index and descriptor: javac shares one bootstrap entry
+    /// between concatenations of the same recipe and different argument types.
+    concats: HashMap<(String, u16, String), Vec<strings::Piece>>,
 }
 
 /// A lambda or method reference: a synthetic plain class whose fields hold the captured values
@@ -367,7 +369,7 @@ impl Plain {
 
 /// A `LambdaMetafactory.metafactory` call site before its types are checked.
 struct Site {
-    at: (String, u16),
+    at: (String, u16, String),
     interface: String,
     /// The `invokedynamic` descriptor: captured values to the interface.
     captured: String,
@@ -398,7 +400,7 @@ impl Site {
         if values != target_parameters || (result != target_result && result != Kind::Void) {
             return None;
         }
-        let class = format!("{}$$Lambda${}", self.at.0, self.at.1);
+        let class = format!("{}$$Lambda${}${}", self.at.0, self.at.1, self.at.2);
         Some(Lambda {
             method: (class.clone(), self.method.0.clone(), self.method.1.clone()),
             class,
@@ -437,7 +439,11 @@ fn lambda_sites(parsed: &[ClassFile<'_>]) -> Vec<Site> {
                 let Opcode::Invokedynamic(call) = opcode else {
                     continue;
                 };
-                let at = (class.this_class.to_string(), call.attr_index);
+                let at = (
+                    class.this_class.to_string(),
+                    call.attr_index,
+                    call.name_and_type.descriptor.to_string(),
+                );
                 let Some(entry) = entries.get(usize::from(call.attr_index)) else {
                     continue;
                 };
@@ -1350,6 +1356,8 @@ fn step(
             } else if let Some(call) = boxes::box_call(member, false) {
                 let (parameters, returned) = call.signature();
                 (parameters.to_vec(), returned)
+            } else if let Some(piece) = strings::static_call(member) {
+                (piece.kind().into_iter().collect(), Ref)
             } else if member.class_name == class
                 || callable.contains(member.class_name.as_ref())
                 || context
@@ -1569,12 +1577,17 @@ fn step(
         Opcode::Astore(_) => pop(stack, Ref)?,
         Opcode::Athrow => pop(stack, Ref)?,
         Opcode::Invokedynamic(call)
-            if context
-                .plain
-                .concats
-                .contains_key(&(class.to_owned(), call.attr_index)) =>
+            if context.plain.concats.contains_key(&(
+                class.to_owned(),
+                call.attr_index,
+                call.name_and_type.descriptor.to_string(),
+            )) =>
         {
-            let pieces = &context.plain.concats[&(class.to_owned(), call.attr_index)];
+            let pieces = &context.plain.concats[&(
+                class.to_owned(),
+                call.attr_index,
+                call.name_and_type.descriptor.to_string(),
+            )];
             for kind in pieces.iter().rev().filter_map(strings::Piece::kind) {
                 pop(stack, kind)?;
             }
@@ -1584,7 +1597,11 @@ fn step(
             let lambda = context
                 .plain
                 .lambdas
-                .get(&(class.to_owned(), call.attr_index))
+                .get(&(
+                    class.to_owned(),
+                    call.attr_index,
+                    call.name_and_type.descriptor.to_string(),
+                ))
                 .ok_or_else(|| opcode_name(opcode))?;
             for &kind in lambda.captured.iter().rev() {
                 pop(stack, kind)?;
@@ -1961,6 +1978,7 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                 if math_call(member).is_none()
                     && library::library_call(member).is_none()
                     && boxes::box_call(member, false).is_none()
+                    && strings::static_call(member).is_none()
                     && !is_object_init(member) =>
             {
                 vec![member_key(member)]
@@ -2430,7 +2448,8 @@ impl Emitter<'_> {
                 Opcode::Invokestatic(member)
                     if math_call(member).is_none()
                         && library::library_call(member).is_none()
-                        && boxes::box_call(member, false).is_none() =>
+                        && boxes::box_call(member, false).is_none()
+                        && strings::static_call(member).is_none() =>
                 {
                     member.class_name.to_string()
                 }
@@ -2890,15 +2909,25 @@ impl Emitter<'_> {
                     stack.push(object);
                 }
                 Opcode::Invokedynamic(call)
-                    if plain
-                        .concats
-                        .contains_key(&(candidate.class.clone(), call.attr_index)) =>
+                    if plain.concats.contains_key(&(
+                        candidate.class.clone(),
+                        call.attr_index,
+                        call.name_and_type.descriptor.to_string(),
+                    )) =>
                 {
-                    let pieces = &plain.concats[&(candidate.class.clone(), call.attr_index)];
+                    let pieces = &plain.concats[&(
+                        candidate.class.clone(),
+                        call.attr_index,
+                        call.name_and_type.descriptor.to_string(),
+                    )];
                     self.concat(&mut b, pieces, &mut stack, status, arena, candidate.result)?;
                 }
                 Opcode::Invokedynamic(call) => {
-                    let lambda = &plain.lambdas[&(candidate.class.clone(), call.attr_index)];
+                    let lambda = &plain.lambdas[&(
+                        candidate.class.clone(),
+                        call.attr_index,
+                        call.name_and_type.descriptor.to_string(),
+                    )];
                     let layout = &plain.classes[&lambda.class];
                     let size = b.ins().iconst(types::I64, i64::from(layout.size));
                     let object = allocate(&mut b, arena, status, candidate.result, size);
@@ -3342,6 +3371,15 @@ impl Emitter<'_> {
                         stack.push(value);
                     } else if let Some(call) = boxes::box_call(member, false) {
                         self.box_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                    } else if let Some(piece) = strings::static_call(member) {
+                        self.concat(
+                            &mut b,
+                            &[piece],
+                            &mut stack,
+                            status,
+                            arena,
+                            candidate.result,
+                        )?;
                     } else if let Some(call) = library::library_call(member) {
                         let (parameters, _) = call.signature();
                         let arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
@@ -3617,6 +3655,26 @@ impl Emitter<'_> {
         self.module.define_function(id, &mut context)?;
         Ok(())
     }
+}
+
+/// The C routines the generated code imports, compiled into every general module.
+const RUNTIME: &str = include_str!("general_runtime.c");
+
+/// Links a general module's object, with the runtime routines, into a shared library.
+pub fn link_module(object: &std::path::Path, library: &std::path::Path) -> Result<()> {
+    let runtime = object.with_file_name("runtime.c");
+    std::fs::write(&runtime, RUNTIME)?;
+    let status = std::process::Command::new("cc")
+        .args(["-shared", "-fPIC", "-O2", "-Wl,-z,defs", "-o"])
+        .arg(library)
+        .arg(object)
+        .arg(&runtime)
+        .arg("-lm")
+        .status()?;
+    if !status.success() {
+        return Err(format!("No se pudo enlazar el módulo AOT general ({status})").into());
+    }
+    Ok(())
 }
 
 /// Compiles every eligible static primitive method of the classes in a JAR into one object.
@@ -3913,14 +3971,7 @@ mod tests {
         let object_path = directory.join("module.o");
         let library = directory.join("module.so");
         std::fs::write(&object_path, object).unwrap();
-        let status = std::process::Command::new("cc")
-            .args(["-shared", "-Wl,-z,defs", "-o"])
-            .arg(&library)
-            .arg(&object_path)
-            .arg("-lm")
-            .status()
-            .unwrap();
-        assert!(status.success());
+        super::link_module(&object_path, &library).unwrap();
         // SAFETY: the module was just linked from this compiler's output.
         unsafe { libloading::Library::new(&library) }.unwrap()
     }
@@ -4048,6 +4099,11 @@ mod tests {
             14,
             "ConcurrentModificationException"
         );
+        // `"d=" + 0.0 + " f=" + -0.0f + ...`, hashed as the JVM printed it.
+        assert_eq!(
+            call("joined", &[0, 0x8000_0000]),
+            (0, i64::from(0xfee0_9853_u32 as i32))
+        );
     }
 
     #[test]
@@ -4098,14 +4154,7 @@ mod tests {
         let object = directory.path().join("module.o");
         let library = directory.path().join("module.so");
         std::fs::write(&object, &compiled.object).unwrap();
-        let status = std::process::Command::new("cc")
-            .args(["-shared", "-Wl,-z,defs", "-o"])
-            .arg(&library)
-            .arg(&object)
-            .arg("-lm")
-            .status()
-            .unwrap();
-        assert!(status.success());
+        super::link_module(&object, &library).unwrap();
         // SAFETY: the module was just linked from this compiler's output.
         let module = unsafe { libloading::Library::new(&library) }.unwrap();
         let call = |name: &str, descriptor: &str, args: &[i64]| {
