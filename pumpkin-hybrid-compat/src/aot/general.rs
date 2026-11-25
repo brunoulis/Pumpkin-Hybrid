@@ -721,9 +721,10 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
                     .filter(|field| !field.access_flags.contains(FieldAccessFlags::STATIC))
                     .all(|field| match &field.descriptor.field_type {
                         // Strings are immutable, so a field may keep one.
-                        // shortcut: any other type would make every class of Minecraft plain
-                        // (23 000) and its compilation take over ten minutes; widen it with a
-                        // cheaper reachability.
+                        // shortcut: any other type would make 23 000 classes of Minecraft plain;
+                        // the `<clinit>` chains of what its entry points touch then reach 33 000
+                        // methods and the compilation takes over ten minutes. Widen it when
+                        // generation is cheaper.
                         FieldType::Object(other) => {
                             current.contains(&other.to_string())
                                 || other.to_string() == strings::STRING
@@ -2591,7 +2592,10 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain) -> bool {
 
 /// The candidates an entry point can reach, so only those are typed and compiled: calls,
 /// lambdas and their targets, the `<clinit>` chain of each class used, and the `equals`,
-/// `hashCode`, `toString` and `compareTo` overrides the collections and helpers may call.
+/// `hashCode`, `toString` and `compareTo` overrides the collections and helpers may call. An
+/// instance method only runs on an object, and entry points take no objects but strings and
+/// the server's, so an edge to one waits until some class that inherits it is instantiated
+/// (rapid type analysis).
 fn reachable<'a, 'bytes>(
     candidates: Vec<Candidate<'a, 'bytes>>,
     plain: &Plain,
@@ -2609,19 +2613,6 @@ fn reachable<'a, 'bytes>(
         objects::TO_STRING,
         ("compareTo", "(Ljava/lang/Object;)I"),
     ];
-    let mut work: Vec<Key> = candidates
-        .iter()
-        .filter(|candidate| {
-            exported.is_none_or(|own| own.contains(&candidate.class))
-                && entry_point(candidate, plain)
-                || helpers.contains(&(
-                    candidate.method.name.as_ref(),
-                    candidate.method.descriptor.to_string().as_str(),
-                ))
-        })
-        .map(key)
-        .collect();
-    let mut seen: BTreeSet<Key> = work.iter().cloned().collect();
     let initializers = |class: &str| {
         let mut chain = Vec::new();
         let mut current = Some(class.to_owned());
@@ -2631,6 +2622,59 @@ fn reachable<'a, 'bytes>(
         }
         chain
     };
+    let instance = |edge: &Key| {
+        by_key.get(edge).is_some_and(|&at| {
+            let method = candidates[at].method;
+            !method.access_flags.contains(MethodAccessFlags::STATIC) && method.name != "<init>"
+        })
+    };
+    let mut seen: BTreeSet<Key> = BTreeSet::new();
+    let mut work: Vec<Key> = Vec::new();
+    // Classes and interfaces some instantiated class is an instance of, and the edges that
+    // wait for one.
+    let mut live: BTreeSet<String> = BTreeSet::new();
+    let mut pending: HashMap<String, Vec<Key>> = HashMap::new();
+    let reach = |edge: Key,
+                 live: &BTreeSet<String>,
+                 pending: &mut HashMap<String, Vec<Key>>,
+                 seen: &mut BTreeSet<Key>,
+                 work: &mut Vec<Key>| {
+        if seen.contains(&edge) {
+            return;
+        }
+        if instance(&edge) && !live.contains(&edge.0) {
+            pending.entry(edge.0.clone()).or_default().push(edge);
+        } else {
+            seen.insert(edge.clone());
+            work.push(edge);
+        }
+    };
+    let instantiate = |class: &str,
+                       live: &mut BTreeSet<String>,
+                       pending: &mut HashMap<String, Vec<Key>>,
+                       released: &mut Vec<Key>| {
+        let owners = plain
+            .chain(class)
+            .map(ToOwned::to_owned)
+            .chain(plain.implements.get(class).into_iter().flatten().cloned())
+            .collect::<Vec<_>>();
+        for owner in owners {
+            if live.insert(owner.clone()) {
+                released.extend(pending.remove(&owner).unwrap_or_default());
+            }
+        }
+    };
+    for candidate in &candidates {
+        let root = exported.is_none_or(|own| own.contains(&candidate.class))
+            && entry_point(candidate, plain)
+            || helpers.contains(&(
+                candidate.method.name.as_ref(),
+                candidate.method.descriptor.to_string().as_str(),
+            ));
+        if root {
+            reach(key(candidate), &live, &mut pending, &mut seen, &mut work);
+        }
+    }
     while let Some(next) = work.pop() {
         let Some(&at) = by_key.get(&next) else {
             continue;
@@ -2638,9 +2682,13 @@ fn reachable<'a, 'bytes>(
         let candidate = &candidates[at];
         let mut edges: Vec<Key> = calls(candidate, plain).into_iter().collect();
         edges.extend(initializers(&candidate.class));
+        let mut made: Vec<String> = Vec::new();
         for (_, opcode) in candidate.code {
             match opcode {
-                Opcode::New(name) => edges.extend(initializers(name)),
+                Opcode::New(name) => {
+                    edges.extend(initializers(name));
+                    made.push(name.to_string());
+                }
                 Opcode::Getstatic(member)
                 | Opcode::Putstatic(member)
                 | Opcode::Invokestatic(member) => {
@@ -2654,18 +2702,22 @@ fn reachable<'a, 'bytes>(
                     )) {
                         edges.push(lambda.method.clone());
                         edges.push(lambda.target.clone());
-                        if lambda.construct.is_some() {
-                            edges.extend(initializers(&lambda.target.0));
+                        made.push(lambda.class.clone());
+                        if let Some(class) = &lambda.construct {
+                            edges.extend(initializers(class));
+                            made.push(class.clone());
                         }
                     }
                 }
                 _ => {}
             }
         }
-        for edge in edges {
-            if seen.insert(edge.clone()) {
-                work.push(edge);
-            }
+        let mut released = Vec::new();
+        for class in made {
+            instantiate(&class, &mut live, &mut pending, &mut released);
+        }
+        for edge in edges.into_iter().chain(released) {
+            reach(edge, &live, &mut pending, &mut seen, &mut work);
         }
     }
     candidates

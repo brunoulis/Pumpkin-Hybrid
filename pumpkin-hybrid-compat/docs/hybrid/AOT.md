@@ -398,7 +398,9 @@ En Minecraft se exportan 926 métodos y coinciden con la JVM los 542 que esta ej
 
 El despacho a través de una interfaz recorría todas las clases concretas en cada llamada, y `overrides` todos los métodos del programa en cada llamada a través de `Object`. Ahora los dos usan índices que se calculan una vez: las clases concretas que implementan cada interfaz, lambdas incluidas, y los métodos de instancia por nombre y descriptor. La compilación de Minecraft bajó de cinco minutos a 70 segundos (*release*) con los mismos 926 métodos exportados, y la verificación completa a menos de siete minutos.
 
-Aceptar campos de cualquier tipo en las clases simples haría simples 23 270 clases de Minecraft. Habría 75 000 candidatos, de los que 47 000 serían alcanzables, y la compilación no terminó en diez minutos, así que sigue fuera.
+La alcanzabilidad usa además análisis rápido de tipos. Un método de instancia solo se ejecuta sobre un objeto, y los puntos de entrada solo reciben cadenas y objetos del servidor. Por eso una arista hacia uno espera a que se instancie, con un `new` o una lambda, alguna clase que lo herede. Así, los `equals`, `hashCode` y `toString` de las clases que nunca se crean no se compilan.
+
+Aceptar campos de cualquier tipo en las clases simples haría simples 23 270 clases de Minecraft y daría 75 000 candidatos. Sin análisis de tipos son alcanzables 47 000 y con él 33 500, porque los `<clinit>` de las clases que tocan los puntos de entrada llegan a gran parte del juego. La compilación sigue sin terminar en diez minutos, así que esa regla sigue fuera.
 
 ## Rutinas de Math de HotSpot
 
