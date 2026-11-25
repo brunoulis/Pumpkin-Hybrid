@@ -127,6 +127,7 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         (_, "expm1", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_expm1"),
         (_, "log1p", "(D)D") if math => C::Fdlibm("pumpkin_fdlibm_log1p"),
         ("java/lang/StrictMath", "exp", "(D)D") => C::Fdlibm("pumpkin_fdlibm_exp"),
+        ("java/lang/StrictMath", "log", "(D)D") => C::Fdlibm("pumpkin_fdlibm_log"),
         (_, "hypot", "(DD)D") if math => C::Fdlibm2("pumpkin_fdlibm_hypot"),
         (_, "atan2", "(DD)D") if math => C::Fdlibm2("pumpkin_fdlibm_atan2"),
         ("java/lang/Double", "isNaN", "(D)Z") => C::IsNanDouble,
@@ -468,5 +469,99 @@ impl Emitter<'_> {
                 b.inst_results(call)[0]
             }
         })
+    }
+}
+
+/// `java.util.Random`, whose generator its specification fixes: `[id, seed, nextNextGaussian,
+/// haveNextNextGaussian]`, run by the runtime's `pumpkin_random_op`.
+pub(super) const RANDOM: &str = "java/util/Random";
+pub(super) const RANDOM_BYTES: i32 = 32;
+
+/// A `Random` method: the runtime's operation, its arguments and its result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct RandomCall {
+    op: i64,
+    pub(super) parameters: &'static [Kind],
+    pub(super) result: Kind,
+}
+
+pub(super) fn random_call(member: &MemberRef<'_>) -> Option<RandomCall> {
+    use Kind::{Double, Float, Int, Long, Void};
+    if member.class_name != RANDOM {
+        return None;
+    }
+    let (op, parameters, result): (i64, &'static [Kind], Kind) = match (
+        member.name_and_type.name.as_ref(),
+        member.name_and_type.descriptor.as_ref(),
+    ) {
+        ("<init>" | "setSeed", "(J)V") => (0, &[Long], Void),
+        ("<init>", "()V") => (1, &[], Void),
+        ("nextInt", "()I") => (2, &[], Int),
+        ("nextInt", "(I)I") => (3, &[Int], Int),
+        ("nextInt", "(II)I") => (4, &[Int, Int], Int),
+        ("nextLong", "()J") => (5, &[], Long),
+        ("nextDouble", "()D") => (6, &[], Double),
+        ("nextFloat", "()F") => (7, &[], Float),
+        ("nextBoolean", "()Z") => (8, &[], Int),
+        ("nextGaussian", "()D") => (9, &[], Double),
+        _ => return None,
+    };
+    Some(RandomCall {
+        op,
+        parameters,
+        result,
+    })
+}
+
+impl Emitter<'_> {
+    pub(super) fn random_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: RandomCall,
+        stack: &mut Vec<Value>,
+        status: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let arguments = stack.split_off(stack.len() - call.parameters.len());
+        let this = stack.pop().ok_or("pila vacía")?;
+        super::null_check(b, status, result, this);
+        let mut signature = self.module.make_signature();
+        signature
+            .params
+            .extend((0..5).map(|_| cranelift_codegen::ir::AbiParam::new(types::I64)));
+        signature
+            .returns
+            .push(cranelift_codegen::ir::AbiParam::new(types::I64));
+        let routine =
+            self.module
+                .declare_function("pumpkin_random_op", Linkage::Import, &signature)?;
+        let routine = self.module.declare_func_in_func(routine, b.func);
+        let mut words = vec![b.ins().iconst(types::I64, call.op), this];
+        for (&kind, &value) in call.parameters.iter().zip(&arguments) {
+            words.push(if kind == Kind::Int {
+                b.ins().sextend(types::I64, value)
+            } else {
+                value
+            });
+        }
+        while words.len() < 4 {
+            words.push(b.ins().iconst(types::I64, 0));
+        }
+        words.push(status);
+        let found = b.ins().call(routine, &words);
+        let word = b.inst_results(found)[0];
+        super::propagate(b, status, result);
+        let flags = MemFlagsData::new;
+        match call.result {
+            Kind::Void => {}
+            Kind::Int => stack.push(b.ins().ireduce(types::I32, word)),
+            Kind::Long | Kind::Ref => stack.push(word),
+            Kind::Double => stack.push(b.ins().bitcast(types::F64, flags(), word)),
+            Kind::Float => {
+                let bits = b.ins().ireduce(types::I32, word);
+                stack.push(b.ins().bitcast(types::F32, flags(), bits));
+            }
+        }
+        Ok(())
     }
 }

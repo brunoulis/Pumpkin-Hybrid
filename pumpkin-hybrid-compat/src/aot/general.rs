@@ -961,6 +961,22 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             plain.supers.insert(name, "java/lang/Number".to_owned());
         }
     }
+    // `java.util.Random`: primitive fields only, so a static field may keep one.
+    plain
+        .ids
+        .insert(library::RANDOM.to_owned(), plain.ids.len() as i64 + 1);
+    plain.classes.insert(
+        library::RANDOM.to_owned(),
+        Layout {
+            size: library::RANDOM_BYTES,
+            fields: HashMap::new(),
+        },
+    );
+    plain.concrete.insert(library::RANDOM.to_owned());
+    plain.implements.insert(
+        library::RANDOM.to_owned(),
+        BTreeSet::from(["java/util/random/RandomGenerator".to_owned()]),
+    );
     // Layouts, superclasses first: inherited fields keep their offsets after the header.
     let mut done: BTreeSet<String> = BTreeSet::new();
     // The JDK exceptions: `detailMessage` and `cause` before a subclass's own fields.
@@ -1677,6 +1693,18 @@ fn step(
             stack.push(returned);
         }
         Opcode::Getstatic(member) if boxes::constant(member).is_some() => stack.push(Ref),
+        Opcode::Invokevirtual(member) | Opcode::Invokespecial(member)
+            if library::random_call(member).is_some() =>
+        {
+            let call = library::random_call(member).expect("llamada");
+            for &kind in call.parameters.iter().rev() {
+                pop(stack, kind)?;
+            }
+            pop(stack, Ref)?;
+            if call.result != Kind::Void {
+                stack.push(call.result);
+            }
+        }
         Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
             let call = strings::string_call(member).expect("llamada");
             let (arguments, returned) = call.signature();
@@ -3582,6 +3610,12 @@ impl Emitter<'_> {
                 Opcode::Getstatic(member) if boxes::constant(member).is_some() => {
                     let value = boxes::constant(member).expect("constante");
                     stack.push(self.boolean_box(&mut b, value)?);
+                }
+                Opcode::Invokevirtual(member) | Opcode::Invokespecial(member)
+                    if library::random_call(member).is_some() =>
+                {
+                    let call = library::random_call(member).expect("llamada");
+                    self.random_call(&mut b, call, &mut stack, status, candidate.result)?;
                 }
                 Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
                     let call = strings::string_call(member).expect("llamada");

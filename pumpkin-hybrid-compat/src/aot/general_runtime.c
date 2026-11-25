@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int put(uint16_t *out, int at, const char *text) {
     for (; *text; text++) out[at++] = (uint16_t)*text;
@@ -680,6 +681,58 @@ double pumpkin_fdlibm_atan2(double y, double x) {
     }
 }
 
+double pumpkin_fdlibm_log(double x) {
+    static const double ln2_hi = 0x1.62e42feep-1, ln2_lo = 0x1.a39ef35793c76p-33;
+    static const double Lg1 = 0x1.5555555555593p-1, Lg2 = 0x1.999999997fa04p-2,
+                        Lg3 = 0x1.2492494229359p-2, Lg4 = 0x1.c71c51d8e78afp-3,
+                        Lg5 = 0x1.7466496cb03dep-3, Lg6 = 0x1.39a09d078c69fp-3,
+                        Lg7 = 0x1.2f112df3e5244p-3, TWO54 = 0x1.0p54;
+    double hfsq, f, s, z, R, w, t1, t2, dk;
+    int32_t k = 0, hx = hi_of(x), i, j, lx = lo_of(x);
+    if (hx < 0x00100000) {
+        if (((hx & 0x7fffffff) | lx) == 0) return -TWO54 / 0.0;
+        if (hx < 0) return (x - x) / 0.0;
+        k -= 54;
+        x *= TWO54;
+        hx = hi_of(x);
+    }
+    if (hx >= 0x7ff00000) return x + x;
+    k += (hx >> 20) - 1023;
+    hx &= 0x000fffff;
+    i = (hx + 0x95f64) & 0x100000;
+    x = with_high(x, hx | (i ^ 0x3ff00000));
+    k += (i >> 20);
+    f = x - 1.0;
+    if ((0x000fffff & (2 + hx)) < 3) {
+        if (f == 0.0) {
+            if (k == 0) return 0.0;
+            dk = (double)k;
+            return dk * ln2_hi + dk * ln2_lo;
+        }
+        R = f * f * (0.5 - 0.33333333333333333 * f);
+        if (k == 0) return f - R;
+        dk = (double)k;
+        return dk * ln2_hi - ((R - dk * ln2_lo) - f);
+    }
+    s = f / (2.0 + f);
+    dk = (double)k;
+    z = s * s;
+    i = hx - 0x6147a;
+    w = z * z;
+    j = 0x6b851 - hx;
+    t1 = w * (Lg2 + w * (Lg4 + w * Lg6));
+    t2 = z * (Lg1 + w * (Lg3 + w * (Lg5 + w * Lg7)));
+    i |= j;
+    R = t2 + t1;
+    if (i > 0) {
+        hfsq = 0.5 * f * f;
+        if (k == 0) return f - (hfsq - s * (hfsq + R));
+        return dk * ln2_hi - ((hfsq - (s * (hfsq + R) + dk * ln2_lo)) - f);
+    }
+    if (k == 0) return f - s * (f - R);
+    return dk * ln2_hi - ((s * (f - R) - dk * ln2_lo) - f);
+}
+
 /* java.util.TreeMap: the red-black tree of the JDK (Cormen, Leiserson and Rivest), with the
  * map's layout [id, root, size, modCount, comparator, head, tail, mark, load] and the hash
  * map's nodes [id, color, key, value, left, right, parent]. `compare` is the module's
@@ -1262,6 +1315,111 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
         int64_t array = new_chars(n, status, arena, tag);
         if (array && n) memcpy((void *)(intptr_t)(array + 8), u, (size_t)n * 2);
         return array;
+    }
+    }
+    set_status(status, STATUS_UNSUPPORTED);
+    return 0;
+}
+
+/* java.util.Random: [id, seed, nextNextGaussian bits, haveNextNextGaussian], the 48-bit
+ * linear congruential generator its specification fixes. Doubles and floats come back as
+ * their bits. `op` picks the method; a negative bound is IllegalArgumentException (9). */
+
+static const int64_t MULTIPLIER = 0x5DEECE66DLL, ADDEND = 0xBLL, MASK = (1LL << 48) - 1;
+static int64_t uniquifier = 8682522807148012LL;
+
+static int32_t next_bits(int64_t *r, int bits) {
+    r[1] = (int64_t)(((uint64_t)r[1] * (uint64_t)MULTIPLIER + (uint64_t)ADDEND) & (uint64_t)MASK);
+    return (int32_t)((uint64_t)r[1] >> (48 - bits));
+}
+
+static double next_double(int64_t *r) {
+    int64_t high = (int64_t)next_bits(r, 26);
+    return (double)((high << 27) + next_bits(r, 27)) * 0x1.0p-53;
+}
+
+static int64_t double_bits(double d) {
+    int64_t bits;
+    memcpy(&bits, &d, 8);
+    return bits;
+}
+
+int64_t pumpkin_random_op(int64_t op, int64_t self, int64_t a, int64_t b, int64_t status) {
+    int64_t *r = ptr(self);
+    switch (op) {
+    case 0: /* Random(long), setSeed(long) */
+        r[1] = (a ^ MULTIPLIER) & MASK;
+        r[3] = 0;
+        return 0;
+    case 1: { /* Random(): seedUniquifier() ^ System.nanoTime() */
+        uniquifier = (int64_t)((uint64_t)uniquifier * 1181783497276652981ULL);
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t nanos = (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec;
+        r[1] = ((uniquifier ^ nanos) ^ MULTIPLIER) & MASK;
+        r[3] = 0;
+        return 0;
+    }
+    case 2: return next_bits(r, 32); /* nextInt() */
+    case 3: { /* nextInt(int bound) */
+        int32_t bound = (int32_t)a;
+        if (bound <= 0) {
+            set_status(status, STATUS_ILLEGAL_ARGUMENT);
+            return 0;
+        }
+        int32_t value = next_bits(r, 31), m = bound - 1;
+        if ((bound & m) == 0) return (int32_t)(((int64_t)bound * value) >> 31);
+        for (int32_t u = value; (int32_t)((uint32_t)u - (uint32_t)(value = u % bound) + (uint32_t)m) < 0;
+             u = next_bits(r, 31)) {
+        }
+        return value;
+    }
+    case 4: { /* nextInt(int origin, int bound): RandomSupport.boundedNextInt */
+        int32_t origin = (int32_t)a, bound = (int32_t)b;
+        if (origin >= bound) {
+            set_status(status, STATUS_ILLEGAL_ARGUMENT);
+            return 0;
+        }
+        int32_t value = next_bits(r, 32);
+        uint32_t n = (uint32_t)bound - (uint32_t)origin, m = n - 1;
+        if ((n & m) == 0) return (int32_t)((value & m) + (uint32_t)origin);
+        if ((int32_t)n > 0) {
+            for (uint32_t u = (uint32_t)value >> 1;
+                 (int32_t)(u + m - (uint32_t)(value = (int32_t)(u % n))) < 0;
+                 u = (uint32_t)next_bits(r, 32) >> 1) {
+            }
+            return (int32_t)((uint32_t)value + (uint32_t)origin);
+        }
+        while (value < origin || value >= bound) value = next_bits(r, 32);
+        return value;
+    }
+    case 5: { /* nextLong() */
+        int64_t high = (int64_t)next_bits(r, 32);
+        return (int64_t)((uint64_t)high << 32) + next_bits(r, 32);
+    }
+    case 6: return double_bits(next_double(r)); /* nextDouble() */
+    case 7: { /* nextFloat() */
+        float f = (float)next_bits(r, 24) / (float)(1 << 24);
+        int32_t bits;
+        memcpy(&bits, &f, 4);
+        return bits;
+    }
+    case 8: return next_bits(r, 1) != 0; /* nextBoolean() */
+    case 9: { /* nextGaussian(): the polar method, with StrictMath's log and sqrt */
+        if (r[3]) {
+            r[3] = 0;
+            return r[2];
+        }
+        double v1, v2, s;
+        do {
+            v1 = 2 * next_double(r) - 1;
+            v2 = 2 * next_double(r) - 1;
+            s = v1 * v1 + v2 * v2;
+        } while (s >= 1 || s == 0);
+        double multiplier = sqrt(-2 * pumpkin_fdlibm_log(s) / s);
+        r[2] = double_bits(v2 * multiplier);
+        r[3] = 1;
+        return double_bits(v1 * multiplier);
     }
     }
     set_status(status, STATUS_UNSUPPORTED);
