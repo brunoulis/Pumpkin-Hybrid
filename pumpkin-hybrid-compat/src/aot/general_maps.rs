@@ -31,7 +31,11 @@ pub(super) const HASH_SET: &str = "java/util/HashSet";
 /// The same map and set threading their nodes in insertion order, which iteration follows.
 pub(super) const LINKED_HASH_MAP: &str = "java/util/LinkedHashMap";
 pub(super) const LINKED_HASH_SET: &str = "java/util/LinkedHashSet";
-pub(super) const CLASSES: [&str; 7] = [
+/// A red-black tree in the map's layout: the root in the table's place, the comparator in the
+/// threshold's and `TREE` as its mark. Its nodes are the hash map's, with the color in the
+/// hash's place and the children and parent in the links'. The tree itself is the runtime's.
+pub(super) const TREE_MAP: &str = "java/util/TreeMap";
+pub(super) const CLASSES: [&str; 8] = [
     HASH_MAP,
     NODE,
     SET_VIEW,
@@ -39,8 +43,15 @@ pub(super) const CLASSES: [&str; 7] = [
     HASH_SET,
     LINKED_HASH_MAP,
     LINKED_HASH_SET,
+    TREE_MAP,
 ];
-pub(super) const INTERFACES: [&str; 3] = ["java/util/Map", "java/util/Set", "java/util/Map$Entry"];
+pub(super) const INTERFACES: [&str; 5] = [
+    "java/util/Map",
+    "java/util/Set",
+    "java/util/Map$Entry",
+    "java/util/SortedMap",
+    "java/util/NavigableMap",
+];
 
 /// A map: `[id, table, size, modCount, threshold]`. `MODS` matches the list's offset.
 const TABLE: i32 = 8;
@@ -54,6 +65,11 @@ const LINKED: i32 = 56;
 const LOAD: i32 = 64;
 pub(super) const MAP_BYTES: i32 = 72;
 const ACCESS_ORDER: i64 = 2;
+/// The mark of a `TreeMap`, and where it keeps its comparator.
+const TREE: i64 = 3;
+const COMPARATOR: i32 = THRESHOLD;
+const NO_SUCH_ELEMENT: i64 = 13;
+const CLASS_CAST: i64 = 7;
 /// A node: `[id, hash, key, value, next]`.
 const HASH: i32 = 8;
 pub(super) const KEY: i32 = 16;
@@ -113,6 +129,12 @@ pub(super) enum MapCall {
     ComputeIfPresent,
     Compute,
     Merge,
+    TreeInit,
+    TreeInitComparator,
+    FirstKey,
+    LastKey,
+    /// `ceilingKey`, `higherKey`, `floorKey` and `lowerKey`, by the runtime's mode.
+    NearKey(i64),
 }
 
 impl MapCall {
@@ -125,6 +147,10 @@ impl MapCall {
                 (&[Kind::Ref, Kind::Ref], Kind::Ref)
             }
             M::Merge => (&[Kind::Ref, Kind::Ref, Kind::Ref], Kind::Ref),
+            M::TreeInit => (&[], Kind::Void),
+            M::TreeInitComparator => (&[Kind::Ref], Kind::Void),
+            M::FirstKey | M::LastKey => (&[], Kind::Ref),
+            M::NearKey(_) => (&[Kind::Ref], Kind::Ref),
             M::InitCapacity => (&[Kind::Int], Kind::Void),
             M::InitLoad => (&[Kind::Int, Kind::Float], Kind::Void),
             M::InitAccess => (&[Kind::Int, Kind::Float, Kind::Int], Kind::Void),
@@ -166,6 +192,7 @@ impl MapCall {
                 | Self::ComputeIfPresent
                 | Self::Compute
                 | Self::Merge
+                | Self::NearKey(_)
         )
     }
 }
@@ -208,8 +235,20 @@ pub(super) fn map_call(member: &MemberRef<'_>, via: Via, plain: &Plain) -> Optio
             ("<init>", "(IF)V"),
         ) => M::InitLoad,
         (Via::Special, LINKED_HASH_MAP, ("<init>", "(IFZ)V")) => M::InitAccess,
-        (Via::Virtual, HASH_MAP | LINKED_HASH_MAP, method)
-        | (Via::Interface, "java/util/Map", method) => match method {
+        (Via::Special, TREE_MAP, ("<init>", "()V")) => M::TreeInit,
+        (Via::Special, TREE_MAP, ("<init>", "(Ljava/util/Comparator;)V")) => M::TreeInitComparator,
+        (Via::Virtual, HASH_MAP | LINKED_HASH_MAP | TREE_MAP, method)
+        | (
+            Via::Interface,
+            "java/util/Map" | "java/util/SortedMap" | "java/util/NavigableMap",
+            method,
+        ) => match method {
+            ("firstKey", "()Ljava/lang/Object;") => M::FirstKey,
+            ("lastKey", "()Ljava/lang/Object;") => M::LastKey,
+            ("ceilingKey", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::NearKey(0),
+            ("higherKey", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::NearKey(1),
+            ("floorKey", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::NearKey(2),
+            ("lowerKey", "(Ljava/lang/Object;)Ljava/lang/Object;") => M::NearKey(3),
             ("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => M::Put,
             ("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => {
                 M::PutIfAbsent
@@ -277,6 +316,10 @@ pub(super) struct MapHelpers {
     access: FuncId,
     /// `computeIfAbsent`, `computeIfPresent`, `compute` and `merge`.
     compute: [FuncId; 4],
+    /// A tree's `compare(map, a, b, status, arena)` and the runtime's first and near nodes.
+    compare: FuncId,
+    tree_first: FuncId,
+    tree_near: FuncId,
     contains_value: FuncId,
     view_contains: FuncId,
 }
@@ -702,8 +745,33 @@ impl Emitter<'_> {
         equals: FuncId,
         hash_code: FuncId,
         functions: [FuncId; 2],
+        comparisons: [FuncId; 2],
         ids: MapIds,
     ) -> Result<MapHelpers> {
+        let runtime =
+            |emitter: &mut Self, name: &str, arguments: usize, returns: bool| -> Result<FuncId> {
+                let mut signature = emitter.module.make_signature();
+                signature
+                    .params
+                    .extend((0..arguments).map(|_| AbiParam::new(types::I64)));
+                if returns {
+                    signature.returns.push(AbiParam::new(types::I64));
+                }
+                Ok(emitter.module.declare_function(
+                    name,
+                    cranelift_module::Linkage::Import,
+                    &signature,
+                )?)
+            };
+        let tree_find = runtime(self, "pumpkin_tree_find", 5, true)?;
+        let tree_put = runtime(self, "pumpkin_tree_put", 8, true)?;
+        let tree_delete = runtime(self, "pumpkin_tree_delete", 2, false)?;
+        let tree_first = runtime(self, "pumpkin_tree_first", 2, true)?;
+        let tree_next = runtime(self, "pumpkin_tree_next", 1, true)?;
+        let tree_near = runtime(self, "pumpkin_tree_near", 6, true)?;
+        let compare_box = runtime(self, "pumpkin_compare_box", 3, true)?;
+        let compare_string = runtime(self, "pumpkin_compare_string", 2, true)?;
+        let compare = self.compare_helper(comparisons, [compare_box, compare_string])?;
         // `HashMap.hash(key)`: `h ^ (h >>> 16)`, and 0 for null.
         let spread = self.map_helper(3, types::I64, &[hash_code], |b, params, callees| {
             let (key, status, arena) = (params[0], params[1], params[2]);
@@ -784,6 +852,16 @@ impl Emitter<'_> {
             b.ins().return_(&[node]);
             b.switch_to_block(none);
             b.ins().return_(&[zero]);
+        })?;
+        // A tree finds its node by comparing.
+        let find = self.tree_or(5, find, &[tree_find, compare], |b, params, callees| {
+            let (map, key, status, arena) = (params[0], params[1], params[3], params[4]);
+            let compare = b.ins().func_addr(types::I64, callees[1]);
+            let found = b
+                .ins()
+                .call(callees[0], &[map, key, compare, status, arena]);
+            let node = b.inst_results(found)[0];
+            b.ins().return_(&[node]);
         })?;
         // `HashMap.resize()`: the first table, or twice the capacity with each bin split in
         // order between its index and index + old capacity.
@@ -1162,6 +1240,20 @@ impl Emitter<'_> {
                 b.ins().return_(&[zero]);
             },
         )?;
+        let node_bytes = i64::from(NODE_BYTES);
+        let put = self.tree_or(6, put, &[tree_put, compare], |b, params, callees| {
+            let (map, key, value, only, status, arena) = (
+                params[0], params[1], params[2], params[3], params[4], params[5],
+            );
+            let compare = b.ins().func_addr(types::I64, callees[1]);
+            let id = b.ins().iconst(types::I64, node_id);
+            let found = b.ins().call(
+                callees[0],
+                &[map, key, value, only, compare, id, status, arena],
+            );
+            let old = b.inst_results(found)[0];
+            b.ins().return_(&[old]);
+        })?;
         // `HashMap.removeNode`: unlinks the node of `key` and returns it, or 0.
         let remove = self.map_helper(4, types::I64, &[spread, same], |b, params, callees| {
             let (map, key, status, arena) = (params[0], params[1], params[2], params[3]);
@@ -1241,6 +1333,39 @@ impl Emitter<'_> {
             b.switch_to_block(none);
             b.ins().return_(&[zero]);
         })?;
+        // `TreeMap.remove`: `deleteEntry` may move the successor's key and value into the
+        // found node, so the caller gets a copy of the removed entry.
+        let remove = self.tree_or(
+            4,
+            remove,
+            &[tree_find, tree_delete, compare],
+            |b, params, callees| {
+                let (map, key, status, arena) = (params[0], params[1], params[2], params[3]);
+                let compare = b.ins().func_addr(types::I64, callees[2]);
+                let found = b
+                    .ins()
+                    .call(callees[0], &[map, key, compare, status, arena]);
+                let node = b.inst_results(found)[0];
+                leave_if_thrown(b, status);
+                let present = b.create_block();
+                let absent = b.create_block();
+                b.ins().brif(node, present, &[], absent, &[]);
+                b.switch_to_block(absent);
+                let zero = b.ins().iconst(types::I64, 0);
+                b.ins().return_(&[zero]);
+                b.switch_to_block(present);
+                let size = b.ins().iconst(types::I64, node_bytes);
+                let copy = super::allocate(b, arena, status, Kind::Long, size);
+                let id = b.ins().iconst(types::I64, node_id);
+                store(b, id, copy, 0);
+                for offset in [KEY, VALUE] {
+                    let field = load(b, node, offset);
+                    store(b, field, copy, offset);
+                }
+                b.ins().call(callees[1], &[map, node]);
+                b.ins().return_(&[copy]);
+            },
+        )?;
         // `HashMap.clear()`: the table keeps its capacity, so later order is the JDK's.
         let clear = self.map_helper(1, types::I64, &[], |b, params, _| {
             let map = params[0];
@@ -1274,6 +1399,16 @@ impl Emitter<'_> {
             let next = b.ins().iadd_imm_s(i, 1);
             b.ins().jump(head, &[next.into()]);
             b.switch_to_block(done);
+            b.ins().return_(&[zero]);
+        })?;
+        let clear = self.tree_or(1, clear, &[], |b, params, _| {
+            let map = params[0];
+            let zero = b.ins().iconst(types::I64, 0);
+            let mods = load(b, map, MODS);
+            let mods = b.ins().iadd_imm_s(mods, 1);
+            store(b, mods, map, MODS);
+            store(b, zero, map, SIZE);
+            store(b, zero, map, TABLE);
             b.ins().return_(&[zero]);
         })?;
         // The keys, values or nodes in table order, as a new list.
@@ -1366,6 +1501,49 @@ impl Emitter<'_> {
             b.switch_to_block(done);
             b.ins().return_(&[list]);
         })?;
+        // A tree's snapshot is in key order.
+        let snapshot = self.tree_or(
+            4,
+            snapshot,
+            &[tree_first, tree_next],
+            |b, params, callees| {
+                let (map, kind, status, arena) = (params[0], params[1], params[2], params[3]);
+                let zero = b.ins().iconst(types::I64, 0);
+                let size = load(b, map, SIZE);
+                let elements = new_array(b, size, status, arena);
+                let bytes = b.ins().iconst(types::I64, i64::from(LIST_BYTES));
+                let list = super::allocate(b, arena, status, Kind::Long, bytes);
+                let id = b.ins().iconst(types::I64, list_id);
+                store(b, id, list, 0);
+                store(b, elements, list, ELEMENTS);
+                store(b, size, list, SIZE);
+                let found = b.ins().call(callees[0], &[map, zero]);
+                let first = b.inst_results(found)[0];
+                let walk = b.create_block();
+                let node = b.append_block_param(walk, types::I64);
+                let index = b.append_block_param(walk, types::I64);
+                let take = b.create_block();
+                let finished = b.create_block();
+                b.ins().jump(walk, &[first.into(), zero.into()]);
+                b.switch_to_block(walk);
+                b.ins().brif(node, take, &[], finished, &[]);
+                b.switch_to_block(take);
+                let key = load(b, node, KEY);
+                let value = load(b, node, VALUE);
+                let is_key = b.ins().icmp_imm_s(IntCC::Equal, kind, KEYS);
+                let is_value = b.ins().icmp_imm_s(IntCC::Equal, kind, VALUES);
+                let element = b.ins().select(is_value, value, node);
+                let element = b.ins().select(is_key, key, element);
+                let to = slot(b, elements, index);
+                store(b, element, to, 0);
+                let found = b.ins().call(callees[1], &[node]);
+                let next = b.inst_results(found)[0];
+                let following = b.ins().iadd_imm_s(index, 1);
+                b.ins().jump(walk, &[next.into(), following.into()]);
+                b.switch_to_block(finished);
+                b.ins().return_(&[list]);
+            },
+        )?;
         // `containsValue`: `v == value || value != null && value.equals(v)`.
         let contains_value = self.map_helper(4, types::I64, &[equals], |b, params, callees| {
             let (map, wanted, status, arena) = (params[0], params[1], params[2], params[3]);
@@ -1420,6 +1598,49 @@ impl Emitter<'_> {
             b.switch_to_block(none);
             b.ins().return_(&[zero]);
         })?;
+        // A tree walks its nodes in order, as `TreeMap.containsValue` does.
+        let contains_value = self.tree_or(
+            4,
+            contains_value,
+            &[tree_first, tree_next, equals],
+            |b, params, callees| {
+                let (map, wanted, status, arena) = (params[0], params[1], params[2], params[3]);
+                let zero = b.ins().iconst(types::I64, 0);
+                let one = b.ins().iconst(types::I64, 1);
+                let found = b.ins().call(callees[0], &[map, zero]);
+                let first = b.inst_results(found)[0];
+                let walk = b.create_block();
+                let node = b.append_block_param(walk, types::I64);
+                let check = b.create_block();
+                let other = b.create_block();
+                let compare = b.create_block();
+                let next_node = b.create_block();
+                let yes = b.create_block();
+                let none = b.create_block();
+                b.ins().jump(walk, &[first.into()]);
+                b.switch_to_block(walk);
+                b.ins().brif(node, check, &[], none, &[]);
+                b.switch_to_block(check);
+                let value = load(b, node, VALUE);
+                let same = b.ins().icmp(IntCC::Equal, value, wanted);
+                b.ins().brif(same, yes, &[], other, &[]);
+                b.switch_to_block(other);
+                b.ins().brif(wanted, compare, &[], next_node, &[]);
+                b.switch_to_block(compare);
+                let found = b.ins().call(callees[2], &[wanted, value, status, arena]);
+                let equal = b.inst_results(found)[0];
+                leave_if_thrown(b, status);
+                b.ins().brif(equal, yes, &[], next_node, &[]);
+                b.switch_to_block(next_node);
+                let found = b.ins().call(callees[1], &[node]);
+                let next = b.inst_results(found)[0];
+                b.ins().jump(walk, &[next.into()]);
+                b.switch_to_block(yes);
+                b.ins().return_(&[one]);
+                b.switch_to_block(none);
+                b.ins().return_(&[zero]);
+            },
+        )?;
         let set_ids = [ids.hash_set, ids.linked_set];
         // A view's `contains`: a key, a value, or (not reproduced) an entry.
         let view_contains = self.map_helper(
@@ -1467,7 +1688,7 @@ impl Emitter<'_> {
             Compute::Always,
             Compute::Merge,
         ] {
-            compute.push(self.map_helper(
+            let hashed = self.map_helper(
                 6,
                 types::I64,
                 &[
@@ -1481,10 +1702,21 @@ impl Emitter<'_> {
                     functions[1],
                 ],
                 |b, params, callees| emit_compute(b, mode, params, callees, node_id),
-            )?);
+            )?;
+            // shortcut: a tree's compute methods report UNSUPPORTED; write them with
+            // `getEntry`, `put` and `deleteEntry` when a mod needs them.
+            compute.push(self.tree_or(6, hashed, &[], |b, params, _| {
+                let code = b.ins().iconst(types::I32, UNSUPPORTED);
+                b.ins().store(MemFlagsData::new(), code, params[4], 0);
+                let zero = b.ins().iconst(types::I64, 0);
+                b.ins().return_(&[zero]);
+            })?);
         }
         Ok(MapHelpers {
             compute: [compute[0], compute[1], compute[2], compute[3]],
+            compare,
+            tree_first,
+            tree_near,
             spread,
             find,
             put,
@@ -1495,6 +1727,124 @@ impl Emitter<'_> {
             contains_value,
             view_contains,
         })
+    }
+
+    /// A helper that runs `tree` for a `TreeMap` and `hashed` for every other map, with the
+    /// same parameters; `tree` gets `callees` and returns itself.
+    fn tree_or(
+        &mut self,
+        arguments: usize,
+        hashed: FuncId,
+        callees: &[FuncId],
+        tree: impl FnOnce(&mut FunctionBuilder<'_>, &[Value], &[FuncRef]),
+    ) -> Result<FuncId> {
+        let mut all = vec![hashed];
+        all.extend_from_slice(callees);
+        self.map_helper(arguments, types::I64, &all, |b, params, callees| {
+            let mark = load(b, params[0], LINKED);
+            let is_tree = b.ins().icmp_imm_s(IntCC::Equal, mark, TREE);
+            let tree_block = b.create_block();
+            let hashed_block = b.create_block();
+            b.ins().brif(is_tree, tree_block, &[], hashed_block, &[]);
+            b.switch_to_block(hashed_block);
+            let found = b.ins().call(callees[0], params);
+            let value = b.inst_results(found)[0];
+            b.ins().return_(&[value]);
+            b.switch_to_block(tree_block);
+            tree(b, params, &callees[1..]);
+        })
+    }
+
+    /// `TreeMap.compare(a, b)`: the comparator, or the natural order of the boxes, strings and
+    /// the classes that implement `Comparable`. A null `a` in natural order is a
+    /// `NullPointerException`, and a box or string compared with another class a
+    /// `ClassCastException`.
+    fn compare_helper(&mut self, comparisons: [FuncId; 2], runtime: [FuncId; 2]) -> Result<FuncId> {
+        use super::boxes::BoxType;
+        let string_id = self.string_id;
+        let boxes: Vec<(i64, i64)> = [
+            (BoxType::Integer, 0),
+            (BoxType::Long, 1),
+            (BoxType::Short, 2),
+            (BoxType::Byte, 3),
+            (BoxType::Character, 4),
+            (BoxType::Boolean, 5),
+        ]
+        .into_iter()
+        .map(|(kind, code)| (self.box_ids[&kind], code))
+        .collect();
+        self.map_helper(
+            5,
+            types::I64,
+            &[comparisons[0], comparisons[1], runtime[0], runtime[1]],
+            |b, params, callees| {
+                let (map, a, other, status, arena) =
+                    (params[0], params[1], params[2], params[3], params[4]);
+                let fail = |b: &mut FunctionBuilder<'_>, condition: Value, code: i64| {
+                    let refuse = b.create_block();
+                    let next = b.create_block();
+                    b.ins().brif(condition, refuse, &[], next, &[]);
+                    b.switch_to_block(refuse);
+                    let code = b.ins().iconst(types::I32, code);
+                    b.ins().store(MemFlagsData::new(), code, status, 0);
+                    let zero = b.ins().iconst(types::I64, 0);
+                    b.ins().return_(&[zero]);
+                    b.switch_to_block(next);
+                };
+                let comparator = load(b, map, COMPARATOR);
+                let given = b.create_block();
+                let natural = b.create_block();
+                b.ins().brif(comparator, given, &[], natural, &[]);
+                b.switch_to_block(given);
+                let found = b
+                    .ins()
+                    .call(callees[0], &[comparator, a, other, status, arena]);
+                let result = b.inst_results(found)[0];
+                b.ins().return_(&[result]);
+                b.switch_to_block(natural);
+                let missing = b.ins().icmp_imm_s(IntCC::Equal, a, 0);
+                fail(b, missing, 2);
+                let class = load(b, a, 0);
+                let mut switch = cranelift_frontend::Switch::new();
+                let comparable = b.create_block();
+                let string_block = b.create_block();
+                switch.set_entry(string_id as u128, string_block);
+                let box_blocks: Vec<_> = boxes
+                    .iter()
+                    .map(|&(id, code)| {
+                        let block = b.create_block();
+                        switch.set_entry(id as u128, block);
+                        (block, code)
+                    })
+                    .collect();
+                switch.emit(b, class, comparable);
+                b.switch_to_block(comparable);
+                let found = b.ins().call(callees[1], &[a, other, status, arena]);
+                let result = b.inst_results(found)[0];
+                b.ins().return_(&[result]);
+                // `compareTo(Object)` casts its argument, then reads it.
+                let same_class = |b: &mut FunctionBuilder<'_>| {
+                    let missing = b.ins().icmp_imm_s(IntCC::Equal, other, 0);
+                    fail(b, missing, 2);
+                    let theirs = load(b, other, 0);
+                    let different = b.ins().icmp(IntCC::NotEqual, theirs, class);
+                    fail(b, different, CLASS_CAST);
+                };
+                b.switch_to_block(string_block);
+                same_class(b);
+                let found = b.ins().call(callees[3], &[a, other]);
+                let result = b.inst_results(found)[0];
+                b.ins().return_(&[result]);
+                for (block, code) in box_blocks {
+                    b.switch_to_block(block);
+                    same_class(b);
+                    let code = b.ins().iconst(types::I64, code);
+                    let found = b.ins().call(callees[2], &[code, a, other]);
+                    let result = b.inst_results(found)[0];
+                    b.ins().return_(&[result]);
+                }
+            },
+        )
     }
 
     /// A `LinkedHashMap` or `LinkedHashSet` keeps its insertion order: its constructor marks it.
@@ -1689,6 +2039,44 @@ impl Emitter<'_> {
             M::Init => {
                 self.mark_linked(b, this);
                 None
+            }
+            M::TreeInit | M::TreeInitComparator => {
+                let mark = b.ins().iconst(types::I64, TREE);
+                store(b, mark, this, LINKED);
+                if call == M::TreeInitComparator {
+                    store(b, arguments[0], this, COMPARATOR);
+                }
+                None
+            }
+            M::FirstKey | M::LastKey => {
+                let first = self.maps()?.tree_first;
+                let last = b.ins().iconst(types::I64, i64::from(call == M::LastKey));
+                let node = self.call_helper(b, first, &[this, last], status, result);
+                let empty = b.ins().icmp_imm_s(IntCC::Equal, node, 0);
+                collections::fail_if(b, empty, status, result, NO_SUCH_ELEMENT);
+                Some(load(b, node, KEY))
+            }
+            M::NearKey(mode) => {
+                let (near, compare) = (self.maps()?.tree_near, self.maps()?.compare);
+                let compare = self.module.declare_func_in_func(compare, b.func);
+                let compare = b.ins().func_addr(types::I64, compare);
+                let mode = b.ins().iconst(types::I64, mode);
+                let node = self.call_helper(
+                    b,
+                    near,
+                    &[this, arguments[0], mode, compare, status, arena],
+                    status,
+                    result,
+                );
+                let found = b.create_block();
+                let joined = b.create_block();
+                let key = b.append_block_param(joined, types::I64);
+                b.ins().brif(node, found, &[], joined, &[node.into()]);
+                b.switch_to_block(found);
+                let stored = load(b, node, KEY);
+                b.ins().jump(joined, &[stored.into()]);
+                b.switch_to_block(joined);
+                Some(key)
             }
             M::InitCapacity | M::InitLoad | M::InitAccess => {
                 self.mark_linked(b, this);

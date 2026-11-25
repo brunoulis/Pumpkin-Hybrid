@@ -624,6 +624,30 @@ impl Emitter<'_> {
                 let node = b.ins().load(types::I64, flags(), at, 0);
                 let key = b.ins().load(types::I64, flags(), node, super::maps::KEY);
                 self.remove_key(b, map, key, status, arena, result)?;
+                // `TreeMap.deleteEntry` moves the successor's mapping into a node with two
+                // children; like `PrivateEntryIterator`, the walk then goes on from that node.
+                let cursor = b.ins().load(types::I64, flags(), this, CURSOR);
+                let size = b.ins().load(types::I64, flags(), list, SIZE);
+                let more = b.ins().icmp(IntCC::SignedLessThan, cursor, size);
+                let check = b.create_block();
+                let moved = b.create_block();
+                let settled = b.create_block();
+                b.ins().brif(more, check, &[], settled, &[]);
+                b.switch_to_block(check);
+                let at = slot(b, elements, cursor);
+                let following = b.ins().load(types::I64, flags(), at, 0);
+                let theirs = b
+                    .ins()
+                    .load(types::I64, flags(), following, super::maps::KEY);
+                let mine = b.ins().load(types::I64, flags(), node, super::maps::KEY);
+                let same_key = b.ins().icmp(IntCC::Equal, theirs, mine);
+                let other_node = b.ins().icmp(IntCC::NotEqual, following, node);
+                let took = b.ins().band(same_key, other_node);
+                b.ins().brif(took, moved, &[], settled, &[]);
+                b.switch_to_block(moved);
+                b.ins().store(flags(), node, at, 0);
+                b.ins().jump(settled, &[]);
+                b.switch_to_block(settled);
                 let mods = b.ins().load(types::I64, flags(), map, MODS);
                 b.ins().store(flags(), mods, this, MAP_EXPECTED);
                 b.ins().jump(done, &[]);

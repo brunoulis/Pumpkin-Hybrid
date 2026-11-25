@@ -221,10 +221,14 @@ impl Emitter<'_> {
             .into_iter()
             .map(|set| case(&mut b, plain.ids[set]))
             .collect();
-        let map_blocks: Vec<_> = [super::maps::HASH_MAP, super::maps::LINKED_HASH_MAP]
-            .into_iter()
-            .map(|map| case(&mut b, plain.ids[map]))
-            .collect();
+        let map_blocks: Vec<_> = [
+            super::maps::HASH_MAP,
+            super::maps::LINKED_HASH_MAP,
+            super::maps::TREE_MAP,
+        ]
+        .into_iter()
+        .map(|map| case(&mut b, plain.ids[map]))
+        .collect();
         let node_block = case(&mut b, plain.ids[super::maps::NODE]);
         let throwable_blocks: Vec<_> = throwables
             .iter()
@@ -461,6 +465,12 @@ impl Emitter<'_> {
                     values.extend([status, arena]);
                     let found = b.ins().call(target, &values);
                     let value = b.inst_results(found)[0];
+                    // An `int` result, as `compare` returns, widens to the helper's word.
+                    let value = if b.func.dfg.value_type(value) == types::I32 {
+                        b.ins().sextend(types::I64, value)
+                    } else {
+                        value
+                    };
                     b.ins().return_(&[value]);
                 }
                 None => unsupported(&mut b),

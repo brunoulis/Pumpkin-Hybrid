@@ -308,3 +308,336 @@ double pumpkin_fdlibm_atan(double x) {
     z = ATANHI[id] - (x * (s1 + s2) - ATANLO[id] - x);
     return sign != 0 ? -z : z;
 }
+
+/* java.util.TreeMap: the red-black tree of the JDK (Cormen, Leiserson and Rivest), with the
+ * map's layout [id, root, size, modCount, comparator, head, tail, mark, load] and the hash
+ * map's nodes [id, color, key, value, left, right, parent]. `compare` is the module's
+ * `compare(map, a, b, status, arena)`; a status left set by it stops the operation. */
+
+typedef int64_t (*pumpkin_compare)(int64_t, int64_t, int64_t, int64_t, int64_t);
+typedef int64_t *node_t;
+
+enum { ROOT = 1, SIZE = 2, MODS = 3 };
+enum { COLOR = 1, KEY = 2, VALUE = 3, LEFT = 4, RIGHT = 5, PARENT = 6, NODE_WORDS = 7 };
+enum { RED = 0, BLACK = 1, ARENA_FULL = 3 };
+
+static node_t ptr(int64_t word) { return (node_t)(intptr_t)word; }
+static int64_t word(node_t node) { return (int64_t)(intptr_t)node; }
+static int failed(int64_t status) { return *(int32_t *)(intptr_t)status != 0; }
+
+static int color_of(node_t p) { return p ? (int)p[COLOR] : BLACK; }
+static node_t parent_of(node_t p) { return p ? ptr(p[PARENT]) : 0; }
+static void set_color(node_t p, int c) { if (p) p[COLOR] = c; }
+static node_t left_of(node_t p) { return p ? ptr(p[LEFT]) : 0; }
+static node_t right_of(node_t p) { return p ? ptr(p[RIGHT]) : 0; }
+
+static void rotate_left(int64_t *map, node_t p) {
+    if (!p) return;
+    node_t r = ptr(p[RIGHT]);
+    p[RIGHT] = r[LEFT];
+    if (r[LEFT]) ptr(r[LEFT])[PARENT] = word(p);
+    r[PARENT] = p[PARENT];
+    if (!p[PARENT]) map[ROOT] = word(r);
+    else if (ptr(ptr(p[PARENT])[LEFT]) == p) ptr(p[PARENT])[LEFT] = word(r);
+    else ptr(p[PARENT])[RIGHT] = word(r);
+    r[LEFT] = word(p);
+    p[PARENT] = word(r);
+}
+
+static void rotate_right(int64_t *map, node_t p) {
+    if (!p) return;
+    node_t l = ptr(p[LEFT]);
+    p[LEFT] = l[RIGHT];
+    if (l[RIGHT]) ptr(l[RIGHT])[PARENT] = word(p);
+    l[PARENT] = p[PARENT];
+    if (!p[PARENT]) map[ROOT] = word(l);
+    else if (ptr(ptr(p[PARENT])[RIGHT]) == p) ptr(p[PARENT])[RIGHT] = word(l);
+    else ptr(p[PARENT])[LEFT] = word(l);
+    l[RIGHT] = word(p);
+    p[PARENT] = word(l);
+}
+
+static void fix_after_insertion(int64_t *map, node_t x) {
+    x[COLOR] = RED;
+    while (x && x != ptr(map[ROOT]) && ptr(x[PARENT])[COLOR] == RED) {
+        if (parent_of(x) == left_of(parent_of(parent_of(x)))) {
+            node_t y = right_of(parent_of(parent_of(x)));
+            if (color_of(y) == RED) {
+                set_color(parent_of(x), BLACK);
+                set_color(y, BLACK);
+                set_color(parent_of(parent_of(x)), RED);
+                x = parent_of(parent_of(x));
+            } else {
+                if (x == right_of(parent_of(x))) {
+                    x = parent_of(x);
+                    rotate_left(map, x);
+                }
+                set_color(parent_of(x), BLACK);
+                set_color(parent_of(parent_of(x)), RED);
+                rotate_right(map, parent_of(parent_of(x)));
+            }
+        } else {
+            node_t y = left_of(parent_of(parent_of(x)));
+            if (color_of(y) == RED) {
+                set_color(parent_of(x), BLACK);
+                set_color(y, BLACK);
+                set_color(parent_of(parent_of(x)), RED);
+                x = parent_of(parent_of(x));
+            } else {
+                if (x == left_of(parent_of(x))) {
+                    x = parent_of(x);
+                    rotate_right(map, x);
+                }
+                set_color(parent_of(x), BLACK);
+                set_color(parent_of(parent_of(x)), RED);
+                rotate_left(map, parent_of(parent_of(x)));
+            }
+        }
+    }
+    ptr(map[ROOT])[COLOR] = BLACK;
+}
+
+static void fix_after_deletion(int64_t *map, node_t x) {
+    while (x != ptr(map[ROOT]) && color_of(x) == BLACK) {
+        if (x == left_of(parent_of(x))) {
+            node_t sib = right_of(parent_of(x));
+            if (color_of(sib) == RED) {
+                set_color(sib, BLACK);
+                set_color(parent_of(x), RED);
+                rotate_left(map, parent_of(x));
+                sib = right_of(parent_of(x));
+            }
+            if (color_of(left_of(sib)) == BLACK && color_of(right_of(sib)) == BLACK) {
+                set_color(sib, RED);
+                x = parent_of(x);
+            } else {
+                if (color_of(right_of(sib)) == BLACK) {
+                    set_color(left_of(sib), BLACK);
+                    set_color(sib, RED);
+                    rotate_right(map, sib);
+                    sib = right_of(parent_of(x));
+                }
+                set_color(sib, color_of(parent_of(x)));
+                set_color(parent_of(x), BLACK);
+                set_color(right_of(sib), BLACK);
+                rotate_left(map, parent_of(x));
+                x = ptr(map[ROOT]);
+            }
+        } else {
+            node_t sib = left_of(parent_of(x));
+            if (color_of(sib) == RED) {
+                set_color(sib, BLACK);
+                set_color(parent_of(x), RED);
+                rotate_right(map, parent_of(x));
+                sib = left_of(parent_of(x));
+            }
+            if (color_of(right_of(sib)) == BLACK && color_of(left_of(sib)) == BLACK) {
+                set_color(sib, RED);
+                x = parent_of(x);
+            } else {
+                if (color_of(left_of(sib)) == BLACK) {
+                    set_color(right_of(sib), BLACK);
+                    set_color(sib, RED);
+                    rotate_left(map, sib);
+                    sib = left_of(parent_of(x));
+                }
+                set_color(sib, color_of(parent_of(x)));
+                set_color(parent_of(x), BLACK);
+                set_color(left_of(sib), BLACK);
+                rotate_right(map, parent_of(x));
+                x = ptr(map[ROOT]);
+            }
+        }
+    }
+    set_color(x, BLACK);
+}
+
+/* The in-order successor and predecessor, or null. */
+int64_t pumpkin_tree_next(int64_t at) {
+    node_t t = ptr(at);
+    if (!t) return 0;
+    if (t[RIGHT]) {
+        node_t p = ptr(t[RIGHT]);
+        while (p[LEFT]) p = ptr(p[LEFT]);
+        return word(p);
+    }
+    node_t p = ptr(t[PARENT]), ch = t;
+    while (p && ch == ptr(p[RIGHT])) {
+        ch = p;
+        p = ptr(p[PARENT]);
+    }
+    return word(p);
+}
+
+static int64_t previous(int64_t at) {
+    node_t t = ptr(at);
+    if (!t) return 0;
+    if (t[LEFT]) {
+        node_t p = ptr(t[LEFT]);
+        while (p[RIGHT]) p = ptr(p[RIGHT]);
+        return word(p);
+    }
+    node_t p = ptr(t[PARENT]), ch = t;
+    while (p && ch == ptr(p[LEFT])) {
+        ch = p;
+        p = ptr(p[PARENT]);
+    }
+    return word(p);
+}
+
+/* The first node, or with `last` the last one. */
+int64_t pumpkin_tree_first(int64_t map, int64_t last) {
+    node_t p = ptr(ptr(map)[ROOT]);
+    if (p) while (p[last ? RIGHT : LEFT]) p = ptr(p[last ? RIGHT : LEFT]);
+    return word(p);
+}
+
+/* `getEntry`: the node of `key`, or null. */
+int64_t pumpkin_tree_find(int64_t map, int64_t key, pumpkin_compare compare, int64_t status,
+                          int64_t arena) {
+    node_t p = ptr(ptr(map)[ROOT]);
+    while (p) {
+        int64_t cmp = compare(map, key, p[KEY], status, arena);
+        if (failed(status)) return 0;
+        if (cmp < 0) p = ptr(p[LEFT]);
+        else if (cmp > 0) p = ptr(p[RIGHT]);
+        else return word(p);
+    }
+    return 0;
+}
+
+/* `getCeilingEntry` (mode 0), `getHigherEntry` (1), `getFloorEntry` (2) and
+ * `getLowerEntry` (3). Floor and lower are ceiling and higher with the order reversed. */
+int64_t pumpkin_tree_near(int64_t map, int64_t key, int64_t mode, pumpkin_compare compare,
+                          int64_t status, int64_t arena) {
+    node_t p = ptr(ptr(map)[ROOT]);
+    int up = mode < 2, strict = (int)(mode & 1);
+    int toward = up ? LEFT : RIGHT, away = up ? RIGHT : LEFT;
+    while (p) {
+        int64_t cmp = compare(map, key, p[KEY], status, arena);
+        if (failed(status)) return 0;
+        if (!up) cmp = -cmp;
+        if (cmp < 0) {
+            if (!p[toward]) return word(p);
+            p = ptr(p[toward]);
+        } else if (cmp > 0 || strict) {
+            if (!p[away]) return up ? pumpkin_tree_next(word(p)) : previous(word(p));
+            p = ptr(p[away]);
+        } else {
+            return word(p);
+        }
+    }
+    return 0;
+}
+
+/* `put(key, value, replaceOld)`: the old value, or null after inserting. */
+int64_t pumpkin_tree_put(int64_t map, int64_t key, int64_t value, int64_t only,
+                         pumpkin_compare compare, int64_t node_id, int64_t status,
+                         int64_t arena) {
+    int64_t *m = ptr(map);
+    node_t t = ptr(m[ROOT]), parent = 0;
+    int64_t cmp = 0;
+    if (!t) {
+        /* `addEntryToEmptyMap` checks the key's type and nullness. */
+        compare(map, key, key, status, arena);
+        if (failed(status)) return 0;
+    }
+    while (t) {
+        parent = t;
+        cmp = compare(map, key, t[KEY], status, arena);
+        if (failed(status)) return 0;
+        if (cmp < 0) {
+            t = ptr(t[LEFT]);
+        } else if (cmp > 0) {
+            t = ptr(t[RIGHT]);
+        } else {
+            int64_t old = t[VALUE];
+            if (!only || !old) t[VALUE] = value;
+            return old;
+        }
+    }
+    int64_t *a = ptr(arena);
+    int64_t bytes = NODE_WORDS * 8;
+    if ((uint64_t)(a[0] + bytes) > (uint64_t)a[1]) {
+        *(int32_t *)(intptr_t)status = ARENA_FULL;
+        return 0;
+    }
+    node_t e = ptr(a[0]);
+    a[0] += bytes;
+    e[0] = node_id;
+    e[COLOR] = BLACK;
+    e[KEY] = key;
+    e[VALUE] = value;
+    e[PARENT] = word(parent);
+    if (!parent) {
+        m[ROOT] = word(e);
+    } else {
+        if (cmp < 0) parent[LEFT] = word(e);
+        else parent[RIGHT] = word(e);
+        fix_after_insertion(m, e);
+    }
+    m[SIZE]++;
+    m[MODS]++;
+    return 0;
+}
+
+/* `deleteEntry`: a node with two children takes its successor's key and value, and the
+ * successor leaves the tree, as in the JDK. */
+void pumpkin_tree_delete(int64_t map, int64_t at) {
+    int64_t *m = ptr(map);
+    node_t p = ptr(at);
+    m[MODS]++;
+    m[SIZE]--;
+    if (p[LEFT] && p[RIGHT]) {
+        node_t s = ptr(pumpkin_tree_next(at));
+        p[KEY] = s[KEY];
+        p[VALUE] = s[VALUE];
+        p = s;
+    }
+    node_t replacement = ptr(p[LEFT] ? p[LEFT] : p[RIGHT]);
+    if (replacement) {
+        replacement[PARENT] = p[PARENT];
+        if (!p[PARENT]) m[ROOT] = word(replacement);
+        else if (p == ptr(ptr(p[PARENT])[LEFT])) ptr(p[PARENT])[LEFT] = word(replacement);
+        else ptr(p[PARENT])[RIGHT] = word(replacement);
+        p[LEFT] = p[RIGHT] = p[PARENT] = 0;
+        if (p[COLOR] == BLACK) fix_after_deletion(m, replacement);
+    } else if (!p[PARENT]) {
+        m[ROOT] = 0;
+    } else {
+        if (p[COLOR] == BLACK) fix_after_deletion(m, p);
+        if (p[PARENT]) {
+            if (p == ptr(ptr(p[PARENT])[LEFT])) ptr(p[PARENT])[LEFT] = 0;
+            else if (p == ptr(ptr(p[PARENT])[RIGHT])) ptr(p[PARENT])[RIGHT] = 0;
+            p[PARENT] = 0;
+        }
+    }
+}
+
+/* Natural order of the boxes, by kind: Integer and Long as `compare`, Short, Byte and
+ * Character as the difference, Boolean false before true. */
+int64_t pumpkin_compare_box(int64_t kind, int64_t a, int64_t b) {
+    if (kind == 1) {
+        int64_t x = ptr(a)[1], y = ptr(b)[1];
+        return x < y ? -1 : x > y;
+    }
+    int32_t x = *(int32_t *)(intptr_t)(a + 8), y = *(int32_t *)(intptr_t)(b + 8);
+    switch (kind) {
+    case 0: return x < y ? -1 : x > y;
+    case 5: return x == y ? 0 : (x ? 1 : -1);
+    default: return (int64_t)x - (int64_t)y;
+    }
+}
+
+/* `String.compareTo`: the first differing unit, or the length difference. */
+int64_t pumpkin_compare_string(int64_t a, int64_t b) {
+    int64_t x = ptr(a)[1], y = ptr(b)[1];
+    int32_t lx = *(int32_t *)(intptr_t)x, ly = *(int32_t *)(intptr_t)y;
+    const uint16_t *ux = (const uint16_t *)(intptr_t)(x + 8);
+    const uint16_t *uy = (const uint16_t *)(intptr_t)(y + 8);
+    int32_t n = lx < ly ? lx : ly;
+    for (int32_t k = 0; k < n; k++) {
+        if (ux[k] != uy[k]) return (int64_t)ux[k] - (int64_t)uy[k];
+    }
+    return (int64_t)lx - (int64_t)ly;
+}

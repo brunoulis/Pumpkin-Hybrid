@@ -867,6 +867,16 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
                 "java/lang/Iterable",
             ][..],
         ),
+        (
+            maps::TREE_MAP,
+            maps::MAP_BYTES,
+            true,
+            &[
+                "java/util/Map",
+                "java/util/SortedMap",
+                "java/util/NavigableMap",
+            ][..],
+        ),
     ] {
         plain
             .ids
@@ -1187,6 +1197,28 @@ const BI_FUNCTION_APPLY: (&str, &str, &str) = (
     "apply",
     "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
 );
+
+const COMPARATOR_COMPARE: (&str, &str, &str) = (
+    "java/util/Comparator",
+    "compare",
+    "(Ljava/lang/Object;Ljava/lang/Object;)I",
+);
+const COMPARABLE_COMPARE_TO: (&str, &str, &str) =
+    ("java/lang/Comparable", "compareTo", "(Ljava/lang/Object;)I");
+
+/// The compiled `compare` and `compareTo` methods a `TreeMap` can reach.
+fn comparison_targets(plain: &Plain) -> Vec<Key> {
+    [COMPARATOR_COMPARE, COMPARABLE_COMPARE_TO]
+        .into_iter()
+        .flat_map(|(interface, name, descriptor)| {
+            plain
+                .concrete
+                .iter()
+                .filter(move |class| plain.is_a(class, interface))
+                .filter_map(move |class| plain.resolve(class, name, descriptor))
+        })
+        .collect()
+}
 
 /// The compiled `apply` methods a map's `compute*` and `merge` can reach.
 fn function_targets(plain: &Plain) -> Vec<Key> {
@@ -2117,6 +2149,10 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                 // `compute*` and `merge` call the functions they are given.
                 if maps::map_call(member, via(opcode), plain).is_some_and(maps::MapCall::applies) {
                     reached.extend(function_targets(plain));
+                }
+                // A map behind `Map` may be a `TreeMap`, which compares its keys.
+                if maps::map_call(member, via(opcode), plain).is_some() {
+                    reached.extend(comparison_targets(plain));
                 }
                 reached
             }
@@ -4215,10 +4251,16 @@ pub fn compile_classes(
         emitter.interface_helper(&plain, &ids, FUNCTION_APPLY, 1)?,
         emitter.interface_helper(&plain, &ids, BI_FUNCTION_APPLY, 2)?,
     ];
+    // What a `TreeMap` compares with: `Comparator.compare` and `Comparable.compareTo`.
+    let comparisons = [
+        emitter.interface_helper(&plain, &ids, COMPARATOR_COMPARE, 2)?,
+        emitter.interface_helper(&plain, &ids, COMPARABLE_COMPARE_TO, 1)?,
+    ];
     emitter.map_helpers = Some(emitter.map_helpers(
         object_helpers.equals,
         object_helpers.hash,
         functions,
+        comparisons,
         emitter.map_ids,
     )?);
     emitter.object_helpers = Some(object_helpers);
