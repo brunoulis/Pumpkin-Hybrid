@@ -1,0 +1,80 @@
+# Plan de las filas 9 y 10
+
+Este plan fija cuándo se consideran cerradas las filas 9 («Compilador y contratos de ejecución generales») y 10 («Cobertura de los cargadores») de la [hoja de ruta](ROADMAP.md). También ordena el trabajo en fases verificables. Cada fase termina con una comparación diferencial con la JVM, clippy, las pruebas y un commit en `feature/compat-runtime`.
+
+## Punto de partida (25-11-2026)
+
+| Medida | Valor |
+| --- | --- |
+| Métodos de Minecraft 26.3 compilados | 497 |
+| Métodos de Minecraft idénticos a la JVM | 421 (19 690 casos, 0 diferencias) |
+| Fixture del frontend | 237 métodos idénticos (11 107 casos) |
+| Plugins (CommandWhitelist, Chunky, LuckPerms) | 21, 10 y 12 métodos idénticos |
+| Mods del corpus local detenidos en el traductor | 12 (Mixins, `accessWidener`, inicializadores) |
+| Perfiles nativos Forge y NeoForge | 1 mod cada uno (Random Items Command, Clumps) |
+
+Principales rechazos en Minecraft, todos medidos con el compilador del commit `9fe884149`:
+
+| Motivo | Métodos |
+| --- | --- |
+| Campo estático fuera del perfil | 1510 |
+| `invokedynamic` | 1432 |
+| Llamada a una clase con inicializador o de fuera del JAR | 1204 |
+| Llamada a un método no compilado | 1209 |
+| `new` | 835 |
+| Llamada de objeto que sale de las clases simples | 663 |
+
+## Fila 9: especificación
+
+La fila se cierra cuando se cumplen los cinco criterios. Cada uno se comprueba con un artefacto reproducible.
+
+1. **Semántica del frontend.** Ningún método compilado de Minecraft, del fixture ni de los plugins difiere de la JVM. Todo lo que el frontend no modela da el estado 11, nunca un resultado distinto.
+2. **Cobertura.** Las categorías de la tabla anterior bajan a menos de la mitad. Los métodos idénticos a la JVM en Minecraft pasan de 421 a 1 000 o más.
+3. **Transformaciones.** Los Mixins y el `accessWidener` de un mod se aplican al bytecode de Minecraft antes de compilarlo, con el mismo resultado que Mixin en Fabric. La prueba es un método transformado que se compara con la JVM de la referencia Fabric.
+4. **Corpus.** Los 12 mods del corpus que hoy se detienen pasan la etapa de traducción. Al menos tres de ellos ejecutan una acción de juego comprobable en Pumpkin, igual que en Fabric 26.3. Esos 12 mods son Formations, Bigger Better End Cities, Large Ore Deposits, Repurposed Structures, Custom World Height, Flat Savanna, Ore Growth, Skniro's Nether and End Ores, The Flatworld, Alternate Current, XP Tome y First Join Message.
+5. **Caché.** El módulo se invalida cuando cambian el JAR, sus dependencias, los mappings, la ABI del runtime o las opciones del compilador. Una prueba cambia cada entrada y comprueba que el módulo se recompila.
+
+### Fases de la fila 9
+
+| Fase | Contenido | Comprobación |
+| --- | --- | --- |
+| 9.1 | Las clases cuyo `<clinit>` no compila dan el estado 11 al usarse desde otra clase, en vez de rechazar el método. | Minecraft y plugins sin diferencias, recuento de rechazos. |
+| 9.2 | `invokedynamic` de lambdas sobre interfaces de la JDK (`Function`, `Supplier`, `Predicate`, `Consumer`, `BiFunction`, `Runnable`, `Comparator` y sus variantes primitivas), y `ObjectMethods` de los `record`. | Fixture nuevo de lambdas y records, y Minecraft. |
+| 9.3 | Campos y estáticos de tipos de la JDK que el frontend ya modela (listas, mapas, `Optional`, cajas), con la barrera de escritura. | Fixture y Minecraft. |
+| 9.4 | `monitorenter`, `monitorexit` y métodos `synchronized`, con la semántica de un solo hilo de la llamada del módulo y `IllegalMonitorStateException` donde la JVM la lanza. | Fixture con bloques anidados y excepciones. |
+| 9.5 | Streams secuenciales básicos: `IntStream.range`, `stream()`, `map`, `filter`, `mapToInt`, `sum`, `toList`, `collect(Collectors.toList())` y `forEach`. | Fixture y Minecraft. |
+| 9.6 | Contratos de los tipos de Mojang más usados (`Identifier`, `BlockPos`, `Vec3`, `Direction`, `Mth` y `Holder`), compilados desde el JAR cuando sus inicializadores lo permitan o servidos por el motor como objetos del servidor. | Minecraft y una acción de juego. |
+| 9.7 | Reflexión limitada a clases del JAR (`Class.forName`, `getSimpleName`, constructores sin argumentos) y `ServiceLoader` sobre `META-INF/services`. | Fixture y plantilla MultiLoader. |
+| 9.8 | Aplicación de Mixins (`@Inject`, `@Redirect`, `@ModifyVariable`, `@Overwrite`, `@Accessor` e `@Invoker`) y `accessWidener` al bytecode, antes del frontend. | Comparación con la referencia Fabric. |
+| 9.9 | Identidad de caché por JAR, dependencias, mappings, ABI y opciones. | Prueba de invalidación. |
+| 9.10 | Recorrido del corpus: los 12 mods y tres acciones de juego en Pumpkin. | Ensayos con cliente y reinicio. |
+
+## Fila 10: especificación
+
+La fila se cierra cuando se cumplen los cuatro criterios.
+
+1. **Selección del cargador.** La instancia declara un cargador (Fabric, Forge o NeoForge). El instalador rechaza los JAR de otro cargador con un mensaje que nombra el JAR y el cargador detectado.
+2. **API común de Forge y NeoForge.** El runtime implementa sobre Pumpkin el bus de eventos (`IEventBus`, `@SubscribeEvent` y la prioridad), `DeferredRegister` para bloques, ítems y entidades de bloque, y la lectura de `mods.toml` con sus dependencias y versiones.
+3. **Mods.** Al menos tres mods NeoForge y dos mods Forge publicados, aparte de los pilotos, pasan sus acciones de juego igual que la referencia Java, junto a un mod Fabric en otra instancia. Uno de ellos debe depender de otro mod.
+4. **Fabric ampliado.** Los mods Fabric que la fila 9 desbloquee se añaden a la tabla de compatibilidad con su prueba.
+
+### Fases de la fila 10
+
+| Fase | Contenido | Depende de |
+| --- | --- | --- |
+| 10.1 | Selección del cargador por instancia y validación de los JAR. | Nada |
+| 10.2 | Lectura de `mods.toml` y `neoforge.mods.toml`: dependencias, versiones y orden. | 10.1 |
+| 10.3 | Bus de eventos de Forge y NeoForge sobre los eventos de Pumpkin que ya usan los perfiles de Fabric. | 9.2, 9.6 |
+| 10.4 | `DeferredRegister` y registros de contenido con la paleta y la sincronización de IDs existentes. | 9.6 |
+| 10.5 | Mods NeoForge 26.3 y Forge 26.3 del corpus, con referencia Java y cliente. | 10.3, 10.4, 9.8 |
+
+## Restricciones
+
+- Cada servidor, cliente, JVM de referencia y compilación se ejecuta de uno en uno, dentro de `systemd-run` con `MemoryMax` y sin swap.
+- Los JAR de mods Forge y NeoForge para 26.3 que falten se descargan solo con permiso del usuario. El corpus local tiene Clumps, Farmer's Delight y Create para 1.21.1, Collective 26.3 y Teleport Commands combinado. Las versiones 1.21.1 sirven para la referencia con Arclight, no para 26.3.
+- El código portado de HotSpot es GPLv2. Cualquier otra pieza de la JDK se escribe aparte, como el `java.lang.Enum` del compilador.
+
+## Riesgos
+
+- La fase 9.8 (Mixins) y la 9.6 (tipos de Mojang) son las más largas. Si un tipo de Mojang no se puede compilar desde el JAR, pasa a ser un contrato del motor con su propia prueba diferencial.
+- Las cifras de cobertura dependen del oráculo. Un `<clinit>` que necesita el `Bootstrap` del juego no se puede comparar fuera de un servidor, así que esos métodos se verifican con acciones de juego.

@@ -254,8 +254,6 @@ struct Layout {
 #[derive(Default)]
 struct Plain {
     classes: HashMap<String, Layout>,
-    /// The plain classes of the JARs, which `new` initializes.
-    jar: BTreeSet<String>,
     /// Class ids from 1, so a zeroed header is never a class.
     ids: HashMap<String, i64>,
     /// The superclass of each class whose superclass is plain too.
@@ -638,10 +636,7 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             break;
         }
     }
-    let mut plain = Plain {
-        jar: names.clone(),
-        ..Plain::default()
-    };
+    let mut plain = Plain::default();
     for (index, name) in names.iter().enumerate() {
         let class = by_name[name];
         plain.classes.insert(
@@ -1249,6 +1244,8 @@ fn initializable(
 /// What the stack typing reads besides the method itself.
 struct Context<'s> {
     signatures: HashMap<Key, (Vec<Kind>, Kind)>,
+    /// Every class of the JAR and its libraries.
+    classes: &'s BTreeMap<String, ClassInfo>,
     /// Classes whose statics and static methods are reachable: see `initializable`.
     callable: &'s BTreeSet<String>,
     plain: &'s Plain,
@@ -1622,6 +1619,10 @@ fn step(
                     // A callee that did not compile reports `UNSUPPORTED` when the call comes.
                     .or_else(|| method_kinds(&member.name_and_type.descriptor, context.plain))
                     .ok_or_else(|| "llamada a un método no compilado".to_owned())?
+            } else if context.classes.contains_key(member.class_name.as_ref()) {
+                // A class whose `<clinit>` did not compile: the call reports `UNSUPPORTED`.
+                method_kinds(&member.name_and_type.descriptor, context.plain)
+                    .ok_or_else(|| "llamada a un método no compilado".to_owned())?
             } else {
                 return Err("llamada a una clase con inicializador o de fuera del JAR".to_owned());
             };
@@ -1848,10 +1849,12 @@ fn step(
             let &(kind, _) = field
                 .as_ref()
                 .and_then(|field| context.statics.fields.get(field))
+                // Another class's field also when its `<clinit>` did not compile: the access
+                // reports `UNSUPPORTED` then.
                 .filter(|_| {
                     field
                         .as_ref()
-                        .is_some_and(|(owner, _)| callable.contains(owner))
+                        .is_some_and(|(owner, _)| owner != class || callable.contains(owner))
                 })
                 .ok_or_else(|| "campo estático fuera del perfil".to_owned())?;
             if matches!(opcode, Opcode::Getstatic(_)) {
@@ -1898,13 +1901,9 @@ fn step(
             }
             stack.push(Ref);
         }
-        // `new` initializes the class first, so its `<clinit>` chain must have compiled.
-        Opcode::New(name)
-            if context.plain.concrete.contains(name.as_ref())
-                && (!context.plain.jar.contains(name.as_ref())
-                    || name.as_ref() == class
-                    || callable.contains(name.as_ref())) =>
-        {
+        // `new` initializes the class first; one whose `<clinit>` did not compile reports
+        // `UNSUPPORTED` there.
+        Opcode::New(name) if context.plain.concrete.contains(name.as_ref()) => {
             stack.push(Ref);
         }
         Opcode::Checkcast(ObjectArrayType::BinaryName(name))
@@ -2521,6 +2520,7 @@ fn select<'a, 'bytes>(
         let callable = initializable(classes, &|key| alive.contains_key(key));
         let context = Context {
             signatures,
+            classes,
             callable: &callable,
             plain,
             statics,
@@ -2561,6 +2561,9 @@ struct Emitter<'m> {
     /// Each class's initialization function, for classes whose own or a superclass's
     /// `<clinit>` runs.
     initializers: HashMap<String, FuncId>,
+    /// Classes of the JAR whose `<clinit>` chain did not compile: a use from another class
+    /// reports `UNSUPPORTED` where Java would initialize them.
+    refusals: HashMap<String, FuncId>,
     /// Interned string literals by their UTF-16 units.
     strings: HashMap<Vec<u16>, cranelift_module::DataId>,
     /// The JDK's cached boxes, by box, and each box's class id.
@@ -3132,7 +3135,10 @@ impl Emitter<'_> {
                 _ => continue,
             };
             if class != candidate.class
-                && let Some(&initializer) = self.initializers.get(&class)
+                && let Some(&initializer) = self
+                    .initializers
+                    .get(&class)
+                    .or_else(|| self.refusals.get(&class))
             {
                 initializer_refs.entry(class).or_insert_with(|| {
                     self.module
@@ -4283,6 +4289,31 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// An initializer that sets `UNSUPPORTED`, for a class whose `<clinit>` did not compile.
+    fn refusal(&mut self) -> Result<FuncId> {
+        let pointer = self.module.target_config().pointer_type();
+        let mut context = self.module.make_context();
+        context.func.signature.params.push(AbiParam::new(pointer));
+        let id = self
+            .module
+            .declare_anonymous_function(&context.func.signature)?;
+        context.func.name = UserFuncName::user(0, id.as_u32());
+        let config = self.module.target_config();
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let status = b.block_params(entry)[0];
+        let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+        b.ins().store(MemFlagsData::new(), code, status, 0);
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize(config);
+        self.module.define_function(id, &mut context)?;
+        Ok(id)
+    }
+
     /// The address of the permanent arena's header.
     fn permanent_arena(&mut self, b: &mut FunctionBuilder<'_>) -> Result<Value> {
         let data = self
@@ -4629,6 +4660,7 @@ pub fn compile_classes(
         free,
         statics: HashMap::new(),
         initializers: HashMap::new(),
+        refusals: HashMap::new(),
         strings: HashMap::new(),
         box_caches: HashMap::new(),
         box_ids: HashMap::new(),
@@ -4754,12 +4786,8 @@ pub fn compile_classes(
         .map(|(candidate, _)| key(candidate))
         .collect();
     let ready = initializable(&classes, &|key| compiled_keys.contains(key));
-    for (index, field) in statics
-        .fields
-        .keys()
-        .filter(|(class, _)| ready.contains(class))
-        .enumerate()
-    {
+    // Every field has its data: one of a class that cannot initialize is behind its refusal.
+    for (index, field) in statics.fields.keys().enumerate() {
         let data = emitter.module.declare_data(
             &format!("pumpkin_aot_static_{index}"),
             Linkage::Local,
@@ -4807,6 +4835,14 @@ pub fn compile_classes(
         description.define_zeroinit(8);
         emitter.module.define_data(flag, &description)?;
         flags.insert(class.clone(), flag);
+    }
+
+    for class in classes
+        .keys()
+        .filter(|class| !ready.contains(*class) && chain_initializes(class))
+    {
+        let id = emitter.refusal()?;
+        emitter.refusals.insert(class.clone(), id);
     }
 
     let mut ids = HashMap::new();

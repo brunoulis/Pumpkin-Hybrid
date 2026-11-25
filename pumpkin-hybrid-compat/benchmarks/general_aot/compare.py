@@ -14,7 +14,8 @@ methods, bad, skipped, cases, arena = set(), collections.defaultdict(list), set(
 n = {(s, a): o for s, a, o in native}
 for s, a, o in java:
     if o == 'skip': skipped.add(s); continue
-    if n.get((s, a)) == 'skip': arena.add(s); continue
+    # A native skip, with the server calls made before it, is never compared.
+    if n.get((s, a), '').partition(';')[0] == 'skip': arena.add(s); continue
     ret = manifest[s][3][-1]
     cases += 1; methods.add(s)
     if canon(ret, o) != canon(ret, n.get((s, a), 'missing')): bad[s].append((a, o, n.get((s, a))))
