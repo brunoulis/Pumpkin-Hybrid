@@ -49,6 +49,28 @@ La fila se cierra cuando se cumplen los cinco criterios. Cada uno se comprueba c
 | 9.9 (hecho) | Identidad de caché por JAR, dependencias, mappings, ABI y opciones. | Prueba de invalidación. |
 | 9.10 | Recorrido del corpus: los 12 mods y tres acciones de juego en Pumpkin. | Ensayos con cliente y reinicio. |
 
+### Alcance medido de la fase 9.8
+
+De los 4041 JAR del corpus local, incluidos los anidados, 1511 traen Mixins:
+
+| Anotación | JAR | Usos |
+| --- | --- | --- |
+| `@Inject` | 1321 | 12 960 |
+| `@WrapOperation` (MixinExtras) | 939 | 2784 |
+| `@Accessor` | 864 | 2936 |
+| `@Shadow` | 814 | 2743 |
+| `@Unique` | 769 | 1710 |
+| `@Redirect` | 558 | 1904 |
+| `@ModifyExpressionValue` | 516 | 1506 |
+| `@ModifyArg` | 483 | 1240 |
+| `@ModifyVariable` | 306 | 529 |
+| `@ModifyReturnValue` | 303 | 561 |
+| `@WrapMethod` | 299 | 468 |
+| `@Invoker` | 263 | 617 |
+| `@Overwrite` | 4 | 101 |
+
+La primera entrega cubre `@Inject` en `HEAD`, `RETURN` y `TAIL` con `CallbackInfo` y `CallbackInfoReturnable`, `@Shadow`, `@Unique`, `@Accessor` e `@Invoker`. El tejido se hace en el frontend, sobre el bytecode ya leído y antes del tipado. Después vienen `@Redirect` y `@WrapOperation` sobre `INVOKE`, y los `@Modify*`.
+
 ## Fila 10: especificación
 
 La fila se cierra cuando se cumplen los cuatro criterios.
