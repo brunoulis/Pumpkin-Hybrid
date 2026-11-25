@@ -1,7 +1,7 @@
 /*
  * The general frontend's `java.lang.Enum`: the JDK's state and its methods without
  * reflection, compiled into `Enum.class` by
- *   javac --release 25 --patch-module java.base=src/aot/jdk -d <out> src/aot/jdk/java/lang/Enum.java
+ *   javac --release 25 --patch-module java.base=src/aot/jdk -d <out> src/aot/jdk/java/lang/<Name>.java
  * The compiler reads it as a library class, so an enum of a JAR is a plain class.
  */
 package java.lang;

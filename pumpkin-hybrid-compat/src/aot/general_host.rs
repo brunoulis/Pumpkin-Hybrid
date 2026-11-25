@@ -131,9 +131,13 @@ pub(super) fn host_interfaces(
             }
         }
     }
-    let foreign: BTreeSet<String> = members
+    // Each owner once: `family` walks every class.
+    let owners: BTreeSet<String> = members
         .iter()
         .map(|member| member.class_name.to_string())
+        .collect();
+    let foreign: BTreeSet<String> = owners
+        .into_iter()
         .filter(|owner| {
             !owner.starts_with("java/")
                 && !owner.starts_with("javax/")

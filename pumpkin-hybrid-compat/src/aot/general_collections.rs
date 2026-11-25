@@ -605,6 +605,19 @@ impl Emitter<'_> {
         let arguments = stack.split_off(stack.len() - call.signature().0.len());
         let this = stack.pop().ok_or("pila vacía")?;
         super::null_check(b, status, result, this);
+        match call {
+            C::Add | C::Set | C::Clear | C::Remove | C::RemoveObject | C::Next => {
+                self.guard_mutation(b, arena, status, result, this)?;
+            }
+            // The iterator's map, or else its list, is what `remove` changes.
+            C::IteratorRemove => {
+                let map = b.ins().load(types::I64, MemFlagsData::new(), this, MAP);
+                let list = b.ins().load(types::I64, MemFlagsData::new(), this, LIST);
+                let target = b.ins().select(map, map, list);
+                self.guard_mutation(b, arena, status, result, target)?;
+            }
+            _ => {}
+        }
         let value = if shared
             && matches!(
                 call,

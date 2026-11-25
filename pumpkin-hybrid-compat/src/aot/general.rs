@@ -40,6 +40,8 @@ mod library;
 mod maps;
 #[path = "general_objects.rs"]
 mod objects;
+#[path = "general_records.rs"]
+mod records;
 #[path = "general_strings.rs"]
 mod strings;
 
@@ -278,6 +280,11 @@ struct Plain {
     /// Keyed by class, bootstrap index and descriptor: javac shares one bootstrap entry
     /// between concatenations of the same recipe and different argument types.
     concats: HashMap<(String, u16, String), Vec<strings::Piece>>,
+    /// The concrete classes whose superclass chain has each class: what a virtual call on it
+    /// may reach. Lambdas extend `Object`, so it holds once they are added.
+    instances: HashMap<String, Vec<String>>,
+    /// `ObjectMethods.bootstrap` sites of records.
+    records: HashMap<(String, u16, String), records::Site>,
 }
 
 /// A lambda or method reference: a synthetic plain class whose fields hold the captured values
@@ -291,6 +298,8 @@ struct Lambda {
     target: Key,
     /// The target takes the receiver as its first value.
     instance: bool,
+    /// `Class::new`: the class whose object the lambda makes, before calling `<init>`.
+    construct: Option<String>,
     /// The box each interface argument unboxes from, for a primitive target parameter.
     unbox: Vec<Option<boxes::BoxType>>,
     /// The box a primitive target result goes into.
@@ -306,6 +315,37 @@ impl Plain {
         std::iter::successors(Some(class), |class| {
             self.supers.get(*class).map(String::as_str)
         })
+    }
+
+    /// The one method every concrete receiver of `class` selects, as a method reference
+    /// binds without dispatch only then.
+    /// Only for a class: a lambda may implement an interface with its own method.
+    fn single_target(&self, class: &str, name: &str, descriptor: &str) -> Option<Key> {
+        if !self.classes.contains_key(class) {
+            return None;
+        }
+        let mut found: Option<Key> = None;
+        for receiver in self.instances.get(class)? {
+            let target = self.resolve(receiver, name, descriptor)?;
+            if found.as_ref().is_some_and(|known| *known != target) {
+                return None;
+            }
+            found = Some(target);
+        }
+        found
+    }
+
+    fn index_instances(&mut self) {
+        let mut instances: HashMap<String, Vec<String>> = HashMap::new();
+        for receiver in &self.concrete {
+            for ancestor in self.chain(receiver) {
+                instances
+                    .entry(ancestor.to_owned())
+                    .or_default()
+                    .push(receiver.clone());
+            }
+        }
+        self.instances = instances;
     }
 
     /// The method Java selects on an object of `class`, if a plain class declares it.
@@ -368,7 +408,15 @@ impl Plain {
             return Some(vec![(Vec::new(), declared?)]);
         }
         let mut targets: BTreeMap<Key, Vec<i64>> = BTreeMap::new();
-        for receiver in self.concrete.iter().filter(|other| self.is_a(other, class)) {
+        let receivers: Vec<&String> = if self.classes.contains_key(class) {
+            self.instances.get(class).into_iter().flatten().collect()
+        } else {
+            self.concrete
+                .iter()
+                .filter(|other| self.is_a(other, class))
+                .collect()
+        };
+        for receiver in receivers {
             let target = self.resolve(receiver, name, descriptor)?;
             targets.entry(target).or_default().push(self.ids[receiver]);
         }
@@ -424,17 +472,33 @@ fn adapted_box(token: &str, kind: Kind) -> Option<boxes::BoxType> {
 impl Site {
     fn lambda(&self, plain: &Plain) -> Option<Lambda> {
         use cafebabe::constant_pool::ReferenceKind;
-        let (captured, _) = method_kinds(&self.captured, plain)?;
-        let (parameters, result) = method_kinds(&self.method.1, plain)?;
-        let (mut target_parameters, target_result) = method_kinds(&self.target.2, plain)?;
+        let (captured, _) = method_kinds(&self.captured)?;
+        let (parameters, result) = method_kinds(&self.method.1)?;
+        let (mut target_parameters, mut target_result) = method_kinds(&self.target.2)?;
+        let mut target = self.target.clone();
+        let mut construct = None;
         let instance = match self.target_kind {
             ReferenceKind::InvokeStatic => false,
             // Private bodies of lambdas that capture `this`: they bind without dispatch.
-            ReferenceKind::InvokeSpecial | ReferenceKind::InvokeVirtual
+            ReferenceKind::InvokeSpecial
+            | ReferenceKind::InvokeVirtual
+            | ReferenceKind::InvokeInterface
                 if plain.private.contains(&self.target) =>
             {
                 target_parameters.insert(0, Kind::Ref);
                 true
+            }
+            // `Type::method`, when every receiver runs the same method.
+            ReferenceKind::InvokeVirtual | ReferenceKind::InvokeInterface => {
+                target = plain.single_target(&self.target.0, &self.target.1, &self.target.2)?;
+                target_parameters.insert(0, Kind::Ref);
+                true
+            }
+            // `Type::new`: the lambda makes the object and returns it.
+            ReferenceKind::NewInvokeSpecial if plain.concrete.contains(&self.target.0) => {
+                construct = Some(self.target.0.clone());
+                target_result = Kind::Ref;
+                false
             }
             _ => return None,
         };
@@ -472,8 +536,9 @@ impl Site {
             captured,
             parameters,
             result,
-            target: self.target.clone(),
+            target,
             instance,
+            construct,
             unbox,
             rebox,
         })
@@ -554,8 +619,9 @@ fn lambda_sites(parsed: &[ClassFile<'_>]) -> Vec<Site> {
     sites.into_values().collect()
 }
 
-/// A method descriptor's parameter and result kinds, when the frontend has every type.
-fn method_kinds(descriptor: &str, plain: &Plain) -> Option<(Vec<Kind>, Kind)> {
+/// A method descriptor's parameter and result kinds. A class the frontend does not model is
+/// an opaque reference: nothing compiled can make one, call it or cast to it, so it is null.
+fn method_kinds(descriptor: &str) -> Option<(Vec<Kind>, Kind)> {
     let (parameters, result) = descriptor.strip_prefix('(')?.split_once(')')?;
     let mut kinds = Vec::new();
     let mut rest = parameters;
@@ -568,9 +634,9 @@ fn method_kinds(descriptor: &str, plain: &Plain) -> Option<(Vec<Kind>, Kind)> {
             b'F' => Kind::Float,
             b'D' => Kind::Double,
             b'L' => {
-                let (name, after) = rest[1..].split_once(';')?;
+                let (_, after) = rest[1..].split_once(';')?;
                 *rest = after;
-                return (plain.is_reference(name)).then_some(Kind::Ref);
+                return Some(Kind::Ref);
             }
             _ => return None,
         };
@@ -751,6 +817,7 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
         },
     );
     plain.concats = strings::concat_sites(parsed);
+    plain.records = records::record_sites(parsed);
     // `StringBuilder`: its `char[]` is a reference field, so no static field may hold one.
     plain.ids.insert(
         strings::STRING_BUILDER.to_owned(),
@@ -1056,6 +1123,7 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             done.insert(name.clone());
         }
     }
+    plain.index_instances();
     // Lambdas once every class is known: their types may name the JDK's boxes and collections.
     for site in sites {
         let Some(lambda) = site.lambda(&plain) else {
@@ -1101,6 +1169,7 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
     let (foreign, slots) = host::host_interfaces(parsed, &plain);
     plain.foreign = foreign;
     plain.host_slots = slots;
+    plain.index_instances();
     plain
 }
 
@@ -1145,24 +1214,10 @@ fn static_fields(parsed: &[ClassFile<'_>], plain: &Plain) -> Statics {
                 continue;
             }
             let descriptor = &field.descriptor;
-            // Reference stores pass the write barrier, so a static field may keep any object
-            // the frontend compiles, and arrays of them; not the collections and builders,
-            // whose module functions store without it, nor `Object` and the array interfaces,
-            // which could hold them.
-            let safe = |name: &str| {
-                plain.is_reference(name)
-                    && !matches!(
-                        name,
-                        "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
-                    )
-                    && plain
-                        .classes
-                        .keys()
-                        .filter(|class| plain.is_a(class, name))
-                        .all(|class| {
-                            !collections::modelled(class) && class != strings::STRING_BUILDER
-                        })
-            };
+            // Every reference store passes the write barrier: `putfield`, `aastore` and the
+            // changes of the modelled collections, maps, iterators and builders. So a static
+            // field may keep any object the frontend compiles.
+            let safe = |name: &str| plain.is_reference(name);
             let allowed = match (descriptor.dimensions, &descriptor.field_type) {
                 (_, FieldType::Object(name)) => safe(name.as_ref()),
                 _ => true,
@@ -1617,11 +1672,11 @@ fn step(
                     ))
                     .cloned()
                     // A callee that did not compile reports `UNSUPPORTED` when the call comes.
-                    .or_else(|| method_kinds(&member.name_and_type.descriptor, context.plain))
+                    .or_else(|| method_kinds(&member.name_and_type.descriptor))
                     .ok_or_else(|| "llamada a un método no compilado".to_owned())?
             } else if context.classes.contains_key(member.class_name.as_ref()) {
                 // A class whose `<clinit>` did not compile: the call reports `UNSUPPORTED`.
-                method_kinds(&member.name_and_type.descriptor, context.plain)
+                method_kinds(&member.name_and_type.descriptor)
                     .ok_or_else(|| "llamada a un método no compilado".to_owned())?
             } else {
                 return Err("llamada a una clase con inicializador o de fuera del JAR".to_owned());
@@ -1792,7 +1847,7 @@ fn step(
                 .cloned()
                 .or_else(|| {
                     let (mut parameters, returned) =
-                        method_kinds(&member.name_and_type.descriptor, context.plain)?;
+                        method_kinds(&member.name_and_type.descriptor)?;
                     parameters.insert(0, Ref);
                     Some((parameters, returned))
                 })
@@ -1885,6 +1940,28 @@ fn step(
                 pop(stack, kind)?;
             }
             stack.push(Ref);
+        }
+        Opcode::Invokedynamic(call)
+            if context
+                .plain
+                .records
+                .get(&(
+                    class.to_owned(),
+                    call.attr_index,
+                    call.name_and_type.descriptor.to_string(),
+                ))
+                .is_some_and(|site| site.supported(context.plain)) =>
+        {
+            let site = &context.plain.records[&(
+                class.to_owned(),
+                call.attr_index,
+                call.name_and_type.descriptor.to_string(),
+            )];
+            let (taken, returned) = site.signature();
+            for &kind in taken.iter().rev() {
+                pop(stack, kind)?;
+            }
+            stack.push(returned);
         }
         Opcode::Invokedynamic(call) => {
             let lambda = context
@@ -2337,6 +2414,20 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                 if matches!(strings::static_call(member), Some(strings::Piece::Object)) =>
             {
                 objects::overrides(plain, objects::TO_STRING)
+            }
+            Opcode::Invokedynamic(call)
+                if plain.records.contains_key(&(
+                    candidate.class.clone(),
+                    call.attr_index,
+                    call.name_and_type.descriptor.to_string(),
+                )) =>
+            {
+                let site = &plain.records[&(
+                    candidate.class.clone(),
+                    call.attr_index,
+                    call.name_and_type.descriptor.to_string(),
+                )];
+                objects::overrides(plain, site.reaches())
             }
             Opcode::Invokedynamic(call)
                 if plain
@@ -2862,6 +2953,7 @@ impl Emitter<'_> {
         lambda: &Lambda,
         id: FuncId,
         ids: &HashMap<Key, (FuncId, Vec<Kind>, Kind)>,
+        plain: &Plain,
     ) -> Result<()> {
         let (parameters, result) = (&ids[&lambda.method].1, ids[&lambda.method].2);
         // A target of `java.lang` (`Integer::sum`) is lowered in place; any other is compiled.
@@ -2869,16 +2961,27 @@ impl Emitter<'_> {
             library::library_key(&lambda.target).filter(|_| !ids.contains_key(&lambda.target));
         let (target, target_result) = match library {
             Some(call) => (None, call.signature().1),
+            None if lambda.construct.is_some() => (Some(ids[&lambda.target].0), Kind::Ref),
             None => {
                 let (target, _, target_result) = &ids[&lambda.target];
                 (Some(*target), *target_result)
             }
         };
+        let initializer = lambda.construct.as_ref().and_then(|class| {
+            self.initializers
+                .get(class)
+                .or_else(|| self.refusals.get(class))
+                .copied()
+        });
         let mut context = self.module.make_context();
         context.func.signature = java_signature(self.module, parameters, result);
         context.func.name = UserFuncName::user(0, id.as_u32());
         let target =
             target.map(|target| self.module.declare_func_in_func(target, &mut context.func));
+        let initializer = initializer.map(|initializer| {
+            self.module
+                .declare_func_in_func(initializer, &mut context.func)
+        });
         let config = self.module.target_config();
         let mut frontend = FunctionBuilderContext::new();
         let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -2925,11 +3028,29 @@ impl Emitter<'_> {
         if lambda.instance {
             null_check(&mut b, status, result, values[0]);
         }
+        // `new`, as the bytecode would: initialize, allocate, then `<init>`.
+        let made = match &lambda.construct {
+            Some(class) => {
+                ensure_initialized(&mut b, initializer, status, result);
+                let size = b
+                    .ins()
+                    .iconst(types::I64, i64::from(plain.classes[class].size));
+                let object = allocate(&mut b, arena, status, result, size);
+                let id = b.ins().iconst(types::I64, plain.ids[class]);
+                b.ins().store(MemFlagsData::new(), id, object, 0);
+                values.insert(0, object);
+                Some(object)
+            }
+            None => None,
+        };
         let returned = match (target, library) {
             (Some(target), _) => {
                 values.extend([status, arena]);
                 let call = b.ins().call(target, &values);
-                b.inst_results(call).to_vec()
+                match made {
+                    Some(object) => vec![object],
+                    None => b.inst_results(call).to_vec(),
+                }
             }
             (None, Some(call)) => vec![self.library_call(&mut b, call, &values, status, result)?],
             (None, None) => return Err("destino de lambda".into()),
@@ -2983,7 +3104,7 @@ impl Emitter<'_> {
             return model(self, b, stack);
         }
         let (parameters, returned) =
-            method_kinds(&member.name_and_type.descriptor, plain).ok_or("tipos de la llamada")?;
+            method_kinds(&member.name_and_type.descriptor).ok_or("tipos de la llamada")?;
         let receiver_at = stack.len() - parameters.len() - 1;
         let receiver = stack[receiver_at];
         null_check(b, status, result, receiver);
@@ -3621,6 +3742,28 @@ impl Emitter<'_> {
                     )];
                     self.concat(&mut b, pieces, &mut stack, status, arena, candidate.result)?;
                 }
+                Opcode::Invokedynamic(call)
+                    if plain.records.contains_key(&(
+                        candidate.class.clone(),
+                        call.attr_index,
+                        call.name_and_type.descriptor.to_string(),
+                    )) =>
+                {
+                    let site = &plain.records[&(
+                        candidate.class.clone(),
+                        call.attr_index,
+                        call.name_and_type.descriptor.to_string(),
+                    )];
+                    self.record_call(
+                        &mut b,
+                        site,
+                        plain,
+                        &mut stack,
+                        status,
+                        arena,
+                        candidate.result,
+                    )?;
+                }
                 Opcode::Invokedynamic(call) => {
                     let lambda = &plain.lambdas[&(
                         candidate.class.clone(),
@@ -4031,7 +4174,7 @@ impl Emitter<'_> {
                             Some((_, parameters, returned)) => (parameters.clone(), *returned),
                             None => {
                                 let (mut parameters, returned) =
-                                    method_kinds(&member.name_and_type.descriptor, plain)
+                                    method_kinds(&member.name_and_type.descriptor)
                                         .ok_or("despacho")?;
                                 parameters.insert(0, Kind::Ref);
                                 (parameters, returned)
@@ -4240,7 +4383,7 @@ impl Emitter<'_> {
                         );
                         let (parameters, returned) = match ids.get(&callee) {
                             Some((_, parameters, returned)) => (parameters.clone(), *returned),
-                            None => method_kinds(&callee.2, plain).ok_or("llamada")?,
+                            None => method_kinds(&callee.2).ok_or("llamada")?,
                         };
                         let mut arguments: Vec<Value> =
                             stack.split_off(stack.len() - parameters.len());
@@ -4312,6 +4455,21 @@ impl Emitter<'_> {
         b.finalize(config);
         self.module.define_function(id, &mut context)?;
         Ok(id)
+    }
+
+    /// The write barrier before a modelled collection, map, iterator or builder changes:
+    /// one reached from a static field may not come to hold a call's objects.
+    pub(super) fn guard_mutation(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        arena: Value,
+        status: Value,
+        result: Kind,
+        object: Value,
+    ) -> Result<()> {
+        let permanent = self.permanent_arena(b)?;
+        write_barrier(b, arena, permanent, status, result, object);
+        Ok(())
     }
 
     /// The address of the permanent arena's header.
@@ -4551,6 +4709,8 @@ pub fn char_tag() -> i32 {
 const RUNTIME: &str = include_str!("general_runtime.c");
 /// `jdk/java/lang/Enum.java`, compiled.
 const ENUM_CLASS: &[u8] = include_bytes!("jdk/Enum.class");
+/// `jdk/java/lang/Record.java`, compiled.
+const RECORD_CLASS: &[u8] = include_bytes!("jdk/Record.class");
 /// HotSpot's x86_64 `Math` stubs, made by `benchmarks/general_aot/hotspot/translate.py`.
 const LIBM: &str = include_str!("general_libm.S");
 
@@ -4682,8 +4842,10 @@ pub fn compile_classes(
     let mut rejected = BTreeMap::new();
     let mut exports = Vec::new();
     let mut parsed = Vec::new();
-    // `java.lang.Enum` as the frontend models it, behind every enum of the JAR.
+    // `java.lang.Enum` and `java.lang.Record` as the frontend models them, behind every enum
+    // and record of the JAR.
     parsed.push(cafebabe::parse_class(ENUM_CLASS)?);
+    parsed.push(cafebabe::parse_class(RECORD_CLASS)?);
     for bytes in classes {
         match cafebabe::parse_class(bytes) {
             Ok(class) => parsed.push(class),
@@ -4899,7 +5061,7 @@ pub fn compile_classes(
     emitter.define_string_helper(&plain, &ids)?;
     for lambda in plain.lambdas.values() {
         if let Some(&(id, ..)) = ids.get(&lambda.method) {
-            emitter.lambda(lambda, id, &ids)?;
+            emitter.lambda(lambda, id, &ids, &plain)?;
         }
     }
     for (candidate, stacks) in &selected {
@@ -5033,9 +5195,22 @@ mod tests {
                 .any(|export| export.name == "stored")
         );
         assert_eq!(call("holder", &[1]).0, 11, "UNSUPPORTED");
+        // Permanent collections: read from any call, changed only by the initializer.
+        assert_eq!(call("tableSum", &[2]), (0, 6 + 10 + 2));
+        assert_eq!(call("staticGrown", &[1]).0, 11, "UNSUPPORTED");
+        assert_eq!(call("capturedGrow", &[1]).0, 11, "UNSUPPORTED");
         // Enums over the frontend's `java.lang.Enum`: `values()` copies, `ordinal()` switches.
         assert_eq!(call("switched", &[1]), (0, 11));
         assert_eq!(call("valuesCopy", &[0]), (0, 13));
+        // `Type::new` makes the object; `Type::method` on null is a NullPointerException.
+        assert_eq!(call("constructed", &[2]), (0, 704));
+        assert_eq!(call("constructed", &[1]).0, 2, "NullPointerException");
+        assert!(
+            !compiled
+                .exports
+                .iter()
+                .any(|export| export.name == "overridden")
+        );
         assert_eq!(call("npe", &[4]), (0, 5));
         assert_eq!(call("npe", &[3]).0, 2, "NullPointerException");
         assert_eq!(call("same", &[2]), (0, 1));

@@ -1178,6 +1178,18 @@ impl Emitter<'_> {
             .flatten();
         let this = stack.pop().ok_or("pila vacía")?;
         super::null_check(b, status, result, this);
+        if matches!(
+            call,
+            BuilderCall::AppendString
+                | BuilderCall::AppendInt
+                | BuilderCall::AppendLong
+                | BuilderCall::AppendChar
+                | BuilderCall::AppendBoolean
+                | BuilderCall::AppendFloat
+                | BuilderCall::AppendDouble
+        ) {
+            self.guard_mutation(b, arena, status, result, this)?;
+        }
         let flags = MemFlagsData::new;
         match call {
             BuilderCall::Init => {

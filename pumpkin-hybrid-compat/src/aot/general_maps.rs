@@ -2022,6 +2022,33 @@ impl Emitter<'_> {
         let arguments = stack.split_off(stack.len() - call.signature().0.len());
         let this = stack.pop().ok_or("pila vacía")?;
         super::null_check(b, status, result, this);
+        match call {
+            M::Put
+            | M::PutIfAbsent
+            | M::Remove
+            | M::Clear
+            | M::SetAdd
+            | M::SetRemove
+            | M::ViewClear
+            | M::ComputeIfAbsent
+            | M::ComputeIfPresent
+            | M::Compute
+            | M::Merge
+            | M::EntrySetValue => self.guard_mutation(b, arena, status, result, this)?,
+            // A map in access order moves the node it reads.
+            M::Get | M::GetOrDefault => {
+                let order = b.ins().load(types::I64, MemFlagsData::new(), this, LINKED);
+                let moves = b.ins().icmp_imm_s(IntCC::Equal, order, ACCESS_ORDER);
+                let guard = b.create_block();
+                let next = b.create_block();
+                b.ins().brif(moves, guard, &[], next, &[]);
+                b.switch_to_block(guard);
+                self.guard_mutation(b, arena, status, result, this)?;
+                b.ins().jump(next, &[]);
+                b.switch_to_block(next);
+            }
+            _ => {}
+        }
         let value = match call {
             M::Init => {
                 self.mark_linked(b, this);
