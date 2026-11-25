@@ -127,7 +127,7 @@ Resultados de una ejecución:
 
 #### Objetos de clases simples
 
-El frontend también compila objetos de las clases simples del JAR. Una clase simple extiende `Object` u otra clase simple, puede ser abstracta, no tiene `<clinit>` y solo tiene campos de instancia primitivos o de otras clases simples. Admite:
+El frontend también compila objetos de las clases simples del JAR. Una clase simple extiende `Object` u otra clase simple, puede ser abstracta y solo tiene campos de instancia primitivos o de otras clases simples. Admite:
 
 - `new`, constructores, métodos de instancia y estáticos con estos objetos;
 - `getfield`/`putfield`, que estrecha `byte`, `char`, `short` y `boolean` como la JVM;
@@ -303,7 +303,7 @@ Como es mutable, declara un campo de referencia, y ningún campo estático puede
 
 `getstatic` y `putstatic` se compilan para los campos estáticos primitivos, los arrays de primitivos y los objetos de clases simples con solo campos primitivos. Cada campo es un dato de 8 bytes del módulo. El campo se resuelve como en Java, subiendo por las superclases del JAR hasta la que lo declara, y `putstatic` estrecha igual que `putfield`. Una clase entra si no tiene `<clinit>` o si su `<clinit>` se compila, y su superclase es `Object` u otra clase que entra.
 
-Cada clase con un `<clinit>` en su cadena tiene un inicializador con un indicador: 0 sin empezar, 1 empezado y 2 fallido. El inicializador inicializa primero la superclase y ejecuta `<clinit>` una sola vez por proceso. Se llama al entrar en un método exportado de la clase y antes de cada `getstatic`, `putstatic` o `invokestatic` de otra clase. Con el indicador a 1, un uso recursivo sigue adelante, como en Java. Si `<clinit>` lanza, el indicador pasa a 2 y ese uso y los siguientes devuelven el estado 6, que el ejecutor trata como caso fuera del frontend. La JVM daría `ExceptionInInitializerError` y luego `NoClassDefFoundError`.
+Cada clase con un `<clinit>` en su cadena tiene un inicializador con un indicador: 0 sin empezar, 1 empezado y 2 fallido. El inicializador inicializa primero la superclase y ejecuta `<clinit>` una sola vez por proceso. Se llama al entrar en un método exportado de la clase y antes de cada `getstatic`, `putstatic` o `invokestatic` de otra clase. Con el indicador a 1, un uso recursivo sigue adelante, como en Java. Si `<clinit>` lanza, el indicador pasa a 2 y ese uso y los siguientes devuelven el estado 6, que el ejecutor trata como caso fuera del frontend. La JVM daría `ExceptionInInitializerError` y luego `NoClassDefFoundError`. `new` también inicializa la clase (y su cadena) antes de crear el objeto, así que una clase simple puede tener `<clinit>`: `new` de ella solo se compila si su `<clinit>` y los de sus superclases compilan, salvo dentro de la propia clase, donde ya está inicializada (por ejemplo un `INSTANCE = new C()`). `Initialized.java` prueba una constante de `<clinit>` usada por el constructor, el orden superclase-subclase con `new` de la subclase y un singleton creado en su propio `<clinit>`. Una llamada virtual o de interfaz compila aunque alguna de sus sobrescrituras no lo haga: el receptor de esa clase da `UNSUPPORTED` al llegar.
 
 Los objetos que crea `<clinit>` van a un área permanente de 16 MiB, reservada con `calloc` en la primera inicialización y nunca liberada, igual que la vida de una clase cargada. Fuera de `<clinit>` no se puede guardar una referencia en un campo estático, así que el área permanente nunca apunta al área de una llamada.
 

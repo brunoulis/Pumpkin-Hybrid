@@ -254,6 +254,8 @@ struct Layout {
 #[derive(Default)]
 struct Plain {
     classes: HashMap<String, Layout>,
+    /// The plain classes of the JARs, which `new` initializes.
+    jar: BTreeSet<String>,
     /// Class ids from 1, so a zeroed header is never a class.
     ids: HashMap<String, i64>,
     /// The superclass of each class whose superclass is plain too.
@@ -605,7 +607,6 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             !class
                 .access_flags
                 .intersects(ClassAccessFlags::INTERFACE | ClassAccessFlags::ANNOTATION)
-                && !class.methods.iter().any(|method| method.name == "<clinit>")
         })
         .map(|class| class.this_class.to_string())
         .collect();
@@ -633,7 +634,10 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             break;
         }
     }
-    let mut plain = Plain::default();
+    let mut plain = Plain {
+        jar: names.clone(),
+        ..Plain::default()
+    };
     for (index, name) in names.iter().enumerate() {
         let class = by_name[name];
         plain.classes.insert(
@@ -1148,7 +1152,11 @@ fn initializable(
                 || compiled(&(name.clone(), "<clinit>".to_owned(), "()V".to_owned()));
             let parent = match info.super_class.as_deref() {
                 None | Some("java/lang/Object") => true,
-                Some(parent) => ready.contains(parent),
+                // The JDK's exceptions initialize nothing a program can observe.
+                Some(parent) => {
+                    ready.contains(parent)
+                        || (!classes.contains_key(parent) && exceptions::is_throwable(parent))
+                }
             };
             if own && parent {
                 ready.insert(name.clone());
@@ -1492,14 +1500,8 @@ fn step(
                 (parameters.to_vec(), returned)
             } else if let Some(piece) = strings::static_call(member) {
                 (piece.kind().into_iter().collect(), Ref)
-            } else if member.class_name == class
-                || callable.contains(member.class_name.as_ref())
-                || context
-                    .plain
-                    .classes
-                    .contains_key(member.class_name.as_ref())
-            {
-                // Another class only without a static initializer: Java runs no `<clinit>` there.
+            } else if member.class_name == class || callable.contains(member.class_name.as_ref()) {
+                // Another class once its `<clinit>` chain compiled; the call runs it first.
                 signatures
                     .get(&(
                         member.class_name.to_string(),
@@ -1651,12 +1653,11 @@ fn step(
                 .plain
                 .dispatch(member, !matches!(opcode, Opcode::Invokespecial(_)))
                 .ok_or_else(|| "llamada de objeto que sale de las clases simples".to_owned())?;
-            let mut found = targets.iter().map(|(_, target)| signatures.get(target));
-            let (parameters, returned) = found
-                .next()
-                .flatten()
+            // A receiver whose method did not compile reports `UNSUPPORTED` when it comes.
+            let (parameters, returned) = targets
+                .iter()
+                .find_map(|(_, target)| signatures.get(target))
                 .cloned()
-                .filter(|_| found.all(|other| other.is_some()))
                 .ok_or_else(|| "llamada a un método de objeto no compilado".to_owned())?;
             for &kind in parameters.iter().rev() {
                 pop(stack, kind)?;
@@ -1756,7 +1757,13 @@ fn step(
             }
             stack.push(Ref);
         }
-        Opcode::New(name) if context.plain.concrete.contains(name.as_ref()) => {
+        // `new` initializes the class first, so its `<clinit>` chain must have compiled.
+        Opcode::New(name)
+            if context.plain.concrete.contains(name.as_ref())
+                && (!context.plain.jar.contains(name.as_ref())
+                    || name.as_ref() == class
+                    || callable.contains(name.as_ref())) =>
+        {
             stack.push(Ref);
         }
         Opcode::Checkcast(ObjectArrayType::BinaryName(name))
@@ -2689,6 +2696,7 @@ impl Emitter<'_> {
                 {
                     member.class_name.to_string()
                 }
+                Opcode::New(name) => name.to_string(),
                 _ => continue,
             };
             if class != candidate.class
@@ -3141,6 +3149,12 @@ impl Emitter<'_> {
                     b.def_var(var, value);
                 }
                 Opcode::New(name) => {
+                    ensure_initialized(
+                        &mut b,
+                        initializer_refs.get(name.as_ref()).copied(),
+                        status,
+                        candidate.result,
+                    );
                     let size = i64::from(plain.classes[&name.to_string()].size);
                     let size = b.ins().iconst(types::I64, size);
                     let object = allocate(&mut b, arena, status, candidate.result, size);
@@ -3483,12 +3497,17 @@ impl Emitter<'_> {
                     let targets = plain
                         .dispatch(member, !matches!(opcode, Opcode::Invokespecial(_)))
                         .ok_or("despacho")?;
-                    let (_, parameters, returned) = &ids[&targets[0].1];
+                    let (_, parameters, returned) = targets
+                        .iter()
+                        .find_map(|(_, target)| ids.get(target))
+                        .ok_or("despacho")?;
                     let returned = *returned;
                     let mut arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
                     null_check(&mut b, status, candidate.result, arguments[0]);
                     arguments.extend([status, arena]);
-                    let value = if let [(_, callee)] = targets.as_slice() {
+                    let value = if let [(_, callee)] = targets.as_slice()
+                        && references.contains_key(callee)
+                    {
                         let call = b.ins().call(references[callee], &arguments);
                         b.inst_results(call).first().copied()
                     } else {
@@ -3513,7 +3532,17 @@ impl Emitter<'_> {
                         switch.emit(&mut b, id, blocks[0].0);
                         for (block, callee) in blocks {
                             b.switch_to_block(block);
-                            let call = b.ins().call(references[callee], &arguments);
+                            let Some(&reference) = references.get(callee) else {
+                                let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+                                b.ins().store(MemFlagsData::new(), code, status, 0);
+                                let results: Vec<_> = (returned != Kind::Void)
+                                    .then(|| zero(&mut b, returned).into())
+                                    .into_iter()
+                                    .collect();
+                                b.ins().jump(joined, &results);
+                                continue;
+                            };
+                            let call = b.ins().call(reference, &arguments);
                             let results: Vec<_> = b
                                 .inst_results(call)
                                 .iter()
