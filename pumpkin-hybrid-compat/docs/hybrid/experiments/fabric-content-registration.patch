@@ -58,22 +58,25 @@ diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src
 diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src/block_registry.rs
 --- a/crates/pumpkin-data/src/block_registry.rs
 +++ b/crates/pumpkin-data/src/block_registry.rs
-@@ -330,6 +330,14 @@ pub struct BlockRegistration {
+@@ -330,6 +330,17 @@ pub struct BlockRegistration {
      pub tags: Vec<String>,
  }
 
 +/// Vanilla block behaviour a registration leaves at its default: the instrument a note block
-+/// above plays, and the experience a `DropExperienceBlock` drops.
++/// above plays, the experience a `DropExperienceBlock` drops, and the speed and jump factors.
 +#[derive(Debug, Clone, Default)]
 +pub struct BlockExtras {
 +    pub instrument: Option<NoteblockInstrument>,
 +    pub experience: Option<pumpkin_util::math::experience::Experience>,
++    /// `getSpeedFactor` and `getJumpFactor`, 1 when unset.
++    pub speed_factor: Option<f32>,
++    pub jump_factor: Option<f32>,
 +}
 +
  #[derive(Debug, Clone, PartialEq, Eq)]
  pub enum BlockRegistrationError {
      /// The key is not a valid `namespace:path` resource location.
-@@ -674,6 +682,7 @@ pub struct DynamicBlockInfo {
+@@ -674,6 +685,7 @@ pub struct DynamicBlockInfo {
      connect_rules: Vec<ResolvedConnectRule>,
      /// Set once by [`DynamicBlockRegistry::set_placement_rules`].
      placement: OnceLock<PlacementRules>,
@@ -81,7 +84,7 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
  }
 
  fn leak_str(text: &str) -> &'static str {
-@@ -734,6 +743,7 @@ impl DynamicBlockInfo {
+@@ -734,6 +746,7 @@ impl DynamicBlockInfo {
              properties,
              connect_rules,
              placement: OnceLock::new(),
@@ -89,7 +92,7 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
          };
          let defaults: Vec<(String, String)> = info.registration.default_state.clone();
          let props: Vec<(&str, &str)> = defaults
-@@ -1299,7 +1309,7 @@ impl DynamicBlockRegistry {
+@@ -1299,7 +1312,7 @@ impl DynamicBlockRegistry {
                      state_flags
                  },
                  side_flags,
@@ -98,7 +101,7 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
                  sound_type: crate::block_properties::SOUND_TYPES
                      .iter()
                      .position(|sound| sound.name.eq_ignore_ascii_case(&reg.sound_type))
-@@ -1321,6 +1331,16 @@ impl DynamicBlockRegistry {
+@@ -1321,6 +1334,16 @@ impl DynamicBlockRegistry {
      pub fn register(
          &mut self,
          registration: BlockRegistration,
@@ -115,7 +118,7 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
      ) -> Result<&'static Block, BlockRegistrationError> {
          let registration = normalize(registration)?;
 
-@@ -1342,7 +1362,8 @@ impl DynamicBlockRegistry {
+@@ -1342,7 +1365,8 @@ impl DynamicBlockRegistry {
          let base = u16::try_from(base_state_id).map_err(|_| BlockRegistrationError::Full)?;
 
          let key: &'static str = leak_str(&registration.key);
@@ -125,7 +128,17 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
          // The last state id has to fit as well: all states of all blocks share the 16 bit ids.
          if base_state_id + usize::from(info.state_count) > STATE_ID_SPACE {
              return Err(BlockRegistrationError::OutOfStateIds(
-@@ -1369,8 +1390,12 @@ impl DynamicBlockRegistry {
+@@ -1361,16 +1385,20 @@ impl DynamicBlockRegistry {
+             blast_resistance: info.registration.blast_resistance,
+             map_color: info.registration.map_color,
+             slipperiness: DEFAULT_SLIPPERINESS,
+-            velocity_multiplier: 1.0,
+-            jump_velocity_multiplier: 1.0,
++            velocity_multiplier: info.extras.speed_factor.unwrap_or(1.0),
++            jump_velocity_multiplier: info.extras.jump_factor.unwrap_or(1.0),
+             bounce_restitution: 0.0,
+             fall_distance_reduction: 0.0,
+             item_id: 0,
              default_state,
              states,
              flammable: None,
@@ -140,7 +153,7 @@ diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src
          }));
          let info: &'static DynamicBlockInfo = Box::leak(Box::new(info));
 
-@@ -1631,10 +1656,18 @@ impl Block {
+@@ -1631,10 +1659,18 @@ impl Block {
      /// [`DynamicBlockRegistry::register`]. The block joins the tags of its definition.
      pub fn register_dynamic(
          registration: BlockRegistration,

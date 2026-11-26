@@ -2339,7 +2339,7 @@ pub(crate) fn read_fabric_worldgen(
         } else if let Some(type_path) = types.get_mut(&type_name) {
             type_path
                 .take()
-                .map(|path| read_json(archive, &path))
+                .map(|path| read_dimension_type(archive, &path))
                 .transpose()?
         } else if vanilla || !type_name.starts_with("minecraft:") {
             None
@@ -2360,7 +2360,7 @@ pub(crate) fn read_fabric_worldgen(
         if !name.starts_with("minecraft:") {
             result
                 .standalone_dimension_types
-                .insert(name, read_json(archive, &path)?);
+                .insert(name, read_dimension_type(archive, &path)?);
             continue;
         }
         let height = VanillaDimensionHeight::parse(read_json(archive, &path)?)
@@ -2368,6 +2368,31 @@ pub(crate) fn read_fabric_worldgen(
         result.dimension_heights.insert(name, height);
     }
     Ok(Some(result))
+}
+
+/// The fields of 1.21 dimension types that moved to attributes and timelines: the 26.3 codec
+/// ignores them.
+const LEGACY_DIMENSION_FIELDS: [&str; 9] = [
+    "ultrawarm",
+    "natural",
+    "piglin_safe",
+    "respawn_anchor_works",
+    "bed_works",
+    "has_raids",
+    "effects",
+    "cloud_height",
+    "fixed_time",
+];
+
+fn read_dimension_type(
+    archive: &mut zip::ZipArchive<impl std::io::Read + std::io::Seek>,
+    path: &str,
+) -> Result<DimensionProperties> {
+    let mut value: Value = read_json(archive, path)?;
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|key, _| !LEGACY_DIMENSION_FIELDS.contains(&key.as_str()));
+    }
+    Ok(serde_json::from_value(value).map_err(|error| format!("{path}: {error}"))?)
 }
 
 fn validate_flat_generator(generator: &Value) -> Result<()> {
@@ -2400,6 +2425,8 @@ fn validate_flat_generator(generator: &Value) -> Result<()> {
                 let is_id = |value: &Value| value.as_str().is_some_and(valid_resource_id);
                 is_id(value) || value.as_array().is_some_and(|sets| sets.iter().all(is_id))
             }
+            // The structure settings of 1.18; the 26.3 codec ignores the key.
+            "structures" => true,
             _ => false,
         };
         if !supported {

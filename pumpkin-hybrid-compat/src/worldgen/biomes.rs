@@ -163,11 +163,15 @@ impl FabricBiome {
             {
                 continue;
             }
+            // `BiomeSpecialEffects.CODEC` of 26.3 reads only these colors and ignores the rest,
+            // such as the `sky_color` and `fog_color` that moved to the attributes.
             if !matches!(
                 key.as_str(),
                 "water_color" | "grass_color" | "foliage_color" | "dry_foliage_color"
-            ) || !is_color(value)
-            {
+            ) {
+                continue;
+            }
+            if !is_color(value) {
                 return Err(format!("effects.{key} fuera del contrato de colores").into());
             }
         }

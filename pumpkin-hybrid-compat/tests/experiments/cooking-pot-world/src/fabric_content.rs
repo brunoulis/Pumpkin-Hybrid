@@ -46,7 +46,17 @@ pub(super) fn register(jars: &[(PathBuf, FabricContent)]) -> Result<()> {
                 .key
                 .split_once(':')
                 .ok_or_else(|| fail("clave".into()))?;
+            // shortcut: the compiled `fallOn` and `useWithoutItem` of a block class need the
+            // world host, which is still to come; until then such a block stops the start.
+            if let Some(class) = &block.class {
+                return Err(fail(format!(
+                    "{class}: el host aún no ejecuta el comportamiento Java del bloque"
+                ))
+                .into());
+            }
             let extras = BlockExtras {
+                speed_factor: Some(block.speed_factor),
+                jump_factor: Some(block.jump_factor),
                 instrument: Some(instrument(&block.instrument).ok_or_else(|| {
                     fail(format!("instrumento {} desconocido", block.instrument))
                 })?),
@@ -71,7 +81,7 @@ pub(super) fn register(jars: &[(PathBuf, FabricContent)]) -> Result<()> {
                     requires_correct_tool: block.requires_correct_tool,
                     sound_type: block.sound_type.to_ascii_lowercase(),
                     luminance: 0,
-                    can_occlude: true,
+                    can_occlude: block.can_occlude,
                     replaceable: false,
                     map_color: block.map_color,
                     collision_shape: ShapeDefinition::FullCube,

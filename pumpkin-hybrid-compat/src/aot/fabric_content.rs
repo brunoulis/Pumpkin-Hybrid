@@ -35,8 +35,15 @@ pub struct ContentBlock {
     /// Field name of the `NoteBlockInstrument` a note block above plays, such as `BASEDRUM`.
     pub instrument: String,
     pub random_ticks: bool,
+    /// Vanilla `canOcclude`, false after `noOcclusion()`.
+    pub can_occlude: bool,
     /// The experience a `DropExperienceBlock` drops, as an inclusive range.
     pub experience: Option<(i32, i32)>,
+    /// The JAR's block class, whose `fallOn` and `useWithoutItem` the general frontend
+    /// compiles, and the constant factors its `getSpeedFactor` and `getJumpFactor` return.
+    pub class: Option<String>,
+    pub speed_factor: f32,
+    pub jump_factor: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,9 +199,25 @@ fn default_block() -> ContentBlock {
         map_color: 0,
         instrument: "HARP".into(),
         random_ticks: false,
+        can_occlude: true,
         experience: None,
+        class: None,
+        speed_factor: 1.0,
+        jump_factor: 1.0,
     }
 }
+
+/// The overrides of a block class the server calls compiled: Minecraft 26.3's signatures.
+const COMPILED_OVERRIDES: [(&str, &str); 2] = [
+    (
+        "fallOn",
+        "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;D)V",
+    ),
+    (
+        "useWithoutItem",
+        "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;",
+    ),
+];
 
 struct Evaluator<'j, R> {
     jar: &'j mut ZipArchive<R>,
@@ -204,6 +227,8 @@ struct Evaluator<'j, R> {
     heap: Vec<Object>,
     content: FabricContent,
     steps: usize,
+    /// The JAR's block classes and the speed and jump factors they return.
+    block_classes: HashMap<String, (f32, f32)>,
 }
 
 /// The content the main initializers of a Fabric JAR register.
@@ -222,6 +247,7 @@ pub fn read_content(
         heap: Vec::new(),
         content: FabricContent::default(),
         steps: 0,
+        block_classes: HashMap::new(),
     };
     for (key, value) in entrypoints {
         if super::inert_fabric::server_ignores(key) {
@@ -276,6 +302,79 @@ impl<R: Read + Seek> Evaluator<'_, R> {
         let bytes = std::rc::Rc::new(read_entry(self.jar, &format!("{name}.class"), 1 << 20)?);
         self.classes.insert(name.to_owned(), bytes.clone());
         Ok(bytes)
+    }
+
+    /// A block class of the JAR: `Block`'s subclass whose constructor only passes its
+    /// properties on, without fields, overriding what the server calls compiled and the factors
+    /// as constants.
+    fn block_class(&mut self, class: &str) -> Result<(f32, f32)> {
+        if let Some(&factors) = self.block_classes.get(class) {
+            return Ok(factors);
+        }
+        let bytes = self.class(class)?;
+        let file = cafebabe::parse_class_with_options(&bytes, &ParseOptions::default())
+            .map_err(|error| format!("{class}: {error}"))?;
+        let fail = |what: &str| format!("{class}: {what} fuera del contrato de contenido");
+        if file.super_class.as_deref() != Some(BLOCK)
+            || !file.interfaces.is_empty()
+            || !file.fields.is_empty()
+        {
+            return Err(fail("clase de bloque").into());
+        }
+        let mut factors = (1.0, 1.0);
+        for method in &file.methods {
+            let name = method.name.as_ref();
+            let descriptor = method.descriptor.to_string();
+            let code = unique_code_body(method)
+                .ok()
+                .and_then(|body| body.bytecode.as_ref())
+                .map(|code| code.opcodes.as_slice())
+                .ok_or_else(|| fail(name))?;
+            match (name, descriptor.as_str()) {
+                (
+                    "<init>",
+                    "(Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;)V",
+                ) => {
+                    let [
+                        (_, Opcode::Aload(0)),
+                        (_, Opcode::Aload(1)),
+                        (_, Opcode::Invokespecial(parent)),
+                        (_, Opcode::Return),
+                    ] = code
+                    else {
+                        return Err(fail("constructor").into());
+                    };
+                    if parent.class_name != BLOCK || parent.name_and_type.name != "<init>" {
+                        return Err(fail("constructor").into());
+                    }
+                }
+                ("getSpeedFactor" | "getJumpFactor", "()F") => {
+                    let value = match code {
+                        [
+                            (
+                                _,
+                                Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::Float(
+                                    value,
+                                ))),
+                            ),
+                            (_, Opcode::Freturn),
+                        ] => *value,
+                        [(_, Opcode::Fconst0), (_, Opcode::Freturn)] => 0.0,
+                        [(_, Opcode::Fconst1), (_, Opcode::Freturn)] => 1.0,
+                        _ => return Err(fail(name).into()),
+                    };
+                    if name == "getSpeedFactor" {
+                        factors.0 = value;
+                    } else {
+                        factors.1 = value;
+                    }
+                }
+                _ if COMPILED_OVERRIDES.contains(&(name, descriptor.as_str())) => {}
+                _ => return Err(fail(&format!("método {name}{descriptor}")).into()),
+            }
+        }
+        self.block_classes.insert(class.to_owned(), factors);
+        Ok(factors)
     }
 
     fn owns(&self, name: &str) -> bool {
@@ -386,12 +485,21 @@ impl<R: Read + Seek> Evaluator<'_, R> {
         let class = file.this_class.to_string();
         let mut stack: Vec<V> = Vec::new();
         let _ = method;
-        for (offset, opcode) in code {
+        let mut index = 0;
+        loop {
             self.steps += 1;
             if self.steps > BUDGET {
                 return Err("demasiados pasos".into());
             }
+            let (offset, opcode) = code.get(index).ok_or("el método no termina")?;
+            let mut next = index + 1;
             let at = |what: &str| format!("bytecode @{offset}: {what}");
+            let jump = |delta: i32| -> std::result::Result<usize, String> {
+                offset
+                    .checked_add_signed(delta as isize)
+                    .and_then(|target| code.binary_search_by_key(&target, |step| step.0).ok())
+                    .ok_or_else(|| at("salto fuera del método"))
+            };
             macro_rules! pop {
                 () => {
                     stack.pop().ok_or_else(|| at("pila vacía"))?
@@ -479,6 +587,11 @@ impl<R: Read + Seek> Evaluator<'_, R> {
                         value,
                     );
                 }
+                Opcode::New(name) if self.owns(name) => {
+                    self.block_class(name).map_err(|error| error.to_string())?;
+                    self.heap.push(Object::Uninitialized(name.to_string()));
+                    stack.push(V::Object(self.heap.len() - 1));
+                }
                 Opcode::New(name) => {
                     let name = name.to_string();
                     if ![
@@ -539,10 +652,29 @@ impl<R: Read + Seek> Evaluator<'_, R> {
                         _ => return Err(at("resultado inesperado")),
                     }
                 }
+                Opcode::Goto(delta) => next = jump(*delta)?,
+                Opcode::Ifeq(delta) | Opcode::Ifne(delta) => {
+                    let V::Int(value) = pop!() else {
+                        return Err(at("salto sobre un valor desconocido"));
+                    };
+                    if (value == 0) == matches!(opcode, Opcode::Ifeq(_)) {
+                        next = jump(*delta)?;
+                    }
+                }
+                Opcode::Ifnull(delta) | Opcode::Ifnonnull(delta) => {
+                    let is_null = match pop!() {
+                        V::Null => true,
+                        V::Ignored => return Err(at("salto sobre un valor desconocido")),
+                        _ => false,
+                    };
+                    if is_null == matches!(opcode, Opcode::Ifnull(_)) {
+                        next = jump(*delta)?;
+                    }
+                }
                 _ => return Err(at(&format!("{opcode:?} fuera del contrato de contenido"))),
             }
+            index = next;
         }
-        Err("el método no termina".into())
     }
 
     /// A call to Minecraft or Fabric API.
@@ -572,6 +704,15 @@ impl<R: Read + Seek> Evaluator<'_, R> {
             ("org/slf4j/LoggerFactory", "getLogger", _)
             | ("com/mojang/logging/LogUtils", "getLogger", "()Lorg/slf4j/Logger;") => V::Ignored,
             ("org/slf4j/Logger", "info" | "debug" | "warn", _) => return Ok(None),
+            // A registered object's text, which only a logger may take.
+            (BLOCK | ITEM, "toString", "()Ljava/lang/String;")
+                if matches!(
+                    self.object(&arguments[0])?,
+                    Object::Block(_) | Object::Item(_)
+                ) =>
+            {
+                V::Ignored
+            }
             ("net/minecraft/resources/Identifier", "fromNamespaceAndPath", _) => {
                 let (namespace, path) = (text(&arguments[0])?, text(&arguments[1])?);
                 if !valid_path(&namespace, true) || !valid_path(&path, false) {
@@ -684,6 +825,7 @@ impl<R: Read + Seek> Evaluator<'_, R> {
                 match (name, descriptor) {
                     ("requiresCorrectToolForDrops", _) => block.requires_correct_tool = true,
                     ("randomTicks", _) => block.random_ticks = true,
+                    ("noOcclusion", _) => block.can_occlude = false,
                     (
                         "strength",
                         "(FF)Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;",
@@ -761,6 +903,26 @@ impl<R: Read + Seek> Evaluator<'_, R> {
                     _ => return Err(unsupported()),
                 }
                 this
+            }
+            (
+                _,
+                "<init>",
+                "(Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;)V",
+            ) if self.block_classes.contains_key(owner) => {
+                let index = self.uninitialized(&arguments[0], owner)?;
+                let (speed_factor, jump_factor) = self.block_classes[owner];
+                let Object::Properties(block, Some(id)) = self.object(&arguments[1])?.clone()
+                else {
+                    return Err("bloque sin setId".into());
+                };
+                self.heap[index] = Object::Block(ContentBlock {
+                    key: id,
+                    class: Some(owner.to_owned()),
+                    speed_factor,
+                    jump_factor,
+                    ..block
+                });
+                return Ok(None);
             }
             (BLOCK | XP_BLOCK, "<init>", _) => {
                 let index = self.uninitialized(&arguments[0], owner)?;
@@ -845,7 +1007,10 @@ impl<R: Read + Seek> Evaluator<'_, R> {
                     .map_err(|error| error.to_string())
             }
             ReferenceKind::NewInvokeSpecial => {
-                if ![BLOCK, XP_BLOCK, BLOCK_ITEM, ITEM].contains(&owner.as_str()) {
+                if self.owns(&owner) {
+                    self.block_class(&owner)
+                        .map_err(|error| error.to_string())?;
+                } else if ![BLOCK, XP_BLOCK, BLOCK_ITEM, ITEM].contains(&owner.as_str()) {
                     return Err(format!("new {owner} fuera del contrato de contenido"));
                 }
                 self.heap.push(Object::Uninitialized(owner.clone()));
@@ -921,7 +1086,11 @@ mod tests {
                 map_color: 35,
                 instrument: "BASEDRUM".into(),
                 random_ticks: true,
+                can_occlude: true,
                 experience: Some((0, 2)),
+                class: None,
+                speed_factor: 1.0,
+                jump_factor: 1.0,
             }
         );
         assert_eq!(content.blocks[15].map_color, 2);
