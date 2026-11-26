@@ -29,4 +29,13 @@ public final class Bouncy extends Block {
         Vec made = new Vec(1.0, 2.0, 3.0);
         entity.setDeltaMovement(made.x, made.y, World.OVERWORLD == world ? 1.0 : 0.0);
     }
+
+    /** A server `Iterable` iterates on the server. */
+    public static int count(World world) {
+        int found = 0;
+        for (Vec position : world.around()) {
+            found += (int) position.x;
+        }
+        return found;
+    }
 }

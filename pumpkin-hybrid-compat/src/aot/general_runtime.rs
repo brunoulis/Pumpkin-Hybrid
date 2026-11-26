@@ -156,10 +156,14 @@ pub fn wrap(handle: u64) -> i64 {
     wrapper.as_ptr() as i64
 }
 
-/// The handle of a wrapper word, `None` for `null`.
+/// The handle of a wrapper word, `None` for `null` and for a module object, which an
+/// `Object` argument may be.
 pub fn handle_of(word: i64) -> Option<u64> {
-    // SAFETY: the module passes the wrappers `wrap` made.
-    (word != 0).then(|| unsafe { *((word + 8) as *const i64) } as u64)
+    let foreign_id = RUNTIME.get()?.foreign_id;
+    // SAFETY: the module passes object pointers, whose first word is the class id; the
+    // wrappers `wrap` made have the handle next.
+    (word != 0 && unsafe { *(word as *const i64) } == foreign_id)
+        .then(|| unsafe { *((word + 8) as *const i64) } as u64)
 }
 
 /// The text of a module string word, `None` for `null`.

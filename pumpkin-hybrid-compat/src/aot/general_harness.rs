@@ -402,6 +402,11 @@ mod tests {
                     .to_owned()
             )
         );
+        // An `Iterable` the server returns iterates there; an even handle has no next.
+        assert_eq!(
+            call("count", "h2"),
+            (0, 0, "around#2()|iterator#102()|hasNext#202()".to_owned())
+        );
         // Crouching keeps the server's own `Block.fallOn`.
         assert_eq!(
             call("fallOn", &format!("h3,h1,h1,{five}")).2,

@@ -54,6 +54,14 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
     "net/minecraft/world/phys/Vec3",
 ];
 
+/// The JDK calls on what a server method returns as an `Iterable` or `Iterator`: when the
+/// object is a server wrapper they go to the server, other objects keep their model.
+pub(super) const HOST_ITERATION: [(&str, &str, &str); 3] = [
+    ("java/lang/Iterable", "iterator", "()Ljava/util/Iterator;"),
+    ("java/util/Iterator", "hasNext", "()Z"),
+    ("java/util/Iterator", "next", "()Ljava/lang/Object;"),
+];
+
 /// What crosses to the server: integers of up to 64 bits, decimals as their bits, strings and
 /// server objects.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,12 +148,30 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
         Opcode::Invokestatic(call) if foreign.contains(call.class_name.as_ref()) => {
             (super::member_key(call), HostOp::Static)
         }
+        // The empty set Minecraft's `teleportTo` takes for its relative movements: the
+        // server's, so a host class can receive it.
+        Opcode::Invokestatic(call)
+            if !foreign.is_empty()
+                && call.class_name == "java/util/Set"
+                && call.name_and_type.name == "of"
+                && call.name_and_type.descriptor == "()Ljava/util/Set;" =>
+        {
+            (super::member_key(call), HostOp::Static)
+        }
         Opcode::Getfield(field) if host(&field.class_name) => (
-            member(field, format!("get.{}", name(field)), format!("(){}", descriptor(field))),
+            member(
+                field,
+                format!("get.{}", name(field)),
+                format!("(){}", descriptor(field)),
+            ),
             HostOp::Call,
         ),
         Opcode::Putfield(field) if host(&field.class_name) => (
-            member(field, format!("set.{}", name(field)), format!("({})V", descriptor(field))),
+            member(
+                field,
+                format!("set.{}", name(field)),
+                format!("({})V", descriptor(field)),
+            ),
             HostOp::Call,
         ),
         Opcode::Getstatic(field) if foreign.contains(field.class_name.as_ref()) => (
@@ -165,7 +191,10 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
             } else {
                 HostOp::Checkcast
             };
-            ((class.to_string(), "instanceof".to_owned(), "()Z".to_owned()), op)
+            (
+                (class.to_string(), "instanceof".to_owned(), "()Z".to_owned()),
+                op,
+            )
         }
         _ => return None,
     })
@@ -277,8 +306,10 @@ pub(super) fn host_interfaces(
     foreign.extend(host_classes.iter().cloned());
     plain.foreign = foreign;
     plain.host_classes.clone_from(host_classes);
-    let mut types = plain.foreign.clone();
-    types.extend(plain.hosted.iter().cloned());
+    // `Object`, `Iterable` and `Iterator` cross only to host classes, which check them.
+    let types = plain.wire_types();
+    let interface_types: BTreeSet<String> =
+        plain.foreign.iter().chain(&plain.hosted).cloned().collect();
     let mut slots = BTreeMap::new();
     for class in parsed {
         for method in &class.methods {
@@ -292,13 +323,30 @@ pub(super) fn host_interfaces(
                 let Some((key, _)) = host_key(opcode, plain) else {
                     continue;
                 };
-                let wired = wires(&key.2, &types)
+                let types = if plain.host_classes.contains(&key.0) || key.0 == "java/util/Set" {
+                    &types
+                } else {
+                    &interface_types
+                };
+                let wired = wires(&key.2, types)
                     .is_some_and(|(arguments, _)| arguments.len() <= MAX_ARGUMENTS);
                 if !slots.contains_key(&key) && wired {
                     let slot = slots.len();
                     slots.insert(key, slot);
                 }
             }
+        }
+    }
+    // The server's iterables iterate on the server.
+    let iterates = slots.keys().any(|(_, _, descriptor)| {
+        descriptor.ends_with(")Ljava/lang/Iterable;")
+            || descriptor.ends_with(")Ljava/util/Iterator;")
+    });
+    if iterates {
+        for (class, name, descriptor) in HOST_ITERATION {
+            let key = (class.to_owned(), name.to_owned(), descriptor.to_owned());
+            let slot = slots.len();
+            slots.entry(key).or_insert(slot);
         }
     }
     plain.host_slots = slots;

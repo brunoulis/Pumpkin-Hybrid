@@ -408,9 +408,23 @@ impl Plain {
             })
     }
 
-    /// The types that cross to the server as its objects.
+    /// The types that cross to the server as its objects: the server checks that an `Object`,
+    /// an `Iterable` or an `Iterator` it receives is one of its wrappers.
     fn wire_types(&self) -> BTreeSet<String> {
-        self.foreign.iter().chain(&self.hosted).cloned().collect()
+        let mut types: BTreeSet<String> =
+            self.foreign.iter().chain(&self.hosted).cloned().collect();
+        if !self.host_classes.is_empty() {
+            types.extend(
+                [
+                    "java/lang/Object",
+                    "java/lang/Iterable",
+                    "java/util/Iterator",
+                    "java/util/Set",
+                ]
+                .map(String::from),
+            );
+        }
+        types
     }
 
     fn is_reference(&self, name: &str) -> bool {
@@ -3537,6 +3551,84 @@ impl Emitter<'_> {
     /// modelled JDK classes run `model`, any other receiver its class's own method.
     #[expect(clippy::too_many_arguments)]
     fn split_interface_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        opcode: &Opcode<'_>,
+        member: &MemberRef<'_>,
+        (plain, ids): (&Plain, &CompiledIds),
+        stack: &mut Vec<Value>,
+        (status, arena, result): (Value, Value, Kind),
+        model: impl FnOnce(&mut Self, &mut FunctionBuilder<'_>, &mut Vec<Value>) -> Result<()>,
+    ) -> Result<()> {
+        // A server object iterates on the server.
+        if let Some(&slot) = matches!(opcode, Opcode::Invokeinterface(..))
+            .then(|| plain.host_slots.get(&member_key(member)))
+            .flatten()
+        {
+            let (parameters, returned) =
+                method_kinds(&member.name_and_type.descriptor).ok_or("tipos de la llamada")?;
+            let receiver_at = stack.len() - parameters.len() - 1;
+            let receiver = stack[receiver_at];
+            null_check(b, status, result, receiver);
+            let class = b.ins().load(types::I64, MemFlagsData::new(), receiver, 0);
+            let is_host = b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, class, plain.ids[host::FOREIGN]);
+            let host_block = b.create_block();
+            let other = b.create_block();
+            let joined = b.create_block();
+            let value =
+                (returned != Kind::Void).then(|| b.append_block_param(joined, returned.ty()));
+            b.ins().brif(is_host, host_block, &[], other, &[]);
+            b.switch_to_block(host_block);
+            let mut own = stack.clone();
+            let (arguments, wire) =
+                host::wires(&member.name_and_type.descriptor, &plain.wire_types())
+                    .ok_or("tipos del servidor")?;
+            self.host_call(
+                b, slot, &arguments, wire, true, &mut own, status, arena, result,
+            )?;
+            let found: Vec<_> = (returned != Kind::Void)
+                .then(|| own.pop().map(Into::into))
+                .flatten()
+                .into_iter()
+                .collect();
+            b.ins().jump(joined, &found);
+            b.switch_to_block(other);
+            let mut rest = stack.clone();
+            self.split_modelled(
+                b,
+                opcode,
+                member,
+                (plain, ids),
+                &mut rest,
+                (status, arena, result),
+                model,
+            )?;
+            let found: Vec<_> = (returned != Kind::Void)
+                .then(|| rest.pop().map(Into::into))
+                .flatten()
+                .into_iter()
+                .collect();
+            b.ins().jump(joined, &found);
+            b.switch_to_block(joined);
+            stack.truncate(receiver_at);
+            stack.extend(value);
+            return Ok(());
+        }
+        self.split_modelled(
+            b,
+            opcode,
+            member,
+            (plain, ids),
+            stack,
+            (status, arena, result),
+            model,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn split_modelled(
         &mut self,
         b: &mut FunctionBuilder<'_>,
         opcode: &Opcode<'_>,
