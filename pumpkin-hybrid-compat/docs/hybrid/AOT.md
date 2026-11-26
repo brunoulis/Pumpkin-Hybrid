@@ -420,6 +420,16 @@ Desde el 26-11-2026 los traductores aceptan el `accessWidener` y el `classTweake
 
 Las dependencias que faltaban en local se descargaron de Modrinth con permiso: Formations 1.0.4, SuperMartijn642's Core Lib 1.1.26d y Config Lib 1.1.8a, ForgeEndertech 26.3.0.1, MidnightLib 1.10.0, Architectury 22.1.7 y Forge Config API Port 26.3.1, con su SHA-512 comprobado. Con ellas, los seis mods que dependían de esas bibliotecas se detienen en las propias bibliotecas: Mixins con efectos, JAR anidados y perfiles que aún no existen.
 
+## Clases del servidor
+
+Las interfaces del servidor se amplían a clases. Los tipos de mundo de Minecraft (`Level`, `ServerLevel`, `Entity`, `Player`, `ServerPlayer`, `Block`, `BlockState`, `BlockPos`, `Vec3`, `MinecraftServer`, `ResourceKey` y los demás que lista `MINECRAFT_HOST`) son clases del servidor cuando el JAR no es el propio Minecraft. También lo son, en las pruebas, las clases que implementan `pumpkin/Host` y las clases de biblioteca que heredan de una. Sus objetos son de Pumpkin y ninguna parte de su código se compila.
+
+Por la tabla del servidor pasan las llamadas virtuales y de interfaz, la llamada no virtual a la superclase, marcada `super.`, los métodos estáticos y los constructores, que devuelven el objeto que hacen. También pasan las lecturas y escrituras de campos (`get.`, `set.` y `static.`) e `instanceof` y `checkcast`, que no preguntan por `null` y lanzan `ClassCastException` cuando el servidor dice que no. Los decimales cruzan como sus bits, y una llamada lleva hasta ocho argumentos.
+
+Una clase del JAR que hereda de una clase del servidor, como el bloque de un mod, se compila con `this` como objeto del servidor. Lo que hereda va al servidor y sus propios métodos se compilan. Sus métodos de instancia son puntos de entrada y pueden devolver un objeto del servidor. Las interfaces del servidor de antes solo aceptan llamadas, como el oráculo de la JVM, cuyos *proxies* solo implementan la interfaz.
+
+`Bouncy.java` reproduce el `fallOn` de un bloque de limo de The Flatworld sobre `srv/Block`, `srv/Entity` y `srv/Vec`. La prueba del arnés comprueba las 10 llamadas al servidor en orden, y la llamada a `super.fallOn` al agacharse. El oráculo devuelve ahora `float` y `double`, con lo que `RandomSource.nextDouble` de Minecraft también se compara. Siguen coincidiendo los 556 métodos de Minecraft, ahora en 25 294 casos, el fixture y los tres plugins.
+
 ## Índices de despacho
 
 El despacho a través de una interfaz recorría todas las clases concretas en cada llamada, y `overrides` todos los métodos del programa en cada llamada a través de `Object`. Ahora los dos usan índices que se calculan una vez: las clases concretas que implementan cada interfaz, lambdas incluidas, y los métodos de instancia por nombre y descriptor. La compilación de Minecraft bajó de cinco minutos a 70 segundos (*release*) con los mismos 926 métodos exportados, y la verificación completa a menos de siete minutos.

@@ -117,6 +117,13 @@ fn call(slot: i64, receiver: i64, arguments: &[i64]) -> i64 {
                 "J" => {
                     let _ = write!(rendered, "{word}");
                 }
+                // As the JVM's proxy renders a `Number`: its `longValue`.
+                "F" => {
+                    let _ = write!(rendered, "{}", f32::from_bits(word as u32) as i64);
+                }
+                "D" => {
+                    let _ = write!(rendered, "{}", f64::from_bits(word as u64) as i64);
+                }
                 kind if kind.starts_with('L') => match handle_of(word) {
                     Some(other) => {
                         let _ = write!(rendered, "#{other}");
@@ -139,6 +146,8 @@ fn call(slot: i64, receiver: i64, arguments: &[i64]) -> i64 {
             "S" => i64::from((handle * 10 + count) as i16),
             "C" => i64::from((handle * 10 + count) as u16),
             "I" | "J" => handle * 10 + count,
+            "F" => i64::from(((handle * 10 + count) as f32).to_bits()),
+            "D" => ((handle * 10 + count) as f64).to_bits() as i64,
             "Ljava/lang/String;" => host.string(&format!("{name}#{handle}")),
             _ => host.wrapper(handle + 100),
         }
@@ -174,6 +183,68 @@ extern "C" fn host_4(
     call(slot, receiver, &[a, b, c, d])
 }
 
+extern "C" fn host_5(
+    slot: i64,
+    receiver: i64,
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+    _: i64,
+    _: i64,
+) -> i64 {
+    call(slot, receiver, &[a, b, c, d, e])
+}
+
+extern "C" fn host_6(
+    slot: i64,
+    receiver: i64,
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+    f: i64,
+    _: i64,
+    _: i64,
+) -> i64 {
+    call(slot, receiver, &[a, b, c, d, e, f])
+}
+
+extern "C" fn host_7(
+    slot: i64,
+    receiver: i64,
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+    f: i64,
+    g: i64,
+    _: i64,
+    _: i64,
+) -> i64 {
+    call(slot, receiver, &[a, b, c, d, e, f, g])
+}
+
+extern "C" fn host_8(
+    slot: i64,
+    receiver: i64,
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+    f: i64,
+    g: i64,
+    h: i64,
+    _: i64,
+    _: i64,
+) -> i64 {
+    call(slot, receiver, &[a, b, c, d, e, f, g, h])
+}
+
 /// Fills the module's host table from `host.tsv` and reads its class ids.
 pub fn prepare(library: &libloading::Library, out: &std::path::Path) -> Result<()> {
     let mut slots = Vec::new();
@@ -201,7 +272,11 @@ pub fn prepare(library: &libloading::Library, out: &std::path::Path) -> Result<(
             1 => host_1 as *const () as usize,
             2 => host_2 as *const () as usize,
             3 => host_3 as *const () as usize,
-            _ => host_4 as *const () as usize,
+            4 => host_4 as *const () as usize,
+            5 => host_5 as *const () as usize,
+            6 => host_6 as *const () as usize,
+            7 => host_7 as *const () as usize,
+            _ => host_8 as *const () as usize,
         };
         // SAFETY: the table has one word per slot of `host.tsv`.
         unsafe { table.add(slot).write(function) };
@@ -316,5 +391,21 @@ mod tests {
         // The same server object for the same handle: `==` holds.
         assert_eq!(call("target", "h1,ffffffff").1, 1);
         assert_eq!(call("named", "h0,s61").0, 2, "NullPointerException");
+        // A plugin class over a server class: `this` is the server's block, h3.
+        let five = format!("{:x}", 5.0_f64.to_bits());
+        assert_eq!(
+            call("fallOn", &format!("h3,h1,h2,{five}")),
+            (
+                0,
+                0,
+                "isShiftKeyDown#2()|causeFallDamage#2(5,0)|getDeltaMovement#2()|get.y#102()|instanceof#2()|<init>#0(1,2,3)|get.x#100()|get.y#100()|static.OVERWORLD#0()|setDeltaMovement#2(1000,1000,0)"
+                    .to_owned()
+            )
+        );
+        // Crouching keeps the server's own `Block.fallOn`.
+        assert_eq!(
+            call("fallOn", &format!("h3,h1,h1,{five}")).2,
+            "isShiftKeyDown#1()|super.fallOn#3(#1,#1,5)"
+        );
     }
 }

@@ -9,7 +9,7 @@
 use super::{Emitter, Key, Kind, MemberRef, Plain, Value};
 use crate::Result;
 use cafebabe::{ClassFile, bytecode::Opcode};
-use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, types};
+use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{DataDescription, DataId, Linkage, Module};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,13 +21,47 @@ pub(super) const HOST_TABLE: &str = "pumpkin_aot_host";
 pub(super) const STRING_ID: &str = "pumpkin_aot_string_id";
 pub(super) const FOREIGN_ID: &str = "pumpkin_aot_foreign_id";
 /// Arguments a host method may take, besides its receiver.
-const MAX_ARGUMENTS: usize = 4;
+pub(super) const MAX_ARGUMENTS: usize = 8;
+/// A class whose objects belong to the server, in the fixtures: it and its subclasses are
+/// host classes.
+pub(super) const HOST_MARKER: &str = "pumpkin/Host";
+/// Minecraft's world types, whose objects are Pumpkin's: a use of one goes through the table.
+pub(super) const MINECRAFT_HOST: &[&str] = &[
+    "net/minecraft/core/BlockPos",
+    "net/minecraft/core/registries/Registries",
+    "net/minecraft/network/protocol/Packet",
+    "net/minecraft/network/protocol/game/ClientboundSetEntityMotionPacket",
+    "net/minecraft/resources/Identifier",
+    "net/minecraft/resources/ResourceKey",
+    "net/minecraft/server/MinecraftServer",
+    "net/minecraft/server/level/ServerChunkCache",
+    "net/minecraft/server/level/ServerLevel",
+    "net/minecraft/server/level/ServerPlayer",
+    "net/minecraft/server/network/ServerGamePacketListenerImpl",
+    "net/minecraft/world/InteractionResult",
+    "net/minecraft/world/InteractionResult$Success",
+    "net/minecraft/world/damagesource/DamageSource",
+    "net/minecraft/world/damagesource/DamageSources",
+    "net/minecraft/world/entity/Entity",
+    "net/minecraft/world/entity/player/Player",
+    "net/minecraft/world/level/BlockGetter",
+    "net/minecraft/world/level/Level",
+    "net/minecraft/world/level/Level$ExplosionInteraction",
+    "net/minecraft/world/level/block/Block",
+    "net/minecraft/world/level/block/Blocks",
+    "net/minecraft/world/level/block/state/BlockState",
+    "net/minecraft/world/phys/BlockHitResult",
+    "net/minecraft/world/phys/Vec3",
+];
 
-/// What crosses to the server: integers of up to 64 bits, strings and server objects.
+/// What crosses to the server: integers of up to 64 bits, decimals as their bits, strings and
+/// server objects.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Wire {
     Int,
     Long,
+    Float,
+    Double,
     Str,
     Foreign,
     Void,
@@ -38,10 +72,103 @@ impl Wire {
         match self {
             Self::Int => Kind::Int,
             Self::Long => Kind::Long,
+            Self::Float => Kind::Float,
+            Self::Double => Kind::Double,
             Self::Str | Self::Foreign => Kind::Ref,
             Self::Void => Kind::Void,
         }
     }
+}
+
+/// How a host slot is called.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum HostOp {
+    /// A method or field access on a server object, which is the receiver.
+    Call,
+    /// A static method or field, or a constructor, which return the object they make.
+    Static,
+    /// `instanceof`, and `checkcast` throwing when it fails: the receiver is the object.
+    Instanceof,
+    Checkcast,
+}
+
+/// The table key and use of a host-class opcode: methods keep their name, `super.` marks a
+/// non-virtual call, and fields read as `get.`, `set.` and `static.`.
+pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostOp)> {
+    // Server interfaces only take calls; host classes also fields, statics, constructors and
+    // type tests.
+    let foreign = &plain.host_classes;
+    // A hosted class's own methods compile; what it inherits from its host class is the server's.
+    let host = |class: &str| foreign.contains(class) || plain.hosted.contains(class);
+    let inherited = |call: &MemberRef<'_>| {
+        foreign.contains(call.class_name.as_ref())
+            || plain
+                .resolve(
+                    &call.class_name,
+                    &call.name_and_type.name,
+                    &call.name_and_type.descriptor,
+                )
+                .is_none()
+    };
+    let member = |member: &MemberRef<'_>, name: String, descriptor: String| {
+        (member.class_name.to_string(), name, descriptor)
+    };
+    let name = |member: &MemberRef<'_>| member.name_and_type.name.to_string();
+    let descriptor = |member: &MemberRef<'_>| member.name_and_type.descriptor.to_string();
+    Some(match opcode {
+        Opcode::Invokeinterface(call, _) if plain.foreign.contains(call.class_name.as_ref()) => {
+            (super::member_key(call), HostOp::Call)
+        }
+        Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call)
+            if host(&call.class_name) && inherited(call) =>
+        {
+            (super::member_key(call), HostOp::Call)
+        }
+        Opcode::Invokespecial(call) if call.name_and_type.name == "<init>" => {
+            if !foreign.contains(call.class_name.as_ref()) {
+                return None;
+            }
+            let descriptor = descriptor(call);
+            let (parameters, _) = descriptor.split_once(')')?;
+            let made = format!("{parameters})L{};", call.class_name);
+            (member(call, name(call), made), HostOp::Static)
+        }
+        Opcode::Invokespecial(call) if foreign.contains(call.class_name.as_ref()) => (
+            member(call, format!("super.{}", name(call)), descriptor(call)),
+            HostOp::Call,
+        ),
+        Opcode::Invokestatic(call) if foreign.contains(call.class_name.as_ref()) => {
+            (super::member_key(call), HostOp::Static)
+        }
+        Opcode::Getfield(field) if host(&field.class_name) => (
+            member(field, format!("get.{}", name(field)), format!("(){}", descriptor(field))),
+            HostOp::Call,
+        ),
+        Opcode::Putfield(field) if host(&field.class_name) => (
+            member(field, format!("set.{}", name(field)), format!("({})V", descriptor(field))),
+            HostOp::Call,
+        ),
+        Opcode::Getstatic(field) if foreign.contains(field.class_name.as_ref()) => (
+            member(
+                field,
+                format!("static.{}", name(field)),
+                format!("(){}", descriptor(field)),
+            ),
+            HostOp::Static,
+        ),
+        Opcode::Instanceof(cafebabe::constant_pool::ObjectArrayType::BinaryName(class))
+        | Opcode::Checkcast(cafebabe::constant_pool::ObjectArrayType::BinaryName(class))
+            if foreign.contains(class.as_ref()) =>
+        {
+            let op = if matches!(opcode, Opcode::Instanceof(_)) {
+                HostOp::Instanceof
+            } else {
+                HostOp::Checkcast
+            };
+            ((class.to_string(), "instanceof".to_owned(), "()Z".to_owned()), op)
+        }
+        _ => return None,
+    })
 }
 
 /// The wire types of a method descriptor, when every type can cross.
@@ -51,6 +178,8 @@ pub(super) fn wires(descriptor: &str, foreign: &BTreeSet<String>) -> Option<(Vec
         let wire = match rest.as_bytes().first()? {
             b'Z' | b'B' | b'C' | b'S' | b'I' => Wire::Int,
             b'J' => Wire::Long,
+            b'F' => Wire::Float,
+            b'D' => Wire::Double,
             b'V' => Wire::Void,
             b'L' => {
                 let (name, after) = rest[1..].split_once(';')?;
@@ -113,8 +242,9 @@ pub(super) fn exportable(descriptor: &str, foreign: &BTreeSet<String>) -> bool {
 /// no class the frontend knows, and a table slot for each of their methods.
 pub(super) fn host_interfaces(
     parsed: &[ClassFile<'_>],
-    plain: &Plain,
-) -> (BTreeSet<String>, BTreeMap<Key, usize>) {
+    plain: &mut Plain,
+    host_classes: &BTreeSet<String>,
+) {
     let mut members: Vec<MemberRef<'_>> = Vec::new();
     for class in parsed {
         for method in &class.methods {
@@ -136,7 +266,7 @@ pub(super) fn host_interfaces(
         .iter()
         .map(|member| member.class_name.to_string())
         .collect();
-    let foreign: BTreeSet<String> = owners
+    let mut foreign: BTreeSet<String> = owners
         .into_iter()
         .filter(|owner| {
             !owner.starts_with("java/")
@@ -144,18 +274,34 @@ pub(super) fn host_interfaces(
                 && plain.family(owner).is_empty()
         })
         .collect();
+    foreign.extend(host_classes.iter().cloned());
+    plain.foreign = foreign;
+    plain.host_classes.clone_from(host_classes);
+    let mut types = plain.foreign.clone();
+    types.extend(plain.hosted.iter().cloned());
     let mut slots = BTreeMap::new();
-    for member in &members {
-        let key = super::member_key(member);
-        if slots.contains_key(&key) || !foreign.contains(&key.0) {
-            continue;
-        }
-        if wires(&key.2, &foreign).is_some_and(|(arguments, _)| arguments.len() <= MAX_ARGUMENTS) {
-            let slot = slots.len();
-            slots.insert(key, slot);
+    for class in parsed {
+        for method in &class.methods {
+            let Ok(body) = super::unique_code_body(method) else {
+                continue;
+            };
+            let Some(code) = body.bytecode.as_ref() else {
+                continue;
+            };
+            for (_, opcode) in &code.opcodes {
+                let Some((key, _)) = host_key(opcode, plain) else {
+                    continue;
+                };
+                let wired = wires(&key.2, &types)
+                    .is_some_and(|(arguments, _)| arguments.len() <= MAX_ARGUMENTS);
+                if !slots.contains_key(&key) && wired {
+                    let slot = slots.len();
+                    slots.insert(key, slot);
+                }
+            }
         }
     }
-    (foreign, slots)
+    plain.host_slots = slots;
 }
 
 /// Exported data the server reads: the class ids it writes into its wrappers and strings,
@@ -188,8 +334,8 @@ impl Emitter<'_> {
         Ok(HostData { table })
     }
 
-    /// A call to the server: the receiver and the arguments as raw words, then the status
-    /// check, since the server may throw.
+    /// A call to the server: the receiver, if any, and the arguments as raw words, decimals as
+    /// their bits, then the status check, since the server may throw.
     #[expect(clippy::too_many_arguments)]
     pub(super) fn host_call(
         &mut self,
@@ -197,14 +343,47 @@ impl Emitter<'_> {
         slot: usize,
         arguments: &[Wire],
         returned: Wire,
+        has_receiver: bool,
         stack: &mut Vec<Value>,
         status: Value,
         arena: Value,
         result: Kind,
     ) -> Result<()> {
         let values = stack.split_off(stack.len() - arguments.len());
-        let receiver = stack.pop().ok_or("pila vacía")?;
-        super::null_check(b, status, result, receiver);
+        let receiver = if has_receiver {
+            let receiver = stack.pop().ok_or("pila vacía")?;
+            super::null_check(b, status, result, receiver);
+            receiver
+        } else {
+            b.ins().iconst(types::I64, 0)
+        };
+        let word = self.host_word(b, slot, receiver, arguments, &values, status, arena)?;
+        super::propagate(b, status, result);
+        match returned {
+            Wire::Void => {}
+            Wire::Int => stack.push(b.ins().ireduce(types::I32, word)),
+            Wire::Float => {
+                let bits = b.ins().ireduce(types::I32, word);
+                stack.push(b.ins().bitcast(types::F32, MemFlagsData::new(), bits));
+            }
+            Wire::Double => stack.push(b.ins().bitcast(types::F64, MemFlagsData::new(), word)),
+            Wire::Long | Wire::Str | Wire::Foreign => stack.push(word),
+        }
+        Ok(())
+    }
+
+    /// The table call itself: `fn(slot, receiver, arguments…, status, arena) -> i64`.
+    #[expect(clippy::too_many_arguments)]
+    fn host_word(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        slot: usize,
+        receiver: Value,
+        arguments: &[Wire],
+        values: &[Value],
+        status: Value,
+        arena: Value,
+    ) -> Result<Value> {
         let table = self.host.as_ref().ok_or("tabla del servidor")?.table;
         let table = self.module.declare_data_in_func(table, b.func);
         let table = b.ins().symbol_value(types::I64, table);
@@ -222,22 +401,125 @@ impl Emitter<'_> {
         let signature = b.import_signature(signature);
         let slot = b.ins().iconst(types::I64, slot as i64);
         let mut words = vec![slot, receiver];
-        for (&wire, &value) in arguments.iter().zip(&values) {
-            words.push(if wire == Wire::Int {
-                b.ins().sextend(types::I64, value)
-            } else {
-                value
+        for (&wire, &value) in arguments.iter().zip(values) {
+            words.push(match wire {
+                Wire::Int => b.ins().sextend(types::I64, value),
+                Wire::Float => {
+                    let bits = b.ins().bitcast(types::I32, MemFlagsData::new(), value);
+                    b.ins().uextend(types::I64, bits)
+                }
+                Wire::Double => b.ins().bitcast(types::I64, MemFlagsData::new(), value),
+                _ => value,
             });
         }
         words.extend([status, arena]);
         let call = b.ins().call_indirect(signature, function, &words);
-        let word = b.inst_results(call)[0];
+        Ok(b.inst_results(call)[0])
+    }
+
+    /// `instanceof` of a host class asks the server, except for `null`, which is no instance;
+    /// `checkcast` lets `null` pass and throws `ClassCastException` where the server says no.
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn host_instanceof(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        slot: usize,
+        cast: bool,
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        let object = stack.pop().ok_or("pila vacía")?;
+        let ask = b.create_block();
+        let done = b.create_block();
+        b.append_block_param(done, types::I32);
+        let no = b.ins().iconst(types::I32, i64::from(cast));
+        b.ins().brif(object, ask, &[], done, &[no.into()]);
+        b.switch_to_block(ask);
+        let word = self.host_word(b, slot, object, &[], &[], status, arena)?;
         super::propagate(b, status, result);
-        match returned {
-            Wire::Void => {}
-            Wire::Int => stack.push(b.ins().ireduce(types::I32, word)),
-            Wire::Long | Wire::Str | Wire::Foreign => stack.push(word),
+        let answer = b.ins().ireduce(types::I32, word);
+        b.ins().jump(done, &[answer.into()]);
+        b.switch_to_block(done);
+        let answer = b.block_params(done)[0];
+        if cast {
+            let fails = b.ins().icmp_imm_s(IntCC::Equal, answer, 0);
+            let fail = b.create_block();
+            let next = b.create_block();
+            b.ins().brif(fails, fail, &[], next, &[]);
+            b.switch_to_block(fail);
+            super::throw(b, status, result, super::CLASS_CAST);
+            b.switch_to_block(next);
+            stack.push(object);
+        } else {
+            stack.push(answer);
         }
         Ok(())
+    }
+}
+
+/// The host classes: the names `MINECRAFT_HOST` lists, `pumpkin/Host`, and the library classes
+/// that extend or implement one, transitively. The JAR's own classes never are: one that
+/// extends a host class is hosted, compiled with a server object as `this`.
+pub(super) fn host_classes(
+    parsed: &[ClassFile<'_>],
+    own: &dyn Fn(&str) -> bool,
+) -> BTreeSet<String> {
+    let mut host: BTreeSet<String> = MINECRAFT_HOST
+        .iter()
+        .chain([&HOST_MARKER])
+        .filter(|name| !own(name))
+        .map(|&name| name.to_owned())
+        .collect();
+    loop {
+        let before = host.len();
+        for class in parsed {
+            let name = class.this_class.to_string();
+            if host.contains(&name) || own(&name) {
+                continue;
+            }
+            let mut parents = class
+                .super_class
+                .iter()
+                .map(|parent| parent.to_string())
+                .chain(class.interfaces.iter().map(|parent| parent.to_string()));
+            if parents.any(|parent| host.contains(&parent)) {
+                host.insert(name);
+            }
+        }
+        if host.len() == before {
+            return host;
+        }
+    }
+}
+
+/// The JAR's classes whose superclass chain reaches a host class, and that declare no instance
+/// field: their objects are the server's.
+pub(super) fn hosted_classes(
+    parsed: &[ClassFile<'_>],
+    host: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    use cafebabe::FieldAccessFlags;
+    let mut hosted = BTreeSet::new();
+    loop {
+        let before = hosted.len();
+        for class in parsed {
+            let name = class.this_class.to_string();
+            let parent = class.super_class.as_deref().unwrap_or_default();
+            if !host.contains(&name)
+                && !hosted.contains(&name)
+                && (host.contains(parent) || hosted.contains(parent))
+                && class
+                    .fields
+                    .iter()
+                    .all(|field| field.access_flags.contains(FieldAccessFlags::STATIC))
+            {
+                hosted.insert(name);
+            }
+        }
+        if hosted.len() == before {
+            return hosted;
+        }
     }
 }

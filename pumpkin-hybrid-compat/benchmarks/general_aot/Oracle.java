@@ -185,6 +185,8 @@ public class Oracle {
             if (type == char.class) return (char) value;
             if (type == int.class) return (int) value;
             if (type == long.class) return value;
+            if (type == float.class) return (float) value;
+            if (type == double.class) return (double) value;
             if (type == String.class) return method.getName() + "#" + handle;
             return object(handle + 100, type);
         }

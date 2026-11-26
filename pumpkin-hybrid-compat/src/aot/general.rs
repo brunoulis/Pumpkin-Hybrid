@@ -290,6 +290,10 @@ struct Plain {
     /// Interfaces of the server, and the table slot of each of their methods called.
     foreign: BTreeSet<String>,
     host_slots: BTreeMap<Key, usize>,
+    /// The JAR's classes that extend a host class: their objects are the server's.
+    hosted: BTreeSet<String>,
+    /// Server classes, as Minecraft's world types: every use of one goes through the table.
+    host_classes: BTreeSet<String>,
     /// The JAR's interfaces whose default and private methods compile.
     defaults: BTreeSet<String>,
     /// `StringConcatFactory` call sites by class and bootstrap index.
@@ -404,11 +408,17 @@ impl Plain {
             })
     }
 
+    /// The types that cross to the server as its objects.
+    fn wire_types(&self) -> BTreeSet<String> {
+        self.foreign.iter().chain(&self.hosted).cloned().collect()
+    }
+
     fn is_reference(&self, name: &str) -> bool {
         name == "java/lang/Object"
             || self.classes.contains_key(name)
             || self.interfaces.contains(name)
             || self.foreign.contains(name)
+            || self.hosted.contains(name)
     }
 
     /// Whether objects of `class` are instances of `of`, a class or an interface.
@@ -693,7 +703,7 @@ fn method_kinds(descriptor: &str) -> Option<(Vec<Kind>, Kind)> {
     Some((kinds, result))
 }
 
-fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
+fn plain_classes(parsed: &[ClassFile<'_>], host_classes: &BTreeSet<String>) -> Plain {
     use cafebabe::{ClassAccessFlags, FieldAccessFlags};
     let by_name: HashMap<String, &ClassFile<'_>> = parsed
         .iter()
@@ -1206,9 +1216,8 @@ fn plain_classes(parsed: &[ClassFile<'_>]) -> Plain {
             )]),
         },
     );
-    let (foreign, slots) = host::host_interfaces(parsed, &plain);
-    plain.foreign = foreign;
-    plain.host_slots = slots;
+    plain.hosted = host::hosted_classes(parsed, host_classes);
+    host::host_interfaces(parsed, &mut plain, host_classes);
     plain.index_instances();
     plain
 }
@@ -1736,20 +1745,38 @@ fn step(
             }
         }
         Opcode::Invokespecial(member) if is_object_init(member) => pop(stack, Ref)?,
-        Opcode::Invokeinterface(member, _)
-            if context.plain.host_slots.contains_key(&member_key(member)) =>
+        opcode
+            if host::host_key(opcode, context.plain)
+                .is_some_and(|(key, _)| context.plain.host_slots.contains_key(&key)) =>
         {
+            let (key, op) = host::host_key(opcode, context.plain).expect("clave del servidor");
             let (arguments, returned) =
-                host::wires(&member.name_and_type.descriptor, &context.plain.foreign)
-                    .ok_or("tipos del servidor")?;
+                host::wires(&key.2, &context.plain.wire_types()).ok_or("tipos del servidor")?;
             for wire in arguments.iter().rev() {
                 pop(stack, wire.kind())?;
             }
-            pop(stack, Ref)?;
-            if returned != host::Wire::Void {
+            match op {
+                host::HostOp::Call => pop(stack, Ref)?,
+                host::HostOp::Instanceof => {
+                    pop(stack, Ref)?;
+                }
+                host::HostOp::Checkcast => {
+                    pop(stack, Ref)?;
+                    stack.push(Ref);
+                }
+                host::HostOp::Static => {
+                    // A constructor's receiver is the `new` it initializes, whose copy stays.
+                    if matches!(opcode, Opcode::Invokespecial(_)) {
+                        pop(stack, Ref)?;
+                        pop(stack, Ref)?;
+                    }
+                }
+            }
+            if returned != host::Wire::Void && op != host::HostOp::Checkcast {
                 stack.push(returned.kind());
             }
         }
+        Opcode::New(name) if context.plain.foreign.contains(name.as_ref()) => stack.push(Ref),
         Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
             if exceptions::throwable_call(
                 member,
@@ -2318,10 +2345,12 @@ fn candidates<'a, 'bytes>(
     let mut found = Vec::new();
     let is_plain = plain.classes.contains_key(&class.this_class.to_string())
         || plain.defaults.contains(&class.this_class.to_string());
+    let hosted = plain.hosted.contains(&*class.this_class);
     for method in &class.methods {
         let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
-        // Instance methods and constructors only of plain classes, whose objects the arena holds.
-        if (!is_static && !is_plain)
+        // Instance methods and constructors only of plain classes, whose objects the arena holds,
+        // and the instance methods of hosted classes, whose objects are the server's.
+        if (!is_static && !is_plain && !(hosted && method.name != "<init>"))
             // `synchronized` stays: see `Monitorenter`.
             || method
                 .access_flags
@@ -2587,14 +2616,24 @@ fn lambda_signatures(
 /// Whether a method becomes an entry point. Entry points take and return primitives, strings
 /// and server objects, so no object outlives the call's arena; a `void` one returns nothing.
 fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Key>) -> bool {
+    let is_static = candidate
+        .method
+        .access_flags
+        .contains(MethodAccessFlags::STATIC);
+    // A hosted class's methods are what the server calls on its objects; they may return one.
+    let hosted = !is_static && plain.hosted.contains(&candidate.class);
+    let returns_foreign = match &candidate.method.descriptor.return_type {
+        ReturnDescriptor::Return(field) => matches!(
+            (&field.field_type, field.dimensions),
+            (FieldType::Object(name), 0) if plain.foreign.contains(&**name)
+        ),
+        ReturnDescriptor::Void => false,
+    };
     !added.contains(&key(candidate))
         && candidate.method.name != "<clinit>"
-        && candidate
-            .method
-            .access_flags
-            .contains(MethodAccessFlags::STATIC)
+        && (is_static || hosted)
         && host::exportable(&candidate.method.descriptor.to_string(), &plain.foreign)
-        && candidate.result != Kind::Ref
+        && (candidate.result != Kind::Ref || (hosted && returns_foreign))
 }
 
 /// The candidates an entry point can reach, so only those are typed and compiled: calls,
@@ -2672,6 +2711,11 @@ fn reachable<'a, 'bytes>(
             }
         }
     };
+    // The server holds the objects of hosted classes: they are live from the start.
+    let mut released = Vec::new();
+    for class in &plain.hosted {
+        instantiate(class, &mut live, &mut pending, &mut released);
+    }
     for candidate in &candidates {
         let root = exported.is_none_or(|own| own.contains(&candidate.class))
             && entry_point(candidate, plain, added)
@@ -3817,6 +3861,50 @@ impl Emitter<'_> {
                 Ok(())
             };
             match opcode {
+                opcode
+                    if host::host_key(opcode, plain)
+                        .is_some_and(|(key, _)| plain.host_slots.contains_key(&key)) =>
+                {
+                    let (key, op) = host::host_key(opcode, plain).expect("clave del servidor");
+                    let slot = plain.host_slots[&key];
+                    let (arguments, returned) =
+                        host::wires(&key.2, &plain.wire_types()).ok_or("tipos del servidor")?;
+                    match op {
+                        host::HostOp::Call | host::HostOp::Static => {
+                            self.host_call(
+                                &mut b,
+                                slot,
+                                &arguments,
+                                returned,
+                                op == host::HostOp::Call,
+                                &mut stack,
+                                status,
+                                arena,
+                                candidate.result,
+                            )?;
+                            // The server's constructor made the object both copies of `new` stand for.
+                            if op == host::HostOp::Static
+                                && matches!(opcode, Opcode::Invokespecial(_))
+                            {
+                                let made = pop(&mut stack)?;
+                                pop(&mut stack)?;
+                                pop(&mut stack)?;
+                                stack.push(made);
+                            }
+                        }
+                        host::HostOp::Instanceof | host::HostOp::Checkcast => {
+                            self.host_instanceof(
+                                &mut b,
+                                slot,
+                                op == host::HostOp::Checkcast,
+                                &mut stack,
+                                status,
+                                arena,
+                                candidate.result,
+                            )?;
+                        }
+                    }
+                }
                 Opcode::IconstM1
                 | Opcode::Iconst0
                 | Opcode::Iconst1
@@ -4184,6 +4272,9 @@ impl Emitter<'_> {
                     let value = pop(&mut stack)?;
                     let var = variable(&mut b, *slot, Kind::Ref);
                     b.def_var(var, value);
+                }
+                Opcode::New(name) if plain.foreign.contains(name.as_ref()) => {
+                    stack.push(b.ins().iconst(types::I64, 0));
                 }
                 Opcode::New(name) if !plain.concrete.contains(name.as_ref()) => {
                     refuse(&mut b, status, candidate.result);
@@ -4594,24 +4685,6 @@ impl Emitter<'_> {
                 Opcode::Return => {
                     b.ins().return_(&[]);
                     reachable = false;
-                }
-                Opcode::Invokeinterface(member, _)
-                    if plain.host_slots.contains_key(&member_key(member)) =>
-                {
-                    let slot = plain.host_slots[&member_key(member)];
-                    let (arguments, returned) =
-                        host::wires(&member.name_and_type.descriptor, &plain.foreign)
-                            .ok_or("tipos del servidor")?;
-                    self.host_call(
-                        &mut b,
-                        slot,
-                        &arguments,
-                        returned,
-                        &mut stack,
-                        status,
-                        arena,
-                        candidate.result,
-                    )?;
                 }
                 Opcode::Invokespecial(member) if is_object_init(member) => {
                     pop(&mut stack)?;
@@ -5556,7 +5629,12 @@ fn compile_woven(
         .map(|class| class.this_class.to_string())
         .collect();
     let _ = callable;
-    let plain = plain_classes(&parsed);
+    // Host classes are the server's: none of their code compiles.
+    let host_classes = host::host_classes(&parsed, &|name| {
+        exported.is_none_or(|own| own.contains(name))
+    });
+    parsed.retain(|class| !host_classes.contains(&*class.this_class));
+    let plain = plain_classes(&parsed, &host_classes);
     emitter.string_id = plain.ids[strings::STRING];
     emitter.iterator_id = plain.ids[collections::ITERATOR];
     emitter.other_list_ids = collections::OTHER_LISTS.map(|list| plain.ids[list]);
