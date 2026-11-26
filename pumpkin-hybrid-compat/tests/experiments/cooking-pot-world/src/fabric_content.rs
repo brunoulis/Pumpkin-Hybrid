@@ -1,0 +1,145 @@
+//! Blocks, items and biome features a Fabric initializer registers, as the compatibility
+//! workspace evaluates them from the JAR's bytecode.
+
+use crate::placed_features::InstalledFeatures;
+use pumpkin_data::{
+    Block,
+    block_properties::{EnumVariants, NoteblockInstrument},
+    block_registry::{BlockDrops, BlockExtras, BlockRegistration, ShapeDefinition},
+    item::Item,
+    item_registry::ItemRegistration,
+};
+use pumpkin_hybrid_compat::{Result, aot::fabric_content::FabricContent};
+use pumpkin_util::math::{
+    experience::Experience,
+    int_provider::{IntProvider, NormalIntProvider, UniformIntProvider},
+};
+use std::path::PathBuf;
+
+/// `GenerationStep.Decoration` in ordinal order.
+const STEPS: [&str; 11] = [
+    "RAW_GENERATION",
+    "LAKES",
+    "LOCAL_MODIFICATIONS",
+    "UNDERGROUND_STRUCTURES",
+    "SURFACE_STRUCTURES",
+    "STRONGHOLDS",
+    "UNDERGROUND_ORES",
+    "UNDERGROUND_DECORATION",
+    "FLUID_SPRINGS",
+    "VEGETAL_DECORATION",
+    "TOP_LAYER_MODIFICATION",
+];
+
+fn instrument(field: &str) -> Option<NoteblockInstrument> {
+    (0..NoteblockInstrument::variant_count())
+        .map(NoteblockInstrument::from_index)
+        .find(|instrument| instrument.to_value().eq_ignore_ascii_case(field))
+}
+
+/// Registers the blocks, then the items, of every JAR in order.
+pub(super) fn register(jars: &[(PathBuf, FabricContent)]) -> Result<()> {
+    for (jar, content) in jars {
+        let fail = |error: String| format!("{}: {error}", jar.display());
+        for block in &content.blocks {
+            let (namespace, path) = block
+                .key
+                .split_once(':')
+                .ok_or_else(|| fail("clave".into()))?;
+            let extras = BlockExtras {
+                instrument: Some(instrument(&block.instrument).ok_or_else(|| {
+                    fail(format!("instrumento {} desconocido", block.instrument))
+                })?),
+                experience: block
+                    .experience
+                    .map(|(min_inclusive, max_inclusive)| Experience {
+                        experience: IntProvider::Object(NormalIntProvider::Uniform(
+                            UniformIntProvider {
+                                min_inclusive,
+                                max_inclusive,
+                            },
+                        )),
+                    }),
+            };
+            Block::register_dynamic_with(
+                BlockRegistration {
+                    key: block.key.clone(),
+                    properties: Vec::new(),
+                    default_state: Vec::new(),
+                    hardness: block.hardness,
+                    blast_resistance: block.blast_resistance,
+                    requires_correct_tool: block.requires_correct_tool,
+                    sound_type: block.sound_type.to_ascii_lowercase(),
+                    luminance: 0,
+                    can_occlude: true,
+                    replaceable: false,
+                    map_color: block.map_color,
+                    collision_shape: ShapeDefinition::FullCube,
+                    selection_shape: ShapeDefinition::FullCube,
+                    connect_rules: Vec::new(),
+                    // Vanilla's default loot table of a block, filled by the JAR's data.
+                    drops: BlockDrops::LootTable(format!("{namespace}:blocks/{path}")),
+                    // The JAR's block tags name it.
+                    tags: Vec::new(),
+                },
+                extras,
+            )
+            .map_err(|error| fail(format!("bloque {}: {error:?}", block.key)))?;
+        }
+        for item in &content.items {
+            let registered = Item::register_dynamic(ItemRegistration {
+                key: item.key.clone(),
+                components: Vec::new(),
+                max_stack_size: Some(item.max_stack_size),
+            })
+            .map_err(|error| fail(format!("objeto {}: {error:?}", item.key)))?;
+            if let Some(block) = &item.block {
+                Block::link_dynamic_item(block, registered.id)
+                    .map_err(|error| fail(format!("objeto {}: {error:?}", item.key)))?;
+            }
+        }
+        if !content.blocks.is_empty() || !content.items.is_empty() {
+            println!(
+                "Contenido Fabric: {} bloques y {} objetos de {}",
+                content.blocks.len(),
+                content.items.len(),
+                jar.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Adds the placed features of `BiomeModifications.addFeature` to the biomes of their
+/// dimension, once the biomes are installed.
+pub(super) fn add_features(
+    jars: &[(PathBuf, FabricContent)],
+    placed: &InstalledFeatures,
+) -> Result<()> {
+    let mut additions = Vec::new();
+    for (jar, content) in jars {
+        for addition in &content.features {
+            let fail = |what: &str| format!("{}: {} {what}", jar.display(), addition.feature);
+            let step = STEPS
+                .iter()
+                .position(|step| *step == addition.step)
+                .ok_or_else(|| fail("paso de generación desconocido"))?;
+            let (feature, _) = placed
+                .biome_placements
+                .get(&addition.feature)
+                .ok_or_else(|| fail("placed_feature ausente"))?;
+            // shortcut: the vanilla biome source of each dimension, not one a JAR replaces.
+            let biomes = pumpkin_world::generation::vanilla_dimension_biomes(&addition.dimension)
+                .ok_or_else(|| fail("dimensión fuera del contrato"))?;
+            additions.extend(biomes.iter().map(|biome| (biome.id, step, *feature)));
+        }
+    }
+    if additions.is_empty() {
+        return Ok(());
+    }
+    let count = additions.len();
+    pumpkin_data::biome_registry::install_feature_additions(additions)?;
+    pumpkin_world::generation::validate_feature_order()?;
+    println!("Contenido Fabric: {count} features añadidas a biomas");
+    Ok(())
+}

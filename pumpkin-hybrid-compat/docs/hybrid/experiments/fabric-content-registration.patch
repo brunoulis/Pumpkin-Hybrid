@@ -1,0 +1,250 @@
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -97,6 +97,8 @@ struct BiomeRegistry {
+ const FIRST_CUSTOM: usize = Biome::ALL.len();
+ const PALETTE_CAPACITY: usize = 1 << 7;
+ static CUSTOM: OnceLock<BiomeRegistry> = OnceLock::new();
++static FEATURE_ADDITIONS: OnceLock<BTreeMap<u8, &'static [&'static [PlacedFeature]]>> =
++    OnceLock::new();
+
+ type Carvers = &'static [&'static CarverConfig];
+
+@@ -246,6 +248,44 @@ fn builtin_carver_lists(
+     lists
+ }
+
++/// Appends placed features to decoration steps of registered biomes, after their replacements,
++/// as Fabric's `BiomeModifications.addFeature` does: in call order and missing steps empty.
++pub fn install_feature_additions(
++    additions: Vec<(u8, usize, PlacedFeature)>,
++) -> Result<(), &'static str> {
++    let mut lists: BTreeMap<u8, Vec<Vec<PlacedFeature>>> = BTreeMap::new();
++    for (id, step, feature) in additions {
++        let biome = by_id(id).ok_or("unknown biome for a feature addition")?;
++        let steps = lists
++            .entry(id)
++            .or_insert_with(|| biome.features.iter().map(|step| step.to_vec()).collect());
++        if steps.len() <= step {
++            steps.resize(step + 1, Vec::new());
++        }
++        steps[step].push(feature);
++    }
++    let lists = lists
++        .into_iter()
++        .map(|(id, steps)| {
++            let steps: Vec<&'static [PlacedFeature]> =
++                steps.into_iter().map(|step| &*step.leak()).collect();
++            (id, &*steps.leak())
++        })
++        .collect();
++    FEATURE_ADDITIONS
++        .set(lists)
++        .map_err(|_| "biome feature additions already installed")
++}
++
++/// The biome's placed features by decoration step, with the installed additions.
++#[must_use]
++pub fn features(biome: &Biome) -> &'static [&'static [PlacedFeature]] {
++    FEATURE_ADDITIONS
++        .get()
++        .and_then(|additions| additions.get(&biome.id).copied())
++        .unwrap_or(biome.features)
++}
++
+ #[must_use]
+ pub fn carvers(biome: &Biome) -> Carvers {
+     CUSTOM
+diff --git a/crates/pumpkin-data/src/block_registry.rs b/crates/pumpkin-data/src/block_registry.rs
+--- a/crates/pumpkin-data/src/block_registry.rs
++++ b/crates/pumpkin-data/src/block_registry.rs
+@@ -330,6 +330,14 @@ pub struct BlockRegistration {
+     pub tags: Vec<String>,
+ }
+
++/// Vanilla block behaviour a registration leaves at its default: the instrument a note block
++/// above plays, and the experience a `DropExperienceBlock` drops.
++#[derive(Debug, Clone, Default)]
++pub struct BlockExtras {
++    pub instrument: Option<NoteblockInstrument>,
++    pub experience: Option<pumpkin_util::math::experience::Experience>,
++}
++
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum BlockRegistrationError {
+     /// The key is not a valid `namespace:path` resource location.
+@@ -674,6 +682,7 @@ pub struct DynamicBlockInfo {
+     connect_rules: Vec<ResolvedConnectRule>,
+     /// Set once by [`DynamicBlockRegistry::set_placement_rules`].
+     placement: OnceLock<PlacementRules>,
++    pub extras: BlockExtras,
+ }
+
+ fn leak_str(text: &str) -> &'static str {
+@@ -734,6 +743,7 @@ impl DynamicBlockInfo {
+             properties,
+             connect_rules,
+             placement: OnceLock::new(),
++            extras: BlockExtras::default(),
+         };
+         let defaults: Vec<(String, String)> = info.registration.default_state.clone();
+         let props: Vec<(&str, &str)> = defaults
+@@ -1299,7 +1309,7 @@ impl DynamicBlockRegistry {
+                     state_flags
+                 },
+                 side_flags,
+-                instrument: NoteblockInstrument::Harp,
++                instrument: info.extras.instrument.unwrap_or(NoteblockInstrument::Harp),
+                 sound_type: crate::block_properties::SOUND_TYPES
+                     .iter()
+                     .position(|sound| sound.name.eq_ignore_ascii_case(&reg.sound_type))
+@@ -1321,6 +1331,16 @@ impl DynamicBlockRegistry {
+     pub fn register(
+         &mut self,
+         registration: BlockRegistration,
++    ) -> Result<&'static Block, BlockRegistrationError> {
++        self.register_with(registration, BlockExtras::default())
++    }
++
++    /// [`Self::register`] with vanilla behaviour the registration leaves at its default.
++    // shortcut: a repeated registration compares the `BlockRegistration` only, not the extras.
++    pub fn register_with(
++        &mut self,
++        registration: BlockRegistration,
++        extras: BlockExtras,
+     ) -> Result<&'static Block, BlockRegistrationError> {
+         let registration = normalize(registration)?;
+
+@@ -1342,7 +1362,8 @@ impl DynamicBlockRegistry {
+         let base = u16::try_from(base_state_id).map_err(|_| BlockRegistrationError::Full)?;
+
+         let key: &'static str = leak_str(&registration.key);
+-        let info = DynamicBlockInfo::build(BlockId::from_dynamic_raw(id), registration, base);
++        let mut info = DynamicBlockInfo::build(BlockId::from_dynamic_raw(id), registration, base);
++        info.extras = extras;
+         // The last state id has to fit as well: all states of all blocks share the 16 bit ids.
+         if base_state_id + usize::from(info.state_count) > STATE_ID_SPACE {
+             return Err(BlockRegistrationError::OutOfStateIds(
+@@ -1369,8 +1390,12 @@ impl DynamicBlockRegistry {
+             default_state,
+             states,
+             flammable: None,
+-            experience: None,
+-            loot_table: None,
++            experience: info.extras.experience.clone(),
++            // `/loot ... mine` names the table the drops come from, as vanilla's block does.
++            loot_table: match &info.registration.drops {
++                BlockDrops::LootTable(key) => Some(leak_str(key)),
++                BlockDrops::SelfItem | BlockDrops::Nothing => None,
++            },
+         }));
+         let info: &'static DynamicBlockInfo = Box::leak(Box::new(info));
+
+@@ -1631,10 +1656,18 @@ impl Block {
+     /// [`DynamicBlockRegistry::register`]. The block joins the tags of its definition.
+     pub fn register_dynamic(
+         registration: BlockRegistration,
++    ) -> Result<&'static Self, BlockRegistrationError> {
++        Self::register_dynamic_with(registration, BlockExtras::default())
++    }
++
++    /// [`Self::register_dynamic`] with the note block instrument and the experience on breaking.
++    pub fn register_dynamic_with(
++        registration: BlockRegistration,
++        extras: BlockExtras,
+     ) -> Result<&'static Self, BlockRegistrationError> {
+         let key = registration.key.clone();
+         let tags = registration.tags.clone();
+-        let block = write_registry().register(registration)?;
++        let block = write_registry().register_with(registration, extras)?;
+         for tag in tags {
+             Self::register_dynamic_tag(&tag, std::slice::from_ref(&key));
+         }
+diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+@@ -587,7 +587,7 @@ impl ConditionalPlacementModifier for BiomePlacementModifier {
+     ) -> bool {
+         let biome = chunk.get_biome_for_terrain_gen(pos.0.x, pos.0.y, pos.0.z);
+
+-        for step in biome.features {
++        for step in pumpkin_data::biome_registry::features(biome) {
+             if step.contains(&this_feature) {
+                 return true;
+             }
+diff --git a/crates/pumpkin-world/src/generation/feature_order.rs b/crates/pumpkin-world/src/generation/feature_order.rs
+--- a/crates/pumpkin-world/src/generation/feature_order.rs
++++ b/crates/pumpkin-world/src/generation/feature_order.rs
+@@ -87,6 +87,17 @@ impl PartialOrd for FeatureData {
+     }
+ }
+
++/// The biomes of a vanilla dimension's biome source, `overworld`, `the_nether` or `the_end`.
++#[must_use]
++pub fn vanilla_dimension_biomes(dimension: &str) -> Option<&'static [&'static Biome]> {
++    match dimension {
++        "overworld" => Some(OVERWORLD_BIOMES),
++        "the_nether" => Some(NETHER_BIOMES),
++        "the_end" => Some(END_BIOMES),
++        _ => None,
++    }
++}
++
+ const NETHER_BIOMES: &[&Biome] = &[
+     &Biome::NETHER_WASTES,
+     &Biome::SOUL_SAND_VALLEY,
+@@ -182,7 +193,8 @@ pub fn select_ordered_features(
+     let mut selected = HashSet::new();
+     for biome_id in biome_ids {
+         if let Some(features) =
+-            pumpkin_data::biome_registry::by_id(biome_id).and_then(|biome| biome.features.get(step))
++            pumpkin_data::biome_registry::by_id(biome_id)
++                .and_then(|biome| pumpkin_data::biome_registry::features(biome).get(step))
+         {
+             selected.extend(features.iter().copied());
+         }
+@@ -211,10 +223,11 @@ pub(super) fn sort_features_per_step(biomes: &[&Biome]) -> FeatureOrder {
+     let mut max_steps = 0;
+
+     for biome in biomes {
+-        max_steps = max_steps.max(biome.features.len());
++        let steps = pumpkin_data::biome_registry::features(biome);
++        max_steps = max_steps.max(steps.len());
+         let mut biome_features = Vec::new();
+
+-        for (step, features) in biome.features.iter().enumerate() {
++        for (step, features) in steps.iter().enumerate() {
+             for &feature in *features {
+                 let next_index = feature_indices.len();
+                 let encounter_index = *feature_indices.entry(feature).or_insert(next_index);
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -400,10 +400,10 @@ impl VanillaGenerator {
+         let feature_order = if own_biomes
+             || possible_biomes.iter().any(|&id| {
+                 pumpkin_data::biome_registry::by_id(id as u8).is_some_and(|biome| {
++                    let features = pumpkin_data::biome_registry::features(biome);
+                     (usize::from(biome.id) >= Biome::ALL.len()
+-                        && biome.features.iter().any(|step| !step.is_empty()))
+-                        || biome
+-                            .features
++                        && features.iter().any(|step| !step.is_empty()))
++                        || features
+                             .iter()
+                             .flat_map(|step| step.iter())
+                             .any(|feature| matches!(feature, PlacedFeature::Dynamic(_)))
+diff --git a/crates/pumpkin-world/src/generation/mod.rs b/crates/pumpkin-world/src/generation/mod.rs
+--- a/crates/pumpkin-world/src/generation/mod.rs
++++ b/crates/pumpkin-world/src/generation/mod.rs
+@@ -7,7 +7,9 @@ pub mod block_state_provider;
+ pub mod carver;
+ pub mod feature;
+ mod feature_order;
+-pub use feature_order::{validate_biome_feature_order, validate_feature_order};
++pub use feature_order::{
++    validate_biome_feature_order, validate_feature_order, vanilla_dimension_biomes,
++};
+ pub mod generator;
+ pub mod height_limit;
+ pub mod height_provider;

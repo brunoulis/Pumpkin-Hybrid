@@ -1065,6 +1065,8 @@ mod tests {
 #[derive(Default)]
 pub struct FabricWorldgen {
     pub commands: Vec<FabricCommand>,
+    /// Blocks, items and biome features the initializer registers.
+    pub content: crate::aot::fabric_content::FabricContent,
     pub placed_features: Vec<FabricPlacedFeature>,
     pub configured_features: BTreeMap<String, FabricConfiguredFeature>,
     pub dimensions: Vec<DimensionDefinition>,
@@ -1631,12 +1633,30 @@ pub(crate) fn read_fabric_worldgen(
     if !command_initializers_verified {
         let has_initializer = match crate::aot::inert_fabric::verify(archive, &metadata) {
             Ok(has_initializer) => has_initializer,
-            Err(inert_error) => {
-                result.commands = inspect_entrypoints(archive, &metadata)
-                    .map_err(|error| format!("{inert_error}; registro de comandos: {error}"))?
-                    .ok_or(inert_error)?;
-                true
-            }
+            Err(inert_error) => match inspect_entrypoints(archive, &metadata) {
+                Ok(Some(commands)) => {
+                    result.commands = commands;
+                    true
+                }
+                commands => {
+                    let commands = commands.map_or_else(
+                        |error| error.to_string(),
+                        |_| "sin registro de comandos".to_owned(),
+                    );
+                    let content = crate::aot::inert_fabric::verify_empty_mixins(archive, &metadata)
+                        .and_then(|()| crate::aot::fabric_content::read_content(archive, &metadata))
+                        .map_err(|error| {
+                            format!("{inert_error}; registro de comandos: {commands}; contenido: {error}")
+                        })?;
+                    if content.is_empty() {
+                        return Err(
+                            format!("{inert_error}; registro de comandos: {commands}").into()
+                        );
+                    }
+                    result.content = content;
+                    true
+                }
+            },
         };
         let non_resource = {
             let names: Vec<String> = archive.file_names().map(str::to_owned).collect();

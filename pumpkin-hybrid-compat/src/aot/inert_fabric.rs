@@ -88,6 +88,15 @@ pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -
         }
         _ => return Err("entrypoints fuera del contrato de inicialización vacía".into()),
     };
+    verify_empty_mixins(jar, metadata)?;
+    Ok(has_initializer)
+}
+
+/// The JAR's Mixin configurations, if any, apply no mixin.
+pub(crate) fn verify_empty_mixins(
+    jar: &mut ZipArchive<impl Read + Seek>,
+    metadata: &Value,
+) -> Result<()> {
     if let Some(mixins) = metadata.get("mixins") {
         let configs = mixins.as_array().ok_or("se requiere una lista de mixins")?;
         if configs.len() > 32 {
@@ -122,7 +131,7 @@ pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -
             }
         }
     }
-    Ok(has_initializer)
+    Ok(())
 }
 
 fn verify_method(

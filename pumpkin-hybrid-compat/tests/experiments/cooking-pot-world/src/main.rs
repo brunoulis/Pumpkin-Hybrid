@@ -16,6 +16,7 @@ mod dimensions;
 mod enchantments;
 mod energy;
 mod fabric_command;
+mod fabric_content;
 mod filament_areas;
 mod filament_blocks;
 mod filament_containers;
@@ -632,6 +633,7 @@ async fn run() -> Result<()> {
     let mut trim_patterns = HashMap::new();
     let mut trim_assets = BTreeSet::new();
     let mut filament_jars = Vec::new();
+    let mut content_jars = Vec::new();
     let mut filament_entity_jars = Vec::new();
     let mut filament_item_jars = Vec::new();
     let mut filament_models = BTreeMap::new();
@@ -688,6 +690,9 @@ async fn run() -> Result<()> {
         }
         if !worldgen.commands.is_empty() {
             fabric_commands.push(jar.clone());
+        }
+        if !worldgen.content.is_empty() {
+            content_jars.push((jar.clone(), worldgen.content));
         }
         noise
             .extend(worldgen.noise)
@@ -862,6 +867,7 @@ async fn run() -> Result<()> {
     if let Some(jar) = &mining_jar {
         mining_portals::register(jar)?;
     }
+    fabric_content::register(&content_jars)?;
     if world_portal {
         world_portals::install(std::mem::take(&mut world_portal_configs))?;
     }
@@ -957,6 +963,7 @@ async fn run() -> Result<()> {
     let template_pools = jigsaw::pools(pool_jars, &structure_templates, &processor_lists)?;
     let placed_features = placed_features::install(feature_overrides, &structure_templates)?;
     let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
+    fabric_content::add_features(&content_jars, &placed_features)?;
     registry_tags::install_biomes(biome_tag_jars)?;
     jigsaw_structures::install(structure_jars, |id| template_pools.contains_key(id))?;
     registry_tags::install_structures(structure_tag_jars)?;
