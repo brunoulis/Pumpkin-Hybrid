@@ -5356,7 +5356,10 @@ impl Emitter<'_> {
                     let bits = b.ins().bitcast(types::I32, MemFlagsData::new(), value);
                     b.ins().uextend(types::I64, bits)
                 }
-                Kind::Ref | Kind::Void => return Err("exportación con objetos".into()),
+                // Only a hosted method returns an object, and only a server object: the
+                // server's own wrapper, which outlives the call's arena.
+                Kind::Ref => value,
+                Kind::Void => return Err("exportación con objetos".into()),
             },
         };
         b.ins().store(MemFlagsData::new(), raw, out, 0);
