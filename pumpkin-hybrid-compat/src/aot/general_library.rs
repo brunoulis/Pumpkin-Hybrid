@@ -76,6 +76,17 @@ pub(super) enum LibraryCall {
     HashLong,
     HashDouble,
     HashFloat,
+    /// fastutil's `HashCommon.mix`, of an `int` or a `long`.
+    MixInt,
+    MixLong,
+    /// `Character.isWhitespace(int)` and `Character.isSpaceChar(int)`.
+    IsWhitespace,
+    IsSpaceChar,
+    /// `Math.clamp(double, double, double)` and its `float` form.
+    ClampDouble,
+    ClampFloat,
+    /// Guava's `IntMath.gcd`.
+    Gcd,
     /// A runtime routine of one `double`, fdlibm's or HotSpot's, whose results match the JDK's
     /// bit for bit.
     Fdlibm(&'static str),
@@ -176,6 +187,15 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         ("java/lang/Long", "hashCode", "(J)I") => C::HashLong,
         ("java/lang/Double", "hashCode", "(D)I") => C::HashDouble,
         ("java/lang/Float", "hashCode", "(F)I") => C::HashFloat,
+        ("com/google/common/primitives/Floats", "isFinite", "(F)Z") => C::IsFiniteFloat,
+        ("com/google/common/primitives/Doubles", "isFinite", "(D)Z") => C::IsFiniteDouble,
+        ("com/google/common/math/IntMath", "gcd", "(II)I") => C::Gcd,
+        ("it/unimi/dsi/fastutil/HashCommon", "mix", "(I)I") => C::MixInt,
+        ("it/unimi/dsi/fastutil/HashCommon", "mix", "(J)J") => C::MixLong,
+        ("java/lang/Character", "isWhitespace", "(I)Z") => C::IsWhitespace,
+        ("java/lang/Character", "isSpaceChar", "(I)Z") => C::IsSpaceChar,
+        (_, "clamp", "(DDD)D") if math => C::ClampDouble,
+        (_, "clamp", "(FFF)F") if math => C::ClampFloat,
         _ => return None,
     })
 }
@@ -219,9 +239,17 @@ impl LibraryCall {
             C::IntBitsToFloat => (&[Int], Float),
             C::CompareDouble => (&[Double, Double], Int),
             C::CompareFloat => (&[Float, Float], Int),
-            C::SignumInt | C::BitCountInt | C::LeadingZerosInt | C::TrailingZerosInt => {
-                (&[Int], Int)
-            }
+            C::SignumInt
+            | C::BitCountInt
+            | C::LeadingZerosInt
+            | C::TrailingZerosInt
+            | C::MixInt
+            | C::IsWhitespace
+            | C::IsSpaceChar => (&[Int], Int),
+            C::MixLong => (&[Long], Long),
+            C::ClampDouble => (&[Double, Double, Double], Double),
+            C::ClampFloat => (&[Float, Float, Float], Float),
+            C::Gcd => (&[Int, Int], Int),
         }
     }
 }
@@ -250,6 +278,34 @@ fn canonical_bits(b: &mut FunctionBuilder<'_>, value: Value) -> Value {
     let is_nan = b.ins().fcmp(FloatCC::Unordered, value, value);
     b.ins().select(is_nan, canonical, raw)
 }
+
+/// Whether `value` lies in one of the inclusive `ranges`.
+fn in_ranges(b: &mut FunctionBuilder<'_>, value: Value, ranges: &[(i64, i64)]) -> Value {
+    let mut found = b.ins().iconst(types::I8, 0);
+    for &(low, high) in ranges {
+        let above = b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, value, low);
+        let below = b
+            .ins()
+            .icmp_imm_s(IntCC::SignedLessThanOrEqual, value, high);
+        let inside = b.ins().band(above, below);
+        found = b.ins().bor(found, inside);
+    }
+    boolean(b, found)
+}
+
+/// The Unicode space separators, `Zs`, then the line and paragraph separators.
+const SPACE_SEPARATORS: [(i64, i64); 7] = [
+    (0x20, 0x20),
+    (0xa0, 0xa0),
+    (0x1680, 0x1680),
+    (0x2000, 0x200a),
+    (0x2028, 0x2029),
+    (0x202f, 0x202f),
+    (0x205f, 0x205f),
+];
+const IDEOGRAPHIC_SPACE: (i64, i64) = (0x3000, 0x3000);
 
 fn fail_if(b: &mut FunctionBuilder<'_>, condition: Value, status: Value, result: Kind, code: i64) {
     let fail = b.create_block();
@@ -451,6 +507,83 @@ impl Emitter<'_> {
                 b.ins().ireduce(types::I32, mixed)
             }
             C::HashFloat => canonical_bits(b, x),
+            C::MixInt => {
+                let h = b.ins().imul_imm_s(x, 0x9e37_79b9_u32 as i32 as i64);
+                let high = b.ins().ushr_imm_u(h, 16);
+                b.ins().bxor(h, high)
+            }
+            C::MixLong => {
+                let h = b.ins().imul_imm_s(x, 0x9e37_79b9_7f4a_7c15_u64 as i64);
+                let high = b.ins().ushr_imm_u(h, 32);
+                let h = b.ins().bxor(h, high);
+                let high = b.ins().ushr_imm_u(h, 16);
+                b.ins().bxor(h, high)
+            }
+            // Java's whitespace: the separators but the no-break spaces, and the ASCII controls.
+            C::IsWhitespace => in_ranges(
+                b,
+                x,
+                &[
+                    (0x09, 0x0d),
+                    (0x1c, 0x20),
+                    (0x1680, 0x1680),
+                    (0x2000, 0x2006),
+                    (0x2008, 0x200a),
+                    (0x2028, 0x2029),
+                    (0x205f, 0x205f),
+                    IDEOGRAPHIC_SPACE,
+                ],
+            ),
+            C::IsSpaceChar => {
+                let mut ranges = SPACE_SEPARATORS.to_vec();
+                ranges.push(IDEOGRAPHIC_SPACE);
+                in_ranges(b, x, &ranges)
+            }
+            C::ClampDouble | C::ClampFloat => {
+                let (low, high) = (arguments[1], arguments[2]);
+                // `IllegalArgumentException` for a NaN bound or `Double.compare(min, max) > 0`.
+                let unordered = b.ins().fcmp(FloatCC::Unordered, low, high);
+                let greater = b.ins().fcmp(FloatCC::GreaterThan, low, high);
+                let equal = b.ins().fcmp(FloatCC::Equal, low, high);
+                let ty = if call == C::ClampDouble {
+                    types::I64
+                } else {
+                    types::I32
+                };
+                let low_bits = b.ins().bitcast(ty, flags(), low);
+                let high_bits = b.ins().bitcast(ty, flags(), high);
+                let zeros = b.ins().icmp(IntCC::SignedGreaterThan, low_bits, high_bits);
+                let zeros = b.ins().band(equal, zeros);
+                let invalid = b.ins().bor(unordered, greater);
+                let invalid = b.ins().bor(invalid, zeros);
+                fail_if(b, invalid, status, result, ILLEGAL_ARGUMENT);
+                // `Math.min(max, Math.max(value, min))`: NaN wins and -0.0 is below 0.0.
+                let raised = b.ins().fmax(x, low);
+                b.ins().fmin(high, raised)
+            }
+            C::Gcd => {
+                let y = arguments[1];
+                let negative = b.ins().bor(x, y);
+                let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, negative, 0);
+                fail_if(b, negative, status, result, ILLEGAL_ARGUMENT);
+                // Euclid's algorithm over non-negative values: `gcd(a, 0) = a`.
+                let header = b.create_block();
+                let step = b.create_block();
+                let done = b.create_block();
+                b.append_block_param(header, types::I32);
+                b.append_block_param(header, types::I32);
+                b.append_block_param(done, types::I32);
+                b.ins().jump(header, &[x.into(), y.into()]);
+                b.switch_to_block(header);
+                let a = b.block_params(header)[0];
+                let c = b.block_params(header)[1];
+                b.ins().brif(c, step, &[], done, &[a.into()]);
+                b.switch_to_block(step);
+                let remainder = b.ins().urem(a, c);
+                b.ins().jump(header, &[c.into(), remainder.into()]);
+                b.switch_to_block(done);
+                b.block_params(done)[0]
+            }
             C::Fdlibm(name) => {
                 let mut signature = self.module.make_signature();
                 signature

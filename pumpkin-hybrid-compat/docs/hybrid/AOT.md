@@ -404,6 +404,10 @@ Solo se leen campos finales, porque una llamada que no sigue podría cambiar cua
 
 En Minecraft se pliegan 2484 campos, y `BlockPos` obtiene sus valores reales (26, 12, 38 y las máscaras). Coinciden con la JVM 551 métodos, 9 más, en 24 736 casos y sin diferencias. La JVM ejecuta al menos un caso en 707 métodos exportados, así que coincide el 78 %. La cifra anterior del 80 % (542 de 679) dejaba fuera del total los métodos con algún caso que la JVM salta. El fixture y los tres plugins siguen sin diferencias.
 
+`Folded.java` prueba un `<clinit>` que lee una propiedad del sistema antes de calcular sus finales con bucles, una tabla privada y llamadas propias. Los métodos que solo leen esos finales se ejecutan, y el que lee la propiedad da el estado 11.
+
+También se modelan `Character.isWhitespace(int)` y `Character.isSpaceChar(int)` con los separadores de Unicode, `Math.clamp` de `double` y `float` con su `IllegalArgumentException`, `HashCommon.mix` de fastutil, y `IntMath.gcd`, `Floats.isFinite` y `Doubles.isFinite` de Guava. `Characters.java` los prueba en los bordes de cada rango. Coinciden 556 métodos de Minecraft (79 %) y 267 del fixture.
+
 ## Índices de despacho
 
 El despacho a través de una interfaz recorría todas las clases concretas en cada llamada, y `overrides` todos los métodos del programa en cada llamada a través de `Object`. Ahora los dos usan índices que se calculan una vez: las clases concretas que implementan cada interfaz, lambdas incluidas, y los métodos de instancia por nombre y descriptor. La compilación de Minecraft bajó de cinco minutos a 70 segundos (*release*) con los mismos 926 métodos exportados, y la verificación completa a menos de siete minutos.
