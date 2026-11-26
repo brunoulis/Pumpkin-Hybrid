@@ -521,7 +521,9 @@ impl BlockBehaviour for CompiledBlock {
         let player = args.player.clone();
         let position = args.position.0;
         let state = args.world.get_block_state_id(args.position).as_u16();
-        tokio::task::spawn_blocking(move || {
+        // The simulation thread has no Tokio context; the player's task runs on the runtime.
+        let runner = args.player.clone();
+        let call = move || {
             OFF_TICK.with(|off| off.set(true));
             let words = [
                 add(Object::Block(block)),
@@ -540,6 +542,9 @@ impl BlockBehaviour for CompiledBlock {
                 }
                 Err(error) => tracing::warn!("{class}.useWithoutItem: {error}"),
             }
+        };
+        runner.spawn_task(async move {
+            let _ = tokio::task::spawn_blocking(call).await;
         });
         BlockActionResult::Success
     }
