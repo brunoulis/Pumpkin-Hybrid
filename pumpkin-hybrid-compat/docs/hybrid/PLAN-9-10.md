@@ -81,6 +81,20 @@ La primera entrega cubre `@Inject` en `HEAD`, `RETURN` y `TAIL` con `CallbackInf
 | 4. Corpus | En curso: uno de los doce (Skniro's Nether and End Ores) pasa la traducción y su contenido coincide con Fabric en Pumpkin: [contenido registrado](AOT.md#contenido-registrado-por-inicializadores-fabric). Un mod como First Join Message depende de Collective, que instala sus eventos con Mixins en `PlayerList`, y de Fabric API. Para que actúe en Pumpkin, las clases de Minecraft que toca (`ServerPlayer`, `PlayerList`, `Component`) tienen que pasar de bytecode compilado a contratos contra el motor, que [ARCHITECTURE.md](ARCHITECTURE.md) ya prevé. Esa capa es la parte que falta de la fila y se solapa con la fase 10.3. Medido el 26-11-2026: seis de los doce mods no arrancan ni en Fabric porque faltan en local sus dependencias (la biblioteca de Formations, Core Lib y Config Lib de SuperMartijn642, ForgeEndertech, MidnightLib, Architectury y Forge Config API Port), que se descargan solo con permiso. Los otros seis (Bigger Better End Cities, Custom World Height, Skniro's Nether and End Ores, The Flatworld, Alternate Current y First Join Message) registran bloques y objetos con comportamiento propio o sustituyen lógica de Minecraft con Mixins, así que necesitan esos contratos. |
 | 5. Caché | Cumplido. |
 
+### Fase 9.6: contratos de mundo (diseño, 26-11-2026)
+
+El piloto es The Flatworld 1.1.1, que ya pasa sus Mixins y su `accessWidener` y se detiene en sus dos clases de bloque. `ThickSlimeBlock` sobrescribe `fallOn`, `getSpeedFactor` y `getJumpFactor`. `DimensionalAnchorBlock` sobrescribe `useWithoutItem`, que lleva al jugador entre el Overworld y `flatworld:flatworld` buscando un hueco seguro, o explota en el Nether y el End. Las dos usan unos 45 miembros de Minecraft.
+
+| Pieza | Cómo se resuelve | Miembros |
+| --- | --- | --- |
+| Valores | Se compilan desde el bytecode de Minecraft como biblioteca, como JOML. | `BlockPos` y `Vec3i` (`offset`, `above`, `below`, `immutable`, `getX/Y/Z`, `betweenClosed`), `Vec3` |
+| Objetos del servidor | Objetos del host: la llamada pasa por una tabla de funciones que Pumpkin implementa, con la semántica de vanilla. Amplía las interfaces del host a clases. | `Level` (`isClientSide`, `dimension`, `removeBlock`, `explode`, `getServer`, `damageSources`), `ServerLevel` (`getBlockState`, `setBlockAndUpdate`, `getMinY`, `getHeight`, `getChunkSource`), `BlockState` (`is`, `canBeReplaced`, `isRedstoneConductor`), `Entity` (`isShiftKeyDown`, `causeFallDamage`, `getDeltaMovement`, `setDeltaMovement`, `fallDistance`, `level`), `ServerPlayer` (`teleportTo`, `getXRot`, `getYRot`, `connection`), `MinecraftServer.getLevel`, `DamageSources.fall` |
+| Constantes del registro | Claves y bloques vanilla como identificadores. | `Level.OVERWORLD/NETHER/END`, `Blocks.AIR`, `InteractionResult`, `ResourceKey.create`, `Identifier` |
+| Propiedades | Un método sobrescrito que solo devuelve una constante pasa a ser propiedad del bloque registrado. | `getSpeedFactor`, `getJumpFactor` |
+| Paquetes | El envío de movimiento a los jugadores que siguen a la entidad, como función del host. | `ClientboundSetEntityMotionPacket`, `ServerChunkCache.sendToTrackingPlayersAndSelf`, `ServerGamePacketListenerImpl.send` |
+
+La comprobación es una acción de juego con cliente en Fabric y en Pumpkin: caer sobre el bloque de limo (rebote y sin daño, con daño al agacharse) y usar el ancla en el Overworld (llegada a la misma columna de `flatworld:flatworld` y ancla de vuelta).
+
 ## Fila 10: especificación
 
 La fila se cierra cuando se cumplen los cuatro criterios.
