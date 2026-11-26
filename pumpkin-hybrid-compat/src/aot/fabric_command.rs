@@ -477,7 +477,7 @@ fn read_entrypoints(
     {
         return Ok(None);
     }
-    for field in ["jars", "languageAdapters", "accessWidener", "classTweaker"] {
+    for field in ["jars", "languageAdapters"] {
         if metadata.get(field).is_some_and(|value| {
             !value.as_array().is_some_and(Vec::is_empty)
                 && !value.as_object().is_some_and(serde_json::Map::is_empty)
@@ -485,6 +485,7 @@ fn read_entrypoints(
             return Err(format!("fabric.mod.json: {field} fuera del contrato de comandos").into());
         }
     }
+    crate::aot::inert_fabric::verify_access_widener(archive, metadata)?;
     if let Some(mixins) = metadata.get("mixins") {
         for mixin in mixins
             .as_array()

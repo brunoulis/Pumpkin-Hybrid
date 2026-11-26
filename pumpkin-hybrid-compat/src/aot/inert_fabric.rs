@@ -92,7 +92,99 @@ pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -
     Ok(has_initializer)
 }
 
-/// The JAR's Mixin configurations, if any, apply no mixin.
+/// The JAR's access widener, if any, is well formed. Widening changes nothing the frontend or
+/// the translators check: neither enforces visibility, `final` nor subclassing.
+pub(crate) fn verify_access_widener(
+    jar: &mut ZipArchive<impl Read + Seek>,
+    metadata: &Value,
+) -> Result<()> {
+    for field in ["accessWidener", "classTweaker"] {
+        let Some(path) = metadata.get(field) else {
+            continue;
+        };
+        let path = path
+            .as_str()
+            .ok_or_else(|| format!("fabric.mod.json: {field} debe ser una ruta"))?;
+        let text = String::from_utf8(read_entry(jar, path, 256 * 1024)?)
+            .map_err(|_| format!("{path}: no es UTF-8"))?;
+        let mut lines = text
+            .lines()
+            .map(|line| line.split('#').next().unwrap_or_default().trim())
+            .filter(|line| !line.is_empty());
+        let header: Vec<&str> = lines
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        if !matches!(
+            header.as_slice(),
+            ["accessWidener", "v1" | "v2", _] | ["classTweaker", "v1", _]
+        ) {
+            return Err(format!("{path}: cabecera de access widener no válida").into());
+        }
+        for line in lines {
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            let access = tokens
+                .first()
+                .map(|access| access.trim_start_matches("transitive-"));
+            let valid = matches!(access, Some("accessible" | "extendable" | "mutable"))
+                && matches!(
+                    (tokens.get(1), tokens.len()),
+                    (Some(&"class"), 3) | (Some(&"method" | &"field"), 5)
+                );
+            if !valid {
+                return Err(format!("{path}: entrada fuera del contrato: {line}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A mixin class whose only handlers are `@Inject` methods that return at once: Mixin calls
+/// them and nothing changes.
+fn inert_mixin(jar: &mut ZipArchive<impl Read + Seek>, class: &str) -> Result<()> {
+    use cafebabe::attributes::AttributeData;
+    let path = format!("{class}.class");
+    let bytes = read_entry(jar, &path, 64 * 1024)?;
+    let file = cafebabe::parse_class_with_options(&bytes, &ParseOptions::default())
+        .map_err(|error| format!("{path}: {error}"))?;
+    let fail = || format!("{class}: mixin con efectos");
+    if !file.fields.is_empty() || file.super_class.as_deref() != Some("java/lang/Object") {
+        return Err(fail().into());
+    }
+    for method in &file.methods {
+        if method.name == "<init>" {
+            if !matches!(is_empty_constructor(method), Ok(true)) {
+                return Err(fail().into());
+            }
+            continue;
+        }
+        let injects = method
+            .attributes
+            .iter()
+            .any(|attribute| match &attribute.data {
+                AttributeData::RuntimeVisibleAnnotations(annotations)
+                | AttributeData::RuntimeInvisibleAnnotations(annotations) => {
+                    annotations.len() == 1
+                        && annotations[0].type_descriptor.to_string()
+                            == "Lorg/spongepowered/asm/mixin/injection/Inject;"
+                }
+                _ => false,
+            });
+        let returns = code_body(method).is_ok_and(|body| {
+            body.bytecode
+                .as_ref()
+                .is_some_and(|code| matches!(code.opcodes.as_slice(), [(_, Opcode::Return)]))
+        });
+        if !injects || !returns {
+            return Err(fail().into());
+        }
+    }
+    Ok(())
+}
+
+/// The JAR's Mixin configurations, if any, apply no mixin, or only mixins that change nothing.
+/// Client configurations are never loaded on a dedicated server.
 pub(crate) fn verify_empty_mixins(
     jar: &mut ZipArchive<impl Read + Seek>,
     metadata: &Value,
@@ -103,17 +195,46 @@ pub(crate) fn verify_empty_mixins(
             return Err("demasiadas configuraciones Mixin".into());
         }
         for config in configs {
+            if config.as_object().is_some_and(|entry| {
+                entry.len() == 2 && entry.get("environment") == Some(&Value::from("client"))
+            }) {
+                continue;
+            }
             let name = config
                 .as_str()
                 .ok_or("se requiere una ruta de configuración Mixin")?;
             let data = read_entry(jar, name, 64 * 1024)?;
             let config: serde_json::Map<String, Value> =
                 serde_json::from_slice(&data).map_err(|error| format!("{name}: {error}"))?;
-            for (key, value) in config {
+            let package = config
+                .get("package")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .replace('.', "/");
+            for (key, value) in &config {
                 match key.as_str() {
                     "mixins" | "server" | "client"
                         if value.as_array().is_some_and(Vec::is_empty) => {}
+                    "mixins" | "server"
+                        if value.as_array().is_some_and(|classes| {
+                            !package.is_empty()
+                                && classes.len() <= 16
+                                && classes.iter().all(Value::is_string)
+                        }) =>
+                    {
+                        for class in value.as_array().into_iter().flatten() {
+                            let class = class.as_str().unwrap_or_default().replace('.', "/");
+                            inert_mixin(jar, &format!("{package}/{class}"))?;
+                        }
+                    }
+                    "client" if value.is_array() => {}
                     "required" if value.is_boolean() => {}
+                    "overwrites"
+                        if value.as_object().is_some_and(|options| {
+                            options.iter().all(|(key, value)| {
+                                key == "requireAnnotations" && value.is_boolean()
+                            })
+                        }) => {}
                     "minVersion" | "package" | "compatibilityLevel" | "refmap"
                         if value.is_string() => {}
                     "injectors"
@@ -546,5 +667,39 @@ mod tests {
         let mut archive = ZipArchive::new(copy.finish().unwrap()).unwrap();
         let error = verify(&mut archive, &metadata).unwrap_err().to_string();
         assert!(error.contains("se requiere un único proveedor"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod access_widener_tests {
+    use std::io::Write;
+
+    fn jar(widener: &str) -> zip::ZipArchive<std::io::Cursor<Vec<u8>>> {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file(
+                "mod.accesswidener",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(widener.as_bytes()).unwrap();
+        zip::ZipArchive::new(writer.finish().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn accepts_well_formed_wideners_only() {
+        let metadata = serde_json::json!({"accessWidener": "mod.accesswidener"});
+        let valid = "accessWidener v2 official\n# comment\naccessible field net/minecraft/A b Z\ntransitive-extendable class net/minecraft/C\nmutable method net/minecraft/D e ()V\n";
+        assert!(super::verify_access_widener(&mut jar(valid), &metadata).is_ok());
+        for invalid in [
+            "accessWidener v3 official\n",
+            "accessWidener v2 official\nwidened class net/minecraft/C\n",
+            "accessWidener v2 official\naccessible field net/minecraft/A b\n",
+        ] {
+            assert!(
+                super::verify_access_widener(&mut jar(invalid), &metadata).is_err(),
+                "{invalid}"
+            );
+        }
     }
 }

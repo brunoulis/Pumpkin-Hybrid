@@ -1611,7 +1611,7 @@ pub(crate) fn read_fabric_worldgen(
     }
 
     let metadata: Value = read_fabric_metadata(archive)?;
-    for field in ["jars", "languageAdapters", "accessWidener", "classTweaker"] {
+    for field in ["jars", "languageAdapters"] {
         if metadata.get(field).is_some_and(|value| {
             !value.as_array().is_some_and(Vec::is_empty)
                 && !value.as_object().is_some_and(serde_json::Map::is_empty)
@@ -1621,6 +1621,7 @@ pub(crate) fn read_fabric_worldgen(
             );
         }
     }
+    crate::aot::inert_fabric::verify_access_widener(archive, &metadata)?;
     if metadata["environment"] == "client" {
         return Err("fabric.mod.json: el mod es exclusivo del cliente".into());
     }
