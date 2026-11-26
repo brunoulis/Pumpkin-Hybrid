@@ -1,8 +1,5 @@
 use pumpkin_core::{
-    block::{
-        BlockBehaviour, NormalUseArgs,
-        registry::{BlockActionResult, install_dynamic_uses},
-    },
+    block::{BlockBehaviour, NormalUseArgs, registry::BlockActionResult},
     entity::EntityBase,
     world::BlockFlags,
 };
@@ -47,7 +44,9 @@ struct Portal {
     busy: Arc<BusyPlayers>,
 }
 
-pub(super) fn register(jar: &Path) -> Result<()> {
+pub(super) fn register(
+    jar: &Path,
+) -> Result<Vec<(pumpkin_data::BlockId, Arc<dyn BlockBehaviour>)>> {
     let module = Arc::new(prepare_mining_portals(jar, Path::new(".aot-cache"))?);
     let busy = Arc::new(BusyPlayers::default());
     let mut behaviours = Vec::new();
@@ -84,13 +83,12 @@ pub(super) fn register(jar: &Path) -> Result<()> {
         });
         behaviours.push((block.id, behaviour));
     }
-    install_dynamic_uses(behaviours)?;
     println!(
         "Every Mining Dimension ELF: {} (cache hit: {})",
         module.module.display(),
         module.cache_hit
     );
-    Ok(())
+    Ok(behaviours)
 }
 
 impl BlockBehaviour for Portal {

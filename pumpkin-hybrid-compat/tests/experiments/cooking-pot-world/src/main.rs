@@ -45,6 +45,7 @@ mod structure_sets;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
 mod timelines;
+mod world_host;
 mod world_portals;
 
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
@@ -864,10 +865,14 @@ async fn run() -> Result<()> {
     if let Some(jar) = &pot_jar {
         pot_food::register(jar)?;
     }
+    let mut block_uses = Vec::new();
     if let Some(jar) = &mining_jar {
-        mining_portals::register(jar)?;
+        block_uses.extend(mining_portals::register(jar)?);
     }
-    fabric_content::register(&content_jars)?;
+    block_uses.extend(fabric_content::register(&content_jars)?);
+    if !block_uses.is_empty() {
+        pumpkin_core::block::registry::install_dynamic_uses(block_uses)?;
+    }
     if world_portal {
         world_portals::install(std::mem::take(&mut world_portal_configs))?;
     }

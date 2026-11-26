@@ -1,3 +1,19 @@
+diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
+--- a/crates/pumpkin-core/src/block/registry.rs
++++ b/crates/pumpkin-core/src/block/registry.rs
+@@ -1374,7 +1374,11 @@ impl BlockRegistry {
+         fall_distance: f32,
+         entity: &dyn EntityBase,
+     ) {
+-        let pumpkin_block = self.get_pumpkin_block(block.id);
++        // A dynamic block whose host gives it a behaviour, such as a compiled `fallOn`.
++        let pumpkin_block = DYNAMIC_USES
++            .get()
++            .and_then(|uses| uses.get(&block.id))
++            .or_else(|| self.get_pumpkin_block(block.id));
+         if let Some(pumpkin_block) = pumpkin_block {
+             pumpkin_block.on_landed_upon(OnLandedUponArgs {
+                 world,
 diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
 --- a/crates/pumpkin-data/src/biome_registry.rs
 +++ b/crates/pumpkin-data/src/biome_registry.rs

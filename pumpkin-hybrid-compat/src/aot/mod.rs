@@ -6,6 +6,8 @@ mod cooking_pot;
 mod energy;
 pub mod fabric_command;
 pub mod fabric_content;
+#[cfg(target_os = "linux")]
+pub mod general_runtime;
 mod flow;
 pub mod general;
 #[cfg(target_os = "linux")]

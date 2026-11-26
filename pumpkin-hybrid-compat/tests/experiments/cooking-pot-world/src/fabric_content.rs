@@ -2,6 +2,8 @@
 //! workspace evaluates them from the JAR's bytecode.
 
 use crate::placed_features::InstalledFeatures;
+use pumpkin_core::block::BlockBehaviour;
+use pumpkin_data::BlockId;
 use pumpkin_data::{
     Block,
     block_properties::{EnumVariants, NoteblockInstrument},
@@ -14,7 +16,7 @@ use pumpkin_util::math::{
     experience::Experience,
     int_provider::{IntProvider, NormalIntProvider, UniformIntProvider},
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 /// `GenerationStep.Decoration` in ordinal order.
 const STEPS: [&str; 11] = [
@@ -37,23 +39,20 @@ fn instrument(field: &str) -> Option<NoteblockInstrument> {
         .find(|instrument| instrument.to_value().eq_ignore_ascii_case(field))
 }
 
-/// Registers the blocks, then the items, of every JAR in order.
-pub(super) fn register(jars: &[(PathBuf, FabricContent)]) -> Result<()> {
+/// Registers the blocks, then the items, of every JAR in order, and returns the behaviour of
+/// the blocks whose class the general module compiled.
+pub(super) fn register(
+    jars: &[(PathBuf, FabricContent)],
+) -> Result<Vec<(BlockId, Arc<dyn BlockBehaviour>)>> {
+    let mut behaviours: Vec<(BlockId, Arc<dyn BlockBehaviour>)> = Vec::new();
     for (jar, content) in jars {
+        let mut module = None;
         let fail = |error: String| format!("{}: {error}", jar.display());
         for block in &content.blocks {
             let (namespace, path) = block
                 .key
                 .split_once(':')
                 .ok_or_else(|| fail("clave".into()))?;
-            // shortcut: the compiled `fallOn` and `useWithoutItem` of a block class need the
-            // world host, which is still to come; until then such a block stops the start.
-            if let Some(class) = &block.class {
-                return Err(fail(format!(
-                    "{class}: el host aún no ejecuta el comportamiento Java del bloque"
-                ))
-                .into());
-            }
             let extras = BlockExtras {
                 speed_factor: Some(block.speed_factor),
                 jump_factor: Some(block.jump_factor),
@@ -71,7 +70,7 @@ pub(super) fn register(jars: &[(PathBuf, FabricContent)]) -> Result<()> {
                         )),
                     }),
             };
-            Block::register_dynamic_with(
+            let registered = Block::register_dynamic_with(
                 BlockRegistration {
                     key: block.key.clone(),
                     properties: Vec::new(),
@@ -95,6 +94,20 @@ pub(super) fn register(jars: &[(PathBuf, FabricContent)]) -> Result<()> {
                 extras,
             )
             .map_err(|error| fail(format!("bloque {}: {error:?}", block.key)))?;
+            if let Some(class) = &block.class {
+                if module.is_none() {
+                    module = Some(crate::world_host::load(jar)?);
+                }
+                let module = module.clone().expect("módulo cargado");
+                behaviours.push((
+                    registered.id,
+                    Arc::new(crate::world_host::CompiledBlock {
+                        module,
+                        class: class.replace('.', "/"),
+                        block: registered,
+                    }),
+                ));
+            }
         }
         for item in &content.items {
             let registered = Item::register_dynamic(ItemRegistration {
@@ -117,7 +130,7 @@ pub(super) fn register(jars: &[(PathBuf, FabricContent)]) -> Result<()> {
             );
         }
     }
-    Ok(())
+    Ok(behaviours)
 }
 
 /// Adds the placed features of `BiomeModifications.addFeature` to the biomes of their
