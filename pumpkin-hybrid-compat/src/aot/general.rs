@@ -295,6 +295,15 @@ struct Plain {
     host_slots: BTreeMap<Key, usize>,
     /// The JAR's classes that extend a host class: their objects are the server's.
     hosted: BTreeSet<String>,
+    /// The hosted classes whose constructors only call their superclass's: the server makes
+    /// their objects, as XP Tome's items.
+    constructible: BTreeSet<String>,
+    /// The instance methods hosted classes declare, which compile: a call naming the class
+    /// that declares one runs it, as no other hosted class overrides it.
+    hosted_methods: BTreeSet<Key>,
+    /// The superclass of each hosted class, and the JAR's interfaces it implements.
+    hosted_supers: HashMap<String, String>,
+    hosted_implements: HashMap<String, BTreeSet<String>>,
     /// The mixins whose target is a server class, which are hosted on it, and their
     /// interfaces, which the server's objects implement.
     server_mixins: BTreeSet<String>,
@@ -485,10 +494,67 @@ impl Plain {
 
     /// The methods an instance call can reach, with the class ids that select each one; one
     /// target means a static call. `None` when some receiver class lacks a compiled body.
+    /// The method a call on a hosted class runs: the one the class declares, when no hosted
+    /// subclass declares it too, so no other object overrides it.
+    fn hosted_target(&self, member: &MemberRef<'_>) -> Option<Key> {
+        let key = member_key(member);
+        let below = |class: &str| {
+            std::iter::successors(self.hosted_supers.get(class), |parent| {
+                self.hosted_supers.get(parent.as_str())
+            })
+            .any(|parent| *parent == key.0)
+        };
+        let overridden = self
+            .hosted_methods
+            .iter()
+            .any(|other| other.1 == key.1 && other.2 == key.2 && below(&other.0));
+        (self.hosted_methods.contains(&key) && !overridden).then_some(key)
+    }
+
     fn dispatch(&self, member: &MemberRef<'_>, virtual_call: bool) -> Option<Vec<(Vec<i64>, Key)>> {
         let name = member.name_and_type.name.as_ref();
         let descriptor = member.name_and_type.descriptor.as_ref();
         let class = member.class_name.as_ref();
+        if self.hosted.contains(class) {
+            return self
+                .hosted_target(member)
+                .map(|key| vec![(Vec::new(), key)]);
+        }
+        // An interface of the JAR whose only implementors are hosted classes, as a Fabric
+        // entrypoint's: the method they all select, theirs or the interface's default.
+        if !self.classes.contains_key(class)
+            && self.implementors.get(class).is_none_or(Vec::is_empty)
+        {
+            let mut found: Option<Key> = None;
+            for (hosted, interfaces) in &self.hosted_implements {
+                if !interfaces.contains(class) {
+                    continue;
+                }
+                let own = (hosted.clone(), name.to_owned(), descriptor.to_owned());
+                let target = if self.hosted_methods.contains(&own) {
+                    own
+                } else {
+                    let mut defaults = interfaces
+                        .iter()
+                        .map(|interface| {
+                            (interface.clone(), name.to_owned(), descriptor.to_owned())
+                        })
+                        .filter(|key| self.methods.contains(key));
+                    let first = defaults.next()?;
+                    if defaults.next().is_some() {
+                        return None;
+                    }
+                    first
+                };
+                if found.as_ref().is_some_and(|known| *known != target) {
+                    return None;
+                }
+                found = Some(target);
+            }
+            if let Some(target) = found {
+                return Some(vec![(Vec::new(), target)]);
+            }
+        }
         let declared = self.resolve(class, name, descriptor);
         if !virtual_call
             || declared
@@ -568,10 +634,12 @@ impl Site {
         let instance = match self.target_kind {
             ReferenceKind::InvokeStatic => false,
             // Private bodies of lambdas that capture `this`: they bind without dispatch.
+            // So do those of a hosted class, as a mixin's, which capture the server's object.
             ReferenceKind::InvokeSpecial
             | ReferenceKind::InvokeVirtual
             | ReferenceKind::InvokeInterface
-                if plain.private.contains(&self.target) =>
+                if plain.private.contains(&self.target)
+                    || plain.hosted_methods.contains(&self.target) =>
             {
                 target_parameters.insert(0, Kind::Ref);
                 true
@@ -1233,6 +1301,57 @@ fn plain_classes(
             done.insert(name.clone());
         }
     }
+    // Hosted classes before the lambdas, which may bind their methods.
+    plain.hosted = host::hosted_classes(parsed, host_classes, server_mixins);
+    plain.hosted_implements = parsed
+        .iter()
+        .filter(|class| plain.hosted.contains(&*class.this_class))
+        .map(|class| {
+            let mut start = Vec::new();
+            let mut current = Some(class);
+            while let Some(class) = current {
+                start.extend(class.interfaces.iter().map(ToString::to_string));
+                current = class
+                    .super_class
+                    .as_deref()
+                    .and_then(|parent| by_name.get(parent).copied());
+            }
+            (class.this_class.to_string(), closure(start))
+        })
+        .collect();
+    plain.constructible = host::constructible(parsed, &plain.hosted);
+    plain.hosted_supers = parsed
+        .iter()
+        .filter(|class| plain.hosted.contains(&*class.this_class))
+        .filter_map(|class| {
+            Some((
+                class.this_class.to_string(),
+                class.super_class.as_deref()?.to_owned(),
+            ))
+        })
+        .collect();
+    plain.hosted_methods = parsed
+        .iter()
+        .filter(|class| plain.hosted.contains(&*class.this_class))
+        .flat_map(|class| {
+            class
+                .methods
+                .iter()
+                .filter(|method| {
+                    !method.name.starts_with('<')
+                        && !method
+                            .access_flags
+                            .intersects(MethodAccessFlags::STATIC | MethodAccessFlags::ABSTRACT)
+                })
+                .map(|method| {
+                    (
+                        class.this_class.to_string(),
+                        method.name.to_string(),
+                        method.descriptor.to_string(),
+                    )
+                })
+        })
+        .collect();
     plain.index_instances();
     // Lambdas once every class is known: their types may name the JDK's boxes and collections.
     for site in sites {
@@ -1276,7 +1395,6 @@ fn plain_classes(
             )]),
         },
     );
-    plain.hosted = host::hosted_classes(parsed, host_classes, server_mixins);
     plain.server_mixins.clone_from(server_mixins);
     host::host_interfaces(parsed, &mut plain, host_classes);
     plain.index_instances();
@@ -1377,9 +1495,10 @@ fn static_fields(parsed: &[ClassFile<'_>], plain: &Plain) -> Statics {
 }
 
 /// Classes Java can initialize here: no `<clinit>` or a compiled one, and a superclass that is
-/// `Object` or such a class of the JAR.
+/// `Object`, such a class of the JAR or a server class, which the server has initialized.
 fn initializable(
     classes: &BTreeMap<String, ClassInfo>,
+    host: &BTreeSet<String>,
     compiled: &impl Fn(&Key) -> bool,
 ) -> BTreeSet<String> {
     let mut ready = BTreeSet::new();
@@ -1393,7 +1512,8 @@ fn initializable(
                 // The JDK's exceptions initialize nothing a program can observe.
                 Some(parent) => {
                     ready.contains(parent)
-                        || (!classes.contains_key(parent) && exceptions::is_throwable(parent))
+                        || (!classes.contains_key(parent)
+                            && (exceptions::is_throwable(parent) || host.contains(parent)))
                 }
             };
             if own && parent {
@@ -1837,7 +1957,12 @@ fn step(
                 stack.push(returned.kind());
             }
         }
-        Opcode::New(name) if context.plain.foreign.contains(name.as_ref()) => stack.push(Ref),
+        Opcode::New(name)
+            if context.plain.foreign.contains(name.as_ref())
+                || context.plain.constructible.contains(name.as_ref()) =>
+        {
+            stack.push(Ref)
+        }
         Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
             if exceptions::throwable_call(
                 member,
@@ -1962,6 +2087,7 @@ fn step(
                 .plain
                 .classes
                 .contains_key(member.class_name.as_ref())
+                || context.plain.hosted_target(member).is_some()
                 || (matches!(opcode, Opcode::Invokeinterface(..))
                     && context
                         .plain
@@ -2628,6 +2754,7 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
             | Opcode::Invokeinterface(member, _)
                 if !is_object_init(member)
                     && (plain.classes.contains_key(member.class_name.as_ref())
+                        || plain.hosted_target(member).is_some()
                         || plain.interfaces.contains(member.class_name.as_ref())) =>
             {
                 plain
@@ -2972,7 +3099,7 @@ fn select<'a, 'bytes>(
             })
             .collect();
         signatures.extend(lambda_signatures(plain, &|key| alive.contains_key(key)));
-        let callable = initializable(classes, &|key| alive.contains_key(key));
+        let callable = initializable(classes, &plain.host_classes, &|key| alive.contains_key(key));
         let context = Context {
             signatures,
             classes,
@@ -4460,7 +4587,11 @@ impl Emitter<'_> {
                     let var = variable(&mut b, *slot, Kind::Ref);
                     b.def_var(var, value);
                 }
-                Opcode::New(name) if plain.foreign.contains(name.as_ref()) => {
+                // The server's constructor makes the object: see `host::host_key`.
+                Opcode::New(name)
+                    if plain.foreign.contains(name.as_ref())
+                        || plain.constructible.contains(name.as_ref()) =>
+                {
                     stack.push(b.ins().iconst(types::I64, 0));
                 }
                 Opcode::New(name) if !plain.concrete.contains(name.as_ref()) => {
@@ -5646,7 +5777,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 20] = [
+const LIBRARY_MODELS: [&[u8]; 21] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -5667,6 +5798,7 @@ const LIBRARY_MODELS: [&[u8]; 20] = [
     include_bytes!("jdk/library/IdentityHashMap.class"),
     include_bytes!("jdk/library/ListStream.class"),
     include_bytes!("jdk/library/IntListStream.class"),
+    include_bytes!("jdk/library/Memoized.class"),
 ];
 /// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
 const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [
@@ -5831,7 +5963,7 @@ const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/Callba
 /// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
 /// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
 /// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
-pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 11] = [
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 13] = [
     // The layout of an End city (`EndCityPieces.startHouseTower`), redirected by a mod whose
     // handler also takes the structure's `GenerationContext` (MixinExtras `@Local`).
     (
@@ -5911,6 +6043,23 @@ pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 11] = [
         "RETURN",
         "Lnet/minecraft/world/level/Level;Lnet/minecraft/core/Direction;Lnet/minecraft/core/Direction;",
         true,
+    ),
+    // The anvil's result once it is computed, which a mod may clear (XP Tome).
+    (
+        "net/minecraft/world/inventory/AnvilMenu",
+        "createResult",
+        "RETURN",
+        "",
+        false,
+    ),
+    // DataFixerUpper's componentization of pre-1.20.5 item stacks. Pumpkin does not upgrade
+    // worlds from before 26.3, so vanilla never reaches this hook on it either.
+    (
+        "net/minecraft/util/datafix/fixes/ItemStackComponentizationFix",
+        "fixItemStack",
+        "TAIL",
+        "Lnet/minecraft/util/datafix/fixes/ItemStackComponentizationFix$ItemStackData;Lcom/mojang/serialization/Dynamic;",
+        false,
     ),
 ];
 
@@ -6101,6 +6250,7 @@ fn compile_woven(
     parsed.retain(|class| !host_classes.contains(&*class.this_class));
     if host::against_minecraft(&host_classes) {
         mixins::host_method_bridges(&mut parsed, &host_classes);
+        mixins::optional_host_results(&mut parsed, &host_classes);
     }
     let plain = plain_classes(&parsed, &host_classes, &server_mixins);
     emitter.string_id = plain.ids[strings::STRING];
@@ -6203,7 +6353,9 @@ fn compile_woven(
         .iter()
         .map(|(candidate, _)| key(candidate))
         .collect();
-    let ready = initializable(&classes, &|key| compiled_keys.contains(key));
+    let ready = initializable(&classes, &plain.host_classes, &|key| {
+        compiled_keys.contains(key)
+    });
     // Every field has its data: one of a class that cannot initialize is behind its refusal.
     for (index, field) in statics.fields.keys().enumerate() {
         let data = emitter.module.declare_data(

@@ -735,6 +735,61 @@ new file mode 100644
 +        assert!(slot.is_persistent());
 +    }
 +}
+diff --git a/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs b/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs
+--- a/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs
+@@ -18,6 +18,20 @@ use crate::{
+     window_property::{Anvil, WindowProperty},
+ };
+
++/// What a mod's hook at the return of `AnvilMenu.createResult` sets: an empty result, the
++/// cost and the repair item count.
++#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
++pub struct AnvilResultChange {
++    pub clear_result: bool,
++    pub cost: Option<i32>,
++    pub repair_item_count_cost: Option<i32>,
++}
++
++/// The hook a host installs, called with the two inputs once the result is computed.
++pub type AnvilResultHook = Box<dyn Fn(&ItemStack, &ItemStack) -> AnvilResultChange + Send + Sync>;
++
++pub static ANVIL_RESULT_HOOK: std::sync::OnceLock<AnvilResultHook> = std::sync::OnceLock::new();
++
+ pub struct AnvilResultSlot {
+     pub inventory: Arc<dyn Inventory>,
+     pub index: usize,
+@@ -275,8 +289,29 @@ impl AnvilScreenHandler {
+         self.repair_cost.load(Ordering::Relaxed)
+     }
+
+-    #[allow(clippy::too_many_lines)]
++    /// Vanilla `AnvilMenu.createResult`, then what a mod's hook at its return changes.
+     pub fn create_result(&mut self, has_infinite_materials: bool) {
++        self.vanilla_create_result(has_infinite_materials);
++        let Some(hook) = ANVIL_RESULT_HOOK.get() else {
++            return;
++        };
++        let change = hook(&self.inventory.get_stack(0), &self.inventory.get_stack(1));
++        if change.clear_result {
++            self.inventory.set_stack(2, ItemStack::EMPTY.clone());
++        }
++        if let Some(cost) = change.cost {
++            self.set_repair_cost(cost);
++        }
++        if let Some(count) = change.repair_item_count_cost {
++            self.repair_item_count_cost.store(count, Ordering::Relaxed);
++        }
++        if change != AnvilResultChange::default() {
++            self.send_content_updates();
++        }
++    }
++
++    #[allow(clippy::too_many_lines)]
++    fn vanilla_create_result(&mut self, has_infinite_materials: bool) {
+         let input = self.inventory.get_stack(0);
+         self.only_renaming.store(false, Ordering::Relaxed);
+         self.set_repair_cost(1);
 diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
 --- a/crates/pumpkin-protocol/src/codec/data_component.rs
 +++ b/crates/pumpkin-protocol/src/codec/data_component.rs

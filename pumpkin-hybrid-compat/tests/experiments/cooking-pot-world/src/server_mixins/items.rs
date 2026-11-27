@@ -1,0 +1,648 @@
+//! Items a code mod defines with its own `Item` subclass, as XP Tome's tome: the registry
+//! lookups and `Item.Properties` it registers them with, the compiled `use` Pumpkin calls when
+//! a player uses one, what that `use` reads and changes (the held stack, the player's
+//! experience, sounds, orbs), and the hook at the return of `AnvilMenu.createResult`.
+
+use super::{MODULE, Object, add, argument, constant, together, warn};
+use pumpkin_core::{
+    entity::{EntityBase, experience_orb::ExperienceOrbEntity, player::Player},
+    item::ItemBehaviour,
+};
+use pumpkin_data::{
+    data_component::DataComponent,
+    data_component_impl::DataComponentImpl,
+    item::Item,
+    item_registry::ItemRegistration,
+    item_stack::ItemStack,
+    mod_component::{ModComponentImpl, ModValue},
+    sound::{Sound, SoundCategory},
+};
+use pumpkin_hybrid_compat::aot::general_runtime::{
+    double, integer, read_double, read_integer, read_string, string,
+};
+use pumpkin_inventory::anvil::AnvilResultChange;
+use pumpkin_util::{Hand, math::experience::points_in_level, math::vector3::Vector3};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+const USE: &str = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;";
+
+/// An `Item.Properties` being built: its stack size, key and default mod components.
+#[derive(Default, Clone)]
+pub(super) struct Properties {
+    stack: Option<u8>,
+    components: Vec<(DataComponent, ModValue)>,
+}
+
+/// An item of a mod's class: the class, its properties and, once registered, its id and the
+/// module's word for it.
+struct ModItem {
+    class: String,
+    properties: Properties,
+    registered: Option<(u16, i64)>,
+}
+
+static PROPERTIES: Mutex<Vec<Properties>> = Mutex::new(Vec::new());
+static ITEMS: Mutex<Vec<ModItem>> = Mutex::new(Vec::new());
+/// One use of a mod item at a time: the module runs one call at a time.
+static USES: Mutex<()> = Mutex::new(());
+
+/// What a compiled `use` returned.
+#[derive(Clone)]
+pub(super) enum UseResult {
+    Pass,
+    Success,
+    Consume,
+    /// `heldItemTransformedTo`: the hand gets this stack.
+    Transformed(ItemStack),
+}
+
+/// The anvil a hook at `createResult`'s return sees: its two inputs, and what the hook set.
+pub(super) struct Anvil {
+    inputs: [ItemStack; 2],
+    change: AnvilResultChange,
+}
+
+/// The behaviours of the registered mod items, for Pumpkin's item registry.
+pub(super) fn behaviours() -> Vec<(u16, Arc<dyn ItemBehaviour>)> {
+    ITEMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let (id, _) = item.registered?;
+            Some((
+                id,
+                Arc::new(CompiledItem { index }) as Arc<dyn ItemBehaviour>,
+            ))
+        })
+        .collect()
+}
+
+fn item_id(object: &Object) -> Option<u16> {
+    match object {
+        Object::ModItem(index) => ITEMS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(*index)?
+            .registered
+            .map(|(id, _)| id),
+        _ => None,
+    }
+}
+
+/// What `f` reads of the stack an object stands for.
+fn with_stack<R>(object: &Object, f: impl FnOnce(&ItemStack) -> R) -> Option<R> {
+    match object {
+        Object::Stack(stack) => Some(f(&stack.borrow())),
+        Object::HandStack(player, hand) => Some(f(&player.inventory().get_stack_in_hand(*hand))),
+        _ => None,
+    }
+}
+
+/// The stack an object stands for, changed by `f`; a hand's stack is written back.
+fn change_stack<R>(object: &Object, f: impl FnOnce(&mut ItemStack) -> R) -> Option<R> {
+    match object {
+        Object::Stack(stack) => Some(f(&mut stack.borrow_mut())),
+        Object::HandStack(player, hand) => {
+            let mut stack = player.inventory().get_stack_in_hand(*hand);
+            let result = f(&mut stack);
+            player.inventory().set_stack_in_hand(*hand, stack);
+            Some(result)
+        }
+        _ => None,
+    }
+}
+
+fn mod_value(stack: &ItemStack, slot: DataComponent) -> Option<ModValue> {
+    stack
+        .get_data_component_by_id(slot)?
+        .as_any()
+        .downcast_ref::<ModComponentImpl>()
+        .map(|component| component.value)
+}
+
+/// The module's object for a component value.
+fn boxed(value: ModValue) -> Option<i64> {
+    Some(match value {
+        ModValue::Int(n) => integer(n),
+        ModValue::Double(d) => double(d)?,
+        ModValue::Unit => constant(Object::UnitValue, |known| {
+            matches!(known, Object::UnitValue)
+        }),
+    })
+}
+
+/// A value the module passes for a component of `slot`'s codec.
+fn unboxed(word: i64) -> Option<ModValue> {
+    if let Some(n) = read_integer(word) {
+        return Some(ModValue::Int(n));
+    }
+    if let Some(d) = read_double(word) {
+        return Some(ModValue::Double(d));
+    }
+    matches!(argument(word)?, Object::UnitValue).then_some(ModValue::Unit)
+}
+
+/// `ItemStack.set`: a component as `set_data_component` stores one, by its mod slot.
+fn set_component(stack: &mut ItemStack, slot: DataComponent, value: Option<ModValue>) {
+    let default = stack
+        .item
+        .components
+        .iter()
+        .find(|(id, _)| *id == slot)
+        .and_then(|(_, component)| component.as_any().downcast_ref::<ModComponentImpl>())
+        .map(|component| component.value);
+    match value {
+        Some(value) if default == Some(value) => stack.patch.retain(|(id, _)| *id != slot),
+        Some(value) => {
+            let component = Some(Box::new(ModComponentImpl { slot, value }) as _);
+            match stack.patch.iter_mut().find(|(id, _)| *id == slot) {
+                Some((_, existing)) => *existing = component,
+                None => stack.patch.push((slot, component)),
+            }
+        }
+        None if default.is_some() => stack.remove_data_component(slot),
+        None => stack.patch.retain(|(id, _)| *id != slot),
+    }
+}
+
+fn player(object: Option<Object>) -> Option<Arc<Player>> {
+    match object? {
+        Object::Player(player) => Some(player),
+        _ => None,
+    }
+}
+
+fn float(word: i64) -> f32 {
+    f32::from_bits(word as u32)
+}
+
+fn sound(name: &str) -> Option<i64> {
+    let sound = Sound::from_name(name)?;
+    Some(constant(
+        Object::Sound(sound),
+        |known| matches!(known, Object::Sound(other) if *other == sound),
+    ))
+}
+
+/// The server's side of the item calls; `None` when the slot is not one of them, or its
+/// objects are not the items' (a dimension's `ResourceKey`), so another part serves it.
+#[allow(clippy::too_many_lines)]
+pub(super) fn serve(
+    (full_class, class, name, descriptor): (&str, &str, &str, &str),
+    this: Option<Object>,
+    arguments: &[i64],
+) -> Option<Option<i64>> {
+    let first = || argument(arguments.first().copied().unwrap_or(0));
+    let answer = match (class, name) {
+        // The registries and the keys XP Tome looks them up with.
+        ("Registries", "static.ITEM") => {
+            Some(constant(Object::RegistryKey("minecraft:item"), |known| {
+                matches!(known, Object::RegistryKey("minecraft:item"))
+            }))
+        }
+        ("Registries", "static.DATA_COMPONENT_TYPE") => Some(constant(
+            Object::RegistryKey("minecraft:data_component_type"),
+            |known| matches!(known, Object::RegistryKey("minecraft:data_component_type")),
+        )),
+        ("BuiltInRegistries", "static.REGISTRY") => Some(constant(
+            Object::BuiltInRegistry("minecraft:root"),
+            |known| matches!(known, Object::BuiltInRegistry("minecraft:root")),
+        )),
+        // `BuiltInRegistries.REGISTRY.get(key)`, which a bridge wraps in an `Optional`.
+        ("Registry", "get") if matches!(this, Some(Object::BuiltInRegistry("minecraft:root"))) => {
+            match first() {
+                Some(Object::RegistryKey(registry)) => Some(add(Object::Holder(registry))),
+                _ => Some(0),
+            }
+        }
+        ("Holder$Reference", "value") => match this? {
+            Object::Holder(registry) => Some(constant(
+                Object::BuiltInRegistry(registry),
+                |known| matches!(known, Object::BuiltInRegistry(other) if *other == registry),
+            )),
+            _ => None,
+        },
+        ("Holder$Reference", "instanceof") => Some(matches!(this, Some(Object::Holder(_))).into()),
+        ("Registry", "instanceof") => Some(matches!(this, Some(Object::BuiltInRegistry(_))).into()),
+        ("ResourceKey", "create") => match (first(), argument(arguments[1])) {
+            (Some(Object::RegistryKey(_)), Some(Object::Identifier(id))) => {
+                Some(add(Object::ResourceKey(id)))
+            }
+            _ => None,
+        },
+        ("ResourceKey", "identifier") => match this? {
+            Object::ResourceKey(id) => Some(add(Object::Identifier(id))),
+            _ => None,
+        },
+        ("Identifier", "getPath") => match this? {
+            Object::Identifier(id) => Some(string(id.split_once(':').map_or(&*id, |(_, p)| p))),
+            _ => None,
+        },
+        // `Item.Properties` and the items of the mod's classes.
+        ("Item$Properties", "<init>") => {
+            let mut properties = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
+            properties.push(Properties::default());
+            let index = properties.len() - 1;
+            drop(properties);
+            Some(add(Object::ItemProperties(index)))
+        }
+        ("Item$Properties", "instanceof") => {
+            Some(matches!(this, Some(Object::ItemProperties(_))).into())
+        }
+        ("Item$Properties", "stacksTo" | "setId" | "component") => (|| {
+            let Some(Object::ItemProperties(index)) = this.clone() else {
+                return None;
+            };
+            let mut all = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
+            let properties = all.get_mut(index)?;
+            match name {
+                "stacksTo" => properties.stack = Some(u8::try_from(arguments[0]).ok()?),
+                // The key is the one the item registers with.
+                "setId" => {}
+                _ => {
+                    let slot = super::components::slot(&first()?)?;
+                    let value = unboxed(arguments[1])?;
+                    properties.components.retain(|(other, _)| *other != slot);
+                    properties.components.push((slot, value));
+                }
+            }
+            drop(all);
+            Some(add(Object::ItemProperties(index)))
+        })(),
+        // `new XPTomeItem(properties)`: a class of the mod whose constructor is `super(...)`.
+        (_, "<init>")
+            if descriptor.starts_with("(Lnet/minecraft/world/item/Item$Properties;)")
+                && full_class != "net/minecraft/world/item/Item" =>
+        {
+            match first() {
+                Some(Object::ItemProperties(index)) => {
+                    let properties = PROPERTIES
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(index)?
+                        .clone();
+                    let mut items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+                    items.push(ModItem {
+                        class: full_class.to_owned(),
+                        properties,
+                        registered: None,
+                    });
+                    let index = items.len() - 1;
+                    drop(items);
+                    Some(add(Object::ModItem(index)))
+                }
+                _ => None,
+            }
+        }
+        ("DataComponentType", "instanceof") => {
+            Some(matches!(this, Some(Object::ComponentType(_))).into())
+        }
+        ("Item" | "ItemLike", "instanceof") => {
+            Some(matches!(this, Some(Object::ModItem(_))).into())
+        }
+        // `Registry.register(BuiltInRegistries.ITEM, id, item)`.
+        ("Registry", "register")
+            if arguments.len() == 3
+                && matches!(first(), Some(Object::BuiltInRegistry("minecraft:item"))) =>
+        {
+            (|| {
+                let (Some(Object::Identifier(id)), Some(Object::ModItem(index))) =
+                    (argument(arguments[1]), argument(arguments[2]))
+                else {
+                    return None;
+                };
+                let mut items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+                let item = items.get_mut(index)?;
+                let registered = Item::register_dynamic(ItemRegistration {
+                    key: id.clone(),
+                    components: item
+                        .properties
+                        .components
+                        .iter()
+                        .map(|&(slot, value)| {
+                            (
+                                slot,
+                                Box::new(ModComponentImpl { slot, value })
+                                    as Box<dyn DataComponentImpl>,
+                            )
+                        })
+                        .collect(),
+                    max_stack_size: item.properties.stack,
+                })
+                .map_err(|error| warn(&format!("objeto {id}: {error:?}")))
+                .ok()?;
+                item.registered = Some((registered.id, arguments[2]));
+                Some(arguments[2])
+            })()
+        }
+        // Creative tabs are the client's: the server registers nothing for them.
+        ("CreativeModeTabs", _) | ("CreativeModeTab$TabVisibility", _) => Some(add(Object::Inert)),
+        ("CreativeModeTabEvents", "modifyOutputEvent") => Some(add(Object::Inert)),
+        ("Event", "register") if matches!(this, Some(Object::Inert)) => Some(0),
+        // Tooltip texts, which only the client shows.
+        ("Component", "translatable") => Some(add(Object::Text(
+            read_string(arguments[0]).unwrap_or_default(),
+        ))),
+        ("MutableComponent", "withStyle") => Some(add(this?)),
+        ("ChatFormatting", _) if name.starts_with("static.") => Some(add(Object::Inert)),
+        // What `use` reads and changes.
+        ("Player", "getItemInHand") => match (this?, first()) {
+            (Object::Player(player), Some(Object::Hand(hand))) => {
+                Some(add(Object::HandStack(player, hand)))
+            }
+            _ => None,
+        },
+        ("Player", "isShiftKeyDown") => Some(player(this)?.get_entity().is_sneaking().into()),
+        ("Player", "get.experienceLevel") => Some(player(this)?.get_experience_level().into()),
+        ("Player", "get.experienceProgress") => {
+            Some(i64::from(player(this)?.get_experience_progress().to_bits()))
+        }
+        // Vanilla `Player.getXpNeededForNextLevel`.
+        ("Player", "getXpNeededForNextLevel") => {
+            Some(points_in_level(player(this)?.get_experience_level()).into())
+        }
+        // The fields XP Tome writes, which the client gets as vanilla sends them. Pumpkin keeps
+        // the points within the level, vanilla's `floor(progress * xpNeededForNextLevel)`, and
+        // no total, which vanilla only shows on the death screen.
+        ("Player", "set.totalExperience") => Some(0),
+        ("Player", "set.experienceLevel" | "set.experienceProgress") => {
+            let player = player(this)?;
+            let (mut level, mut progress) = (
+                player.get_experience_level(),
+                player.get_experience_progress(),
+            );
+            if name == "set.experienceLevel" {
+                level = arguments[0] as i32;
+            } else {
+                progress = float(arguments[0]);
+            }
+            let points = (progress * points_in_level(level) as f32).floor() as i32;
+            player.set_experience(level, progress, points);
+            Some(0)
+        }
+        ("Player", "level") => Some(add(Object::World(player(this)?.world()))),
+        ("Player", "blockPosition") => {
+            let position = player(this)?.get_entity().block_pos.load();
+            Some(add(Object::Pos(position.0.x, position.0.y, position.0.z)))
+        }
+        ("Player", "getX" | "getY" | "getZ") => {
+            let position = player(this)?.get_entity().pos.load();
+            let value = match name {
+                "getX" => position.x,
+                "getY" => position.y,
+                _ => position.z,
+            };
+            Some(value.to_bits() as i64)
+        }
+        ("Level", "isClientSide") => Some(0),
+        ("Level", "getRandom") => Some(add(Object::LevelRandom)),
+        ("RandomSource", "nextFloat") if matches!(this, Some(Object::LevelRandom)) => {
+            Some(i64::from(rand::random::<f32>().to_bits()))
+        }
+        ("SoundEvents", "static.EXPERIENCE_ORB_PICKUP") => sound("entity.experience_orb.pickup"),
+        ("SoundEvents", "static.PLAYER_LEVELUP") => sound("entity.player.levelup"),
+        ("SoundEvents", "static.CHICKEN_EGG") => sound("entity.chicken.egg"),
+        ("SoundSource", "static.PLAYERS") => Some(add(Object::SoundSource)),
+        // `Level.playSound(null, pos, sound, source, volume, pitch)`: at the block's centre,
+        // for every player.
+        ("Level", "playSound") if arguments.len() == 6 => {
+            match (this?, argument(arguments[1]), argument(arguments[2])) {
+                (Object::World(world), Some(Object::Pos(x, y, z)), Some(Object::Sound(sound))) => {
+                    let at =
+                        Vector3::new(f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5);
+                    world.play_sound_fine(
+                        sound,
+                        SoundCategory::Players,
+                        &at,
+                        float(arguments[4]),
+                        float(arguments[5]),
+                    );
+                    Some(0)
+                }
+                _ => None,
+            }
+        }
+        ("ExperienceOrb", "<init>") => match first() {
+            Some(Object::World(world)) => Some(add(Object::Orb(
+                world,
+                Vector3::new(
+                    f64::from_bits(arguments[1] as u64),
+                    f64::from_bits(arguments[2] as u64),
+                    f64::from_bits(arguments[3] as u64),
+                ),
+                arguments[4] as i32,
+            ))),
+            _ => None,
+        },
+        ("Level", "addFreshEntity") => match (this?, first()) {
+            (Object::World(_), Some(Object::Orb(world, at, amount))) => {
+                ExperienceOrbEntity::spawn(&world, at, u32::try_from(amount).unwrap_or(0));
+                Some(1)
+            }
+            _ => None,
+        },
+        ("ItemStack", "<init>")
+            if descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;)") =>
+        {
+            let id = item_id(&first()?)?;
+            let item = Item::from_id(id)?;
+            Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(
+                1, item,
+            ))))))
+        }
+        ("ItemStack", "static.EMPTY") => Some(add(Object::Stack(Rc::new(RefCell::new(
+            ItemStack::EMPTY.clone(),
+        ))))),
+        ("ItemStack", "getCount") => with_stack(&this?, |stack| i64::from(stack.item_count)),
+        // Vanilla clamps the damage to the item's maximum, 0 for an item without durability.
+        ("ItemStack", "getDamageValue") => with_stack(&this?, |stack| {
+            i64::from(
+                stack
+                    .get_damage()
+                    .clamp(0, stack.get_max_damage().unwrap_or(0)),
+            )
+        }),
+        ("ItemStack", "is") => {
+            let id = item_id(&first()?)?;
+            with_stack(&this?, |stack| i64::from(stack.item.id == id))
+        }
+        ("ItemStack", "has") => {
+            let slot = super::components::slot(&first()?)?;
+            with_stack(&this?, |stack| i64::from(stack.has_data_component(slot)))
+        }
+        ("ItemStack", "getOrDefault") => {
+            let slot = super::components::slot(&first()?)?;
+            match with_stack(&this?, |stack| mod_value(stack, slot))? {
+                Some(value) => boxed(value),
+                None => Some(arguments[1]),
+            }
+        }
+        ("ItemStack", "set") => {
+            let slot = super::components::slot(&first()?)?;
+            let value = if arguments[1] == 0 {
+                None
+            } else {
+                Some(unboxed(arguments[1])?)
+            };
+            let previous = change_stack(&this?, |stack| {
+                let previous = mod_value(stack, slot);
+                set_component(stack, slot, value);
+                previous
+            })?;
+            match previous {
+                Some(value) => boxed(value),
+                None => Some(0),
+            }
+        }
+        ("InteractionResult", "static.PASS") => Some(add(Object::UseResult(UseResult::Pass))),
+        ("InteractionResult", "static.SUCCESS_SERVER") => {
+            Some(add(Object::UseResult(UseResult::Success)))
+        }
+        ("InteractionResult", "static.CONSUME") => Some(add(Object::UseResult(UseResult::Consume))),
+        ("InteractionResult$Success", "heldItemTransformedTo") => {
+            let stack = with_stack(&first()?, |stack| stack.clone())?;
+            Some(add(Object::UseResult(UseResult::Transformed(stack))))
+        }
+        // The anvil of a hook at `createResult`'s return.
+        (_, "get.inputSlots") if matches!(this, Some(Object::Anvil(_))) => match this? {
+            Object::Anvil(anvil) => Some(add(Object::AnvilInputs(anvil))),
+            _ => None,
+        },
+        (_, "get.resultSlots") if matches!(this, Some(Object::Anvil(_))) => match this? {
+            Object::Anvil(anvil) => Some(add(Object::AnvilResult(anvil))),
+            _ => None,
+        },
+        (_, "get.cost") if matches!(this, Some(Object::Anvil(_))) => match this? {
+            Object::Anvil(anvil) => Some(add(Object::AnvilCost(anvil))),
+            _ => None,
+        },
+        (_, "set.repairItemCountCost") if matches!(this, Some(Object::Anvil(_))) => match this? {
+            Object::Anvil(anvil) => {
+                anvil.borrow_mut().change.repair_item_count_cost = Some(arguments[0] as i32);
+                Some(0)
+            }
+            _ => None,
+        },
+        ("Container", "getItem") => match this? {
+            Object::AnvilInputs(anvil) => {
+                let stack = anvil
+                    .borrow()
+                    .inputs
+                    .get(usize::try_from(arguments[0]).ok()?)?
+                    .clone();
+                Some(add(Object::Stack(Rc::new(RefCell::new(stack)))))
+            }
+            _ => None,
+        },
+        ("ResultContainer", "setItem") => match (this?, argument(arguments[1])) {
+            (Object::AnvilResult(anvil), Some(stack)) if arguments[0] == 0 => {
+                if !with_stack(&stack, |stack| stack.is_empty())? {
+                    return None;
+                }
+                anvil.borrow_mut().change.clear_result = true;
+                Some(0)
+            }
+            _ => None,
+        },
+        ("DataSlot", "set") => match this? {
+            Object::AnvilCost(anvil) => {
+                anvil.borrow_mut().change.cost = Some(arguments[0] as i32);
+                Some(0)
+            }
+            _ => None,
+        },
+        _ => return None,
+    };
+    answer.map(Some)
+}
+
+/// What the mod's hook at `AnvilMenu.createResult`'s return changes for these inputs.
+pub(super) fn anvil_result(left: &ItemStack, right: &ItemStack) -> AnvilResultChange {
+    let (Some(module), Some(injection)) = (MODULE.get(), super::ANVIL_RESULT.get()) else {
+        return AnvilResultChange::default();
+    };
+    let _one = USES.lock().unwrap_or_else(PoisonError::into_inner);
+    let anvil = Rc::new(RefCell::new(Anvil {
+        inputs: [left.clone(), right.clone()],
+        change: AnvilResultChange::default(),
+    }));
+    let words = [
+        add(Object::Anvil(anvil.clone())),
+        add(Object::Callback(Rc::new(std::cell::Cell::new(false)))),
+    ];
+    super::run(module, injection, &words);
+    let change = anvil.borrow().change;
+    change
+}
+
+/// A mod item: Pumpkin's use runs the class's compiled `use`.
+struct CompiledItem {
+    index: usize,
+}
+
+impl ItemBehaviour for CompiledItem {
+    fn normal_use_with_hand(
+        &self,
+        _item: &Item,
+        player: &Player,
+        _yaw: f32,
+        _pitch: f32,
+        hand: Hand,
+    ) {
+        let Some(module) = MODULE.get() else {
+            return;
+        };
+        let Some((class, word)) = ITEMS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(self.index)
+            .and_then(|item| Some((item.class.clone(), item.registered?.1)))
+        else {
+            return;
+        };
+        if !module.has(&class, "use", USE) {
+            return;
+        }
+        let world = player.world();
+        let Some(player) = world.get_player_by_uuid(player.gameprofile.id) else {
+            return;
+        };
+        let _one = USES.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = together(|| {
+            let words = [
+                word,
+                add(Object::World(world.clone())),
+                add(Object::Player(player.clone())),
+                add(Object::Hand(hand)),
+            ];
+            match module.call(&class, "use", USE, &words) {
+                Ok((0, result)) => match argument(result) {
+                    Some(Object::UseResult(result)) => Some(result),
+                    _ => None,
+                },
+                Ok((status, _)) => {
+                    warn(&format!("{class}.use terminó con el estado {status}"));
+                    None
+                }
+                Err(error) => {
+                    warn(&format!("{class}.use: {error}"));
+                    None
+                }
+            }
+        });
+        // Vanilla `ServerPlayerGameMode.useItem`: a transformed stack replaces the held one.
+        if let Some(UseResult::Transformed(stack)) = result {
+            player.inventory().set_stack_in_hand(hand, stack);
+        }
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}

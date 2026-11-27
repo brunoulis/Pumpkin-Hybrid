@@ -12,7 +12,7 @@ use pumpkin_hybrid_compat::{
     Result,
     aot::{fabric_command::inspect_fabric_commands, inspect_bukkit},
     jar_reader::{JarReader, read_fabric_metadata},
-    worldgen::{BuiltinCarver, FunctionPack, NoiseRegistry, fabric_worldgen},
+    worldgen::{BuiltinCarver, FunctionPack, NoiseRegistry, fabric_code_mod_data, fabric_worldgen},
 };
 use serde::Deserialize;
 use zip::ZipArchive;
@@ -459,7 +459,12 @@ impl ContentProfile {
                         )
                         .map(PathBuf::as_path),
                 )
-                .chain(code.iter().map(PathBuf::as_path))
+                // A code mod with data is already among the terrain JARs.
+                .chain(
+                    code.iter()
+                        .filter(|path| !terrain.contains(path))
+                        .map(PathBuf::as_path),
+                )
                 .chain(runtimes.values().map(PathBuf::as_path)),
         )?;
         Ok(ContentPlan {
@@ -512,8 +517,32 @@ impl ContentProfile {
                 ])
                 .find(|artifact| artifact.hash == hash);
             let Some(artifact) = artifact else {
-                let mut worldgen = fabric_worldgen(&instance.join(&path))
-                    .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
+                // A code mod with data, as XP Tome's recipe: its code runs compiled and its data
+                // loads as a data-only JAR's.
+                let mut code_with_data = false;
+                let mut worldgen = match fabric_worldgen(&instance.join(&path)) {
+                    Ok(worldgen) => worldgen,
+                    Err(error) => {
+                        match pumpkin_hybrid_compat::aot::verify_code_mod(&instance.join(&path)) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return Err(
+                                    format!("{PROFILE}: {}: {error}", path.display()).into()
+                                );
+                            }
+                            Err(code_error) => {
+                                return Err(format!(
+                                    "{PROFILE}: {}: {error}; código: {code_error}",
+                                    path.display()
+                                )
+                                .into());
+                            }
+                        }
+                        code_with_data = true;
+                        fabric_code_mod_data(&instance.join(&path))
+                            .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?
+                    }
+                };
                 let registrations = match &mut worldgen {
                     Some(resources) => std::mem::take(&mut resources.commands),
                     None => match inspect_fabric_commands(&instance.join(&path)) {
@@ -784,6 +813,9 @@ impl ContentProfile {
                             )
                             .into());
                         }
+                    }
+                    if code_with_data {
+                        code.push(path.clone());
                     }
                     terrain.push(path);
                     continue;

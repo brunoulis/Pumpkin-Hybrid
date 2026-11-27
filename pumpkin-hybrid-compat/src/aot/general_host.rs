@@ -145,13 +145,16 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
     let host = |class: &str| foreign.contains(class) || plain.hosted.contains(class);
     let inherited = |call: &MemberRef<'_>| {
         foreign.contains(call.class_name.as_ref())
-            || plain
-                .resolve(
-                    &call.class_name,
-                    &call.name_and_type.name,
-                    &call.name_and_type.descriptor,
-                )
-                .is_none()
+            || (plain.hosted.contains(call.class_name.as_ref())
+                && plain.hosted_target(call).is_none())
+            || !plain.hosted.contains(call.class_name.as_ref())
+                && plain
+                    .resolve(
+                        &call.class_name,
+                        &call.name_and_type.name,
+                        &call.name_and_type.descriptor,
+                    )
+                    .is_none()
     };
     let member = |member: &MemberRef<'_>, name: String, descriptor: String| {
         (member.class_name.to_string(), name, descriptor)
@@ -168,7 +171,11 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
             (super::member_key(call), HostOp::Call)
         }
         Opcode::Invokespecial(call) if call.name_and_type.name == "<init>" => {
-            if !foreign.contains(call.class_name.as_ref()) {
+            // A hosted class's constructor that only calls its superclass's is the server's,
+            // which makes the object; inside a constructor, `super(...)` stays the JAR's call.
+            if !foreign.contains(call.class_name.as_ref())
+                && !plain.constructible.contains(call.class_name.as_ref())
+            {
                 return None;
             }
             let descriptor = descriptor(call);
@@ -688,6 +695,73 @@ pub(super) fn hosted_classes(
             return hosted;
         }
     }
+}
+
+/// The hosted classes whose every constructor is `super(arguments)`, in order: the server makes
+/// their objects with the superclass's constructor and keeps the class, whose methods compile.
+pub(super) fn constructible(
+    parsed: &[ClassFile<'_>],
+    hosted: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    parsed
+        .iter()
+        .filter(|class| hosted.contains(&*class.this_class))
+        .filter(|class| {
+            let parent = class.super_class.as_deref().unwrap_or_default();
+            let mut constructors = class
+                .methods
+                .iter()
+                .filter(|method| method.name == "<init>")
+                .peekable();
+            constructors.peek().is_some()
+                && constructors.all(|method| {
+                    let Ok(body) = super::unique_code_body(method) else {
+                        return false;
+                    };
+                    let Some(code) = body.bytecode.as_ref() else {
+                        return false;
+                    };
+                    let descriptor = method.descriptor.to_string();
+                    let Some((parameters, _)) = super::descriptor_tokens(&descriptor) else {
+                        return false;
+                    };
+                    let mut ops = code.opcodes.iter().map(|(_, op)| op);
+                    if !matches!(ops.next(), Some(Opcode::Aload(0))) {
+                        return false;
+                    }
+                    let mut slot = 1_u16;
+                    for parameter in &parameters {
+                        let loaded = match ops.next() {
+                            Some(
+                                Opcode::Aload(at)
+                                | Opcode::Iload(at)
+                                | Opcode::Lload(at)
+                                | Opcode::Fload(at)
+                                | Opcode::Dload(at),
+                            ) => *at,
+                            _ => return false,
+                        };
+                        if loaded != slot {
+                            return false;
+                        }
+                        slot += if matches!(parameter.as_str(), "J" | "D") {
+                            2
+                        } else {
+                            1
+                        };
+                    }
+                    matches!(
+                        ops.next(),
+                        Some(Opcode::Invokespecial(call))
+                            if call.class_name == parent
+                                && call.name_and_type.name == "<init>"
+                                && call.name_and_type.descriptor == descriptor
+                    ) && matches!(ops.next(), Some(Opcode::Return))
+                        && ops.next().is_none()
+                })
+        })
+        .map(|class| class.this_class.to_string())
+        .collect()
 }
 
 /// The classes the code of `parsed` names: owners of the members it uses, the types it makes,

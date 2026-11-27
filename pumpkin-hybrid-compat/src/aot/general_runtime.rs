@@ -358,6 +358,14 @@ pub fn double(value: f64) -> Option<i64> {
     (runtime.double_id != 0).then(|| built(vec![runtime.double_id as u64, value.to_bits()]))
 }
 
+/// The value of a module `Double`, `None` for `null` or another object.
+pub fn read_double(word: i64) -> Option<f64> {
+    let runtime = RUNTIME.get()?;
+    // SAFETY: as `read_integer`; a `Double` keeps its bits in the word after the class id.
+    (word != 0 && runtime.double_id != 0 && unsafe { *(word as *const i64) } == runtime.double_id)
+        .then(|| f64::from_bits(unsafe { *((word + 8) as *const u64) }))
+}
+
 /// An empty `java.util.ArrayList` in the call's arena, which the module's code fills:
 /// `[id, Object[], size, modCount]`, with no array until the first `add`.
 pub fn array_list() -> Option<i64> {

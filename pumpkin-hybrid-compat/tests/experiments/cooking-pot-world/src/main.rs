@@ -653,6 +653,13 @@ async fn run() -> Result<()> {
     let mut noise = pumpkin_hybrid_compat::worldgen::NoiseRegistry::default();
     for jar in &terrain_jars {
         let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(jar)
+            .or_else(
+                |error| match pumpkin_hybrid_compat::aot::verify_code_mod(jar) {
+                    // The data of a code mod, whose code runs compiled.
+                    Ok(true) => pumpkin_hybrid_compat::worldgen::fabric_code_mod_data(jar),
+                    _ => Err(error),
+                },
+            )
             .map_err(|error| format!("{}: {error}", jar.display()))?
             .ok_or_else(|| format!("{}: el JAR no declara generación admitida", jar.display()))?;
         time_resources.add(

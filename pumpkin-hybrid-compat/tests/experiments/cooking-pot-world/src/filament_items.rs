@@ -626,6 +626,8 @@ pub(super) fn register(
             Ok((item.id, client))
         })
         .collect::<Result<Vec<_>>>()?;
+    // The items of code mods have their compiled behaviour.
+    behaviours.extend(crate::server_mixins::item_behaviours());
     if !behaviours.is_empty() {
         install_dynamic_item_behaviours(behaviours)?;
     }

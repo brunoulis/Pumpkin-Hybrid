@@ -1566,6 +1566,11 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     read_fabric_worldgen(&mut ZipArchive::new(JarReader::open(jar)?)?, false)
 }
 
+/// The data of a code mod, whose code `verify_code_mod` has checked.
+pub fn fabric_code_mod_data(jar: &Path) -> Result<Option<FabricWorldgen>> {
+    read_fabric_worldgen(&mut ZipArchive::new(JarReader::open(jar)?)?, true)
+}
+
 // The command compiler uses this entry after verifying the same archive's initializers.
 pub(crate) fn read_fabric_worldgen(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,

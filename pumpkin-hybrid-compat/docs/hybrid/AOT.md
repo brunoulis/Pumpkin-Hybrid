@@ -644,7 +644,40 @@ XP Tome define seis tipos de componente para su tomo: la experiencia guardada, e
 - con `retrieval_percentage` fuera del rango de su validador;
 - con un componente desconocido.
 
-Lee lo guardado, reinicia y lo vuelve a leer. Coinciden los 15 valores en frío y con caché. Un test del protocolo comprueba el códec de red y los identificadores. La red con un cliente queda para la acción del tomo.
+Lee lo guardado, reinicia y lo vuelve a leer. Coinciden los 15 valores en frío y con caché. Un test del protocolo comprueba el códec de red y los identificadores. La red con un cliente la prueba la acción del tomo, en la sección siguiente.
+
+### XP Tome
+
+XP Tome 2.5.1 guarda experiencia en un tomo. Al usarlo agachado guarda la del jugador, y sin agacharse la devuelve. Los componentes del tomo cambian lo que hace: el máximo, el porcentaje que devuelve, devolver orbes, devolver o guardar solo un nivel. Un Mixin vacía el resultado del yunque cuando una de sus entradas es un tomo. Otro pasa la experiencia de los tomos anteriores a 1.20.5 a su componente con DataFixerUpper. El mod trae también una receta, una etiqueta de objetos y un avance. En Pumpkin, todo eso viene del bytecode del JAR:
+
+- **El perfil.** Un mod de código que trae datos se compila como los demás mods de código, y sus datos se cargan como los de un JAR solo de datos. Antes, el perfil lo rechazaba porque las clases no cabían en el contrato de datos.
+- **Los objetos del mod.** `XPTomeItem` y `OldXPTomeItem` extienden `Item`, así que sus objetos son del servidor (clases alojadas). El frontend ya compilaba sus métodos, pero no podía crear sus objetos. Ahora, si todos los constructores de una clase alojada solo llaman al de su superclase, `new XPTomeItem(properties)` es una llamada al servidor. El servidor crea el objeto y recuerda su clase. Una superclase del servidor ya no impide el `<clinit>` de la clase, porque el servidor ya la inicializó. Una llamada a un método que la clase alojada declara, como `addOrSpawnXPForPlayer`, ejecuta el método compilado, siempre que ninguna subclase alojada lo redefina. También va a las clases alojadas una llamada a una interfaz del JAR que solo implementan ellas. Es el caso de `Platform`, que implementa el inicializador de Fabric: llega a su método o al método por defecto de la interfaz. Una lambda puede capturar un objeto alojado, como la del Mixin del yunque.
+- **Bibliotecas.** `Suppliers.memoize` de Guava pasa a un modelo, `pumpkin/library/Memoized`, y el `Supplier` de Guava, que solo extiende el de la JDK, pasa a ser el de la JDK. Un método del servidor que devuelve un `Optional`, como `BuiltInRegistries.REGISTRY.get(key)`, se llama a través de un puente. El servidor devuelve el valor o `null`, y el puente lo envuelve en el modelo de `Optional`.
+- **El host.** `server_mixins/items.rs` da las claves de los registros, `Item.Properties` (tamaño de pila y componentes del mod) y el registro del objeto con sus componentes por defecto. El `use` compilado de la clase se ejecuta cuando el jugador usa el objeto. Lee y cambia la pila de la mano, el nivel y el progreso del jugador, el sonido, el orbe que añade y el resultado, incluida la pila por la que se cambia el objeto en la mano (`heldItemTransformedTo`).
+- **El yunque.** El parche del motor llama, al final de `AnvilScreenHandler::create_result`, a un gancho que instala el host. El gancho ejecuta el manejador `RETURN` de `AnvilMenu.createResult` con las entradas, y el servidor aplica lo que el manejador fija: el resultado vacío, el coste y el número de objetos de reparación.
+- **DataFixerUpper.** El gancho de `ItemStackComponentizationFix.fixItemStack` se acepta, pero nunca se ejecuta: Pumpkin no actualiza mundos anteriores a 26.3, así que vanilla tampoco llegaría a él.
+
+`benchmarks/xp_tome.py` compara Fabric 26.3 y Pumpkin, por el perfil, con un cliente Fabric 26.3 en Xvfb que lleva XP Tome, Forge Config API Port y `tests/fixtures/xp-tome-client-probe`. La sonda usa el objeto, agachada o no, y renombra lo que tiene en la mano en un yunque. En el primer arranque:
+
+- guarda y devuelve toda la experiencia;
+- guarda solo hasta el nivel anterior, dos veces;
+- devuelve hasta el nivel siguiente al 50 %, dos veces;
+- guarda con un máximo de 50;
+- devuelve al 50 %;
+- devuelve en orbes;
+- usa un tomo lleno;
+- usa el libro antiguo `xp_book`, que pasa a ser un tomo;
+- renombra un tomo, cuyo resultado queda vacío con coste 0, y un libro, que queda renombrado con coste 1.
+
+Tras reiniciar sin JVM, lee el tomo guardado, guarda y devuelve otra vez. Se comparan el objeto de la mano y el nivel y los puntos del jugador. Coinciden 16 de 17 valores, en frío y con caché.
+
+La diferencia está en los orbes. El tomo crea el mismo orbe de 100 puntos en los dos servidores, pero al recogerlo vanilla suma la experiencia en coma flotante (`giveExperiencePoints`) y queda en 7 niveles y 8 puntos. El motor de Pumpkin la suma en enteros y queda en 7 niveles y 9 puntos. Es la recogida de orbes del motor, no el código del tomo.
+
+Quedan fuera:
+
+- lo que solo hace el cliente: la descripción emergente, la barra, el brillo y la pestaña creativa;
+- el brazo que vanilla mueve en el servidor con `SUCCESS_SERVER`;
+- el total de experiencia de vanilla (`totalExperience`), que Pumpkin no guarda y que solo se ve en la pantalla de muerte.
 
 ## Rutinas de Math de HotSpot
 

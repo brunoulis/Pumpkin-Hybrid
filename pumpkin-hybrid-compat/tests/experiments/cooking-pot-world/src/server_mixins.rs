@@ -28,6 +28,7 @@ use pumpkin_core::{
             suggestions::SuggestionsBuilder,
         },
     },
+    entity::player::Player,
     plugin::api::{Context, Plugin, PluginFuture},
     server::{SAVE_HOOKS, SaveHooks, Server},
     world::World,
@@ -36,6 +37,7 @@ use pumpkin_data::Rotation;
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId, block_properties::RedstoneWireLikeProperties,
 };
+use pumpkin_data::{item_stack::ItemStack, sound::Sound};
 use pumpkin_hybrid_compat::{
     Result,
     aot::{
@@ -46,6 +48,7 @@ use pumpkin_hybrid_compat::{
         },
     },
 };
+use pumpkin_util::Hand;
 use pumpkin_util::random::RandomGenerator;
 use pumpkin_util::{
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
@@ -66,6 +69,7 @@ use std::{
 mod components;
 mod end_city;
 mod forge_config;
+mod items;
 
 const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
 const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
@@ -76,6 +80,8 @@ const END_CITY: &str = "net/minecraft/world/level/levelgen/structure/structures/
 static MODULE: OnceLock<Arc<GeneralModule>> = OnceLock::new();
 /// The `@Redirect` of `EndCityPieces.startHouseTower` in `EndCityStructure.generatePieces`.
 static END_CITY_REDIRECT: OnceLock<ServerInjection> = OnceLock::new();
+/// A mod's hook at the return of `AnvilMenu.createResult`.
+static ANVIL_RESULT: OnceLock<ServerInjection> = OnceLock::new();
 
 /// The JAR and its module's directory.
 static CODE: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
@@ -205,6 +211,31 @@ enum Object {
     /// A codec with the mod's validator, and the `DataResult` a validator returns.
     ValidatedCodec(components::Codec, i64),
     DataResult(bool),
+    /// A registry's key (`Registries.ITEM`), its holder in the root registry, a key in a
+    /// registry, `Item.Properties` and an item of a mod's class, by index, and what the server
+    /// ignores (creative tabs, text styles).
+    RegistryKey(&'static str),
+    Holder(&'static str),
+    ResourceKey(String),
+    ItemProperties(usize),
+    ModItem(usize),
+    Inert,
+    /// What an item's `use` sees: the player, a hand and the stack in it, a stack of the call,
+    /// the level's random, a sound and its source, an orb to add and what `use` returned.
+    Player(Arc<Player>),
+    Hand(Hand),
+    HandStack(Arc<Player>, Hand),
+    Stack(Rc<RefCell<ItemStack>>),
+    LevelRandom,
+    Sound(Sound),
+    SoundSource,
+    Orb(Arc<World>, Vector3<f64>, i32),
+    UseResult(items::UseResult),
+    /// An anvil at `createResult`'s return, its inputs, result and cost.
+    Anvil(Rc<RefCell<items::Anvil>>),
+    AnvilInputs(Rc<RefCell<items::Anvil>>),
+    AnvilResult(Rc<RefCell<items::Anvil>>),
+    AnvilCost(Rc<RefCell<items::Anvil>>),
 }
 
 /// What a Brigadier node takes: its literal, or an argument of these types.
@@ -313,6 +344,12 @@ fn lasting(object: &Object) -> bool {
             | Object::ComponentBuilder(_)
             | Object::ComponentType(_)
             | Object::ValidatedCodec(..)
+            | Object::RegistryKey(_)
+            | Object::Holder(_)
+            | Object::ResourceKey(_)
+            | Object::ItemProperties(_)
+            | Object::ModItem(_)
+            | Object::Inert
     )
 }
 
@@ -671,6 +708,12 @@ pub(super) fn install(jar: &Path) -> Result<()> {
             .set(Box::new(end_city::layout))
             .map_err(|_| "ya hay una disposición de ciudades del End")?;
     }
+    if let Some(injection) = find("net/minecraft/world/inventory/AnvilMenu", "createResult") {
+        ANVIL_RESULT.set(injection).ok();
+        pumpkin_inventory::anvil::ANVIL_RESULT_HOOK
+            .set(Box::new(items::anvil_result))
+            .map_err(|_| "ya hay un gancho del yunque")?;
+    }
     if let Some(injection) = find(COMMANDS, "<init>") {
         COMMANDS_INIT.set(injection).ok();
     }
@@ -773,6 +816,11 @@ fn rotation_word(rotation: Rotation) -> i64 {
 
 /// The vertical ranges the installed mod gives the vanilla dimension types: type, bottom and
 /// height, each when a handler changed it.
+/// The behaviours of the items the code mods registered, for Pumpkin's item registry.
+pub(super) fn item_behaviours() -> Vec<(u16, Arc<dyn pumpkin_core::item::ItemBehaviour>)> {
+    items::behaviours()
+}
+
 pub(super) fn dimension_ranges() -> Vec<(String, Option<i32>, Option<i32>)> {
     DIMENSION_RANGES.get().cloned().unwrap_or_default()
 }
@@ -808,6 +856,13 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     let this = get(receiver);
     let class = slot.class.rsplit('/').next().unwrap_or_default();
     let name = slot.name.as_str();
+    if let Some(answer) = items::serve(
+        (&slot.class, class, name, &slot.descriptor),
+        this.clone(),
+        arguments,
+    ) {
+        return answer;
+    }
     if let Some(answer) = end_city::serve(class, name, this.clone(), arguments) {
         return answer;
     }

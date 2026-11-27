@@ -54,7 +54,7 @@ pub use enchantments::{EnchantmentCost, FabricEnchantment, HolderSet};
 pub(crate) use fabric::read_fabric_worldgen;
 pub use fabric::{
     FabricPlacedFeature, FabricWorldgen, HeightRange, Placement, ScanDirection,
-    VanillaDimensionHeight, VerticalAnchor, fabric_worldgen,
+    VanillaDimensionHeight, VerticalAnchor, fabric_code_mod_data, fabric_worldgen,
 };
 pub use features::{
     BlockSet, ColumnDirection, FabricConfiguredFeature, FaceDirection, FeatureDefinition,

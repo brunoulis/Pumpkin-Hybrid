@@ -357,6 +357,9 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
         "java/util/HashSet",
         "java/util/LinkedHashSet",
     ];
+    // Guava's `Supplier` only extends the JDK's: its lambdas, casts and calls become the JDK's.
+    const GUAVA_SUPPLIER: &str = "com/google/common/base/Supplier";
+    const SUPPLIER: &str = "Ljava/util/function/Supplier;";
     let lists = |owner: &str| matches!(owner, "java/util/List" | "java/util/ArrayList");
     let replacement = |opcode: &Opcode<'_>| -> Option<Opcode<'static>> {
         let (call, virtual_call) = match opcode {
@@ -393,6 +396,22 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 ) =>
             {
                 (STREAM, "of", format!("(Ljava/util/Collection;)L{STREAM};"))
+            }
+            (
+                false,
+                "com/google/common/base/Suppliers",
+                "memoize",
+                "(Lcom/google/common/base/Supplier;)Lcom/google/common/base/Supplier;",
+            ) => (
+                "pumpkin/library/Memoized",
+                "of",
+                format!("({SUPPLIER}){SUPPLIER}"),
+            ),
+            (true, GUAVA_SUPPLIER, "get", "()Ljava/lang/Object;") => {
+                return Some(Opcode::Invokeinterface(
+                    member_ref("java/util/function/Supplier", "get", "()Ljava/lang/Object;"),
+                    1,
+                ));
             }
             (false, "java/util/Collections", "swap", "(Ljava/util/List;II)V") => {
                 (LISTS, "swap", "(Ljava/util/List;II)V".to_owned())
@@ -455,6 +474,26 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 for (_, opcode) in &mut bytecode.opcodes {
                     if let Some(call) = replacement(opcode) {
                         *opcode = call;
+                    }
+                    match opcode {
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+                            if name == GUAVA_SUPPLIER =>
+                        {
+                            *name = Cow::Borrowed("java/util/function/Supplier");
+                        }
+                        Opcode::Invokedynamic(call)
+                            if call
+                                .name_and_type
+                                .descriptor
+                                .ends_with(&format!(")L{GUAVA_SUPPLIER};")) =>
+                        {
+                            let descriptor = call
+                                .name_and_type
+                                .descriptor
+                                .replace(&format!("L{GUAVA_SUPPLIER};"), SUPPLIER);
+                            call.name_and_type.descriptor = Cow::Owned(descriptor);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -659,6 +698,90 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                     name: Cow::Owned(bridge_name),
                     descriptor: Cow::Owned(bridge),
                 };
+            }
+        }
+        class.methods.extend(bridges);
+    }
+}
+
+/// Calls of server methods that return an `Optional`, as `Registry.get(key)`: the server
+/// returns the value or null, which a static bridge in the calling class wraps in the
+/// library's `Optional`, whose methods the frontend compiles.
+pub(super) fn optional_host_results(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>) {
+    const OPTIONAL: &str = "Ljava/util/Optional;";
+    for class in parsed.iter_mut() {
+        let owner = class.this_class.to_string();
+        let mut bridges: Vec<MethodInfo<'_>> = Vec::new();
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let (call, receiver) = match opcode {
+                        Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call) => {
+                            (call.clone(), true)
+                        }
+                        Opcode::Invokestatic(call) => (call.clone(), false),
+                        _ => continue,
+                    };
+                    let descriptor = call.name_and_type.descriptor.to_string();
+                    let Some(parameters) = descriptor
+                        .strip_prefix('(')
+                        .and_then(|rest| rest.strip_suffix(&format!("){OPTIONAL}")))
+                    else {
+                        continue;
+                    };
+                    if !host.contains(&*call.class_name) {
+                        continue;
+                    }
+                    let bridge = if receiver {
+                        format!("(L{};{parameters}){OPTIONAL}", call.class_name)
+                    } else {
+                        descriptor.clone()
+                    };
+                    let Some(signature) = method_descriptor(&bridge) else {
+                        continue;
+                    };
+                    let nullable = member_ref(
+                        &call.class_name,
+                        &call.name_and_type.name,
+                        &format!("({parameters})Ljava/lang/Object;"),
+                    );
+                    let mut ops = Vec::new();
+                    let mut slot = 0_u16;
+                    for parameter in &signature.parameters {
+                        ops.push(load(&parameter.field_type, parameter.dimensions, slot));
+                        slot += if parameter.dimensions == 0
+                            && matches!(parameter.field_type, FieldType::Long | FieldType::Double)
+                        {
+                            2
+                        } else {
+                            1
+                        };
+                    }
+                    ops.push(match opcode {
+                        Opcode::Invokeinterface(..) => Opcode::Invokeinterface(nullable, 0),
+                        Opcode::Invokevirtual(_) => Opcode::Invokevirtual(nullable),
+                        _ => Opcode::Invokestatic(nullable),
+                    });
+                    ops.push(Opcode::Invokestatic(member_ref(
+                        "java/util/Optional",
+                        "ofNullable",
+                        &format!("(Ljava/lang/Object;){OPTIONAL}"),
+                    )));
+                    ops.push(Opcode::Areturn);
+                    let name = format!("optional$host${}", bridges.len());
+                    bridges.push(MethodInfo {
+                        access_flags: MethodAccessFlags::PRIVATE
+                            | MethodAccessFlags::STATIC
+                            | MethodAccessFlags::SYNTHETIC,
+                        name: Cow::Owned(name.clone()),
+                        descriptor: signature,
+                        attributes: vec![code_attribute(ops, slot)],
+                    });
+                    *opcode = Opcode::Invokestatic(member_ref(&owner, &name, &bridge));
+                }
             }
         }
         class.methods.extend(bridges);
