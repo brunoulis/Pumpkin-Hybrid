@@ -840,6 +840,7 @@ async fn run() -> Result<()> {
             function_tags.len()
         );
     }
+    noise.with_vanilla_overworld()?;
     noise.validate_dimensions(
         custom_dimensions
             .iter()

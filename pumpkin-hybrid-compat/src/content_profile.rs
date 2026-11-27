@@ -4,7 +4,7 @@ mod dependencies;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -873,6 +873,9 @@ impl ContentProfile {
             .resolve_tags()
             .map_err(|error| format!("{PROFILE}: {error}"))?;
         noise
+            .with_vanilla_overworld()
+            .map_err(|error| format!("{PROFILE}: {error}"))?;
+        noise
             .validate_dimensions(
                 noise_dimensions
                     .iter()
@@ -887,6 +890,19 @@ impl ContentProfile {
         }
         if found.contains_key(NEOFORGE_CLUMPS) && mixed {
             return Err("Una instancia de Minecraft 26.3 requiere un solo cargador. Se encontraron JAR de Fabric y NeoForge en mods/".into());
+        }
+        if runtimes.contains_key("architectury") {
+            for path in jars(instance, "mods")? {
+                if !runtimes.values().any(|runtime| *runtime == path)
+                    && uses_architectury(&instance.join(&path))?
+                {
+                    return Err(format!(
+                        "{PROFILE}: {}: usa la API de Architectury, fuera del perfil",
+                        path.display()
+                    )
+                    .into());
+                }
+            }
         }
         Ok(InstalledMods {
             known: found,
@@ -1022,6 +1038,27 @@ pub(crate) fn inspect_fabric_dependencies(instance: &Path) -> Result<Vec<depende
         }
     }
     dependencies::resolve(instance, installed.iter().map(PathBuf::as_path))
+}
+
+/// Whether a class of the JAR names an Architectury class: a mod that only declares the
+/// dependency, as Flat Savanna, has none.
+fn uses_architectury(path: &Path) -> Result<bool> {
+    let mut archive = ZipArchive::new(JarReader::open(path)?)?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        if !entry.name().ends_with(".class") {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        if bytes
+            .windows(b"dev/architectury/".len())
+            .any(|window| window == b"dev/architectury/")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Deserialize)]

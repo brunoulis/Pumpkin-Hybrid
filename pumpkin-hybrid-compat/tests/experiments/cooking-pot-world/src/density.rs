@@ -309,6 +309,15 @@ fn lower_stack(
                     max_exclusive,
                 })),
             },
+            DensityNode::IntervalSelect {
+                input,
+                thresholds,
+                functions,
+            } => Component::IntervalSelect {
+                input_index: input,
+                thresholds: thresholds.leak(),
+                functions_indices: functions.leak(),
+            },
             DensityNode::Slice {
                 input,
                 axis: coordinate_axis,

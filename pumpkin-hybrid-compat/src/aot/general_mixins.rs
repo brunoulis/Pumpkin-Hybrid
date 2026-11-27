@@ -340,6 +340,235 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
+/// Gson's reflective binding, for the JAR's classes a call `fromJson(reader, Foo.class)` names:
+/// each gets `gson$read`, which makes the object with its no-argument constructor and sets each
+/// field the JSON object holds, and `gson$fields`, its fields as the map `toJson` writes, in
+/// declaration order as Gson's `ReflectiveTypeAdapterFactory` (static, transient and synthetic
+/// fields left out). The call becomes `gson$read(gson, reader, Foo.class)`.
+/// shortcut: fields of type boolean, int, long, float, double and `String`, no superclass
+/// fields and no `@SerializedName`; another class keeps the model's `fromJson`, which refuses.
+pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
+    use cafebabe::FieldAccessFlags;
+    const GSON: &str = "com/google/gson/Gson";
+    const FIELDS: &str = "pumpkin/library/GsonFields";
+    const READ: &str =
+        "(Lcom/google/gson/Gson;Ljava/io/Reader;Ljava/lang/Class;)Ljava/lang/Object;";
+    let from_json = |opcode: &Opcode<'_>| {
+        matches!(opcode, Opcode::Invokevirtual(call) if call.class_name == GSON
+            && call.name_and_type.name == "fromJson"
+            && call.name_and_type.descriptor
+                == "(Ljava/io/Reader;Ljava/lang/Class;)Ljava/lang/Object;")
+    };
+    let mut named = BTreeSet::new();
+    for class in parsed.iter() {
+        for method in &class.methods {
+            let Some(ops) = method
+                .attributes
+                .iter()
+                .find_map(|attribute| match &attribute.data {
+                    AttributeData::Code(code) => code.bytecode.as_ref(),
+                    _ => None,
+                })
+            else {
+                continue;
+            };
+            for pair in ops.opcodes.windows(2) {
+                if let (
+                    Opcode::Ldc(Loadable::ClassInfo(name))
+                    | Opcode::LdcW(Loadable::ClassInfo(name)),
+                    next,
+                ) = (&pair[0].1, &pair[1].1)
+                    && from_json(next)
+                {
+                    named.insert(name.to_string());
+                }
+            }
+        }
+    }
+    let mut bound = BTreeSet::new();
+    for class in parsed.iter_mut() {
+        let name = class.this_class.to_string();
+        if !named.contains(&name)
+            || class.super_class.as_deref() != Some("java/lang/Object")
+            || !class
+                .methods
+                .iter()
+                .any(|method| method.name == "<init>" && method.descriptor.parameters.is_empty())
+        {
+            continue;
+        }
+        let mut fields = Vec::new();
+        let supported = class.fields.iter().all(|field| {
+            let skipped = FieldAccessFlags::STATIC
+                | FieldAccessFlags::TRANSIENT
+                | FieldAccessFlags::SYNTHETIC;
+            if field.access_flags.intersects(skipped) {
+                return true;
+            }
+            let serialized = annotations(&field.attributes).any(|annotation| {
+                annotation
+                    .type_descriptor
+                    .to_string()
+                    .contains("com/google/gson/annotations/")
+            });
+            let kind = match (&field.descriptor.field_type, field.descriptor.dimensions) {
+                (FieldType::Boolean, 0) => ("Z", "bindBoolean", None),
+                (FieldType::Integer, 0) => (
+                    "I",
+                    "bindInt",
+                    Some(("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;")),
+                ),
+                (FieldType::Long, 0) => (
+                    "J",
+                    "bindLong",
+                    Some(("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;")),
+                ),
+                (FieldType::Float, 0) => (
+                    "F",
+                    "bindFloat",
+                    Some(("java/lang/Float", "valueOf", "(F)Ljava/lang/Float;")),
+                ),
+                (FieldType::Double, 0) => (
+                    "D",
+                    "bindDouble",
+                    Some(("java/lang/Double", "valueOf", "(D)Ljava/lang/Double;")),
+                ),
+                (FieldType::Object(object), 0) if **object == *"java/lang/String" => {
+                    ("Ljava/lang/String;", "bindString", None)
+                }
+                _ => return false,
+            };
+            fields.push((field.name.to_string(), kind));
+            !serialized
+        });
+        if !supported {
+            continue;
+        }
+        let boolean_box = ("java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;");
+        let text = |value: &str| {
+            Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(
+                Cow::Owned(value.to_owned()),
+            )))
+        };
+        // gson$read(gson, reader, type): slot 3 holds the map, slot 4 the object.
+        let mut read = vec![
+            Opcode::Aload(0),
+            Opcode::Aload(1),
+            Opcode::Invokevirtual(member_ref(
+                GSON,
+                "fromJsonObject",
+                "(Ljava/io/Reader;)Ljava/util/Map;",
+            )),
+            Opcode::Astore(3),
+            Opcode::New(Cow::Owned(name.clone())),
+            Opcode::Dup,
+            Opcode::Invokespecial(member_ref(&name, "<init>", "()V")),
+            Opcode::Astore(4),
+        ];
+        let mut write = vec![
+            Opcode::New(Cow::Borrowed("java/util/LinkedHashMap")),
+            Opcode::Dup,
+            Opcode::Invokespecial(member_ref("java/util/LinkedHashMap", "<init>", "()V")),
+            Opcode::Astore(1),
+        ];
+        for (field, (descriptor, bind, boxed)) in &fields {
+            let getter = member_ref(&name, field, descriptor);
+            read.extend([
+                Opcode::Aload(4),
+                Opcode::Aload(3),
+                text(field),
+                Opcode::Aload(4),
+                Opcode::Getfield(getter.clone()),
+                Opcode::Invokestatic(member_ref(
+                    GSON,
+                    bind,
+                    &format!("(Ljava/util/Map;Ljava/lang/String;{descriptor}){descriptor}"),
+                )),
+                Opcode::Putfield(getter.clone()),
+            ]);
+            let (box_class, box_name, box_descriptor) = boxed.unwrap_or(boolean_box);
+            write.extend([
+                Opcode::Aload(1),
+                text(field),
+                Opcode::Aload(0),
+                Opcode::Getfield(getter),
+            ]);
+            if *descriptor != "Ljava/lang/String;" {
+                write.push(Opcode::Invokestatic(member_ref(
+                    box_class,
+                    box_name,
+                    box_descriptor,
+                )));
+            }
+            write.push(Opcode::Invokestatic(member_ref(
+                GSON,
+                "putField",
+                "(Ljava/util/Map;Ljava/lang/String;Ljava/lang/Object;)V",
+            )));
+        }
+        read.extend([
+            Opcode::Aload(3),
+            Opcode::Aload(4),
+            Opcode::Invokestatic(member_ref(
+                GSON,
+                "orNull",
+                "(Ljava/util/Map;Ljava/lang/Object;)Ljava/lang/Object;",
+            )),
+            Opcode::Areturn,
+        ]);
+        write.extend([Opcode::Aload(1), Opcode::Areturn]);
+        let (Some(read_descriptor), Some(write_descriptor)) = (
+            method_descriptor(READ),
+            method_descriptor("()Ljava/util/Map;"),
+        ) else {
+            continue;
+        };
+        class.methods.push(MethodInfo {
+            access_flags: MethodAccessFlags::PUBLIC
+                | MethodAccessFlags::STATIC
+                | MethodAccessFlags::SYNTHETIC,
+            name: Cow::Borrowed("gson$read"),
+            descriptor: read_descriptor,
+            attributes: vec![code_attribute(read, 5)],
+        });
+        class.methods.push(MethodInfo {
+            access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::SYNTHETIC,
+            name: Cow::Borrowed("gson$fields"),
+            descriptor: write_descriptor,
+            attributes: vec![code_attribute(write, 2)],
+        });
+        if let Ok(interface) = ClassName::try_from(Cow::Owned(FIELDS.to_owned())) {
+            class.interfaces.push(interface);
+        }
+        bound.insert(name);
+    }
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            let Some(bytecode) = code.bytecode.as_mut() else {
+                continue;
+            };
+            for index in 1..bytecode.opcodes.len() {
+                let target = match &bytecode.opcodes[index - 1].1 {
+                    Opcode::Ldc(Loadable::ClassInfo(name))
+                    | Opcode::LdcW(Loadable::ClassInfo(name))
+                        if bound.contains(&**name) =>
+                    {
+                        name.to_string()
+                    }
+                    _ => continue,
+                };
+                if from_json(&bytecode.opcodes[index].1) {
+                    bytecode.opcodes[index].1 =
+                        Opcode::Invokestatic(member_ref(&target, "gson$read", READ));
+                }
+            }
+        }
+    }
+}
+
 /// Calls of collection methods the frontend's lists and sets lack become calls to the models of
 /// `pumpkin/library`, which do what the JDK does: `addAll`, `removeIf`, `sort`,
 /// `Collections.swap` and `newSetFromMap`, `Comparator.comparingDouble`, the copying

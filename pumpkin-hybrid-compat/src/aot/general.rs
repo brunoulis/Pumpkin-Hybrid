@@ -5777,7 +5777,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 21] = [
+const LIBRARY_MODELS: [&[u8]; 22] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -5785,6 +5785,7 @@ const LIBRARY_MODELS: [&[u8]; 21] = [
     include_bytes!("jdk/library/Gson.class"),
     include_bytes!("jdk/library/Gson$Parser.class"),
     include_bytes!("jdk/library/GsonBuilder.class"),
+    include_bytes!("jdk/library/GsonFields.class"),
     include_bytes!("jdk/library/TypeToken.class"),
     include_bytes!("jdk/library/ObjectIterator.class"),
     include_bytes!("jdk/library/Long2ObjectMap.class"),
@@ -6215,6 +6216,7 @@ fn compile_woven(
         }
         mixins::map_put_all(&mut parsed);
         mixins::collection_calls(&mut parsed);
+        mixins::gson_bindings(&mut parsed);
     }
     // A target whose mixins could not be woven compiles none of its methods: as vanilla they
     // would not be what the mod makes them.

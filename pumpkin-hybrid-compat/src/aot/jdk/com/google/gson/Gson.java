@@ -3,8 +3,11 @@
  * classes (Minecraft ships Gson): `toJson` of maps, strings, numbers and booleans, written as
  * Gson writes them (HTML-safe escapes, `setPrettyPrinting`'s two spaces), and `fromJson` of an
  * object, whose integral numbers come back as `Integer` and the rest as `Double`, into a map in
- * the file's order, as Gson's `LinkedTreeMap`. Compiled into `library/` by
+ * the file's order, as Gson's `LinkedTreeMap`. Objects of the JAR's classes bind through the
+ * `gson$read` and `gson$fields` methods the frontend writes into them (`gson_bindings`).
+ * Compiled into `library/` by
  *   javac --release 25 -d <out> src/aot/jdk/com/google/gson/{,reflect/}*.java
+ *     src/aot/jdk/pumpkin/library/GsonFields.java
  * shortcut: only the JSON a config map holds; arrays and other types throw.
  */
 package com.google.gson;
@@ -48,6 +51,8 @@ public final class Gson {
         } else if (value instanceof Integer || value instanceof Long || value instanceof Boolean
                 || value instanceof Short || value instanceof Byte) {
             out.append(value.toString());
+        } else if (value instanceof Double || value instanceof Float) {
+            out.append(value.toString());
         } else if (value instanceof Map) {
             Map<?, ?> map = (Map<?, ?>) value;
             if (map.isEmpty()) {
@@ -68,6 +73,9 @@ public final class Gson {
             }
             newline(out, depth);
             out.append('}');
+        } else if (value instanceof pumpkin.library.GsonFields) {
+            // Last: with no class of the JAR bound, the frontend refuses this interface.
+            write(out, ((pumpkin.library.GsonFields) value).gson$fields(), depth);
         } else {
             throw new UnsupportedOperationException("toJson");
         }
@@ -116,8 +124,82 @@ public final class Gson {
         }
     }
 
+    /** The JSON object a reflective `fromJson` binds, or null for an empty document. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> fromJsonObject(java.io.Reader json) {
+        Object value = parse(json);
+        if (value != null && !(value instanceof Map)) {
+            throw new UnsupportedOperationException("fromJson");
+        }
+        return (Map<String, Object>) value;
+    }
+
+    /** What `gson$read` returns: Gson gives null for an empty document. */
+    public static Object orNull(Map<String, Object> json, Object bound) {
+        return json == null ? null : bound;
+    }
+
+    /** `gson$fields` leaves nulls out, as `JsonWriter` does without `serializeNulls`. */
+    public static void putField(Map<String, Object> fields, String name, Object value) {
+        if (value != null) {
+            fields.put(name, value);
+        }
+    }
+
+    /** A field keeps its constructor's value when the JSON has no value for it, or null. */
+    private static Object member(Map<String, Object> json, String name) {
+        return json == null ? null : json.get(name);
+    }
+
+    public static boolean bindBoolean(Map<String, Object> json, String name, boolean current) {
+        Object value = member(json, name);
+        if (value == null) {
+            return current;
+        }
+        if (value instanceof Boolean) {
+            return (Boolean) value;
+        }
+        throw new UnsupportedOperationException("fromJson");
+    }
+
+    public static int bindInt(Map<String, Object> json, String name, int current) {
+        Object value = member(json, name);
+        if (value == null) {
+            return current;
+        }
+        if (value instanceof Integer) {
+            return (Integer) value;
+        }
+        throw new UnsupportedOperationException("fromJson");
+    }
+
+    public static long bindLong(Map<String, Object> json, String name, long current) {
+        Object value = member(json, name);
+        return value == null ? current : bindInt(json, name, 0);
+    }
+
+    public static double bindDouble(Map<String, Object> json, String name, double current) {
+        Object value = member(json, name);
+        return value == null ? current : bindInt(json, name, 0);
+    }
+
+    public static float bindFloat(Map<String, Object> json, String name, float current) {
+        Object value = member(json, name);
+        return value == null ? current : bindInt(json, name, 0);
+    }
+
+    /** Gson's `STRING` adapter also reads numbers and booleans as their text. */
+    public static String bindString(Map<String, Object> json, String name, String current) {
+        Object value = member(json, name);
+        return value == null ? current : value.toString();
+    }
+
     @SuppressWarnings("unchecked")
     public <T> T fromJson(java.io.Reader json, java.lang.reflect.Type type) {
+        return (T) parse(json);
+    }
+
+    private static Object parse(java.io.Reader json) {
         StringBuilder text = new StringBuilder();
         try {
             for (int c = json.read(); c != -1; c = json.read()) {
@@ -136,7 +218,7 @@ public final class Gson {
         if (parser.at != parser.text.length()) {
             throw new UnsupportedOperationException("fromJson");
         }
-        return (T) value;
+        return value;
     }
 
     private static final class Parser {

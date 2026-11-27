@@ -47,6 +47,8 @@ const FUNCTION_LIMIT: u64 = 128 * 1024;
 const STRUCTURE_TEMPLATE_LIMIT: u64 = 16 * 1024 * 1024;
 const FEATURE_LIMIT: u64 = 64 * 1024;
 const NOISE_SETTINGS_LIMIT: u64 = 64 * 1024;
+// Flat Savanna's overworld offset and flat_amount splines are 60-66 KiB.
+const DENSITY_FUNCTION_LIMIT: u64 = 128 * 1024;
 const MATERIAL_RULE_LIMIT: u64 = 64 * 1024;
 const ADVANCEMENT_LIMIT: u64 = 128 * 1024;
 const LOOT_TABLE_LIMIT: u64 = 128 * 1024;
@@ -2095,10 +2097,13 @@ pub(crate) fn read_fabric_worldgen(
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "worldgen/density_function/")
         {
+            let bytes = read_resource_with_limit(archive, &physical, DENSITY_FUNCTION_LIMIT)?;
+            let function =
+                serde_json::from_slice(&bytes).map_err(|error| format!("{physical}: {error}"))?;
             result
                 .noise
                 .functions
-                .insert(format!("{namespace}:{key}"), read_json(archive, &physical)?);
+                .insert(format!("{namespace}:{key}"), function);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "advancement/") {

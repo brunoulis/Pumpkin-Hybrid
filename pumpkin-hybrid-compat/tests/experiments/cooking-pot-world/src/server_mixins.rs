@@ -915,7 +915,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             FIELDS.with(|fields| fields.borrow_mut().insert(slot, arguments[0]));
             0
         }
-        ("LogManager" | "LoggerFactory", "getLogger") => {
+        ("LogManager" | "LoggerFactory" | "LogUtils", "getLogger") => {
             constant(Object::Logger, |known| matches!(known, Object::Logger))
         }
         ("Logger", "info" | "warn" | "error") => {
@@ -1003,6 +1003,19 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         ("Scanner", "nextLine") => match this? {
             Object::Reader(lines) => string(&lines.borrow_mut().pop_front()?),
+            _ => return None,
+        },
+        ("Path", "getParent") => match this? {
+            Object::Path(path) => path
+                .parent()
+                .map_or(0, |parent| add(Object::Path(parent.to_owned()))),
+            _ => return None,
+        },
+        ("Files", "createDirectories") => match argument(arguments[0])? {
+            Object::Path(path) => {
+                std::fs::create_dir_all(&path).ok()?;
+                arguments[0]
+            }
             _ => return None,
         },
         ("File", "getParentFile") => match this? {
@@ -1107,6 +1120,27 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             _ => return None,
         },
+        // A `newBufferedReader` gives its lines back with the line ends `lines` took.
+        ("Reader" | "BufferedReader", "read")
+            if slot.descriptor == "()I" && matches!(this, Some(Object::Reader(_))) =>
+        {
+            let Some(Object::Reader(lines)) = this else {
+                return None;
+            };
+            let mut lines = lines.borrow_mut();
+            match lines.front_mut() {
+                None => -1,
+                Some(line) if line.is_empty() => {
+                    lines.pop_front();
+                    i64::from(b'\n')
+                }
+                Some(line) => {
+                    let first = line.chars().next()?;
+                    line.drain(..first.len_utf8());
+                    i64::from(u32::from(first))
+                }
+            }
+        }
         ("Reader" | "FileReader", "read") if slot.descriptor == "()I" => match this? {
             Object::Chars(chars) => {
                 let mut chars = chars.borrow_mut();

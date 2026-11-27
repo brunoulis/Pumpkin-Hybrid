@@ -248,6 +248,43 @@ impl NoiseRegistry {
         self.materials.validate(&self.parameters)
     }
 
+    /// A mod that overrides vanilla overworld density functions without the overworld's noise
+    /// settings, as Flat Savanna's `offset`, changes the vanilla overworld all the same: the
+    /// overworld then compiles from vanilla's settings with the overrides. The spawn search
+    /// stays the engine's vanilla one, so no override may reach its climate functions.
+    pub fn with_vanilla_overworld(&mut self) -> Result<()> {
+        const OVERWORLD: &str = "minecraft:overworld";
+        if self.settings.contains_key(OVERWORLD)
+            || !self
+                .functions
+                .keys()
+                .any(|id| id.starts_with("minecraft:overworld/"))
+        {
+            return Ok(());
+        }
+        let mut settings: NoiseSettings = serde_json::from_str(include_str!(
+            "density/vanilla_overworld/noise_settings.json"
+        ))?;
+        for target in std::mem::take(&mut settings.spawn_target) {
+            for id in target.keys() {
+                let mut climate = DensityCompiler::new(self);
+                climate.reference(id, 0)?;
+                if let Some(changed) = climate
+                    .resolved
+                    .keys()
+                    .find(|resolved| self.functions.contains_key(*resolved))
+                {
+                    return Err(format!(
+                        "{changed} cambia {id}, que la búsqueda del punto de aparición usa"
+                    )
+                    .into());
+                }
+            }
+        }
+        self.settings.insert(OVERWORLD.to_owned(), settings);
+        Ok(())
+    }
+
     pub fn extend(&mut self, other: Self) -> Result<()> {
         for (id, settings) in other.settings {
             if self.settings.insert(id.clone(), settings).is_some() {
@@ -542,6 +579,12 @@ pub enum DensityNode {
         when_in_range: usize,
         when_out_of_range: usize,
     },
+    /// `functions[i]` for the first threshold the input is below, the last above them all.
+    IntervalSelect {
+        input: usize,
+        thresholds: Vec<f32>,
+        functions: Vec<usize>,
+    },
     Slice {
         input: usize,
         axis: Axis,
@@ -623,7 +666,7 @@ fn builtin_base_noise(id: &str) -> Option<Value> {
     }))
 }
 
-/// Vanilla 26.3 overworld shaping functions, copied minified from the server datapack.
+/// Vanilla 26.3 overworld shaping and cave functions, copied minified from the server datapack.
 fn vanilla_overworld(id: &str) -> Option<Value> {
     let source = match id.strip_prefix("minecraft:overworld/")? {
         "offset" => include_str!("density/vanilla_overworld/offset.json"),
@@ -636,6 +679,17 @@ fn vanilla_overworld(id: &str) -> Option<Value> {
             include_str!("density/vanilla_overworld/preliminary_surface_level.json")
         }
         "chunk_surface_level" => include_str!("density/vanilla_overworld/chunk_surface_level.json"),
+        "final_density" => include_str!("density/vanilla_overworld/final_density.json"),
+        "caves/entrances" => include_str!("density/vanilla_overworld/caves_entrances.json"),
+        "caves/noodle" => include_str!("density/vanilla_overworld/caves_noodle.json"),
+        "caves/pillars" => include_str!("density/vanilla_overworld/caves_pillars.json"),
+        "caves/spaghetti_2d" => include_str!("density/vanilla_overworld/caves_spaghetti_2d.json"),
+        "caves/spaghetti_2d_thickness_modulator" => {
+            include_str!("density/vanilla_overworld/caves_spaghetti_2d_thickness_modulator.json")
+        }
+        "caves/spaghetti_roughness_function" => {
+            include_str!("density/vanilla_overworld/caves_spaghetti_roughness_function.json")
+        }
         _ => return None,
     };
     Some(serde_json::from_str(source).expect("bundled vanilla density function"))
@@ -848,6 +902,27 @@ impl<'a> DensityCompiler<'a> {
                     when_out_of_range: self.compile(&when_out_of_range, depth)?,
                 }
             }
+            SpecialOperator::IntervalSelect {
+                input,
+                thresholds,
+                functions,
+            } => {
+                // The codec wants ascending thresholds and one function more than thresholds.
+                if functions.len() != thresholds.len() + 1
+                    || thresholds.iter().any(|threshold| !threshold.is_finite())
+                    || thresholds.windows(2).any(|pair| pair[0] >= pair[1])
+                {
+                    return Err("umbrales de interval_select inválidos".into());
+                }
+                Node::IntervalSelect {
+                    input: self.compile(&input, depth)?,
+                    thresholds,
+                    functions: functions
+                        .iter()
+                        .map(|function| self.compile(function, depth))
+                        .collect::<Result<_>>()?,
+                }
+            }
             SpecialOperator::FindTopSurface {
                 density,
                 upper_bound,
@@ -1028,6 +1103,11 @@ enum SpecialOperator {
         when_in_range: Value,
         when_out_of_range: Value,
     },
+    IntervalSelect {
+        input: Value,
+        thresholds: Vec<f32>,
+        functions: Vec<Value>,
+    },
     Slice {
         input: Value,
         axis: Axis,
@@ -1133,6 +1213,59 @@ mod tests {
             compiler.reference("overworld/continents", 0).unwrap(),
             index
         );
+    }
+
+    #[test]
+    fn overriding_a_vanilla_overworld_function_compiles_the_vanilla_overworld() {
+        let mut registry = NoiseRegistry::default();
+        registry.with_vanilla_overworld().unwrap();
+        assert!(
+            registry.settings.is_empty(),
+            "nothing overridden, nothing added"
+        );
+        registry
+            .functions
+            .insert("minecraft:overworld/offset".into(), json!(-0.4));
+        registry.with_vanilla_overworld().unwrap();
+        let settings = &registry.settings["minecraft:overworld"];
+        assert!(settings.spawn_target.is_empty());
+        // The whole vanilla router compiles, caves and their interval_select included.
+        settings.compile(&registry).unwrap();
+        registry.validate_dimensions([]).unwrap();
+
+        let mut climate = NoiseRegistry::default();
+        climate
+            .functions
+            .insert("minecraft:overworld/erosion".into(), json!(0.0));
+        let error = climate.with_vanilla_overworld().unwrap_err().to_string();
+        assert!(error.contains("búsqueda del punto de aparición"), "{error}");
+    }
+
+    #[test]
+    fn interval_select_wants_ascending_thresholds_and_one_more_function() {
+        let registry = NoiseRegistry::default();
+        let select = |thresholds: Value, functions: Value| {
+            DensityCompiler::new(&registry).compile(
+                &json!({"type":"minecraft:interval_select", "input":"minecraft:y",
+                    "thresholds":thresholds, "functions":functions}),
+                0,
+            )
+        };
+        let mut compiler = DensityCompiler::new(&registry);
+        let index = compiler
+            .compile(
+                &json!({"type":"minecraft:interval_select", "input":"minecraft:y",
+                    "thresholds":[-0.5, 0.5], "functions":[1.0, 2.0, 3.0]}),
+                0,
+            )
+            .unwrap();
+        assert!(matches!(
+            &compiler.nodes[index],
+            DensityNode::IntervalSelect { thresholds, functions, .. }
+                if thresholds == &[-0.5, 0.5] && functions.len() == 3
+        ));
+        assert!(select(json!([0.5, -0.5]), json!([1.0, 2.0, 3.0])).is_err());
+        assert!(select(json!([0.5]), json!([1.0])).is_err());
     }
 
     #[test]
