@@ -138,6 +138,18 @@ diff --git a/crates/pumpkin-core/src/command/commands/place.rs b/crates/pumpkin-
          }
          context
              .world()
+diff --git a/crates/pumpkin-core/src/entity/item.rs b/crates/pumpkin-core/src/entity/item.rs
+--- a/crates/pumpkin-core/src/entity/item.rs
++++ b/crates/pumpkin-core/src/entity/item.rs
+@@ -963,7 +963,7 @@ impl EntityBase for ItemEntity {
+         self.thrower.store(nbt.get_uuid("Thrower"));
+         // Restore the item stack from the "Item" compound
+         if let Some(item_compound) = nbt.get_compound("Item")
+-            && let Some(stack) = ItemStack::read_item_stack(item_compound)
++            && let Some(stack) = ItemStack::read_item_stack_partial(item_compound)
+         {
+             // `new_empty` had no item yet to derive this from.
+             Self::update_fire_immune(&self.entity, &stack);
 diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
 --- a/crates/pumpkin-core/src/server/mod.rs
 +++ b/crates/pumpkin-core/src/server/mod.rs
@@ -232,6 +244,649 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
      /// `set_block_state`, but only when `condition` accepts the current state. The check and
      /// the write are atomic, so a block another task placed in between is never overwritten.
      /// Returns the replaced state, or `None` when nothing was written.
+diff --git a/crates/pumpkin-data/src/data_component_impl/mod.rs b/crates/pumpkin-data/src/data_component_impl/mod.rs
+--- a/crates/pumpkin-data/src/data_component_impl/mod.rs
++++ b/crates/pumpkin-data/src/data_component_impl/mod.rs
+@@ -828,6 +828,24 @@ cooking_pot_component!(false, CookingPotContainer);
+ #[must_use]
+ pub fn read_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataComponentImpl>> {
+     match id {
++        DataComponent::Mod0
++        | DataComponent::Mod1
++        | DataComponent::Mod2
++        | DataComponent::Mod3
++        | DataComponent::Mod4
++        | DataComponent::Mod5
++        | DataComponent::Mod6
++        | DataComponent::Mod7
++        | DataComponent::Mod8
++        | DataComponent::Mod9
++        | DataComponent::Mod10
++        | DataComponent::Mod11
++        | DataComponent::Mod12
++        | DataComponent::Mod13
++        | DataComponent::Mod14
++        | DataComponent::Mod15 => {
++            Some(crate::mod_component::ModComponentImpl::read(id, data)?.to_dyn())
++        }
+         DataComponent::CookingPotMeal => Some(CookingPotMealImpl::read_data(data)?.to_dyn()),
+         DataComponent::CookingPotContainer => {
+             Some(CookingPotContainerImpl::read_data(data)?.to_dyn())
+diff --git a/crates/pumpkin-data/src/generated/data_component.rs b/crates/pumpkin-data/src/generated/data_component.rs
+--- a/crates/pumpkin-data/src/generated/data_component.rs
++++ b/crates/pumpkin-data/src/generated/data_component.rs
+@@ -128,6 +128,22 @@ pub enum DataComponent {
+     TeamRebornEnergy = 122u8,
+     CookingPotMeal = 123u8,
+     CookingPotContainer = 124u8,
++    Mod0 = 125u8,
++    Mod1 = 126u8,
++    Mod2 = 127u8,
++    Mod3 = 128u8,
++    Mod4 = 129u8,
++    Mod5 = 130u8,
++    Mod6 = 131u8,
++    Mod7 = 132u8,
++    Mod8 = 133u8,
++    Mod9 = 134u8,
++    Mod10 = 135u8,
++    Mod11 = 136u8,
++    Mod12 = 137u8,
++    Mod13 = 138u8,
++    Mod14 = 139u8,
++    Mod15 = 140u8,
+ }
+ impl DataComponent {
+     #[must_use]
+@@ -263,6 +279,22 @@ impl DataComponent {
+             122u8 => Some(Self::TeamRebornEnergy),
+             123u8 => Some(Self::CookingPotMeal),
+             124u8 => Some(Self::CookingPotContainer),
++            125u8 => Some(Self::Mod0),
++            126u8 => Some(Self::Mod1),
++            127u8 => Some(Self::Mod2),
++            128u8 => Some(Self::Mod3),
++            129u8 => Some(Self::Mod4),
++            130u8 => Some(Self::Mod5),
++            131u8 => Some(Self::Mod6),
++            132u8 => Some(Self::Mod7),
++            133u8 => Some(Self::Mod8),
++            134u8 => Some(Self::Mod9),
++            135u8 => Some(Self::Mod10),
++            136u8 => Some(Self::Mod11),
++            137u8 => Some(Self::Mod12),
++            138u8 => Some(Self::Mod13),
++            139u8 => Some(Self::Mod14),
++            140u8 => Some(Self::Mod15),
+             _ => None,
+         }
+     }
+@@ -439,12 +471,31 @@ impl DataComponent {
+             "team_reborn_energy:energy" => Some(Self::TeamRebornEnergy),
+             "farmersdelight:meal" => Some(Self::CookingPotMeal),
+             "farmersdelight:container" => Some(Self::CookingPotContainer),
+-            _ => None,
++            _ => crate::mod_component::by_name(name),
++        }
++    }
++    /// The mod component slot `index`.
++    #[must_use]
++    pub const fn mod_slot(index: usize) -> Option<Self> {
++        if index < crate::mod_component::MOD_COMPONENT_SLOTS {
++            Self::try_from_id(125u8 + index as u8)
++        } else {
++            None
++        }
++    }
++    /// The index of a mod component slot.
++    #[must_use]
++    pub const fn mod_index(self) -> Option<usize> {
++        let id = self as u8;
++        if id >= 125u8 && ((id - 125u8) as usize) < crate::mod_component::MOD_COMPONENT_SLOTS {
++            Some((id - 125u8) as usize)
++        } else {
++            None
+         }
+     }
+     #[must_use]
+     #[allow(clippy::too_many_lines)]
+-    pub const fn to_name(self) -> &'static str {
++    pub fn to_name(self) -> &'static str {
+         match self {
+             Self::CustomData => "minecraft:custom_data",
+             Self::MaxStackSize => "minecraft:max_stack_size",
+@@ -571,11 +622,27 @@ impl DataComponent {
+             Self::TeamRebornEnergy => "team_reborn_energy:energy",
+             Self::CookingPotMeal => "farmersdelight:meal",
+             Self::CookingPotContainer => "farmersdelight:container",
++            Self::Mod0 => crate::mod_component::name(0usize),
++            Self::Mod1 => crate::mod_component::name(1usize),
++            Self::Mod2 => crate::mod_component::name(2usize),
++            Self::Mod3 => crate::mod_component::name(3usize),
++            Self::Mod4 => crate::mod_component::name(4usize),
++            Self::Mod5 => crate::mod_component::name(5usize),
++            Self::Mod6 => crate::mod_component::name(6usize),
++            Self::Mod7 => crate::mod_component::name(7usize),
++            Self::Mod8 => crate::mod_component::name(8usize),
++            Self::Mod9 => crate::mod_component::name(9usize),
++            Self::Mod10 => crate::mod_component::name(10usize),
++            Self::Mod11 => crate::mod_component::name(11usize),
++            Self::Mod12 => crate::mod_component::name(12usize),
++            Self::Mod13 => crate::mod_component::name(13usize),
++            Self::Mod14 => crate::mod_component::name(14usize),
++            Self::Mod15 => crate::mod_component::name(15usize),
+         }
+     }
+     #[must_use]
+     #[allow(clippy::too_many_lines)]
+-    pub const fn is_persistent(self) -> bool {
++    pub fn is_persistent(self) -> bool {
+         match self {
+             Self::CustomData => true,
+             Self::MaxStackSize => true,
+@@ -702,11 +769,27 @@ impl DataComponent {
+             Self::TeamRebornEnergy => true,
+             Self::CookingPotMeal => true,
+             Self::CookingPotContainer => true,
++            Self::Mod0 => crate::mod_component::persistent(0usize),
++            Self::Mod1 => crate::mod_component::persistent(1usize),
++            Self::Mod2 => crate::mod_component::persistent(2usize),
++            Self::Mod3 => crate::mod_component::persistent(3usize),
++            Self::Mod4 => crate::mod_component::persistent(4usize),
++            Self::Mod5 => crate::mod_component::persistent(5usize),
++            Self::Mod6 => crate::mod_component::persistent(6usize),
++            Self::Mod7 => crate::mod_component::persistent(7usize),
++            Self::Mod8 => crate::mod_component::persistent(8usize),
++            Self::Mod9 => crate::mod_component::persistent(9usize),
++            Self::Mod10 => crate::mod_component::persistent(10usize),
++            Self::Mod11 => crate::mod_component::persistent(11usize),
++            Self::Mod12 => crate::mod_component::persistent(12usize),
++            Self::Mod13 => crate::mod_component::persistent(13usize),
++            Self::Mod14 => crate::mod_component::persistent(14usize),
++            Self::Mod15 => crate::mod_component::persistent(15usize),
+         }
+     }
+     #[must_use]
+     #[inline]
+-    pub const fn is_transient(self) -> bool {
++    pub fn is_transient(self) -> bool {
+         !self.is_persistent()
+     }
+     #[must_use]
+@@ -838,6 +921,22 @@ impl DataComponent {
+             Self::TeamRebornEnergy => false,
+             Self::CookingPotMeal => false,
+             Self::CookingPotContainer => false,
++            Self::Mod0 => false,
++            Self::Mod1 => false,
++            Self::Mod2 => false,
++            Self::Mod3 => false,
++            Self::Mod4 => false,
++            Self::Mod5 => false,
++            Self::Mod6 => false,
++            Self::Mod7 => false,
++            Self::Mod8 => false,
++            Self::Mod9 => false,
++            Self::Mod10 => false,
++            Self::Mod11 => false,
++            Self::Mod12 => false,
++            Self::Mod13 => false,
++            Self::Mod14 => false,
++            Self::Mod15 => false,
+         }
+     }
+ }
+diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
+--- a/crates/pumpkin-data/src/item_stack/mod.rs
++++ b/crates/pumpkin-data/src/item_stack/mod.rs
+@@ -1011,6 +1011,39 @@ impl ItemStack {
+         Some(item_stack)
+     }
+
++    /// `read_item_stack` as vanilla's `TagValueInput` takes the result, partial when a component
++    /// fails: one it cannot decode, or of an unknown type, is dropped with a warning and the stack
++    /// keeps the others, as an item entity loads its item.
++    pub fn read_item_stack_partial(compound: &NbtCompound) -> Option<Self> {
++        let mut plain = compound.clone();
++        let components = plain.get_compound("components").cloned();
++        plain.child_tags.remove("components");
++        let mut item_stack = Self::read_item_stack(&plain)?;
++        let full_id = compound.get_string("id")?;
++        if let Some(tag) = components {
++            for (name, data) in &tag.child_tags {
++                let removed = name.strip_prefix("!");
++                let Some(id) = DataComponent::try_from_name(removed.unwrap_or(name)) else {
++                    tracing::warn!("Dropping unknown component '{name}' of item '{full_id}'");
++                    continue;
++                };
++                if !id.is_persistent() {
++                    continue;
++                }
++                if removed.is_some() {
++                    item_stack.patch.push((id, None));
++                } else if let Some(value) = read_data(id, data) {
++                    item_stack.patch.push((id, Some(value)));
++                } else {
++                    tracing::warn!(
++                        "Dropping component '{name}' of item '{full_id}' it cannot decode"
++                    );
++                }
++            }
++        }
++        Some(item_stack)
++    }
++
+     /// Encodes a non-empty stack as vanilla `ItemStackTemplate.MAP_CODEC`.
+     #[must_use]
+     pub fn write_item_stack_template(&self) -> NbtTag {
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -109,6 +109,8 @@ pub mod data_component;
+ #[cfg(feature = "data_component")]
+ pub mod data_component_impl;
+
++pub mod mod_component;
++
+ #[cfg(feature = "attributes")]
+ #[rustfmt::skip]
+ #[path = "generated/attributes.rs"]
+diff --git a/after/crates/pumpkin-data/src/mod_component.rs b/crates/pumpkin-data/src/mod_component.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/src/mod_component.rs
+@@ -0,0 +1,239 @@
++//! Data component types a mod defines at runtime, as XP Tome's `xpbook:stored_xp`: each takes
++//! one of the `DataComponent::Mod0..` slots, with its name, whether it persists and its codec.
++//! The values are the ones vanilla's codecs give: an `int` (with the lower bound of
++//! `ExtraCodecs.NON_NEGATIVE_INT` or `POSITIVE_INT`), a `double` or `Unit`.
++
++use crate::data_component::DataComponent;
++use crate::data_component_impl::{DataComponentImpl, Digest};
++use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
++use std::sync::{OnceLock, RwLock};
++
++/// The slots `DataComponent` keeps for mod components, after the profile's own.
++pub const MOD_COMPONENT_SLOTS: usize = 16;
++
++/// How a mod component's value is stored, sent and hashed.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum ModCodec {
++    /// An `int` at least `min`: NBT `Int`, sent as a `VarInt`.
++    Int { min: i32 },
++    /// A `double`: NBT `Double`, sent as eight big-endian bytes.
++    Double,
++    /// `Unit`: an empty compound, nothing on the wire.
++    Unit,
++}
++
++#[derive(Clone, Copy, Debug)]
++pub struct ModComponent {
++    pub name: &'static str,
++    pub persistent: bool,
++    pub codec: ModCodec,
++    /// Whether its codec has the mod's validator (`Codec.validate`), which `VALIDATOR` runs.
++    pub validated: bool,
++}
++
++/// Runs the validator of the component in mod slot `index` on a decoded value: the mod's
++/// own code, which the server installs.
++pub type Validator = Box<dyn Fn(usize, ModValue) -> bool + Send + Sync>;
++
++pub static VALIDATOR: OnceLock<Validator> = OnceLock::new();
++
++static COMPONENTS: RwLock<Vec<ModComponent>> = RwLock::new(Vec::new());
++
++/// Takes the next slot for a mod's component type; `None` once they are all taken or for a
++/// name already registered, as vanilla's registry refuses.
++pub fn register(
++    name: &str,
++    persistent: bool,
++    codec: ModCodec,
++    validated: bool,
++) -> Option<DataComponent> {
++    let mut components = COMPONENTS
++        .write()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    if components.len() >= MOD_COMPONENT_SLOTS || components.iter().any(|c| c.name == name) {
++        return None;
++    }
++    components.push(ModComponent {
++        name: Box::leak(name.to_owned().into_boxed_str()),
++        persistent,
++        codec,
++        validated,
++    });
++    DataComponent::mod_slot(components.len() - 1)
++}
++
++/// The component registered in mod slot `index`.
++#[must_use]
++pub fn component(index: usize) -> Option<ModComponent> {
++    COMPONENTS
++        .read()
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++        .get(index)
++        .copied()
++}
++
++/// The name of the component in mod slot `index`, for the generated `to_name`.
++#[must_use]
++pub fn name(index: usize) -> &'static str {
++    component(index).map_or("pumpkin:unregistered_mod_component", |c| c.name)
++}
++
++/// Whether the component in mod slot `index` persists, for the generated `is_persistent`.
++#[must_use]
++pub fn persistent(index: usize) -> bool {
++    component(index).is_some_and(|c| c.persistent)
++}
++
++/// The mod slots registered, in registration order.
++#[must_use]
++pub fn registered() -> Vec<DataComponent> {
++    let count = COMPONENTS
++        .read()
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++        .len();
++    (0..count).filter_map(DataComponent::mod_slot).collect()
++}
++
++/// The slot of a registered mod component by name.
++#[must_use]
++pub fn by_name(name: &str) -> Option<DataComponent> {
++    let components = COMPONENTS
++        .read()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    let index = components.iter().position(|c| c.name == name)?;
++    DataComponent::mod_slot(index)
++}
++
++/// A mod component's value.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum ModValue {
++    Int(i32),
++    Double(f64),
++    Unit,
++}
++
++/// A mod component on an item stack.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct ModComponentImpl {
++    pub slot: DataComponent,
++    pub value: ModValue,
++}
++
++impl ModComponentImpl {
++    /// The value its codec reads from NBT; `None` for one it refuses, as below an `int`'s bound.
++    #[must_use]
++    pub fn read(slot: DataComponent, data: &NbtTag) -> Option<Self> {
++        let index = slot.mod_index()?;
++        let registered = component(index)?;
++        let codec = registered.codec;
++        // Vanilla's `NbtOps` reads any numeric tag as a number.
++        let value = match (codec, data) {
++            (ModCodec::Int { min }, tag) => {
++                let n = tag.as_numeric_int()?;
++                if n < min {
++                    return None;
++                }
++                ModValue::Int(n)
++            }
++            (ModCodec::Double, tag) => ModValue::Double(match *tag {
++                NbtTag::Byte(n) => n.into(),
++                NbtTag::Short(n) => n.into(),
++                NbtTag::Int(n) => n.into(),
++                NbtTag::Long(n) => n as f64,
++                NbtTag::Float(n) => n.into(),
++                NbtTag::Double(n) => n,
++                _ => return None,
++            }),
++            (ModCodec::Unit, NbtTag::Compound(_)) => ModValue::Unit,
++            _ => return None,
++        };
++        if registered.validated
++            && !VALIDATOR
++                .get()
++                .is_none_or(|validate| validate(index, value))
++        {
++            return None;
++        }
++        Some(Self { slot, value })
++    }
++}
++
++impl DataComponentImpl for ModComponentImpl {
++    fn write_data(&self) -> NbtTag {
++        match self.value {
++            ModValue::Int(n) => NbtTag::Int(n),
++            ModValue::Double(d) => NbtTag::Double(d),
++            ModValue::Unit => NbtTag::Compound(NbtCompound::new()),
++        }
++    }
++
++    /// Vanilla's `HashOps`: `int` and `double` tagged 8 and 11 with little-endian bytes, and
++    /// `Unit` an empty map.
++    fn get_hash(&self) -> i32 {
++        let mut digest = Digest::new();
++        match self.value {
++            ModValue::Int(n) => {
++                digest.update(&[8]);
++                digest.update(&n.to_le_bytes());
++            }
++            ModValue::Double(d) => {
++                digest.update(&[11]);
++                digest.update(&d.to_bits().to_le_bytes());
++            }
++            ModValue::Unit => digest.update(&[2, 3]),
++        }
++        digest.finalize() as i32
++    }
++
++    fn equal(&self, other: &dyn DataComponentImpl) -> bool {
++        other
++            .as_any()
++            .downcast_ref::<Self>()
++            .is_some_and(|other| other == self)
++    }
++
++    /// Mod components are reached by their slot, never by type.
++    fn get_enum() -> DataComponent
++    where
++        Self: Sized,
++    {
++        DataComponent::Mod0
++    }
++
++    fn get_self_enum(&self) -> DataComponent {
++        self.slot
++    }
++
++    fn to_dyn(self) -> Box<dyn DataComponentImpl> {
++        Box::new(self)
++    }
++
++    fn clone_dyn(&self) -> Box<dyn DataComponentImpl> {
++        Box::new(*self)
++    }
++
++    fn as_any(&self) -> &dyn std::any::Any {
++        self
++    }
++
++    fn as_mut_any(&mut self) -> &mut dyn std::any::Any {
++        self
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn registers_reads_and_writes_mod_components() {
++        let slot = register("probe:count", true, ModCodec::Int { min: 0 }, false).unwrap();
++        assert_eq!(slot.to_name(), "probe:count");
++        assert_eq!(DataComponent::try_from_name("probe:count"), Some(slot));
++        assert!(register("probe:count", true, ModCodec::Unit, false).is_none());
++        let value = ModComponentImpl::read(slot, &NbtTag::Int(5)).unwrap();
++        assert_eq!(value.write_data(), NbtTag::Int(5));
++        assert!(ModComponentImpl::read(slot, &NbtTag::Int(-1)).is_none());
++        assert!(slot.is_persistent());
++    }
++}
+diff --git a/crates/pumpkin-protocol/src/codec/data_component.rs b/crates/pumpkin-protocol/src/codec/data_component.rs
+--- a/crates/pumpkin-protocol/src/codec/data_component.rs
++++ b/crates/pumpkin-protocol/src/codec/data_component.rs
+@@ -51,32 +51,34 @@ pub fn install_fabric_component_ids(energy: bool, cooking: bool) -> Result<(), &
+         .map_err(|_| "Fabric component IDs are already installed")
+ }
+
++/// The profile's components, then the component types mods registered, in their order.
++fn wire_components() -> Vec<DataComponent> {
++    let mut components = FABRIC_WIRE_COMPONENTS
++        .get()
++        .copied()
++        .unwrap_or(&FABRIC_COMPONENTS)
++        .to_vec();
++    components.extend(pumpkin_data::mod_component::registered());
++    components
++}
++
+ #[must_use]
+ pub fn component_wire_id(component: DataComponent) -> Option<u8> {
+     let id = component.to_id();
+     if id < FIRST_FABRIC_COMPONENT {
+         return Some(id);
+     }
+-    let selected = FABRIC_WIRE_COMPONENTS
+-        .get()
+-        .copied()
+-        .unwrap_or(&FABRIC_COMPONENTS);
+-    selected
+-        .iter()
++    wire_components()
++        .into_iter()
+         .zip(FIRST_FABRIC_COMPONENT..)
+-        .find_map(|(registered, wire_id)| (*registered == component).then_some(wire_id))
++        .find_map(|(registered, wire_id)| (registered == component).then_some(wire_id))
+ }
+
+ pub(crate) fn component_from_wire_id(id: u8) -> Option<DataComponent> {
+     let Some(index) = id.checked_sub(FIRST_FABRIC_COMPONENT) else {
+         return DataComponent::try_from_id(id);
+     };
+-    FABRIC_WIRE_COMPONENTS
+-        .get()
+-        .copied()
+-        .unwrap_or(&FABRIC_COMPONENTS)
+-        .get(usize::from(index))
+-        .copied()
++    wire_components().get(usize::from(index)).copied()
+ }
+
+ pub(crate) fn encode_component_id(component: DataComponent) -> Result<VarInt, WritingError> {
+@@ -1043,6 +1045,36 @@ pub fn deserialize(
+     seq: &mut impl NetworkReadExt,
+ ) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
+     match id {
++        // A mod's component, by the stream codec it was registered with.
++        DataComponent::Mod0
++        | DataComponent::Mod1
++        | DataComponent::Mod2
++        | DataComponent::Mod3
++        | DataComponent::Mod4
++        | DataComponent::Mod5
++        | DataComponent::Mod6
++        | DataComponent::Mod7
++        | DataComponent::Mod8
++        | DataComponent::Mod9
++        | DataComponent::Mod10
++        | DataComponent::Mod11
++        | DataComponent::Mod12
++        | DataComponent::Mod13
++        | DataComponent::Mod14
++        | DataComponent::Mod15 => {
++            use pumpkin_data::mod_component::{ModCodec, ModComponentImpl, ModValue, component};
++            let codec = id
++                .mod_index()
++                .and_then(component)
++                .ok_or_else(|| ReadingError::Message("Unregistered mod component".into()))?
++                .codec;
++            let value = match codec {
++                ModCodec::Int { .. } => ModValue::Int(seq.get_var_int()?.0),
++                ModCodec::Double => ModValue::Double(seq.get_f64_be()?),
++                ModCodec::Unit => ModValue::Unit,
++            };
++            Ok(ModComponentImpl { slot: id, value }.to_dyn())
++        }
+         DataComponent::CookingPotMeal => Ok(read_cooking_pot_stack::<true>(seq)?.to_dyn()),
+         DataComponent::CookingPotContainer => Ok(read_cooking_pot_stack::<false>(seq)?.to_dyn()),
+         DataComponent::TeamRebornEnergy => TeamRebornEnergyImpl::new(seq.get_var_long()?.0)
+@@ -1212,6 +1244,33 @@ pub fn serialize(
+     seq: &mut impl NetworkWriteExt,
+ ) -> Result<(), WritingError> {
+     match id {
++        DataComponent::Mod0
++        | DataComponent::Mod1
++        | DataComponent::Mod2
++        | DataComponent::Mod3
++        | DataComponent::Mod4
++        | DataComponent::Mod5
++        | DataComponent::Mod6
++        | DataComponent::Mod7
++        | DataComponent::Mod8
++        | DataComponent::Mod9
++        | DataComponent::Mod10
++        | DataComponent::Mod11
++        | DataComponent::Mod12
++        | DataComponent::Mod13
++        | DataComponent::Mod14
++        | DataComponent::Mod15 => {
++            use pumpkin_data::mod_component::{ModComponentImpl, ModValue};
++            let value = value
++                .as_any()
++                .downcast_ref::<ModComponentImpl>()
++                .ok_or_else(|| WritingError::Message("Mod component of another type".into()))?;
++            match value.value {
++                ModValue::Int(n) => seq.write_var_int(&VarInt(n)),
++                ModValue::Double(d) => seq.write_f64_be(d),
++                ModValue::Unit => Ok(()),
++            }
++        }
+         DataComponent::CookingPotMeal => {
+             crate::codec::item_stack_seralizer::ItemStackSerializer::from(
+                 get::<CookingPotMealImpl>(value).stack().clone(),
+@@ -3863,6 +3922,29 @@ mod tests {
+         assert_eq!(decoded, decorations);
+     }
+
++    #[test]
++    fn mod_components_travel_with_their_stream_codecs_after_the_profile_ones() {
++        use pumpkin_data::mod_component::{ModCodec, ModComponentImpl, ModValue, register};
++        let count = register("probe:wire_count", true, ModCodec::Int { min: 0 }, false).unwrap();
++        let ratio = register("probe:wire_ratio", true, ModCodec::Double, false).unwrap();
++        let flag = register("probe:wire_flag", true, ModCodec::Unit, false).unwrap();
++        for (slot, value, bytes) in [
++            (count, ModValue::Int(300), vec![0xac, 0x02]),
++            (ratio, ModValue::Double(0.5), 0.5f64.to_be_bytes().to_vec()),
++            (flag, ModValue::Unit, vec![]),
++        ] {
++            let component = ModComponentImpl { slot, value };
++            let mut encoded = Vec::new();
++            serialize(slot, &component, &mut encoded).unwrap();
++            assert_eq!(encoded, bytes);
++            let decoded = deserialize(slot, &mut encoded.as_slice()).unwrap();
++            assert!(decoded.equal(&component));
++        }
++        let first = component_wire_id(count).unwrap();
++        assert!(first > component_wire_id(DataComponent::CookingPotContainer).unwrap());
++        assert_eq!(component_from_wire_id(first), Some(count));
++    }
++
+     #[test]
+     fn partial_profile_is_written_with_a_false_tag() {
+         let mut encoded = Vec::new();
 diff --git a/crates/pumpkin-world/src/generation/generator/flat.rs b/crates/pumpkin-world/src/generation/generator/flat.rs
 --- a/crates/pumpkin-world/src/generation/generator/flat.rs
 +++ b/crates/pumpkin-world/src/generation/generator/flat.rs
@@ -496,3 +1151,94 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/ocean_monu
              height_sampler: Some(&mut height_sampler),
              structure_key: None,
          };
+diff --git a/tools/pumpkin-codegen/src/data_component.rs b/tools/pumpkin-codegen/src/data_component.rs
+--- a/tools/pumpkin-codegen/src/data_component.rs
++++ b/tools/pumpkin-codegen/src/data_component.rs
+@@ -121,7 +121,11 @@ pub fn build() -> TokenStream {
+
+     for (offset, variant, name) in [
+         (1, format_ident!("CookingPotMeal"), "farmersdelight:meal"),
+-        (2, format_ident!("CookingPotContainer"), "farmersdelight:container"),
++        (
++            2,
++            format_ident!("CookingPotContainer"),
++            "farmersdelight:container",
++        ),
+     ] {
+         let id = energy_id.checked_add(offset).unwrap();
+         enum_variants.extend(quote! { #variant = #id, });
+@@ -132,6 +136,20 @@ pub fn build() -> TokenStream {
+         enum_to_ignore_swap.extend(quote! { Self::#variant => false, });
+     }
+
++    // Component types a mod registers at runtime take these slots: see `mod_component`.
++    let first_mod = energy_id.checked_add(3).unwrap();
++    for index in 0..16u8 {
++        let variant = format_ident!("Mod{index}");
++        let id = first_mod.checked_add(index).unwrap();
++        let slot = usize::from(index);
++        enum_variants.extend(quote! { #variant = #id, });
++        id_to_enum.extend(quote! { #id => Some(Self::#variant), });
++        enum_to_name.extend(quote! { Self::#variant => crate::mod_component::name(#slot), });
++        enum_to_persistent
++            .extend(quote! { Self::#variant => crate::mod_component::persistent(#slot), });
++        enum_to_ignore_swap.extend(quote! { Self::#variant => false, });
++    }
++
+     quote! {
+         use crate::data_component_impl::*;
+
+@@ -161,13 +179,34 @@ pub fn build() -> TokenStream {
+             pub fn try_from_name(name: &str) -> Option<Self> {
+                 match name {
+                     #name_to_enum
+-                    _ => None,
++                    _ => crate::mod_component::by_name(name),
++                }
++            }
++
++            /// The mod component slot `index`.
++            #[must_use]
++            pub const fn mod_slot(index: usize) -> Option<Self> {
++                if index < crate::mod_component::MOD_COMPONENT_SLOTS {
++                    Self::try_from_id(#first_mod + index as u8)
++                } else {
++                    None
++                }
++            }
++
++            /// The index of a mod component slot.
++            #[must_use]
++            pub const fn mod_index(self) -> Option<usize> {
++                let id = self as u8;
++                if id >= #first_mod && ((id - #first_mod) as usize) < crate::mod_component::MOD_COMPONENT_SLOTS {
++                    Some((id - #first_mod) as usize)
++                } else {
++                    None
+                 }
+             }
+
+             #[must_use]
+             #[allow(clippy::too_many_lines)]
+-            pub const fn to_name(self) -> &'static str {
++            pub fn to_name(self) -> &'static str {
+                 match self {
+                     #enum_to_name
+                 }
+@@ -175,7 +214,7 @@ pub fn build() -> TokenStream {
+
+             #[must_use]
+             #[allow(clippy::too_many_lines)]
+-            pub const fn is_persistent(self) -> bool {
++            pub fn is_persistent(self) -> bool {
+                 match self {
+                     #enum_to_persistent
+                 }
+@@ -183,6 +222,6 @@ pub fn build() -> TokenStream {
+
+             #[must_use]
+             #[inline]
+-            pub const fn is_transient(self) -> bool {
++            pub fn is_transient(self) -> bool {
+                 !self.is_persistent()
+             }

@@ -539,11 +539,54 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                 {
                     continue;
                 }
+                // The erased type of the interface's method: what the server passes and gets.
+                let instantiated = match entry.arguments.first() {
+                    Some(BootstrapArgument::MethodType(descriptor)) => Some(descriptor.to_string()),
+                    _ => None,
+                };
                 let [_, BootstrapArgument::MethodHandle(target), _] =
                     entry.arguments.as_mut_slice()
                 else {
                     continue;
                 };
+                // A reference to a static method of the JAR that takes or returns a primitive
+                // the interface boxes, as `Codec.validate(Foo::check)` with `check(double)`: a
+                // bridge of the interface's type unboxes and boxes, so the server can run it.
+                if target.kind == ReferenceKind::InvokeStatic
+                    && defined.contains(&*target.class_name)
+                    && !bridged(&target.class_name)
+                    && let Some(instantiated) = instantiated
+                    && let Some(bridge) = boxing_bridge(
+                        &target.class_name,
+                        &target.member_ref.name,
+                        &target.member_ref.descriptor,
+                        &instantiated,
+                    )
+                {
+                    let bridge_name = format!("lambda$host${index}");
+                    bridges.push(MethodInfo {
+                        access_flags: MethodAccessFlags::PRIVATE
+                            | MethodAccessFlags::STATIC
+                            | MethodAccessFlags::SYNTHETIC,
+                        name: Cow::Owned(bridge_name.clone()),
+                        descriptor: bridge.0,
+                        attributes: vec![code_attribute(bridge.1, bridge.2)],
+                    });
+                    target.class_name = Cow::Owned(owner.clone());
+                    target.member_kind = if class
+                        .access_flags
+                        .contains(cafebabe::ClassAccessFlags::INTERFACE)
+                    {
+                        MemberKind::InterfaceMethod
+                    } else {
+                        MemberKind::Method
+                    };
+                    target.member_ref = NameAndType {
+                        name: Cow::Owned(bridge_name),
+                        descriptor: Cow::Owned(instantiated),
+                    };
+                    continue;
+                }
                 // A constructor reference has no static target the server could run, as
                 // `Configuration::new` passed to a builder: it gets a bridge too.
                 if !bridged(&target.class_name) && target.kind != ReferenceKind::NewInvokeSpecial {
@@ -620,6 +663,92 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
         }
         class.methods.extend(bridges);
     }
+}
+
+/// The box of a primitive: its class, the method that unboxes it and its descriptor letter.
+fn box_of(field: &FieldType<'_>) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match field {
+        FieldType::Boolean => ("java/lang/Boolean", "booleanValue", "Z"),
+        FieldType::Byte => ("java/lang/Byte", "byteValue", "B"),
+        FieldType::Char => ("java/lang/Character", "charValue", "C"),
+        FieldType::Short => ("java/lang/Short", "shortValue", "S"),
+        FieldType::Integer => ("java/lang/Integer", "intValue", "I"),
+        FieldType::Long => ("java/lang/Long", "longValue", "J"),
+        FieldType::Float => ("java/lang/Float", "floatValue", "F"),
+        FieldType::Double => ("java/lang/Double", "doubleValue", "D"),
+        FieldType::Object(_) => return None,
+    })
+}
+
+/// A static bridge of type `instantiated` to `class.name(descriptor)`, unboxing the arguments
+/// and boxing the result where the interface boxes what the method takes as a primitive; `None`
+/// when the two types need no conversion.
+fn boxing_bridge<'a>(
+    class: &str,
+    name: &str,
+    descriptor: &str,
+    instantiated: &str,
+) -> Option<(
+    cafebabe::descriptors::MethodDescriptor<'static>,
+    Vec<Opcode<'a>>,
+    u16,
+)> {
+    let target = method_descriptor(descriptor)?;
+    let bridge = method_descriptor(instantiated)?;
+    if target.parameters.len() != bridge.parameters.len() {
+        return None;
+    }
+    let primitive = |field: &cafebabe::descriptors::FieldDescriptor<'_>| {
+        field.dimensions == 0 && !matches!(field.field_type, FieldType::Object(_))
+    };
+    let returns_primitive = |result: &ReturnDescriptor<'_>| match result {
+        ReturnDescriptor::Return(field) => primitive(field),
+        ReturnDescriptor::Void => false,
+    };
+    let differs = target
+        .parameters
+        .iter()
+        .zip(&bridge.parameters)
+        .any(|(t, b)| primitive(t) != primitive(b))
+        || returns_primitive(&target.return_type) != returns_primitive(&bridge.return_type);
+    if !differs {
+        return None;
+    }
+    let mut ops = Vec::new();
+    let mut slot = 0_u16;
+    for (t, b) in target.parameters.iter().zip(&bridge.parameters) {
+        ops.push(load(&b.field_type, b.dimensions, slot));
+        slot += if primitive(b) && matches!(b.field_type, FieldType::Long | FieldType::Double) {
+            2
+        } else {
+            1
+        };
+        if primitive(t) && !primitive(b) {
+            let (owner, unbox, letter) = box_of(&t.field_type)?;
+            ops.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(
+                owner.to_owned(),
+            ))));
+            ops.push(Opcode::Invokevirtual(member_ref(
+                owner,
+                unbox,
+                &format!("(){letter}"),
+            )));
+        }
+    }
+    ops.push(Opcode::Invokestatic(member_ref(class, name, descriptor)));
+    if let ReturnDescriptor::Return(field) = &target.return_type
+        && primitive(field)
+        && !returns_primitive(&bridge.return_type)
+    {
+        let (owner, _, letter) = box_of(&field.field_type)?;
+        ops.push(Opcode::Invokestatic(member_ref(
+            owner,
+            "valueOf",
+            &format!("({letter})L{owner};"),
+        )));
+    }
+    ops.push(returning(&bridge.return_type));
+    Some((bridge, ops, slot))
 }
 
 /// An `@Inject` of a mixin whose target is a server class: the server runs its handler at

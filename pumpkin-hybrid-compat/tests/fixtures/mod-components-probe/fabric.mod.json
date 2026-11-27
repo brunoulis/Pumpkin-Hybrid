@@ -1,0 +1,2 @@
+{"schemaVersion": 1, "id": "componentprobe", "version": "1.0.0", "environment": "*",
+ "entrypoints": {"main": ["probe.components.ComponentProbe"]}, "depends": {"fabricloader": "*"}}

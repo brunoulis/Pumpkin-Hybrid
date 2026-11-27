@@ -63,6 +63,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
+mod components;
 mod end_city;
 mod forge_config;
 
@@ -193,6 +194,17 @@ enum Object {
     ConfigRegistry,
     ConfigType(&'static str),
     ModConfig,
+    /// A data component type a mod builds, by index, its codecs, `Unit.INSTANCE` and a
+    /// vanilla registry by name.
+    ComponentBuilder(usize),
+    ComponentType(usize),
+    Codec(components::Codec),
+    StreamCodec(components::Stream),
+    UnitValue,
+    BuiltInRegistry(&'static str),
+    /// A codec with the mod's validator, and the `DataResult` a validator returns.
+    ValidatedCodec(components::Codec, i64),
+    DataResult(bool),
 }
 
 /// What a Brigadier node takes: its literal, or an argument of these types.
@@ -298,6 +310,9 @@ fn lasting(object: &Object) -> bool {
             | Object::ConfigSpec(_)
             | Object::ConfigValue(..)
             | Object::ModConfig
+            | Object::ComponentBuilder(_)
+            | Object::ComponentType(_)
+            | Object::ValidatedCodec(..)
     )
 }
 
@@ -794,6 +809,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     let class = slot.class.rsplit('/').next().unwrap_or_default();
     let name = slot.name.as_str();
     if let Some(answer) = end_city::serve(class, name, this.clone(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = components::serve(class, name, this.clone(), arguments) {
         return answer;
     }
     if let Some(module) = MODULE.get()

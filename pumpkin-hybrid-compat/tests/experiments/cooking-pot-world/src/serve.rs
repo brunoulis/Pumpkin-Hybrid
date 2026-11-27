@@ -430,7 +430,9 @@ pub async fn run(
         super::clumps::install(&jar, cache)?;
     }
     install_fabric_component_ids(has_generator, has_cooking_pot)?;
-    if has_generator || has_cooking_pot || extensions.dimensions.has_mining {
+    // A code mod's component types, which its initializers registered, are synced too.
+    let mod_components = !pumpkin_data::mod_component::registered().is_empty();
+    if has_generator || has_cooking_pot || extensions.dimensions.has_mining || mod_components {
         let payload = registry_payload()?;
         println!(
             "Fabric registry payload from Pumpkin ({} bytes)",
@@ -581,6 +583,7 @@ fn registry_payload() -> Result<Vec<u8>> {
     ];
     let component_ids: Vec<_> = (0..=DataComponent::CookingPotContainer.to_id())
         .filter_map(DataComponent::try_from_id)
+        .chain(pumpkin_data::mod_component::registered())
         .filter_map(|component| Some((component.to_name(), component_wire_id(component)?.into())))
         .collect();
     registries.push(Registry {

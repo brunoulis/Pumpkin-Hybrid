@@ -622,6 +622,30 @@ XP Tome y Large Ore Deposits declaran sus opciones con el `ModConfigSpec` de Neo
 
 Los 33 archivos resultantes coinciden byte a byte: el TOML, las copias de seguridad y los valores leídos. Queda fuera la recarga cuando el archivo cambia con el servidor en marcha, que Forge Config API Port vigila con un `FileWatcher`, y los tipos `COMMON`, `CLIENT` y `SERVER`.
 
+### Componentes de datos de mods
+
+XP Tome define seis tipos de componente para su tomo: la experiencia guardada, el máximo, el porcentaje que devuelve y tres marcas. Cada uno lleva su códec (`ExtraCodecs.NON_NEGATIVE_INT`, `POSITIVE_INT`, `Codec.DOUBLE` con su validador y `Unit.CODEC`) y su códec de red (`VAR_INT`, `DOUBLE`, `StreamCodec.unit`). En Pumpkin, `DataComponent` es una enumeración que genera codegen, y los componentes de Tech Reborn y Farmer's Delight están escritos en ella. Para los que un mod define al arrancar:
+
+- **El motor.** El parche `fabric-server-mixin-hooks.patch` añade 16 variantes `Mod0..Mod15` después de los componentes del perfil, en codegen y en el archivo generado. `pumpkin_data::mod_component` les asigna en tiempo de ejecución el nombre, la persistencia y el códec:
+  - un `int` con su cota inferior, un `double` o `Unit`;
+  - `to_name`, `try_from_name` y `is_persistent` los consultan;
+  - el NBT es el de vanilla: `Int`, `Double` o un compuesto vacío, y acepta cualquier etiqueta numérica como `NbtOps`;
+  - el hash es el de `HashOps`.
+
+  En la red, un `int` va como `VarInt`, un `double` en 8 bytes y `Unit` sin nada. Sus identificadores de red van después de los del perfil, en el orden de registro, y la sincronización de registros de Fabric los envía.
+- **Al leer un objeto guardado.** Un componente que no se puede decodificar, o de un tipo desconocido, se descarta con un aviso y el objeto conserva el resto, como con el resultado parcial de DataFixerUpper. Antes, Pumpkin perdía el objeto entero, también con componentes vanilla.
+- **El host.** `server_mixins/components.rs` da `DataComponentType.builder()` con esos códecs y `Registry.register` en `BuiltInRegistries.DATA_COMPONENT_TYPE`. El validador del mod (`Codec.validate`) se ejecuta en cada valor que se decodifica, de una llamada al módulo en una llamada.
+- **El frontend.** Una referencia a un método estático del JAR cuyos tipos primitivos difieren de los de la interfaz, como `validate(double)` pasado a un `Function<Double, DataResult>`, pasa a un puente con el tipo borrado de la interfaz. El puente desenvuelve los argumentos y envuelve el resultado, para que el servidor pueda ejecutarlo.
+
+`benchmarks/mod_components.py` compara Fabric 26.3 y Pumpkin, por el perfil, con `tests/fixtures/mod-components-probe`, los seis tipos de XP Tome definidos como en XP Tome. Invoca libros:
+- con los seis componentes;
+- con `stored_xp` negativo;
+- con texto en `max_xp`;
+- con `retrieval_percentage` fuera del rango de su validador;
+- con un componente desconocido.
+
+Lee lo guardado, reinicia y lo vuelve a leer. Coinciden los 15 valores en frío y con caché. Un test del protocolo comprueba el códec de red y los identificadores. La red con un cliente queda para la acción del tomo.
+
 ## Rutinas de Math de HotSpot
 
 En x86_64, HotSpot sustituye `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10`, `pow`, `cbrt` y `tanh` por rutinas propias, derivadas de la libm de Intel, que no redondean igual que fdlibm. El intérprete usa las mismas rutinas que el JIT. `benchmarks/general_aot/hotspot/translate.py` traduce instrucción a instrucción los `stubGenerator_x86_64_*.cpp` de `jdk-25.0.5+8` (openjdk/jdk25u, GPLv2) a ensamblador de GNU en `src/aot/general_libm.S`, con sus tablas. El archivo generado conserva el aviso de licencia y se enlaza con cada módulo en x86_64. En otras arquitecturas esas funciones siguen fuera. Se supone SSE3: con o sin él, `movddup` y su alternativa dan los mismos bits. `Bits.java` y `bits.c` comparan las nueve funciones con `Math` en 100 031 valores: valores especiales, rangos, magnitudes de 10⁻³²⁰ a 10³⁰⁸ y patrones de bits aleatorios, con pares para `pow`. No hubo ninguna diferencia, ni con el JIT ni con `-Xint`. `Transcendental.java` las prueba a través del compilador. Con ellas y la barrera de escritura, en Minecraft se compilan 471 métodos y coinciden los 419 que la JVM ejecuta, en 19 650 casos. En Chunky se compilan 10, CommandWhitelist mantiene 21 y LuckPerms 12, todos idénticos a la JVM.

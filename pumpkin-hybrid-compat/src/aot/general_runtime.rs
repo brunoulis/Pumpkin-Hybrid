@@ -38,8 +38,9 @@ struct Runtime {
     /// `java.lang.Integer`'s class id and the module's cached boxes, from -128.
     integer_id: i64,
     integer_cache: usize,
-    /// `java.util.ArrayList`'s class id, 0 when the module has none.
+    /// `java.util.ArrayList`'s and `java.lang.Double`'s class ids, 0 when the module has none.
     list_id: i64,
+    double_id: i64,
     /// The module's count of `<clinit>`s running, or null for a module without one.
     initializing: usize,
 }
@@ -127,9 +128,10 @@ impl GeneralModule {
                     })
                     .unwrap_or(0)
             };
-            let (integer_id, list_id) = (
+            let (integer_id, list_id, double_id) = (
                 class_id("java/lang/Integer"),
                 class_id("java/util/ArrayList"),
+                class_id("java/lang/Double"),
             );
             // SAFETY: the module exports its boxes' data under this name when it uses them.
             let integer_cache = unsafe {
@@ -147,6 +149,7 @@ impl GeneralModule {
                     integer_id,
                     integer_cache,
                     list_id,
+                    double_id,
                     // SAFETY: the module exports the counter's eight bytes under this name.
                     initializing: unsafe {
                         library
@@ -346,6 +349,13 @@ fn arena_allocate(bytes: i64) -> Option<i64> {
         std::ptr::write_bytes(next as *mut u8, 0, size as usize);
         Some(next)
     }
+}
+
+/// A `Double` box for the module, alive until the outer call ends; `None` for a module with no
+/// `Double` class.
+pub fn double(value: f64) -> Option<i64> {
+    let runtime = RUNTIME.get()?;
+    (runtime.double_id != 0).then(|| built(vec![runtime.double_id as u64, value.to_bits()]))
 }
 
 /// An empty `java.util.ArrayList` in the call's arena, which the module's code fills:
