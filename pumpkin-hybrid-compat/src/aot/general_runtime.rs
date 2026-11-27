@@ -40,6 +40,8 @@ struct Runtime {
     integer_cache: usize,
     /// `java.util.ArrayList`'s class id, 0 when the module has none.
     list_id: i64,
+    /// The module's count of `<clinit>`s running, or null for a module without one.
+    initializing: usize,
 }
 
 thread_local! {
@@ -145,6 +147,12 @@ impl GeneralModule {
                     integer_id,
                     integer_cache,
                     list_id,
+                    // SAFETY: the module exports the counter's eight bytes under this name.
+                    initializing: unsafe {
+                        library
+                            .get::<*const u8>(b"pumpkin_aot_initializing")
+                            .map_or(0, |symbol| *symbol as usize)
+                    },
                 })
                 .map_err(|_| "ya hay un módulo general con clases del servidor")?;
         }
@@ -317,11 +325,40 @@ pub fn object_array(elements: &[i64]) -> i64 {
     built(words)
 }
 
-/// An empty `java.util.ArrayList` for the module, which the module's code fills, alive until
-/// the outer call ends: `[id, Object[], size, modCount]`, with no array until the first `add`.
+/// Zeroed `bytes` from the arena of the current call, where the module's own objects go, so
+/// that its code may store into what the server makes there; `None` outside a call or when
+/// the arena is full.
+fn arena_allocate(bytes: i64) -> Option<i64> {
+    let header = ARENA.with(Cell::get);
+    if header.is_null() {
+        return None;
+    }
+    let size = (bytes + 7) & !7;
+    // SAFETY: the header is the current call's, `[next, end, thrown]`; the permanent arena's
+    // is module data that may be unaligned. The words between `next` and `end` are free.
+    unsafe {
+        let header = header.cast::<i64>();
+        let (next, end) = (header.read_unaligned(), header.add(1).read_unaligned());
+        if next + size > end {
+            return None;
+        }
+        header.write_unaligned(next + size);
+        std::ptr::write_bytes(next as *mut u8, 0, size as usize);
+        Some(next)
+    }
+}
+
+/// An empty `java.util.ArrayList` in the call's arena, which the module's code fills:
+/// `[id, Object[], size, modCount]`, with no array until the first `add`.
 pub fn array_list() -> Option<i64> {
     let runtime = RUNTIME.get()?;
-    (runtime.list_id != 0).then(|| built(vec![runtime.list_id as u64, 0, 0, 0]))
+    if runtime.list_id == 0 {
+        return None;
+    }
+    let list = arena_allocate(32)?;
+    // SAFETY: four words of the arena, just taken.
+    unsafe { *(list as *mut i64) = runtime.list_id };
+    Some(list)
 }
 
 /// The elements of one of the module's `ArrayList`s, `None` for anything else.
@@ -342,13 +379,17 @@ pub fn read_list(word: i64) -> Option<Vec<i64>> {
 }
 
 /// Appends `element` to one of the module's `ArrayList`s, as its `add`: a new array with room
-/// for it, alive until the outer call ends, and one more modification.
+/// for it in the call's arena, and one more modification.
 pub fn list_push(word: i64, element: i64) -> Option<()> {
     let mut elements = read_list(word)?;
     elements.push(element);
-    let array = object_array(&elements);
-    // SAFETY: `read_list` checked that `word` is a list.
+    let array = arena_allocate(8 + 8 * elements.len() as i64)?;
+    // SAFETY: `read_list` checked that `word` is a list, and the array has room for the
+    // elements after its header: the length and the tag of an array of references.
     unsafe {
+        *(array as *mut i32) = elements.len() as i32;
+        *((array + 4) as *mut i32) = super::general::reference_tag();
+        std::ptr::copy_nonoverlapping(elements.as_ptr(), (array + 8) as *mut i64, elements.len());
         *((word + 8) as *mut i64) = array;
         *((word + 16) as *mut i64) = elements.len() as i64;
         *((word + 24) as *mut i64) += 1;
@@ -361,7 +402,7 @@ pub fn list_push(word: i64, element: i64) -> Option<()> {
 fn built(words: Vec<u64>) -> i64 {
     let boxed = words.into_boxed_slice();
     let pointer = boxed.as_ptr() as i64;
-    if PERMANENT.with(Cell::get) {
+    if in_permanent() {
         Box::leak(boxed);
     } else {
         BUILT.with(|built| built.borrow_mut().push(boxed));
@@ -369,10 +410,15 @@ fn built(words: Vec<u64>) -> i64 {
     pointer
 }
 
-/// Whether the calls on this thread run in a module's permanent arena, whose objects may keep
-/// what the server hands them for good.
+/// Whether the calls on this thread run in a module's permanent arena, or one of its `<clinit>`s,
+/// whose objects may keep what the server hands them for good.
 pub fn in_permanent() -> bool {
     PERMANENT.with(Cell::get)
+        || RUNTIME.get().is_some_and(|runtime| {
+            // SAFETY: the counter is the module's, eight bytes that may be unaligned.
+            runtime.initializing != 0
+                && unsafe { (runtime.initializing as *const i64).read_unaligned() } > 0
+        })
 }
 
 /// The status of a call that threw an object.

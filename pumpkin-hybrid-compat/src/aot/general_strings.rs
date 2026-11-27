@@ -35,7 +35,7 @@ pub(super) enum StringCall {
 }
 
 /// The runtime's string methods: name, descriptor, arguments and result, in operation order.
-const RUNTIME: [(&str, &str, &[Kind], Kind); 28] = [
+const RUNTIME: [(&str, &str, &[Kind], Kind); 31] = [
     (
         "startsWith",
         "(Ljava/lang/String;)Z",
@@ -126,7 +126,7 @@ const RUNTIME: [(&str, &str, &[Kind], Kind); 28] = [
         &[Kind::Ref],
         Kind::Ref,
     ),
-    // Only a regex of one literal unit; any other reports `UNSUPPORTED`.
+    // Only a literal regex (no metacharacter but escaped ones); any other reports `UNSUPPORTED`.
     (
         "split",
         "(Ljava/lang/String;)[Ljava/lang/String;",
@@ -142,6 +142,15 @@ const RUNTIME: [(&str, &str, &[Kind], Kind); 28] = [
         &[Kind::Ref],
         Kind::Ref,
     ),
+    ("parseInt", "(Ljava/lang/String;)I", &[], Kind::Int),
+    ("parseDouble", "(Ljava/lang/String;)D", &[], Kind::Double),
+    // As `split(String)`, with the JDK's limit.
+    (
+        "split",
+        "(Ljava/lang/String;I)[Ljava/lang/String;",
+        &[Kind::Ref, Kind::Int],
+        Kind::Ref,
+    ),
 ];
 
 /// `Boolean.parseBoolean` and `String.format`, run as the runtime's string operations with
@@ -155,7 +164,10 @@ pub(super) fn static_runtime(member: &MemberRef<'_>) -> Option<(u8, bool)> {
             .position(|entry| entry.0 == name && entry.1 == descriptor)
     };
     match (member.class_name.as_ref(), name) {
-        ("java/lang/Boolean", "parseBoolean") => Some((at(name)? as u8, true)),
+        ("java/lang/Boolean", "parseBoolean") | ("java/lang/Integer", "parseInt") => {
+            Some((at(name)? as u8, true))
+        }
+        ("java/lang/Double", "parseDouble") => Some((at(name)? as u8, false)),
         (STRING, "format") => Some((at(name)? as u8, false)),
         _ => None,
     }
@@ -835,10 +847,10 @@ impl Emitter<'_> {
         let call = b.ins().call(routine, &words);
         let word = b.inst_results(call)[0];
         super::propagate(b, status, result);
-        stack.push(if returned == Kind::Int {
-            b.ins().ireduce(types::I32, word)
-        } else {
-            word
+        stack.push(match returned {
+            Kind::Int => b.ins().ireduce(types::I32, word),
+            Kind::Double => b.ins().bitcast(types::F64, MemFlagsData::new(), word),
+            _ => word,
         });
         Ok(())
     }
@@ -1036,6 +1048,7 @@ pub(super) enum BuilderCall {
     AppendDouble,
     ToString,
     Length,
+    IsEmpty,
     CharAt,
 }
 
@@ -1052,7 +1065,7 @@ impl BuilderCall {
             Self::AppendDouble => (&[Kind::Double], Kind::Ref),
             Self::AppendLong => (&[Kind::Long], Kind::Ref),
             Self::ToString => (&[], Kind::Ref),
-            Self::Length => (&[], Kind::Int),
+            Self::Length | Self::IsEmpty => (&[], Kind::Int),
             Self::CharAt => (&[Kind::Int], Kind::Int),
         }
     }
@@ -1079,6 +1092,7 @@ pub(super) fn builder_call(member: &MemberRef<'_>, special: bool) -> Option<Buil
         ("append", "(D)Ljava/lang/StringBuilder;") => BuilderCall::AppendDouble,
         ("toString", "()Ljava/lang/String;") => BuilderCall::ToString,
         ("length", "()I") => BuilderCall::Length,
+        ("isEmpty", "()Z") => BuilderCall::IsEmpty,
         ("charAt", "(I)C") => BuilderCall::CharAt,
         _ => return None,
     };
@@ -1353,6 +1367,11 @@ impl Emitter<'_> {
             BuilderCall::Length => {
                 let count = b.ins().load(types::I64, flags(), this, BUILDER_COUNT);
                 stack.push(b.ins().ireduce(types::I32, count));
+            }
+            BuilderCall::IsEmpty => {
+                let count = b.ins().load(types::I64, flags(), this, BUILDER_COUNT);
+                let empty = b.ins().icmp_imm_s(IntCC::Equal, count, 0);
+                stack.push(b.ins().uextend(types::I32, empty));
             }
             BuilderCall::CharAt => {
                 let index = argument.ok_or("índice")?;

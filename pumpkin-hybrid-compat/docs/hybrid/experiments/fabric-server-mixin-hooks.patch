@@ -86,6 +86,58 @@ diff --git a/crates/pumpkin-core/src/block/blocks/redstone/redstone_wire.rs b/cr
 
      let mut wire = RedstoneWireProperties::from_state_id(state.id);
      let target_strength = calculate_target_strength(world, pos);
+diff --git a/crates/pumpkin-core/src/block/entities/jigsaw_block.rs b/crates/pumpkin-core/src/block/entities/jigsaw_block.rs
+--- a/crates/pumpkin-core/src/block/entities/jigsaw_block.rs
++++ b/crates/pumpkin-core/src/block/entities/jigsaw_block.rs
+@@ -101,6 +101,7 @@ impl JigsawBlockEntity {
+                 sea_level: 63,
+                 min_y: world.dimension.min_y,
+                 height: world.dimension.height as u16,
++                level_max_y: world.dimension.min_y + world.dimension.height - 1,
+                 height_sampler: None,
+                 structure_key: None,
+             };
+diff --git a/crates/pumpkin-core/src/command/commands/place.rs b/crates/pumpkin-core/src/command/commands/place.rs
+--- a/crates/pumpkin-core/src/command/commands/place.rs
++++ b/crates/pumpkin-core/src/command/commands/place.rs
+@@ -247,6 +247,7 @@ impl CommandExecutor for PlaceJigsawExecutor {
+                     .shape
+                     .height
+                     .min(world_gen.dimension().height as u16),
++                level_max_y: world_gen.dimension().min_y + world_gen.dimension().height - 1,
+                 height_sampler: None,
+                 structure_key: None,
+             };
+@@ -358,6 +359,7 @@ impl CommandExecutor for PlaceStructureExecutor {
+                             .shape
+                             .height
+                             .min(world_gen.dimension().height as u16),
++                        level_max_y: world_gen.dimension().min_y + world_gen.dimension().height - 1,
+                         height_sampler: None,
+                         structure_key: Some(key),
+                     },
+@@ -413,6 +415,7 @@ impl CommandExecutor for PlaceStructureExecutor {
+                             .shape
+                             .height
+                             .min(world_gen.dimension().height as u16),
++                        level_max_y: world_gen.dimension().min_y + world_gen.dimension().height - 1,
+                         height_sampler: None,
+                         structure_key: Some(key),
+                     },
+@@ -659,7 +662,12 @@ impl CommandExecutor for PlaceFeatureExecutor {
+
+         placer.finalize();
+         for tick in chunk.fluid_ticks {
+-            context.world().schedule_fluid_tick(tick.value, tick.position, tick.delay, tick.priority);
++            context.world().schedule_fluid_tick(
++                tick.value,
++                tick.position,
++                tick.delay,
++                tick.priority,
++            );
+         }
+         context
+             .world()
 diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
 --- a/crates/pumpkin-core/src/server/mod.rs
 +++ b/crates/pumpkin-core/src/server/mod.rs
@@ -180,6 +232,50 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
      /// `set_block_state`, but only when `condition` accepts the current state. The check and
      /// the write are atomic, so a block another task placed in between is never overwritten.
      /// Returns the replaced state, or `None` when nothing was written.
+diff --git a/crates/pumpkin-world/src/generation/generator/flat.rs b/crates/pumpkin-world/src/generation/generator/flat.rs
+--- a/crates/pumpkin-world/src/generation/generator/flat.rs
++++ b/crates/pumpkin-world/src/generation/generator/flat.rs
+@@ -172,6 +172,7 @@ impl FlatGenerator {
+             sea_level: FLAT_SEA_LEVEL,
+             min_y: self.dimension.min_y.max(0),
+             height: (self.dimension.height as u16).min(FLAT_GENERATION_DEPTH),
++            level_max_y: self.dimension.min_y + self.dimension.height - 1,
+             height_sampler: Some(&mut sampler),
+             structure_key: Some(key),
+         };
+diff --git a/crates/pumpkin-world/src/generation/generator/structure_finder.rs b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+--- a/crates/pumpkin-world/src/generation/generator/structure_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/structure_finder.rs
+@@ -363,6 +363,7 @@ fn locate_in_chunk(
+                     sea_level: settings.sea_level,
+                     min_y: (settings.shape.min_y as i32).max(generator.dimension.min_y),
+                     height: settings.shape.height.min(generator.dimension.height as u16),
++                    level_max_y: generator.dimension.min_y + generator.dimension.height - 1,
+                     height_sampler: Some(&mut height_sampler),
+                     structure_key: Some(key),
+                 };
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -2016,6 +2016,7 @@ fn noise_structure_start(
+             sea_level: generator.settings.sea_level,
+             min_y,
+             height,
++            level_max_y: generator.dimension.min_y + generator.dimension.height - 1,
+             height_sampler: Some(sampler),
+             structure_key: Some(key),
+         };
+diff --git a/crates/pumpkin-world/src/generation/structure/mod.rs b/crates/pumpkin-world/src/generation/structure/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/mod.rs
+@@ -205,6 +205,7 @@ pub fn try_generate_structure(
+         sea_level,
+         min_y: (chunk.generation_bottom_y() as i32).max(chunk.bottom_y() as i32),
+         height: chunk.generation_height().min(chunk.height()),
++        level_max_y: i32::from(chunk.bottom_y()) + i32::from(chunk.height()) - 1,
+         height_sampler,
+         structure_key: Some(*key),
+     };
 diff --git a/crates/pumpkin-world/src/generation/structure/structures/end_city/layout.rs b/crates/pumpkin-world/src/generation/structure/structures/end_city/layout.rs
 --- a/crates/pumpkin-world/src/generation/structure/structures/end_city/layout.rs
 +++ b/crates/pumpkin-world/src/generation/structure/structures/end_city/layout.rs
@@ -229,7 +325,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/end_city/m
 
  use pumpkin_data::{BlockDirection, Mirror, Rotation, item::Item, item_stack::ItemStack};
  use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-@@ -26,6 +26,45 @@ use self::layout::{EndCityLayout, PieceDescriptor};
+@@ -26,6 +26,52 @@ use self::layout::{EndCityLayout, PieceDescriptor};
 
  const LOOT_TABLE: &str = "minecraft:chests/end_city_treasure";
 
@@ -272,10 +368,17 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/end_city/m
 +    )
 +}
 +
++/// The box an `EndCityPiece` of `template` covers at `position` with `rotation`, as vanilla's
++/// `TemplateStructurePiece` makes it; `None` for a template the server does not have.
++#[must_use]
++pub fn piece_box(template: &str, position: Vector3<i32>, rotation: Rotation) -> Option<BlockBox> {
++    Some(PieceDescriptor::new(template, position, rotation, false)?.bounding_box)
++}
++
  pub struct EndCityGenerator;
 
  impl StructureGenerator for EndCityGenerator {
-@@ -57,8 +96,27 @@ impl StructureGenerator for EndCityGenerator {
+@@ -57,8 +103,26 @@ impl StructureGenerator for EndCityGenerator {
              return None;
          }
 
@@ -283,8 +386,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/end_city/m
 -            EndCityLayout::create(Vector3::new(x, y, z), rotation, &mut context.random)?;
 +        let origin = Vector3::new(x, y, z);
 +        let descriptors = if let Some(hook) = END_CITY_LAYOUT.get() {
-+            let max_y = context.min_y + i32::from(context.height) - 1;
-+            hook(origin, rotation, &mut context.random, max_y)?
++            hook(origin, rotation, &mut context.random, context.level_max_y)?
 +                .into_iter()
 +                .map(|piece| {
 +                    PieceDescriptor::new(
@@ -305,3 +407,92 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/end_city/m
          let mut collector = StructurePiecesCollector::default();
          for descriptor in descriptors {
              collector.add_piece(Box::new(EndCityTemplatePiece::new(descriptor)));
+@@ -341,6 +405,7 @@ mod tests {
+                 sea_level: 63,
+                 min_y: 0,
+                 height: 128,
++                level_max_y: 255,
+                 height_sampler: Some(&mut sampler),
+                 structure_key: None,
+             })
+@@ -375,6 +440,7 @@ mod tests {
+                     sea_level: 63,
+                     min_y: 0,
+                     height: 128,
++                    level_max_y: 255,
+                     height_sampler: Some(&mut sampler),
+                     structure_key: None,
+                 })
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -1245,6 +1245,7 @@ mod tests {
+             sea_level: 63,
+             min_y: -64,
+             height: 384,
++            level_max_y: 319,
+             height_sampler: None,
+             structure_key: Some(pumpkin_data::structures::StructureKeys::AncientCity),
+         };
+@@ -1357,6 +1358,7 @@ mod tests {
+             sea_level: 63,
+             min_y: -64,
+             height: 384,
++            level_max_y: 319,
+             height_sampler: Some(&mut height_sampler),
+             structure_key: Some(pumpkin_data::structures::StructureKeys::PillagerOutpost),
+         };
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/mansion/mod.rs b/crates/pumpkin-world/src/generation/structure/structures/mansion/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/mansion/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/mansion/mod.rs
+@@ -641,6 +641,7 @@ mod tests {
+                 sea_level: 63,
+                 min_y: -64,
+                 height: 384,
++                level_max_y: 319,
+                 height_sampler: Some(&mut sampler),
+                 structure_key: None,
+             })
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/mod.rs b/crates/pumpkin-world/src/generation/structure/structures/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/mod.rs
+@@ -895,6 +895,9 @@ pub struct StructureGeneratorContext<'a> {
+     pub sea_level: i32,
+     pub min_y: i32,
+     pub height: u16,
++    /// The level's highest block, as vanilla's `heightAccessor().getMaxY()`: the dimension's,
++    /// which `min_y` and `height` narrow to the noise's range.
++    pub level_max_y: i32,
+     pub height_sampler: Option<&'a mut dyn HeightSampler>,
+     pub structure_key: Option<pumpkin_data::structures::StructureKeys>,
+ }
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/nether_fossil.rs b/crates/pumpkin-world/src/generation/structure/structures/nether_fossil.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/nether_fossil.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/nether_fossil.rs
+@@ -338,6 +338,7 @@ mod tests {
+                 sea_level: 32,
+                 min_y: 0,
+                 height: 128,
++                level_max_y: 255,
+                 height_sampler: Some(&mut sampler),
+                 structure_key: Some(pumpkin_data::structures::StructureKeys::NetherFossil),
+             };
+@@ -367,6 +368,7 @@ mod tests {
+             sea_level: 32,
+             min_y: 0,
+             height: 128,
++            level_max_y: 255,
+             height_sampler: Some(&mut sampler),
+             structure_key: Some(pumpkin_data::structures::StructureKeys::NetherFossil),
+         };
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
+@@ -554,6 +554,7 @@ mod tests {
+             sea_level: 63,
+             min_y: -64,
+             height: 384,
++            level_max_y: 319,
+             height_sampler: Some(&mut height_sampler),
+             structure_key: None,
+         };

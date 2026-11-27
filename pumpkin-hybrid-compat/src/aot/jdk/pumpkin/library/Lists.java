@@ -1,0 +1,113 @@
+/*
+ * Collection methods the frontend's lists and sets lack, as the JDK's: a call to `addAll`,
+ * `removeIf`, `sort`, `Collections.swap`, `Comparator.comparingDouble` or the copying
+ * `ArrayList` constructor becomes a call to the method here.
+ */
+package pumpkin.library;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Predicate;
+import java.util.function.ToDoubleFunction;
+
+public final class Lists {
+    private Lists() {}
+
+    /** `new ArrayList<>(c)`: the elements in `c`'s order. */
+    public static void init(ArrayList<Object> list, Collection<?> c) {
+        for (Object e : c) {
+            list.add(e);
+        }
+    }
+
+    /** `addAll`: each element of a copy of `other`, so a collection may add itself. */
+    public static boolean addAll(Collection<Object> c, Collection<?> other) {
+        ArrayList<Object> copy = new ArrayList<>();
+        for (Object e : other) {
+            copy.add(e);
+        }
+        boolean modified = false;
+        for (int i = 0; i < copy.size(); i++) {
+            if (c.add(copy.get(i))) {
+                modified = true;
+            }
+        }
+        return modified;
+    }
+
+    /** `ArrayList.removeIf`: the filter sees every element in order, then the rest stay. */
+    public static boolean removeIf(List<Object> list, Predicate<Object> filter) {
+        Objects.requireNonNull(filter);
+        int size = list.size();
+        boolean[] removed = new boolean[size];
+        boolean any = false;
+        for (int i = 0; i < size; i++) {
+            if (filter.test(list.get(i))) {
+                removed[i] = true;
+                any = true;
+            }
+        }
+        if (any) {
+            ArrayList<Object> kept = new ArrayList<>();
+            for (int i = 0; i < size; i++) {
+                if (!removed[i]) {
+                    kept.add(list.get(i));
+                }
+            }
+            list.clear();
+            for (int i = 0; i < kept.size(); i++) {
+                list.add(kept.get(i));
+            }
+        }
+        return any;
+    }
+
+    /** `List.sort`: stable, as the JDK's merge sort, so equal elements keep their order. */
+    public static void sort(List<Object> list, Comparator<Object> comparator) {
+        // shortcut: no natural order; add `Comparable` when a mod sorts with a null comparator.
+        if (comparator == null) {
+            throw new UnsupportedOperationException();
+        }
+        int size = list.size();
+        Object[] a = new Object[size];
+        for (int i = 0; i < size; i++) {
+            a[i] = list.get(i);
+        }
+        Object[] work = new Object[size];
+        for (int width = 1; width < size; width *= 2) {
+            for (int from = 0; from < size - width; from += 2 * width) {
+                int middle = from + width, to = Math.min(from + 2 * width, size);
+                int i = from, j = middle, k = from;
+                while (i < middle && j < to) {
+                    work[k++] = comparator.compare(a[j], a[i]) < 0 ? a[j++] : a[i++];
+                }
+                while (i < middle) {
+                    work[k++] = a[i++];
+                }
+                while (j < to) {
+                    work[k++] = a[j++];
+                }
+                for (k = from; k < to; k++) {
+                    a[k] = work[k];
+                }
+            }
+        }
+        for (int i = 0; i < size; i++) {
+            list.set(i, a[i]);
+        }
+    }
+
+    /** `Collections.swap`. */
+    public static void swap(List<Object> list, int i, int j) {
+        list.set(i, list.set(j, list.get(i)));
+    }
+
+    /** `Comparator.comparingDouble`: by the keys, compared as `Double.compare`. */
+    public static Comparator<Object> comparingDouble(ToDoubleFunction<Object> key) {
+        Objects.requireNonNull(key);
+        return (a, b) -> Double.compare(key.applyAsDouble(a), key.applyAsDouble(b));
+    }
+}

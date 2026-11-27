@@ -41,20 +41,18 @@ use pumpkin_hybrid_compat::{
     aot::{
         general::{ServerInjection, server_injections, unhooked},
         general_runtime::{
-            GeneralModule, HostSlot, array_list, handle_of, integer, list_push, object_array,
-            read_integer, read_list, read_string, string, wrap,
+            GeneralModule, HostSlot, handle_of, integer, object_array, read_array, read_integer,
+            read_string, string, wrap,
         },
     },
 };
 use pumpkin_util::random::RandomGenerator;
 use pumpkin_util::{
-    math::{position::BlockPos, vector3::Vector3},
+    math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
     text::TextComponent,
 };
 use pumpkin_world::{
-    generation::structure::structures::end_city::{
-        END_CITY_LAYOUT, EndCityPieceSpec, vanilla_layout,
-    },
+    generation::structure::structures::end_city::END_CITY_LAYOUT,
     world::{BlockAccessor, BlockFlags},
 };
 use std::{
@@ -64,6 +62,8 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
+
+mod end_city;
 
 const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
 const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
@@ -167,14 +167,22 @@ enum Object {
     Future,
     /// An End city's layout, redirected: the structure, its template manager, the structure's
     /// random (valid while the layout runs), the generation context and its height accessor,
-    /// by the dimension's highest block, and a piece. The pieces go to a module list.
+    /// by the dimension's highest block, a piece with its settings, box and template, and
+    /// DataFixerUpper's `Pair`. The pieces go to a module list.
     EndCityStructure,
     TemplateManager,
     Rotation(Rotation),
     Random(*mut RandomGenerator),
     GenerationContext(i32),
     HeightAccessor(i32),
-    CityPiece(Rc<EndCityPieceSpec>),
+    CityPiece(Rc<RefCell<end_city::CityPiece>>),
+    PlaceSettings(Rotation),
+    Box(BlockBox),
+    Template,
+    Pair(i64, i64),
+    /// `System.out`, which prints to the server's output, and `StandardOpenOption.APPEND`.
+    StdOut,
+    Append,
 }
 
 /// What a Brigadier node takes: its literal, or an argument of these types.
@@ -274,6 +282,8 @@ fn lasting(object: &Object) -> bool {
             | Object::IntegerType(..)
             | Object::DimensionType
             | Object::WordType
+            | Object::Pair(..)
+            | Object::Box(_)
     )
 }
 
@@ -471,13 +481,25 @@ fn report(outcome: Result<(i32, i64)>, method: &Target) -> Option<i64> {
     match outcome {
         Ok((0, value)) => Some(value),
         Ok((status, _)) => {
-            tracing::warn!("{}.{} terminó con el estado {status}", method.0, method.1);
+            warn(&format!(
+                "{}.{} terminó con el estado {status}",
+                method.0, method.1
+            ));
             None
         }
         Err(error) => {
-            tracing::warn!("{}.{}: {error}", method.0, method.1);
+            warn(&format!("{}.{}: {error}", method.0, method.1));
             None
         }
+    }
+}
+
+/// A warning for the log, and with `PUMPKIN_AOT_TRACE` also for standard error, as the mod's
+/// initializers run before the log is up.
+fn warn(text: &str) {
+    tracing::warn!("{text}");
+    if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+        eprintln!("{text}");
     }
 }
 
@@ -617,7 +639,7 @@ pub(super) fn install(jar: &Path) -> Result<()> {
     if let Some(injection) = find(END_CITY, "generatePieces") {
         END_CITY_REDIRECT.set(injection).ok();
         END_CITY_LAYOUT
-            .set(Box::new(end_city_layout))
+            .set(Box::new(end_city::layout))
             .map_err(|_| "ya hay una disposición de ciudades del End")?;
     }
     if let Some(injection) = find(COMMANDS, "<init>") {
@@ -690,35 +712,27 @@ pub(super) fn install(jar: &Path) -> Result<()> {
     Ok(())
 }
 
-/// An End city's pieces as the mod's redirect of `startHouseTower` lays them out, on the
-/// generation thread; `None` places no city, as vanilla when the handler throws.
-fn end_city_layout(
-    origin: Vector3<i32>,
-    rotation: Rotation,
-    random: &mut RandomGenerator,
-    max_y: i32,
-) -> Option<Vec<EndCityPieceSpec>> {
-    let (module, injection) = (MODULE.get()?, END_CITY_REDIRECT.get()?);
-    together(|| {
-        let pieces = array_list()?;
-        let words = [
-            add(Object::EndCityStructure),
-            add(Object::TemplateManager),
-            add(Object::Pos(origin.x, origin.y, origin.z)),
-            rotation_word(rotation),
-            pieces,
-            add(Object::Random(std::ptr::from_mut(random))),
-            add(Object::GenerationContext(max_y)),
-        ];
-        run(module, injection, &words)?;
-        read_list(pieces)?
-            .into_iter()
-            .map(|word| match argument(word)? {
-                Object::CityPiece(piece) => Some((*piece).clone()),
-                _ => None,
-            })
-            .collect()
-    })
+/// The lines `Scanner.nextLine` returns: ended by `\r\n`, `\n`, `\r`, U+2028, U+2029 or
+/// U+0085, without their ends, and a last line only when something follows the last end.
+fn java_lines(text: &str) -> VecDeque<String> {
+    let mut lines = VecDeque::new();
+    let mut line = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' | '\n' | '\u{2028}' | '\u{2029}' | '\u{85}' => {
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                lines.push_back(std::mem::take(&mut line));
+            }
+            _ => line.push(c),
+        }
+    }
+    if !line.is_empty() {
+        lines.push_back(line);
+    }
+    lines
 }
 
 fn rotation_word(rotation: Rotation) -> i64 {
@@ -750,12 +764,10 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     if answer.is_none() {
         let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
         if !reported.contains(slot) {
-            tracing::warn!(
+            warn(&format!(
                 "Mixins del servidor: sin servir {}.{}{}",
-                slot.class,
-                slot.name,
-                slot.descriptor
-            );
+                slot.class, slot.name, slot.descriptor
+            ));
             reported.push(slot.clone());
         }
     }
@@ -767,6 +779,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     let this = get(receiver);
     let class = slot.class.rsplit('/').next().unwrap_or_default();
     let name = slot.name.as_str();
+    if let Some(answer) = end_city::serve(class, name, this.clone(), arguments) {
+        return answer;
+    }
     Some(match (class, name) {
         ("CallbackInfo" | "CallbackInfoReturnable", "cancel") => match this? {
             Object::Callback(cancelled) => {
@@ -853,7 +868,8 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             _ => return None,
         },
         (
-            "BufferedReader" | "BufferedWriter" | "FileReader" | "FileWriter" | "Reader" | "Writer",
+            "BufferedReader" | "BufferedWriter" | "FileReader" | "FileWriter" | "PrintWriter"
+            | "Reader" | "Writer",
             "close",
         ) => {
             if let Some(Object::Writer(writer)) = this {
@@ -862,6 +878,101 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             0
         }
+        ("PrintWriter", "<init>") => match argument(arguments[0])? {
+            Object::Path(path) => {
+                std::fs::write(&path, "").ok()?;
+                add(Object::Writer(Rc::new(RefCell::new((path, String::new())))))
+            }
+            _ => return None,
+        },
+        ("PrintWriter", "write") if slot.descriptor == "(Ljava/lang/String;)V" => match this? {
+            Object::Writer(writer) => {
+                writer.borrow_mut().1.push_str(&read_string(arguments[0])?);
+                0
+            }
+            _ => return None,
+        },
+        // `Scanner(File)` reads UTF-8 and ends its lines as `nextLine` does.
+        ("Scanner", "<init>") => match argument(arguments[0])? {
+            Object::Path(path) => {
+                let text = std::fs::read_to_string(path).ok()?;
+                add(Object::Reader(Rc::new(RefCell::new(java_lines(&text)))))
+            }
+            _ => return None,
+        },
+        ("Scanner", "hasNextLine") => match this? {
+            Object::Reader(lines) => i64::from(!lines.borrow().is_empty()),
+            _ => return None,
+        },
+        ("Scanner", "nextLine") => match this? {
+            Object::Reader(lines) => string(&lines.borrow_mut().pop_front()?),
+            _ => return None,
+        },
+        ("File", "getParentFile") => match this? {
+            Object::Path(path) => path
+                .parent()
+                .map_or(0, |parent| add(Object::Path(parent.to_owned()))),
+            _ => return None,
+        },
+        ("File", "mkdirs") => match this? {
+            Object::Path(path) => {
+                let made = !path.exists() && std::fs::create_dir_all(&path).is_ok();
+                i64::from(made)
+            }
+            _ => return None,
+        },
+        ("File", "toPath") => match this? {
+            Object::Path(path) => add(Object::Path(path)),
+            _ => return None,
+        },
+        ("File", "delete") => match this? {
+            Object::Path(path) => i64::from(std::fs::remove_file(path).is_ok()),
+            _ => return None,
+        },
+        // A file that exists already is the JDK's `FileAlreadyExistsException`, unserved here.
+        ("Files", "createFile") => match argument(arguments[0])? {
+            Object::Path(path) => {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .ok()?;
+                arguments[0]
+            }
+            _ => return None,
+        },
+        ("Files", "writeString") => match argument(arguments[0])? {
+            Object::Path(path) => {
+                let text = read_string(arguments[1])?;
+                let append = read_array(arguments[2])
+                    .unwrap_or_default()
+                    .into_iter()
+                    .any(|word| matches!(argument(word), Some(Object::Append)));
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .append(append)
+                    .truncate(!append)
+                    .open(&path)
+                    .ok()?;
+                std::io::Write::write_all(&mut file, text.as_bytes()).ok()?;
+                arguments[0]
+            }
+            _ => return None,
+        },
+        ("StandardOpenOption", "static.APPEND") => {
+            constant(Object::Append, |known| matches!(known, Object::Append))
+        }
+        ("System", "static.out") => {
+            constant(Object::StdOut, |known| matches!(known, Object::StdOut))
+        }
+        ("PrintStream", "println") if slot.descriptor == "(Ljava/lang/String;)V" => match this? {
+            Object::StdOut => {
+                println!("{}", read_string(arguments[0])?);
+                0
+            }
+            _ => return None,
+        },
         // Fabric Loader's config folder, which it makes at startup: `config/` of the instance.
         ("FabricLoader", "getInstance") => {
             constant(Object::Loader, |known| matches!(known, Object::Loader))
@@ -959,29 +1070,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 .iter()
                 .find(|world| world.dimension.minecraft_name == "minecraft:overworld")
                 .map_or(0, |world| add(Object::World(world.clone()))),
-            _ => return None,
-        },
-        // Vanilla's layout, for a redirect that calls the original.
-        ("EndCityPieces", "startHouseTower") => {
-            let origin = position(argument(arguments[1]))?.0;
-            let (Object::Rotation(rotation), Object::Random(random)) =
-                (argument(arguments[2])?, argument(arguments[4])?)
-            else {
-                return None;
-            };
-            // SAFETY: the random is the layout's, alive while the redirect it was given to runs.
-            let random = unsafe { &mut *random };
-            for piece in vanilla_layout(origin, rotation, random)? {
-                list_push(arguments[3], add(Object::CityPiece(Rc::new(piece))))?;
-            }
-            0
-        }
-        ("Structure$GenerationContext", "heightAccessor") => match this? {
-            Object::GenerationContext(max_y) => add(Object::HeightAccessor(max_y)),
-            _ => return None,
-        },
-        ("LevelHeightAccessor", "getMaxY") => match this? {
-            Object::HeightAccessor(max_y) => i64::from(max_y),
             _ => return None,
         },
         ("BlockPos", "getX" | "getY" | "getZ") => {

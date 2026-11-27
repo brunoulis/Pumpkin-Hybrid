@@ -118,6 +118,7 @@ pub(super) const RAISED: &[(i64, &str)] = &[
     (14, "java/util/ConcurrentModificationException"),
     (15, "java/lang/UnsupportedOperationException"),
     (16, "java/lang/IllegalStateException"),
+    (17, "java/lang/NumberFormatException"),
 ];
 
 thread_local! {

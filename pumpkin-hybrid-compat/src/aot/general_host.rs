@@ -57,7 +57,7 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 16] = [
+const SERVER_FILES: [&str; 21] = [
     "java/nio/file/Path",
     "java/io/File",
     "java/io/FileReader",
@@ -69,6 +69,12 @@ const SERVER_FILES: [&str; 16] = [
     "java/nio/file/OpenOption",
     "java/io/BufferedReader",
     "java/io/BufferedWriter",
+    "java/io/PrintWriter",
+    "java/util/Scanner",
+    "java/nio/file/StandardOpenOption",
+    "java/nio/file/attribute/FileAttribute",
+    // `System.out`'s stream; `System` itself stays the frontend's.
+    "java/io/PrintStream",
     "org/apache/logging/log4j/LogManager",
     "org/apache/logging/log4j/Logger",
     "org/slf4j/LoggerFactory",
@@ -203,6 +209,21 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
             ),
             HostOp::Call,
         ),
+        // `System.out`, the server's output, for a JAR compiled against its classes.
+        Opcode::Getstatic(field)
+            if foreign.contains("java/io/PrintStream")
+                && field.class_name == "java/lang/System"
+                && field.name_and_type.name == "out" =>
+        {
+            (
+                member(
+                    field,
+                    format!("static.{}", name(field)),
+                    format!("(){}", descriptor(field)),
+                ),
+                HostOp::Static,
+            )
+        }
         Opcode::Getstatic(field) if foreign.contains(field.class_name.as_ref()) => (
             member(
                 field,
@@ -251,7 +272,8 @@ pub(super) fn wires(descriptor: &str, foreign: &BTreeSet<String>) -> Option<(Vec
             b'L' => {
                 let (name, after) = rest[1..].split_once(';')?;
                 *rest = after;
-                return if name == super::strings::STRING {
+                // A `CharSequence` the server takes is read as a string.
+                return if name == super::strings::STRING || name == "java/lang/CharSequence" {
                     Some(Wire::Str)
                 } else if foreign.contains(name) {
                     Some(Wire::Foreign)

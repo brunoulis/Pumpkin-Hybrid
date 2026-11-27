@@ -846,13 +846,19 @@ fn plain_classes(
             plain.methods.insert(key);
         }
     }
-    // Interfaces of each class, through superclasses and the JAR's superinterfaces.
+    // Interfaces of each class, through superclasses, the JAR's superinterfaces and those of the
+    // JDK's collection interfaces, so a class that implements `Set` is a `Collection` too.
     let closure = |start: Vec<String>| {
         let mut all = BTreeSet::new();
         let mut work = start;
         while let Some(interface) = work.pop() {
             if let Some(class) = by_name.get(&interface) {
                 work.extend(class.interfaces.iter().map(ToString::to_string));
+            } else if let Some((_, supers)) = JDK_SUPERINTERFACES
+                .iter()
+                .find(|(name, _)| *name == interface)
+            {
+                work.extend(supers.iter().map(|&name| name.to_owned()));
             }
             all.insert(interface);
         }
@@ -3041,13 +3047,19 @@ const ARITHMETIC: i64 = 1;
 const NULL_POINTER: i64 = 2;
 /// The call's objects did not fit in its arena: the case is outside the frontend, not Java.
 const ARENA_FULL: i64 = 3;
-pub(super) const ARENA_BYTES: i64 = 1 << 20;
+/// A call's arena. The operating system zeroes its pages as the call first touches them, so
+/// a large one costs what is used: a mod's End city layout of a thousand pieces needs several
+/// megabytes.
+pub(super) const ARENA_BYTES: i64 = 1 << 24;
 const NEGATIVE_ARRAY_SIZE: i64 = 4;
 const ARRAY_INDEX: i64 = 5;
 /// A class whose `<clinit>` failed: Java's `ExceptionInInitializerError`, then
 /// `NoClassDefFoundError` on later uses.
 const INITIALIZATION_ERROR: i64 = 6;
 const CLASS_CAST: i64 = 7;
+/// How many `<clinit>`s run now, which the server reads: what they get from it stays with the
+/// statics they fill, as in the permanent arena.
+pub(super) const INITIALIZING: &str = "pumpkin_aot_initializing";
 /// The permanent arena `<clinit>` allocates in, which lives as long as the module.
 pub(super) const PERMANENT_BYTES: i64 = 16 << 20;
 const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
@@ -5317,7 +5329,7 @@ impl Emitter<'_> {
         flag: cranelift_module::DataId,
         parent: Option<FuncId>,
         clinit: Option<FuncId>,
-        permanent: cranelift_module::DataId,
+        (permanent, initializing): (cranelift_module::DataId, cranelift_module::DataId),
     ) -> Result<()> {
         let pointer = self.module.target_config().pointer_type();
         let mut context = self.module.make_context();
@@ -5327,6 +5339,9 @@ impl Emitter<'_> {
         let permanent = self
             .module
             .declare_data_in_func(permanent, &mut context.func);
+        let initializing = self
+            .module
+            .declare_data_in_func(initializing, &mut context.func);
         let parent = parent.map(|id| self.module.declare_func_in_func(id, &mut context.func));
         let clinit = clinit.map(|id| self.module.declare_func_in_func(id, &mut context.func));
         let calloc = self
@@ -5392,7 +5407,12 @@ impl Emitter<'_> {
             b.ins().store(MemFlagsData::new(), end, permanent, 8);
             b.ins().jump(ready, &[]);
             b.switch_to_block(ready);
+            let counter = b.ins().symbol_value(pointer, initializing);
+            let running = b.ins().load(types::I64, MemFlagsData::new(), counter, 0);
+            let more = b.ins().iadd_imm_s(running, 1);
+            b.ins().store(MemFlagsData::new(), more, counter, 0);
             b.ins().call(clinit, &[status, permanent]);
+            b.ins().store(MemFlagsData::new(), running, counter, 0);
             check(&mut b);
         }
         b.ins().return_(&[]);
@@ -5597,6 +5617,11 @@ pub fn opaque_tag() -> i32 {
     OPAQUE_TAG as i32
 }
 
+/// The tag the module writes in an array of its references, `Element::Ref` plus one.
+pub fn reference_tag() -> i32 {
+    Element::Ref as i32 + 1
+}
+
 /// The C routines the generated code imports, compiled into every general module.
 const RUNTIME: &str = include_str!("general_runtime.c");
 /// `jdk/java/lang/Enum.java`, compiled.
@@ -5613,7 +5638,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 15] = [
+const LIBRARY_MODELS: [&[u8]; 20] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -5629,6 +5654,35 @@ const LIBRARY_MODELS: [&[u8]; 15] = [
     include_bytes!("jdk/library/Long2ObjectOpenHashMap$Entry.class"),
     include_bytes!("jdk/library/Long2ObjectMaps.class"),
     include_bytes!("jdk/library/Long2ObjectMaps$Entries.class"),
+    include_bytes!("jdk/library/Lists.class"),
+    include_bytes!("jdk/library/SetFromMap.class"),
+    include_bytes!("jdk/library/IdentityHashMap.class"),
+    include_bytes!("jdk/library/ListStream.class"),
+    include_bytes!("jdk/library/IntListStream.class"),
+];
+/// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
+const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [
+    ("java/util/Collection", &["java/lang/Iterable"]),
+    ("java/util/SequencedCollection", &["java/util/Collection"]),
+    ("java/util/List", &["java/util/SequencedCollection"]),
+    ("java/util/Set", &["java/util/Collection"]),
+    (
+        "java/util/SequencedSet",
+        &["java/util/SequencedCollection", "java/util/Set"],
+    ),
+    (
+        "java/util/SortedSet",
+        &["java/util/Set", "java/util/SequencedSet"],
+    ),
+    ("java/util/NavigableSet", &["java/util/SortedSet"]),
+    ("java/util/Queue", &["java/util/Collection"]),
+    (
+        "java/util/Deque",
+        &["java/util/Queue", "java/util/SequencedCollection"],
+    ),
+    ("java/util/SequencedMap", &["java/util/Map"]),
+    ("java/util/SortedMap", &["java/util/SequencedMap"]),
+    ("java/util/NavigableMap", &["java/util/SortedMap"]),
 ];
 /// A class only Minecraft's own JAR has: compiling it, no library model joins.
 const MINECRAFT_MARKER: &str = "net/minecraft/core/BlockPos";
@@ -6003,6 +6057,7 @@ fn compile_woven(
             }
         }
         mixins::map_put_all(&mut parsed);
+        mixins::collection_calls(&mut parsed);
     }
     // A target whose mixins could not be woven compiles none of its methods: as vanilla they
     // would not be what the mod makes them.
@@ -6174,6 +6229,12 @@ fn compile_woven(
     let mut description = cranelift_module::DataDescription::new();
     description.define_zeroinit(exceptions::ARENA_HEADER as usize);
     emitter.module.define_data(permanent, &description)?;
+    let initializing = emitter
+        .module
+        .declare_data(INITIALIZING, Linkage::Export, true, false)?;
+    let mut description = cranelift_module::DataDescription::new();
+    description.define_zeroinit(8);
+    emitter.module.define_data(initializing, &description)?;
     let mut flags = BTreeMap::new();
     for class in ready.iter().filter(|class| chain_initializes(class)) {
         let mut signature = emitter.module.make_signature();
@@ -6312,7 +6373,7 @@ fn compile_woven(
         let clinit = ids
             .get(&(class.clone(), "<clinit>".to_owned(), "()V".to_owned()))
             .map(|(id, ..)| *id);
-        emitter.initializer(id, flag, parent, clinit, permanent)?;
+        emitter.initializer(id, flag, parent, clinit, (permanent, initializing))?;
     }
     Ok(Compiled {
         object: module.finish().emit()?,

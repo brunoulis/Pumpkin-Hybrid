@@ -340,6 +340,128 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
+/// Calls of collection methods the frontend's lists and sets lack become calls to the models of
+/// `pumpkin/library`, which do what the JDK does: `addAll`, `removeIf`, `sort`,
+/// `Collections.swap` and `newSetFromMap`, `Comparator.comparingDouble`, the copying
+/// `ArrayList` constructor, and a collection's `stream()` with the `Stream` and `IntStream`
+/// calls on it.
+pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
+    const LISTS: &str = "pumpkin/library/Lists";
+    const STREAM: &str = "pumpkin/library/ListStream";
+    const INT_STREAM: &str = "pumpkin/library/IntListStream";
+    const COLLECTIONS: [&str; 6] = [
+        "java/util/Collection",
+        "java/util/List",
+        "java/util/Set",
+        "java/util/ArrayList",
+        "java/util/HashSet",
+        "java/util/LinkedHashSet",
+    ];
+    let lists = |owner: &str| matches!(owner, "java/util/List" | "java/util/ArrayList");
+    let replacement = |opcode: &Opcode<'_>| -> Option<Opcode<'static>> {
+        let (call, virtual_call) = match opcode {
+            Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call) => (call, true),
+            Opcode::Invokestatic(call) | Opcode::Invokespecial(call) => (call, false),
+            _ => return None,
+        };
+        let owner = &*call.class_name;
+        let target = match (
+            virtual_call,
+            owner,
+            &*call.name_and_type.name,
+            &*call.name_and_type.descriptor,
+        ) {
+            (true, _, "addAll", "(Ljava/util/Collection;)Z") if COLLECTIONS.contains(&owner) => (
+                LISTS,
+                "addAll",
+                "(Ljava/util/Collection;Ljava/util/Collection;)Z".to_owned(),
+            ),
+            (true, _, "removeIf", "(Ljava/util/function/Predicate;)Z") if lists(owner) => (
+                LISTS,
+                "removeIf",
+                "(Ljava/util/List;Ljava/util/function/Predicate;)Z".to_owned(),
+            ),
+            (true, _, "sort", "(Ljava/util/Comparator;)V") if lists(owner) => (
+                LISTS,
+                "sort",
+                "(Ljava/util/List;Ljava/util/Comparator;)V".to_owned(),
+            ),
+            (true, _, "stream", "()Ljava/util/stream/Stream;")
+                if matches!(
+                    owner,
+                    "java/util/Collection" | "java/util/List" | "java/util/Set"
+                ) =>
+            {
+                (STREAM, "of", format!("(Ljava/util/Collection;)L{STREAM};"))
+            }
+            (false, "java/util/Collections", "swap", "(Ljava/util/List;II)V") => {
+                (LISTS, "swap", "(Ljava/util/List;II)V".to_owned())
+            }
+            (
+                false,
+                "java/util/Collections",
+                "newSetFromMap",
+                "(Ljava/util/Map;)Ljava/util/Set;",
+            ) => (
+                "pumpkin/library/SetFromMap",
+                "of",
+                "(Ljava/util/Map;)Ljava/util/Set;".to_owned(),
+            ),
+            (
+                false,
+                "java/util/Comparator",
+                "comparingDouble",
+                "(Ljava/util/function/ToDoubleFunction;)Ljava/util/Comparator;",
+            ) => (
+                LISTS,
+                "comparingDouble",
+                "(Ljava/util/function/ToDoubleFunction;)Ljava/util/Comparator;".to_owned(),
+            ),
+            (false, "java/util/ArrayList", "<init>", "(Ljava/util/Collection;)V")
+                if matches!(opcode, Opcode::Invokespecial(_)) =>
+            {
+                (
+                    LISTS,
+                    "init",
+                    "(Ljava/util/ArrayList;Ljava/util/Collection;)V".to_owned(),
+                )
+            }
+            (true, "java/util/stream/Stream" | "java/util/stream/IntStream", name, descriptor) => {
+                let descriptor = descriptor
+                    .replace("Ljava/util/stream/Stream;", &format!("L{STREAM};"))
+                    .replace("Ljava/util/stream/IntStream;", &format!("L{INT_STREAM};"));
+                let class = if owner == "java/util/stream/Stream" {
+                    STREAM
+                } else {
+                    INT_STREAM
+                };
+                return Some(Opcode::Invokevirtual(member_ref(class, name, &descriptor)));
+            }
+            _ => return None,
+        };
+        Some(Opcode::Invokestatic(member_ref(
+            target.0, target.1, &target.2,
+        )))
+    };
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    if let Some(call) = replacement(opcode) {
+                        *opcode = call;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A method descriptor as cafebabe's, for the methods the frontend writes.
 fn method_descriptor(text: &str) -> Option<cafebabe::descriptors::MethodDescriptor<'static>> {
     use cafebabe::descriptors::FieldDescriptor;
@@ -392,9 +514,18 @@ fn method_descriptor(text: &str) -> Option<cafebabe::descriptors::MethodDescript
 
 /// Method references to the server's classes, as `cir::setReturnValue` or `Component::literal`,
 /// become references to a static bridge in the same class that makes the call, as javac makes
-/// for a lambda: the frontend compiles the bridge's call through the server's table.
+/// for a lambda: the frontend compiles the bridge's call through the server's table. So do the
+/// references to a JDK class the JAR has no model of, as `Integer::intValue`, whose call the
+/// frontend compiles as its own.
 pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>) {
     use cafebabe::constant_pool::{BootstrapArgument, MemberKind, ReferenceKind};
+    let defined: BTreeSet<String> = parsed
+        .iter()
+        .map(|class| class.this_class.to_string())
+        .collect();
+    let bridged = |class: &str| {
+        host.contains(class) || (class.starts_with("java/") && !defined.contains(class))
+    };
     for class in parsed.iter_mut() {
         let owner = class.this_class.to_string();
         let mut bridges = Vec::new();
@@ -413,7 +544,7 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                 else {
                     continue;
                 };
-                if !host.contains(&*target.class_name) {
+                if !bridged(&target.class_name) {
                     continue;
                 }
                 let name = &*target.member_ref.name;

@@ -1072,7 +1072,13 @@ int64_t pumpkin_compare_string(int64_t a, int64_t b) {
  * char array's tag. Case changes outside ASCII depend on Unicode tables and the locale, so
  * they report UNSUPPORTED (11), as does a CharSequence that is not a string. */
 
-enum { STATUS_NPE = 2, STATUS_ILLEGAL_ARGUMENT = 9, STATUS_STRING_INDEX = 8, STATUS_UNSUPPORTED = 11 };
+enum {
+    STATUS_NPE = 2,
+    STATUS_ILLEGAL_ARGUMENT = 9,
+    STATUS_STRING_INDEX = 8,
+    STATUS_UNSUPPORTED = 11,
+    STATUS_NUMBER_FORMAT = 17
+};
 
 static void set_status(int64_t status, int code) { *(int32_t *)(intptr_t)status = code; }
 static int32_t length_of(int64_t s) { return *(int32_t *)(intptr_t)ptr(s)[1]; }
@@ -1176,53 +1182,214 @@ static int starts_with(const uint16_t *u, int32_t n, const uint16_t *v, int32_t 
 /* The tag of a String[]: Element::Ref plus one, as the frontend's header has it. */
 enum { REF_ARRAY_TAG = 9 };
 
-/* The one unit a regex matches when it is literal: the JDK's fast path (one unit that is no
- * metacharacter, or a backslash and one that is no letter or digit) and a class of one unit,
- * "[c]". -1 for any other regex, which needs java.util.regex. */
-static int32_t literal_unit(int64_t regex) {
-    int32_t m = length_of(regex);
+/* The units a regex matches when it is literal, written to `out`: units that are no
+ * metacharacter, each of them or a backslash and one that is no letter or digit, or a class of
+ * one unit, "[c]". -1 for any other regex, which needs java.util.regex. */
+static int32_t literal_text(int64_t regex, uint16_t *out) {
+    int32_t m = length_of(regex), k = 0;
     const uint16_t *v = units_of(regex);
-    if (m == 1 && !strchr(".$|()[{^?*+\\", v[0])) return v[0];
-    if (m == 2 && v[0] == '\\' && !((v[1] >= '0' && v[1] <= '9') || (v[1] >= 'a' && v[1] <= 'z') ||
-                                      (v[1] >= 'A' && v[1] <= 'Z'))) return v[1];
     if (m == 3 && v[0] == '[' && v[2] == ']' && v[1] != '^' && v[1] != '\\' && v[1] != '[' &&
-        v[1] != ']' && v[1] != '&') return v[1];
-    return -1;
+        v[1] != ']' && v[1] != '&') {
+        out[0] = v[1];
+        return 1;
+    }
+    for (int32_t i = 0; i < m; i++) {
+        if (v[i] == '\\' && i + 1 < m &&
+            !((v[i + 1] >= '0' && v[i + 1] <= '9') || (v[i + 1] >= 'a' && v[i + 1] <= 'z') ||
+              (v[i + 1] >= 'A' && v[i + 1] <= 'Z'))) {
+            out[k++] = v[++i];
+            continue;
+        }
+        if (v[i] < 0x80 && strchr(".$|()[]{}^?*+\\", (char)v[i])) return -1;
+        out[k++] = v[i];
+    }
+    return k ? k : -1;
 }
 
-/* String.split(regex) for a literal unit: split(regex, 0), so trailing empty strings go, and
- * a string without the unit is itself. */
-static int64_t split(int64_t s, const uint16_t *u, int32_t n, int64_t regex, int64_t status,
-                     int64_t arena, int64_t id, int64_t tag) {
-    int32_t unit = literal_unit(regex);
-    if (unit < 0) {
+/* String.split(regex, limit) for a literal regex, as the JDK's: with limit > 0 at most `limit`
+ * parts, the last one the rest; with 0 the trailing empty strings go; below 0 they stay. A
+ * string without the literal is itself. */
+static int64_t split(int64_t s, const uint16_t *u, int32_t n, int64_t regex, int64_t limit,
+                     int64_t status, int64_t arena, int64_t id, int64_t tag) {
+    uint16_t text[length_of(regex) + 1];
+    int32_t m = literal_text(regex, text);
+    if (m < 0) {
         set_status(status, STATUS_UNSUPPORTED);
         return 0;
     }
-    int32_t parts = 1;
-    for (int32_t i = 0; i < n; i++) parts += u[i] == unit;
-    /* Bounds of each part, then the count without the trailing empty ones. */
-    int32_t starts[parts + 1];
+    /* Where the literal matches, left to right without overlapping, as the regex does. */
+    #define AT(i) ((i) + m <= n && !memcmp(u + (i), text, (size_t)m * 2))
     int32_t found = 0;
-    starts[found++] = 0;
-    for (int32_t i = 0; i < n; i++)
-        if (u[i] == unit) starts[found++] = i + 1;
-    starts[parts] = n + 1;
+    for (int32_t i = 0; i < n;)
+        if (AT(i)) found++, i += m;
+        else i++;
+    if (!found) {
+        int64_t array = allocate(arena, status, 16);
+        if (!array) return 0;
+        *(int32_t *)(intptr_t)array = 1;
+        *(int32_t *)(intptr_t)(array + 4) = REF_ARRAY_TAG;
+        ptr(array + 8)[0] = s;
+        return array;
+    }
+    /* Each part's start and end; a limited split stops cutting at its last part. */
+    int32_t starts[found + 1], ends[found + 1];
+    int32_t parts = 0, from = 0;
+    for (int32_t i = 0; i < n;) {
+        if (!AT(i)) {
+            i++;
+            continue;
+        }
+        if (limit > 0 && parts >= limit - 1) break;
+        starts[parts] = from;
+        ends[parts++] = i;
+        from = i += m;
+    }
+    #undef AT
+    starts[parts] = from;
+    ends[parts++] = n;
     int32_t kept = parts;
-    if (parts > 1)
-        while (kept > 0 && starts[kept] - 1 - starts[kept - 1] == 0) kept--;
+    if (limit == 0)
+        while (kept > 0 && ends[kept - 1] == starts[kept - 1]) kept--;
     int64_t array = allocate(arena, status, 8 + 8 * (int64_t)kept);
     if (!array) return 0;
     *(int32_t *)(intptr_t)array = kept;
     *(int32_t *)(intptr_t)(array + 4) = REF_ARRAY_TAG;
     for (int32_t k = 0; k < kept; k++) {
-        int64_t part = parts == 1 ? s
-                                  : new_string(u + starts[k], starts[k + 1] - 1 - starts[k], status,
-                                               arena, id, tag);
+        int64_t part = new_string(u + starts[k], ends[k] - starts[k], status, arena, id, tag);
         if (!part) return 0;
         ptr(array + 8)[k] = part;
     }
     return array;
+}
+
+/* The first unit of each run of ten decimal digits `Character.digit(c, 10)` takes in the BMP
+ * (JDK 25), from 0 to 9. */
+static const uint16_t DIGIT_RUNS[] = {
+    0x0030, 0x0660, 0x06f0, 0x07c0, 0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0be6, 0x0c66, 0x0ce6,
+    0x0d66, 0x0de6, 0x0e50, 0x0ed0, 0x0f20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80,
+    0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+    0xff10};
+
+static int decimal_digit(uint16_t c) {
+    for (size_t k = 0; k < sizeof DIGIT_RUNS / sizeof DIGIT_RUNS[0]; k++)
+        if (c >= DIGIT_RUNS[k] && c < DIGIT_RUNS[k] + 10) return c - DIGIT_RUNS[k];
+    return -1;
+}
+
+/* Integer.parseInt(s): the JDK's loop, which accumulates negatively; null, an empty string, a
+ * lone sign, a unit that is no digit and overflow are NumberFormatException. */
+static int64_t parse_int(int64_t s, int64_t status) {
+    if (!s) goto bad;
+    int32_t n = length_of(s), i = 0;
+    const uint16_t *u = units_of(s);
+    if (!n) goto bad;
+    int negative = 0;
+    int32_t limit = -INT32_MAX;
+    if (u[0] < '0') {
+        if (u[0] == '-') {
+            negative = 1;
+            limit = INT32_MIN;
+        } else if (u[0] != '+') goto bad;
+        if (n == 1) goto bad;
+        i = 1;
+    }
+    int32_t multmin = limit / 10, result = 0;
+    while (i < n) {
+        int digit = decimal_digit(u[i++]);
+        if (digit < 0 || result < multmin) goto bad;
+        result *= 10;
+        if (result < limit + digit) goto bad;
+        result -= digit;
+    }
+    return negative ? result : -result;
+bad:
+    set_status(status, STATUS_NUMBER_FORMAT);
+    return 0;
+}
+
+static int hex_digit(uint16_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+/* The bits of a decimal or hexadecimal number from u[i] to before u[n] (its sign before i),
+ * as `FloatingDecimal` reads it, or 0 when it is not one. */
+static int number_bits(const uint16_t *u, int32_t i, int32_t n, int64_t *bits) {
+    /* The number without its suffix, in ASCII for strtod. */
+    int32_t end = n;
+    if (end > i && (u[end - 1] == 'f' || u[end - 1] == 'F' || u[end - 1] == 'd' || u[end - 1] == 'D'))
+        end--;
+    if (end <= i) return 0;
+    char text[end + 1];
+    for (int32_t j = 0; j < end; j++) {
+        if (u[j] > 0x7f) return 0;
+        text[j] = (char)u[j];
+    }
+    text[end] = 0;
+    int32_t j = i, digits = 0;
+    if (end - j > 1 && u[j] == '0' && (u[j + 1] == 'x' || u[j + 1] == 'X')) {
+        j += 2;
+        while (j < end && hex_digit(u[j])) j++, digits++;
+        if (j < end && u[j] == '.') {
+            j++;
+            while (j < end && hex_digit(u[j])) j++, digits++;
+        }
+        if (!digits || j >= end || (u[j] != 'p' && u[j] != 'P')) return 0;
+    } else {
+        while (j < end && u[j] >= '0' && u[j] <= '9') j++, digits++;
+        if (j < end && u[j] == '.') {
+            j++;
+            while (j < end && u[j] >= '0' && u[j] <= '9') j++, digits++;
+        }
+        if (!digits) return 0;
+        if (j < end && u[j] != 'e' && u[j] != 'E') return 0;
+    }
+    if (j < end) {
+        j++;
+        if (j < end && (u[j] == '-' || u[j] == '+')) j++;
+        int32_t exponent = j;
+        while (j < end && u[j] >= '0' && u[j] <= '9') j++;
+        if (j == exponent || j != end) return 0;
+    }
+    double value = strtod(text, 0);
+    memcpy(bits, &value, 8);
+    return 1;
+}
+
+/* Double.parseDouble(s), as `FloatingDecimal.readJavaFormatString`: the string trimmed of units
+ * up to ' ', an optional sign, then `NaN`, `Infinity`, a hexadecimal number with its binary
+ * exponent or a decimal one, and at most one of fFdD at the end. strtod rounds the number,
+ * correctly as the JDK does. Anything else is NumberFormatException. The bits come back. */
+static int64_t parse_double(int64_t s, int64_t status) {
+    int32_t n = length_of(s), from = 0;
+    const uint16_t *u = units_of(s);
+    while (from < n && u[from] <= ' ') from++;
+    while (n > from && u[n - 1] <= ' ') n--;
+    u += from;
+    n -= from;
+    if (!n) goto bad;
+    int32_t i = 0;
+    int negative = 0;
+    if (u[0] == '-' || u[0] == '+') {
+        negative = u[0] == '-';
+        i = 1;
+    }
+    static const char nan[] = "NaN", infinity[] = "Infinity";
+    if (i < n && (u[i] == 'N' || u[i] == 'I')) {
+        const char *word = u[i] == 'N' ? nan : infinity;
+        int32_t k = (int32_t)strlen(word);
+        if (n - i != k) goto bad;
+        for (int32_t j = 0; j < k; j++)
+            if (u[i + j] != (uint16_t)word[j]) goto bad;
+        double value = word == nan ? NAN : (negative ? -INFINITY : INFINITY);
+        int64_t bits;
+        memcpy(&bits, &value, 8);
+        return word == nan ? 0x7ff8000000000000LL : bits;
+    }
+    int64_t bits;
+    if (number_bits(u, i, n, &bits)) return bits;
+bad:
+    set_status(status, STATUS_NUMBER_FORMAT);
+    return 0;
 }
 
 /* String.format with `%s` of strings or null, `%%` and `%n`: the JDK's output for those. */
@@ -1287,10 +1454,12 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
         }
         return 1;
     }
+    if (op == 28) return parse_int(s, status);    /* Integer.parseInt, null included */
+    if (op == 29) return parse_double(s, status); /* Double.parseDouble */
     int32_t n = length_of(s);
     const uint16_t *u = units_of(s);
     /* Operations whose first argument is a string refuse null, as the JDK's do. */
-    int string_argument = op <= 7 || op == 18 || op == 25;
+    int string_argument = op <= 7 || op == 18 || op == 25 || op == 30;
     if (string_argument && !a) {
         set_status(status, STATUS_NPE);
         return 0;
@@ -1436,7 +1605,8 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
         if (array && n) memcpy((void *)(intptr_t)(array + 8), u, (size_t)n * 2);
         return array;
     }
-    case 25: return split(s, u, n, a, status, arena, id, tag);   /* split(String) */
+    case 25: return split(s, u, n, a, 0, status, arena, id, tag); /* split(String) */
+    case 30: return split(s, u, n, a, b, status, arena, id, tag); /* split(String, int) */
     case 27: return string_format(u, n, a, status, arena, id, tag); /* String.format */
     }
     set_status(status, STATUS_UNSUPPORTED);
