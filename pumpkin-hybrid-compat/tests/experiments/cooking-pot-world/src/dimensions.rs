@@ -177,7 +177,12 @@ pub(super) fn load(
         let shared_properties = declared_types
             .get(definition.type_name.as_str())
             .filter(|_| definition.properties.is_none());
-        let bytes = if let Some(height) = heights.get(&definition.type_name) {
+        // A range a mod's `DimensionType` handlers give comes from the mod on each start, as
+        // vanilla reads dimension types from the registry: the world does not keep it.
+        let bytes = if let Some(height) = heights
+            .get(&definition.type_name)
+            .filter(|height| !height.environment.is_null())
+        {
             serde_json::to_vec(&(
                 definition,
                 noise_fingerprint,
@@ -427,8 +432,14 @@ fn height_override(
             format!("{name}: falta el tipo de dimensión original en el registro Java")
         })?;
     let mut tag = Nbt::read_unnamed(&mut NbtReadHelperJava::new(Cursor::new(data)))?.root_tag;
-    let NbtTag::Compound(environment) = json_to_nbt_tag(&override_height.environment) else {
-        return Err(format!("{name}: tipo de dimensión inválido").into());
+    // A range a mod's handlers give the type keeps the vanilla environment: nothing to compare.
+    let environment = if override_height.environment.is_null() {
+        tag.clone()
+    } else {
+        let NbtTag::Compound(environment) = json_to_nbt_tag(&override_height.environment) else {
+            return Err(format!("{name}: tipo de dimensión inválido").into());
+        };
+        environment
     };
     for field in tag.child_tags.keys().chain(environment.child_tags.keys()) {
         if matches!(field.as_ref(), "height" | "logical_height")

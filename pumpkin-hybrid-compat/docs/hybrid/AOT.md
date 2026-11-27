@@ -545,7 +545,24 @@ Coinciden los 140 valores en los dos arranques: las potencias de cada cable, las
 
 Las ampliaciones solo valen contra los tipos de Minecraft, así que Minecraft no cambia. Compilado con joml, sigue con 926 exportados y sus 556 métodos coinciden con la JVM en los mismos 25 294 casos. The Flatworld solo gana exportaciones y ranuras, y sus `fallOn` y `useWithoutItem` siguen compilados. Las pruebas de los Mixins tejidos, los objetos, la biblioteca y `Mth` siguen pasando.
 
-Quedan fuera el perfilador de depuración del mod (`ACProfiler`, cuyo inicializador de interfaz no se compila), el error de `updateOrder` con un orden que no existe (lanza una excepción del servidor) y las sugerencias que no sean de `SharedSuggestionProvider.suggest` con un `String[]`. La arena de una llamada exterior es de 1 MiB, así que una red mayor de lo que cabe da `ARENA_FULL`. La prueba no usa cliente, porque el mod solo actúa en el servidor.
+Quedan fuera el perfilador de depuración del mod (`ACProfiler`, cuyo inicializador de interfaz no se compila), el error de `updateOrder` con un orden que no existe (lanza una excepción del servidor) y las sugerencias que no sean de `SharedSuggestionProvider.suggest` con un `String[]`. La arena de una llamada exterior es de 1 MiB, así que una red mayor de lo que cabe da `ARENA_FULL`. La prueba no usa cliente, porque el mod solo actúa en el servidor. Desde Custom World Height, los comandos de un mod de código se ejecutan en la arena permanente (ver abajo); Alternate Current sigue coincidiendo en los 140 valores.
+
+### Custom World Height
+
+Custom World Height 1.0.0 cambia con un Mixin `DimensionType.minY()` y `height()`: el fondo es siempre Y=-64 y, si su configuración da una altura al Overworld, esa altura vale para todos los tipos de dimensión. Su inicializador lee `config/custom-world-height.json` con Gson y registra `/customworldheight <altura> <dimensión>` en el evento `CommandRegistrationCallback` de Fabric API. El comando rechaza una altura que no sea múltiplo de 16 con una `DynamicCommandExceptionType`, y si no, guarda la altura, que vale tras reiniciar.
+
+Para que pase la traducción hacen falta, además de lo de Alternate Current:
+
+- Los inicializadores `main` de un mod de código se compilan como métodos del objeto del servidor, porque una clase que implementa `ModInitializer` es del cargador, y el host los ejecuta al arrancar, antes de crear los niveles. Fabric Loader y Fabric API (`net/fabricmc`) son del servidor, como Minecraft.
+- Las llamadas de los inicializadores y de los comandos se ejecutan en la arena permanente del módulo, la de los `<clinit>`. Así los mapas estáticos del mod guardan lo que esas llamadas crean, y los objetos del servidor que reciben en esa arena duran lo que el proceso. Nada se libera en ella, pero son llamadas raras.
+- `DimensionType.minY` y `height` son ganchos que el host evalúa una vez por tipo vanilla después de los inicializadores. Su resultado pasa al rango de la dimensión, como el de un tipo de datos de Higher Heights, pero sin entorno que comparar y fuera de la huella que guarda el mundo. Vanilla lee los tipos del registro en cada arranque y el mundo no los guarda.
+- Una referencia a un método del servidor, como `cir::setReturnValue`, pasa a un puente estático en la misma clase, como el que javac escribe para una lambda, y el puente llama por la tabla del servidor.
+- Hay modelos de `Optional`, de `Map.putAll` (una llamada a `putAll` pasa a `pumpkin/library/Maps.putAll`) y del Gson que usa un mod de configuración: `GsonBuilder.setPrettyPrinting`, `toJson` de mapas, cadenas y números con los escapes HTML de Gson, `fromJson` de un objeto y `TypeToken`. `benchmarks/general_aot/models/GsonCheck.java` da la misma salida con el modelo y con Gson 2.14.0. `java.io.File`, `FileReader` y `FileWriter` son del servidor.
+- El árbol de Brigadier admite argumentos `integer` y `dimension`, y una excepción que el mod lanza con `DynamicCommandExceptionType` es el error del comando: su mensaje, sin el contexto de la entrada, como lo informa Brigadier.
+
+`cwh.py` arranca dos veces la misma instancia en Fabric 26.3 con Fabric API 0.166.2 y en Pumpkin por `run-content-aot`. En el primer arranque comprueba el error de `customworldheight 17 minecraft:overworld`, la respuesta de `customworldheight 512 minecraft:overworld`, que Y=400 sigue fuera del mundo y el JSON escrito. En el segundo, tras reiniciar, comprueba que se puede colocar y leer un bloque en Y=447, la nueva cima, y en Y=-64, pero no en Y=448 ni en Y=-65. Lo hace en un chunk nuevo y en uno guardado con la altura anterior. Comprueba también el Nether, que pasa a ir de -64 a 447. Coinciden los 21 valores en frío y con la caché caliente.
+
+Queda fuera el error de una dimensión que no existe, que hace fallar el comando en vez de lanzar el `argument.dimension.invalid` de vanilla al código del mod.
 
 ## Rutinas de Math de HotSpot
 

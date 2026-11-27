@@ -57,8 +57,13 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 11] = [
+const SERVER_FILES: [&str; 16] = [
     "java/nio/file/Path",
+    "java/io/File",
+    "java/io/FileReader",
+    "java/io/FileWriter",
+    "java/io/Reader",
+    "java/io/Writer",
     "java/nio/file/Files",
     "java/nio/file/LinkOption",
     "java/nio/file/OpenOption",
@@ -577,7 +582,9 @@ pub(super) fn host_classes(
             .map(|class| class.this_class.to_string())
             .collect();
         host.extend(named_classes(parsed).into_iter().filter(|name| {
-            (name.starts_with("net/minecraft/") || name.starts_with("com/mojang/"))
+            (name.starts_with("net/minecraft/")
+                || name.starts_with("com/mojang/")
+                || name.starts_with("net/fabricmc/"))
                 && !defined.contains(name)
                 && !own(name)
         }));
@@ -614,6 +621,26 @@ pub(super) fn hosted_classes(
     use cafebabe::FieldAccessFlags;
     // A server mixin is part of its target: its fields are the server's, kept on the object.
     let mut hosted = server_mixins.clone();
+    // A Fabric entrypoint's object is the loader's, which calls `onInitialize` on it.
+    hosted.extend(
+        parsed
+            .iter()
+            .filter(|class| {
+                class.super_class.as_deref() == Some("java/lang/Object")
+                    && class.interfaces.iter().any(|interface| {
+                        matches!(
+                            &**interface,
+                            "net/fabricmc/api/ModInitializer"
+                                | "net/fabricmc/api/DedicatedServerModInitializer"
+                        ) && host.contains(&**interface)
+                    })
+                    && class
+                        .fields
+                        .iter()
+                        .all(|field| field.access_flags.contains(FieldAccessFlags::STATIC))
+            })
+            .map(|class| class.this_class.to_string()),
+    );
     loop {
         let before = hosted.len();
         for class in parsed {
@@ -652,6 +679,9 @@ fn named_classes(parsed: &[ClassFile<'_>]) -> BTreeSet<String> {
         }
     };
     for class in parsed {
+        for parent in class.super_class.iter().chain(&class.interfaces) {
+            descriptor(&format!("L{parent};"));
+        }
         for field in &class.fields {
             descriptor(&field.descriptor.to_string());
         }

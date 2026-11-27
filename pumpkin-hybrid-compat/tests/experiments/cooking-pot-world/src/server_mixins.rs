@@ -13,8 +13,12 @@ use pumpkin_core::{
     block::blocks::redstone::redstone_wire::{WIRE_HOOKS, WireHooks},
     command::{
         argument_builder::{ArgumentBuilder, argument as argument_node, command, literal},
-        argument_types::core::string::StringArgumentType,
+        argument_types::{
+            core::{integer::IntegerArgumentType, string::StringArgumentType},
+            resource_key::{DIMENSION_REGISTRY, ResourceKeyArgument},
+        },
         context::{command_context::CommandContext, command_source::CommandSource},
+        errors::{command_syntax_error::CommandSyntaxError, error_types::CommandErrorType},
         node::{
             CommandExecutor, Requirement,
             detached::{CommandDetachedNode, DetachedNode},
@@ -61,6 +65,27 @@ const COMMANDS: &str = "net/minecraft/commands/Commands";
 /// The JAR's module, which the server's slots reach for the lambdas it hands them.
 static MODULE: OnceLock<Arc<GeneralModule>> = OnceLock::new();
 
+/// The JAR and its module's directory.
+static CODE: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+
+/// The `CommandRegistrationCallback`s the mod registered on Fabric API's event.
+static COMMAND_CALLBACKS: Mutex<Vec<Target>> = Mutex::new(Vec::new());
+
+/// Each vanilla dimension type's bottom and height when the mod's `DimensionType` handlers
+/// change them.
+static DIMENSION_RANGES: OnceLock<Vec<(String, Option<i32>, Option<i32>)>> = OnceLock::new();
+
+/// Vanilla's `argument.dimension.invalid`.
+static INVALID_DIMENSION: CommandErrorType<1> =
+    CommandErrorType::new("argument.dimension.invalid", "argument.dimension.invalid");
+
+/// The vanilla dimension types, whose range the handlers of `DimensionType` may change.
+const DIMENSION_TYPES: [&str; 3] = [
+    "minecraft:overworld",
+    "minecraft:the_nether",
+    "minecraft:the_end",
+];
+
 /// A server object of the current call, or a constant of the process.
 #[derive(Clone)]
 enum Object {
@@ -97,8 +122,29 @@ enum Object {
     Builder(Rc<RefCell<Node>>),
     WordType,
     CommandNode,
-    /// A `DynamicCommandExceptionType`, which a command's static keeps.
-    ExceptionType,
+    /// A `DynamicCommandExceptionType`, which a command's static keeps, with the target of its
+    /// message function.
+    ExceptionType(Option<Target>),
+    /// A `CommandSyntaxException` the mod made, with its message.
+    SyntaxError(String),
+    /// Brigadier's `IntegerArgumentType` with its bounds, and `DimensionArgument`.
+    IntegerType(i32, i32),
+    DimensionType,
+    /// A `CallbackInfoReturnable`: whether it was cancelled and the value it was given.
+    Returnable(Rc<RefCell<(bool, i64)>>),
+    /// An `Identifier`.
+    Identifier(String),
+    /// Fabric API's `CommandRegistrationCallback.EVENT`, Fabric Loader and a mod's
+    /// entrypoint object.
+    CommandEvent,
+    Loader,
+    Entrypoint,
+    /// `Commands.CommandSelection`.
+    Selection,
+    /// A Minecraft `DimensionType`, whose handlers read no field of it.
+    Dimension,
+    /// A `FileReader`: the file's UTF-16 units and the next one.
+    Chars(Rc<RefCell<(Vec<u16>, usize)>>),
     /// The context and source of the command running: valid while its call runs.
     Context(*const CommandContext<'static>),
     Source(*const CommandSource),
@@ -111,11 +157,21 @@ enum Object {
     Future,
 }
 
-/// A Brigadier node the mod builds: a literal, or a `word` argument, with its lambdas' targets.
+/// What a Brigadier node takes: its literal, or an argument of these types.
+#[derive(Clone, Copy, Default)]
+enum Kind {
+    #[default]
+    Literal,
+    Word,
+    Integer(i32, i32),
+    Dimension,
+}
+
+/// A Brigadier node the mod builds, with its lambdas' targets.
 #[derive(Default)]
 struct Node {
     name: String,
-    argument: bool,
+    argument: Kind,
     requires: Option<Target>,
     executes: Option<Target>,
     suggests: Option<Target>,
@@ -125,7 +181,7 @@ struct Node {
 /// A node as the server keeps it once the registering call has ended.
 struct Spec {
     name: String,
-    argument: bool,
+    argument: Kind,
     requires: Option<Target>,
     executes: Option<Target>,
     suggests: Option<Target>,
@@ -149,8 +205,8 @@ impl Spec {
     }
 }
 
-// SAFETY: only constants (blocks, states, directions, axes, keys) enter the process table,
-// and none of them holds an `Rc`.
+// SAFETY: only constants (blocks, states, directions, axes, keys) and the `lasting` objects
+// enter the process table, and none of them holds an `Rc` or a pointer into a call.
 struct Constant(Object);
 unsafe impl Send for Constant {}
 
@@ -170,11 +226,35 @@ thread_local! {
 }
 
 fn add(object: Object) -> i64 {
+    // In the permanent arena a static may keep the object, as a config's `File`: it lasts.
+    if pumpkin_hybrid_compat::aot::general_runtime::in_permanent() && lasting(&object) {
+        let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+        constants.push(Constant(object));
+        return wrap(CONSTANT + constants.len() as u64 - 1);
+    }
     SCOPE.with(|scope| {
         let mut scope = scope.borrow_mut();
         scope.push(object);
         wrap(scope.len() as u64)
     })
+}
+
+/// The objects a static may keep, which hold no state of one call.
+fn lasting(object: &Object) -> bool {
+    matches!(
+        object,
+        Object::World(_)
+            | Object::Server(_)
+            | Object::Pos(..)
+            | Object::Path(_)
+            | Object::Storage(_)
+            | Object::Identifier(_)
+            | Object::Text(_)
+            | Object::SyntaxError(_)
+            | Object::IntegerType(..)
+            | Object::DimensionType
+            | Object::WordType
+    )
 }
 
 /// The process's handle of a constant, the same object each time, as Java's.
@@ -513,10 +593,9 @@ pub(super) fn install(jar: &Path) -> Result<()> {
             .set(Box::new(Save))
             .map_err(|_| "ya hay ganchos de guardado")?;
     }
+    CODE.set((jar.to_owned(), directory.clone())).ok();
     if let Some(injection) = find(COMMANDS, "<init>") {
-        COMMANDS_INIT
-            .set((jar.to_owned(), directory.clone(), injection))
-            .ok();
+        COMMANDS_INIT.set(injection).ok();
     }
     if let Some(injection) = find(LEVEL, "<init>") {
         LEVEL_INIT
@@ -527,7 +606,7 @@ pub(super) fn install(jar: &Path) -> Result<()> {
             .map_err(|_| "ya hay un constructor de nivel instalado")?;
     }
     let wire = Wire {
-        module,
+        module: module.clone(),
         update_power: find(WIRE, "updatePowerStrength"),
         on_place: find(WIRE, "onPlace"),
         on_remove: find(WIRE, "affectNeighborsAfterRemoval"),
@@ -542,12 +621,53 @@ pub(super) fn install(jar: &Path) -> Result<()> {
             .set(Box::new(wire))
             .map_err(|_| "ya hay ganchos del cable de redstone")?;
     }
+    // Fabric Loader runs the `main` initializers before the server makes its levels; what they
+    // keep in the mod's statics stays, so they run in the permanent arena.
+    for class in pumpkin_hybrid_compat::aot::fabric_initializers(jar)? {
+        if !module.has(&class, "onInitialize", "()V") {
+            return Err(format!("{}: {class}.onInitialize sin compilar", jar.display()).into());
+        }
+        let method = (class, "onInitialize".to_owned(), "()V".to_owned());
+        module
+            .in_permanent_arena(|| invoke(&module, &method, &[add(Object::Entrypoint)]))?
+            .ok_or_else(|| format!("{}: {}.onInitialize falló", jar.display(), method.0))?;
+    }
+    // `DimensionType.minY` and `height`, which vanilla reads whenever it needs a level's range:
+    // the handlers' values once the initializers ran, which nothing changes until a restart.
+    let min_y = find("net/minecraft/world/level/dimension/DimensionType", "minY");
+    let height = find(
+        "net/minecraft/world/level/dimension/DimensionType",
+        "height",
+    );
+    let returned = |injection: &Option<ServerInjection>| {
+        let injection = injection.as_ref()?;
+        let state = Rc::new(RefCell::new((false, 0)));
+        let words = [
+            add(Object::Dimension),
+            add(Object::Returnable(state.clone())),
+        ];
+        run(&module, injection, &words)?;
+        let (cancelled, value) = *state.borrow();
+        cancelled.then(|| read_integer(value)).flatten()
+    };
+    let ranges = DIMENSION_TYPES
+        .iter()
+        .map(|id| ((*id).to_owned(), returned(&min_y), returned(&height)))
+        .filter(|(_, min_y, height)| min_y.is_some() || height.is_some())
+        .collect();
+    DIMENSION_RANGES.set(ranges).ok();
     println!(
         "Mixins del servidor: {} inyecciones de {}",
         injections.len(),
         jar.display()
     );
     Ok(())
+}
+
+/// The vertical ranges the installed mod gives the vanilla dimension types: type, bottom and
+/// height, each when a handler changed it.
+pub(super) fn dimension_ranges() -> Vec<(String, Option<i32>, Option<i32>)> {
+    DIMENSION_RANGES.get().cloned().unwrap_or_default()
 }
 
 fn axis(direction: BlockDirection) -> u8 {
@@ -589,6 +709,22 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 cancelled.set(true);
                 0
             }
+            Object::Returnable(state) => {
+                state.borrow_mut().0 = true;
+                0
+            }
+            _ => return None,
+        },
+        // Mixin's `setReturnValue` cancels the method with the value.
+        ("CallbackInfoReturnable", "setReturnValue") => match this? {
+            Object::Returnable(state) => {
+                *state.borrow_mut() = (true, arguments[0]);
+                0
+            }
+            _ => return None,
+        },
+        ("CallbackInfoReturnable", "getReturnValue") => match this? {
+            Object::Returnable(state) => state.borrow().1,
             _ => return None,
         },
         ("IServerLevel" | "ServerLevel" | "Level", "instanceof") => {
@@ -607,7 +743,14 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             constant(Object::Logger, |known| matches!(known, Object::Logger))
         }
         ("Logger", "info" | "warn" | "error") => {
-            let text = read_string(arguments[0]).unwrap_or_default();
+            // SLF4J's `{}` take the arguments in order: strings and integers as they read.
+            let mut text = read_string(arguments[0]).unwrap_or_default();
+            for &word in &arguments[1..] {
+                let value = read_string(word)
+                    .or_else(|| read_integer(word).map(|value| value.to_string()))
+                    .unwrap_or_else(|| "?".to_owned());
+                text = text.replacen("{}", &value, 1);
+            }
             match name {
                 "info" => tracing::info!("{text}"),
                 "warn" => tracing::warn!("{text}"),
@@ -645,12 +788,84 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 .map_or(0, |line| string(&line)),
             _ => return None,
         },
-        ("BufferedReader" | "BufferedWriter", "close") => {
+        (
+            "BufferedReader" | "BufferedWriter" | "FileReader" | "FileWriter" | "Reader" | "Writer",
+            "close",
+        ) => {
             if let Some(Object::Writer(writer)) = this {
                 let (path, text) = &*writer.borrow();
                 std::fs::write(path, text).ok()?;
             }
             0
+        }
+        // Fabric Loader's config folder, which it makes at startup: `config/` of the instance.
+        ("FabricLoader", "getInstance") => {
+            constant(Object::Loader, |known| matches!(known, Object::Loader))
+        }
+        ("FabricLoader", "getConfigDir") => {
+            let folder = std::env::current_dir().ok()?.join("config");
+            std::fs::create_dir_all(&folder).ok()?;
+            add(Object::Path(folder))
+        }
+        ("Path", "toFile") => match this? {
+            Object::Path(path) => add(Object::Path(path)),
+            _ => return None,
+        },
+        ("File", "<init>")
+            if slot.descriptor == "(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;" =>
+        {
+            match argument(arguments[0])? {
+                Object::Path(path) => add(Object::Path(path.join(read_string(arguments[1])?))),
+                _ => return None,
+            }
+        }
+        ("File", "getAbsolutePath") => match this? {
+            Object::Path(path) => string(&std::path::absolute(path).ok()?.to_string_lossy()),
+            _ => return None,
+        },
+        ("File", "exists") => match this? {
+            Object::Path(path) => path.exists().into(),
+            _ => return None,
+        },
+        // `FileReader` decodes UTF-8, the JDK's default charset.
+        ("FileReader", "<init>") => match argument(arguments[0])? {
+            Object::Path(path) => {
+                let units = std::fs::read_to_string(path).ok()?.encode_utf16().collect();
+                add(Object::Chars(Rc::new(RefCell::new((units, 0)))))
+            }
+            _ => return None,
+        },
+        ("Reader" | "FileReader", "read") if slot.descriptor == "()I" => match this? {
+            Object::Chars(chars) => {
+                let mut chars = chars.borrow_mut();
+                let (units, next) = &mut *chars;
+                match units.get(*next) {
+                    Some(&unit) => {
+                        *next += 1;
+                        i64::from(unit)
+                    }
+                    None => -1,
+                }
+            }
+            _ => return None,
+        },
+        // `FileWriter` makes the file empty when it opens it.
+        ("FileWriter", "<init>") => match argument(arguments[0])? {
+            Object::Path(path) => {
+                std::fs::write(&path, "").ok()?;
+                add(Object::Writer(Rc::new(RefCell::new((path, String::new())))))
+            }
+            _ => return None,
+        },
+        ("Writer", "instanceof") => matches!(this, Some(Object::Writer(_))).into(),
+        ("Writer" | "FileWriter", "write") if slot.descriptor == "(Ljava/lang/String;)V" => {
+            match this? {
+                Object::Writer(writer) => {
+                    writer.borrow_mut().1.push_str(&read_string(arguments[0])?);
+                    0
+                }
+                _ => return None,
+            }
         }
         ("Files", "newBufferedWriter") => match argument(arguments[0])? {
             Object::Path(path) => add(Object::Writer(Rc::new(RefCell::new((path, String::new()))))),
@@ -1029,43 +1244,65 @@ fn save(server: &Server, suppress_log: bool, flush: bool, force: bool) {
     run(module, injection, &words);
 }
 
-/// The JAR, its module's directory and the handler that registers its commands in
-/// `Commands`' constructor.
-static COMMANDS_INIT: OnceLock<(PathBuf, PathBuf, ServerInjection)> = OnceLock::new();
+/// The handler that registers the mod's commands in `Commands`' constructor.
+static COMMANDS_INIT: OnceLock<ServerInjection> = OnceLock::new();
 
 /// The plugin that registers the commands of the JAR installed with `install`, when its
-/// mixins add any.
+/// mixins or its `CommandRegistrationCallback`s add any.
 pub(super) fn command_loader() -> Result<Option<PilotLoader>> {
-    let Some((jar, directory, injection)) = COMMANDS_INIT.get() else {
+    let Some((jar, directory)) = CODE.get() else {
         return Ok(None);
     };
+    let callbacks = COMMAND_CALLBACKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if COMMANDS_INIT.get().is_none() && callbacks.is_empty() {
+        return Ok(None);
+    }
     let (id, version) = pumpkin_hybrid_compat::aot::fabric_identity(jar)?;
     Ok(Some(PilotLoader::new(
         jar.clone(),
         vec![(directory.clone(), true)],
         Arc::new(CodeCommands {
-            injection: injection.clone(),
+            injection: COMMANDS_INIT.get().cloned(),
+            callbacks,
         }),
         metadata(&id, &version, ""),
     )))
 }
 
 struct CodeCommands {
-    injection: ServerInjection,
+    injection: Option<ServerInjection>,
+    callbacks: Vec<Target>,
 }
 
 impl Plugin for CodeCommands {
     fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, std::result::Result<(), String>> {
         Box::pin(async move {
             let module = MODULE.get().ok_or("sin módulo de mixins del servidor")?;
-            // `Commands`' constructor, where the mixin registers on its dispatcher.
-            let words = [
-                add(Object::Commands),
-                0,
-                0,
-                add(Object::Callback(Rc::new(Cell::new(false)))),
-            ];
-            run(module, &self.injection, &words).ok_or("el registro de comandos del mod falló")?;
+            // `Commands`' constructor, where a mixin registers on its dispatcher and Fabric API
+            // calls the `CommandRegistrationCallback`s with the dispatcher, the registries and
+            // the selection.
+            module
+                .in_permanent_arena(|| {
+                    if let Some(injection) = &self.injection {
+                        let words = [
+                            add(Object::Commands),
+                            0,
+                            0,
+                            add(Object::Callback(Rc::new(Cell::new(false)))),
+                        ];
+                        run(module, injection, &words)?;
+                    }
+                    for callback in &self.callbacks {
+                        let words = [add(Object::Dispatcher), 0, add(Object::Selection)];
+                        invoke(module, callback, &words)?;
+                    }
+                    Some(())
+                })
+                .map_err(|error| error.to_string())?
+                .ok_or("el registro de comandos del mod falló")?;
             let trees = REGISTERED.with(|registered| std::mem::take(&mut *registered.borrow_mut()));
             let plugin = context.get_metadata().name.clone();
             let nodes: Vec<CommandDetachedNode> = trees
@@ -1117,15 +1354,25 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
         builder = builder.executes(CodeCommand(target));
     }
     for child in &spec.children {
-        let node: DetachedNode = if child.argument {
-            let node = argument_node(child.name.clone(), StringArgumentType::SingleWord);
-            let node = match child.suggests.clone() {
-                Some(target) => node.suggests(CodeSuggestions(target)),
-                None => node,
-            };
-            configure(node, child).into()
-        } else {
-            configure(literal(child.name.clone()), child).into()
+        let name = child.name.clone();
+        macro_rules! with_suggestions {
+            ($node:expr) => {{
+                let node = configure($node, child);
+                match child.suggests.clone() {
+                    Some(target) => node.suggests(CodeSuggestions(target)).into(),
+                    None => node.into(),
+                }
+            }};
+        }
+        let node: DetachedNode = match child.argument {
+            Kind::Literal => configure(literal(name), child).into(),
+            Kind::Word => with_suggestions!(argument_node(name, StringArgumentType::SingleWord)),
+            Kind::Integer(min, max) => {
+                with_suggestions!(argument_node(name, IntegerArgumentType::new(min, max)))
+            }
+            Kind::Dimension => {
+                with_suggestions!(argument_node(name, ResourceKeyArgument(DIMENSION_REGISTRY)))
+            }
         };
         builder = builder.then(node);
     }
@@ -1134,6 +1381,10 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
 
 /// A command's `Command` lambda, run on the context of the call.
 struct CodeCommand(Target);
+
+/// The type of the errors a mod's command throws, which carry the mod's message.
+static MOD_ERROR: LiteralCommandErrorType =
+    LiteralCommandErrorType::new("Error del comando del mod");
 
 impl CommandExecutor for CodeCommand {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
@@ -1148,17 +1399,35 @@ impl CommandExecutor for CodeCommand {
         // what it changed run together, as vanilla's next save would write it.
         // shortcut: vanilla writes it at the next save; keep the level's objects for its life to
         // do the same.
-        let result = together(|| {
-            let words = [add(Object::Context(context))];
-            let result = invoke(module, &self.0, &words);
-            if let Some(server) = &context.source.server {
-                save(server, true, false, false);
-            }
-            result
-        });
-        result
-            .and_then(|value| i32::try_from(value).ok())
-            .ok_or_else(|| FAILED.create_without_context())
+        // A command may change the mod's statics, so it runs in the permanent arena.
+        let outcome = module
+            .in_permanent_arena(|| {
+                together(|| {
+                    let words = [add(Object::Context(context))];
+                    let outcome = together(|| module.call(&self.0.0, &self.0.1, &self.0.2, &words));
+                    if let Some(server) = &context.source.server {
+                        save(server, true, false, false);
+                    }
+                    // A `CommandSyntaxException` the mod threw is the command's error, as
+                    // Brigadier reports it: its message, without the input's context.
+                    match outcome {
+                        Ok((10, word)) => match argument(word) {
+                            Some(Object::SyntaxError(text)) => Err(Some(text)),
+                            _ => Err(None),
+                        },
+                        other => report(other, &self.0).ok_or(None),
+                    }
+                })
+            })
+            .map_err(|_| FAILED.create_without_context())?;
+        match outcome {
+            Ok(value) => i32::try_from(value).map_err(|_| FAILED.create_without_context()),
+            Err(Some(text)) => Err(CommandSyntaxError::create_without_context(
+                &MOD_ERROR,
+                TextComponent::text(text),
+            )),
+            Err(None) => Err(FAILED.create_without_context()),
+        }
     }
 }
 
@@ -1227,12 +1496,95 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             ..Node::default()
         })))),
         ("StringArgumentType", "word") => add(Object::WordType),
-        ("Commands", "argument") => match argument(arguments[1])? {
-            Object::WordType => add(Object::Builder(Rc::new(RefCell::new(Node {
+        ("Commands", "argument") => {
+            let kind = match argument(arguments[1])? {
+                Object::WordType => Kind::Word,
+                Object::IntegerType(min, max) => Kind::Integer(min, max),
+                Object::DimensionType => Kind::Dimension,
+                _ => return None,
+            };
+            add(Object::Builder(Rc::new(RefCell::new(Node {
                 name: read_string(arguments[0])?,
-                argument: true,
+                argument: kind,
                 ..Node::default()
-            })))),
+            }))))
+        }
+        ("IntegerArgumentType", "integer") => {
+            let (min, max) = match slot.descriptor.as_str() {
+                "()Lcom/mojang/brigadier/arguments/IntegerArgumentType;" => (i32::MIN, i32::MAX),
+                "(I)Lcom/mojang/brigadier/arguments/IntegerArgumentType;" => {
+                    (arguments[0] as i32, i32::MAX)
+                }
+                _ => (arguments[0] as i32, arguments[1] as i32),
+            };
+            add(Object::IntegerType(min, max))
+        }
+        ("DimensionArgument", "dimension") => add(Object::DimensionType),
+        ("IntegerArgumentType", "getInteger") => {
+            let Object::Context(context) = argument(arguments[0])? else {
+                return None;
+            };
+            // SAFETY: the context is the running command's.
+            let context = unsafe { &*context };
+            i64::from(IntegerArgumentType::get(context, &read_string(arguments[1])?).ok()?)
+        }
+        // shortcut: an unknown dimension fails the command instead of throwing vanilla's
+        // `argument.dimension.invalid` into the mod's code.
+        ("DimensionArgument", "getDimension") => {
+            let Object::Context(context) = argument(arguments[0])? else {
+                return None;
+            };
+            // SAFETY: the context is the running command's.
+            let context = unsafe { &*context };
+            let key = ResourceKeyArgument::get_registry_key(
+                context,
+                &read_string(arguments[1])?,
+                DIMENSION_REGISTRY,
+                &INVALID_DIMENSION,
+            )
+            .ok()?;
+            let name = key.identifier.to_string();
+            let world = context
+                .server()
+                .worlds
+                .load()
+                .iter()
+                .find(|world| world.dimension.minecraft_name == name)
+                .cloned()?;
+            add(Object::World(world))
+        }
+        ("ResourceKey", "identifier") => match this? {
+            Object::Key(id) => add(Object::Identifier(id)),
+            _ => return None,
+        },
+        ("Identifier", "toString") => match this? {
+            Object::Identifier(id) => string(&id),
+            _ => return None,
+        },
+        ("CommandRegistrationCallback", "static.EVENT") => {
+            constant(Object::CommandEvent, |known| {
+                matches!(known, Object::CommandEvent)
+            })
+        }
+        ("Event", "register") => match this? {
+            Object::CommandEvent => {
+                let target = module.lambda_target(arguments[0])?;
+                COMMAND_CALLBACKS
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(target);
+                0
+            }
+            _ => return None,
+        },
+        ("DynamicCommandExceptionType", "create") => match this? {
+            Object::ExceptionType(Some(target)) => {
+                let message = invoke(module, &target, &[arguments[0]])?;
+                let Some(Object::Text(text)) = argument(message) else {
+                    return None;
+                };
+                add(Object::SyntaxError(text))
+            }
             _ => return None,
         },
         (
@@ -1264,9 +1616,13 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             REGISTERED.with(|registered| registered.borrow_mut().push(Spec::of(&node.borrow())));
             add(Object::CommandNode)
         }
-        ("DynamicCommandExceptionType", "<init>") => constant(Object::ExceptionType, |known| {
-            matches!(known, Object::ExceptionType)
-        }),
+        ("DynamicCommandExceptionType", "<init>") => {
+            let target = module.lambda_target(arguments[0]);
+            constant(
+                Object::ExceptionType(target.clone()),
+                |known| matches!(known, Object::ExceptionType(other) if *other == target),
+            )
+        }
         ("CommandContext", "getSource") => add(Object::Source(source(this)?)),
         ("CommandSourceStack", "instanceof") => matches!(this, Some(Object::Source(_))).into(),
         ("StringArgumentType", "getString") => {

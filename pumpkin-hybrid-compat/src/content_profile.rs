@@ -516,9 +516,32 @@ impl ContentProfile {
                     .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?;
                 let registrations = match &mut worldgen {
                     Some(resources) => std::mem::take(&mut resources.commands),
-                    None => inspect_fabric_commands(&instance.join(&path))
-                        .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?
-                        .unwrap_or_default(),
+                    None => match inspect_fabric_commands(&instance.join(&path)) {
+                        Ok(found) => found.unwrap_or_default(),
+                        // A mod with code the command translator does not take may be a code
+                        // mod, whose commands the host registers from its compiled code.
+                        Err(error) => {
+                            match pumpkin_hybrid_compat::aot::verify_code_mod(&instance.join(&path))
+                            {
+                                Ok(true) => {
+                                    code.push(path);
+                                    continue;
+                                }
+                                Ok(false) => {
+                                    return Err(
+                                        format!("{PROFILE}: {}: {error}", path.display()).into()
+                                    );
+                                }
+                                Err(code_error) => {
+                                    return Err(format!(
+                                        "{PROFILE}: {}: {code_error}",
+                                        path.display()
+                                    )
+                                    .into());
+                                }
+                            }
+                        }
+                    },
                 };
                 let has_commands = !registrations.is_empty();
                 if has_commands {

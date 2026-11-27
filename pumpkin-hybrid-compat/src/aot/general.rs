@@ -2687,7 +2687,15 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     !added.contains(&key(candidate))
         && candidate.method.name != "<clinit>"
         && (is_static || hosted)
-        && (handler || host::exportable(&candidate.method.descriptor.to_string(), &plain.foreign))
+        && (handler || host::exportable(&candidate.method.descriptor.to_string(), &plain.foreign)
+            // Against Minecraft's types the server also passes `Object`s: its own or the
+            // module's, as a command's exception argument.
+            || (host::against_minecraft(&plain.host_classes)
+                && host::exportable(&candidate.method.descriptor.to_string(), &{
+                    let mut types = plain.foreign.clone();
+                    types.insert("java/lang/Object".to_owned());
+                    types
+                })))
         && (candidate.result != Kind::Ref
             || ((hosted || (is_static && host::against_minecraft(&plain.host_classes)))
                 && returns_foreign))
@@ -3038,7 +3046,7 @@ const ARRAY_INDEX: i64 = 5;
 const INITIALIZATION_ERROR: i64 = 6;
 const CLASS_CAST: i64 = 7;
 /// The permanent arena `<clinit>` allocates in, which lives as long as the module.
-const PERMANENT_BYTES: i64 = 16 << 20;
+pub(super) const PERMANENT_BYTES: i64 = 16 << 20;
 const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
 
 /// Calls a class's initialization function and returns at once if it failed.
@@ -5292,7 +5300,7 @@ impl Emitter<'_> {
     fn permanent_arena(&mut self, b: &mut FunctionBuilder<'_>) -> Result<Value> {
         let data = self
             .module
-            .declare_data(PERMANENT_ARENA, Linkage::Local, true, false)?;
+            .declare_data(PERMANENT_ARENA, Linkage::Export, true, false)?;
         let data = self.module.declare_data_in_func(data, b.func);
         Ok(b.ins().symbol_value(types::I64, data))
     }
@@ -5600,11 +5608,17 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
     include_bytes!("jdk/mixin/CallbackInfoReturnable.class"),
     include_bytes!("jdk/mixin/Operation.class"),
 ];
-/// Library classes a mod uses through Minecraft, as `jdk/java/util/{AbstractQueue,Arrays}.java`
-/// and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 9] = [
+/// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
+/// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
+const LIBRARY_MODELS: [&[u8]; 15] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
+    include_bytes!("jdk/library/Optional.class"),
+    include_bytes!("jdk/library/Maps.class"),
+    include_bytes!("jdk/library/Gson.class"),
+    include_bytes!("jdk/library/Gson$Parser.class"),
+    include_bytes!("jdk/library/GsonBuilder.class"),
+    include_bytes!("jdk/library/TypeToken.class"),
     include_bytes!("jdk/library/ObjectIterator.class"),
     include_bytes!("jdk/library/Long2ObjectMap.class"),
     include_bytes!("jdk/library/Long2ObjectMap$Entry.class"),
@@ -5752,7 +5766,22 @@ const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/Callba
 /// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
 /// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
 /// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
-pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 8] = [
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 10] = [
+    // `DimensionType`'s vertical range, read for each vanilla dimension when the worlds load.
+    (
+        "net/minecraft/world/level/dimension/DimensionType",
+        "minY",
+        "HEAD",
+        "",
+        true,
+    ),
+    (
+        "net/minecraft/world/level/dimension/DimensionType",
+        "height",
+        "HEAD",
+        "",
+        true,
+    ),
     (
         WIRE,
         "updatePowerStrength",
@@ -5954,6 +5983,7 @@ fn compile_woven(
                 parsed.push(class);
             }
         }
+        mixins::map_put_all(&mut parsed);
     }
     // A target whose mixins could not be woven compiles none of its methods: as vanilla they
     // would not be what the mod makes them.
@@ -5987,6 +6017,9 @@ fn compile_woven(
         }
     }
     parsed.retain(|class| !host_classes.contains(&*class.this_class));
+    if host::against_minecraft(&host_classes) {
+        mixins::host_method_bridges(&mut parsed, &host_classes);
+    }
     let plain = plain_classes(&parsed, &host_classes, &server_mixins);
     emitter.string_id = plain.ids[strings::STRING];
     emitter.iterator_id = plain.ids[collections::ITERATOR];
@@ -6118,7 +6151,7 @@ fn compile_woven(
     };
     let permanent = emitter
         .module
-        .declare_data(PERMANENT_ARENA, Linkage::Local, true, false)?;
+        .declare_data(PERMANENT_ARENA, Linkage::Export, true, false)?;
     let mut description = cranelift_module::DataDescription::new();
     description.define_zeroinit(exceptions::ARENA_HEADER as usize);
     emitter.module.define_data(permanent, &description)?;

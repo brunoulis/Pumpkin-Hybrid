@@ -45,6 +45,9 @@ thread_local! {
     static BUILT: RefCell<Vec<Box<[u64]>>> = const { RefCell::new(Vec::new()) };
     /// The arena header of the outer call that runs on this thread, or null.
     static ARENA: Cell<*mut [i64; 3]> = const { Cell::new(std::ptr::null_mut()) };
+    /// Whether the calls run in the module's permanent arena, whose objects keep what the server
+    /// builds for them.
+    static PERMANENT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The arena the frontend's barriers expect: `ARENA_BYTES` before its end.
@@ -225,12 +228,25 @@ impl GeneralModule {
         if !current.is_null() {
             // SAFETY: the outer call's arena lives until that call returns, after this one.
             let status = unsafe { shared(arguments.as_ptr(), &raw mut out, current) };
+            // SAFETY: as below, the thrown object is the header's third word.
+            let thrown = unsafe { word(current, 2) };
+            if status == THROWN && handle_of(thrown).is_some() {
+                out = thrown;
+            }
             return Ok((status, out));
         }
         let status = in_one_arena(|| {
             let pointer = ARENA.with(Cell::get);
             // SAFETY: one word per parameter, and the arena outlives the call.
-            unsafe { shared(arguments.as_ptr(), &raw mut out, pointer) }
+            let status = unsafe { shared(arguments.as_ptr(), &raw mut out, pointer) };
+            // A server object the module threw, as a command's `CommandSyntaxException`: the
+            // object itself, which the arena's exception slot keeps, for the server to read.
+            // SAFETY: the header has the thrown object in its third word.
+            let thrown = unsafe { word(pointer, 2) };
+            if status == THROWN && handle_of(thrown).is_some() {
+                out = thrown;
+            }
+            status
         });
         Ok((status, out))
     }
@@ -291,12 +307,75 @@ pub fn object_array(elements: &[i64]) -> i64 {
     built(words)
 }
 
-/// Keeps a block the server built in the module's layout until the outer call ends.
+/// Keeps a block the server built in the module's layout until the outer call ends, or for
+/// good in the permanent arena, whose objects may keep it.
 fn built(words: Vec<u64>) -> i64 {
     let boxed = words.into_boxed_slice();
     let pointer = boxed.as_ptr() as i64;
-    BUILT.with(|built| built.borrow_mut().push(boxed));
+    if PERMANENT.with(Cell::get) {
+        Box::leak(boxed);
+    } else {
+        BUILT.with(|built| built.borrow_mut().push(boxed));
+    }
     pointer
+}
+
+/// Whether the calls on this thread run in a module's permanent arena, whose objects may keep
+/// what the server hands them for good.
+pub fn in_permanent() -> bool {
+    PERMANENT.with(Cell::get)
+}
+
+/// The status of a call that threw an object.
+const THROWN: i32 = 10;
+
+/// A word of an arena header: the module's own data need not be aligned.
+///
+/// # Safety
+/// `header` points to a header of three words.
+unsafe fn word(header: *mut [i64; 3], index: usize) -> i64 {
+    // SAFETY: the caller's header has the word.
+    unsafe { header.cast::<i64>().add(index).read_unaligned() }
+}
+
+impl GeneralModule {
+    /// Runs `calls` in the module's permanent arena, where `<clinit>` builds the statics: what
+    /// they make stays for the module's life, so a static map may keep it, as an initializer's
+    /// or a command's change to a mod's state does.
+    // shortcut: nothing is ever freed there; for initializers and commands, which run rarely.
+    pub fn in_permanent_arena<R>(&self, calls: impl FnOnce() -> R) -> Result<R> {
+        // SAFETY: the module exports its permanent arena's header, three words.
+        let header: *mut [i64; 3] = unsafe {
+            *self
+                .library
+                .get::<*mut [i64; 3]>(b"pumpkin_aot_permanent_arena")?
+        };
+        // SAFETY: the header is the module's; an end of 0 means no `<clinit>` reserved it yet,
+        // which it does the same way.
+        unsafe {
+            if word(header, 1) == 0 {
+                let words = (super::general::PERMANENT_BYTES / 8) as usize;
+                let block = Box::leak(vec![0_u64; words].into_boxed_slice());
+                let base = block.as_mut_ptr() as i64;
+                let words = header.cast::<i64>();
+                words.write_unaligned(base);
+                words
+                    .add(1)
+                    .write_unaligned(base + super::general::PERMANENT_BYTES);
+            }
+        }
+        struct Restore(*mut [i64; 3], bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ARENA.with(|arena| arena.set(self.0));
+                PERMANENT.with(|permanent| permanent.set(self.1));
+            }
+        }
+        let _restore = Restore(ARENA.with(Cell::get), PERMANENT.with(Cell::get));
+        ARENA.with(|arena| arena.set(header));
+        PERMANENT.with(|permanent| permanent.set(true));
+        Ok(calls())
+    }
 }
 
 /// The arguments of an `Object[]` the module passed, `None` for `null`.
@@ -338,7 +417,10 @@ pub fn handle_of(word: i64) -> Option<u64> {
 
 /// The text of a module string word, `None` for `null`.
 pub fn read_string(word: i64) -> Option<String> {
-    if word == 0 {
+    let string_id = RUNTIME.get().map(|runtime| runtime.string_id);
+    // SAFETY: the module passes object pointers, whose first word is the class id; another
+    // object than a string is not read as one.
+    if word == 0 || string_id.is_some_and(|id| unsafe { *(word as *const i64) } != id) {
         return None;
     }
     // SAFETY: the module passes its strings, whose layout `string` mirrors.

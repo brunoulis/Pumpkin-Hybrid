@@ -61,9 +61,9 @@ pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -
     Ok(has_initializer)
 }
 
-/// A JAR whose code is mixins into Minecraft's classes and an initializer that does nothing,
-/// as Alternate Current's: the general frontend compiles the handlers and the host runs them
-/// at its hooks. `false` for a JAR with no such mixin; an error names an injection point the
+/// A JAR whose code is mixins into Minecraft's classes and `main` initializers, as Alternate
+/// Current's and Custom World Height's: the general frontend compiles the handlers and the
+/// initializers, and the host runs them at its hooks and at startup. `false` for a JAR with no such mixin; an error names an injection point the
 /// host has no hook for.
 pub fn verify_code_mod(path: &std::path::Path) -> Result<bool> {
     let injections = super::general::server_injections(path)?;
@@ -88,8 +88,41 @@ pub fn verify_code_mod(path: &std::path::Path) -> Result<bool> {
         return Err("fabric.mod.json: el mod es exclusivo del cliente".into());
     }
     verify_access_widener(&mut archive, &metadata)?;
-    verify_initializers(&mut archive, &metadata)?;
+    code_initializers(&metadata)?;
     Ok(true)
+}
+
+/// The server's `main` initializers of a code mod, which the host runs compiled at startup,
+/// as Fabric Loader does.
+pub fn code_initializers(metadata: &Value) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    for (key, value) in metadata["entrypoints"].as_object().into_iter().flatten() {
+        if server_ignores(key) {
+            continue;
+        }
+        if key != "main" {
+            return Err(format!("entrypoints: {key} fuera del contrato de inicializadores").into());
+        }
+        for initializer in value
+            .as_array()
+            .ok_or("se requiere una lista de inicializadores main")?
+        {
+            found.push(
+                initializer
+                    .as_str()
+                    .ok_or("se requiere una clase inicializadora sin adaptador")?
+                    .replace('.', "/"),
+            );
+        }
+    }
+    Ok(found)
+}
+
+/// A Fabric JAR's `main` initializers: see `code_initializers`.
+pub fn fabric_initializers(path: &std::path::Path) -> Result<Vec<String>> {
+    let mut archive = ZipArchive::new(crate::jar_reader::JarReader::open(path)?)?;
+    let metadata: Value = crate::jar_reader::read_fabric_metadata(&mut archive)?;
+    code_initializers(&metadata)
 }
 
 /// A Fabric JAR's `id` and `version`.

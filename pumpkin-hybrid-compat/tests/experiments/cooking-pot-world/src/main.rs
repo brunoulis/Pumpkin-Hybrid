@@ -879,6 +879,26 @@ async fn run() -> Result<()> {
     for jar in &code_jars {
         server_mixins::install(jar)?;
     }
+    // The range a mod's `DimensionType` handlers give a vanilla dimension type, over what a
+    // data JAR gave it, as a mixin's value wins over the codec's.
+    for (id, min_y, height) in server_mixins::dimension_ranges() {
+        let vanilla = pumpkin_data::dimension::Dimension::from_name(&id)
+            .ok_or_else(|| format!("tipo de dimensión vanilla desconocido {id}"))?;
+        let range = dimension_heights.entry(id).or_insert_with(|| {
+            pumpkin_hybrid_compat::worldgen::VanillaDimensionHeight {
+                min_y: None,
+                height: vanilla.height,
+                logical_height: vanilla.logical_height,
+                environment: serde_json::Value::Null,
+            }
+        });
+        if min_y.is_some() {
+            range.min_y = min_y;
+        }
+        if let Some(height) = height {
+            range.height = height;
+        }
+    }
     if !block_uses.is_empty() {
         pumpkin_core::block::registry::install_dynamic_uses(block_uses)?;
     }

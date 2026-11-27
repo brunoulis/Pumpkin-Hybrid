@@ -299,6 +299,196 @@ pub(super) fn enum_value_of(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
+/// `Map.putAll` becomes the library model's `pumpkin/library/Maps.putAll(map, other)`, the
+/// JDK's loop over the other map's entries, which the frontend's maps have no operation for.
+pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
+    const MAPS: &str = "pumpkin/library/Maps";
+    let put_all = |call: &MemberRef<'_>| {
+        call.name_and_type.name == "putAll" && call.name_and_type.descriptor == "(Ljava/util/Map;)V"
+    };
+    for class in parsed.iter_mut().filter(|class| &*class.this_class != MAPS) {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let replace = match opcode {
+                        Opcode::Invokeinterface(call, _) => {
+                            call.class_name == "java/util/Map" && put_all(call)
+                        }
+                        Opcode::Invokevirtual(call) => {
+                            matches!(
+                                &*call.class_name,
+                                "java/util/HashMap"
+                                    | "java/util/LinkedHashMap"
+                                    | "java/util/TreeMap"
+                            ) && put_all(call)
+                        }
+                        _ => false,
+                    };
+                    if replace {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            MAPS,
+                            "putAll",
+                            "(Ljava/util/Map;Ljava/util/Map;)V",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A method descriptor as cafebabe's, for the methods the frontend writes.
+fn method_descriptor(text: &str) -> Option<cafebabe::descriptors::MethodDescriptor<'static>> {
+    use cafebabe::descriptors::FieldDescriptor;
+    let (parameters, result) = text.strip_prefix('(')?.split_once(')')?;
+    let one = |rest: &mut &str| -> Option<FieldDescriptor<'static>> {
+        let dimensions = rest.bytes().take_while(|&byte| byte == b'[').count();
+        *rest = &rest[dimensions..];
+        let field_type = match rest.as_bytes().first()? {
+            b'B' => FieldType::Byte,
+            b'C' => FieldType::Char,
+            b'D' => FieldType::Double,
+            b'F' => FieldType::Float,
+            b'I' => FieldType::Integer,
+            b'J' => FieldType::Long,
+            b'S' => FieldType::Short,
+            b'Z' => FieldType::Boolean,
+            b'L' => {
+                let (name, after) = rest[1..].split_once(';')?;
+                let class = ClassName::try_from(Cow::Owned(name.to_owned())).ok()?;
+                *rest = after;
+                return Some(FieldDescriptor {
+                    dimensions: u8::try_from(dimensions).ok()?,
+                    field_type: FieldType::Object(class),
+                });
+            }
+            _ => return None,
+        };
+        *rest = &rest[1..];
+        Some(FieldDescriptor {
+            dimensions: u8::try_from(dimensions).ok()?,
+            field_type,
+        })
+    };
+    let mut rest = parameters;
+    let mut list = Vec::new();
+    while !rest.is_empty() {
+        list.push(one(&mut rest)?);
+    }
+    let return_type = if result == "V" {
+        ReturnDescriptor::Void
+    } else {
+        let mut rest = result;
+        ReturnDescriptor::Return(one(&mut rest)?)
+    };
+    Some(cafebabe::descriptors::MethodDescriptor {
+        parameters: list,
+        return_type,
+    })
+}
+
+/// Method references to the server's classes, as `cir::setReturnValue` or `Component::literal`,
+/// become references to a static bridge in the same class that makes the call, as javac makes
+/// for a lambda: the frontend compiles the bridge's call through the server's table.
+pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>) {
+    use cafebabe::constant_pool::{BootstrapArgument, MemberKind, ReferenceKind};
+    for class in parsed.iter_mut() {
+        let owner = class.this_class.to_string();
+        let mut bridges = Vec::new();
+        for attribute in &mut class.attributes {
+            let AttributeData::BootstrapMethods(entries) = &mut attribute.data else {
+                continue;
+            };
+            for (index, entry) in entries.iter_mut().enumerate() {
+                if entry.method.class_name != "java/lang/invoke/LambdaMetafactory"
+                    || entry.method.member_ref.name != "metafactory"
+                {
+                    continue;
+                }
+                let [_, BootstrapArgument::MethodHandle(target), _] =
+                    entry.arguments.as_mut_slice()
+                else {
+                    continue;
+                };
+                if !host.contains(&*target.class_name) {
+                    continue;
+                }
+                let name = &*target.member_ref.name;
+                let descriptor = &*target.member_ref.descriptor;
+                let (parameters, result) = descriptor
+                    .strip_prefix('(')
+                    .and_then(|rest| rest.split_once(')'))
+                    .unwrap_or_default();
+                let receiver = format!("L{};", target.class_name);
+                let (bridge, call) = match target.kind {
+                    ReferenceKind::InvokeStatic => (descriptor.to_owned(), None),
+                    ReferenceKind::InvokeVirtual | ReferenceKind::InvokeInterface => {
+                        (format!("({receiver}{parameters}){result}"), None)
+                    }
+                    ReferenceKind::NewInvokeSpecial => {
+                        (format!("({parameters}){receiver}"), Some(()))
+                    }
+                    _ => continue,
+                };
+                let Some(signature) = method_descriptor(&bridge) else {
+                    continue;
+                };
+                let member = member_ref(&target.class_name, name, descriptor);
+                let mut ops = Vec::new();
+                if call.is_some() {
+                    ops.push(Opcode::New(Cow::Owned(target.class_name.to_string())));
+                    ops.push(Opcode::Dup);
+                }
+                let mut slot = 0_u16;
+                for parameter in &signature.parameters {
+                    ops.push(load(&parameter.field_type, parameter.dimensions, slot));
+                    slot += if parameter.dimensions == 0
+                        && matches!(parameter.field_type, FieldType::Long | FieldType::Double)
+                    {
+                        2
+                    } else {
+                        1
+                    };
+                }
+                ops.push(match target.kind {
+                    ReferenceKind::InvokeStatic => Opcode::Invokestatic(member),
+                    ReferenceKind::InvokeInterface => Opcode::Invokeinterface(member, 0),
+                    ReferenceKind::NewInvokeSpecial => Opcode::Invokespecial(member),
+                    _ => Opcode::Invokevirtual(member),
+                });
+                ops.push(returning(&signature.return_type));
+                let bridge_name = format!("lambda$host${index}");
+                bridges.push(MethodInfo {
+                    access_flags: MethodAccessFlags::PRIVATE
+                        | MethodAccessFlags::STATIC
+                        | MethodAccessFlags::SYNTHETIC,
+                    name: Cow::Owned(bridge_name.clone()),
+                    descriptor: signature,
+                    attributes: vec![code_attribute(ops, slot)],
+                });
+                target.kind = ReferenceKind::InvokeStatic;
+                target.class_name = Cow::Owned(owner.clone());
+                target.member_kind = if class
+                    .access_flags
+                    .contains(cafebabe::ClassAccessFlags::INTERFACE)
+                {
+                    MemberKind::InterfaceMethod
+                } else {
+                    MemberKind::Method
+                };
+                target.member_ref = NameAndType {
+                    name: Cow::Owned(bridge_name),
+                    descriptor: Cow::Owned(bridge),
+                };
+            }
+        }
+        class.methods.extend(bridges);
+    }
+}
+
 /// An `@Inject` of a mixin whose target is a server class: the server runs its handler at
 /// the injection point when it has a hook for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
