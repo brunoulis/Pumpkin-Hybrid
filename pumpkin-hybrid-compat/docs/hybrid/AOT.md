@@ -595,6 +595,33 @@ Comprobaciones con la JVM:
 
 Resultado: `benchmarks/end_cities.py` con BBEC y Fabric API, por el perfil (`run-content-aot`, el arranque en caliente con el módulo de la caché y sin compilador), en cuadrados de 19 × 19 chunks. Las búsquedas de `locate` coinciden con Fabric. Las ciudades de (1072, 1008), (-2192, 720) y (688, -3104), de 9866, 8004 y 27 460 bloques de ciudad frente a 2243, 7533 y 7964 sin el mod, coinciden bloque a bloque en frío y en caliente, salvo una escalera de la segunda. Fabric la deja recta y Pumpkin conserva la forma `outer_right` de la plantilla: vanilla recalcula al colocar una pieza la forma de sus bloques según los vecinos (`updateFromNeighbourShapes`) y Pumpkin todavía no. Como sin el mod, también varían entre arranques algunos estandartes de pared cuyo soporte está en el chunk vecino y las plantas de coro.
 
+### Configuración de Forge Config API Port
+
+XP Tome y Large Ore Deposits declaran sus opciones con el `ModConfigSpec` de NeoForge que trae Forge Config API Port 26.3.1, con NightConfig en dos JAR anidados. El perfil acepta Forge Config API Port como una biblioteca fijada por su hash, como Filament o World Portal, y el resolutor comprueba sus JAR anidados. Su código no se compila: el host da la API en `server_mixins/forge_config.rs`.
+
+- **El constructor de la especificación.** `ModConfigSpec.Builder` con `comment`, `push`, `pop`, `define` de booleanos, `defineInRange` de enteros y decimales (con las líneas ` Default:` y ` Range:` que añade NeoForge) y `configure`. Esta última ejecuta en la arena permanente el constructor del mod que recibe: lo llama un `<clinit>`, que guarda el objeto en un estático. `ConfigRegistry.register` carga al registrarla una configuración `STARTUP`, como hace Forge Config API Port en Fabric. Los getters (`getAsInt`, `getAsDouble`, `getAsBoolean`) leen lo cargado.
+- **Lectura y corrección.** Se lee el TOML como `TomlParser`: los comentarios de antes de una clave y del final de su línea son su comentario. La corrección es la de `ModConfigSpec.correct`:
+  - un valor que no pasa su opción se acota al límite que rebasa o vuelve a su valor por defecto;
+  - los comentarios vuelven a los de la especificación;
+  - las claves que faltan se añaden al final de su tabla y las desconocidas se quitan.
+  Al corregir, se guarda la copia `nombre-1.toml.bak`, que rota hasta cinco. Un archivo que no se puede leer se copia y se vuelve a crear, y si existe se usa el de `defaultconfigs/`.
+- **Escritura.** Se escribe como `TomlWriter`: tabuladores, `\n`, claves sin comillas cuando pueden ir así, un nivel solo con tablas y sin comentario se omite, y los decimales como `Double.toString`.
+- **Frontend.** Las clases de Forge Config API Port, de NeoForge y el `Pair` de Commons Lang son del servidor cuando se compila contra Minecraft. Una referencia a un constructor del JAR (`Configuration::new`) pasa a un puente estático, y una lambda o un puente estático puede devolver un objeto del módulo al servidor.
+- **Mod de código sin Mixins.** Un mod de código puede tener solo inicializadores.
+
+`benchmarks/forge_config.py` arranca Fabric 26.3 y Pumpkin, por el perfil, con `tests/fixtures/fcap-config-probe`. Es la configuración de XP Tome, que imprime lo que lee. Hay nueve casos:
+- archivo nuevo;
+- valor válido;
+- valor fuera de rango;
+- clave que falta;
+- texto en vez de número;
+- comentario editado;
+- clave desconocida;
+- archivo que no se puede leer;
+- comentario al final de la línea.
+
+Los 33 archivos resultantes coinciden byte a byte: el TOML, las copias de seguridad y los valores leídos. Queda fuera la recarga cuando el archivo cambia con el servidor en marcha, que Forge Config API Port vigila con un `FileWatcher`, y los tipos `COMMON`, `CLIENT` y `SERVER`.
+
 ## Rutinas de Math de HotSpot
 
 En x86_64, HotSpot sustituye `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10`, `pow`, `cbrt` y `tanh` por rutinas propias, derivadas de la libm de Intel, que no redondean igual que fdlibm. El intérprete usa las mismas rutinas que el JIT. `benchmarks/general_aot/hotspot/translate.py` traduce instrucción a instrucción los `stubGenerator_x86_64_*.cpp` de `jdk-25.0.5+8` (openjdk/jdk25u, GPLv2) a ensamblador de GNU en `src/aot/general_libm.S`, con sus tablas. El archivo generado conserva el aviso de licencia y se enlaza con cada módulo en x86_64. En otras arquitecturas esas funciones siguen fuera. Se supone SSE3: con o sin él, `movddup` y su alternativa dan los mismos bits. `Bits.java` y `bits.c` comparan las nueve funciones con `Math` en 100 031 valores: valores especiales, rangos, magnitudes de 10⁻³²⁰ a 10³⁰⁸ y patrones de bits aleatorios, con pares para `pow`. No hubo ninguna diferencia, ni con el JIT ni con `-Xint`. `Transcendental.java` las prueba a través del compilador. Con ellas y la barrera de escritura, en Minecraft se compilan 471 métodos y coinciden los 419 que la JVM ejecuta, en 19 650 casos. En Chunky se compilan 10, CommandWhitelist mantiene 21 y LuckPerms 12, todos idénticos a la JVM.

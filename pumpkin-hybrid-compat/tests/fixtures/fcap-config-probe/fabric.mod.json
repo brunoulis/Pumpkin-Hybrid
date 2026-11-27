@@ -1,0 +1,2 @@
+{"schemaVersion": 1, "id": "fcapprobe", "version": "1.0.0", "environment": "*",
+ "entrypoints": {"main": ["probe.fcap.ProbeEntrypoint"]}, "depends": {"forgeconfigapiport": "*"}}

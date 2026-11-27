@@ -64,6 +64,7 @@ use std::{
 };
 
 mod end_city;
+mod forge_config;
 
 const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
 const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
@@ -183,6 +184,15 @@ enum Object {
     /// `System.out`, which prints to the server's output, and `StandardOpenOption.APPEND`.
     StdOut,
     Append,
+    /// Forge Config API Port's NeoForge config: a spec's builder and the spec, by index, a
+    /// value of it by its path, `ConfigRegistry.INSTANCE`, a `ModConfig.Type` and the
+    /// `ModConfig` that `register` returns.
+    ConfigBuilder(usize),
+    ConfigSpec(usize),
+    ConfigValue(usize, &'static [String]),
+    ConfigRegistry,
+    ConfigType(&'static str),
+    ModConfig,
 }
 
 /// What a Brigadier node takes: its literal, or an argument of these types.
@@ -284,6 +294,10 @@ fn lasting(object: &Object) -> bool {
             | Object::WordType
             | Object::Pair(..)
             | Object::Box(_)
+            | Object::ConfigBuilder(_)
+            | Object::ConfigSpec(_)
+            | Object::ConfigValue(..)
+            | Object::ModConfig
     )
 }
 
@@ -780,6 +794,16 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     let class = slot.class.rsplit('/').next().unwrap_or_default();
     let name = slot.name.as_str();
     if let Some(answer) = end_city::serve(class, name, this.clone(), arguments) {
+        return answer;
+    }
+    if let Some(module) = MODULE.get()
+        && let Some(answer) = forge_config::serve(
+            module,
+            (class, name, &slot.descriptor),
+            this.clone(),
+            arguments,
+        )
+    {
         return answer;
     }
     Some(match (class, name) {

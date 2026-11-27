@@ -2707,7 +2707,15 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
                 })))
         && (candidate.result != Kind::Ref
             || ((hosted || (is_static && host::against_minecraft(&plain.host_classes)))
-                && returns_foreign))
+                && returns_foreign)
+            // A lambda's body or bridge the server runs, as a builder's `Configuration::new`:
+            // what it makes is the module's, which the server hands back untouched.
+            || (is_static
+                && candidate
+                    .method
+                    .access_flags
+                    .contains(MethodAccessFlags::SYNTHETIC)
+                && host::against_minecraft(&plain.host_classes)))
 }
 
 /// The candidates an entry point can reach, so only those are typed and compiled: calls,

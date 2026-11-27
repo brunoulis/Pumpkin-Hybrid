@@ -62,12 +62,12 @@ pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -
 }
 
 /// A JAR whose code is mixins into Minecraft's classes and `main` initializers, as Alternate
-/// Current's and Custom World Height's: the general frontend compiles the handlers and the
+/// Current's and Custom World Height's, or initializers alone: the general frontend compiles the handlers and the
 /// initializers, and the host runs them at its hooks and at startup. `false` for a JAR with no such mixin; an error names an injection point the
 /// host has no hook for.
 pub fn verify_code_mod(path: &std::path::Path) -> Result<bool> {
     let injections = super::general::server_injections(path)?;
-    if injections.is_empty() {
+    if injections.is_empty() && fabric_initializers(path)?.is_empty() {
         return Ok(false);
     }
     let missing = super::general::unhooked(&injections);

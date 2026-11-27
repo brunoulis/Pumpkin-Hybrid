@@ -516,7 +516,7 @@ fn method_descriptor(text: &str) -> Option<cafebabe::descriptors::MethodDescript
 /// become references to a static bridge in the same class that makes the call, as javac makes
 /// for a lambda: the frontend compiles the bridge's call through the server's table. So do the
 /// references to a JDK class the JAR has no model of, as `Integer::intValue`, whose call the
-/// frontend compiles as its own.
+/// frontend compiles as its own, and constructor references, as `Configuration::new`.
 pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>) {
     use cafebabe::constant_pool::{BootstrapArgument, MemberKind, ReferenceKind};
     let defined: BTreeSet<String> = parsed
@@ -544,7 +544,9 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                 else {
                     continue;
                 };
-                if !bridged(&target.class_name) {
+                // A constructor reference has no static target the server could run, as
+                // `Configuration::new` passed to a builder: it gets a bridge too.
+                if !bridged(&target.class_name) && target.kind != ReferenceKind::NewInvokeSpecial {
                     continue;
                 }
                 let name = &*target.member_ref.name;

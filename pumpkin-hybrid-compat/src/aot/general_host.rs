@@ -606,7 +606,12 @@ pub(super) fn host_classes(
         host.extend(named_classes(parsed).into_iter().filter(|name| {
             (name.starts_with("net/minecraft/")
                 || name.starts_with("com/mojang/")
-                || name.starts_with("net/fabricmc/"))
+                || name.starts_with("net/fabricmc/")
+                // Forge Config API Port's API and the NeoForge config it carries, which the
+                // host provides, and the Commons Lang `Pair` it returns.
+                || name.starts_with("fuzs/forgeconfigapiport/")
+                || name.starts_with("net/neoforged/")
+                || name.starts_with("org/apache/commons/lang3/"))
                 && !defined.contains(name)
                 && !own(name)
         }));
