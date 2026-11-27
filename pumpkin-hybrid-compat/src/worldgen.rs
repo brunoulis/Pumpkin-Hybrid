@@ -91,9 +91,12 @@ fn host_runtimes_match_only_their_pinned_jars() {
     assert_eq!(host_runtime(worldportal), Some("worldportal"));
     let desert = "ce96c0cf2a981394e68a1b6e87f0ec75564a806e6f1320855cc83d6b12eea3ff";
     assert_eq!(host_runtime(desert), None);
+    let config = "95cc2bd7a943f910a54baf2f65acde301dcfb3d8aeff2c989c04c416d5a4a1cd";
+    assert_eq!(host_runtime(config), Some("forgeconfigapiport"));
 }
 
-/// Pinned runtime libraries whose server behaviour the host reimplements.
+/// Pinned runtime libraries whose server behaviour the host reimplements. Forge Config API
+/// Port's NightConfig, in its nested JARs, comes with it: the host has its own config files.
 /// Filament's own data only repeats vanilla's armor dye recipe and adds an empty item tag.
 pub fn host_runtime(hash: &str) -> Option<&'static str> {
     include_str!("../worldgen-artifacts.lock")
@@ -105,7 +108,12 @@ pub fn host_runtime(hash: &str) -> Option<&'static str> {
         .find(|&(role, pinned)| {
             matches!(
                 role,
-                "filament" | "polymer" | "worldportal" | "dimensionfixer" | "modifiedbiomesource"
+                "filament"
+                    | "polymer"
+                    | "worldportal"
+                    | "dimensionfixer"
+                    | "modifiedbiomesource"
+                    | "forgeconfigapiport"
             ) && pinned == hash
         })
         .map(|(role, _)| role)
