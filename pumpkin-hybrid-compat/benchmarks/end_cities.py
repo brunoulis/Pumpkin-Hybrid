@@ -1,6 +1,7 @@
 """End cities: Fabric 26.3 vs Pumpkin, server only, block by block.
 
-end_cities.py fabric|pumpkin|compare <trial> <.local>; env HOST_BIN, MODS and FABRIC_CODE (optional),
+end_cities.py fabric|pumpkin|compare <trial> <.local>; env HOST_BIN, MODS and FABRIC_CODE (optional;
+with COMPAT_BIN the mods go through the profile, `run-content-aot`, the warm start without PATH),
 ORIGINS ("x,z;x,z", where each `locate` starts), AREAS ("x,z;..." squares compared even
 without a city), RADIUS (chunks), REPORT (vanilla's blocks.json from
 `net.minecraft.data.Main --reports`). Locates the nearest city to each origin in Fabric, force-loads
@@ -167,15 +168,20 @@ else:
     (folder / "mods").mkdir(parents=True); (folder / "plugins").mkdir()
     for jar in mods: shutil.copy2(jar, folder / "mods")
     (folder / "pumpkin.toml").write_text('seed = "20261119"\n')
-    command = [os.environ["HOST_BIN"], "--no-cooking-pot"]
-    if os.environ.get("FABRIC_CODE"):
-        command += ["--fabric-code", os.environ["FABRIC_CODE"]]
-    command += ["--play", "--serve", str(port)]
+    if os.environ.get("COMPAT_BIN"):
+        command = [os.environ["COMPAT_BIN"], "run-content-aot", folder, os.environ["HOST_BIN"], str(port)]
+    else:
+        command = [os.environ["HOST_BIN"], "--no-cooking-pot"]
+        if os.environ.get("FABRIC_CODE"):
+            command += ["--fabric-code", os.environ["FABRIC_CODE"]]
+        command += ["--play", "--serve", str(port)]
 
 
 def run(phase):
     log = folder / f"{phase}.log"
-    with launch(command, folder, log) as server:
+    # The warm start finds no compiler: the module comes from the profile's cache.
+    argv = ["/usr/bin/env", "PATH=", *command] if phase == "warm" and os.environ.get("COMPAT_BIN") else command
+    with launch(argv, folder, log) as server:
         if mode == "fabric":
             server_ready(server, log)
         else:
@@ -200,8 +206,12 @@ def run(phase):
         corners = []
         for city in json.loads(((root / "fabric") / "city.json").read_text()):
             cx, cz = city["cx"], city["cz"]
-            cmd(f"execute in {END} run forceload add {(cx - RADIUS) * 16} {(cz - RADIUS) * 16} "
-                f"{(cx + RADIUS) * 16 + 15} {(cz + RADIUS) * 16 + 15}", r"[Mm]arked[^\r\n]*")
+            # Vanilla force-loads at most 256 chunks a command: strips of whole rows.
+            width = 2 * RADIUS + 1
+            for row in range(cx - RADIUS, cx + RADIUS + 1, 256 // width):
+                last = min(row + 256 // width - 1, cx + RADIUS)
+                cmd(f"execute in {END} run forceload add {row * 16} {(cz - RADIUS) * 16} "
+                    f"{last * 16 + 15} {(cz + RADIUS) * 16 + 15}", r"[Mm]arked[^\r\n]*")
             corners += [(cx + a * RADIUS, cz + b * RADIUS) for a in (-1, 0, 1) for b in (-1, 0, 1)]
         deadline = time.monotonic() + 1500
         for qx, qz in corners:
@@ -228,3 +238,4 @@ for phase in (["cold", "warm"] if mode == "pumpkin" else ["cold"]):
         print("ignored:", e, flush=True)
     if phase == "cold" and mode == "pumpkin":
         shutil.rmtree(folder / "world", ignore_errors=True)
+        shutil.rmtree(folder / "config", ignore_errors=True)
