@@ -1,7 +1,8 @@
 """End cities: Fabric 26.3 vs Pumpkin, server only, block by block.
 
 end_cities.py fabric|pumpkin|compare <trial> <.local>; env HOST_BIN, MODS and FABRIC_CODE (optional),
-ORIGINS ("x,z;x,z", where each `locate` starts), RADIUS (chunks), REPORT (vanilla's blocks.json from
+ORIGINS ("x,z;x,z", where each `locate` starts), AREAS ("x,z;..." squares compared even
+without a city), RADIUS (chunks), REPORT (vanilla's blocks.json from
 `net.minecraft.data.Main --reports`). Locates the nearest city to each origin in Fabric, force-loads
 a square of chunks around it in both servers (Pumpkin twice, from an empty world), saves, and
 compares every block state; the outer ring of chunks only for city blocks, since its decoration
@@ -115,6 +116,12 @@ def blocks(world, cx0, cz0, reach=RADIUS):
 
 if mode == "compare":
     assert _REPORT, "REPORT: vanilla blocks.json"
+    expected = json.loads((root / "fabric" / "locate-cold.json").read_text())
+    for phase in ("cold", "warm"):
+        path = root / "pumpkin" / f"locate-{phase}.json"
+        if path.exists():
+            print(phase, "locate", "same" if json.loads(path.read_text()) == expected else
+                  f"differs: {json.loads(path.read_text())} vs {expected}")
     for pos in json.loads((root / "fabric" / "city.json").read_text()):
       print(pos["locate"])
       # The outer ring's decoration depends on chunks never generated; it is checked only for
@@ -180,8 +187,14 @@ def run(phase):
             located = cmd(f"execute in {END} positioned {ox} 64 {oz} run locate structure minecraft:end_city",
                           r"(nearest|Could not)[^\r\n]*")
             print(phase, origin, located, flush=True)
-            x, z = map(int, re.search(r"\[(-?\d+), ~, (-?\d+)\]", located).groups())
-            cities.append({"x": x, "z": z, "cx": x >> 4, "cz": z >> 4, "locate": located})
+            found = re.search(r"\[(-?\d+), ~, (-?\d+)\]", located)
+            if found:
+                x, z = map(int, found.groups())
+                cities.append({"x": x, "z": z, "cx": x >> 4, "cz": z >> 4, "locate": located})
+        (folder / f"locate-{phase}.json").write_text(json.dumps([c["locate"] for c in cities]))
+        for area in filter(None, os.environ.get("AREAS", "").split(";")):
+            x, z = map(int, area.split(","))
+            cities.append({"x": x, "z": z, "cx": x >> 4, "cz": z >> 4, "locate": f"area {x}, {z}"})
         if mode == "fabric":
             (folder / "city.json").write_text(json.dumps(cities))
         corners = []

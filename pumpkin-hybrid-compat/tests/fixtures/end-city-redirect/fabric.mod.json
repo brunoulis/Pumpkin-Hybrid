@@ -1,0 +1,2 @@
+{"schemaVersion": 1, "id": "endcityprobe", "version": "1.0.0", "name": "End city probe", "environment": "*",
+ "mixins": ["endcityprobe.mixins.json"], "depends": {"fabricloader": ">=0.19.5", "minecraft": "*"}}

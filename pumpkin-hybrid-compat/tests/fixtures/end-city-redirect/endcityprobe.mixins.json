@@ -1,0 +1,2 @@
+{"required": true, "minVersion": "0.8", "package": "probe.endcity.mixin", "compatibilityLevel": "JAVA_21",
+ "mixins": ["EndCityProbeMixin"], "injectors": {"defaultRequire": 1}}

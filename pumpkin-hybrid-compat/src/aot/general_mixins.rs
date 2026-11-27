@@ -496,14 +496,15 @@ pub struct ServerInjection {
     pub mixin: String,
     pub target: String,
     pub method: String,
-    /// `HEAD`, `RETURN`, `TAIL`, or `INVOKE` with the call's owner, name and descriptor.
+    /// `HEAD`, `RETURN`, `TAIL`, or `INVOKE` with the call's owner, name and descriptor; a
+    /// `@Redirect` of that call is `REDIRECT` with them, and its handler replaces the call.
     pub point: String,
     pub cancellable: bool,
     pub handler: String,
     pub handler_descriptor: String,
 }
 
-/// The `@Inject`s of the configured mixins whose single target `defined` does not know, as
+/// The `@Inject`s and `@Redirect`s of the configured mixins whose single target `defined` does not know, as
 /// Minecraft's classes for a mod. Such a mixin may also have `@Shadow` members, plain
 /// methods and fields, which join the server's object; anything else is the error.
 pub(super) fn server_injections(
@@ -531,10 +532,29 @@ pub(super) fn server_injections(
                 Member::Shadow | Member::Copy => {}
                 Member::Inject(injections) => {
                     for injection in injections {
-                        let Action::Inject { cancellable } = injection.action else {
-                            return Err(format!("{name}.{}: inyector sin gancho", method.name));
+                        let (cancellable, kind) = match injection.action {
+                            Action::Inject { cancellable } => (cancellable, "INVOKE"),
+                            Action::Redirect => (false, "REDIRECT"),
+                            _ => {
+                                return Err(format!("{name}.{}: inyector sin gancho", method.name));
+                            }
                         };
                         let point = match &injection.point {
+                            _ if kind == "REDIRECT"
+                                && !matches!(
+                                    injection.point,
+                                    Point::Invoke {
+                                        ordinal: None,
+                                        after: false,
+                                        ..
+                                    }
+                                ) =>
+                            {
+                                return Err(format!(
+                                    "{name}.{}: @Redirect sin INVOKE simple",
+                                    method.name
+                                ));
+                            }
                             Point::Head => "HEAD".to_owned(),
                             Point::Return => "RETURN".to_owned(),
                             Point::Tail => "TAIL".to_owned(),
@@ -545,7 +565,7 @@ pub(super) fn server_injections(
                                 ordinal: None,
                                 after: false,
                             } => format!(
-                                "INVOKE {}.{name}{descriptor}",
+                                "{kind} {}.{name}{descriptor}",
                                 owner.as_deref().unwrap_or(&target)
                             ),
                             Point::Invoke { .. } => {

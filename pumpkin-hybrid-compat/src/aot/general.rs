@@ -433,6 +433,9 @@ impl Plain {
         }
         if host::against_minecraft(&self.host_classes) {
             types.insert("java/lang/Comparable".to_owned());
+            // The module's lists, which a server slot fills through the runtime, as the pieces
+            // of an End city's layout.
+            types.insert("java/util/List".to_owned());
             // The module's lambdas, which the server runs through their target: see `lambdas`.
             types.extend(
                 [
@@ -5766,7 +5769,16 @@ const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/Callba
 /// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
 /// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
 /// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
-pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 10] = [
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 11] = [
+    // The layout of an End city (`EndCityPieces.startHouseTower`), redirected by a mod whose
+    // handler also takes the structure's `GenerationContext` (MixinExtras `@Local`).
+    (
+        "net/minecraft/world/level/levelgen/structure/structures/EndCityStructure",
+        "generatePieces",
+        "REDIRECT net/minecraft/world/level/levelgen/structure/structures/EndCityPieces.startHouseTower(Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Rotation;Ljava/util/List;Lnet/minecraft/util/RandomSource;)V",
+        "Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Rotation;Ljava/util/List;Lnet/minecraft/util/RandomSource;Lnet/minecraft/world/level/levelgen/structure/Structure$GenerationContext;",
+        false,
+    ),
     // `DimensionType`'s vertical range, read for each vanilla dimension when the worlds load.
     (
         "net/minecraft/world/level/dimension/DimensionType",
@@ -5848,7 +5860,14 @@ pub fn unhooked(injections: &[ServerInjection]) -> Vec<String> {
             !SERVER_HOOKS
                 .iter()
                 .any(|&(target, method, point, parameters, returnable)| {
-                    let callback = if returnable { RETURNABLE } else { CALLBACK };
+                    // A redirect's handler takes the call's arguments, with no callback.
+                    let callback = if point.starts_with("REDIRECT") {
+                        ""
+                    } else if returnable {
+                        RETURNABLE
+                    } else {
+                        CALLBACK
+                    };
                     injection.target == target
                         && injection.method == method
                         && injection.point == point

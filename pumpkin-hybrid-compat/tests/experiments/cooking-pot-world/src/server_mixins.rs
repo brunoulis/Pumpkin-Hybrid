@@ -32,6 +32,7 @@ use pumpkin_core::{
     server::{SAVE_HOOKS, SaveHooks, Server},
     world::World,
 };
+use pumpkin_data::Rotation;
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId, block_properties::RedstoneWireLikeProperties,
 };
@@ -40,16 +41,22 @@ use pumpkin_hybrid_compat::{
     aot::{
         general::{ServerInjection, server_injections, unhooked},
         general_runtime::{
-            GeneralModule, HostSlot, handle_of, integer, object_array, read_integer, read_string,
-            string, wrap,
+            GeneralModule, HostSlot, array_list, handle_of, integer, list_push, object_array,
+            read_integer, read_list, read_string, string, wrap,
         },
     },
 };
+use pumpkin_util::random::RandomGenerator;
 use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
     text::TextComponent,
 };
-use pumpkin_world::world::{BlockAccessor, BlockFlags};
+use pumpkin_world::{
+    generation::structure::structures::end_city::{
+        END_CITY_LAYOUT, EndCityPieceSpec, vanilla_layout,
+    },
+    world::{BlockAccessor, BlockFlags},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
@@ -61,9 +68,12 @@ use std::{
 const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
 const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
 const COMMANDS: &str = "net/minecraft/commands/Commands";
+const END_CITY: &str = "net/minecraft/world/level/levelgen/structure/structures/EndCityStructure";
 
 /// The JAR's module, which the server's slots reach for the lambdas it hands them.
 static MODULE: OnceLock<Arc<GeneralModule>> = OnceLock::new();
+/// The `@Redirect` of `EndCityPieces.startHouseTower` in `EndCityStructure.generatePieces`.
+static END_CITY_REDIRECT: OnceLock<ServerInjection> = OnceLock::new();
 
 /// The JAR and its module's directory.
 static CODE: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
@@ -155,6 +165,16 @@ enum Object {
     /// The suggestions of a `SuggestionsBuilder`: what was typed, lowercase, and the matches.
     Suggestions(Rc<RefCell<(String, Vec<String>)>>),
     Future,
+    /// An End city's layout, redirected: the structure, its template manager, the structure's
+    /// random (valid while the layout runs), the generation context and its height accessor,
+    /// by the dimension's highest block, and a piece. The pieces go to a module list.
+    EndCityStructure,
+    TemplateManager,
+    Rotation(Rotation),
+    Random(*mut RandomGenerator),
+    GenerationContext(i32),
+    HeightAccessor(i32),
+    CityPiece(Rc<EndCityPieceSpec>),
 }
 
 /// What a Brigadier node takes: its literal, or an argument of these types.
@@ -594,6 +614,12 @@ pub(super) fn install(jar: &Path) -> Result<()> {
             .map_err(|_| "ya hay ganchos de guardado")?;
     }
     CODE.set((jar.to_owned(), directory.clone())).ok();
+    if let Some(injection) = find(END_CITY, "generatePieces") {
+        END_CITY_REDIRECT.set(injection).ok();
+        END_CITY_LAYOUT
+            .set(Box::new(end_city_layout))
+            .map_err(|_| "ya hay una disposición de ciudades del End")?;
+    }
     if let Some(injection) = find(COMMANDS, "<init>") {
         COMMANDS_INIT.set(injection).ok();
     }
@@ -662,6 +688,44 @@ pub(super) fn install(jar: &Path) -> Result<()> {
         jar.display()
     );
     Ok(())
+}
+
+/// An End city's pieces as the mod's redirect of `startHouseTower` lays them out, on the
+/// generation thread; `None` places no city, as vanilla when the handler throws.
+fn end_city_layout(
+    origin: Vector3<i32>,
+    rotation: Rotation,
+    random: &mut RandomGenerator,
+    max_y: i32,
+) -> Option<Vec<EndCityPieceSpec>> {
+    let (module, injection) = (MODULE.get()?, END_CITY_REDIRECT.get()?);
+    together(|| {
+        let pieces = array_list()?;
+        let words = [
+            add(Object::EndCityStructure),
+            add(Object::TemplateManager),
+            add(Object::Pos(origin.x, origin.y, origin.z)),
+            rotation_word(rotation),
+            pieces,
+            add(Object::Random(std::ptr::from_mut(random))),
+            add(Object::GenerationContext(max_y)),
+        ];
+        run(module, injection, &words)?;
+        read_list(pieces)?
+            .into_iter()
+            .map(|word| match argument(word)? {
+                Object::CityPiece(piece) => Some((*piece).clone()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+fn rotation_word(rotation: Rotation) -> i64 {
+    constant(
+        Object::Rotation(rotation),
+        |known| matches!(known, Object::Rotation(other) if *other == rotation),
+    )
 }
 
 /// The vertical ranges the installed mod gives the vanilla dimension types: type, bottom and
@@ -895,6 +959,29 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 .iter()
                 .find(|world| world.dimension.minecraft_name == "minecraft:overworld")
                 .map_or(0, |world| add(Object::World(world.clone()))),
+            _ => return None,
+        },
+        // Vanilla's layout, for a redirect that calls the original.
+        ("EndCityPieces", "startHouseTower") => {
+            let origin = position(argument(arguments[1]))?.0;
+            let (Object::Rotation(rotation), Object::Random(random)) =
+                (argument(arguments[2])?, argument(arguments[4])?)
+            else {
+                return None;
+            };
+            // SAFETY: the random is the layout's, alive while the redirect it was given to runs.
+            let random = unsafe { &mut *random };
+            for piece in vanilla_layout(origin, rotation, random)? {
+                list_push(arguments[3], add(Object::CityPiece(Rc::new(piece))))?;
+            }
+            0
+        }
+        ("Structure$GenerationContext", "heightAccessor") => match this? {
+            Object::GenerationContext(max_y) => add(Object::HeightAccessor(max_y)),
+            _ => return None,
+        },
+        ("LevelHeightAccessor", "getMaxY") => match this? {
+            Object::HeightAccessor(max_y) => i64::from(max_y),
             _ => return None,
         },
         ("BlockPos", "getX" | "getY" | "getZ") => {

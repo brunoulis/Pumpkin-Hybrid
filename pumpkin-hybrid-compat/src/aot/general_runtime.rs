@@ -38,6 +38,8 @@ struct Runtime {
     /// `java.lang.Integer`'s class id and the module's cached boxes, from -128.
     integer_id: i64,
     integer_cache: usize,
+    /// `java.util.ArrayList`'s class id, 0 when the module has none.
+    list_id: i64,
 }
 
 thread_local! {
@@ -113,13 +115,20 @@ impl GeneralModule {
             unsafe { table.add(index).write(function) };
         }
         if !slots.is_empty() {
-            let integer_id = tsv(&directory.join("classes.tsv"))?
-                .into_iter()
-                .find_map(|row| match row.as_slice() {
-                    [id, name] if name == "java/lang/Integer" => id.parse().ok(),
-                    _ => None,
-                })
-                .unwrap_or(0);
+            let classes = tsv(&directory.join("classes.tsv"))?;
+            let class_id = |class: &str| {
+                classes
+                    .iter()
+                    .find_map(|row| match row.as_slice() {
+                        [id, name] if name == class => id.parse().ok(),
+                        _ => None,
+                    })
+                    .unwrap_or(0)
+            };
+            let (integer_id, list_id) = (
+                class_id("java/lang/Integer"),
+                class_id("java/util/ArrayList"),
+            );
             // SAFETY: the module exports its boxes' data under this name when it uses them.
             let integer_cache = unsafe {
                 library
@@ -135,6 +144,7 @@ impl GeneralModule {
                     wrappers: Mutex::new(HashMap::new()),
                     integer_id,
                     integer_cache,
+                    list_id,
                 })
                 .map_err(|_| "ya hay un módulo general con clases del servidor")?;
         }
@@ -305,6 +315,45 @@ pub fn object_array(elements: &[i64]) -> i64 {
     words.push(elements.len() as u64 | ((super::general::opaque_tag() as u64) << 32));
     words.extend(elements.iter().map(|&element| element as u64));
     built(words)
+}
+
+/// An empty `java.util.ArrayList` for the module, which the module's code fills, alive until
+/// the outer call ends: `[id, Object[], size, modCount]`, with no array until the first `add`.
+pub fn array_list() -> Option<i64> {
+    let runtime = RUNTIME.get()?;
+    (runtime.list_id != 0).then(|| built(vec![runtime.list_id as u64, 0, 0, 0]))
+}
+
+/// The elements of one of the module's `ArrayList`s, `None` for anything else.
+pub fn read_list(word: i64) -> Option<Vec<i64>> {
+    let runtime = RUNTIME.get()?;
+    // SAFETY: the module passes object pointers, whose first word is the class id; a list has
+    // its array and size next, and the array its length first and the elements at 8.
+    unsafe {
+        if word == 0 || runtime.list_id == 0 || *(word as *const i64) != runtime.list_id {
+            return None;
+        }
+        let (elements, size) = (*((word + 8) as *const i64), *((word + 16) as *const i64));
+        if elements == 0 {
+            return Some(Vec::new());
+        }
+        Some(std::slice::from_raw_parts((elements + 8) as *const i64, size as usize).to_vec())
+    }
+}
+
+/// Appends `element` to one of the module's `ArrayList`s, as its `add`: a new array with room
+/// for it, alive until the outer call ends, and one more modification.
+pub fn list_push(word: i64, element: i64) -> Option<()> {
+    let mut elements = read_list(word)?;
+    elements.push(element);
+    let array = object_array(&elements);
+    // SAFETY: `read_list` checked that `word` is a list.
+    unsafe {
+        *((word + 8) as *mut i64) = array;
+        *((word + 16) as *mut i64) = elements.len() as i64;
+        *((word + 24) as *mut i64) += 1;
+    }
+    Some(())
 }
 
 /// Keeps a block the server built in the module's layout until the outer call ends, or for

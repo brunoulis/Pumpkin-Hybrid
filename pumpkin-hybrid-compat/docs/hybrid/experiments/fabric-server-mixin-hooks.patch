@@ -180,3 +180,128 @@ diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/worl
      /// `set_block_state`, but only when `condition` accepts the current state. The check and
      /// the write are atomic, so a block another task placed in between is never overwritten.
      /// Returns the replaced state, or `None` when nothing was written.
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/end_city/layout.rs b/crates/pumpkin-world/src/generation/structure/structures/end_city/layout.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/end_city/layout.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/end_city/layout.rs
+@@ -32,13 +32,12 @@ pub(super) struct PieceDescriptor {
+     pub overwrite: bool,
+     pub bounding_box: BlockBox,
+     generation_group: i32,
+-    #[cfg(test)]
+-    pub template_name: &'static str,
++    pub template_name: String,
+ }
+
+ impl PieceDescriptor {
+     pub(super) fn new(
+-        template_name: &'static str,
++        template_name: &str,
+         template_position: Vector3<i32>,
+         rotation: Rotation,
+         overwrite: bool,
+@@ -65,8 +64,7 @@ impl PieceDescriptor {
+             overwrite,
+             bounding_box,
+             generation_group: 0,
+-            #[cfg(test)]
+-            template_name,
++            template_name: template_name.to_owned(),
+         })
+     }
+
+@@ -598,7 +596,7 @@ mod tests {
+         assert_eq!(
+             pieces
+                 .iter()
+-                .map(|piece| piece.template_name)
++                .map(|piece| piece.template_name.as_str())
+                 .collect::<Vec<_>>(),
+             [
+                 "base_floor",
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/end_city/mod.rs b/crates/pumpkin-world/src/generation/structure/structures/end_city/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/end_city/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/end_city/mod.rs
+@@ -1,6 +1,6 @@
+ mod layout;
+
+-use std::sync::{Arc, Mutex};
++use std::sync::{Arc, Mutex, OnceLock};
+
+ use pumpkin_data::{BlockDirection, Mirror, Rotation, item::Item, item_stack::ItemStack};
+ use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+@@ -26,6 +26,45 @@ use self::layout::{EndCityLayout, PieceDescriptor};
+
+ const LOOT_TABLE: &str = "minecraft:chests/end_city_treasure";
+
++/// A piece of a city as a layout gives it: a template under `end_city/`, where its origin goes,
++/// its rotation and whether its air replaces what is there.
++#[derive(Clone)]
++pub struct EndCityPieceSpec {
++    pub template: String,
++    pub position: Vector3<i32>,
++    pub rotation: Rotation,
++    pub overwrite: bool,
++}
++
++/// Replaces vanilla's `EndCityPieces.startHouseTower` (a mod's `@Redirect` of it): the city's
++/// origin, rotation, structure random and the dimension's highest block. `None` places no city.
++pub type EndCityLayoutHook = Box<
++    dyn Fn(Vector3<i32>, Rotation, &mut RandomGenerator, i32) -> Option<Vec<EndCityPieceSpec>>
++        + Send
++        + Sync,
++>;
++
++pub static END_CITY_LAYOUT: OnceLock<EndCityLayoutHook> = OnceLock::new();
++
++/// Vanilla's layout, for a hook whose mod calls the original method.
++pub fn vanilla_layout(
++    origin: Vector3<i32>,
++    rotation: Rotation,
++    random: &mut RandomGenerator,
++) -> Option<Vec<EndCityPieceSpec>> {
++    Some(
++        EndCityLayout::create(origin, rotation, random)?
++            .into_iter()
++            .map(|piece| EndCityPieceSpec {
++                template: piece.template_name,
++                position: piece.template_position,
++                rotation: piece.rotation,
++                overwrite: piece.overwrite,
++            })
++            .collect(),
++    )
++}
++
+ pub struct EndCityGenerator;
+
+ impl StructureGenerator for EndCityGenerator {
+@@ -57,8 +96,27 @@ impl StructureGenerator for EndCityGenerator {
+             return None;
+         }
+
+-        let descriptors =
+-            EndCityLayout::create(Vector3::new(x, y, z), rotation, &mut context.random)?;
++        let origin = Vector3::new(x, y, z);
++        let descriptors = if let Some(hook) = END_CITY_LAYOUT.get() {
++            let max_y = context.min_y + i32::from(context.height) - 1;
++            hook(origin, rotation, &mut context.random, max_y)?
++                .into_iter()
++                .map(|piece| {
++                    PieceDescriptor::new(
++                        &piece.template,
++                        piece.position,
++                        piece.rotation,
++                        piece.overwrite,
++                    )
++                })
++                .collect::<Option<Vec<_>>>()?
++        } else {
++            EndCityLayout::create(origin, rotation, &mut context.random)?
++        };
++        // Vanilla drops a start without pieces.
++        if descriptors.is_empty() {
++            return None;
++        }
+         let mut collector = StructurePiecesCollector::default();
+         for descriptor in descriptors {
+             collector.add_piece(Box::new(EndCityTemplatePiece::new(descriptor)));
