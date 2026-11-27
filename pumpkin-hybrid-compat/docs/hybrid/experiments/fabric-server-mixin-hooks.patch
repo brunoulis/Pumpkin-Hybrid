@@ -1,0 +1,182 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/redstone/redstone_wire.rs b/crates/pumpkin-core/src/block/blocks/redstone/redstone_wire.rs
+--- a/crates/pumpkin-core/src/block/blocks/redstone/redstone_wire.rs
++++ b/crates/pumpkin-core/src/block/blocks/redstone/redstone_wire.rs
+@@ -1,4 +1,4 @@
+-use std::sync::Arc;
++use std::sync::{Arc, OnceLock};
+
+ use pumpkin_data::BlockStateId;
+ use pumpkin_data::block_properties::{
+@@ -24,6 +24,33 @@ use super::get_redstone_power_no_dust;
+
+ type RedstoneWireProperties = RedstoneWireLikeProperties;
+
++/// A mod's redstone wire, as Alternate Current replaces vanilla's: the engine calls it where
++/// the mod's mixins inject into `RedstoneWireBlock`.
++pub trait WireHooks: Send + Sync {
++    /// `onPlace`, before it calls `updatePowerStrength`.
++    fn on_place(&self, world: &Arc<World>, pos: &BlockPos, state: BlockStateId, old: BlockStateId);
++    /// `affectNeighborsAfterRemoval`, before it calls `updatePowerStrength`.
++    fn on_remove(&self, world: &Arc<World>, pos: &BlockPos, state: BlockStateId, moved: bool);
++    /// The head of `neighborChanged`: whether the mod cancelled vanilla's.
++    fn neighbor_changed(
++        &self,
++        world: &Arc<World>,
++        pos: &BlockPos,
++        state: BlockStateId,
++        source: &Block,
++    ) -> bool;
++    /// The head of `updatePowerStrength`: whether the mod cancelled vanilla's.
++    fn update_power_strength(
++        &self,
++        world: &Arc<World>,
++        pos: &BlockPos,
++        state: BlockStateId,
++    ) -> bool;
++}
++
++/// The wire hooks the host installs before the server starts.
++pub static WIRE_HOOKS: OnceLock<Box<dyn WireHooks>> = OnceLock::new();
++
+ #[pumpkin_block("minecraft:redstone_wire")]
+ pub struct RedstoneWireBlock;
+
+@@ -39,6 +66,9 @@ impl BlockBehaviour for RedstoneWireBlock {
+     }
+
+     fn placed(&self, args: PlacedArgs<'_>) {
++        if let Some(hooks) = WIRE_HOOKS.get() {
++            hooks.on_place(args.world, args.position, args.state_id, args.old_state_id);
++        }
+         update_power_strength(args.world, args.position);
+
+         for direction in [BlockDirection::Up, BlockDirection::Down] {
+@@ -56,6 +86,9 @@ impl BlockBehaviour for RedstoneWireBlock {
+                 update_neighbors_at(args.world, &neighbor_pos, &Block::REDSTONE_WIRE);
+             }
+
++            if let Some(hooks) = WIRE_HOOKS.get() {
++                hooks.on_remove(args.world, args.position, args.old_state_id, args.moved);
++            }
+             update_power_strength(args.world, args.position);
+             update_neighbors_of_neighboring_wires(args.world, args.position);
+         }
+@@ -181,6 +214,12 @@ impl BlockBehaviour for RedstoneWireBlock {
+     }
+
+     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
++        if let Some(hooks) = WIRE_HOOKS.get() {
++            let state = args.world.get_block_state_id(args.position);
++            if hooks.neighbor_changed(args.world, args.position, state, args.source_block) {
++                return;
++            }
++        }
+         if can_survive(args.world.as_ref(), args.position) {
+             update_power_strength(args.world, args.position);
+         } else {
+@@ -280,6 +319,11 @@ pub fn update_power_strength(world: &Arc<World>, pos: &BlockPos) {
+     if block != &Block::REDSTONE_WIRE {
+         return;
+     }
++    if let Some(hooks) = WIRE_HOOKS.get()
++        && hooks.update_power_strength(world, pos, state.id)
++    {
++        return;
++    }
+
+     let mut wire = RedstoneWireProperties::from_state_id(state.id);
+     let target_strength = calculate_target_strength(world, pos);
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -191,6 +191,15 @@ pub struct ServerContent {
+     pub datapacks: crate::data::datapack::DatapackManager,
+ }
+
++/// A mod's code at the head of vanilla's `MinecraftServer.saveAllChunks(suppressLog, flush,
++/// force)`, as Alternate Current saves its configuration there.
++pub trait SaveHooks: Send + Sync {
++    fn save_all_chunks(&self, server: &Server, suppress_log: bool, flush: bool, force: bool);
++}
++
++/// The save hooks the host installs before the server starts.
++pub static SAVE_HOOKS: std::sync::OnceLock<Box<dyn SaveHooks>> = std::sync::OnceLock::new();
++
+ impl Server {
+     pub async fn new(
+         basic_config: BasicConfiguration,
+@@ -764,6 +773,10 @@ impl Server {
+
+     pub async fn save_all(&self) -> Result<(), String> {
+         self.management_hub.broadcast_server_saving();
++        // `/save-all` is vanilla's `saveEverything(true, flush, true)`.
++        if let Some(hooks) = SAVE_HOOKS.get() {
++            hooks.save_all_chunks(self, true, false, true);
++        }
+
+         if let Err(err) = self.save_world_info() {
+             error!("Failed to save world info: {err}");
+@@ -1066,6 +1079,10 @@ impl Server {
+         self.tasks.wait().await;
+         debug!("Done awaiting tasks for server");
+
++        // Vanilla's `stopServer` saves with `saveAllChunks(false, true, true)`.
++        if let Some(hooks) = SAVE_HOOKS.get() {
++            hooks.save_all_chunks(self, false, true, true);
++        }
+         info!("Starting worlds");
+         for world in self.worlds.load().iter() {
+             world.shutdown().await;
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -6252,6 +6252,49 @@ impl World {
+         self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
+     }
+
++    /// Vanilla's `LevelChunkSection.setBlockState` and the chunk's unsaved mark: the state
++    /// alone, with no callback, neighbour update, client sync or lighting. Returns the
++    /// replaced state.
++    pub fn set_block_state_in_section(
++        &self,
++        position: &BlockPos,
++        block_state_id: BlockStateId,
++    ) -> BlockStateId {
++        self.write_block_state_if(position, block_state_id, |_| true)
++            .unwrap_or(Block::AIR.default_state.id)
++    }
++
++    /// Vanilla's `ServerChunkCache.blockChanged`: the block's current state goes to the
++    /// players that see it.
++    pub fn block_changed(&self, position: &BlockPos) {
++        self.register_block_change(*position, self.get_block_state_id(position));
++    }
++
++    /// Vanilla's `InstantNeighborUpdater.neighborChanged`: the block reacts now, not after the
++    /// queued updates, as the neighbours of a mod's wire do.
++    pub fn neighbor_changed_now(self: &Arc<Self>, position: &BlockPos, source_block: &Block) {
++        self.execute_neighbor_update(position, position, source_block, true);
++    }
++
++    /// Vanilla's `InstantNeighborUpdater.shapeUpdate`: the block's shape follows its neighbour
++    /// now.
++    pub fn shape_update_now(
++        self: &Arc<Self>,
++        position: &BlockPos,
++        direction: BlockDirection,
++        neighbor_position: &BlockPos,
++        neighbor_state_id: BlockStateId,
++        flags: BlockFlags,
++    ) {
++        self.execute_shape_update(
++            position,
++            direction,
++            neighbor_position,
++            neighbor_state_id,
++            flags,
++        );
++    }
++
+     /// `set_block_state`, but only when `condition` accepts the current state. The check and
+     /// the write are atomic, so a block another task placed in between is never overwritten.
+     /// Returns the replaced state, or `None` when nothing was written.

@@ -1173,12 +1173,124 @@ static int starts_with(const uint16_t *u, int32_t n, const uint16_t *v, int32_t 
     return !memcmp(u + at, v, (size_t)m * 2);
 }
 
+/* The tag of a String[]: Element::Ref plus one, as the frontend's header has it. */
+enum { REF_ARRAY_TAG = 9 };
+
+/* The one unit a regex matches when it is literal: the JDK's fast path (one unit that is no
+ * metacharacter, or a backslash and one that is no letter or digit) and a class of one unit,
+ * "[c]". -1 for any other regex, which needs java.util.regex. */
+static int32_t literal_unit(int64_t regex) {
+    int32_t m = length_of(regex);
+    const uint16_t *v = units_of(regex);
+    if (m == 1 && !strchr(".$|()[{^?*+\\", v[0])) return v[0];
+    if (m == 2 && v[0] == '\\' && !((v[1] >= '0' && v[1] <= '9') || (v[1] >= 'a' && v[1] <= 'z') ||
+                                      (v[1] >= 'A' && v[1] <= 'Z'))) return v[1];
+    if (m == 3 && v[0] == '[' && v[2] == ']' && v[1] != '^' && v[1] != '\\' && v[1] != '[' &&
+        v[1] != ']' && v[1] != '&') return v[1];
+    return -1;
+}
+
+/* String.split(regex) for a literal unit: split(regex, 0), so trailing empty strings go, and
+ * a string without the unit is itself. */
+static int64_t split(int64_t s, const uint16_t *u, int32_t n, int64_t regex, int64_t status,
+                     int64_t arena, int64_t id, int64_t tag) {
+    int32_t unit = literal_unit(regex);
+    if (unit < 0) {
+        set_status(status, STATUS_UNSUPPORTED);
+        return 0;
+    }
+    int32_t parts = 1;
+    for (int32_t i = 0; i < n; i++) parts += u[i] == unit;
+    /* Bounds of each part, then the count without the trailing empty ones. */
+    int32_t starts[parts + 1];
+    int32_t found = 0;
+    starts[found++] = 0;
+    for (int32_t i = 0; i < n; i++)
+        if (u[i] == unit) starts[found++] = i + 1;
+    starts[parts] = n + 1;
+    int32_t kept = parts;
+    if (parts > 1)
+        while (kept > 0 && starts[kept] - 1 - starts[kept - 1] == 0) kept--;
+    int64_t array = allocate(arena, status, 8 + 8 * (int64_t)kept);
+    if (!array) return 0;
+    *(int32_t *)(intptr_t)array = kept;
+    *(int32_t *)(intptr_t)(array + 4) = REF_ARRAY_TAG;
+    for (int32_t k = 0; k < kept; k++) {
+        int64_t part = parts == 1 ? s
+                                  : new_string(u + starts[k], starts[k + 1] - 1 - starts[k], status,
+                                               arena, id, tag);
+        if (!part) return 0;
+        ptr(array + 8)[k] = part;
+    }
+    return array;
+}
+
+/* String.format with `%s` of strings or null, `%%` and `%n`: the JDK's output for those. */
+static int64_t string_format(const uint16_t *u, int32_t n, int64_t args, int64_t status, int64_t arena,
+                      int64_t id, int64_t tag) {
+    int32_t count = args ? *(int32_t *)(intptr_t)args : 0;
+    int64_t length = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        int64_t array = 0;
+        if (pass) {
+            array = new_chars(length, status, arena, tag);
+            if (!array) return 0;
+        }
+        uint16_t *out = pass ? (uint16_t *)(intptr_t)(array + 8) : 0;
+        int64_t at = 0;
+        int32_t next = 0;
+        for (int32_t i = 0; i < n; i++) {
+            if (u[i] != '%') {
+                if (pass) out[at] = u[i];
+                at++;
+                continue;
+            }
+            if (++i == n) goto unsupported;
+            if (u[i] == '%' || u[i] == 'n') {
+                if (pass) out[at] = u[i] == '%' ? '%' : '\n';
+                at++;
+                continue;
+            }
+            if (u[i] != 's' || next >= count) goto unsupported;
+            int64_t value = ptr(args + 8)[next++];
+            static const uint16_t null_units[] = {'n', 'u', 'l', 'l'};
+            if (value && ptr(value)[0] != id) goto unsupported;
+            int32_t k = value ? length_of(value) : 4;
+            const uint16_t *v = value ? units_of(value) : null_units;
+            if (pass) memcpy(out + at, v, (size_t)k * 2);
+            at += k;
+        }
+        if (!pass) {
+            length = at;
+            continue;
+        }
+        int64_t object = allocate(arena, status, 16);
+        if (!object) return 0;
+        ptr(object)[0] = id;
+        ptr(object)[1] = array;
+        return object;
+    }
+unsupported:
+    set_status(status, STATUS_UNSUPPORTED);
+    return 0;
+}
+
 int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t status,
                           int64_t arena, int64_t id, int64_t tag) {
+    /* Boolean.parseBoolean: "true" in any case, and null is false. */
+    if (op == 26) {
+        static const uint16_t true_units[] = {'t', 'r', 'u', 'e'};
+        if (!s || length_of(s) != 4) return 0;
+        for (int i = 0; i < 4; i++) {
+            uint16_t c = units_of(s)[i];
+            if ((c >= 'A' && c <= 'Z' ? c + 32 : c) != true_units[i]) return 0;
+        }
+        return 1;
+    }
     int32_t n = length_of(s);
     const uint16_t *u = units_of(s);
     /* Operations whose first argument is a string refuse null, as the JDK's do. */
-    int string_argument = op <= 7 || op == 18;
+    int string_argument = op <= 7 || op == 18 || op == 25;
     if (string_argument && !a) {
         set_status(status, STATUS_NPE);
         return 0;
@@ -1324,6 +1436,8 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
         if (array && n) memcpy((void *)(intptr_t)(array + 8), u, (size_t)n * 2);
         return array;
     }
+    case 25: return split(s, u, n, a, status, arena, id, tag);   /* split(String) */
+    case 27: return string_format(u, n, a, status, arena, id, tag); /* String.format */
     }
     set_status(status, STATUS_UNSUPPORTED);
     return 0;

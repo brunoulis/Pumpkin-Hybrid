@@ -6,12 +6,12 @@ mod cooking_pot;
 mod energy;
 pub mod fabric_command;
 pub mod fabric_content;
-#[cfg(target_os = "linux")]
-pub mod general_runtime;
 mod flow;
 pub mod general;
 #[cfg(target_os = "linux")]
 mod general_harness;
+#[cfg(target_os = "linux")]
+pub mod general_runtime;
 mod homes;
 pub(crate) mod inert_fabric;
 mod integer;
@@ -36,6 +36,7 @@ pub use cooking_pot::{
 pub use energy::cable::{PreparedCableTick, prepare_cable_tick};
 pub use energy::{PreparedEnergyTransfer, prepare_energy_transfer};
 pub use homes::{PreparedHomes, prepare_homes};
+pub use inert_fabric::{fabric_identity, verify_code_mod};
 pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
 pub use solid_fuel::{
     GeneratorFuel, GeneratorTick, PreparedSolidFuel, RebornPowerMode, TransferSlot,
@@ -349,6 +350,14 @@ pub fn general_compile(jar: &Path, out: &Path, libraries: &[&Path]) -> Result<()
         .map(|(slot, (class, name, descriptor))| format!("{slot}\t{class}\t{name}\t{descriptor}\n"))
         .collect();
     fs::write(out.join("host.tsv"), host)?;
+    let lambdas: String = compiled
+        .lambdas
+        .iter()
+        .map(|(id, (class, name, descriptor), captured)| {
+            format!("{id}\t{class}\t{name}\t{descriptor}\t{captured}\n")
+        })
+        .collect();
+    fs::write(out.join("lambdas.tsv"), lambdas)?;
     println!("Compilados: {}", compiled.exports.len());
     for (reason, count) in &compiled.rejected {
         println!("Rechazados ({reason}): {count}");

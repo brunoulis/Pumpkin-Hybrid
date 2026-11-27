@@ -84,6 +84,8 @@ pub(super) struct ContentPlan {
     pub fabric_mods: Vec<dependencies::Mod>,
     pub terrain: Vec<PathBuf>,
     pub commands: Vec<PathBuf>,
+    /// JARs whose mixins into Minecraft's classes run as compiled handlers at host hooks.
+    pub code: Vec<PathBuf>,
     /// WorldPortal JAR whose portals the host runs natively.
     pub world_portal: Option<PathBuf>,
     /// DimensionFixer JAR whose aliases the host applies natively.
@@ -94,6 +96,7 @@ struct InstalledMods {
     known: BTreeMap<&'static str, PathBuf>,
     terrain: Vec<PathBuf>,
     commands: Vec<PathBuf>,
+    code: Vec<PathBuf>,
     /// Pinned JARs the host implements natively, by role.
     runtimes: BTreeMap<&'static str, PathBuf>,
 }
@@ -288,10 +291,12 @@ impl ContentProfile {
             known: found,
             terrain,
             commands,
+            code,
             ..
         } = self.installed_mods(instance)?;
         if !terrain.is_empty()
             || !commands.is_empty()
+            || !code.is_empty()
             || (!found.is_empty() && !found.contains_key(artifact.role))
         {
             return Err(format!(
@@ -353,9 +358,14 @@ impl ContentProfile {
             known: found,
             terrain,
             commands,
+            code,
             ..
         } = self.installed_mods(directory)?;
-        if let Some(path) = terrain.first().or_else(|| commands.first()) {
+        if let Some(path) = terrain
+            .first()
+            .or_else(|| commands.first())
+            .or_else(|| code.first())
+        {
             return Err(format!(
                 "{}: {} pertenece al perfil del servidor",
                 directory.display(),
@@ -398,6 +408,7 @@ impl ContentProfile {
             known: mut found,
             terrain,
             commands,
+            code,
             runtimes,
         } = self.installed_mods(instance)?;
         let loader = Loader::from_mods(&found);
@@ -448,6 +459,7 @@ impl ContentProfile {
                         )
                         .map(PathBuf::as_path),
                 )
+                .chain(code.iter().map(PathBuf::as_path))
                 .chain(runtimes.values().map(PathBuf::as_path)),
         )?;
         Ok(ContentPlan {
@@ -464,6 +476,7 @@ impl ContentProfile {
             fabric_mods,
             terrain,
             commands,
+            code,
             world_portal: runtimes.get("worldportal").cloned(),
             dimension_fixer: runtimes.get("dimensionfixer").cloned(),
         })
@@ -473,6 +486,7 @@ impl ContentProfile {
         let mut found = BTreeMap::new();
         let mut terrain = Vec::new();
         let mut commands = Vec::new();
+        let mut code = Vec::new();
         let mut sources = BTreeMap::new();
         let mut biome_carvers = Vec::new();
         let mut resource_references = Vec::new();
@@ -754,6 +768,12 @@ impl ContentProfile {
                 if has_commands {
                     continue;
                 }
+                if pumpkin_hybrid_compat::aot::verify_code_mod(&instance.join(&path))
+                    .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?
+                {
+                    code.push(path);
+                    continue;
+                }
                 let actual =
                     describe_mod(&instance.join(&path)).unwrap_or_else(|error| error.to_string());
                 return Err(format!(
@@ -805,7 +825,8 @@ impl ContentProfile {
             )
             .and_then(|()| noise.validate())
             .map_err(|error| format!("{PROFILE}: {error}"))?;
-        let mixed = found.len() > 1 || !terrain.is_empty() || !commands.is_empty();
+        let mixed =
+            found.len() > 1 || !terrain.is_empty() || !commands.is_empty() || !code.is_empty();
         if found.contains_key(FORGE_RANDOM_ITEM) && mixed {
             return Err("Una instancia de Minecraft 26.3 requiere un solo cargador. Se encontraron JAR de Forge y otro cargador en mods/".into());
         }
@@ -816,6 +837,7 @@ impl ContentProfile {
             known: found,
             terrain,
             commands,
+            code,
             runtimes,
         })
     }

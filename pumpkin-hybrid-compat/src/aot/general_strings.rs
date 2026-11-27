@@ -35,7 +35,7 @@ pub(super) enum StringCall {
 }
 
 /// The runtime's string methods: name, descriptor, arguments and result, in operation order.
-const RUNTIME: [(&str, &str, &[Kind], Kind); 25] = [
+const RUNTIME: [(&str, &str, &[Kind], Kind); 28] = [
     (
         "startsWith",
         "(Ljava/lang/String;)Z",
@@ -126,7 +126,40 @@ const RUNTIME: [(&str, &str, &[Kind], Kind); 25] = [
         &[Kind::Ref],
         Kind::Ref,
     ),
+    // Only a regex of one literal unit; any other reports `UNSUPPORTED`.
+    (
+        "split",
+        "(Ljava/lang/String;)[Ljava/lang/String;",
+        &[Kind::Ref],
+        Kind::Ref,
+    ),
+    // The static methods below take their string as `this`: see `static_runtime`.
+    ("parseBoolean", "(Ljava/lang/String;)Z", &[], Kind::Int),
+    // Only `%s` of strings, `%%` and `%n`; any other conversion reports `UNSUPPORTED`.
+    (
+        "format",
+        "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",
+        &[Kind::Ref],
+        Kind::Ref,
+    ),
 ];
+
+/// `Boolean.parseBoolean` and `String.format`, run as the runtime's string operations with
+/// their first argument as the string; `parseBoolean` takes `null`.
+pub(super) fn static_runtime(member: &MemberRef<'_>) -> Option<(u8, bool)> {
+    let name = member.name_and_type.name.as_ref();
+    let descriptor = member.name_and_type.descriptor.as_ref();
+    let at = |name: &str| {
+        RUNTIME
+            .iter()
+            .position(|entry| entry.0 == name && entry.1 == descriptor)
+    };
+    match (member.class_name.as_ref(), name) {
+        ("java/lang/Boolean", "parseBoolean") => Some((at(name)? as u8, true)),
+        (STRING, "format") => Some((at(name)? as u8, false)),
+        _ => None,
+    }
+}
 
 impl StringCall {
     /// Arguments after the receiver, and the result.
@@ -739,10 +772,39 @@ impl Emitter<'_> {
         arena: Value,
         result: Kind,
     ) -> Result<()> {
+        self.string_op(b, op, false, stack, status, arena, result)
+    }
+
+    /// A static method of `static_runtime`, its first argument as the string.
+    pub(super) fn static_string_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        (op, nullable): (u8, bool),
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
+        self.string_op(b, op, nullable, stack, status, arena, result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn string_op(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        op: u8,
+        nullable: bool,
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Result<()> {
         let (parameters, returned) = StringCall::Runtime(op).signature();
         let arguments = stack.split_off(stack.len() - parameters.len());
         let this = stack.pop().ok_or("pila vacía")?;
-        super::null_check(b, status, result, this);
+        if !nullable {
+            super::null_check(b, status, result, this);
+        }
         let mut signature = self.module.make_signature();
         signature
             .params

@@ -54,6 +54,30 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
     "net/minecraft/world/phys/Vec3",
 ];
 
+/// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
+/// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
+/// log and completes the suggestions.
+const SERVER_FILES: [&str; 11] = [
+    "java/nio/file/Path",
+    "java/nio/file/Files",
+    "java/nio/file/LinkOption",
+    "java/nio/file/OpenOption",
+    "java/io/BufferedReader",
+    "java/io/BufferedWriter",
+    "org/apache/logging/log4j/LogManager",
+    "org/apache/logging/log4j/Logger",
+    "org/slf4j/LoggerFactory",
+    "org/slf4j/Logger",
+    // What a command's suggestion provider returns to Brigadier.
+    "java/util/concurrent/CompletableFuture",
+];
+
+/// Whether the JAR compiles against Minecraft's types as the server's: some name of
+/// `MINECRAFT_HOST` is a host class, which it is not when compiling Minecraft itself.
+pub(super) fn against_minecraft(host: &BTreeSet<String>) -> bool {
+    MINECRAFT_HOST.iter().any(|name| host.contains(*name))
+}
+
 /// The JDK calls on what a server method returns as an `Iterable` or `Iterator`: when the
 /// object is a server wrapper they go to the server, other objects keep their model.
 pub(super) const HOST_ITERATION: [(&str, &str, &str); 3] = [
@@ -184,7 +208,8 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
         ),
         Opcode::Instanceof(cafebabe::constant_pool::ObjectArrayType::BinaryName(class))
         | Opcode::Checkcast(cafebabe::constant_pool::ObjectArrayType::BinaryName(class))
-            if foreign.contains(class.as_ref()) =>
+            if foreign.contains(class.as_ref())
+                || plain.mixin_interfaces.contains(class.as_ref()) =>
         {
             let op = if matches!(opcode, Opcode::Instanceof(_)) {
                 HostOp::Instanceof
@@ -210,6 +235,14 @@ pub(super) fn wires(descriptor: &str, foreign: &BTreeSet<String>) -> Option<(Vec
             b'F' => Wire::Float,
             b'D' => Wire::Double,
             b'V' => Wire::Void,
+            // An array of references is the server's, or one the module made that the server
+            // only reads, as `Files.exists` gets its empty `LinkOption[]`.
+            b'[' if rest.as_bytes().get(1) == Some(&b'L') => {
+                let (name, after) = rest[2..].split_once(';')?;
+                *rest = after;
+                return (name == super::strings::STRING || foreign.contains(name))
+                    .then_some(Wire::Foreign);
+            }
             b'L' => {
                 let (name, after) = rest[1..].split_once(';')?;
                 *rest = after;
@@ -304,6 +337,16 @@ pub(super) fn host_interfaces(
         })
         .collect();
     foreign.extend(host_classes.iter().cloned());
+    // A server mixin's interfaces are its target's, as `IServerLevel` is `ServerLevel`'s.
+    for class in parsed
+        .iter()
+        .filter(|class| plain.server_mixins.contains(&*class.this_class))
+    {
+        plain
+            .mixin_interfaces
+            .extend(class.interfaces.iter().map(ToString::to_string));
+    }
+    foreign.extend(plain.mixin_interfaces.iter().cloned());
     plain.foreign = foreign;
     plain.host_classes.clone_from(host_classes);
     // `Object`, `Iterable` and `Iterator` cross only to host classes, which check them.
@@ -323,7 +366,11 @@ pub(super) fn host_interfaces(
                 let Some((key, _)) = host_key(opcode, plain) else {
                     continue;
                 };
-                let types = if plain.host_classes.contains(&key.0) || key.0 == "java/util/Set" {
+                // Pumpkin's own host checks what crosses for a server mixin, as for host classes.
+                let types = if plain.host_classes.contains(&key.0)
+                    || key.0 == "java/util/Set"
+                    || !plain.server_mixins.is_empty()
+                {
                     &types
                 } else {
                     &interface_types
@@ -508,8 +555,10 @@ impl Emitter<'_> {
 }
 
 /// The host classes: the names `MINECRAFT_HOST` lists, `pumpkin/Host`, and the library classes
-/// that extend or implement one, transitively. The JAR's own classes never are: one that
-/// extends a host class is hosted, compiled with a server object as `this`.
+/// that extend or implement one, transitively. Against Minecraft's types, also every class of
+/// Minecraft and Mojang's libraries the JAR names and no parsed class defines: those are
+/// Pumpkin's. The JAR's own classes never are: one that extends a host class is hosted,
+/// compiled with a server object as `this`.
 pub(super) fn host_classes(
     parsed: &[ClassFile<'_>],
     own: &dyn Fn(&str) -> bool,
@@ -520,6 +569,19 @@ pub(super) fn host_classes(
         .filter(|name| !own(name))
         .map(|&name| name.to_owned())
         .collect();
+    if against_minecraft(&host) {
+        // The JDK's files, which a mod reaches through Minecraft's level paths, and the log.
+        host.extend(SERVER_FILES.iter().map(|&name| name.to_owned()));
+        let defined: BTreeSet<String> = parsed
+            .iter()
+            .map(|class| class.this_class.to_string())
+            .collect();
+        host.extend(named_classes(parsed).into_iter().filter(|name| {
+            (name.starts_with("net/minecraft/") || name.starts_with("com/mojang/"))
+                && !defined.contains(name)
+                && !own(name)
+        }));
+    }
     loop {
         let before = host.len();
         for class in parsed {
@@ -547,9 +609,11 @@ pub(super) fn host_classes(
 pub(super) fn hosted_classes(
     parsed: &[ClassFile<'_>],
     host: &BTreeSet<String>,
+    server_mixins: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     use cafebabe::FieldAccessFlags;
-    let mut hosted = BTreeSet::new();
+    // A server mixin is part of its target: its fields are the server's, kept on the object.
+    let mut hosted = server_mixins.clone();
     loop {
         let before = hosted.len();
         for class in parsed {
@@ -570,4 +634,58 @@ pub(super) fn hosted_classes(
             return hosted;
         }
     }
+}
+
+/// The classes the code of `parsed` names: owners of the members it uses, the types it makes,
+/// tests and casts, and those of its descriptors.
+fn named_classes(parsed: &[ClassFile<'_>]) -> BTreeSet<String> {
+    use cafebabe::constant_pool::ObjectArrayType;
+    let mut names = BTreeSet::new();
+    let mut descriptor = |text: &str| {
+        let mut rest = text;
+        while let Some(at) = rest.find('L') {
+            let Some((name, after)) = rest[at + 1..].split_once(';') else {
+                break;
+            };
+            names.insert(name.to_owned());
+            rest = after;
+        }
+    };
+    for class in parsed {
+        for field in &class.fields {
+            descriptor(&field.descriptor.to_string());
+        }
+        for method in &class.methods {
+            descriptor(&method.descriptor.to_string());
+            let Ok(body) = super::unique_code_body(method) else {
+                continue;
+            };
+            let Some(code) = body.bytecode.as_ref() else {
+                continue;
+            };
+            for (_, opcode) in &code.opcodes {
+                match opcode {
+                    Opcode::Invokevirtual(member)
+                    | Opcode::Invokespecial(member)
+                    | Opcode::Invokestatic(member)
+                    | Opcode::Invokeinterface(member, _)
+                    | Opcode::Getfield(member)
+                    | Opcode::Putfield(member)
+                    | Opcode::Getstatic(member)
+                    | Opcode::Putstatic(member) => {
+                        descriptor(&format!("L{};", member.class_name));
+                        descriptor(&member.name_and_type.descriptor);
+                    }
+                    Opcode::New(class)
+                    | Opcode::Checkcast(ObjectArrayType::BinaryName(class))
+                    | Opcode::Instanceof(ObjectArrayType::BinaryName(class))
+                    | Opcode::Anewarray(ObjectArrayType::BinaryName(class)) => {
+                        descriptor(&format!("L{class};"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    names
 }

@@ -219,6 +219,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-block-blob-fea
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-datapack-noise-threshold-provider.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-lake-and-biome-attributes.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-content-registration.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-server-mixin-hooks.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2

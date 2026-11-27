@@ -41,6 +41,7 @@ mod random_item;
 mod reborn_payload;
 mod registry_tags;
 mod serve;
+mod server_mixins;
 mod structure_sets;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
@@ -513,7 +514,7 @@ fn main() -> Result<()> {
 #[tokio::main]
 async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>]... [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--worldgen <JAR Fabric>]... [--fabric-command <JAR Fabric>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
+    let usage = "cooking-pot-world-test <JAR Farmer’s Delight | --no-cooking-pot> [--generator <JAR Tech Reborn>] [--bukkit <JAR Bukkit>]... [--clumps <JAR Clumps>] [--command-blocker <JAR CommandBlocker>] [--teleport-commands <JAR Teleport Commands>] [--randomitem <JAR Forge>] [--mining-dimensions <JAR Fabric>] [--worldgen <JAR Fabric>]... [--fabric-command <JAR Fabric>]... [--fabric-code <JAR Fabric>]... [--reload | --play] [--serve <puerto | IP:puerto>]";
     let pot_jar = args.next().ok_or(usage)?;
     let pot_jar = (pot_jar != "--no-cooking-pot").then(|| PathBuf::from(pot_jar));
     let generator_jar = if args.peek().is_some_and(|arg| arg == "--generator") {
@@ -569,6 +570,11 @@ async fn run() -> Result<()> {
     let mut fabric_commands = Vec::new();
     while args.next_if(|arg| arg == "--fabric-command").is_some() {
         fabric_commands.push(PathBuf::from(args.next().ok_or(usage)?));
+    }
+    // JARs whose mixins into Minecraft's classes run as compiled handlers at the engine's hooks.
+    let mut code_jars = Vec::new();
+    while args.next_if(|arg| arg == "--fabric-code").is_some() {
+        code_jars.push(PathBuf::from(args.next().ok_or(usage)?));
     }
     let reload = args.next_if(|arg| arg == "--reload").is_some();
     let play = !reload && args.next_if(|arg| arg == "--play").is_some();
@@ -870,6 +876,9 @@ async fn run() -> Result<()> {
         block_uses.extend(mining_portals::register(jar)?);
     }
     block_uses.extend(fabric_content::register(&content_jars)?);
+    for jar in &code_jars {
+        server_mixins::install(jar)?;
+    }
     if !block_uses.is_empty() {
         pumpkin_core::block::registry::install_dynamic_uses(block_uses)?;
     }

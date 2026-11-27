@@ -56,6 +56,52 @@ pub(crate) fn server_ignores(key: &str) -> bool {
 }
 
 pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -> Result<bool> {
+    let has_initializer = verify_initializers(jar, metadata)?;
+    verify_empty_mixins(jar, metadata)?;
+    Ok(has_initializer)
+}
+
+/// A JAR whose code is mixins into Minecraft's classes and an initializer that does nothing,
+/// as Alternate Current's: the general frontend compiles the handlers and the host runs them
+/// at its hooks. `false` for a JAR with no such mixin; an error names an injection point the
+/// host has no hook for.
+pub fn verify_code_mod(path: &std::path::Path) -> Result<bool> {
+    let injections = super::general::server_injections(path)?;
+    if injections.is_empty() {
+        return Ok(false);
+    }
+    let missing = super::general::unhooked(&injections);
+    if !missing.is_empty() {
+        return Err(format!("sin gancho del servidor para {}", missing.join(", ")).into());
+    }
+    let mut archive = ZipArchive::new(crate::jar_reader::JarReader::open(path)?)?;
+    let metadata: Value = crate::jar_reader::read_fabric_metadata(&mut archive)?;
+    for field in ["jars", "languageAdapters"] {
+        if metadata.get(field).is_some_and(|value| {
+            !value.as_array().is_some_and(Vec::is_empty)
+                && !value.as_object().is_some_and(serde_json::Map::is_empty)
+        }) {
+            return Err(format!("fabric.mod.json: {field} requiere ejecutar Java").into());
+        }
+    }
+    if metadata["environment"] == "client" {
+        return Err("fabric.mod.json: el mod es exclusivo del cliente".into());
+    }
+    verify_access_widener(&mut archive, &metadata)?;
+    verify_initializers(&mut archive, &metadata)?;
+    Ok(true)
+}
+
+/// A Fabric JAR's `id` and `version`.
+pub fn fabric_identity(path: &std::path::Path) -> Result<(String, String)> {
+    let mut archive = ZipArchive::new(crate::jar_reader::JarReader::open(path)?)?;
+    let metadata: Value = crate::jar_reader::read_fabric_metadata(&mut archive)?;
+    let field = |name: &str| metadata[name].as_str().unwrap_or_default().to_owned();
+    Ok((field("id"), field("version")))
+}
+
+/// The server's initializers do nothing: whether there is one.
+fn verify_initializers(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -> Result<bool> {
     let mut remaining = 32;
     let server_entrypoints = metadata
         .get("entrypoints")
@@ -88,7 +134,6 @@ pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -
         }
         _ => return Err("entrypoints fuera del contrato de inicialización vacía".into()),
     };
-    verify_empty_mixins(jar, metadata)?;
     Ok(has_initializer)
 }
 
@@ -382,16 +427,37 @@ fn verify_static_init(
                 ),
                 (_, Opcode::Invokestatic(call)),
                 ..,
-            ] if call.class_name == "org/slf4j/LoggerFactory"
-                && call.name_and_type.name == "getLogger"
+            ] if call.name_and_type.name == "getLogger"
                 && matches!(
-                    &*call.name_and_type.descriptor,
-                    "(Ljava/lang/String;)Lorg/slf4j/Logger;"
-                        | "(Ljava/lang/Class;)Lorg/slf4j/Logger;"
+                    (&*call.class_name, &*call.name_and_type.descriptor),
+                    (
+                        "org/slf4j/LoggerFactory",
+                        "(Ljava/lang/String;)Lorg/slf4j/Logger;"
+                            | "(Ljava/lang/Class;)Lorg/slf4j/Logger;"
+                    ) | (
+                        "org/apache/logging/log4j/LogManager",
+                        "(Ljava/lang/String;)Lorg/apache/logging/log4j/Logger;"
+                            | "(Ljava/lang/Class;)Lorg/apache/logging/log4j/Logger;"
+                    )
                 ) =>
             {
                 2
             }
+            [
+                (
+                    _,
+                    Opcode::IconstM1
+                    | Opcode::Iconst0
+                    | Opcode::Iconst1
+                    | Opcode::Iconst2
+                    | Opcode::Iconst3
+                    | Opcode::Iconst4
+                    | Opcode::Iconst5
+                    | Opcode::Bipush(_)
+                    | Opcode::Sipush(_),
+                ),
+                ..,
+            ] => 1,
             [
                 (
                     _,

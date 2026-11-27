@@ -164,6 +164,9 @@ pub struct Compiled {
     pub classes: BTreeMap<i64, String>,
     /// The server's methods by table slot: class, name and descriptor.
     pub host_slots: BTreeMap<usize, (String, String, String)>,
+    /// Each lambda class's id, the static method it calls and how many values it captures,
+    /// which lie after its header: the server runs a lambda the module hands it this way.
+    pub lambdas: Vec<(i64, Key, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -292,6 +295,10 @@ struct Plain {
     host_slots: BTreeMap<Key, usize>,
     /// The JAR's classes that extend a host class: their objects are the server's.
     hosted: BTreeSet<String>,
+    /// The mixins whose target is a server class, which are hosted on it, and their
+    /// interfaces, which the server's objects implement.
+    server_mixins: BTreeSet<String>,
+    mixin_interfaces: BTreeSet<String>,
     /// Server classes, as Minecraft's world types: every use of one goes through the table.
     host_classes: BTreeSet<String>,
     /// The JAR's interfaces whose default and private methods compile.
@@ -422,6 +429,26 @@ impl Plain {
                     "java/util/Set",
                 ]
                 .map(String::from),
+            );
+        }
+        if host::against_minecraft(&self.host_classes) {
+            types.insert("java/lang/Comparable".to_owned());
+            // The module's lambdas, which the server runs through their target: see `lambdas`.
+            types.extend(
+                [
+                    "java/util/function/Predicate",
+                    "java/util/function/Supplier",
+                    "java/util/function/Function",
+                ]
+                .map(String::from),
+            );
+            // The module's own objects, which a server mixin's field keeps on the server's
+            // object for the module; the server hands them back untouched.
+            types.extend(
+                self.classes
+                    .keys()
+                    .filter(|name| name.as_str() != strings::STRING)
+                    .cloned(),
             );
         }
         types
@@ -717,18 +744,24 @@ fn method_kinds(descriptor: &str) -> Option<(Vec<Kind>, Kind)> {
     Some((kinds, result))
 }
 
-fn plain_classes(parsed: &[ClassFile<'_>], host_classes: &BTreeSet<String>) -> Plain {
+fn plain_classes(
+    parsed: &[ClassFile<'_>],
+    host_classes: &BTreeSet<String>,
+    server_mixins: &BTreeSet<String>,
+) -> Plain {
     use cafebabe::{ClassAccessFlags, FieldAccessFlags};
     let by_name: HashMap<String, &ClassFile<'_>> = parsed
         .iter()
         .map(|class| (class.this_class.to_string(), class))
         .collect();
+    let against_minecraft = host::against_minecraft(host_classes);
     let mut names: BTreeSet<String> = parsed
         .iter()
         .filter(|class| {
             !class
                 .access_flags
                 .intersects(ClassAccessFlags::INTERFACE | ClassAccessFlags::ANNOTATION)
+                && !server_mixins.contains(&*class.this_class)
         })
         .map(|class| class.this_class.to_string())
         .collect();
@@ -754,10 +787,14 @@ fn plain_classes(parsed: &[ClassFile<'_>], host_classes: &BTreeSet<String>) -> P
                         // methods and the compilation takes over ten minutes. Widen it when
                         // generation is cheaper.
                         // `Object` holds what the module makes, as any modelled type does.
+                        // Against the server's classes a field may also keep a server object,
+                        // or anything an interface or a class the frontend does not model
+                        // stands for: Minecraft is not compiled then, so no chain explodes.
                         FieldType::Object(other) => {
                             current.contains(&other.to_string())
                                 || other.to_string() == strings::STRING
                                 || other.to_string() == "java/lang/Object"
+                                || against_minecraft
                         }
                         _ => true,
                     })
@@ -1177,7 +1214,7 @@ fn plain_classes(parsed: &[ClassFile<'_>], host_classes: &BTreeSet<String>) -> P
                     (0, FieldType::Short) => Narrow::Short,
                     _ => Narrow::None,
                 };
-                let kind = kind_of(&field.descriptor, &plain).expect("campo de clase simple");
+                let kind = opaque_kind(&field.descriptor, &plain).expect("campo de clase simple");
                 fields.insert(field.name.to_string(), (kind, narrow, offset));
                 offset += 8;
             }
@@ -1230,7 +1267,8 @@ fn plain_classes(parsed: &[ClassFile<'_>], host_classes: &BTreeSet<String>) -> P
             )]),
         },
     );
-    plain.hosted = host::hosted_classes(parsed, host_classes);
+    plain.hosted = host::hosted_classes(parsed, host_classes, server_mixins);
+    plain.server_mixins.clone_from(server_mixins);
     host::host_interfaces(parsed, &mut plain, host_classes);
     plain.index_instances();
     plain
@@ -2643,11 +2681,16 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
         ),
         ReturnDescriptor::Void => false,
     };
+    // A server mixin's handler takes what the server has at its injection point: server
+    // objects, or `null` for what Pumpkin has no counterpart of.
+    let handler = hosted && plain.server_mixins.contains(&candidate.class);
     !added.contains(&key(candidate))
         && candidate.method.name != "<clinit>"
         && (is_static || hosted)
-        && host::exportable(&candidate.method.descriptor.to_string(), &plain.foreign)
-        && (candidate.result != Kind::Ref || (hosted && returns_foreign))
+        && (handler || host::exportable(&candidate.method.descriptor.to_string(), &plain.foreign))
+        && (candidate.result != Kind::Ref
+            || ((hosted || (is_static && host::against_minecraft(&plain.host_classes)))
+                && returns_foreign))
 }
 
 /// The candidates an entry point can reach, so only those are typed and compiled: calls,
@@ -2932,6 +2975,9 @@ fn select<'a, 'bytes>(
         }
         for (key, reason) in failed {
             alive.remove(&key);
+            if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+                eprintln!("REJECTED {}.{}{}: {reason}", key.0, key.1, key.2);
+            }
             *rejected.entry(reason).or_default() += 1;
         }
     }
@@ -2984,7 +3030,7 @@ const ARITHMETIC: i64 = 1;
 const NULL_POINTER: i64 = 2;
 /// The call's objects did not fit in its arena: the case is outside the frontend, not Java.
 const ARENA_FULL: i64 = 3;
-const ARENA_BYTES: i64 = 1 << 20;
+pub(super) const ARENA_BYTES: i64 = 1 << 20;
 const NEGATIVE_ARRAY_SIZE: i64 = 4;
 const ARRAY_INDEX: i64 = 5;
 /// A class whose `<clinit>` failed: Java's `ExceptionInInitializerError`, then
@@ -2997,6 +3043,21 @@ const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
 
 /// Calls a class's initialization function and returns at once if it failed.
 /// After a call that may throw: leaves through the unwind block when the status is set.
+fn key_text(key: &Key) -> String {
+    format!("{}.{}{}", key.0, key.1, key.2)
+}
+
+/// With `PUMPKIN_AOT_TRACE` set, names the method and the operation the frontend compiles to
+/// `UNSUPPORTED`, so a JAR's gaps show before it runs.
+fn trace_refusal(candidate: &Candidate<'_, '_>, opcode: &Opcode<'_>) {
+    if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+        eprintln!(
+            "UNSUPPORTED {}.{}{}: {opcode:?}",
+            candidate.class, candidate.method.name, candidate.method.descriptor
+        );
+    }
+}
+
 /// An operation the frontend does not model: `UNSUPPORTED`, then the usual status check. Its
 /// operands are popped and its result is a zero nothing reads.
 fn refuse(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
@@ -4045,6 +4106,7 @@ impl Emitter<'_> {
                 }),
                 Opcode::Ldc(loadable) | Opcode::LdcW(loadable) | Opcode::Ldc2W(loadable) => {
                     let kind = unmade_constant(loadable).ok_or("constante")?;
+                    trace_refusal(&candidate, opcode);
                     refuse(&mut b, status, candidate.result);
                     stack.push(zero(&mut b, kind));
                 }
@@ -4295,10 +4357,12 @@ impl Emitter<'_> {
                         // Unmodelled: as the checker allowed, `UNSUPPORTED`.
                         let kind = field_kind(&member.name_and_type.descriptor).ok_or("campo")?;
                         if matches!(opcode, Opcode::Getstatic(_)) {
+                            trace_refusal(&candidate, opcode);
                             refuse(&mut b, status, candidate.result);
                             stack.push(zero(&mut b, kind));
                         } else {
                             pop(&mut stack)?;
+                            trace_refusal(&candidate, opcode);
                             refuse(&mut b, status, candidate.result);
                         }
                         continue;
@@ -4369,6 +4433,7 @@ impl Emitter<'_> {
                     stack.push(b.ins().iconst(types::I64, 0));
                 }
                 Opcode::New(name) if !plain.concrete.contains(name.as_ref()) => {
+                    trace_refusal(&candidate, opcode);
                     refuse(&mut b, status, candidate.result);
                     stack.push(b.ins().iconst(types::I64, 0));
                 }
@@ -4435,6 +4500,7 @@ impl Emitter<'_> {
                     let (captured, returned) =
                         method_kinds(&call.name_and_type.descriptor).ok_or("invokedynamic")?;
                     stack.truncate(stack.len() - captured.len());
+                    trace_refusal(&candidate, opcode);
                     refuse(&mut b, status, candidate.result);
                     if returned != Kind::Void {
                         stack.push(zero(&mut b, returned));
@@ -4469,6 +4535,7 @@ impl Emitter<'_> {
                     let done = b.create_block();
                     b.ins().brif(object, present, &[], done, &[]);
                     b.switch_to_block(present);
+                    trace_refusal(&candidate, opcode);
                     refuse(&mut b, status, candidate.result);
                     b.ins().jump(done, &[]);
                     b.switch_to_block(done);
@@ -4701,6 +4768,7 @@ impl Emitter<'_> {
                     }
                     let object = pop(&mut stack)?;
                     null_check(&mut b, status, candidate.result, object);
+                    trace_refusal(&candidate, opcode);
                     refuse(&mut b, status, candidate.result);
                     if matches!(opcode, Opcode::Getfield(_)) {
                         stack.push(zero(&mut b, kind));
@@ -4915,6 +4983,7 @@ impl Emitter<'_> {
                     null_check(&mut b, status, candidate.result, arguments[0]);
                     arguments.extend([status, arena]);
                     let value = if targets.is_empty() {
+                        trace_refusal(&candidate, opcode);
                         refuse(&mut b, status, candidate.result);
                         (returned != Kind::Void).then(|| zero(&mut b, returned))
                     } else if let [(_, callee)] = targets.as_slice()
@@ -5070,6 +5139,15 @@ impl Emitter<'_> {
                         stack.push(value);
                     } else if let Some(call) = boxes::box_call(member, false) {
                         self.box_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                    } else if let Some(call) = strings::static_runtime(member) {
+                        self.static_string_call(
+                            &mut b,
+                            call,
+                            &mut stack,
+                            status,
+                            arena,
+                            candidate.result,
+                        )?;
                     } else if let Some(piece) = strings::static_call(member) {
                         self.concat(
                             &mut b,
@@ -5130,6 +5208,7 @@ impl Emitter<'_> {
                             b.inst_results(call).first().copied()
                         } else {
                             // The callee did not compile: the check below returns at once.
+                            trace_refusal(&candidate, opcode);
                             let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
                             b.ins().store(MemFlagsData::new(), code, status, 0);
                             (returned != Kind::Void).then(|| zero(&mut b, returned))
@@ -5332,7 +5411,10 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// `extern "C" fn(args: *const i64, out: *mut i64) -> i32` around a compiled method.
+    /// `extern "C" fn(args: *const i64, out: *mut i64) -> i32` around a compiled method. With
+    /// `shared`, `fn(args, out, arena)`: the call allocates in the arena of the call it runs
+    /// inside, as when the server calls the module again from one of its slots, so the outer
+    /// call's objects may come to point at the inner one's.
     fn export(
         &mut self,
         symbol: &str,
@@ -5340,6 +5422,7 @@ impl Emitter<'_> {
         initializer: Option<FuncId>,
         parameters: &[Kind],
         result: Kind,
+        shared: bool,
     ) -> Result<()> {
         let pointer = self.module.target_config().pointer_type();
         let mut context = self.module.make_context();
@@ -5348,6 +5431,9 @@ impl Emitter<'_> {
             .signature
             .params
             .extend([AbiParam::new(pointer), AbiParam::new(pointer)]);
+        if shared {
+            context.func.signature.params.push(AbiParam::new(pointer));
+        }
         context
             .func
             .signature
@@ -5374,28 +5460,35 @@ impl Emitter<'_> {
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
-        let [args, out] = b.block_params(entry).try_into().map_err(|_| "ABI")?;
+        let params = b.block_params(entry).to_vec();
+        let (args, out) = (params[0], params[1]);
         let slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 4, 2));
         let status = b.ins().stack_addr(pointer, slot, 0);
         let zero_status = b.ins().iconst(types::I32, 0);
         b.ins().store(MemFlagsData::new(), zero_status, status, 0);
         // The call's arena: `[next, end]` over a zeroed block, freed after the call. A failed
-        // `calloc` leaves `end` at 0, so every allocation reports `ARENA_FULL`.
-        let one = b.ins().iconst(pointer, 1);
-        let bytes = b.ins().iconst(pointer, ARENA_BYTES);
-        let call = b.ins().call(calloc, &[one, bytes]);
-        let base = b.inst_results(call)[0];
-        let zero_pointer = b.ins().iconst(pointer, 0);
-        let limit = b.ins().iadd(base, bytes);
-        let end = b.ins().select(base, limit, zero_pointer);
-        let arena_slot = b.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            exceptions::ARENA_HEADER as u32,
-            3,
-        ));
-        let arena = b.ins().stack_addr(pointer, arena_slot, 0);
-        b.ins().store(MemFlagsData::new(), base, arena, 0);
-        b.ins().store(MemFlagsData::new(), end, arena, 8);
+        // `calloc` leaves `end` at 0, so every allocation reports `ARENA_FULL`. A shared call
+        // uses the one it is given and frees nothing.
+        let (arena, base) = if shared {
+            (params[2], None)
+        } else {
+            let one = b.ins().iconst(pointer, 1);
+            let bytes = b.ins().iconst(pointer, ARENA_BYTES);
+            let call = b.ins().call(calloc, &[one, bytes]);
+            let base = b.inst_results(call)[0];
+            let zero_pointer = b.ins().iconst(pointer, 0);
+            let limit = b.ins().iadd(base, bytes);
+            let end = b.ins().select(base, limit, zero_pointer);
+            let arena_slot = b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                exceptions::ARENA_HEADER as u32,
+                3,
+            ));
+            let arena = b.ins().stack_addr(pointer, arena_slot, 0);
+            b.ins().store(MemFlagsData::new(), base, arena, 0);
+            b.ins().store(MemFlagsData::new(), end, arena, 8);
+            (arena, Some(base))
+        };
         let mut arguments = Vec::with_capacity(parameters.len() + 2);
         for (index, kind) in parameters.iter().enumerate() {
             let raw = b
@@ -5430,7 +5523,9 @@ impl Emitter<'_> {
             let run = b.create_block();
             b.ins().brif(kept, cleanup, &[], run, &[]);
             b.switch_to_block(cleanup);
-            b.ins().call(free, &[base]);
+            if let Some(base) = base {
+                b.ins().call(free, &[base]);
+            }
             b.ins().return_(&[kept]);
             b.switch_to_block(run);
         }
@@ -5467,7 +5562,9 @@ impl Emitter<'_> {
         b.ins().store(MemFlagsData::new(), class, out, 0);
         b.ins().jump(done, &[]);
         b.switch_to_block(done);
-        b.ins().call(free, &[base]);
+        if let Some(base) = base {
+            b.ins().call(free, &[base]);
+        }
         b.ins().return_(&[code]);
         b.seal_all_blocks();
         b.finalize(config);
@@ -5479,6 +5576,14 @@ impl Emitter<'_> {
 /// The tag of a `char[]` header, for strings the server builds in the module's layout.
 pub fn char_tag() -> i32 {
     Element::Char as i32 + 1
+}
+
+// `general_runtime.c` writes this tag on the `String[]` of `split`.
+const _: () = assert!(Element::Ref as i64 + 1 == 9);
+
+/// The tag of an array of server objects, which the server builds for the module.
+pub fn opaque_tag() -> i32 {
+    OPAQUE_TAG as i32
 }
 
 /// The C routines the generated code imports, compiled into every general module.
@@ -5495,6 +5600,21 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
     include_bytes!("jdk/mixin/CallbackInfoReturnable.class"),
     include_bytes!("jdk/mixin/Operation.class"),
 ];
+/// Library classes a mod uses through Minecraft, as `jdk/java/util/{AbstractQueue,Arrays}.java`
+/// and `jdk/it/unimi/dsi/fastutil/…` compile them.
+const LIBRARY_MODELS: [&[u8]; 9] = [
+    include_bytes!("jdk/library/AbstractQueue.class"),
+    include_bytes!("jdk/library/Arrays.class"),
+    include_bytes!("jdk/library/ObjectIterator.class"),
+    include_bytes!("jdk/library/Long2ObjectMap.class"),
+    include_bytes!("jdk/library/Long2ObjectMap$Entry.class"),
+    include_bytes!("jdk/library/Long2ObjectOpenHashMap.class"),
+    include_bytes!("jdk/library/Long2ObjectOpenHashMap$Entry.class"),
+    include_bytes!("jdk/library/Long2ObjectMaps.class"),
+    include_bytes!("jdk/library/Long2ObjectMaps$Entries.class"),
+];
+/// A class only Minecraft's own JAR has: compiling it, no library model joins.
+const MINECRAFT_MARKER: &str = "net/minecraft/core/BlockPos";
 /// The class each `@WrapOperation` copies: see `mixins::weave`.
 const OPERATION_TEMPLATE: &[u8] = include_bytes!("jdk/mixin/OperationTemplate.class");
 /// HotSpot's x86_64 `Math` stubs, made by `benchmarks/general_aot/hotspot/translate.py`.
@@ -5604,6 +5724,121 @@ pub fn compile_jars(jar: &std::path::Path, libraries: &[&std::path::Path]) -> Re
     compile_woven(&classes, Some(&own), &mixin_classes)
 }
 
+pub use mixins::ServerInjection;
+
+/// The injections of a mod's mixins into Minecraft's classes, which the server runs at its
+/// hooks: see `mixins::server_injections`.
+pub fn server_injections(jar: &std::path::Path) -> Result<Vec<ServerInjection>> {
+    let mut seen = BTreeSet::new();
+    let mut classes = Vec::new();
+    jar_classes(jar, &mut seen, &mut classes)?;
+    let parsed: Vec<ClassFile<'_>> = classes
+        .iter()
+        .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
+        .collect();
+    let configured = mixins::configured(&jar_resources(jar)?);
+    Ok(mixins::server_injections(&parsed, &configured, &|name| {
+        seen.contains(name)
+    })?)
+}
+
+const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
+const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
+const UPDATE_POWER: &str = "INVOKE net/minecraft/world/level/block/RedstoneWireBlock.updatePowerStrength(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/redstone/Orientation;Z)V";
+const CALLBACK: &str = "Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;";
+const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;";
+
+/// The injection points Pumpkin's host has a hook for: the target, the method, the point, the
+/// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
+/// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
+/// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 8] = [
+    (
+        WIRE,
+        "updatePowerStrength",
+        "HEAD",
+        "Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/redstone/Orientation;Z",
+        false,
+    ),
+    (
+        WIRE,
+        "onPlace",
+        UPDATE_POWER,
+        "Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z",
+        false,
+    ),
+    (
+        WIRE,
+        "affectNeighborsAfterRemoval",
+        UPDATE_POWER,
+        "Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Z",
+        false,
+    ),
+    (
+        WIRE,
+        "neighborChanged",
+        "HEAD",
+        "Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z",
+        false,
+    ),
+    (
+        LEVEL,
+        "<init>",
+        "TAIL",
+        "Lnet/minecraft/server/MinecraftServer;Ljava/util/concurrent/Executor;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/world/level/storage/ServerLevelData;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/world/level/dimension/LevelStem;ZJLjava/util/List;Z",
+        false,
+    ),
+    (
+        "net/minecraft/server/MinecraftServer",
+        "saveAllChunks",
+        "HEAD",
+        "ZZZ",
+        true,
+    ),
+    (
+        "net/minecraft/commands/Commands",
+        "<init>",
+        "INVOKE com/mojang/brigadier/CommandDispatcher.setConsumer(Lcom/mojang/brigadier/ResultConsumer;)V",
+        "Lnet/minecraft/commands/Commands$CommandSelection;Lnet/minecraft/commands/CommandBuildContext;",
+        false,
+    ),
+    (
+        "net/minecraft/world/level/redstone/ExperimentalRedstoneUtils",
+        "initialOrientation",
+        "RETURN",
+        "Lnet/minecraft/world/level/Level;Lnet/minecraft/core/Direction;Lnet/minecraft/core/Direction;",
+        true,
+    ),
+];
+
+/// The injections Pumpkin's host has no hook for, as `mixin.handler en method point`.
+pub fn unhooked(injections: &[ServerInjection]) -> Vec<String> {
+    injections
+        .iter()
+        .filter(|injection| {
+            !SERVER_HOOKS
+                .iter()
+                .any(|&(target, method, point, parameters, returnable)| {
+                    let callback = if returnable { RETURNABLE } else { CALLBACK };
+                    injection.target == target
+                        && injection.method == method
+                        && injection.point == point
+                        && injection.handler_descriptor == format!("({parameters}{callback})V")
+                })
+        })
+        .map(|injection| {
+            format!(
+                "{}.{} en {}.{} {}",
+                injection.mixin,
+                injection.handler,
+                injection.target.rsplit('/').next().unwrap_or_default(),
+                injection.method,
+                injection.point
+            )
+        })
+        .collect()
+}
+
 /// The JSON files of a JAR, as `fabric.mod.json` and its mixin configurations, by path.
 fn jar_resources(jar: &std::path::Path) -> Result<HashMap<String, String>> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;
@@ -5707,10 +5942,25 @@ fn compile_woven(
             parsed.push(cafebabe::parse_class(bytes)?);
         }
     }
+    // A mod compiled against the server's classes gets the library models Minecraft's own
+    // libraries would give it, unless the JAR brings the class itself.
+    if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
+        for bytes in LIBRARY_MODELS {
+            let class = cafebabe::parse_class(bytes)?;
+            if !parsed
+                .iter()
+                .any(|other| other.this_class == class.this_class)
+            {
+                parsed.push(class);
+            }
+        }
+    }
     // A target whose mixins could not be woven compiles none of its methods: as vanilla they
     // would not be what the mod makes them.
     let mut unwoven: BTreeSet<String> = BTreeSet::new();
+    mixins::enum_value_of(&mut parsed);
     let woven = mixins::weave(&mut parsed, mixin_classes);
+    let server_mixins: BTreeSet<String> = woven.server.keys().cloned().collect();
     for (target, reason) in woven.refused {
         *rejected.entry(format!("Mixin: {reason}")).or_default() += 1;
         unwoven.insert(target);
@@ -5725,11 +5975,19 @@ fn compile_woven(
         .collect();
     let _ = callable;
     // Host classes are the server's: none of their code compiles.
-    let host_classes = host::host_classes(&parsed, &|name| {
+    let mut host_classes = host::host_classes(&parsed, &|name| {
         exported.is_none_or(|own| own.contains(name))
     });
+    // A server mixin's target is the server's class, and so is the callback of its handlers
+    // when no mixin joined a class of the JAR: the server makes it at its injection point.
+    if !woven.server.is_empty() {
+        host_classes.extend(woven.server.values().cloned());
+        if !woven.any_woven {
+            host_classes.extend([mixins::CALLBACK, mixins::RETURNABLE].map(str::to_owned));
+        }
+    }
     parsed.retain(|class| !host_classes.contains(&*class.this_class));
-    let plain = plain_classes(&parsed, &host_classes);
+    let plain = plain_classes(&parsed, &host_classes, &server_mixins);
     emitter.string_id = plain.ids[strings::STRING];
     emitter.iterator_id = plain.ids[collections::ITERATOR];
     emitter.other_list_ids = collections::OTHER_LISTS.map(|list| plain.ids[list]);
@@ -5805,7 +6063,18 @@ fn compile_woven(
         .filter(|class| !unwoven.contains(&class.this_class.to_string()))
         .flat_map(|class| candidates(class, &plain, &mut rejected))
         .collect();
+    let trace_all = std::env::var("PUMPKIN_AOT_TRACE").is_ok_and(|value| value == "all");
+    if trace_all {
+        for candidate in &found {
+            eprintln!("CANDIDATE {}", key_text(&key(candidate)));
+        }
+    }
     let found = reachable(found, &plain, &classes, exported, &added);
+    if trace_all {
+        for candidate in &found {
+            eprintln!("REACHED {}", key_text(&key(candidate)));
+        }
+    }
     let mut recursive = BTreeSet::new();
     let selected = select(
         found,
@@ -5875,6 +6144,9 @@ fn compile_woven(
         .keys()
         .filter(|class| !ready.contains(*class) && chain_initializes(class))
     {
+        if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+            eprintln!("UNINITIALIZABLE {class}");
+        }
         let id = emitter.refusal()?;
         emitter.refusals.insert(class.clone(), id);
     }
@@ -5955,13 +6227,21 @@ fn compile_woven(
         }
         let symbol = format!("pumpkin_aot_general_{}", exports.len());
         let initializer = emitter.initializers.get(&candidate.class).copied();
-        emitter.export(
-            &symbol,
-            id,
-            initializer,
-            &candidate.parameters,
-            candidate.result,
-        )?;
+        for shared in [false, true] {
+            let name = if shared {
+                format!("{symbol}_in")
+            } else {
+                symbol.clone()
+            };
+            emitter.export(
+                &name,
+                id,
+                initializer,
+                &candidate.parameters,
+                candidate.result,
+                shared,
+            )?;
+        }
         exports.push(Export {
             symbol,
             class: candidate.class.clone(),
@@ -5995,6 +6275,19 @@ fn compile_woven(
             .host_slots
             .iter()
             .map(|(key, &slot)| (slot, key.clone()))
+            .collect(),
+        lambdas: plain
+            .lambdas
+            .values()
+            .filter(|lambda| !lambda.instance && lambda.construct.is_none())
+            .filter(|lambda| lambda.unbox.iter().all(Option::is_none) && lambda.rebox.is_none())
+            .map(|lambda| {
+                (
+                    plain.ids[&lambda.class],
+                    lambda.target.clone(),
+                    lambda.captured.len(),
+                )
+            })
             .collect(),
     })
 }

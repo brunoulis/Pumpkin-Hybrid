@@ -420,6 +420,11 @@ pub async fn run(
         check_enabled(loader.name())?;
         loaders.push(Arc::new(loader));
     }
+    // The commands a mod's mixins register in `Commands`' constructor.
+    if let Some(loader) = super::server_mixins::command_loader()? {
+        check_enabled(loader.name())?;
+        loaders.push(Arc::new(loader));
+    }
     if let Some(jar) = extensions.clumps {
         check_enabled("Clumps")?;
         super::clumps::install(&jar, cache)?;

@@ -1,0 +1,1348 @@
+//! The mixins of a Fabric JAR into Minecraft's classes, which the general frontend compiles as
+//! handlers on the server's objects: the engine calls each handler at the hook for its
+//! injection point, and its slots run on Pumpkin's objects with vanilla's semantics. Alternate
+//! Current replaces vanilla's redstone wire this way.
+//!
+//! The objects of a call live in its scope until the outer call ends, so a handler the server
+//! reaches again from a slot sees them. Constants of Java (directions, blocks, block states,
+//! dimension keys) keep one handle for the process, since the module's statics hold them.
+
+use super::aot_plugins::{PilotLoader, metadata};
+use pumpkin_command::{errors::error_types::LiteralCommandErrorType, node::CommandExecutorResult};
+use pumpkin_core::{
+    block::blocks::redstone::redstone_wire::{WIRE_HOOKS, WireHooks},
+    command::{
+        argument_builder::{ArgumentBuilder, argument as argument_node, command, literal},
+        argument_types::core::string::StringArgumentType,
+        context::{command_context::CommandContext, command_source::CommandSource},
+        node::{
+            CommandExecutor, Requirement,
+            detached::{CommandDetachedNode, DetachedNode},
+        },
+        suggestion::{
+            provider::{SuggestionProvider, SuggestionProviderResult},
+            suggestions::SuggestionsBuilder,
+        },
+    },
+    plugin::api::{Context, Plugin, PluginFuture},
+    server::{SAVE_HOOKS, SaveHooks, Server},
+    world::World,
+};
+use pumpkin_data::{
+    Block, BlockDirection, BlockStateId, block_properties::RedstoneWireLikeProperties,
+};
+use pumpkin_hybrid_compat::{
+    Result,
+    aot::{
+        general::{ServerInjection, server_injections, unhooked},
+        general_runtime::{
+            GeneralModule, HostSlot, handle_of, integer, object_array, read_integer, read_string,
+            string, wrap,
+        },
+    },
+};
+use pumpkin_util::{
+    math::{position::BlockPos, vector3::Vector3},
+    text::TextComponent,
+};
+use pumpkin_world::world::{BlockAccessor, BlockFlags};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+};
+
+const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
+const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
+const COMMANDS: &str = "net/minecraft/commands/Commands";
+
+/// The JAR's module, which the server's slots reach for the lambdas it hands them.
+static MODULE: OnceLock<Arc<GeneralModule>> = OnceLock::new();
+
+/// A server object of the current call, or a constant of the process.
+#[derive(Clone)]
+enum Object {
+    World(Arc<World>),
+    Server(Arc<Server>),
+    Block(&'static Block),
+    State(u16),
+    Pos(i32, i32, i32),
+    Direction(BlockDirection),
+    /// `Direction.Axis`: 0 for x, 1 for y, 2 for z.
+    Axis(u8),
+    /// A dimension's `ResourceKey`.
+    Key(String),
+    /// The server's `LevelStorageAccess`, at the world's folder.
+    Storage(PathBuf),
+    LevelRoot,
+    Path(PathBuf),
+    Reader(Rc<RefCell<VecDeque<String>>>),
+    Writer(Rc<RefCell<(PathBuf, String)>>),
+    ChunkStatusFull,
+    Chunk(Arc<World>, i32, i32),
+    Section(Arc<World>, i32, i32, i32),
+    ChunkSource(Arc<World>),
+    /// `RedstoneWireBlock.POWER`.
+    Power,
+    /// `InstantNeighborUpdater` of a level.
+    Updater(Arc<World>),
+    Callback(Rc<Cell<bool>>),
+    /// A mod's logger, which writes to the server's log.
+    Logger,
+    /// `Commands`, the dispatcher it registers in, and Brigadier's builders, nodes and types.
+    Commands,
+    Dispatcher,
+    Builder(Rc<RefCell<Node>>),
+    WordType,
+    CommandNode,
+    /// A `DynamicCommandExceptionType`, which a command's static keeps.
+    ExceptionType,
+    /// The context and source of the command running: valid while its call runs.
+    Context(*const CommandContext<'static>),
+    Source(*const CommandSource),
+    Permissions(*const CommandSource),
+    /// `Permission.HasCommandLevel`, by vanilla's level.
+    Permission(u8),
+    Text(String),
+    /// The suggestions of a `SuggestionsBuilder`: what was typed, lowercase, and the matches.
+    Suggestions(Rc<RefCell<(String, Vec<String>)>>),
+    Future,
+}
+
+/// A Brigadier node the mod builds: a literal, or a `word` argument, with its lambdas' targets.
+#[derive(Default)]
+struct Node {
+    name: String,
+    argument: bool,
+    requires: Option<Target>,
+    executes: Option<Target>,
+    suggests: Option<Target>,
+    children: Vec<Rc<RefCell<Node>>>,
+}
+
+/// A node as the server keeps it once the registering call has ended.
+struct Spec {
+    name: String,
+    argument: bool,
+    requires: Option<Target>,
+    executes: Option<Target>,
+    suggests: Option<Target>,
+    children: Vec<Spec>,
+}
+
+impl Spec {
+    fn of(node: &Node) -> Self {
+        Self {
+            name: node.name.clone(),
+            argument: node.argument,
+            requires: node.requires.clone(),
+            executes: node.executes.clone(),
+            suggests: node.suggests.clone(),
+            children: node
+                .children
+                .iter()
+                .map(|child| Self::of(&child.borrow()))
+                .collect(),
+        }
+    }
+}
+
+// SAFETY: only constants (blocks, states, directions, axes, keys) enter the process table,
+// and none of them holds an `Rc`.
+struct Constant(Object);
+unsafe impl Send for Constant {}
+
+/// Handles from here are constants of the process; below, objects of the current call.
+const CONSTANT: u64 = 1 << 32;
+
+static CONSTANTS: Mutex<Vec<Constant>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static SCOPE: RefCell<Vec<Object>> = const { RefCell::new(Vec::new()) };
+    /// Nested calls of the module on this thread: the scope ends with the outer one.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// The `wireHandler` field the mixin adds to each level, made in this outer call.
+    static FIELDS: RefCell<HashMap<usize, i64>> = RefCell::new(HashMap::new());
+    /// The command trees a handler registered on the dispatcher in this call.
+    static REGISTERED: RefCell<Vec<Spec>> = const { RefCell::new(Vec::new()) };
+}
+
+fn add(object: Object) -> i64 {
+    SCOPE.with(|scope| {
+        let mut scope = scope.borrow_mut();
+        scope.push(object);
+        wrap(scope.len() as u64)
+    })
+}
+
+/// The process's handle of a constant, the same object each time, as Java's.
+fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
+    let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let index = constants
+        .iter()
+        .position(|known| same(&known.0))
+        .unwrap_or_else(|| {
+            constants.push(Constant(object));
+            constants.len() - 1
+        });
+    wrap(CONSTANT + index as u64)
+}
+
+fn state(id: u16) -> i64 {
+    constant(
+        Object::State(id),
+        |known| matches!(known, Object::State(other) if *other == id),
+    )
+}
+
+fn block(block: &'static Block) -> i64 {
+    constant(
+        Object::Block(block),
+        |known| matches!(known, Object::Block(other) if other.id == block.id),
+    )
+}
+
+fn direction(direction: BlockDirection) -> i64 {
+    constant(
+        Object::Direction(direction),
+        |known| matches!(known, Object::Direction(other) if *other == direction),
+    )
+}
+
+fn key(id: &str) -> i64 {
+    constant(
+        Object::Key(id.to_owned()),
+        |known| matches!(known, Object::Key(other) if other == id),
+    )
+}
+
+fn get(handle: Option<u64>) -> Option<Object> {
+    let handle = handle?;
+    if handle >= CONSTANT {
+        let constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+        return constants
+            .get(usize::try_from(handle - CONSTANT).ok()?)
+            .map(|known| known.0.clone());
+    }
+    let index = usize::try_from(handle).ok()?.checked_sub(1)?;
+    SCOPE.with(|scope| scope.borrow().get(index).cloned())
+}
+
+fn argument(word: i64) -> Option<Object> {
+    get(handle_of(word))
+}
+
+fn position(object: Option<Object>) -> Option<BlockPos> {
+    match object? {
+        Object::Pos(x, y, z) => Some(BlockPos(Vector3::new(x, y, z))),
+        _ => None,
+    }
+}
+
+fn state_id(object: Option<Object>) -> Option<BlockStateId> {
+    match object? {
+        Object::State(id) => BlockStateId::new(id),
+        _ => None,
+    }
+}
+
+fn world(object: Option<Object>) -> Option<Arc<World>> {
+    match object? {
+        Object::World(world) => Some(world),
+        _ => None,
+    }
+}
+
+/// Vanilla's `Block` update flags as Pumpkin's.
+fn flags(vanilla: i64) -> BlockFlags {
+    [
+        (1, BlockFlags::NOTIFY_NEIGHBORS),
+        (2, BlockFlags::NOTIFY_LISTENERS),
+        (16, BlockFlags::UPDATE_KNOWN_SHAPE),
+        (32, BlockFlags::SKIP_DROPS),
+        (64, BlockFlags::MOVED),
+        (128, BlockFlags::SKIP_REDSTONE_WIRE_STATE_REPLACEMENT),
+        (256, BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK),
+        (512, BlockFlags::SKIP_BLOCK_ADDED_CALLBACK),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| vanilla & bit != 0)
+    .fold(BlockFlags::empty(), |all, (_, flag)| all | flag)
+}
+
+/// The world's `MinecraftServer.overworld()`.
+fn overworld(world: &World) -> Option<Arc<World>> {
+    world
+        .server
+        .upgrade()?
+        .worlds
+        .load()
+        .iter()
+        .find(|world| world.dimension.minecraft_name == "minecraft:overworld")
+        .cloned()
+}
+
+/// The handler of the level's `<init>`, run when a handler first reads the level's field.
+struct LevelInit {
+    module: Arc<GeneralModule>,
+    injection: ServerInjection,
+}
+
+static LEVEL_INIT: OnceLock<LevelInit> = OnceLock::new();
+
+/// The `wireHandler` field of a level: vanilla sets it at the end of the level's constructor.
+/// The server has no constructor to run it from, so the field is made the first time a call
+/// reads it, in the arena of that outer call; what the mod keeps between updates is its
+/// configuration, which the constructor reads again.
+// shortcut: the handler and its node cache are made anew in each outer call; keep them for
+// the level's life once the module's objects can outlive a call.
+fn level_field(world: &Arc<World>) -> Option<i64> {
+    let slot = Arc::as_ptr(world) as usize;
+    if let Some(word) = FIELDS.with(|fields| fields.borrow().get(&slot).copied()) {
+        return Some(word);
+    }
+    let init = LEVEL_INIT.get()?;
+    let root = overworld(world)?.level.level_folder.root_folder.clone();
+    let callback = Rc::new(Cell::new(false));
+    let words = [
+        add(Object::World(world.clone())),
+        add(Object::Server(world.server.upgrade()?)),
+        0,
+        add(Object::Storage(root)),
+        0,
+        key(world.dimension.minecraft_name),
+        0,
+        0,
+        0,
+        0,
+        0,
+        add(Object::Callback(callback)),
+    ];
+    run(&init.module, &init.injection, &words);
+    FIELDS.with(|fields| fields.borrow().get(&slot).copied())
+}
+
+/// Runs a handler; the scope and the fields end with the outer call.
+fn run(module: &GeneralModule, injection: &ServerInjection, words: &[i64]) -> Option<i64> {
+    invoke(
+        module,
+        &(
+            injection.mixin.clone(),
+            injection.handler.clone(),
+            injection.handler_descriptor.clone(),
+        ),
+        words,
+    )
+}
+
+/// Calls a compiled method in the current scope: its result word, or `None` when it threw or
+/// reached what the server does not model, which the log names.
+fn invoke(module: &GeneralModule, method: &Target, words: &[i64]) -> Option<i64> {
+    let outcome = together(|| module.call(&method.0, &method.1, &method.2, words));
+    report(outcome, method)
+}
+
+/// Runs calls of the module in one scope and one arena: the objects and fields the first
+/// leaves stay for the rest, and go when the outer run ends.
+fn together<R>(calls: impl FnOnce() -> R) -> R {
+    /// Leaves the call, also when it unwinds.
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            let outer = DEPTH.with(|depth| {
+                depth.set(depth.get() - 1);
+                depth.get() == 0
+            });
+            if outer {
+                SCOPE.with(|scope| scope.borrow_mut().clear());
+                FIELDS.with(|fields| fields.borrow_mut().clear());
+            }
+        }
+    }
+    DEPTH.with(|depth| depth.set(depth.get() + 1));
+    let _leave = Leave;
+    pumpkin_hybrid_compat::aot::general_runtime::in_one_arena(calls)
+}
+
+/// A call's result word, or `None` with the reason in the log.
+fn report(outcome: Result<(i32, i64)>, method: &Target) -> Option<i64> {
+    match outcome {
+        Ok((0, value)) => Some(value),
+        Ok((status, _)) => {
+            tracing::warn!("{}.{} terminó con el estado {status}", method.0, method.1);
+            None
+        }
+        Err(error) => {
+            tracing::warn!("{}.{}: {error}", method.0, method.1);
+            None
+        }
+    }
+}
+
+/// A compiled method: class, name and descriptor.
+type Target = (String, String, String);
+
+/// The hooks of a JAR's mixins into `RedstoneWireBlock`.
+struct Wire {
+    module: Arc<GeneralModule>,
+    update_power: Option<ServerInjection>,
+    on_place: Option<ServerInjection>,
+    on_remove: Option<ServerInjection>,
+    neighbor_changed: Option<ServerInjection>,
+}
+
+impl Wire {
+    /// Calls a handler with `this` the wire block and its callback last: whether it cancelled.
+    fn handle(&self, injection: Option<&ServerInjection>, words: Vec<i64>) -> bool {
+        let Some(injection) = injection else {
+            return false;
+        };
+        let callback = Rc::new(Cell::new(false));
+        let mut all = vec![block(&Block::REDSTONE_WIRE)];
+        all.extend(words);
+        all.push(add(Object::Callback(callback.clone())));
+        run(&self.module, injection, &all);
+        injection.cancellable && callback.get()
+    }
+}
+
+impl WireHooks for Wire {
+    fn on_place(
+        &self,
+        world: &Arc<World>,
+        pos: &BlockPos,
+        state_id: BlockStateId,
+        old: BlockStateId,
+    ) {
+        let words = vec![
+            state(state_id.as_u16()),
+            add(Object::World(world.clone())),
+            add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)),
+            state(old.as_u16()),
+            0,
+        ];
+        self.handle(self.on_place.as_ref(), words);
+    }
+
+    fn on_remove(&self, world: &Arc<World>, pos: &BlockPos, state_id: BlockStateId, moved: bool) {
+        let words = vec![
+            state(state_id.as_u16()),
+            add(Object::World(world.clone())),
+            add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)),
+            i64::from(moved),
+        ];
+        self.handle(self.on_remove.as_ref(), words);
+    }
+
+    /// Vanilla's orientation is `null` without experimental redstone, which Pumpkin lacks.
+    fn neighbor_changed(
+        &self,
+        world: &Arc<World>,
+        pos: &BlockPos,
+        state_id: BlockStateId,
+        source: &Block,
+    ) -> bool {
+        let words = vec![
+            state(state_id.as_u16()),
+            add(Object::World(world.clone())),
+            add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)),
+            block(Block::from_id(source.id)),
+            0,
+            0,
+        ];
+        self.handle(self.neighbor_changed.as_ref(), words)
+    }
+
+    fn update_power_strength(
+        &self,
+        world: &Arc<World>,
+        pos: &BlockPos,
+        state_id: BlockStateId,
+    ) -> bool {
+        let words = vec![
+            add(Object::World(world.clone())),
+            add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)),
+            state(state_id.as_u16()),
+            0,
+            0,
+        ];
+        self.handle(self.update_power.as_ref(), words)
+    }
+}
+
+/// Loads the general module of a JAR whose mixins target Minecraft's classes and installs the
+/// engine's hooks for them.
+pub(super) fn install(jar: &Path) -> Result<()> {
+    let injections = server_injections(jar)?;
+    let missing = unhooked(&injections);
+    if !missing.is_empty() {
+        return Err(format!("{}: sin gancho para {}", jar.display(), missing.join(", ")).into());
+    }
+    let (directory, _) =
+        pumpkin_hybrid_compat::aot::general_cached(jar, Path::new(".aot-cache/general"), &[])?;
+    let module = Arc::new(GeneralModule::load(&directory, Box::new(serve))?);
+    let find = |target: &str, method: &str| {
+        injections
+            .iter()
+            .find(|injection| injection.target == target && injection.method == method)
+            .cloned()
+    };
+    for injection in &injections {
+        if !module.has(
+            &injection.mixin,
+            &injection.handler,
+            &injection.handler_descriptor,
+        ) {
+            return Err(format!(
+                "{}: {}.{} sin compilar",
+                jar.display(),
+                injection.mixin,
+                injection.handler
+            )
+            .into());
+        }
+    }
+    MODULE
+        .set(module.clone())
+        .map_err(|_| "ya hay un módulo de mixins del servidor")?;
+    if let Some(injection) = find("net/minecraft/server/MinecraftServer", "saveAllChunks") {
+        SAVE.set(injection.clone()).ok();
+        SAVE_HOOKS
+            .set(Box::new(Save))
+            .map_err(|_| "ya hay ganchos de guardado")?;
+    }
+    if let Some(injection) = find(COMMANDS, "<init>") {
+        COMMANDS_INIT
+            .set((jar.to_owned(), directory.clone(), injection))
+            .ok();
+    }
+    if let Some(injection) = find(LEVEL, "<init>") {
+        LEVEL_INIT
+            .set(LevelInit {
+                module: module.clone(),
+                injection,
+            })
+            .map_err(|_| "ya hay un constructor de nivel instalado")?;
+    }
+    let wire = Wire {
+        module,
+        update_power: find(WIRE, "updatePowerStrength"),
+        on_place: find(WIRE, "onPlace"),
+        on_remove: find(WIRE, "affectNeighborsAfterRemoval"),
+        neighbor_changed: find(WIRE, "neighborChanged"),
+    };
+    if wire.update_power.is_some()
+        || wire.on_place.is_some()
+        || wire.on_remove.is_some()
+        || wire.neighbor_changed.is_some()
+    {
+        WIRE_HOOKS
+            .set(Box::new(wire))
+            .map_err(|_| "ya hay ganchos del cable de redstone")?;
+    }
+    println!(
+        "Mixins del servidor: {} inyecciones de {}",
+        injections.len(),
+        jar.display()
+    );
+    Ok(())
+}
+
+fn axis(direction: BlockDirection) -> u8 {
+    match direction {
+        BlockDirection::West | BlockDirection::East => 0,
+        BlockDirection::Down | BlockDirection::Up => 1,
+        BlockDirection::North | BlockDirection::South => 2,
+    }
+}
+
+/// The slot a handler calls, served on Pumpkin's objects; `None` for one Pumpkin does not
+/// model, which the module reports as `UNSUPPORTED` and the log names once.
+fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
+    static REPORTED: Mutex<Vec<HostSlot>> = Mutex::new(Vec::new());
+    let answer = serve_slot(slot, receiver, arguments);
+    if answer.is_none() {
+        let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
+        if !reported.contains(slot) {
+            tracing::warn!(
+                "Mixins del servidor: sin servir {}.{}{}",
+                slot.class,
+                slot.name,
+                slot.descriptor
+            );
+            reported.push(slot.clone());
+        }
+    }
+    answer
+}
+
+#[allow(clippy::too_many_lines)]
+fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
+    let this = get(receiver);
+    let class = slot.class.rsplit('/').next().unwrap_or_default();
+    let name = slot.name.as_str();
+    Some(match (class, name) {
+        ("CallbackInfo" | "CallbackInfoReturnable", "cancel") => match this? {
+            Object::Callback(cancelled) => {
+                cancelled.set(true);
+                0
+            }
+            _ => return None,
+        },
+        ("IServerLevel" | "ServerLevel" | "Level", "instanceof") => {
+            matches!(this, Some(Object::World(_))).into()
+        }
+        ("MinecraftServer", "instanceof") => matches!(this, Some(Object::Server(_))).into(),
+        ("BlockState", "instanceof") => matches!(this, Some(Object::State(_))).into(),
+        ("IServerLevel", "alternate_current$getWireHandler")
+        | ("ServerLevelMixin", "get.wireHandler") => level_field(&world(this)?)?,
+        ("ServerLevelMixin", "set.wireHandler") => {
+            let slot = Arc::as_ptr(&world(this)?) as usize;
+            FIELDS.with(|fields| fields.borrow_mut().insert(slot, arguments[0]));
+            0
+        }
+        ("LogManager" | "LoggerFactory", "getLogger") => {
+            constant(Object::Logger, |known| matches!(known, Object::Logger))
+        }
+        ("Logger", "info" | "warn" | "error") => {
+            let text = read_string(arguments[0]).unwrap_or_default();
+            match name {
+                "info" => tracing::info!("{text}"),
+                "warn" => tracing::warn!("{text}"),
+                _ => tracing::error!("{text}"),
+            }
+            0
+        }
+        ("LevelResource", "static.ROOT") => add(Object::LevelRoot),
+        ("LevelStorageSource$LevelStorageAccess", "getLevelPath") => {
+            match (this?, argument(arguments[0])?) {
+                (Object::Storage(root), Object::LevelRoot) => add(Object::Path(root)),
+                _ => return None,
+            }
+        }
+        ("Path", "resolve") => match this? {
+            Object::Path(path) => add(Object::Path(path.join(read_string(arguments[0])?))),
+            _ => return None,
+        },
+        ("Files", "exists") => match argument(arguments[0])? {
+            Object::Path(path) => path.exists().into(),
+            _ => return None,
+        },
+        ("Files", "newBufferedReader") => match argument(arguments[0])? {
+            Object::Path(path) => {
+                let text = std::fs::read_to_string(path).ok()?;
+                let lines = text.lines().map(str::to_owned).collect();
+                add(Object::Reader(Rc::new(RefCell::new(lines))))
+            }
+            _ => return None,
+        },
+        ("BufferedReader", "readLine") => match this? {
+            Object::Reader(lines) => lines
+                .borrow_mut()
+                .pop_front()
+                .map_or(0, |line| string(&line)),
+            _ => return None,
+        },
+        ("BufferedReader" | "BufferedWriter", "close") => {
+            if let Some(Object::Writer(writer)) = this {
+                let (path, text) = &*writer.borrow();
+                std::fs::write(path, text).ok()?;
+            }
+            0
+        }
+        ("Files", "newBufferedWriter") => match argument(arguments[0])? {
+            Object::Path(path) => add(Object::Writer(Rc::new(RefCell::new((path, String::new()))))),
+            _ => return None,
+        },
+        ("BufferedWriter", "write" | "newLine") => match this? {
+            Object::Writer(writer) => {
+                let text = &mut writer.borrow_mut().1;
+                match slot.descriptor.as_str() {
+                    "(Ljava/lang/String;)V" => text.push_str(&read_string(arguments[0])?),
+                    "(I)V" => text.push(char::from_u32(arguments[0] as u32)?),
+                    _ => text.push('\n'),
+                }
+                0
+            }
+            _ => return None,
+        },
+        ("ServerLevel" | "Level", "dimension") => key(world(this)?.dimension.minecraft_name),
+        ("Level", "static.OVERWORLD") => key("minecraft:overworld"),
+        ("ServerLevel" | "Level", "getServer") => {
+            add(Object::Server(world(this)?.server.upgrade()?))
+        }
+        ("MinecraftServer", "overworld") => match this? {
+            Object::Server(server) => server
+                .worlds
+                .load()
+                .iter()
+                .find(|world| world.dimension.minecraft_name == "minecraft:overworld")
+                .map_or(0, |world| add(Object::World(world.clone()))),
+            _ => return None,
+        },
+        ("BlockPos", "getX" | "getY" | "getZ") => {
+            let pos = position(this)?;
+            i64::from(match name {
+                "getX" => pos.0.x,
+                "getY" => pos.0.y,
+                _ => pos.0.z,
+            })
+        }
+        ("BlockPos", "immutable") => receiver.map_or(0, |handle| wrap(handle)),
+        ("BlockPos", "relative") => match argument(arguments[0])? {
+            Object::Direction(direction) => {
+                let pos = position(this)?.offset(direction.to_offset());
+                add(Object::Pos(pos.0.x, pos.0.y, pos.0.z))
+            }
+            _ => return None,
+        },
+        ("BlockPos", "equals") => {
+            let pos = position(this)?;
+            (position(argument(arguments[0])) == Some(pos)).into()
+        }
+        // `Vec3i.hashCode`.
+        ("BlockPos", "hashCode") => {
+            let pos = position(this)?;
+            i64::from(
+                pos.0
+                    .y
+                    .wrapping_add(pos.0.z.wrapping_mul(31))
+                    .wrapping_mul(31)
+                    .wrapping_add(pos.0.x),
+            )
+        }
+        // `BlockPos.asLong`: 26 bits of x, 26 of z and 12 of y.
+        ("BlockPos", "asLong") => {
+            let pos = position(this)?;
+            let mask = |bits: u32| (1_i64 << bits) - 1;
+            ((i64::from(pos.0.x) & mask(26)) << 38)
+                | (i64::from(pos.0.y) & mask(12))
+                | ((i64::from(pos.0.z) & mask(26)) << 12)
+        }
+        ("ServerLevel" | "Level", "getMinY") => i64::from(world(this)?.dimension.min_y),
+        ("ServerLevel" | "Level", "getMaxY") => {
+            let world = world(this)?;
+            i64::from(world.dimension.min_y + world.dimension.height - 1)
+        }
+        ("ServerLevel" | "Level", "getSectionIndex") => {
+            let world = world(this)?;
+            i64::from((arguments[0] as i32 >> 4) - (world.dimension.min_y >> 4))
+        }
+        ("ChunkStatus", "static.FULL") => add(Object::ChunkStatusFull),
+        // The chunk of a wire being updated is loaded, as vanilla's `getChunk(…, FULL, true)`
+        // requires.
+        ("ServerLevel" | "Level", "getChunk") => add(Object::Chunk(
+            world(this)?,
+            arguments[0] as i32,
+            arguments[1] as i32,
+        )),
+        ("ChunkAccess" | "LevelChunk", "getSections") => match this? {
+            Object::Chunk(world, x, z) => {
+                let count = world.dimension.height / 16;
+                let sections: Vec<i64> = (0..count)
+                    .map(|index| add(Object::Section(world.clone(), x, z, index)))
+                    .collect();
+                object_array(&sections)
+            }
+            _ => return None,
+        },
+        ("LevelChunkSection", "setBlockState") => match (this?, state_id(argument(arguments[3]))) {
+            (Object::Section(world, x, z, index), Some(new)) => {
+                let pos = BlockPos(Vector3::new(
+                    x * 16 + arguments[0] as i32,
+                    (world.dimension.min_y >> 4) * 16 + index * 16 + arguments[1] as i32,
+                    z * 16 + arguments[2] as i32,
+                ));
+                state(world.set_block_state_in_section(&pos, new).as_u16())
+            }
+            _ => return None,
+        },
+        ("ChunkAccess" | "LevelChunk", "markUnsaved") => 0,
+        ("ServerLevel" | "Level", "getChunkSource") => add(Object::ChunkSource(world(this)?)),
+        ("ServerChunkCache", "blockChanged") => match this? {
+            Object::ChunkSource(world) => {
+                world.block_changed(&position(argument(arguments[0]))?);
+                0
+            }
+            _ => return None,
+        },
+        // `BlockState.updateIndirectNeighbourShapes`: the block's `prepare`.
+        ("BlockState", "updateIndirectNeighbourShapes") => {
+            let id = state_id(this)?;
+            let world = world(argument(arguments[0]))?;
+            let pos = position(argument(arguments[1]))?;
+            let block = Block::from_state_id(id);
+            world
+                .block_registry
+                .prepare(&world, &pos, block, id, flags(arguments[2]));
+            0
+        }
+        // `BlockState.updateNeighbourShapes`: each neighbour's shape follows the block.
+        ("BlockState", "updateNeighbourShapes") => {
+            let world = world(argument(arguments[0]))?;
+            let pos = position(argument(arguments[1]))?;
+            world
+                .block_registry
+                .update_neighbors(&world, &pos, flags(arguments[2]));
+            0
+        }
+        ("Blocks", "static.REDSTONE_WIRE") => block(&Block::REDSTONE_WIRE),
+        ("Blocks", "static.AIR") => block(&Block::AIR),
+        ("Block", "defaultBlockState") => match this? {
+            Object::Block(found) => state(found.default_state.id.as_u16()),
+            _ => return None,
+        },
+        ("BlockState", "is") => match argument(arguments[0])? {
+            Object::Block(found) => (Block::from_state_id(state_id(this)?).id == found.id).into(),
+            _ => return None,
+        },
+        ("BlockState", "getBlock") => block(Block::from_state_id(state_id(this)?)),
+        ("BlockState", "isAir") => state_id(this)?.to_state().is_air().into(),
+        // Pumpkin's conductor test, the one its own wire uses.
+        ("BlockState", "isRedstoneConductor") => state_id(this)?.to_state().is_solid_block().into(),
+        // shortcut: Pumpkin asks a block whether it emits power from a side; vanilla's
+        // `isSignalSource` has none, so this asks for the side below.
+        ("BlockState", "isSignalSource") => {
+            let id = state_id(this)?;
+            any_world()?
+                .block_registry
+                .emits_redstone_power(
+                    Block::from_state_id(id),
+                    id.to_state(),
+                    BlockDirection::Down,
+                )
+                .into()
+        }
+        ("BlockState", "getSignal" | "getDirectSignal") => {
+            let id = state_id(this)?;
+            let world = world(argument(arguments[0]))?;
+            let pos = position(argument(arguments[1]))?;
+            let Object::Direction(side) = argument(arguments[2])? else {
+                return None;
+            };
+            let block = Block::from_state_id(id);
+            i64::from(if name == "getSignal" {
+                world.block_registry.get_weak_redstone_power(
+                    block,
+                    &world,
+                    &pos,
+                    id.to_state(),
+                    side,
+                )
+            } else {
+                world.block_registry.get_strong_redstone_power(
+                    block,
+                    &world,
+                    &pos,
+                    id.to_state(),
+                    side,
+                )
+            })
+        }
+        ("BlockState", "canSurvive") => {
+            let id = state_id(this)?;
+            let world = world(argument(arguments[0]))?;
+            let pos = position(argument(arguments[1]))?;
+            let accessor: &dyn BlockAccessor = world.as_ref();
+            world
+                .block_registry
+                .can_place_at(
+                    None,
+                    Some(&world),
+                    accessor,
+                    None,
+                    Block::from_state_id(id),
+                    id.to_state(),
+                    &pos,
+                    None,
+                    None,
+                )
+                .into()
+        }
+        ("RedstoneWireBlock", "static.POWER") => {
+            constant(Object::Power, |known| matches!(known, Object::Power))
+        }
+        ("BlockState", "getValue") => match argument(arguments[0])? {
+            Object::Power => {
+                let id = state_id(this)?;
+                (Block::from_state_id(id) == &Block::REDSTONE_WIRE).then_some(())?;
+                integer(i32::from(
+                    RedstoneWireLikeProperties::from_state_id(id).power,
+                ))
+            }
+            _ => return None,
+        },
+        ("BlockState", "setValue") => match argument(arguments[0])? {
+            Object::Power => {
+                let id = state_id(this)?;
+                (Block::from_state_id(id) == &Block::REDSTONE_WIRE).then_some(())?;
+                let power = u8::try_from(read_integer(arguments[1])?)
+                    .ok()
+                    .filter(|power| *power <= 15)?;
+                let mut wire = RedstoneWireLikeProperties::from_state_id(id);
+                wire.power = power;
+                state(wire.to_state_id(&Block::REDSTONE_WIRE).as_u16())
+            }
+            _ => return None,
+        },
+        ("Mth", "clamp") if slot.descriptor == "(III)I" => {
+            let (value, low, high) = (
+                arguments[0] as i32,
+                arguments[1] as i32,
+                arguments[2] as i32,
+            );
+            i64::from(if value < low { low } else { value.min(high) })
+        }
+        ("Direction", _) if name.starts_with("static.") => direction(match name {
+            "static.DOWN" => BlockDirection::Down,
+            "static.UP" => BlockDirection::Up,
+            "static.NORTH" => BlockDirection::North,
+            "static.SOUTH" => BlockDirection::South,
+            "static.WEST" => BlockDirection::West,
+            "static.EAST" => BlockDirection::East,
+            _ => return None,
+        }),
+        ("Direction", "getOpposite") => match this? {
+            Object::Direction(side) => direction(side.opposite()),
+            _ => return None,
+        },
+        ("Direction", "getAxis") => match this? {
+            Object::Direction(side) => {
+                let axis = axis(side);
+                constant(
+                    Object::Axis(axis),
+                    |known| matches!(known, Object::Axis(other) if *other == axis),
+                )
+            }
+            _ => return None,
+        },
+        ("Direction$Axis", "isHorizontal") => match this? {
+            Object::Axis(axis) => (axis != 1).into(),
+            _ => return None,
+        },
+        ("InstantNeighborUpdater", "<init>") => {
+            add(Object::Updater(world(argument(arguments[0]))?))
+        }
+        ("NeighborUpdater" | "InstantNeighborUpdater", "neighborChanged") => match this? {
+            Object::Updater(world) => {
+                let pos = position(argument(arguments[0]))?;
+                let Object::Block(source) = argument(arguments[1])? else {
+                    return None;
+                };
+                world.neighbor_changed_now(&pos, source);
+                0
+            }
+            _ => return None,
+        },
+        // `shapeUpdate(direction, neighborState, pos, neighborPos, flags, limit)`.
+        ("NeighborUpdater" | "InstantNeighborUpdater", "shapeUpdate") => match this? {
+            Object::Updater(world) => {
+                let Object::Direction(side) = argument(arguments[0])? else {
+                    return None;
+                };
+                let neighbor = state_id(argument(arguments[1]))?;
+                let pos = position(argument(arguments[2]))?;
+                let neighbor_pos = position(argument(arguments[3]))?;
+                world.shape_update_now(&pos, side, &neighbor_pos, neighbor, flags(arguments[4]));
+                0
+            }
+            _ => return None,
+        },
+        // `Block.dropResources(state, level, pos)`: the block's loot, with no tool.
+        ("Block", "dropResources") => {
+            let id = state_id(argument(arguments[0]))?;
+            let world = world(argument(arguments[1]))?;
+            let pos = position(argument(arguments[2]))?;
+            pumpkin_core::block::drop_loot(
+                &world,
+                Block::from_state_id(id),
+                &pos,
+                false,
+                &pumpkin_core::world::loot::LootContextParameters {
+                    world: Some(&world),
+                    block_state: Some(id.to_state()),
+                    ..Default::default()
+                },
+            );
+            0
+        }
+        ("ServerLevel" | "Level", "setBlock") => {
+            let world = world(this)?;
+            let pos = position(argument(arguments[0]))?;
+            let new = state_id(argument(arguments[1]))?;
+            let old = world.get_block_state_id(&pos);
+            world.set_block_state(&pos, new, flags(arguments[2]));
+            (old != new).into()
+        }
+        ("ServerLevel" | "Level", "getBlockState") => {
+            let world = world(this)?;
+            let pos = position(argument(arguments[0]))?;
+            state(world.get_block_state_id(&pos).as_u16())
+        }
+        _ => return serve_command(slot, receiver, arguments),
+    })
+}
+
+/// Any world of the scope, for a slot whose receiver carries none.
+fn any_world() -> Option<Arc<World>> {
+    SCOPE.with(|scope| {
+        scope.borrow().iter().find_map(|object| match object {
+            Object::World(world) => Some(world.clone()),
+            _ => None,
+        })
+    })
+}
+
+/// The handler at the head of `MinecraftServer.saveAllChunks`.
+static SAVE: OnceLock<ServerInjection> = OnceLock::new();
+
+struct Save;
+
+impl SaveHooks for Save {
+    fn save_all_chunks(&self, server: &Server, suppress_log: bool, flush: bool, force: bool) {
+        save(server, suppress_log, flush, force);
+    }
+}
+
+/// Runs the mod's save handler on the server, as vanilla's `saveAllChunks` does.
+fn save(server: &Server, suppress_log: bool, flush: bool, force: bool) {
+    let (Some(module), Some(injection)) = (MODULE.get(), SAVE.get()) else {
+        return;
+    };
+    let Some(server) = server
+        .worlds
+        .load()
+        .first()
+        .and_then(|world| world.server.upgrade())
+    else {
+        return;
+    };
+    let words = [
+        add(Object::Server(server)),
+        i64::from(suppress_log),
+        i64::from(flush),
+        i64::from(force),
+        add(Object::Callback(Rc::new(Cell::new(false)))),
+    ];
+    run(module, injection, &words);
+}
+
+/// The JAR, its module's directory and the handler that registers its commands in
+/// `Commands`' constructor.
+static COMMANDS_INIT: OnceLock<(PathBuf, PathBuf, ServerInjection)> = OnceLock::new();
+
+/// The plugin that registers the commands of the JAR installed with `install`, when its
+/// mixins add any.
+pub(super) fn command_loader() -> Result<Option<PilotLoader>> {
+    let Some((jar, directory, injection)) = COMMANDS_INIT.get() else {
+        return Ok(None);
+    };
+    let (id, version) = pumpkin_hybrid_compat::aot::fabric_identity(jar)?;
+    Ok(Some(PilotLoader::new(
+        jar.clone(),
+        vec![(directory.clone(), true)],
+        Arc::new(CodeCommands {
+            injection: injection.clone(),
+        }),
+        metadata(&id, &version, ""),
+    )))
+}
+
+struct CodeCommands {
+    injection: ServerInjection,
+}
+
+impl Plugin for CodeCommands {
+    fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, std::result::Result<(), String>> {
+        Box::pin(async move {
+            let module = MODULE.get().ok_or("sin módulo de mixins del servidor")?;
+            // `Commands`' constructor, where the mixin registers on its dispatcher.
+            let words = [
+                add(Object::Commands),
+                0,
+                0,
+                add(Object::Callback(Rc::new(Cell::new(false)))),
+            ];
+            run(module, &self.injection, &words).ok_or("el registro de comandos del mod falló")?;
+            let trees = REGISTERED.with(|registered| std::mem::take(&mut *registered.borrow_mut()));
+            let plugin = context.get_metadata().name.clone();
+            let nodes: Vec<CommandDetachedNode> = trees
+                .iter()
+                .map(|tree| {
+                    let mut node: CommandDetachedNode =
+                        configure(command(tree.name.clone(), ""), tree).into();
+                    node.meta.source = Some(plugin.clone());
+                    node
+                })
+                .collect();
+            let dispatchers = &context.server.command_dispatcher;
+            let mut conflict = None;
+            dispatchers.rcu(|dispatcher| {
+                conflict = trees
+                    .iter()
+                    .find(|tree| dispatcher.has_command(&tree.name))
+                    .map(|tree| tree.name.clone());
+                if conflict.is_some() {
+                    return Arc::clone(dispatcher);
+                }
+                let mut dispatcher = (**dispatcher).clone();
+                for node in &nodes {
+                    dispatcher.register(node.clone());
+                }
+                Arc::new(dispatcher)
+            });
+            if let Some(name) = conflict {
+                return Err(format!("El comando /{name} ya está registrado"));
+            }
+            context.reload_commands_for_everyone();
+            Ok(())
+        })
+    }
+}
+
+/// A Brigadier node as Pumpkin's: its requirement, executor and children.
+fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
+    if let Some(target) = spec.requires.clone() {
+        builder = builder.requires(Requirement(Arc::new(move |source: &CommandSource| {
+            let words = [add(Object::Source(source))];
+            MODULE
+                .get()
+                .and_then(|module| invoke(module, &target, &words))
+                .is_some_and(|value| value != 0)
+        })));
+    }
+    if let Some(target) = spec.executes.clone() {
+        builder = builder.executes(CodeCommand(target));
+    }
+    for child in &spec.children {
+        let node: DetachedNode = if child.argument {
+            let node = argument_node(child.name.clone(), StringArgumentType::SingleWord);
+            let node = match child.suggests.clone() {
+                Some(target) => node.suggests(CodeSuggestions(target)),
+                None => node,
+            };
+            configure(node, child).into()
+        } else {
+            configure(literal(child.name.clone()), child).into()
+        };
+        builder = builder.then(node);
+    }
+    builder
+}
+
+/// A command's `Command` lambda, run on the context of the call.
+struct CodeCommand(Target);
+
+impl CommandExecutor for CodeCommand {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        static FAILED: LiteralCommandErrorType =
+            LiteralCommandErrorType::new("Falló el comando compilado del mod");
+        let module = MODULE
+            .get()
+            .ok_or_else(|| FAILED.create_without_context())?;
+        // SAFETY: the scope lends the context only for this call and is cleared before it ends.
+        let context: &CommandContext<'static> = unsafe { std::mem::transmute(context) };
+        // The mod's configuration lives in the call's objects, so the command and a save of
+        // what it changed run together, as vanilla's next save would write it.
+        // shortcut: vanilla writes it at the next save; keep the level's objects for its life to
+        // do the same.
+        let result = together(|| {
+            let words = [add(Object::Context(context))];
+            let result = invoke(module, &self.0, &words);
+            if let Some(server) = &context.source.server {
+                save(server, true, false, false);
+            }
+            result
+        });
+        result
+            .and_then(|value| i32::try_from(value).ok())
+            .ok_or_else(|| FAILED.create_without_context())
+    }
+}
+
+/// A `SuggestionProvider` lambda: the matches it adds to the builder.
+struct CodeSuggestions(Target);
+
+impl SuggestionProvider for CodeSuggestions {
+    fn suggest(
+        &self,
+        context: &CommandContext,
+        mut builder: SuggestionsBuilder,
+    ) -> SuggestionProviderResult {
+        let found = Rc::new(RefCell::new((
+            builder.remaining_lowercase().to_owned(),
+            Vec::new(),
+        )));
+        if let Some(module) = MODULE.get() {
+            // SAFETY: as for the command, the context is lent for this call only.
+            let context: &CommandContext<'static> = unsafe { std::mem::transmute(context) };
+            let words = [
+                add(Object::Context(context)),
+                add(Object::Suggestions(found.clone())),
+            ];
+            invoke(module, &self.0, &words);
+        }
+        for text in std::mem::take(&mut found.borrow_mut().1) {
+            builder = builder.suggest(text);
+        }
+        builder.build()
+    }
+}
+
+/// Vanilla's `SharedSuggestionProvider.matchesSubStr`: the candidate starts with the input at
+/// its start or after an underscore.
+fn matches_sub_string(input: &str, candidate: &str) -> bool {
+    candidate.starts_with(input)
+        || candidate
+            .match_indices('_')
+            .any(|(index, _)| candidate[index + 1..].starts_with(input))
+}
+
+/// The source of a command source object.
+fn source(object: Option<Object>) -> Option<&'static CommandSource> {
+    match object? {
+        // SAFETY: the scope holds the source only while the command's call runs.
+        Object::Source(source) | Object::Permissions(source) => Some(unsafe { &*source }),
+        Object::Context(context) => Some(unsafe { (*context).source.as_ref() }),
+        _ => None,
+    }
+}
+
+/// The slots of Brigadier, a command's source and the mod's messages.
+fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
+    let this = get(receiver);
+    let class = slot.class.rsplit('/').next().unwrap_or_default();
+    let name = slot.name.as_str();
+    let module = MODULE.get()?;
+    let builder = |this: &Option<Object>| match this {
+        Some(Object::Builder(node)) => Some(node.clone()),
+        _ => None,
+    };
+    Some(match (class, name) {
+        ("CommandsMixin", "get.dispatcher") => add(Object::Dispatcher),
+        ("Commands", "literal") => add(Object::Builder(Rc::new(RefCell::new(Node {
+            name: read_string(arguments[0])?,
+            ..Node::default()
+        })))),
+        ("StringArgumentType", "word") => add(Object::WordType),
+        ("Commands", "argument") => match argument(arguments[1])? {
+            Object::WordType => add(Object::Builder(Rc::new(RefCell::new(Node {
+                name: read_string(arguments[0])?,
+                argument: true,
+                ..Node::default()
+            })))),
+            _ => return None,
+        },
+        (
+            "LiteralArgumentBuilder" | "RequiredArgumentBuilder" | "ArgumentBuilder",
+            "instanceof",
+        ) => matches!(this, Some(Object::Builder(_))).into(),
+        (
+            "LiteralArgumentBuilder" | "RequiredArgumentBuilder" | "ArgumentBuilder",
+            "requires" | "executes" | "suggests",
+        ) => {
+            let node = builder(&this)?;
+            let target = module.lambda_target(arguments[0])?;
+            let mut node = node.borrow_mut();
+            match name {
+                "requires" => node.requires = Some(target),
+                "executes" => node.executes = Some(target),
+                _ => node.suggests = Some(target),
+            }
+            wrap(receiver?)
+        }
+        ("LiteralArgumentBuilder" | "RequiredArgumentBuilder" | "ArgumentBuilder", "then") => {
+            let node = builder(&this)?;
+            let child = builder(&argument(arguments[0]))?;
+            node.borrow_mut().children.push(child);
+            wrap(receiver?)
+        }
+        ("CommandDispatcher", "register") => {
+            let node = builder(&argument(arguments[0]))?;
+            REGISTERED.with(|registered| registered.borrow_mut().push(Spec::of(&node.borrow())));
+            add(Object::CommandNode)
+        }
+        ("DynamicCommandExceptionType", "<init>") => constant(Object::ExceptionType, |known| {
+            matches!(known, Object::ExceptionType)
+        }),
+        ("CommandContext", "getSource") => add(Object::Source(source(this)?)),
+        ("CommandSourceStack", "instanceof") => matches!(this, Some(Object::Source(_))).into(),
+        ("StringArgumentType", "getString") => {
+            let Some(Object::Context(context)) = argument(arguments[0]) else {
+                return None;
+            };
+            // SAFETY: the context is the running command's.
+            let context = unsafe { &*context };
+            string(StringArgumentType::get(context, &read_string(arguments[1])?).ok()?)
+        }
+        // Vanilla's console source is in the overworld.
+        ("CommandSourceStack", "getLevel") => {
+            let source = source(this)?;
+            let world = source.world.clone().or_else(|| {
+                source
+                    .server
+                    .as_ref()?
+                    .worlds
+                    .load()
+                    .iter()
+                    .find(|world| world.dimension.minecraft_name == "minecraft:overworld")
+                    .cloned()
+            })?;
+            add(Object::World(world))
+        }
+        ("Component", "literal") => add(Object::Text(read_string(arguments[0])?)),
+        // `sendSuccess(supplier, allowLogging)`: the supplier runs only when someone reads it.
+        ("CommandSourceStack", "sendSuccess") => {
+            let source = source(this)?;
+            if !source.silent {
+                let (status, word) = module.run_lambda(arguments[0], &[])?.ok()?;
+                let Some(Object::Text(text)) = (status == 0).then(|| argument(word)).flatten()
+                else {
+                    return None;
+                };
+                source.send_feedback(TextComponent::text(text), arguments[1] != 0);
+            }
+            0
+        }
+        ("CommandSourceStack", "permissions") => add(Object::Permissions(source(this)?)),
+        ("Permissions", _) if name.starts_with("static.COMMANDS_") => {
+            add(Object::Permission(match name {
+                "static.COMMANDS_MODERATOR" => 1,
+                "static.COMMANDS_GAMEMASTER" => 2,
+                "static.COMMANDS_ADMIN" => 3,
+                "static.COMMANDS_OWNER" => 4,
+                _ => return None,
+            }))
+        }
+        // Vanilla's `LevelBasedPermissionSet`: the console has every level.
+        ("PermissionSet", "hasPermission") => {
+            let Object::Permission(level) = argument(arguments[0])? else {
+                return None;
+            };
+            let source = source(this)?;
+            source
+                .player_or_none()
+                .is_none_or(|player| player.permission_lvl.load() as u8 >= level)
+                .into()
+        }
+        ("SharedSuggestionProvider", "suggest")
+            if slot.descriptor.starts_with("([Ljava/lang/String;") =>
+        {
+            let Object::Suggestions(found) = argument(arguments[1])? else {
+                return None;
+            };
+            let candidates = pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[0])?;
+            let mut found = found.borrow_mut();
+            for word in candidates {
+                let text = read_string(word)?;
+                if matches_sub_string(&found.0, &text.to_lowercase()) {
+                    found.1.push(text);
+                }
+            }
+            add(Object::Future)
+        }
+        _ => return None,
+    })
+}

@@ -15,10 +15,11 @@ use cafebabe::descriptors::ClassName;
 use cafebabe::descriptors::{FieldType, ReturnDescriptor};
 use cafebabe::{ClassFile, MethodAccessFlags, MethodInfo};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-const CALLBACK: &str = "org/spongepowered/asm/mixin/injection/callback/CallbackInfo";
-const RETURNABLE: &str = "org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable";
+pub(super) const CALLBACK: &str = "org/spongepowered/asm/mixin/injection/callback/CallbackInfo";
+pub(super) const RETURNABLE: &str =
+    "org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable";
 /// Spacing of the renumbered offsets: any gap works, as jumps are recomputed from indexes.
 const STEP: usize = 8;
 
@@ -182,6 +183,207 @@ struct Injection {
     action: Action,
     handler: String,
     handler_descriptor: String,
+}
+
+/// The `valueOf(String)` javac writes for each enum, `Enum.valueOf(C.class, name)`, as the
+/// JDK's lookup over the constants: the frontend has no reflection for `Enum.valueOf`. The
+/// loop compares names in `$VALUES` and throws what the JDK throws, a `NullPointerException`
+/// for `null` and an `IllegalArgumentException` naming the constant otherwise.
+pub(super) fn enum_value_of(parsed: &mut [ClassFile<'_>]) {
+    for class in parsed.iter_mut() {
+        if class.super_class.as_deref() != Some("java/lang/Enum") {
+            continue;
+        }
+        let name = class.this_class.to_string();
+        let array = format!("[L{name};");
+        let has_values = class
+            .fields
+            .iter()
+            .any(|field| field.name == "$VALUES" && field.descriptor.to_string() == array);
+        let descriptor = format!("(Ljava/lang/String;)L{name};");
+        let Some(method) = class
+            .methods
+            .iter_mut()
+            .find(|method| method.name == "valueOf" && method.descriptor.to_string() == descriptor)
+        else {
+            continue;
+        };
+        let Some(code) = code_of(method) else {
+            continue;
+        };
+        let Some(bytecode) = code.bytecode.as_mut() else {
+            continue;
+        };
+        let javac = matches!(
+            bytecode.opcodes.iter().map(|(_, op)| op).collect::<Vec<_>>().as_slice(),
+            [
+                Opcode::Ldc(Loadable::ClassInfo(_)) | Opcode::LdcW(Loadable::ClassInfo(_)),
+                Opcode::Aload(0),
+                Opcode::Invokestatic(call),
+                Opcode::Checkcast(_),
+                Opcode::Areturn,
+            ] if call.class_name == "java/lang/Enum" && call.name_and_type.name == "valueOf"
+        );
+        if !has_values || !javac {
+            continue;
+        }
+        let text = |value: String| {
+            Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(
+                Cow::Owned(value),
+            )))
+        };
+        let jump = |from: usize, to: usize| ((to as i32) - (from as i32)) * STEP as i32;
+        let canonical = name.replace(['/', '$'], ".");
+        let ops = vec![
+            Opcode::Aload(0),
+            Opcode::Ifnonnull(jump(1, 7)),
+            Opcode::New(Cow::Borrowed("java/lang/NullPointerException")),
+            Opcode::Dup,
+            text("Name is null".to_owned()),
+            Opcode::Invokespecial(member_ref(
+                "java/lang/NullPointerException",
+                "<init>",
+                "(Ljava/lang/String;)V",
+            )),
+            Opcode::Athrow,
+            Opcode::Getstatic(member_ref(&name, "$VALUES", &array)),
+            Opcode::Astore(1),
+            Opcode::Iconst0,
+            Opcode::Istore(2),
+            Opcode::Iload(2),
+            Opcode::Aload(1),
+            Opcode::Arraylength,
+            Opcode::IfIcmpge(jump(14, 28)),
+            Opcode::Aload(1),
+            Opcode::Iload(2),
+            Opcode::Aaload,
+            Opcode::Invokevirtual(member_ref("java/lang/Enum", "name", "()Ljava/lang/String;")),
+            Opcode::Aload(0),
+            Opcode::Invokevirtual(member_ref(
+                "java/lang/String",
+                "equals",
+                "(Ljava/lang/Object;)Z",
+            )),
+            Opcode::Ifeq(jump(21, 26)),
+            Opcode::Aload(1),
+            Opcode::Iload(2),
+            Opcode::Aaload,
+            Opcode::Areturn,
+            Opcode::Iinc(2, 1),
+            Opcode::Goto(jump(27, 11)),
+            Opcode::New(Cow::Borrowed("java/lang/IllegalArgumentException")),
+            Opcode::Dup,
+            text(format!("No enum constant {canonical}.")),
+            Opcode::Aload(0),
+            Opcode::Invokevirtual(member_ref(
+                "java/lang/String",
+                "concat",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+            )),
+            Opcode::Invokespecial(member_ref(
+                "java/lang/IllegalArgumentException",
+                "<init>",
+                "(Ljava/lang/String;)V",
+            )),
+            Opcode::Athrow,
+        ];
+        bytecode.opcodes = ops
+            .into_iter()
+            .enumerate()
+            .map(|(index, op)| (index * STEP, op))
+            .collect();
+        code.max_locals = code.max_locals.max(3);
+        code.max_stack = code.max_stack.max(4);
+        code.exception_table.clear();
+        code.attributes.clear();
+    }
+}
+
+/// An `@Inject` of a mixin whose target is a server class: the server runs its handler at
+/// the injection point when it has a hook for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerInjection {
+    pub mixin: String,
+    pub target: String,
+    pub method: String,
+    /// `HEAD`, `RETURN`, `TAIL`, or `INVOKE` with the call's owner, name and descriptor.
+    pub point: String,
+    pub cancellable: bool,
+    pub handler: String,
+    pub handler_descriptor: String,
+}
+
+/// The `@Inject`s of the configured mixins whose single target `defined` does not know, as
+/// Minecraft's classes for a mod. Such a mixin may also have `@Shadow` members, plain
+/// methods and fields, which join the server's object; anything else is the error.
+pub(super) fn server_injections(
+    parsed: &[ClassFile<'_>],
+    mixins: &[String],
+    defined: &dyn Fn(&str) -> bool,
+) -> std::result::Result<Vec<ServerInjection>, String> {
+    let mut found = Vec::new();
+    for class in parsed {
+        let name = class.this_class.to_string();
+        if !mixins.contains(&name) {
+            continue;
+        }
+        let [target] = targets(class)
+            .try_into()
+            .map_err(|_| format!("{name}: varios objetivos"))?;
+        if defined(&target) {
+            continue;
+        }
+        let interface = class
+            .access_flags
+            .contains(cafebabe::ClassAccessFlags::INTERFACE);
+        for method in &class.methods {
+            match member(method, interface) {
+                Member::Shadow | Member::Copy => {}
+                Member::Inject(injections) => {
+                    for injection in injections {
+                        let Action::Inject { cancellable } = injection.action else {
+                            return Err(format!("{name}.{}: inyector sin gancho", method.name));
+                        };
+                        let point = match &injection.point {
+                            Point::Head => "HEAD".to_owned(),
+                            Point::Return => "RETURN".to_owned(),
+                            Point::Tail => "TAIL".to_owned(),
+                            Point::Invoke {
+                                owner,
+                                name,
+                                descriptor,
+                                ordinal: None,
+                                after: false,
+                            } => format!(
+                                "INVOKE {}.{name}{descriptor}",
+                                owner.as_deref().unwrap_or(&target)
+                            ),
+                            Point::Invoke { .. } => {
+                                return Err(format!(
+                                    "{name}.{}: INVOKE con ordinal o AFTER",
+                                    method.name
+                                ));
+                            }
+                        };
+                        found.push(ServerInjection {
+                            mixin: name.clone(),
+                            target: target.clone(),
+                            method: injection.method,
+                            point,
+                            cancellable,
+                            handler: injection.handler,
+                            handler_descriptor: injection.handler_descriptor,
+                        });
+                    }
+                }
+                Member::Unsupported(reason) => {
+                    return Err(format!("{name}.{}: {reason}", method.name));
+                }
+                _ => return Err(format!("{name}.{}: miembro sin gancho", method.name)),
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Whether a copied method replaces one of the target or is new to it.
@@ -1475,12 +1677,19 @@ fn inject<'a>(
 pub(super) struct Woven {
     pub(super) refused: Vec<(String, String)>,
     pub(super) added: BTreeSet<(String, String, String)>,
+    /// Mixins whose target is not among the classes, as Minecraft's are in a mod: the
+    /// server's. They stay classes of their own, by target, and the server runs their handlers.
+    pub(super) server: BTreeMap<String, String>,
+    /// Whether some mixin joined a class of the JAR.
+    pub(super) any_woven: bool,
 }
 
 /// Weaves the configured mixins into their targets and drops the mixin classes.
 pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Woven {
     let mut refused = Vec::new();
     let mut added = BTreeSet::new();
+    let mut server = BTreeMap::new();
+    let mut any_woven = false;
     let mut operations: Operations<'_> = Vec::new();
     let mut next_operation = 0;
     let wanted: BTreeSet<&str> = mixins.iter().map(String::as_str).collect();
@@ -1505,6 +1714,9 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Woven
             .iter()
             .position(|class| &*class.this_class == target.as_str())
         else {
+            server.insert(name, target.clone());
+            parsed.insert(index, mixin);
+            index += 1;
             continue;
         };
         let interface = mixin
@@ -1559,6 +1771,7 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Woven
             refused.push((target.clone(), reason.to_owned()));
             continue;
         }
+        any_woven = true;
         let target_class = &mut parsed[at];
         if interface && let Ok(accessor) = ClassName::try_from(Cow::Owned(name.clone())) {
             target_class.interfaces.push(accessor);
@@ -1739,7 +1952,12 @@ pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Woven
         }
         parsed.push(made);
     }
-    Woven { refused, added }
+    Woven {
+        refused,
+        added,
+        server,
+        any_woven,
+    }
 }
 
 /// The method an accessor interface declares, implemented on the target.

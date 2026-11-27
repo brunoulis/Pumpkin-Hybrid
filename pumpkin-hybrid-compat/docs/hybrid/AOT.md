@@ -450,7 +450,7 @@ El despacho a través de una interfaz recorría todas las clases concretas en ca
 
 La alcanzabilidad usa además análisis rápido de tipos. Un método de instancia solo se ejecuta sobre un objeto, y los puntos de entrada solo reciben cadenas y objetos del servidor. Por eso una arista hacia uno espera a que se instancie, con un `new` o una lambda, alguna clase que lo herede. Así, los `equals`, `hashCode` y `toString` de las clases que nunca se crean no se compilan.
 
-Aceptar campos de cualquier tipo en las clases simples haría simples 23 270 clases de Minecraft y daría 75 000 candidatos. Sin análisis de tipos son alcanzables 47 000 y con él 33 500, porque los `<clinit>` de las clases que tocan los puntos de entrada llegan a gran parte del juego. La compilación sigue sin terminar en diez minutos, así que esa regla sigue fuera.
+Aceptar campos de cualquier tipo en las clases simples haría simples 23 270 clases de Minecraft y daría 75 000 candidatos. Sin análisis de tipos son alcanzables 47 000 y con él 33 500, porque los `<clinit>` de las clases que tocan los puntos de entrada llegan a gran parte del juego. La compilación sigue sin terminar en diez minutos, así que esa regla sigue fuera para Minecraft. Un mod compilado contra las clases del servidor sí la tiene ([Mixins sobre clases del servidor](#mixins-sobre-clases-del-servidor)): Minecraft no se compila entonces.
 
 ## Mixins
 
@@ -501,6 +501,51 @@ El inicializador estático de un mixin, si es código lineal, se añade antes de
 Quedan `@ModifyVariable` fuera de `HEAD`, `@ModifyConstant`, `@ModifyReceiver`, las expresiones de MixinExtras y el `accessWidener`.
 
 En CommandWhitelist se exportan 85 métodos y coinciden 44, frente a 89 y 48. Con los campos `Object`, clases de Adventure, la biblioteca incluida en el plugin, pasan a ser simples e implementan interfaces que antes se trataban como del servidor. Los métodos que recibían esos objetos ya no se exportan como objetos del servidor, que es lo correcto, porque en el plugin real esos objetos vienen de la biblioteca. Minecraft sigue con 926 exportados y 542 idénticos.
+
+## Mixins sobre clases del servidor
+
+Un Mixin cuyo objetivo no está entre las clases compiladas, como las de Minecraft en un mod, ya no se descarta. Es un Mixin del servidor: sigue siendo una clase propia, alojada en su objetivo, y sus manejadores `@Inject` se compilan con `this` como objeto del servidor. Los campos que añade al objetivo y sus interfaces, como `IServerLevel` de `ServerLevel`, son del servidor, y `CallbackInfo` y `CallbackInfoReturnable` también, porque el servidor los crea en el punto de inyección. `server_injections` lista cada inyección con su objetivo, método, punto y manejador. El servidor llama al manejador en el gancho de ese punto, y una inyección sin gancho detiene el JAR con su nombre.
+
+El perfil acepta un JAR de este tipo cuando el resto de su código es un inicializador que no hace nada y todas sus inyecciones tienen gancho (`verify_code_mod`). El inicializador estático de la clase puede crear *loggers* de log4j y guardar constantes enteras; se compila en el módulo y se ejecuta en el primer uso. Los ganchos son los de Alternate Current 1.9.0:
+
+- en `RedstoneWireBlock`, la cabeza de `updatePowerStrength` y de `neighborChanged`, y la llamada a `updatePowerStrength` dentro de `onPlace` y de `affectNeighborsAfterRemoval`;
+- el final del constructor de `ServerLevel`;
+- la cabeza de `MinecraftServer.saveAllChunks`, que en Pumpkin es `/save-all`, con los argumentos `(true, false, true)`, y el cierre, con `(false, true, true)`;
+- la llamada a `setConsumer` del constructor de `Commands`, donde el mod registra sus comandos;
+- `ExperimentalRedstoneUtils.initialOrientation`, que nunca se alcanza: sin los experimentos de redstone, que Pumpkin no tiene, las orientaciones de vanilla son `null`.
+
+El parche `fabric-server-mixin-hooks` añade al motor `WIRE_HOOKS` y `SAVE_HOOKS` en esos puntos. También añade a `World` la escritura de `LevelChunkSection.setBlockState`, sin efectos, el `blockChanged` de `ServerChunkCache` y el `InstantNeighborUpdater` de vanilla, que avisa al vecino y actualiza su forma en el acto, no en la cola.
+
+El frontend amplía lo que compila contra las clases del servidor:
+
+- Toda clase de `net/minecraft` o `com/mojang` que el JAR nombra sin definirla es del servidor, como lo eran las de `MINECRAFT_HOST`. También lo son los archivos del JDK (`Path`, `Files` y los lectores y escritores con búfer), los *loggers* de log4j y SLF4J y `CompletableFuture`.
+- Una clase simple puede tener campos de cualquier tipo de referencia. Minecraft no se compila en ese caso, así que no reaparece la explosión de la sección anterior.
+- Las clases simples del JAR, `Comparable` y las lambdas de `Predicate`, `Supplier` y `Function` cruzan al servidor como palabras del módulo, y un método estático que devuelve un objeto del servidor se exporta.
+- `lambdas.tsv` da el método estático al que llama cada lambda y cuántos valores captura. Con eso el servidor ejecuta una lambda que el módulo le pasa (`run_lambda`) y guarda el destino de una que no captura nada (`lambda_target`).
+- Un mod compilado contra las clases del servidor recibe los modelos de biblioteca de `jdk/library`: `AbstractQueue`, `Arrays.fill` y el `Long2ObjectOpenHashMap` de fastutil con su interfaz y `fastIterator`. El mapa usa direccionamiento abierto con `HashCommon.mix`, como fastutil. Sobre el `HashMap` del frontend, las claves de `BlockPos.asLong` de una misma altura caían en un solo cubo, que a partir de 64 entradas habría que convertir en árbol. `benchmarks/general_aot/models/MapCheck.java` compara el modelo con `java.util.HashMap` en 600 000 operaciones aleatorias.
+- `String.split` acepta una expresión de un solo carácter literal: el camino rápido del JDK y la clase `[c]`. `Boolean.parseBoolean` y `String.format` con `%s` de cadenas, `%%` y `%n` van al runtime de cadenas, y cualquier otra conversión da el estado 11.
+- El `valueOf(String)` que javac escribe en cada enum llama a `Enum.valueOf(C.class, name)`, que necesita reflexión. Se reescribe como una búsqueda en `$VALUES` con las excepciones del JDK.
+- Con `PUMPKIN_AOT_TRACE` el compilador escribe cada operación que compila al estado 11, cada método rechazado y cada clase que no puede inicializarse. Con `all`, también los candidatos y los alcanzables.
+
+En el runtime, una llamada que el servidor hace desde una ranura, durante otra llamada del mismo hilo, usa la arena de la exterior (`<símbolo>_in`). Así un objeto de la llamada interior puede quedar en uno de la exterior. Las cadenas y los arrays que construye el servidor viven hasta el final de la llamada exterior y son de cada hilo, porque los hilos de simulación de Pumpkin corren en paralelo. `integer` da al módulo sus `Integer` en caché, y `object_array` un array de objetos del servidor, como el de `getSections`.
+
+El anfitrión `server_mixins` sirve las ranuras de Alternate Current sobre los objetos de Pumpkin. Las direcciones, los bloques, los estados de bloque y las claves de dimensión son constantes del proceso con un solo *handle*, porque los estáticos del módulo las guardan y `==` es la identidad de Java. Los demás objetos viven hasta el final de la llamada exterior. Las señales y la conducción son las del cable propio de Pumpkin, y los indicadores de actualización de vanilla se traducen a los de Pumpkin. El `WireHandler` de cada nivel se crea la primera vez que una llamada lo lee, con el manejador del constructor de `ServerLevel`, y dura esa llamada exterior. Entre dos actualizaciones el mod solo conserva su configuración, que el constructor vuelve a leer del archivo. Por eso un comando que la cambia se ejecuta junto con un guardado, en la misma arena, y el archivo se escribe en ese momento, no en el siguiente `/save-all` como en vanilla.
+
+El comando `/alternatecurrent` se traduce del árbol de Brigadier que el mod construye con ranuras del servidor. Sus literales y su argumento `word` pasan a nodos de Pumpkin. `requires`, `executes` y `suggests` ejecutan las lambdas compiladas del mod, y `sendSuccess` ejecuta la del mensaje solo si la fuente lo recibe. `PermissionSet.hasPermission` compara el nivel de operador, y la consola tiene todos.
+
+`wire.py` compara Alternate Current en Fabric 26.3 con Fabric API 0.166.2 y en Pumpkin por `run-content-aot`, sin cliente, en frío y con la caché caliente:
+
+- una línea de 15 cables desde un bloque de redstone, y otra vez al quitarlo;
+- una palanca, una cruz de diez cables y dos lámparas, encendida y apagada;
+- un cable que sube un bloque;
+- una línea que se corta en medio;
+- el comando con todas sus respuestas, una línea con el cable de vanilla mientras el mod está apagado, otra con el orden `vertical_first_inward` y el archivo `alternate-current.conf` tras `/save-all`.
+
+Coinciden los 140 valores en los dos arranques: las potencias de cada cable, las lámparas, las siete respuestas del comando, que vuelven a leer el archivo, y su contenido, `enabled=true` y `update-order=vertical_first_inward`. Ningún manejador termina con un estado distinto de 0. Con el mod apagado, Pumpkin vuelve a su cable nativo, como Fabric al de vanilla.
+
+Las ampliaciones solo valen contra los tipos de Minecraft, así que Minecraft no cambia. Compilado con joml, sigue con 926 exportados y sus 556 métodos coinciden con la JVM en los mismos 25 294 casos. The Flatworld solo gana exportaciones y ranuras, y sus `fallOn` y `useWithoutItem` siguen compilados. Las pruebas de los Mixins tejidos, los objetos, la biblioteca y `Mth` siguen pasando.
+
+Quedan fuera el perfilador de depuración del mod (`ACProfiler`, cuyo inicializador de interfaz no se compila), el error de `updateOrder` con un orden que no existe (lanza una excepción del servidor) y las sugerencias que no sean de `SharedSuggestionProvider.suggest` con un `String[]`. La arena de una llamada exterior es de 1 MiB, así que una red mayor de lo que cabe da `ARENA_FULL`. La prueba no usa cliente, porque el mod solo actúa en el servidor.
 
 ## Rutinas de Math de HotSpot
 

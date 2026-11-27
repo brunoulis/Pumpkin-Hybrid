@@ -222,7 +222,8 @@ impl Emitter<'_> {
         let (low, high) = kind.cached().ok_or("sin caché")?;
         let data = self.module.declare_data(
             &format!("pumpkin_aot_box_{}", kind.descriptor()),
-            Linkage::Local,
+            // The server hands out these boxes too, as a block state's `getValue` does.
+            Linkage::Export,
             true,
             false,
         )?;

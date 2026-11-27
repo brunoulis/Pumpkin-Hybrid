@@ -192,6 +192,9 @@ fn execute() -> Result<()> {
             for path in plan.commands {
                 println!("Comando Fabric  {}", path.display());
             }
+            for path in plan.code {
+                println!("Mixins Fabric  {}", path.display());
+            }
             for module in plan.fabric_mods {
                 println!("Fabric {} {}  {}", module.id, module.version, module.source);
             }
@@ -256,6 +259,9 @@ fn execute() -> Result<()> {
                 if plan.terrain.binary_search(&jar).is_err() {
                     process.arg("--fabric-command").arg(jar);
                 }
+            }
+            for jar in plan.code {
+                process.arg("--fabric-code").arg(jar);
             }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);

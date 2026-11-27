@@ -2,8 +2,13 @@
 //! slots with one dispatcher and calls the exports. The server names its objects by handles;
 //! the module sees each as one wrapper `[FOREIGN id, handle]`, kept for the process, so `==`
 //! is Java's identity. Strings cross with the module's layout and live until the call ends.
+//!
+//! A slot may call the module again, as a block update does when it reaches another block of
+//! the mod. That call runs in the arena of the one it is inside, so the outer call's objects
+//! may keep what the inner one makes, and the strings of both live until the outer one ends.
 
 use crate::Result;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -30,8 +35,20 @@ struct Runtime {
     foreign_id: i64,
     dispatch: Box<Dispatch>,
     wrappers: Mutex<HashMap<u64, Box<[i64; 2]>>>,
-    strings: Mutex<Vec<Box<[u64]>>>,
+    /// `java.lang.Integer`'s class id and the module's cached boxes, from -128.
+    integer_id: i64,
+    integer_cache: usize,
 }
+
+thread_local! {
+    /// The objects the server built for the current outer call: strings and arrays.
+    static BUILT: RefCell<Vec<Box<[u64]>>> = const { RefCell::new(Vec::new()) };
+    /// The arena header of the outer call that runs on this thread, or null.
+    static ARENA: Cell<*mut [i64; 3]> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// The arena the frontend's barriers expect: `ARENA_BYTES` before its end.
+const ARENA_WORDS: usize = (super::general::ARENA_BYTES / 8) as usize;
 
 // shortcut: one general module with host slots per process, the one the server installs first;
 // a second one would need its own trampolines.
@@ -41,6 +58,8 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 pub struct GeneralModule {
     library: libloading::Library,
     exports: HashMap<(String, String, String), String>,
+    /// Each lambda class id's static target and how many values it captures.
+    lambdas: HashMap<i64, ((String, String, String), usize)>,
 }
 
 fn tsv(path: &Path) -> Result<Vec<Vec<String>>> {
@@ -91,6 +110,19 @@ impl GeneralModule {
             unsafe { table.add(index).write(function) };
         }
         if !slots.is_empty() {
+            let integer_id = tsv(&directory.join("classes.tsv"))?
+                .into_iter()
+                .find_map(|row| match row.as_slice() {
+                    [id, name] if name == "java/lang/Integer" => id.parse().ok(),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            // SAFETY: the module exports its boxes' data under this name when it uses them.
+            let integer_cache = unsafe {
+                library
+                    .get::<*const u8>(b"pumpkin_aot_box_I")
+                    .map_or(0, |symbol| *symbol as usize)
+            };
             RUNTIME
                 .set(Runtime {
                     slots,
@@ -98,11 +130,60 @@ impl GeneralModule {
                     foreign_id,
                     dispatch,
                     wrappers: Mutex::new(HashMap::new()),
-                    strings: Mutex::new(Vec::new()),
+                    integer_id,
+                    integer_cache,
                 })
                 .map_err(|_| "ya hay un módulo general con clases del servidor")?;
         }
-        Ok(Self { library, exports })
+        let mut lambdas = HashMap::new();
+        for row in tsv(&directory.join("lambdas.tsv"))? {
+            if let [id, class, name, descriptor, captured] = row.as_slice()
+                && let (Ok(id), Ok(captured)) = (id.parse(), captured.parse())
+            {
+                lambdas.insert(
+                    id,
+                    ((class.clone(), name.clone(), descriptor.clone()), captured),
+                );
+            }
+        }
+        Ok(Self {
+            library,
+            exports,
+            lambdas,
+        })
+    }
+
+    /// The static method a lambda of the module calls, when it captures nothing and compiled:
+    /// the server may keep that and run it after the lambda's call has ended.
+    pub fn lambda_target(&self, word: i64) -> Option<(String, String, String)> {
+        if word == 0 || handle_of(word).is_some() {
+            return None;
+        }
+        // SAFETY: the module passes object pointers, whose first word is the class id.
+        let id = unsafe { *(word as *const i64) };
+        let (target, captured) = self.lambdas.get(&id)?;
+        (*captured == 0 && self.has(&target.0, &target.1, &target.2)).then(|| target.clone())
+    }
+
+    /// Runs a lambda the module handed the server, as its interface method would: its target
+    /// with the captured values first, then `arguments`. `None` for an object that is no
+    /// lambda of the module, or one whose target did not compile.
+    pub fn run_lambda(&self, word: i64, arguments: &[i64]) -> Option<Result<(i32, i64)>> {
+        if word == 0 || handle_of(word).is_some() {
+            return None;
+        }
+        // SAFETY: the module passes object pointers, whose first word is the class id.
+        let id = unsafe { *(word as *const i64) };
+        let ((class, name, descriptor), captured) = self.lambdas.get(&id)?;
+        if !self.has(class, name, descriptor) {
+            return None;
+        }
+        // SAFETY: a lambda keeps its captured values in the words after its header.
+        let mut words: Vec<i64> = (0..*captured)
+            .map(|index| unsafe { *((word + 8 + 8 * index as i64) as *const i64) })
+            .collect();
+        words.extend_from_slice(arguments);
+        Some(self.call(class, name, descriptor, &words))
     }
 
     /// Whether the module compiled the method.
@@ -112,7 +193,8 @@ impl GeneralModule {
     }
 
     /// Calls a compiled method with raw argument words, `this` first: its status (0 when it
-    /// returned) and result word. The call's strings are released after it.
+    /// returned) and result word. Inside another call on this thread it shares that call's
+    /// arena; an outer call's arena and the strings built for it are released after it.
     pub fn call(
         &self,
         class: &str,
@@ -121,23 +203,111 @@ impl GeneralModule {
         arguments: &[i64],
     ) -> Result<(i32, i64)> {
         type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
+        type Shared = unsafe extern "C" fn(*const i64, *mut i64, *mut [i64; 3]) -> i32;
         let symbol = self
             .exports
             .get(&(class.to_owned(), name.to_owned(), descriptor.to_owned()))
             .ok_or_else(|| format!("{class}.{name}{descriptor} sin compilar"))?;
-        // SAFETY: the symbol comes from the manifest and takes this ABI.
-        let entry: libloading::Symbol<'_, Entry> = unsafe { self.library.get(symbol.as_bytes())? };
         let mut out = 0_i64;
-        // SAFETY: one word per parameter of the compiled method.
-        let status = unsafe { entry(arguments.as_ptr(), &raw mut out) };
-        if let Some(runtime) = RUNTIME.get() {
-            runtime
-                .strings
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
+        // SAFETY: a module from before shared calls has only the plain entry.
+        let shared: Option<libloading::Symbol<'_, Shared>> =
+            unsafe { self.library.get(format!("{symbol}_in").as_bytes()).ok() };
+        let Some(shared) = shared else {
+            // SAFETY: the symbol comes from the manifest and takes this ABI.
+            let entry: libloading::Symbol<'_, Entry> =
+                unsafe { self.library.get(symbol.as_bytes())? };
+            // SAFETY: one word per parameter of the compiled method.
+            let status = unsafe { entry(arguments.as_ptr(), &raw mut out) };
+            BUILT.with(|built| built.borrow_mut().clear());
+            return Ok((status, out));
+        };
+        let current = ARENA.with(Cell::get);
+        if !current.is_null() {
+            // SAFETY: the outer call's arena lives until that call returns, after this one.
+            let status = unsafe { shared(arguments.as_ptr(), &raw mut out, current) };
+            return Ok((status, out));
         }
+        let status = in_one_arena(|| {
+            let pointer = ARENA.with(Cell::get);
+            // SAFETY: one word per parameter, and the arena outlives the call.
+            unsafe { shared(arguments.as_ptr(), &raw mut out, pointer) }
+        });
         Ok((status, out))
+    }
+}
+
+/// Runs `calls` with one arena for every call of the module they make on this thread, so the
+/// objects one call leaves in the server's hands stay valid for the next; the arena and the
+/// strings built for it go when `calls` returns. Inside another such run, `calls` shares it.
+pub fn in_one_arena<R>(calls: impl FnOnce() -> R) -> R {
+    if !ARENA.with(Cell::get).is_null() {
+        return calls();
+    }
+    /// Clears the thread's arena and built objects even when `calls` unwinds, before the
+    /// block they point into goes.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ARENA.with(|arena| arena.set(std::ptr::null_mut()));
+            BUILT.with(|built| built.borrow_mut().clear());
+        }
+    }
+    let mut block = vec![0_u64; ARENA_WORDS].into_boxed_slice();
+    let base = block.as_mut_ptr() as i64;
+    let mut header = Box::new([base, base + super::general::ARENA_BYTES, 0]);
+    let pointer: *mut [i64; 3] = &raw mut *header;
+    ARENA.with(|arena| arena.set(pointer));
+    let _reset = Reset;
+    calls()
+}
+
+/// The module's `Integer` for `value`: its cached box from -128 to 127, as `valueOf` gives,
+/// else one built for the current call.
+pub fn integer(value: i32) -> i64 {
+    let Some(runtime) = RUNTIME.get() else {
+        return 0;
+    };
+    if runtime.integer_cache != 0 && (-128..=127).contains(&value) {
+        return (runtime.integer_cache + (value + 128) as usize * 16) as i64;
+    }
+    built(vec![runtime.integer_id as u64, value as u32 as u64])
+}
+
+/// The value of a module `Integer`, `None` for `null` or another object.
+pub fn read_integer(word: i64) -> Option<i32> {
+    let runtime = RUNTIME.get()?;
+    // SAFETY: the module passes object pointers, whose first word is the class id; a box has
+    // its value next.
+    (word != 0 && unsafe { *(word as *const i64) } == runtime.integer_id)
+        .then(|| unsafe { *((word + 8) as *const i32) })
+}
+
+/// An array of references for the module, alive until the outer call ends: the server's
+/// objects as their wrappers.
+pub fn object_array(elements: &[i64]) -> i64 {
+    let mut words = Vec::with_capacity(elements.len() + 1);
+    words.push(elements.len() as u64 | ((super::general::opaque_tag() as u64) << 32));
+    words.extend(elements.iter().map(|&element| element as u64));
+    built(words)
+}
+
+/// Keeps a block the server built in the module's layout until the outer call ends.
+fn built(words: Vec<u64>) -> i64 {
+    let boxed = words.into_boxed_slice();
+    let pointer = boxed.as_ptr() as i64;
+    BUILT.with(|built| built.borrow_mut().push(boxed));
+    pointer
+}
+
+/// The arguments of an `Object[]` the module passed, `None` for `null`.
+pub fn read_array(word: i64) -> Option<Vec<i64>> {
+    if word == 0 {
+        return None;
+    }
+    // SAFETY: the module passes its arrays, with the length first and the elements at 8.
+    unsafe {
+        let length = *(word as *const i32) as usize;
+        Some(std::slice::from_raw_parts((word + 8) as *const i64, length).to_vec())
     }
 }
 
@@ -197,14 +367,7 @@ pub fn string(text: &str) -> i64 {
         // SAFETY: the units fit in the words after the header.
         unsafe { bytes.add(12 + index).write(*unit) };
     }
-    let boxed = words.into_boxed_slice();
-    let pointer = boxed.as_ptr() as i64;
-    runtime
-        .strings
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(boxed);
-    pointer
+    built(words)
 }
 
 fn parameter_count(descriptor: &str) -> usize {
