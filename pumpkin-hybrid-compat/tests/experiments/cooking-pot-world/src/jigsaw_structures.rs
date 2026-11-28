@@ -29,15 +29,24 @@ pub(super) fn install(
         for (id, definition) in definitions {
             let definition = match definition {
                 FabricStructure::Jigsaw(definition) => definition,
+                FabricStructure::RepurposedJigsaw(definition) => {
+                    entries.push((id.clone(), repurposed(&jar, &id, definition, false, &has_pool, &mut generators)?));
+                    continue;
+                }
+                FabricStructure::RepurposedNetherJigsaw(definition) => {
+                    entries.push((id.clone(), repurposed(&jar, &id, definition, true, &has_pool, &mut generators)?));
+                    continue;
+                }
                 FabricStructure::FormationsSimple(definition) => {
                     let start = super::formations::Start {
                         pool: definition.template,
                         placement: definition.placement,
                         kind: super::formations::Kind::Simple,
                     };
-                    let registration = formations(
+                    let pool = start.pool.clone();
+                    let registration = custom(
                         &id,
-                        start,
+                        (&pool, super::formations::generator(start)),
                         (definition.biomes, definition.step),
                         definition.terrain_adaptation,
                         definition.spawn_overrides,
@@ -57,9 +66,10 @@ pub(super) fn install(
                             definition.max_distance_from_center,
                         ),
                     };
-                    let registration = formations(
+                    let pool = start.pool.clone();
+                    let registration = custom(
                         &id,
-                        start,
+                        (&pool, super::formations::generator(start)),
                         (definition.biomes, definition.step),
                         definition.terrain_adaptation,
                         definition.spawn_overrides,
@@ -97,10 +107,38 @@ pub(super) fn install(
     Ok(())
 }
 
-/// A Formations structure: its settings as a structure's, and its start as the host's.
-fn formations(
+/// A Repurposed Structures jigsaw structure, which its host module assembles.
+fn repurposed(
+    jar: &std::path::Path,
     id: &str,
-    start: super::formations::Start,
+    mut structure: pumpkin_hybrid_compat::worldgen::jigsaw_structure::RepurposedJigsaw,
+    nether: bool,
+    has_pool: &impl Fn(&str) -> bool,
+    generators: &mut std::collections::HashMap<
+        &'static str,
+        pumpkin_world::generation::structure::CustomGenerator,
+    >,
+) -> Result<Registration> {
+    let pool = structure.start_pool.clone();
+    // The generator reads neither the biomes nor the spawn overrides, which the registration takes.
+    let biomes = std::mem::replace(&mut structure.biomes, BiomeSelection::List(Vec::new()));
+    let spawn_overrides = std::mem::take(&mut structure.spawn_overrides);
+    let (step, terrain) = (structure.step, structure.terrain_adaptation);
+    let start_height = height_of(structure.start_height.clone());
+    let generator = super::repurposed::generator(super::repurposed::Definition {
+        id: id.to_owned(),
+        nether,
+        structure,
+        start_height,
+    });
+    custom(id, (&pool, generator), (biomes, step), terrain, spawn_overrides, has_pool, generators)
+        .map_err(|error| format!("{}: structure {id}: {error}", jar.display()).into())
+}
+
+/// A structure the host generates: its settings as a structure's, and its generator.
+fn custom(
+    id: &str,
+    (pool, generator): (&str, pumpkin_world::generation::structure::CustomGenerator),
     (biomes, step): (BiomeSelection, DecorationStep),
     terrain: Terrain,
     spawn_overrides: std::collections::BTreeMap<
@@ -114,12 +152,12 @@ fn formations(
     >,
 ) -> Result<Registration> {
     if StructureKeys::from_name(id).is_some() {
-        return Err("una estructura de Formations no puede sustituir una vanilla".into());
+        return Err("una estructura con generador propio no puede sustituir una vanilla".into());
     }
-    if !has_pool(&start.pool) && TemplatePool::discover(&start.pool).is_none() {
-        return Err(format!("template_pool {} desconocido", start.pool).into());
+    if !has_pool(pool) && TemplatePool::discover(pool).is_none() {
+        return Err(format!("template_pool {pool} desconocido").into());
     }
-    generators.insert(id.to_owned().leak(), super::formations::generator(start));
+    generators.insert(id.to_owned().leak(), generator);
     Ok(Registration {
         biomes: resolve_biomes(biomes)?,
         jigsaw_vertical_limit: 0,
@@ -233,27 +271,7 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
         return Err(format!("template_pool {} desconocido", definition.start_pool).into());
     }
     let biomes = resolve_biomes(definition.biomes)?;
-    let start_height = match definition.start_height {
-        StartHeight::Anchor(anchor) | StartHeight::Provider(Height::Constant { value: anchor }) => {
-            HeightProvider::Constant(anchor.into())
-        }
-        StartHeight::Provider(Height::Uniform {
-            min_inclusive,
-            max_inclusive,
-        }) => HeightProvider::Uniform(UniformHeightProvider {
-            min_inclusive: min_inclusive.into(),
-            max_inclusive: max_inclusive.into(),
-        }),
-        StartHeight::Provider(Height::Trapezoid {
-            min_inclusive,
-            max_inclusive,
-            plateau,
-        }) => HeightProvider::Trapezoid(TrapezoidHeightProvider {
-            min_inclusive: min_inclusive.into(),
-            max_inclusive: max_inclusive.into(),
-            plateau: plateau.map(i32::from),
-        }),
-    };
+    let start_height = height_of(definition.start_height);
     let (horizontal, vertical) = definition.max_distance_from_center.axes();
     Ok(Registration {
         biomes,
@@ -295,6 +313,30 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
             structure_type: StructureType::Jigsaw,
         },
     })
+}
+
+fn height_of(start_height: StartHeight) -> HeightProvider {
+    match start_height {
+        StartHeight::Anchor(anchor) | StartHeight::Provider(Height::Constant { value: anchor }) => {
+            HeightProvider::Constant(anchor.into())
+        }
+        StartHeight::Provider(Height::Uniform {
+            min_inclusive,
+            max_inclusive,
+        }) => HeightProvider::Uniform(UniformHeightProvider {
+            min_inclusive: min_inclusive.into(),
+            max_inclusive: max_inclusive.into(),
+        }),
+        StartHeight::Provider(Height::Trapezoid {
+            min_inclusive,
+            max_inclusive,
+            plateau,
+        }) => HeightProvider::Trapezoid(TrapezoidHeightProvider {
+            min_inclusive: min_inclusive.into(),
+            max_inclusive: max_inclusive.into(),
+            plateau: plateau.map(i32::from),
+        }),
+    }
 }
 
 /// The engine's `PoolAliasBinding`s for a structure from a JAR.

@@ -6,6 +6,7 @@ mod cooking_pot;
 mod energy;
 pub mod config_lib;
 pub mod dusk_config;
+pub mod midnight_config;
 pub mod fabric_command;
 pub mod fabric_content;
 mod flow;

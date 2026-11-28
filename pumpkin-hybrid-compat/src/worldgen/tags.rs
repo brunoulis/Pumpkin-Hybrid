@@ -1,14 +1,18 @@
 use crate::Result;
 use serde::Deserialize;
 
+/// `TagFile`, whose record codec ignores fields it does not know, as NeoForge's `remove`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TagDefinition {
     #[serde(skip)]
     pub name: String,
     #[serde(default)]
     replace: bool,
     pub values: Vec<TagEntry>,
+    /// Fabric API's removals: after the file's entries, each removes its id or its tag's
+    /// members from what the tag has, and none is required.
+    #[serde(rename = "fabric:remove", default)]
+    pub remove: Vec<TagEntry>,
 }
 
 #[derive(Deserialize)]
@@ -84,10 +88,15 @@ impl TagDefinition {
             name,
             replace: false,
             values: members.into_iter().map(TagEntry::Id).collect(),
+            remove: Vec::new(),
         }
     }
 
     pub(super) fn set_name(&mut self, name: String, registry: &str) -> Result<()> {
+        // Only the biome tags' resolver applies the removals.
+        if !self.remove.is_empty() && registry != "biomas" {
+            return Err(format!("fabric:remove fuera del contrato de etiquetas de {registry}").into());
+        }
         // A pack's own tag has nothing earlier to replace, so `replace` only matters for
         // vanilla tags.
         // shortcut: two packs defining the same own tag with `replace` would need pack order.
@@ -96,7 +105,7 @@ impl TagDefinition {
                 format!("replace: true fuera del contrato de etiquetas de {registry}").into(),
             );
         }
-        for value in &self.values {
+        for value in self.values.iter().chain(&self.remove) {
             let (id, _) = value.parts();
             let id = id.strip_prefix('#').unwrap_or(id);
             if !valid_resource_id(id) {

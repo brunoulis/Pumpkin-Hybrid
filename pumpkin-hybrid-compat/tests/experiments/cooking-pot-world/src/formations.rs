@@ -34,7 +34,7 @@ pub(super) struct Start {
 }
 
 pub(super) fn generator(start: Start) -> CustomGenerator {
-    Box::new(move |mut context| find(&start, &mut context))
+    Box::new(move |mut context, _| find(&start, &mut context))
 }
 
 fn find(start: &Start, context: &mut StructureGeneratorContext<'_>) -> Option<StructurePosition> {

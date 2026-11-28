@@ -425,6 +425,10 @@ pub async fn run(
         check_enabled(loader.name())?;
         loaders.push(Arc::new(loader));
     }
+    if let Some(loader) = super::midnight::loader() {
+        check_enabled(loader.name())?;
+        loaders.push(Arc::new(loader));
+    }
     if let Some(jar) = extensions.clumps {
         check_enabled("Clumps")?;
         super::clumps::install(&jar, cache)?;

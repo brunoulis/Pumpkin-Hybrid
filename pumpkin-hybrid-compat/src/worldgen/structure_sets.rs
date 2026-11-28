@@ -43,6 +43,23 @@ pub struct Placement {
     pub preferred_biomes: Option<BiomeSelection>,
     #[serde(default, skip_serializing_if = "is_origin")]
     pub locate_offset: [i32; 3],
+    /// Repurposed Structures' `advanced_random_spread`: sets none of whose starts may be within
+    /// `chunk_count` chunks, and a minimum distance from the world origin, in blocks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub super_exclusion_zone: Option<SuperExclusion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_distance_from_world_origin: Option<i32>,
+}
+
+/// `AdvancedRandomSpread.SuperExclusionZone`. Its `allowed_chunk_count` never changes the
+/// result: both of its branches allow the start.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuperExclusion {
+    pub other_set: String,
+    pub chunk_count: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_chunk_count: Option<i32>,
 }
 
 fn is_origin(offset: &[i32; 3]) -> bool {
@@ -57,6 +74,9 @@ pub enum PlacementKind {
     ConcentricRings,
     #[serde(rename = "minecraft:dimension_origin", alias = "dimension_origin")]
     DimensionOrigin,
+    /// A random spread with Repurposed Structures' extras and no 4096 cap on its grid.
+    #[serde(rename = "repurposed_structures:advanced_random_spread")]
+    AdvancedRandomSpread,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -85,6 +105,31 @@ pub struct Exclusion {
     pub chunk_count: i32,
 }
 
+/// The structure sets a `#namespace:path` tag of the JAR at `jar` names, its nested tags
+/// resolved; a plain id is itself.
+pub fn structure_set_tag(jar: &std::path::Path, id: &str) -> Result<Vec<String>> {
+    let Some(tag) = id.strip_prefix('#') else {
+        return Ok(vec![id.to_owned()]);
+    };
+    let (namespace, path) = tag.split_once(':').unwrap_or(("minecraft", tag));
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;
+    let text = std::io::read_to_string(
+        archive.by_name(&format!("data/{namespace}/tags/worldgen/structure_set/{path}.json"))?,
+    )?;
+    let json: serde_json::Value = serde_json::from_str(&text)?;
+    let mut sets = Vec::new();
+    for value in json["values"].as_array().ok_or("etiqueta sin values")? {
+        // An entry is an id or `{"id": …, "required": …}`.
+        let entry = value.as_str().or_else(|| value["id"].as_str()).ok_or("entrada de etiqueta sin id")?;
+        if entry.starts_with('#') {
+            sets.extend(structure_set_tag(jar, entry)?);
+        } else {
+            sets.push(entry.to_owned());
+        }
+    }
+    Ok(sets)
+}
+
 impl FabricStructureSet {
     pub(super) fn validate(&self) -> Result<()> {
         let placement = &self.placement;
@@ -96,7 +141,37 @@ impl FabricStructureSet {
         {
             return Err("locate_offset fuera de -16..=16".into());
         }
+        if !matches!(placement.kind, PlacementKind::AdvancedRandomSpread)
+            && (placement.super_exclusion_zone.is_some()
+                || placement.min_distance_from_world_origin.is_some())
+        {
+            return Err("campos de advanced_random_spread en otra colocación".into());
+        }
         match placement.kind {
+            PlacementKind::AdvancedRandomSpread => {
+                let (Some(spacing), Some(separation)) = (placement.spacing, placement.separation)
+                else {
+                    return Err("advanced_random_spread requiere spacing y separation".into());
+                };
+                if separation < 0 || spacing <= separation {
+                    return Err("se requiere 0 <= separation < spacing".into());
+                }
+                if placement.min_distance_from_world_origin.is_some_and(|distance| distance < 0)
+                    || placement
+                        .super_exclusion_zone
+                        .as_ref()
+                        .is_some_and(|zone| zone.chunk_count < 1 || zone.allowed_chunk_count.is_some_and(|count| count < 1))
+                {
+                    return Err("advanced_random_spread fuera de rango".into());
+                }
+                if placement.distance.is_some()
+                    || placement.spread.is_some()
+                    || placement.count.is_some()
+                    || placement.preferred_biomes.is_some()
+                {
+                    return Err("campos de concentric_rings en advanced_random_spread".into());
+                }
+            }
             PlacementKind::RandomSpread => {
                 let (Some(spacing), Some(separation)) = (placement.spacing, placement.separation)
                 else {

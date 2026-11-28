@@ -32,10 +32,12 @@ mod generator;
 mod jigsaw;
 mod jigsaw_structures;
 mod material;
+mod midnight;
 mod menu;
 mod mining_portals;
 mod modified_biome_source;
 mod ore_growth;
+mod repurposed;
 mod placed_features;
 mod pot_food;
 mod pot_loot;
@@ -511,6 +513,10 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
+    // Before any pack is read: the loaded mods change the pool codec.
+    pumpkin_hybrid_compat::worldgen::jigsaw_resources::configure_pools(
+        &std::env::current_dir()?.join("mods"),
+    );
     run()
 }
 
@@ -892,6 +898,7 @@ async fn run() -> Result<()> {
         pumpkin_core::block::registry::install_dynamic_behaviours(crystals)?;
     }
     server_mixins::install_collective()?;
+    midnight::install_from_mods()?;
     for jar in &code_jars {
         server_mixins::install(jar)?;
     }
@@ -1016,6 +1023,7 @@ async fn run() -> Result<()> {
     let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
     fabric_content::add_features(&content_jars, &placed_features)?;
     registry_tags::install_biomes(biome_tag_jars)?;
+    repurposed::install(structure_jars.iter().map(|(jar, _)| jar.as_path()))?;
     jigsaw_structures::install(structure_jars, |id| template_pools.contains_key(id))?;
     registry_tags::install_structures(structure_tag_jars)?;
     let assets: String = structure_assets.into_iter().collect();

@@ -488,6 +488,7 @@ impl ContentProfile {
     }
 
     fn installed_mods(&self, instance: &Path) -> Result<InstalledMods> {
+        pumpkin_hybrid_compat::worldgen::jigsaw_resources::configure_pools(&instance.join("mods"));
         let mut found = BTreeMap::new();
         let mut terrain = Vec::new();
         let mut commands = Vec::new();
@@ -503,7 +504,10 @@ impl ContentProfile {
             let hash = checksum(&instance.join(&path))?;
             if let Some(role) = pumpkin_hybrid_compat::worldgen::host_runtime(&hash) {
                 runtimes.insert(role, path.clone());
-                continue;
+                // Its code runs natively; its data loads as any data JAR's.
+                if role != "repurposed_structures" {
+                    continue;
+                }
             }
             let artifact = self
                 .content

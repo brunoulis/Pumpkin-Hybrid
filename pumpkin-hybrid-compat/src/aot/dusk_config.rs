@@ -109,6 +109,26 @@ pub fn read_resources(jar: &Path, prefix: &str) -> Result<Vec<(String, String)>>
     Ok(files)
 }
 
+/// The `.json` files of the JAR at `jar` in a `data/<namespace>/<folder>/` folder, by their
+/// path after `data/`.
+pub fn read_data_json(jar: &Path, folder: &str) -> Result<Vec<(String, String)>> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;
+    let mut files = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let Some(path) = entry.name().strip_prefix("data/").map(ToOwned::to_owned) else {
+            continue;
+        };
+        if entry.is_file()
+            && path.ends_with(".json")
+            && path.split('/').nth(1) == Some(folder)
+        {
+            files.push((path, std::io::read_to_string(&mut entry)?));
+        }
+    }
+    Ok(files)
+}
+
 /// A text file of the JAR at `jar`, as Collective reads its language file.
 pub fn read_resource(jar: &Path, name: &str) -> Result<String> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;
@@ -231,7 +251,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn code<'c>(class: &'c ClassFile<'_>, method: &str) -> Option<Vec<&'c Opcode<'c>>> {
+pub(super) fn code<'c>(class: &'c ClassFile<'_>, method: &str) -> Option<Vec<&'c Opcode<'c>>> {
     let method = class
         .methods
         .iter()
@@ -271,7 +291,7 @@ fn constant(op: &Opcode<'_>) -> Option<Value> {
 }
 
 /// The values `<clinit>` stores in the class's fields, `configMetaData`'s map aside.
-fn defaults(class: &ClassFile<'_>, name: &str) -> Result<BTreeMap<String, Value>> {
+pub(super) fn defaults(class: &ClassFile<'_>, name: &str) -> Result<BTreeMap<String, Value>> {
     let ops = code(class, "<clinit>").ok_or_else(|| format!("{name} sin <clinit>"))?;
     let mut values = BTreeMap::new();
     let mut pending: Option<Value> = None;

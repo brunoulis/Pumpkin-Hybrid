@@ -20,6 +20,7 @@ pub(super) fn install(
 ) -> Result<BTreeMap<String, String>> {
     let mut saved = BTreeMap::new();
     let mut sets = Vec::new();
+    let mut extras = Vec::new();
     for (jar, entries) in jars {
         for set in entries {
             let mut source = serde_json::to_vec(&set)?;
@@ -63,8 +64,31 @@ pub(super) fn install(
                 })
                 .collect::<std::result::Result<Vec<_>, String>>()?;
             let placement = set.placement;
+            if placement.super_exclusion_zone.is_some()
+                || placement.min_distance_from_world_origin.is_some()
+            {
+                let super_exclusion = placement
+                    .super_exclusion_zone
+                    .as_ref()
+                    .map(|zone| {
+                        let names = pumpkin_hybrid_compat::worldgen::structure_set_tag(&jar, &zone.other_set)?;
+                        Ok::<_, Box<dyn std::error::Error>>((
+                            names.into_iter().map(|name| &*name.leak()).collect::<Vec<&'static str>>(),
+                            zone.chunk_count,
+                        ))
+                    })
+                    .transpose()
+                    .map_err(|error| format!("{}: conjunto {}: {error}", jar.display(), set.name))?;
+                extras.push((
+                    set.name.clone(),
+                    pumpkin_world::generation::structure::placement::PlacementExtras {
+                        min_distance_from_origin: placement.min_distance_from_world_origin,
+                        super_exclusion,
+                    },
+                ));
+            }
             let placement_type = match placement.kind {
-                PlacementKind::RandomSpread => {
+                PlacementKind::RandomSpread | PlacementKind::AdvancedRandomSpread => {
                     StructurePlacementType::RandomSpread(RandomSpreadStructurePlacement {
                         spacing: placement.spacing.ok_or("random_spread: falta spacing")?,
                         separation: placement
@@ -131,6 +155,17 @@ pub(super) fn install(
     }
     if !sets.is_empty() {
         structure_sets::install(sets)?;
+        // The placements now have their `'static` addresses.
+        let mut by_address = std::collections::HashMap::new();
+        for (name, extra) in extras {
+            let set = structure_sets::get(&name).ok_or_else(|| format!("conjunto {name} sin registrar"))?;
+            by_address.insert(std::ptr::from_ref(&set.placement) as usize, extra);
+        }
+        if !by_address.is_empty() {
+            pumpkin_world::generation::structure::placement::PLACEMENT_EXTRAS
+                .set(by_address)
+                .map_err(|_| "ya hay extras de colocación")?;
+        }
         println!(
             "Generación Fabric: {} conjuntos de estructuras",
             saved.len()

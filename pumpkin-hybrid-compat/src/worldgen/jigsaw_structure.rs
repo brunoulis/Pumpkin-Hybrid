@@ -15,6 +15,72 @@ pub enum FabricStructure {
     /// Formations' `PiecedStructure`: as `formations:simple`, with jigsaw children.
     #[serde(rename = "formations:pieced")]
     FormationsPieced(FormationsPieced),
+    /// Repurposed Structures' `GenericJigsawStructure`, assembled by its
+    /// `PieceLimitedJigsawManager`.
+    #[serde(rename = "repurposed_structures:generic_jigsaw_structure")]
+    RepurposedJigsaw(RepurposedJigsaw),
+    /// Repurposed Structures' `GenericNetherJigsawStructure`: the same assembly, placed on the
+    /// Nether's highest or lowest land.
+    #[serde(rename = "repurposed_structures:generic_nether_jigsaw_structure")]
+    RepurposedNetherJigsaw(RepurposedJigsaw),
+}
+
+/// The fields of Repurposed Structures' two jigsaw structure codecs. Their record codecs ignore
+/// fields they do not know, as `ledge_spot_offset` in some of its own files.
+#[derive(Deserialize)]
+pub struct RepurposedJigsaw {
+    pub biomes: BiomeSelection,
+    pub step: DecorationStep,
+    #[serde(default)]
+    pub terrain_adaptation: TerrainAdaptation,
+    #[serde(default)]
+    pub spawn_overrides: std::collections::BTreeMap<String, SpawnOverride>,
+    pub start_pool: String,
+    pub size: i32,
+    pub y_allowance: Option<YAllowance>,
+    pub start_height: StartHeight,
+    pub project_start_to_heightmap: Option<SurfaceHeightmap>,
+    #[serde(default)]
+    pub cannot_spawn_in_liquid: bool,
+    pub terrain_height_radius_check: Option<i32>,
+    pub allowed_terrain_height_range: Option<i32>,
+    pub valid_biome_radius_check: Option<i32>,
+    #[serde(default)]
+    pub pools_that_ignore_boundaries: Vec<String>,
+    pub max_distance_from_center: Option<i32>,
+    pub burying_type: Option<BuryingType>,
+    #[serde(default)]
+    pub use_bounding_box_hack: bool,
+    pub liquid_settings: Option<LiquidSettings>,
+    /// Only the Nether structure's codec has these.
+    pub ledge_offset_y: Option<i32>,
+    pub land_search_direction: Option<LandSearch>,
+}
+
+/// `YRangeAllowance`.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct YAllowance {
+    pub min_y_allowed: Option<i32>,
+    pub max_y_allowed: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum BuryingType {
+    #[serde(rename = "LOWEST_CORNER")]
+    LowestCorner,
+    #[serde(rename = "AVERAGE_LAND")]
+    AverageLand,
+    #[serde(rename = "LOWEST_SIDE")]
+    LowestSide,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum LandSearch {
+    #[serde(rename = "HIGHEST_LAND")]
+    HighestLand,
+    #[serde(rename = "LOWEST_LAND")]
+    LowestLand,
 }
 
 #[derive(Deserialize)]
@@ -175,7 +241,7 @@ impl JigsawDistance {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecorationStep {
     RawGeneration,
@@ -234,7 +300,7 @@ pub enum BiomeSelection {
     List(Vec<String>),
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerrainAdaptation {
     #[default]
@@ -245,7 +311,7 @@ pub enum TerrainAdaptation {
     Encapsulate,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SurfaceHeightmap {
     WorldSurface,
@@ -254,14 +320,14 @@ pub enum SurfaceHeightmap {
     OceanFloorWg,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 pub enum StartHeight {
     Provider(HeightProvider),
     Anchor(VerticalAnchor),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum HeightProvider {
     #[serde(rename = "minecraft:constant", alias = "constant")]
@@ -317,10 +383,76 @@ fn validate_biomes(biomes: &mut BiomeSelection) -> Result<()> {
     Ok(())
 }
 
+impl RepurposedJigsaw {
+    /// The ranges of the codecs; `nether` for the Nether structure, which needs its search.
+    fn validate(&mut self, nether: bool) -> Result<()> {
+        validate_spawn_overrides(&mut self.spawn_overrides)?;
+        let range = |value: Option<i32>, min: i32, max: i32| value.is_none_or(|value| (min..=max).contains(&value));
+        if !(0..=30).contains(&self.size)
+            || !range(self.terrain_height_radius_check, 1, 100)
+            || !range(self.allowed_terrain_height_range, 1, 1000)
+            || !range(self.valid_biome_radius_check, 1, 100)
+            || !range(self.max_distance_from_center, 1, 128)
+            || !range(self.ledge_offset_y, 0, 100)
+        {
+            return Err("repurposed_structures: un campo fuera del rango de su códec".into());
+        }
+        if nether != self.land_search_direction.is_some() {
+            return Err("repurposed_structures: land_search_direction solo en la estructura del Nether".into());
+        }
+        if nether
+            && (self.project_start_to_heightmap.is_some()
+                || self.burying_type.is_some()
+                || self.terrain_height_radius_check.is_some()
+                || self.allowed_terrain_height_range.is_some())
+        {
+            // The Nether codec has none of these: Repurposed Structures ignores them.
+            self.project_start_to_heightmap = None;
+            self.burying_type = None;
+            self.terrain_height_radius_check = None;
+            self.allowed_terrain_height_range = None;
+        }
+        if !nether {
+            self.ledge_offset_y = None;
+        }
+        if let Some(allowance) = self.y_allowance
+            && let (Some(min), Some(max)) = (allowance.min_y_allowed, allowance.max_y_allowed)
+            && max < min
+        {
+            return Err("repurposed_structures: maxYAllowed menor que minYAllowed".into());
+        }
+        self.start_pool = resource_id(&self.start_pool)?;
+        for pool in &mut self.pools_that_ignore_boundaries {
+            *pool = resource_id(pool)?;
+        }
+        validate_biomes(&mut self.biomes)?;
+        match &self.start_height {
+            StartHeight::Anchor(value)
+            | StartHeight::Provider(HeightProvider::Constant { value }) => value.validate(),
+            StartHeight::Provider(
+                HeightProvider::Uniform {
+                    min_inclusive,
+                    max_inclusive,
+                }
+                | HeightProvider::Trapezoid {
+                    min_inclusive,
+                    max_inclusive,
+                    ..
+                },
+            ) => {
+                min_inclusive.validate()?;
+                max_inclusive.validate()
+            }
+        }
+    }
+}
+
 impl FabricStructure {
     pub(super) fn validate(&mut self) -> Result<()> {
         let structure = match self {
             Self::Jigsaw(structure) => structure,
+            Self::RepurposedJigsaw(structure) => return structure.validate(false),
+            Self::RepurposedNetherJigsaw(structure) => return structure.validate(true),
             Self::FormationsSimple(structure) => {
                 validate_spawn_overrides(&mut structure.spawn_overrides)?;
                 structure.template = resource_id(&structure.template)?;
@@ -395,6 +527,9 @@ impl FabricStructure {
             Self::Jigsaw(structure) => &structure.start_pool,
             Self::FormationsSimple(structure) => &structure.template,
             Self::FormationsPieced(structure) => &structure.start_pool,
+            Self::RepurposedJigsaw(structure) | Self::RepurposedNetherJigsaw(structure) => {
+                &structure.start_pool
+            }
         }
     }
 }

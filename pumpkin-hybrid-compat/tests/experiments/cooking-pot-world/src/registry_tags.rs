@@ -10,7 +10,8 @@ use pumpkin_data::{
 };
 use pumpkin_hybrid_compat::{Result, worldgen::TagDefinition};
 
-type Definitions<'a> = BTreeMap<&'a str, Vec<(&'a Path, &'a str, bool)>>;
+/// Each tag's entries: source, id, required, and whether it is a `fabric:remove` entry.
+type Definitions<'a> = BTreeMap<&'a str, Vec<(&'a Path, &'a str, bool, bool)>>;
 
 fn resolve<'a>(
     name: &'a str,
@@ -30,8 +31,13 @@ fn resolve<'a>(
     let vanilla = |id: &str| get_tag_ids(registry, id);
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
+    let removing = std::cell::Cell::new(false);
     let mut push = |id| {
-        if seen.insert(id) {
+        if removing.get() {
+            if seen.remove(&id) {
+                ids.retain(|&kept| kept != id);
+            }
+        } else if seen.insert(id) {
             ids.push(id);
         }
     };
@@ -40,7 +46,8 @@ fn resolve<'a>(
         .flatten()
         .copied()
         .for_each(&mut push);
-    for &(source, id, required) in &definitions[name] {
+    for &(source, id, required, remove) in &definitions[name] {
+        removing.set(remove);
         let found = if let Some(reference) = id.strip_prefix('#') {
             let qualified;
             let reference = if reference.contains(':') {
@@ -64,7 +71,7 @@ fn resolve<'a>(
             member.into_iter().for_each(&mut push);
             member.is_some()
         };
-        if !found && required {
+        if !found && required && !remove {
             return Err(format!("{}: etiqueta #{name} requiere {id}", source.display()).into());
         }
     }
@@ -80,10 +87,16 @@ fn definitions(jars: &[(PathBuf, Vec<TagDefinition>)]) -> Definitions<'_> {
             definitions
                 .entry(&tag.name)
                 .or_default()
-                .extend(tag.values.iter().map(|entry| {
-                    let (id, required) = entry.parts();
-                    (jar.as_path(), id, required)
-                }));
+                .extend(
+                    tag.values
+                        .iter()
+                        .map(|entry| (entry, false))
+                        .chain(tag.remove.iter().map(|entry| (entry, true)))
+                        .map(|(entry, remove)| {
+                            let (id, required) = entry.parts();
+                            (jar.as_path(), id, required, remove)
+                        }),
+                );
         }
     }
     definitions
@@ -252,7 +265,7 @@ fn definitions_with_parents<'a>(
             definitions
                 .get_mut(parent)
                 .expect("tag closure includes the parent")
-                .push((Path::new("Minecraft"), reference, true));
+                .push((Path::new("Minecraft"), reference, true, false));
         }
     }
     definitions

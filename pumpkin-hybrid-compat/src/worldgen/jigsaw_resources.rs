@@ -500,6 +500,10 @@ pub enum PoolElement {
         alias = "legacy_single_pool_element"
     )]
     LegacySingle(TemplateElement),
+    /// Repurposed Structures' `LegacyOceanBottomSinglePoolElement`: a single element that skips
+    /// air as a legacy one does, which its jigsaw manager places on the ocean floor.
+    #[serde(rename = "repurposed_structures:legacy_ocean_bottom_single_pool_element")]
+    LegacyOceanBottom(TemplateElement),
     /// `ListPoolElement`: every element placed together with the list's projection.
     #[serde(rename = "minecraft:list_pool_element", alias = "list_pool_element")]
     List {
@@ -545,7 +549,7 @@ impl PoolElement {
         }
         match self {
             Self::Empty { .. } | Self::FormationsSingle(_) => {}
-            Self::Single(element) | Self::LegacySingle(element) => {
+            Self::Single(element) | Self::LegacySingle(element) | Self::LegacyOceanBottom(element) => {
                 element.location = resource_id(&element.location)?;
                 match &mut element.processors {
                     ProcessorListSource::Named(name) => *name = resource_id(name)?,
@@ -569,7 +573,7 @@ impl PoolElement {
     fn visit_references(&self, visit: &mut impl FnMut(&'static str, &str)) {
         match self {
             Self::Empty { .. } | Self::FormationsSingle(_) => {}
-            Self::Single(element) | Self::LegacySingle(element) => {
+            Self::Single(element) | Self::LegacySingle(element) | Self::LegacyOceanBottom(element) => {
                 visit("structure_template", &element.location);
                 if let ProcessorListSource::Named(name) = &element.processors {
                     visit("processor_list", name);
@@ -622,13 +626,23 @@ pub enum Projection {
     TerrainMatching,
 }
 
+/// Repurposed Structures' `StructurePoolMixin` raises every pool's weight limit to 5000.
+static RAISED_WEIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Applies the mods of the `mods` folder at `folder` to the pool codec.
+pub fn configure_pools(folder: &std::path::Path) {
+    let raised = crate::jar_reader::fabric_mod_ids(folder).contains("repurposed_structures");
+    RAISED_WEIGHTS.store(raised, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl FabricTemplatePool {
     pub(super) fn validate(&mut self) -> Result<()> {
         self.fallback = resource_id(&self.fallback)?;
         let mut total = 0u64;
+        let limit = if RAISED_WEIGHTS.load(std::sync::atomic::Ordering::Relaxed) { 5000 } else { 150 };
         for weighted in &mut self.elements {
-            if !(1..=150).contains(&weighted.weight) {
-                return Err("template_pool: weight fuera de 1..=150".into());
+            if !(1..=limit).contains(&weighted.weight) {
+                return Err(format!("template_pool: weight fuera de 1..={limit}").into());
             }
             total += u64::from(weighted.weight);
             weighted.element.validate()?;

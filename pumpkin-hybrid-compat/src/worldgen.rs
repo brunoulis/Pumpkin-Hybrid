@@ -67,7 +67,9 @@ pub use functions::FunctionPack;
 pub use material::{CompiledMaterial, MaterialBlock, MaterialCondition, MaterialRule, SurfaceType};
 pub use predicates::visit_predicate_references;
 pub use spawns::{MobSpawns, SpawnCategory};
-pub use structure_sets::{FabricStructureSet, FrequencyReduction, PlacementKind, SpreadType};
+pub use structure_sets::{
+    FabricStructureSet, FrequencyReduction, PlacementKind, SpreadType, structure_set_tag,
+};
 pub use tags::{TagDefinition, TagEntry};
 
 const NAMESPACE: &str = "everyminingdimension";
@@ -113,6 +115,8 @@ fn host_runtimes_match_only_their_pinned_jars() {
 /// only fire its own events for Serilum mods.
 /// Ore Growth's blocks, recipes and mixins run natively, with what it uses of SuperMartijn642's
 /// Core Lib (registration, recipe conditions) and Config Lib (its TOML file).
+/// Repurposed Structures' structure types run natively and its data loads as a data JAR's;
+/// MidnightLib's config files and command run natively, its other code is the client's.
 pub fn host_runtime(hash: &str) -> Option<&'static str> {
     include_str!("../worldgen-artifacts.lock")
         .lines()
@@ -135,6 +139,8 @@ pub fn host_runtime(hash: &str) -> Option<&'static str> {
                     | "oregrowth"
                     | "supermartijn642corelib"
                     | "supermartijn642configlib"
+                    | "repurposed_structures"
+                    | "midnightlib"
             ) && pinned == hash
         })
         .map(|(role, _)| role)

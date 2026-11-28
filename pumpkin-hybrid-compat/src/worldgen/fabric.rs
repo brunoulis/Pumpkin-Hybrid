@@ -2321,6 +2321,19 @@ pub(crate) fn read_fabric_worldgen(
             read_json::<TagDefinition>(archive, &physical)?;
             continue;
         }
+        // Structure set tags: placements read them from the JAR where an exclusion names one.
+        if name.starts_with("data/") && name.contains("/tags/worldgen/structure_set/") {
+            read_json::<TagDefinition>(archive, &physical)?;
+            continue;
+        }
+        // Repurposed Structures' piece counts, which the host's jigsaw manager reads.
+        if name.starts_with("data/")
+            && name.split('/').nth(2) == Some("rs_pieces_spawn_counts")
+            && name.ends_with(".json")
+        {
+            read_json::<serde_json::Value>(archive, &physical)?;
+            continue;
+        }
         return Err(format!("{physical}: recurso fuera del contrato de generación").into());
     }
     for (name, entry) in definitions {

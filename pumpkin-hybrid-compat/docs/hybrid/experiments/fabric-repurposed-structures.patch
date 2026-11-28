@@ -1,0 +1,102 @@
+diff --git a/crates/pumpkin-world/src/generation/structure/mod.rs b/crates/pumpkin-world/src/generation/structure/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/mod.rs
+@@ -38,9 +38,16 @@ pub mod structures;
+ pub mod template;
+
+ /// The `findGenerationPoint` of a structure type the server does not ship, as a mod library's,
+-/// for one dynamic structure.
+-pub type CustomGenerator =
+-    Box<dyn for<'a> Fn(StructureGeneratorContext<'a>) -> Option<StructurePosition> + Send + Sync>;
++/// for one dynamic structure. It gets the structure's biome test at a block position too, as
++/// vanilla's `GenerationContext.validBiome` on the noise biome there.
++pub type CustomGenerator = Box<
++    dyn for<'a> Fn(
++            StructureGeneratorContext<'a>,
++            &mut dyn FnMut(pumpkin_util::math::position::BlockPos) -> bool,
++        ) -> Option<StructurePosition>
++        + Send
++        + Sync,
++>;
+
+ static CUSTOM_GENERATORS: std::sync::OnceLock<
+     std::collections::HashMap<&'static str, CustomGenerator>,
+@@ -81,12 +88,12 @@ fn generate_structure_position_checked(
+     key: StructureKeys,
+     structure: &Structure,
+     context: StructureGeneratorContext<'_>,
+-    is_valid_biome: impl FnOnce(pumpkin_util::math::position::BlockPos) -> bool,
++    mut is_valid_biome: impl FnMut(pumpkin_util::math::position::BlockPos) -> bool,
+ ) -> Option<StructurePosition> {
+     if let StructureKeys::Dynamic(name) = key
+         && let Some(generator) = CUSTOM_GENERATORS.get().and_then(|all| all.get(name))
+     {
+-        return generator(context).filter(|pos| is_valid_biome(pos.start_pos));
++        return generator(context, &mut is_valid_biome).filter(|pos| is_valid_biome(pos.start_pos));
+     }
+     match key {
+         StructureKeys::BuriedTreasure => {
+diff --git a/crates/pumpkin-world/src/generation/structure/placement.rs b/crates/pumpkin-world/src/generation/structure/placement.rs
+--- a/crates/pumpkin-world/src/generation/structure/placement.rs
++++ b/crates/pumpkin-world/src/generation/structure/placement.rs
+@@ -643,6 +643,51 @@ impl Default for GlobalStructureCache {
+     }
+ }
+
++/// What a mod's placement type adds to a random spread, as Repurposed Structures'
++/// `advanced_random_spread`: a minimum distance from the world origin, in blocks, and sets of
++/// which no start may be within `chunk_count` chunks.
++pub struct PlacementExtras {
++    pub min_distance_from_origin: Option<i32>,
++    pub super_exclusion: Option<(Vec<&'static str>, i32)>,
++}
++
++/// The extras of the registered placements, by the address of their `'static` placement.
++pub static PLACEMENT_EXTRAS: std::sync::OnceLock<std::collections::HashMap<usize, PlacementExtras>> =
++    std::sync::OnceLock::new();
++
++fn extras_allow(
++    placement: &StructurePlacement,
++    calculator: &StructurePlacementCalculator,
++    chunk_x: i32,
++    chunk_z: i32,
++    global_cache: &GlobalStructureCache,
++) -> bool {
++    let Some(extras) = PLACEMENT_EXTRAS
++        .get()
++        .and_then(|all| all.get(&(std::ptr::from_ref(placement) as usize)))
++    else {
++        return true;
++    };
++    if let Some(distance) = extras.min_distance_from_origin {
++        let (x, z) = (i64::from(chunk_x) * 16, i64::from(chunk_z) * 16);
++        if x * x + z * z < i64::from(distance) * i64::from(distance) {
++            return false;
++        }
++    }
++    let Some((sets, count)) = &extras.super_exclusion else {
++        return true;
++    };
++    !sets.iter().any(|name| {
++        pumpkin_data::structure_sets::get(name.strip_prefix("minecraft:").unwrap_or(name)).is_some_and(|set| {
++            (chunk_x - count..=chunk_x + count).any(|x| {
++                (chunk_z - count..=chunk_z + count).any(|z| {
++                    should_generate_structure(&set.placement, calculator, x, z, global_cache)
++                })
++            })
++        })
++    })
++}
++
+ #[must_use]
+ pub fn should_generate_structure(
+     placement: &StructurePlacement,
+@@ -677,7 +722,7 @@ pub fn should_generate_structure(
+                 })
+             })
+         })
+-    })
++    }) && extras_allow(placement, calculator, chunk_x, chunk_z, global_cache)
+ }
+
+ fn apply_frequency_reduction(

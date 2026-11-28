@@ -351,6 +351,10 @@ fn element_kind(
         Definition::Single(element) => single(element, false, templates, processors)?,
         Definition::FormationsSingle(_) => unreachable!("validate turns it into Single"),
         Definition::LegacySingle(element) => single(element, true, templates, processors)?,
+        Definition::LegacyOceanBottom(element) => {
+            super::repurposed::mark_ocean_bottom(&element.location);
+            single(element, true, templates, processors)?
+        }
         Definition::List {
             elements,
             projection,
