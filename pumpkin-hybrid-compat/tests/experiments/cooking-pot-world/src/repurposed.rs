@@ -149,10 +149,37 @@ fn ocean_bottom(element: &Arc<PoolElement>) -> bool {
     })
 }
 
+/// `LocateCommandMixin`, when Repurposed Structures is loaded: a search for a structure of its
+/// `larger_locate_search` tag goes out 2000 regions instead of 100.
+pub(super) fn widen_locate(members: HashSet<String>) -> pumpkin_hybrid_compat::Result<()> {
+    let folder = std::env::current_dir()?.join("mods");
+    if !pumpkin_hybrid_compat::jar_reader::fabric_mod_ids(&folder).contains("repurposed_structures") {
+        return Ok(());
+    }
+    pumpkin_core::command::commands::install_search_radius(Box::new(move |keys| {
+        keys.iter()
+            .any(|key| {
+                let name = key.to_name();
+                members.contains(name) || members.contains(&format!("minecraft:{name}"))
+            })
+            .then_some(2000)
+    }))?;
+    Ok(())
+}
+
+/// Which of its jigsaw structure types a structure is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Generic,
+    Nether,
+    Mineshaft,
+}
+
 /// A Repurposed Structures jigsaw structure, as registered.
 pub(super) struct Definition {
     pub id: String,
     pub nether: bool,
+    pub mineshaft: bool,
     pub structure: RepurposedJigsaw,
     /// The start height, sampled as vanilla's `HeightProvider`.
     pub start_height: pumpkin_data::structures::HeightProvider,
@@ -495,6 +522,10 @@ fn post_layout(
     target: BlockPos,
     pieces: &mut [PoolElementStructurePiece],
 ) {
+    if definition.mineshaft {
+        mineshaft_layout(&definition.structure, context, pieces);
+        return;
+    }
     let Some(first) = pieces.first() else {
         return;
     };
@@ -607,6 +638,29 @@ fn post_layout(
                 highest.min(sea_level - (bounds.max.y - bounds.min.y + 1))
             };
             offset_to_height(structure, offset_y, pieces, &bounds, highest);
+        }
+    }
+}
+
+/// `MineshaftStructure.postLayoutAdjustments`: the pieces moved down so the top one ends 15
+/// below the lowest terrain around the chunk, within the allowed range.
+fn mineshaft_layout(structure: &RepurposedJigsaw, context: &mut StructureGeneratorContext<'_>, pieces: &mut [PoolElementStructurePiece]) {
+    let (x, z) = ((context.chunk_x << 4) + 7, (context.chunk_z << 4) + 7);
+    let mut height = free_height(context, x, z, Heightmap::OceanFloorWg) - 1;
+    for (dx, dz) in [(0, -16), (16, 0), (0, 16), (-16, 0)] {
+        // `height = Math.min(height, …) - 1`: one less for each side.
+        height = height.min(free_height(context, x + dx, z + dz, Heightmap::OceanFloorWg)) - 1;
+    }
+    let allowance = structure.y_allowance;
+    let top = allowance.and_then(|allowance| allowance.max_y_allowed).unwrap_or(i32::MAX);
+    let bottom = allowance.and_then(|allowance| allowance.min_y_allowed).unwrap_or(i32::MIN);
+    let below = (height - 15).max(bottom);
+    let Some(top_piece) = pieces.iter().map(|piece| piece.piece.bounding_box.max.y).max() else {
+        return;
+    };
+    if below < top && below < top_piece {
+        for piece in pieces.iter_mut() {
+            move_properly(piece, 0, below - top_piece, 0);
         }
     }
 }

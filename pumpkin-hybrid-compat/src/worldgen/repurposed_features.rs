@@ -101,6 +101,25 @@ pub enum RepurposedFeature {
         #[serde(default = "five")]
         height_range: i32,
     },
+    #[serde(rename = "repurposed_structures:mineshaft_supports")]
+    MineshaftSupports {
+        arch_blocks: Vec<String>,
+        pillar_state: super::MaterialBlock,
+        fence_state: super::MaterialBlock,
+        target_floor_block: String,
+        #[serde(default)]
+        is_water_based: bool,
+        #[serde(default)]
+        arch_only: bool,
+    },
+    #[serde(rename = "repurposed_structures:mineshaft_minecarts")]
+    MineshaftMinecarts {
+        minecart_nbt_file: String,
+        #[serde(default)]
+        is_water_based: bool,
+    },
+    #[serde(rename = "repurposed_structures:structure_powder_snow")]
+    PowderSnow { range: i32 },
     #[serde(rename = "repurposed_structures:structure_fire")]
     Fire { attempts: i32 },
     #[serde(rename = "repurposed_structures:structure_seagrass")]
@@ -202,6 +221,8 @@ impl RepurposedFeature {
             | Self::WarpedPlants { attempts: a, length }
             | Self::VineBreakage { attempts: a, length }
             | Self::VinesAndLeaves { attempts: a, length } => attempts(*a) && range(*length),
+            Self::PowderSnow { range: r } => range(*r),
+            Self::MineshaftSupports { .. } | Self::MineshaftMinecarts { .. } => true,
             Self::NbtFeature { .. } | Self::NbtDungeon { .. } => true,
         };
         if !valid {
@@ -252,6 +273,17 @@ impl RepurposedFeature {
                     *id = resource_id(id)?;
                 }
             }
+            Self::MineshaftSupports {
+                arch_blocks,
+                target_floor_block,
+                ..
+            } => {
+                for block in arch_blocks.iter_mut() {
+                    *block = resource_id(block)?;
+                }
+                *target_floor_block = resource_id(target_floor_block)?;
+            }
+            Self::MineshaftMinecarts { minecart_nbt_file, .. } => *minecart_nbt_file = resource_id(minecart_nbt_file)?,
             _ => {}
         }
         Ok(())
@@ -289,6 +321,7 @@ impl RepurposedFeature {
                     }
                 }
             }
+            Self::MineshaftMinecarts { minecart_nbt_file, .. } => visit("structure_template", minecart_nbt_file),
             _ => {}
         }
     }

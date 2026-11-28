@@ -30,11 +30,18 @@ pub(super) fn install(
             let definition = match definition {
                 FabricStructure::Jigsaw(definition) => definition,
                 FabricStructure::RepurposedJigsaw(definition) => {
-                    entries.push((id.clone(), repurposed(&jar, &id, definition, false, &has_pool, &mut generators)?));
+                    let kind = super::repurposed::Kind::Generic;
+                    entries.push((id.clone(), repurposed(&jar, &id, definition, kind, &has_pool, &mut generators)?));
                     continue;
                 }
                 FabricStructure::RepurposedNetherJigsaw(definition) => {
-                    entries.push((id.clone(), repurposed(&jar, &id, definition, true, &has_pool, &mut generators)?));
+                    let kind = super::repurposed::Kind::Nether;
+                    entries.push((id.clone(), repurposed(&jar, &id, definition, kind, &has_pool, &mut generators)?));
+                    continue;
+                }
+                FabricStructure::RepurposedMineshaft(definition) => {
+                    let kind = super::repurposed::Kind::Mineshaft;
+                    entries.push((id.clone(), repurposed(&jar, &id, definition, kind, &has_pool, &mut generators)?));
                     continue;
                 }
                 FabricStructure::FormationsSimple(definition) => {
@@ -112,7 +119,7 @@ fn repurposed(
     jar: &std::path::Path,
     id: &str,
     mut structure: pumpkin_hybrid_compat::worldgen::jigsaw_structure::RepurposedJigsaw,
-    nether: bool,
+    kind: super::repurposed::Kind,
     has_pool: &impl Fn(&str) -> bool,
     generators: &mut std::collections::HashMap<
         &'static str,
@@ -127,7 +134,8 @@ fn repurposed(
     let start_height = height_of(structure.start_height.clone());
     let generator = super::repurposed::generator(super::repurposed::Definition {
         id: id.to_owned(),
-        nether,
+        nether: kind == super::repurposed::Kind::Nether,
+        mineshaft: kind == super::repurposed::Kind::Mineshaft,
         structure,
         start_height,
     });

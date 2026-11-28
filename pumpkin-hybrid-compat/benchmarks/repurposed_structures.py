@@ -8,7 +8,8 @@ code; the Pumpkin copy is data only. Blocks are then compared with formations.py
 """
 import json, os, re, sys, zipfile
 
-JIGSAW = ("repurposed_structures:generic_jigsaw_structure", "repurposed_structures:generic_nether_jigsaw_structure")
+JIGSAW = ("repurposed_structures:generic_jigsaw_structure", "repurposed_structures:generic_nether_jigsaw_structure",
+          "repurposed_structures:generic_mineshaft")
 # KEEP_PROCESSORS=1 keeps the processors, their block tags and the spawner lists (stage 2).
 KEEP = os.environ.get("KEEP_PROCESSORS") == "1"
 # KEEP_FEATURES=1 also keeps the dungeons and wells its biome modifier adds, with their tags (stage 3a).
@@ -17,7 +18,8 @@ FEATURES = os.environ.get("KEEP_FEATURES") == "1"
 PORTED = {"nbt_feature", "nbt_dungeon", "structure_vines", "structure_hanging_moss", "structure_shelf_mushroom",
           "structure_fire", "structure_seagrass", "structure_netherwart", "structure_chains", "structure_end_rod_chains",
           "structure_chorus", "structure_grass", "structure_flowers", "structure_crimson_plants", "structure_warped_plants",
-          "structure_vine_breakage", "structure_vines_and_leaves"}
+          "structure_vine_breakage", "structure_vines_and_leaves", "structure_powder_snow", "mineshaft_supports",
+          "mineshaft_minecarts"}
 SUPPORTED = set()
 DROP = re.compile(r"^data/[^/]+/(advancement|loot_table|villager_trade|worldgen/(feature|placed_feature)|tags/(item|villager_trade))/" if KEEP else
                   r"^data/[^/]+/(advancement|loot_table|rs_spawners|villager_trade|worldgen/(feature|placed_feature|processor_list)|tags/(block|item|villager_trade))/")

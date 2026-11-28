@@ -1,3 +1,75 @@
+diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
+--- a/crates/pumpkin-core/src/command/commands/locate.rs
++++ b/crates/pumpkin-core/src/command/commands/locate.rs
+@@ -40,6 +40,19 @@ const ARG_POI: &str = "poi";
+ /// `findNearestMapStructure` call in `LocateCommand`.
+ const STRUCTURE_SEARCH_RADIUS: i32 = 100;
+
++/// A mod's radius for the structures searched, as Repurposed Structures' `LocateCommandMixin`
++/// widens it for its tag; `None` keeps vanilla's.
++pub type SearchRadiusHook = Box<dyn Fn(&[StructureKeys]) -> Option<i32> + Send + Sync>;
++
++static SEARCH_RADIUS: std::sync::OnceLock<SearchRadiusHook> = std::sync::OnceLock::new();
++
++/// Gives the host's structure search radius, once.
++pub fn install_search_radius(hook: SearchRadiusHook) -> Result<(), &'static str> {
++    SEARCH_RADIUS
++        .set(hook)
++        .map_err(|_| "locate search radius already installed")
++}
++
+ /// Biome search parameters from vanilla's `LocateCommand`: a 6400 block
+ /// radius probed every 32 blocks horizontally and every 64 blocks vertically.
+ const BIOME_SEARCH_RADIUS: i32 = 6400;
+@@ -206,6 +219,10 @@ impl CommandExecutor for LocateStructureExecutor {
+         let world_gen = world.level.world_gen.load_full();
+
+         let origin = BlockPos::floored_v(context.source.position);
++        let radius = SEARCH_RADIUS
++            .get()
++            .and_then(|hook| hook(&wanted))
++            .unwrap_or(STRUCTURE_SEARCH_RADIUS);
+
+         let mut found: Option<(BlockPos, StructureKeys)> = None;
+         let mut spread = Vec::new();
+@@ -242,7 +259,7 @@ impl CommandExecutor for LocateStructureExecutor {
+                         find_nearest_structure(
+                             origin,
+                             &[&set.placement],
+-                            STRUCTURE_SEARCH_RADIUS,
++                            radius,
+                             seed as i64,
+                             global_cache,
+                         )
+@@ -269,7 +286,7 @@ impl CommandExecutor for LocateStructureExecutor {
+                     origin,
+                     set,
+                     &keys,
+-                    STRUCTURE_SEARCH_RADIUS,
++                    radius,
+                     &world_gen,
+                 ),
+             };
+@@ -292,7 +309,7 @@ impl CommandExecutor for LocateStructureExecutor {
+             && let Some((pos, key)) = find_nearest_structure_start_in_sets(
+                 origin,
+                 &searches,
+-                STRUCTURE_SEARCH_RADIUS,
++                radius,
+                 &world_gen,
+             )
+             && found.as_ref().is_none_or(|(best, _)| {
+diff --git a/crates/pumpkin-core/src/command/commands/mod.rs b/crates/pumpkin-core/src/command/commands/mod.rs
+--- a/crates/pumpkin-core/src/command/commands/mod.rs
++++ b/crates/pumpkin-core/src/command/commands/mod.rs
+@@ -41,6 +41,7 @@ mod kick;
+ mod kill;
+ mod list;
+ mod locate;
++pub use locate::{SearchRadiusHook, install_search_radius};
+ mod loot;
+ mod me;
+ mod msg;
 diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
 --- a/crates/pumpkin-data/src/biome_registry.rs
 +++ b/crates/pumpkin-data/src/biome_registry.rs
@@ -223,7 +295,16 @@ diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/cr
 diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
 --- a/crates/pumpkin-world/src/generation/proto_chunk.rs
 +++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
-@@ -1685,7 +1685,9 @@ impl ProtoChunk {
+@@ -1494,6 +1494,8 @@ impl ProtoChunk {
+
+         let population_seed =
+             WorldgenRandom::get_population_seed(seed, start_block_x, start_block_z);
++        // A mod's features read the world seed, `WorldGenLevel.getSeed`.
++        crate::generation::structure::template::set_world_seed(seed as i64);
+
+         for chunk_x in center_x - 1..=center_x + 1 {
+             for chunk_z in center_z - 1..=center_z + 1 {
+@@ -1685,7 +1687,9 @@ impl ProtoChunk {
                      .lock()
                      .unwrap_or_else(std::sync::PoisonError::into_inner);
                  let previous = crate::generation::structure::template::set_start_reference(reference);
@@ -233,7 +314,7 @@ diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin
                  crate::generation::structure::template::set_start_reference(previous);
              }
          }
-@@ -2110,6 +2112,21 @@ impl BlockPlacer for ProtoChunk {
+@@ -2110,6 +2114,21 @@ impl BlockPlacer for ProtoChunk {
              }
          })
      }
@@ -395,7 +476,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
 diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/crates/pumpkin-world/src/generation/structure/template/mod.rs
 --- a/crates/pumpkin-world/src/generation/structure/template/mod.rs
 +++ b/crates/pumpkin-world/src/generation/structure/template/mod.rs
-@@ -90,6 +90,20 @@ static PRE_PASS: std::sync::OnceLock<PrePassHook> = std::sync::OnceLock::new();
+@@ -90,6 +90,26 @@ static PRE_PASS: std::sync::OnceLock<PrePassHook> = std::sync::OnceLock::new();
  thread_local! {
      static START_REFERENCE: std::cell::Cell<Option<StartReference>> =
          const { std::cell::Cell::new(None) };
@@ -410,13 +491,19 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
 +    PIECE_POSITION.with(|cell| cell.replace(position))
 +}
 +
++/// The world seed of what this thread generates.
++#[must_use]
++pub fn world_seed() -> i64 {
++    WORLD_SEED.with(std::cell::Cell::get)
++}
++
 +/// Sets the world seed of the structures this thread places next; returns the last.
 +pub fn set_world_seed(seed: i64) -> i64 {
 +    WORLD_SEED.with(|cell| cell.replace(seed))
  }
 
  /// Gives the host's pass over the templates that have custom processors, once.
-@@ -121,6 +135,105 @@ fn rotate_state(state: &'static BlockState, rotation: Rotation) -> Option<&'stat
+@@ -121,6 +141,105 @@ fn rotate_state(state: &'static BlockState, rotation: Rotation) -> Option<&'stat
      BlockStateResolver::resolve(&entry, rotation, Mirror::default())
  }
 
@@ -522,7 +609,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
  pub trait BlockPlacer {
      fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
      fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
-@@ -130,6 +243,14 @@ pub trait BlockPlacer {
+@@ -130,6 +249,14 @@ pub trait BlockPlacer {
      fn height(&self, _heightmap: processor::HeightmapType, _x: i32, _z: i32) -> Option<i32> {
          None
      }
@@ -537,7 +624,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
  }
 
  /// Places a template at a world origin with an un-rotated XZ offset.
-@@ -299,9 +420,34 @@ pub fn place_template_with_options(
+@@ -299,9 +426,34 @@ pub fn place_template_with_options(
          // Apply processors
          let mut should_place = true;
          let mut capped_idx = 0;
@@ -573,7 +660,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
              if let processor::StructureProcessor::Gravity { heightmap, offset } = processor
                  && let Some(height) = placer.height(*heightmap, world_pos.x, world_pos.z)
              {
-@@ -335,10 +481,39 @@ pub fn place_template_with_options(
+@@ -335,10 +487,39 @@ pub fn place_template_with_options(
              continue;
          }
          // Vanilla processes every block before placing any, so gravity reads the untouched heightmap.
@@ -615,7 +702,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
          let Vector3 {
              x: wx,
              y: wy,
-@@ -456,7 +631,7 @@ pub fn template_entities<'a>(
+@@ -456,7 +637,7 @@ pub fn template_entities<'a>(
  }
 
  /// Returns the block entity ID for blocks that require one, or None if not needed.

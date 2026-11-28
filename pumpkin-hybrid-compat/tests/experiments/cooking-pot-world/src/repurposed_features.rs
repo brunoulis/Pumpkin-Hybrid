@@ -46,6 +46,17 @@ enum Feature {
     NbtDungeon(Box<Dungeon>),
     /// The decorations its pools place in its structures.
     Decorator(Decorator),
+    Support(Box<Support>),
+    Minecart { template: String, water: bool },
+}
+
+struct Support {
+    arch: Vec<u16>,
+    pillar: &'static BlockState,
+    fence: &'static BlockState,
+    floor: &'static Block,
+    water: bool,
+    arch_only: bool,
 }
 
 /// `RepurposedFeature`'s decorations, with the codecs' values.
@@ -65,6 +76,7 @@ enum Decorator {
     WarpedPlants(i32, i32),
     VineBreakage(i32, i32),
     VinesAndLeaves(i32, i32),
+    PowderSnow(i32),
 }
 
 struct Dungeon {
@@ -116,6 +128,32 @@ pub(super) fn feature(rs: RepurposedFeature) -> Result<ConfiguredFeature> {
         RepurposedFeature::WarpedPlants { attempts, length } => Feature::Decorator(Decorator::WarpedPlants(attempts, length)),
         RepurposedFeature::VineBreakage { attempts, length } => Feature::Decorator(Decorator::VineBreakage(attempts, length)),
         RepurposedFeature::VinesAndLeaves { attempts, length } => Feature::Decorator(Decorator::VinesAndLeaves(attempts, length)),
+        RepurposedFeature::PowderSnow { range } => Feature::Decorator(Decorator::PowderSnow(range)),
+        RepurposedFeature::MineshaftSupports {
+            arch_blocks,
+            pillar_state,
+            fence_state,
+            target_floor_block,
+            is_water_based,
+            arch_only,
+        } => {
+            let block = |name: &str| Block::from_name(name).ok_or_else(|| format!("mineshaft_supports: bloque {name} desconocido"));
+            Feature::Support(Box::new(Support {
+                arch: arch_blocks.iter().map(|name| Ok(block(name)?.id.as_u16())).collect::<Result<_>>()?,
+                pillar: super::material::block_state(pillar_state)?,
+                fence: super::material::block_state(fence_state)?,
+                floor: block(&target_floor_block)?,
+                water: is_water_based,
+                arch_only,
+            }))
+        }
+        RepurposedFeature::MineshaftMinecarts {
+            minecart_nbt_file,
+            is_water_based,
+        } => Feature::Minecart {
+            template: minecart_nbt_file,
+            water: is_water_based,
+        },
         RepurposedFeature::NbtFeature {
             allow_liquid,
             height_offset,
@@ -370,6 +408,52 @@ fn place_blocks(world: &mut dyn FeatureWorld, blocks: Vec<FinalBlock>, rotation:
     }
 }
 
+/// `placeEntities`: the template's entities turned about the pivot, without their UUID.
+fn place_entities(
+    world: &mut dyn FeatureWorld,
+    template: &pumpkin_world::generation::structure::template::StructureTemplate,
+    position: Vector3<i32>,
+    pivot: Vector3<i32>,
+    rotation: pumpkin_data::Rotation,
+) {
+    use pumpkin_data::Rotation;
+    use pumpkin_nbt::tag::NbtTag;
+    let (px, pz) = (f64::from(pivot.x), f64::from(pivot.z));
+    for entity in &template.entities {
+        let (x, y, z) = (entity.pos.x, entity.pos.y, entity.pos.z);
+        let (x, z) = match rotation {
+            Rotation::None => (x, z),
+            Rotation::CounterClockwise90 => (px - pz + z, px + pz + 1.0 - x),
+            Rotation::Clockwise90 => (px + pz + 1.0 - z, pz - px + x),
+            Rotation::Rotate180 => (px + px + 1.0 - x, pz + pz + 1.0 - z),
+        };
+        let mut nbt = entity.nbt.clone();
+        nbt.child_tags.remove("UUID");
+        nbt.put(
+            "Pos",
+            NbtTag::List(vec![
+                (x + f64::from(position.x)).into(),
+                (y + f64::from(position.y)).into(),
+                (z + f64::from(position.z)).into(),
+            ]),
+        );
+        if let Some(angles) = nbt.get_list("Rotation")
+            && angles.len() == 2
+        {
+            let turn = match rotation {
+                Rotation::None => 0.0,
+                Rotation::Clockwise90 => 90.0,
+                Rotation::Rotate180 => 180.0,
+                Rotation::CounterClockwise90 => 270.0,
+            };
+            let yaw = angles[0].extract_float().unwrap_or_default() + turn;
+            let pitch = angles[1].extract_float().unwrap_or_default();
+            nbt.put("Rotation", NbtTag::List(vec![yaw.into(), pitch.into()]));
+        }
+        world.add_entity(nbt);
+    }
+}
+
 fn is_source(state: &BlockState) -> bool {
     state.is_waterlogged() || pairs(state).iter().any(|(key, value)| *key == "level" && *value == "0")
 }
@@ -391,6 +475,8 @@ impl Feature {
                 decorator.place(world, random, origin.0);
                 true
             }
+            Self::Support(support) => support.place(world, random, origin.0),
+            Self::Minecart { template, water } => minecart(world, random, origin.0, template, *water),
         }
     }
 }
@@ -450,7 +536,249 @@ fn nbt_feature(
     let position = Vector3::new(origin.x - template.size.x / 2, origin.y + height_offset, origin.z - template.size.z / 2);
     let blocks = processed(world, &template, position, pivot, rotation, &list, 1);
     place_blocks(world, blocks, rotation, random);
+    place_entities(world, &template, position, pivot, rotation);
     true
+}
+
+/// `MinecartFeature`: a minecart template over a solid block, in water or dry as it says.
+// shortcut: the static settings it reuses keep the last call's rotation only, which a fresh
+// rotation per call gives as well.
+fn minecart(world: &mut dyn FeatureWorld, random: &mut RandomGenerator, origin: Vector3<i32>, id: &str, water: bool) -> bool {
+    if !state(world, at(origin, 0, -1, 0)).can_occlude() {
+        return false;
+    }
+    let here = state(world, origin);
+    if !(if water { is_water(here) } else { !has_fluid(here) }) {
+        return false;
+    }
+    let Some(template) = get_template(id) else {
+        tracing::warn!("{id} NTB does not exist!");
+        return false;
+    };
+    let pivot = Vector3::new(template.size.x / 2, 0, template.size.z / 2);
+    let rotation = random_rotation(random);
+    let position = Vector3::new(origin.x - template.size.x / 2, origin.y, origin.z - template.size.z / 2);
+    let list = vec![StructureProcessor::BlockIgnore(vec![IgnoredBlock {
+        block_id: Block::STRUCTURE_VOID.id,
+        properties: None,
+    }])];
+    let blocks = processed(world, &template, position, pivot, rotation, &list, 1);
+    place_blocks(world, blocks, rotation, random);
+    place_entities(world, &template, position, pivot, rotation);
+    true
+}
+
+impl Support {
+    fn removal(&self) -> &'static BlockState {
+        default_of(if self.water { &Block::WATER } else { &Block::CAVE_AIR })
+    }
+
+    /// `canReplace`.
+    fn replaceable(state: &BlockState) -> bool {
+        state.is_air() || (has_fluid(state) && block_of(state).id != Block::LAVA.id) || tagged(state, "repurposed_structures:mineshaft_support_replaceables")
+    }
+
+    fn block_off(&self, world: &mut dyn FeatureWorld, pos: Vector3<i32>) {
+        if !self.water {
+            return;
+        }
+        for (dx, dy, dz) in [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)] {
+            let side = at(pos, dx, dy, dz);
+            if state(world, side).is_air() {
+                world.set_block_state(&side, self.floor.default_state);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn place(&self, world: &mut dyn FeatureWorld, random: &mut RandomGenerator, origin: Vector3<i32>) -> bool {
+        let _ = random;
+        let jigsaw = at(origin, 0, -1, 0);
+        let chunk = (jigsaw.x >> 4, jigsaw.z >> 4);
+        let in_chunk = |pos: Vector3<i32>| (pos.x >> 4, pos.z >> 4) == chunk;
+        if self.arch.contains(&id_of(state(world, at(jigsaw, 0, 3, 0)))) {
+            let mut pos = jigsaw;
+            for _ in 0..=1 {
+                pos.y += 1;
+                if block_of(state(world, pos)).id != block_of(self.fence).id {
+                    connect_block(world, pos, chunk, self.fence);
+                    self.block_off(world, pos);
+                }
+            }
+            return true;
+        }
+        let mut pos = jigsaw;
+        for i in 0..=2 {
+            pos.y += 1;
+            let arch_state = state(world, pos);
+            let matched = if i < 2 { block_of(arch_state).id == block_of(self.fence).id } else { self.arch.contains(&id_of(arch_state)) };
+            if matched {
+                world.set_block_state(&pos, self.removal());
+                self.block_off(world, pos);
+            }
+        }
+        for (direction, _, _) in HORIZONTAL {
+            let side = offset(pos, direction, 1);
+            if in_chunk(side) && self.arch.contains(&id_of(state(world, side))) {
+                world.set_block_state(&side, self.removal());
+                self.block_off(world, side);
+            }
+        }
+        if self.arch_only {
+            return true;
+        }
+        if block_of(state(world, jigsaw)).id != self.floor.id {
+            return true;
+        }
+        if sees_sky_from_below_water(world, at(jigsaw, 0, 1, 0)) {
+            return false;
+        }
+        let (min_y, max_y) = world.y_range();
+        let mut cursor = at(jigsaw, 0, -1, 0);
+        let mut pillar = false;
+        while cursor.y > min_y {
+            let below = state(world, cursor);
+            if !Self::replaceable(below) {
+                let id = block_of(below).id;
+                if jigsaw.y - cursor.y <= 20 && id != Block::LAVA.id && id != Block::RAIL.id {
+                    pillar = true;
+                }
+                break;
+            }
+            cursor.y -= 1;
+        }
+        if pillar {
+            let mut at_pillar = at(jigsaw, 0, -1, 0);
+            let mut placed = self.pillar;
+            while at_pillar.y > cursor.y {
+                if pairs(placed).iter().any(|(key, _)| *key == "waterlogged") {
+                    let water = is_water(state(world, at_pillar));
+                    placed = with(placed, "waterlogged", if water { "true" } else { "false" });
+                }
+                world.set_block_state(&at_pillar, placed);
+                at_pillar.y -= 1;
+            }
+            return true;
+        }
+        if state(world, at(jigsaw, 0, if self.water { 4 } else { 3 }, 0)).can_occlude() {
+            return true;
+        }
+        let mut cursor = at(jigsaw, 0, 1, 0);
+        let mut chain = false;
+        while cursor.y < max_y - 1 {
+            let above = state(world, cursor);
+            if !Self::replaceable(above) {
+                if cursor.y - jigsaw.y <= 50 && above.is_center_solid(pumpkin_data::BlockDirection::Down) && !falls(above) {
+                    chain = true;
+                }
+                break;
+            }
+            cursor.y += 1;
+        }
+        if chain {
+            let mut link = at(jigsaw, 0, 1, 0);
+            let mut fence = self.fence;
+            if pairs(fence).iter().any(|(key, _)| *key == "waterlogged") {
+                fence = with(fence, "waterlogged", if is_water(state(world, link)) { "true" } else { "false" });
+            }
+            world.set_block_state(&link, fence);
+            link.y += 1;
+            while link.y < cursor.y {
+                let water = is_water(state(world, link));
+                world.set_block_state(&link, with(default_of(&Block::IRON_CHAIN), "waterlogged", if water { "true" } else { "false" }));
+                link.y += 1;
+            }
+        }
+        true
+    }
+}
+
+fn id_of(state: &BlockState) -> u16 {
+    block_of(state).id.as_u16()
+}
+
+/// `FallingBlock` subclasses.
+fn falls(state: &BlockState) -> bool {
+    let name = block_of(state).name;
+    matches!(name, "sand" | "red_sand" | "gravel" | "suspicious_sand" | "suspicious_gravel" | "dragon_egg" | "anvil" | "chipped_anvil" | "damaged_anvil")
+        || name.ends_with("_concrete_powder")
+}
+
+/// `canSeeSkyFromBelowWater`, with the world surface as the sky test and sea level 63.
+// shortcut: the generation region's sky test is the world-surface heightmap, the sea level the
+// Overworld's, and a light-blocking block one that occludes; RS's mineshafts are in dimensions
+// where that holds for the blocks they meet.
+fn sees_sky_from_below_water(world: &dyn FeatureWorld, pos: Vector3<i32>) -> bool {
+    const SEA_LEVEL: i32 = 63;
+    let sky = |pos: Vector3<i32>| pos.y >= world.top_y(&HeightMap::WorldSurface, pos.x, pos.z);
+    if pos.y >= SEA_LEVEL {
+        return sky(pos);
+    }
+    let above = Vector3::new(pos.x, SEA_LEVEL, pos.z);
+    if !sky(above) {
+        return false;
+    }
+    let mut cursor = Vector3::new(pos.x, SEA_LEVEL - 1, pos.z);
+    while cursor.y > pos.y {
+        let current = state(world, cursor);
+        if current.can_occlude() && !has_fluid(current) {
+            return false;
+        }
+        cursor.y -= 1;
+    }
+    true
+}
+
+/// `StructurePostProcessConnectiveBlocks.placeConnectBlock` for a fence: its default state
+/// joined to its sides as `updateShape` does, never across the chunk, with its water kept.
+// shortcut: a wall is placed as it comes; RS's supports only use fences.
+fn connect_block(world: &mut dyn FeatureWorld, pos: Vector3<i32>, chunk: (i32, i32), incoming: &'static BlockState) {
+    let block = block_of(incoming);
+    if !tagged(incoming, "minecraft:fences") {
+        world.set_block_state(&pos, incoming);
+        return;
+    }
+    let wooden = tagged(incoming, "minecraft:wooden_fences");
+    let mut placed = block.default_state;
+    for (direction, _, _) in HORIZONTAL {
+        let side = offset(pos, direction, 1);
+        let neighbour = state(world, side);
+        let across = (side.x >> 4, side.z >> 4) != chunk;
+        let connects = !across && fence_connects(neighbour, direction, wooden);
+        placed = with(placed, facing_name(direction), if connects { "true" } else { "false" });
+    }
+    if pairs(placed).iter().any(|(key, _)| *key == "waterlogged") {
+        let water = pairs(incoming).iter().any(|(key, value)| *key == "waterlogged" && *value == "true");
+        placed = with(placed, "waterlogged", if water { "true" } else { "false" });
+    }
+    world.set_block_state(&pos, placed);
+}
+
+/// `FenceBlock.connectsTo`: a solid face that is no exception, a fence of the same kind, or a
+/// gate across the direction.
+fn fence_connects(neighbour: &BlockState, direction: Horizontal, wooden: bool) -> bool {
+    let toward = match direction {
+        Horizontal::North => pumpkin_data::BlockDirection::South,
+        Horizontal::South => pumpkin_data::BlockDirection::North,
+        Horizontal::East => pumpkin_data::BlockDirection::West,
+        Horizontal::West => pumpkin_data::BlockDirection::East,
+    };
+    let name = block_of(neighbour).name;
+    let exception = tagged(neighbour, "minecraft:leaves")
+        || tagged(neighbour, "minecraft:shulker_boxes")
+        || matches!(name, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+    if !exception && neighbour.is_side_solid(toward) {
+        return true;
+    }
+    if tagged(neighbour, "minecraft:fences") && tagged(neighbour, "minecraft:wooden_fences") == wooden {
+        return true;
+    }
+    if tagged(neighbour, "minecraft:fence_gates") {
+        let axis_x = facing_axis_x(facing_of(neighbour));
+        // The gate's facing axis is the direction's clockwise axis.
+        return axis_x == !facing_axis_x(direction);
+    }
+    false
 }
 
 impl Dungeon {
@@ -962,6 +1290,85 @@ fn vine_column(world: &mut dyn FeatureWorld, random: &mut RandomGenerator, start
     }
 }
 
+/// `StructurePowderSnow`, whose noise is seeded with the world's seed.
+#[allow(clippy::cast_possible_truncation)]
+fn powder_snow(world: &mut dyn FeatureWorld, origin: Vector3<i32>, range: i32) {
+    static NOISE: std::sync::Mutex<Option<(i64, Arc<super::repurposed_processors::OpenSimplex2F>)>> = std::sync::Mutex::new(None);
+    let seed = pumpkin_world::generation::structure::template::world_seed();
+    let noise = {
+        let mut cached = NOISE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match cached.as_ref() {
+            Some((known, noise)) if *known == seed => Arc::clone(noise),
+            _ => {
+                let noise = Arc::new(super::repurposed_processors::OpenSimplex2F::new(seed));
+                *cached = Some((seed, Arc::clone(&noise)));
+                noise
+            }
+        }
+    };
+    let thresholds = f64::from(range) / 9.0;
+    let snow = &Block::SNOW;
+    for x in -range..=range {
+        for z in -range..=range {
+            let mut pos = at(origin, x, -1, z);
+            let manip = noise.noise3_classic(f64::from(pos.x) / 8.0, 0.0, f64::from(pos.z) / 8.0);
+            let distance = f64::from(x * x + z * z).sqrt() + manip;
+            if distance >= f64::from(range) - 0.1 {
+                continue;
+            }
+            for _ in 0..2 {
+                pos.y -= 1;
+                let below = state(world, pos);
+                if below.can_occlude() && block_of(below).id != snow.id {
+                    pos.y += 1;
+                    break;
+                }
+            }
+            let current = state(world, pos);
+            let id = block_of(current).id;
+            let layer = id == snow.id;
+            if !(layer || current.is_air() || id == Block::SNOW_BLOCK.id) {
+                continue;
+            }
+            let mut stage = (9.0 - distance / thresholds).clamp(0.0, 9.0) as i32;
+            if layer {
+                let layers = pairs(current)
+                    .iter()
+                    .find(|(key, _)| *key == "layers")
+                    .and_then(|(_, value)| value.parse().ok())
+                    .unwrap_or(1);
+                stage = stage.max(layers);
+            } else if id == Block::SNOW_BLOCK.id || id == Block::POWDER_SNOW.id {
+                stage = 9;
+            }
+            let chosen = match stage {
+                9 => default_of(&Block::POWDER_SNOW),
+                8 => default_of(&Block::SNOW_BLOCK),
+                _ => with(default_of(snow), "layers", &stage.clamp(1, 8).to_string()),
+            };
+            let dirtish = |state: &BlockState| {
+                block_of(state).id == Block::DIRT_PATH.id || tagged(state, "minecraft:dirt") || tagged(state, "minecraft:ice")
+            };
+            if layer && !survives(world, chosen, pos) {
+                let below_pos = at(pos, 0, -1, 0);
+                let below = state(world, below_pos);
+                if dirtish(below) || block_of(below).id == Block::POWDER_SNOW.id {
+                    world.set_block_state(&below_pos, default_of(&Block::SNOW_BLOCK));
+                }
+            }
+            if survives(world, default_of(snow), pos) {
+                world.set_block_state(&pos, chosen);
+            }
+            if id == Block::SNOW_BLOCK.id || id == Block::POWDER_SNOW.id {
+                let below_pos = at(pos, 0, -1, 0);
+                if dirtish(state(world, below_pos)) {
+                    world.set_block_state(&below_pos, default_of(&Block::POWDER_SNOW));
+                }
+            }
+        }
+    }
+}
+
 fn tagged(state: &BlockState, tag: &str) -> bool {
     block_of(state).is_tagged_with(tag).unwrap_or(false)
 }
@@ -1207,6 +1614,7 @@ impl Decorator {
                 }
             }
             Self::Chorus(attempts) => self.chorus(world, random, origin, *attempts),
+            Self::PowderSnow(range) => powder_snow(world, origin, *range),
             Self::Grass(attempts, range) => {
                 for _ in 0..*attempts {
                     let pos = at(origin, below_n(random, range * 2 + 1) - range, below_n(random, 3) - 1, below_n(random, range * 2 + 1) - range);

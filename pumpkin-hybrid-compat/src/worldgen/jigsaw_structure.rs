@@ -23,6 +23,10 @@ pub enum FabricStructure {
     /// Nether's highest or lowest land.
     #[serde(rename = "repurposed_structures:generic_nether_jigsaw_structure")]
     RepurposedNetherJigsaw(RepurposedJigsaw),
+    /// Repurposed Structures' `MineshaftStructure`: the generic structure, moved below the
+    /// terrain instead of centered and buried.
+    #[serde(rename = "repurposed_structures:generic_mineshaft")]
+    RepurposedMineshaft(RepurposedJigsaw),
 }
 
 /// The fields of Repurposed Structures' two jigsaw structure codecs. Their record codecs ignore
@@ -451,7 +455,9 @@ impl FabricStructure {
     pub(super) fn validate(&mut self) -> Result<()> {
         let structure = match self {
             Self::Jigsaw(structure) => structure,
-            Self::RepurposedJigsaw(structure) => return structure.validate(false),
+            Self::RepurposedJigsaw(structure) | Self::RepurposedMineshaft(structure) => {
+                return structure.validate(false);
+            }
             Self::RepurposedNetherJigsaw(structure) => return structure.validate(true),
             Self::FormationsSimple(structure) => {
                 validate_spawn_overrides(&mut structure.spawn_overrides)?;
@@ -527,7 +533,9 @@ impl FabricStructure {
             Self::Jigsaw(structure) => &structure.start_pool,
             Self::FormationsSimple(structure) => &structure.template,
             Self::FormationsPieced(structure) => &structure.start_pool,
-            Self::RepurposedJigsaw(structure) | Self::RepurposedNetherJigsaw(structure) => {
+            Self::RepurposedJigsaw(structure)
+            | Self::RepurposedNetherJigsaw(structure)
+            | Self::RepurposedMineshaft(structure) => {
                 &structure.start_pool
             }
         }

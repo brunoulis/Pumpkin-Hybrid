@@ -279,6 +279,9 @@ pub(super) fn install_structures(jars: Vec<(PathBuf, Vec<TagDefinition>)>) -> Re
     // Pumpkin's generated vanilla tag IDs index the alphabetically ordered vanilla names.
     let names: Vec<_> = structure_registry::names().collect();
     let tags = resolve_names(&definitions, &names, RegistryKey::WorldgenStructure)?;
+    if let Some(members) = tags.get("repurposed_structures:larger_locate_search") {
+        super::repurposed::widen_locate(members.iter().map(|name| (*name).to_owned()).collect())?;
+    }
     let count = tags.len();
     structure_registry::install_tags(
         tags.into_iter()
