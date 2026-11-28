@@ -729,6 +729,26 @@ En cada paso se comparan el chat del cliente, las etiquetas del jugador y la res
 
 Quedan fuera los enlaces clicables de un mensaje con `http` o `www.`, que el host envía como texto; `/collective reset headcache`, solo para jugadores, y la caché de cabezas que limpia; y los demás rasgos de Collective, que solo actúan para otros mods de Serilum. También quedan fuera su comprobación de actualizaciones y la descarga de traducciones, que van a la red.
 
+### Ore Growth
+
+Ore Growth 1.2.0 hace crecer cristales en las menas: el tick aleatorio de una mena con receta pone un cristal en una cara al aire, el cristal sube de etapa con sus propios ticks y, al romperse, suelta lo que la receta da a su etapa. Depende de Core Lib 1.1.26d y Config Lib 1.1.8a, de SuperMartijn642. Los tres JAR, fijados por hash, son bibliotecas del host, que reproduce lo que hacen en un servidor:
+
+- **Configuración.** `config_lib.rs` evalúa el `<clinit>` de `OreGrowthConfig` (sus `comment` y `define`) y lee de Config Lib las pistas de cada tipo. El host hace lo de `ModConfig.initialize`: lee cada valor, pone el valor por defecto si falta, tiene otro tipo o se sale del rango, y escribe el archivo entero con comentarios y pistas. Las licencias son «All rights reserved», así que los textos salen de los JAR.
+- **Recetas.** Las 135 de `data/oregrowth/recipe`, con las condiciones de Core Lib (`conditional`, `not`, `mod_loaded`) y `oregrowth:default_recipes`, que sigue a `enableRecipes`. Una receta que falla al leerse se omite, como en el gestor de recetas. En la instancia quedan 11 recetas sobre 19 bloques base.
+- **Bloques.** `ore_growth` y `complete_ore_growth` se registran con sus seis propiedades y 1920 estados en el orden de vanilla, con sus objetos. Su comportamiento reproduce `randomTick` (crecer o pasar a completo), `updateShape` (las propiedades de la herramienta de la base o aire sin ella), `getStateForPlacement`, `canSurvive`, la salida de comparador y `getDrops`.
+- **Motor.** El parche `fabric-ore-growth-hooks.patch` añade tres ganchos y un mapa. `EXTRA_RANDOM_TICKS` son los estados que el host hace aleatorios, como el Mixin de `isRandomlyTicking` hace con las menas de una receta. `RANDOM_TICK_HOOK` va a la cabeza del tick aleatorio, donde el Mixin inyecta `trySpawnOreGrowth`. `BLOCK_DROPS_HOOK` da el botín de un bloque como un `getDrops` propio. Un mapa de comportamientos enteros lleva todos los ganchos de un bloque dinámico al del host, no solo el uso.
+
+`benchmarks/ore_growth.py` compara Fabric 26.3 y Pumpkin en un arranque, leyendo los estados del chunk guardado, porque los comandos solo conocen las propiedades de vanilla:
+
+- el estado de un cristal sobre doce bases, tras una actualización de forma;
+- el cristal que se rompe al cambiar su base;
+- el único objeto que suelta `setblock … destroy` en cuatro etapas con un solo botín seguro;
+- los cristales que los ticks aleatorios hacen crecer en una plataforma de mena de hierro.
+
+Como el número de estos depende del azar, se compara que crecen, que alguno llega a completo y que cada uno mira a su mena con las propiedades de ella. Coinciden los 22 valores. El archivo de configuración es idéntico byte a byte.
+
+Quedan para una segunda etapa la herramienta correcta y la velocidad de rotura de un cristal, que salen de su base, y las etiquetas por estado de `TypedInstance`. También quedan los ganchos de `ServerPlayerGameMode`: romper la base rompe sus cristales con su botín. Faltan el pistón, el paquete que sincroniza las recetas con el cliente del mod y la forma y el desplazamiento de cada estado, que el registro da por bloque. Tampoco se ha comprobado con un cliente Fabric.
+
 ## Rutinas de Math de HotSpot
 
 En x86_64, HotSpot sustituye `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10`, `pow`, `cbrt` y `tanh` por rutinas propias, derivadas de la libm de Intel, que no redondean igual que fdlibm. El intérprete usa las mismas rutinas que el JIT. `benchmarks/general_aot/hotspot/translate.py` traduce instrucción a instrucción los `stubGenerator_x86_64_*.cpp` de `jdk-25.0.5+8` (openjdk/jdk25u, GPLv2) a ensamblador de GNU en `src/aot/general_libm.S`, con sus tablas. El archivo generado conserva el aviso de licencia y se enlaza con cada módulo en x86_64. En otras arquitecturas esas funciones siguen fuera. Se supone SSE3: con o sin él, `movddup` y su alternativa dan los mismos bits. `Bits.java` y `bits.c` comparan las nueve funciones con `Math` en 100 031 valores: valores especiales, rangos, magnitudes de 10⁻³²⁰ a 10³⁰⁸ y patrones de bits aleatorios, con pares para `pow`. No hubo ninguna diferencia, ni con el JIT ni con `-Xint`. `Transcendental.java` las prueba a través del compilador. Con ellas y la barrera de escritura, en Minecraft se compilan 471 métodos y coinciden los 419 que la JVM ejecuta, en 19 650 casos. En Chunky se compilan 10, CommandWhitelist mantiene 21 y LuckPerms 12, todos idénticos a la JVM.

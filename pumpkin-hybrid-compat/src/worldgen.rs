@@ -111,6 +111,8 @@ fn host_runtimes_match_only_their_pinned_jars() {
 /// only apply in a development environment.
 /// Collective's API, its config files and its `/collective` command run natively; its mixins
 /// only fire its own events for Serilum mods.
+/// Ore Growth's blocks, recipes and mixins run natively, with what it uses of SuperMartijn642's
+/// Core Lib (registration, recipe conditions) and Config Lib (its TOML file).
 pub fn host_runtime(hash: &str) -> Option<&'static str> {
     include_str!("../worldgen-artifacts.lock")
         .lines()
@@ -130,6 +132,9 @@ pub fn host_runtime(hash: &str) -> Option<&'static str> {
                     | "architectury"
                     | "formations"
                     | "collective"
+                    | "oregrowth"
+                    | "supermartijn642corelib"
+                    | "supermartijn642configlib"
             ) && pinned == hash
         })
         .map(|(role, _)| role)

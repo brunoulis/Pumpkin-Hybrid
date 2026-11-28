@@ -93,6 +93,22 @@ pub fn served(class: &str, member: &str) -> bool {
     }
 }
 
+/// The text files of the JAR at `jar` under `prefix`, by their path after it.
+pub fn read_resources(jar: &Path, prefix: &str) -> Result<Vec<(String, String)>> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;
+    let mut files = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let Some(path) = entry.name().strip_prefix(prefix).map(ToOwned::to_owned) else {
+            continue;
+        };
+        if entry.is_file() {
+            files.push((path, std::io::read_to_string(&mut entry)?));
+        }
+    }
+    Ok(files)
+}
+
 /// A text file of the JAR at `jar`, as Collective reads its language file.
 pub fn read_resource(jar: &Path, name: &str) -> Result<String> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;

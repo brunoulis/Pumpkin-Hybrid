@@ -35,6 +35,7 @@ mod material;
 mod menu;
 mod mining_portals;
 mod modified_biome_source;
+mod ore_growth;
 mod placed_features;
 mod pot_food;
 mod pot_loot;
@@ -886,6 +887,10 @@ async fn run() -> Result<()> {
         block_uses.extend(mining_portals::register(jar)?);
     }
     block_uses.extend(fabric_content::register(&content_jars)?);
+    let crystals = ore_growth::install_from_mods()?;
+    if !crystals.is_empty() {
+        pumpkin_core::block::registry::install_dynamic_behaviours(crystals)?;
+    }
     server_mixins::install_collective()?;
     for jar in &code_jars {
         server_mixins::install(jar)?;

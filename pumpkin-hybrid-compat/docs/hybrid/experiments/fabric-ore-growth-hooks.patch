@@ -1,0 +1,117 @@
+diff --git a/crates/pumpkin-core/src/block/mod.rs b/crates/pumpkin-core/src/block/mod.rs
+--- a/crates/pumpkin-core/src/block/mod.rs
++++ b/crates/pumpkin-core/src/block/mod.rs
+@@ -545,6 +545,14 @@ pub fn collect_loot(
+     items
+ }
+
++/// A host's own drops of a block, as a mod's `getDrops` override: `None` to use the loot table.
++pub type BlockDropsHook = Box<
++    dyn Fn(&Arc<World>, &Block, &LootContextParameters) -> Option<Vec<ItemStack>> + Send + Sync,
++>;
++
++/// The drops hook the host installs before the server starts.
++pub static BLOCK_DROPS_HOOK: std::sync::OnceLock<BlockDropsHook> = std::sync::OnceLock::new();
++
+ /// The items a block drops: its loot table, or what the registration of a custom block says.
+ fn block_loot(world: &Arc<World>, block: &Block, params: &LootContextParameters) -> Vec<ItemStack> {
+     // The loot conditions and nested table lookups below read the world and the held tool, which
+@@ -559,6 +567,11 @@ fn block_loot(world: &Arc<World>, block: &Block, params: &LootContextParameters)
+         ),
+         ..params.clone()
+     };
++    if let Some(hook) = BLOCK_DROPS_HOOK.get()
++        && let Some(items) = hook(world, block, &params)
++    {
++        return items;
++    }
+     let Some(info) = block.dynamic_info() else {
+         return block
+             .loot_table
+diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
+--- a/crates/pumpkin-core/src/block/registry.rs
++++ b/crates/pumpkin-core/src/block/registry.rs
+@@ -247,6 +247,22 @@ use crate::block::blocks::weathering_copper::{
+ type DynamicUseBehaviours = FxHashMap<BlockId, Arc<dyn BlockBehaviour>>;
+ static DYNAMIC_USES: OnceLock<DynamicUseBehaviours> = OnceLock::new();
+
++/// Dynamic blocks whose host gives them a whole behaviour, as a mod's own block class: every
++/// hook goes to it instead of the generic dynamic block.
++static DYNAMIC_BEHAVIOURS: OnceLock<DynamicUseBehaviours> = OnceLock::new();
++
++/// Installs the whole behaviours of dynamic blocks, before the server starts.
++pub fn install_dynamic_behaviours(
++    behaviours: Vec<(BlockId, Arc<dyn BlockBehaviour>)>,
++) -> Result<(), &'static str> {
++    if behaviours.iter().any(|(id, _)| id.as_u16() < BlockId::COUNT) {
++        return Err("Expected dynamic block IDs");
++    }
++    DYNAMIC_BEHAVIOURS
++        .set(behaviours.into_iter().collect())
++        .map_err(|_| "Dynamic block behaviours are already installed")
++}
++
+ pub fn install_dynamic_uses(
+     behaviours: Vec<(BlockId, Arc<dyn BlockBehaviour>)>,
+ ) -> Result<(), &'static str> {
+@@ -1575,7 +1591,12 @@ impl BlockRegistry {
+     #[must_use]
+     pub fn get_pumpkin_block(&self, block: BlockId) -> Option<&Arc<dyn BlockBehaviour>> {
+         if block.as_u16() >= BlockId::COUNT {
+-            return Some(&self.dynamic_behaviour);
++            return Some(
++                DYNAMIC_BEHAVIOURS
++                    .get()
++                    .and_then(|behaviours| behaviours.get(&block))
++                    .unwrap_or(&self.dynamic_behaviour),
++            );
+         }
+         let idx = self.block_indices[block.as_u16() as usize];
+         if idx == NO_BEHAVIOUR {
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -243,6 +243,10 @@ struct ForcedEntityLoads {
+     retry_after_tick: i64,
+ }
+
++/// What a host runs at the head of every random tick of a block, with its state.
++pub static RANDOM_TICK_HOOK: OnceLock<Box<dyn Fn(&Arc<World>, &BlockPos, BlockStateId) + Send + Sync>> =
++    OnceLock::new();
++
+ /// What a host runs once a joining player is in its level, after the join message, where
+ /// vanilla's `ServerLevel.addNewPlayer` fires Fabric API's `ServerEntityEvents.ENTITY_LOAD`.
+ pub static PLAYER_LOADED_HOOK: OnceLock<Box<dyn Fn(&Arc<Player>) + Send + Sync>> =
+@@ -2589,6 +2593,13 @@ impl World {
+                             (false, false) => (None, None),
+                         };
+
++                    // A mod's `@Inject` at the head of `BlockStateBase.randomTick`, for any
++                    // block, before the block's own.
++                    if block.is_some()
++                        && let Some(hook) = RANDOM_TICK_HOOK.get()
++                    {
++                        hook(&world, &pos, world.get_block_state_id(&pos));
++                    }
+                     if let Some(block) = block
+                         && let Some(pumpkin_block) =
+                             world.block_registry.get_pumpkin_block(block.id)
+diff --git a/crates/pumpkin-data/src/generated/block.rs b/crates/pumpkin-data/src/generated/block.rs
+--- a/crates/pumpkin-data/src/generated/block.rs
++++ b/crates/pumpkin-data/src/generated/block.rs
+@@ -6530,7 +6530,15 @@ pub fn is_liquid(id: BlockStateId) -> bool {
+ #[must_use]
+ pub fn has_random_ticks(id: BlockStateId) -> bool {
+     __random_ticks_bitset::random_ticks_contains(id.as_u16())
++        || EXTRA_RANDOM_TICKS
++            .get()
++            .is_some_and(|states| states.contains(&id.as_u16()))
+ }
++/// States a host makes tick randomly too, as a mod's mixin on `isRandomlyTicking` does. Set
++/// before chunks load, which count their randomly ticking blocks.
++// Not generated: keep when regenerating this file.
++pub static EXTRA_RANDOM_TICKS: std::sync::OnceLock<std::collections::HashSet<u16>> =
++    std::sync::OnceLock::new();
+ #[must_use]
+ pub const fn blocks_movement(block_state: &BlockState, id: BlockId) -> bool {
+     block_state.is_solid() && !matches!(id, BlockId::COBWEB | BlockId::BAMBOO_SAPLING)
