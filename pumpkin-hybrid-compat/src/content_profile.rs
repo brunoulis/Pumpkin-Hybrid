@@ -465,7 +465,13 @@ impl ContentProfile {
                         .filter(|path| !terrain.contains(path))
                         .map(PathBuf::as_path),
                 )
-                .chain(runtimes.values().map(PathBuf::as_path)),
+                // A host runtime with data, as Repurposed Structures, is also a terrain JAR.
+                .chain(
+                    runtimes
+                        .values()
+                        .filter(|path| !terrain.contains(path))
+                        .map(PathBuf::as_path),
+                ),
         )?;
         Ok(ContentPlan {
             loader,

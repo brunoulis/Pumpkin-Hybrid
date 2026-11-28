@@ -104,10 +104,54 @@ diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src
      let lists = lists
          .into_iter()
          .map(|(id, steps)| {
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -164,6 +164,30 @@ fn component_edits(kind: &str, function: &Value) -> Option<Vec<LootComponentEdit
+             }
+             LootComponentEdit::Merge(Borrowed("minecraft:fireworks"), Value::Object(fireworks))
+         }
++        "set_banner_pattern" => {
++            let patterns = function.get("patterns")?;
++            patterns.as_array()?;
++            match function.get("append").and_then(Value::as_bool)? {
++                true => LootComponentEdit::Append(Borrowed("minecraft:banner_patterns"), patterns.clone()),
++                false => LootComponentEdit::Set(Borrowed("minecraft:banner_patterns"), Some(patterns.clone())),
++            }
++        }
++        "set_firework_explosion" => {
++            // The fields given replace the current explosion's; a field the codec lacks is ignored.
++            let mut explosion = serde_json::Map::new();
++            for (field, component) in [
++                ("shape", "shape"),
++                ("colors", "colors"),
++                ("fade_colors", "fade_colors"),
++                ("trail", "has_trail"),
++                ("twinkle", "has_twinkle"),
++            ] {
++                if let Some(value) = function.get(field) {
++                    explosion.insert(component.into(), value.clone());
++                }
++            }
++            LootComponentEdit::Merge(Borrowed("minecraft:firework_explosion"), Value::Object(explosion))
++        }
+         _ => return None,
+     };
+     Some(vec![edit])
+@@ -965,7 +989,8 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
+                     }
+                 }
+                 kind @ ("set_components" | "set_name" | "set_lore" | "set_custom_data"
+-                | "set_potion" | "set_fireworks") => {
++                | "set_potion" | "set_fireworks" | "set_banner_pattern"
++                | "set_firework_explosion") => {
+                     let edits = component_edits(kind, function)?;
+                     if let Some(validate) = self.validate_component
+                         && !edits.iter().all(validate)
 diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs b/crates/pumpkin-world/src/generation/feature/configured_features.rs
 --- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
 +++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
-@@ -85,6 +85,108 @@ use super::features::{
+@@ -85,6 +85,133 @@ use super::features::{
  use crate::generation::proto_chunk::GenerationCache;
  use crate::world::WorldPortalExt;
 
@@ -132,6 +176,13 @@ diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs 
 +    fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: &'static Fluid);
 +    /// `BlockState.canSurvive` with the blocks' own placement rules.
 +    fn can_place_at(&self, state: &'static pumpkin_data::BlockState, pos: &BlockPos) -> bool;
++    /// Places a placed feature the mod's feature holds, as `PlacedFeature.place`.
++    fn place_feature(
++        &mut self,
++        feature: &crate::generation::feature::placed_features::PlacedFeatureWrapper,
++        random: &mut RandomGenerator,
++        pos: BlockPos,
++    ) -> bool;
 +}
 +
 +/// The generation cache as a mod's feature sees it.
@@ -140,6 +191,8 @@ diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs 
 +    pub registry: &'a dyn WorldPortalExt,
 +    pub min_y: i32,
 +    pub height: i32,
++    /// The placed feature being placed.
++    pub feature: pumpkin_data::placed_feature::PlacedFeature,
 +}
 +
 +/// The generation cache as a mod's placement modifier sees it.
@@ -195,6 +248,22 @@ diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs 
 +        let accessor: &dyn crate::world::BlockAccessor = &*self.cache;
 +        self.registry.can_place_at(block, state, accessor, pos)
 +    }
++    fn place_feature(
++        &mut self,
++        feature: &crate::generation::feature::placed_features::PlacedFeatureWrapper,
++        random: &mut RandomGenerator,
++        pos: BlockPos,
++    ) -> bool {
++        feature.generate(
++            self.cache,
++            self.registry,
++            self.min_y as i16,
++            self.height as u16,
++            self.feature,
++            random,
++            pos,
++        )
++    }
 +}
 +
 +/// A mod's feature, which the host's hook places.
@@ -216,7 +285,7 @@ diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs 
  pub type ConfiguredFeatureRegistry =
      HashMap<pumpkin_data::configured_feature::ConfiguredFeature, ConfiguredFeature>;
 
-@@ -193,6 +295,7 @@ pub enum ConfiguredFeature {
+@@ -193,6 +320,7 @@ pub enum ConfiguredFeature {
      RandomNeighborSpread(RandomNeighborSpreadFeature),
      SingleBlockPillar(SingleBlockPillarFeature),
      SteppedColumnCluster(SteppedColumnClusterFeature),
@@ -224,7 +293,7 @@ diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs 
  }
 
  // Yes this may look ugly and you wonder why this is hard coded, but it makes sense to hardcode since we have to add logic for these in code
-@@ -577,6 +680,15 @@ impl ConfiguredFeature {
+@@ -577,6 +705,16 @@ impl ConfiguredFeature {
              }
              Self::NoOp => false,
              Self::Template(feature) => feature.generate(chunk, random, pos),
@@ -234,12 +303,201 @@ diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs 
 +                    registry: block_registry,
 +                    min_y: i32::from(min_y),
 +                    height: i32::from(height),
++                    feature: feature_name,
 +                };
 +                hook(feature, &mut world, random, pos)
 +            }),
          }
      }
  }
+diff --git a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mod.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mod.rs
+--- a/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mod.rs
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/mod.rs
+@@ -13,7 +13,8 @@ use crate::generation::block_state_provider::BlockStateProvider;
+ use crate::generation::feature::features::tree::trunk::{
+     bending::BendingTrunkPlacer, cherry::CherryTrunkPlacer, dark_oak::DarkOakTrunkPlacer,
+     forking::ForkingTrunkPlacer, giant::GiantTrunkPlacer, mega_jungle::MegaJungleTrunkPlacer,
+-    poplar::PoplarTrunkPlacer, upwards_branching::UpwardsBranchingTrunkPlacer,
++    poplar::PoplarTrunkPlacer, thick_pale_oak::ThickPaleOakTrunkPlacer,
++    upwards_branching::UpwardsBranchingTrunkPlacer,
+ };
+ use crate::generation::proto_chunk::GenerationCache;
+ use crate::world::WorldPortalExt;
+@@ -27,6 +28,7 @@ pub mod giant;
+ pub mod mega_jungle;
+ pub mod poplar;
+ pub mod straight;
++pub mod thick_pale_oak;
+ pub mod upwards_branching;
+
+ pub struct TrunkPlacer {
+@@ -132,6 +134,7 @@ pub enum TrunkType {
+     UpwardsBranching(UpwardsBranchingTrunkPlacer),
+     Cherry(CherryTrunkPlacer),
+     Poplar(PoplarTrunkPlacer),
++    ThickPaleOak(ThickPaleOakTrunkPlacer),
+ }
+
+ impl TrunkType {
+@@ -189,6 +192,16 @@ impl TrunkType {
+                 below_trunk_provider,
+                 trunk_state,
+             ),
++            Self::ThickPaleOak(_) => ThickPaleOakTrunkPlacer::generate(
++                block_registry,
++                placer,
++                height,
++                start_pos,
++                chunk,
++                random,
++                below_trunk_provider,
++                trunk_state,
++            ),
+             Self::DarkOak(_) => DarkOakTrunkPlacer::generate(
+                 block_registry,
+                 placer,
+diff --git a/after/crates/pumpkin-world/src/generation/feature/features/tree/trunk/thick_pale_oak.rs b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/thick_pale_oak.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-world/src/generation/feature/features/tree/trunk/thick_pale_oak.rs
+@@ -0,0 +1,137 @@
++use crate::generation::feature::features::tree::TreeStateProvider;
++use pumpkin_data::BlockDirection;
++use pumpkin_util::{
++    math::position::BlockPos,
++    random::{RandomGenerator, RandomImpl},
++};
++
++use crate::generation::proto_chunk::GenerationCache;
++use crate::{
++    generation::{
++        block_state_provider::BlockStateProvider,
++        feature::features::tree::{TreeFeature, TreeNode, trunk::TrunkPlacer},
++    },
++    world::WorldPortalExt,
++};
++
++/// Repurposed Structures 7.8.4's `ThickPaleOakTrunkPlacer`: the dark oak trunk, with a branch
++/// under every ring column.
++pub struct ThickPaleOakTrunkPlacer;
++
++impl ThickPaleOakTrunkPlacer {
++    #[expect(clippy::too_many_arguments)]
++    pub fn generate<T: GenerationCache>(
++        block_registry: &dyn WorldPortalExt,
++        _placer: &TrunkPlacer,
++        height: u32,
++        start_pos: BlockPos,
++        chunk: &mut T,
++        random: &mut RandomGenerator,
++        below_trunk_provider: &BlockStateProvider,
++        trunk_block: &TreeStateProvider<'_>,
++    ) -> (Vec<TreeNode>, Vec<BlockPos>) {
++        let below = start_pos.down();
++        let mut trunk_poses = Vec::new();
++        if TrunkPlacer::set_dirt(block_registry, chunk, random, &below, below_trunk_provider) {
++            trunk_poses.push(below);
++        }
++        if TrunkPlacer::set_dirt(
++            block_registry,
++            chunk,
++            random,
++            &below.east(),
++            below_trunk_provider,
++        ) {
++            trunk_poses.push(below.east());
++        }
++        if TrunkPlacer::set_dirt(
++            block_registry,
++            chunk,
++            random,
++            &below.south(),
++            below_trunk_provider,
++        ) {
++            trunk_poses.push(below.south());
++        }
++        if TrunkPlacer::set_dirt(
++            block_registry,
++            chunk,
++            random,
++            &below.south().east(),
++            below_trunk_provider,
++        ) {
++            trunk_poses.push(below.south().east());
++        }
++
++        let lean_direction = BlockDirection::random_horizontal(random);
++        let lean_height = height as i32 - random.next_bounded_i32(4);
++        let mut lean_steps = 2 - random.next_bounded_i32(3);
++
++        let mut tx = start_pos.0.x;
++        let mut tz = start_pos.0.z;
++        let ey = start_pos.0.y + height as i32 - 1;
++        for dy in 0..height as i32 {
++            if dy >= lean_height && lean_steps > 0 {
++                let offset = lean_direction.to_offset();
++                tx += offset.x;
++                tz += offset.z;
++                lean_steps -= 1;
++            }
++
++            let yy = start_pos.0.y + dy;
++            let pos = BlockPos::new(tx, yy, tz);
++
++            // Check if air or leaves at the main 2x2 position
++            let state = GenerationCache::get_block_state(chunk, &pos.0);
++            if TreeFeature::is_air_or_leaves(state.to_state(), state.to_block_id()) {
++                if TrunkPlacer::try_place(chunk, random, &pos, trunk_block) {
++                    trunk_poses.push(pos);
++                }
++                if TrunkPlacer::try_place(chunk, random, &pos.east(), trunk_block) {
++                    trunk_poses.push(pos.east());
++                }
++                if TrunkPlacer::try_place(chunk, random, &pos.south(), trunk_block) {
++                    trunk_poses.push(pos.south());
++                }
++                if TrunkPlacer::try_place(chunk, random, &pos.east().south(), trunk_block) {
++                    trunk_poses.push(pos.east().south());
++                }
++            }
++        }
++
++        let mut nodes = Vec::new();
++        nodes.push(TreeNode {
++            center: BlockPos::new(tx, ey, tz),
++            foliage_radius: 0,
++            giant_trunk: true,
++        });
++        // Its branches: every ring column, three or four long on the sides and up to two at
++        // the corners, each with its foliage, from the start column.
++        for ox in -1..=2 {
++            for oz in -1..=2 {
++                if (0..=1).contains(&ox) && (0..=1).contains(&oz) {
++                    continue;
++                }
++                let corner = (ox == -1 || ox == 2) && (oz == -1 || oz == 2);
++                let length = if corner {
++                    random.next_bounded_i32(3)
++                } else {
++                    random.next_bounded_i32(2) + 3
++                };
++                for branch_y in 0..length {
++                    let pos = BlockPos::new(start_pos.0.x + ox, ey - branch_y - 1, start_pos.0.z + oz);
++                    if TrunkPlacer::try_place(chunk, random, &pos, trunk_block) {
++                        trunk_poses.push(pos);
++                    }
++                }
++                nodes.push(TreeNode {
++                    center: BlockPos::new(start_pos.0.x + ox, ey, start_pos.0.z + oz),
++                    foliage_radius: 0,
++                    giant_trunk: false,
++                });
++            }
++        }
++
++        (nodes, trunk_poses)
++    }
++}
 diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/crates/pumpkin-world/src/generation/feature/placed_features.rs
 --- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
 +++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs

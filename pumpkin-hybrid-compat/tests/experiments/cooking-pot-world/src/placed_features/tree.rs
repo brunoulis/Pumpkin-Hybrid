@@ -177,6 +177,9 @@ pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Resu
         TrunkDefinition::Giant(_) => TrunkType::Giant(GiantTrunkPlacer),
         TrunkDefinition::Fancy(_) => TrunkType::Fancy(FancyTrunkPlacer),
         TrunkDefinition::DarkOak(_) => TrunkType::DarkOak(DarkOakTrunkPlacer),
+        TrunkDefinition::ThickPaleOak(_) => TrunkType::ThickPaleOak(
+            pumpkin_world::generation::feature::features::tree::trunk::thick_pale_oak::ThickPaleOakTrunkPlacer,
+        ),
         TrunkDefinition::Poplar {
             trunk_height_above_branches,
             branch_amount,

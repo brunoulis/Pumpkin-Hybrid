@@ -38,6 +38,7 @@ mod mining_portals;
 mod modified_biome_source;
 mod ore_growth;
 mod repurposed;
+mod repurposed_decor;
 mod repurposed_features;
 mod repurposed_mansion;
 mod repurposed_monument;
@@ -666,13 +667,21 @@ async fn run() -> Result<()> {
     let mut noise = pumpkin_hybrid_compat::worldgen::NoiseRegistry::default();
     for jar in &terrain_jars {
         let worldgen = pumpkin_hybrid_compat::worldgen::fabric_worldgen(jar)
-            .or_else(
-                |error| match pumpkin_hybrid_compat::aot::verify_code_mod(jar) {
+            .or_else(|error| {
+                // A host runtime's code is the host's, as Repurposed Structures': only its data.
+                let hosted = std::fs::File::open(jar)
+                    .ok()
+                    .and_then(|file| pumpkin_hybrid_compat::checksum::digest(file).ok())
+                    .is_some_and(|hash| pumpkin_hybrid_compat::worldgen::host_runtime(&hash).is_some());
+                if hosted {
+                    return pumpkin_hybrid_compat::worldgen::fabric_code_mod_data(jar);
+                }
+                match pumpkin_hybrid_compat::aot::verify_code_mod(jar) {
                     // The data of a code mod, whose code runs compiled.
                     Ok(true) => pumpkin_hybrid_compat::worldgen::fabric_code_mod_data(jar),
                     _ => Err(error),
-                },
-            )
+                }
+            })
             .map_err(|error| format!("{}: {error}", jar.display()))?
             .ok_or_else(|| format!("{}: el JAR no declara generación admitida", jar.display()))?;
         time_resources.add(

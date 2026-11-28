@@ -35,6 +35,9 @@ pub enum TrunkDefinition {
         alias = "dark_oak_trunk_placer"
     )]
     DarkOak(TrunkHeight),
+    /// Repurposed Structures' trunk, which the engine places as its own.
+    #[serde(rename = "repurposed_structures:thick_pale_oak_trunk_placer")]
+    ThickPaleOak(TrunkHeight),
     #[serde(
         rename = "minecraft:poplar_trunk_placer",
         alias = "poplar_trunk_placer"
@@ -100,7 +103,8 @@ impl TrunkDefinition {
             | Self::Giant(heights)
             | Self::Forking(heights)
             | Self::Fancy(heights)
-            | Self::DarkOak(heights) => *heights,
+            | Self::DarkOak(heights)
+            | Self::ThickPaleOak(heights) => *heights,
             Self::Bending {
                 base_height,
                 height_rand_a,

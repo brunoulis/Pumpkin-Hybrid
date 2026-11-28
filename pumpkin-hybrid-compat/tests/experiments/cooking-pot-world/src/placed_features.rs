@@ -866,7 +866,32 @@ impl Compiler<'_> {
     ) -> Result<ConfiguredFeature> {
         Ok(match definition {
             FeatureDefinition::ChorusPlant {} => ConfiguredFeature::ChorusPlant(ChorusPlantFeature),
-            FeatureDefinition::Repurposed { rs } => super::repurposed_features::feature(rs.clone())?,
+            FeatureDefinition::Repurposed { rs } => {
+                use pumpkin_hybrid_compat::worldgen::repurposed_features::RepurposedFeature;
+                match rs {
+                    RepurposedFeature::UnderwaterBlockPile { state_provider: provider } => {
+                        let provider: StateProvider = serde_json::from_value(provider.clone())
+                            .map_err(|error| format!("underwater_block_pile: {error}"))?;
+                        super::repurposed_features::extra(super::repurposed_decor::Extra::UnderwaterBlockPile(
+                            state_provider(&provider, &mut sources.hash)?,
+                        ))?
+                    }
+                    RepurposedFeature::OceanTemperatureRandomSelector { warm_features, cold_features } => {
+                        let mut set = |value: &serde_json::Value| -> Result<Vec<PlacedFeatureWrapper>> {
+                            let entries: Vec<PlacedSource> = match value {
+                                serde_json::Value::Array(_) => serde_json::from_value(value.clone()),
+                                _ => serde_json::from_value(value.clone()).map(|one| vec![one]),
+                            }
+                            .map_err(|error| format!("ocean_temperature_random_selector: {error}"))?;
+                            entries.iter().map(|entry| self.placed_source(entry, sources, depth + 1)).collect()
+                        };
+                        let warm = set(warm_features)?;
+                        let cold = set(cold_features)?;
+                        super::repurposed_features::extra(super::repurposed_decor::Extra::OceanTemperature { warm, cold })?
+                    }
+                    _ => super::repurposed_features::feature(rs.clone())?,
+                }
+            }
             FeatureDefinition::Disk {
                 state_provider: provider,
                 target,

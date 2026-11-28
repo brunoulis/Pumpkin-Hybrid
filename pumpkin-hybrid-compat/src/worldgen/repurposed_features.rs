@@ -64,6 +64,26 @@ pub struct WeightedId {
     pub weight: i32,
 }
 
+/// `Skeletons` and `SkeletonHorseman`'s fields.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Skeleton {
+    pub held_item: Option<String>,
+    pub helmet: Option<String>,
+    pub chestplate: Option<String>,
+    pub leggings: Option<String>,
+    pub boots: Option<String>,
+    pub speed_modifier: f32,
+    pub health: i32,
+}
+
+/// The block sets of the configurable corals.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Corals {
+    pub main_blocks: BlockList,
+    pub wall_blocks: BlockList,
+    pub floor_blocks: BlockList,
+}
+
 fn empty_list() -> String {
     "minecraft:empty".to_owned()
 }
@@ -153,6 +173,35 @@ pub enum RepurposedFeature {
         nbt_entries: Vec<WeightedId>,
         processors: Option<String>,
     },
+    #[serde(rename = "repurposed_structures:skeleton")]
+    Skeleton(Skeleton),
+    #[serde(rename = "repurposed_structures:skeleton_horseman")]
+    SkeletonHorseman(Skeleton),
+    #[serde(rename = "repurposed_structures:wither_skeleton_with_bow")]
+    WitherSkeletonWithBow {},
+    #[serde(rename = "repurposed_structures:shulker_mob")]
+    ShulkerMob {},
+    #[serde(rename = "repurposed_structures:drowned_with_armor")]
+    DrownedWithArmor {},
+    #[serde(rename = "repurposed_structures:post_process_connecting_blocks")]
+    PostProcessConnectingBlocks {},
+    #[serde(rename = "repurposed_structures:structure_breakage")]
+    Breakage { chance: f32 },
+    #[serde(rename = "repurposed_structures:configurable_coral_tree")]
+    CoralTree(Corals),
+    #[serde(rename = "repurposed_structures:configurable_coral_mushroom")]
+    CoralMushroom(Corals),
+    #[serde(rename = "repurposed_structures:configurable_coral_claw")]
+    CoralClaw(Corals),
+    /// Its `state_provider`, which the feature builder reads as a vanilla provider.
+    #[serde(rename = "repurposed_structures:underwater_block_pile")]
+    UnderwaterBlockPile { state_provider: serde_json::Value },
+    /// Its two `HolderSet<PlacedFeature>`, which the feature builder reads.
+    #[serde(rename = "repurposed_structures:ocean_temperature_random_selector")]
+    OceanTemperatureRandomSelector {
+        warm_features: serde_json::Value,
+        cold_features: serde_json::Value,
+    },
     #[serde(rename = "repurposed_structures:nbt_dungeon")]
     NbtDungeon {
         #[serde(default)]
@@ -174,6 +223,14 @@ pub enum RepurposedFeature {
         dungeon_nbt_entries: Vec<WeightedId>,
         chance_of_spawning_loot_block_at_spot: Option<f32>,
     },
+}
+
+/// `HolderSet<Block>`: a tag or a list of blocks.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum BlockList {
+    One(String),
+    Many(Vec<String>),
 }
 
 #[derive(Clone, Deserialize)]
@@ -224,6 +281,20 @@ impl RepurposedFeature {
             Self::PowderSnow { range: r } => range(*r),
             Self::MineshaftSupports { .. } | Self::MineshaftMinecarts { .. } => true,
             Self::NbtFeature { .. } | Self::NbtDungeon { .. } => true,
+            Self::Skeleton(skeleton) | Self::SkeletonHorseman(skeleton) => skeleton.speed_modifier >= 0.0 && skeleton.health >= 0,
+            Self::Breakage { chance } => (0.0..=1.0).contains(chance),
+            Self::WitherSkeletonWithBow {}
+            | Self::ShulkerMob {}
+            | Self::DrownedWithArmor {}
+            | Self::PostProcessConnectingBlocks {}
+            | Self::CoralTree(_)
+            | Self::CoralMushroom(_)
+            | Self::CoralClaw(_)
+            | Self::UnderwaterBlockPile { .. } => true,
+            Self::OceanTemperatureRandomSelector { warm_features, cold_features } => {
+                let set = |value: &serde_json::Value| !value.is_null() && value.as_array().is_none_or(|list| !list.is_empty());
+                set(warm_features) && set(cold_features)
+            }
         };
         if !valid {
             return Err("repurposed_structures: un campo de la feature fuera del rango de su códec".into());
@@ -322,6 +393,16 @@ impl RepurposedFeature {
                 }
             }
             Self::MineshaftMinecarts { minecart_nbt_file, .. } => visit("structure_template", minecart_nbt_file),
+            Self::OceanTemperatureRandomSelector { warm_features, cold_features } => {
+                for set in [warm_features, cold_features] {
+                    let names = set.as_array().map_or_else(|| vec![set], |list| list.iter().collect());
+                    for name in names.into_iter().filter_map(serde_json::Value::as_str) {
+                        if !name.starts_with('#') {
+                            visit("placed_feature", name);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }

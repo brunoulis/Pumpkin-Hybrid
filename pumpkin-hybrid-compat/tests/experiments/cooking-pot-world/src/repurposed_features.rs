@@ -48,6 +48,8 @@ enum Feature {
     Decorator(Decorator),
     Support(Box<Support>),
     Minecart { template: String, water: bool },
+    /// Its mobs, corals, piles, selector, connected blocks and breakage.
+    Extra(Box<super::repurposed_decor::Extra>),
 }
 
 struct Support {
@@ -104,9 +106,61 @@ fn entries(list: Vec<WeightedId>) -> Vec<(String, i32)> {
     list.into_iter().map(|entry| (entry.identifier, entry.weight)).collect()
 }
 
+/// One of the features the feature builder reads the parts of, as the engine's custom one.
+pub(super) fn extra(extra: super::repurposed_decor::Extra) -> Result<ConfiguredFeature> {
+    ensure_installed()?;
+    Ok(ConfiguredFeature::Custom(CustomFeature(Arc::new(Feature::Extra(Box::new(extra))))))
+}
+
+fn skeleton(skeleton: pumpkin_hybrid_compat::worldgen::repurposed_features::Skeleton) -> super::repurposed_decor::Skeleton {
+    super::repurposed_decor::Skeleton {
+        held: skeleton.held_item.map(|item| resource(&item)),
+        armor: [skeleton.helmet, skeleton.chestplate, skeleton.leggings, skeleton.boots].map(|item| item.map(|item| resource(&item))),
+        speed: skeleton.speed_modifier,
+        health: skeleton.health,
+    }
+}
+
+fn resource(id: &str) -> String {
+    if id.contains(':') { id.to_owned() } else { format!("minecraft:{id}") }
+}
+
+fn corals(
+    shape: super::repurposed_decor::CoralShape,
+    corals: &pumpkin_hybrid_compat::worldgen::repurposed_features::Corals,
+) -> super::repurposed_decor::Extra {
+    use pumpkin_hybrid_compat::worldgen::repurposed_features::BlockList;
+    let list = |set: &BlockList| match set {
+        BlockList::One(name) => super::repurposed_decor::block_list(std::slice::from_ref(name)),
+        BlockList::Many(names) => super::repurposed_decor::block_list(names),
+    };
+    super::repurposed_decor::Extra::Coral(
+        shape,
+        super::repurposed_decor::Corals {
+            main: list(&corals.main_blocks),
+            wall: list(&corals.wall_blocks),
+            floor: list(&corals.floor_blocks),
+        },
+    )
+}
+
 /// The feature as the engine's custom one.
 pub(super) fn feature(rs: RepurposedFeature) -> Result<ConfiguredFeature> {
+    use super::repurposed_decor::{CoralShape, Extra};
     let compiled = match rs {
+        RepurposedFeature::Skeleton(definition) => Feature::Extra(Box::new(Extra::Skeleton(skeleton(definition)))),
+        RepurposedFeature::SkeletonHorseman(definition) => Feature::Extra(Box::new(Extra::SkeletonHorseman(skeleton(definition)))),
+        RepurposedFeature::WitherSkeletonWithBow {} => Feature::Extra(Box::new(Extra::WitherSkeletonWithBow)),
+        RepurposedFeature::ShulkerMob {} => Feature::Extra(Box::new(Extra::ShulkerMob)),
+        RepurposedFeature::DrownedWithArmor {} => Feature::Extra(Box::new(Extra::DrownedWithArmor)),
+        RepurposedFeature::PostProcessConnectingBlocks {} => Feature::Extra(Box::new(Extra::PostProcessConnectingBlocks)),
+        RepurposedFeature::Breakage { chance } => Feature::Extra(Box::new(Extra::Breakage(chance))),
+        RepurposedFeature::CoralTree(set) => Feature::Extra(Box::new(corals(CoralShape::Tree, &set))),
+        RepurposedFeature::CoralMushroom(set) => Feature::Extra(Box::new(corals(CoralShape::Mushroom, &set))),
+        RepurposedFeature::CoralClaw(set) => Feature::Extra(Box::new(corals(CoralShape::Claw, &set))),
+        RepurposedFeature::UnderwaterBlockPile { .. } | RepurposedFeature::OceanTemperatureRandomSelector { .. } => {
+            return Err("repurposed_structures: rasgo que lee el constructor de rasgos".into());
+        }
         RepurposedFeature::Vines { attempts, length, xz_range, height_range } => {
             Feature::Decorator(Decorator::Vines { attempts, length, xz_range, height_range })
         }
@@ -257,7 +311,7 @@ impl Placement {
     }
 }
 
-fn state(view: &dyn FeatureView, pos: Vector3<i32>) -> &'static BlockState {
+pub(super) fn state(view: &dyn FeatureView, pos: Vector3<i32>) -> &'static BlockState {
     BlockState::from_id(view.block_state(&pos))
 }
 
@@ -268,7 +322,7 @@ pub(super) fn has_fluid(state: &BlockState) -> bool {
             .contains(&block.id)
 }
 
-fn is_water(state: &BlockState) -> bool {
+pub(super) fn is_water(state: &BlockState) -> bool {
     let block = block_of(state).id;
     block == Block::WATER.id
         || state.is_waterlogged()
@@ -485,6 +539,7 @@ impl Feature {
             }
             Self::Support(support) => support.place(world, random, origin.0),
             Self::Minecart { template, water } => minecart(world, random, origin.0, template, *water),
+            Self::Extra(extra) => extra.place(world, random, origin),
         }
     }
 }
@@ -740,7 +795,7 @@ fn sees_sky_from_below_water(world: &dyn FeatureWorld, pos: Vector3<i32>) -> boo
 /// `StructurePostProcessConnectiveBlocks.placeConnectBlock` for a fence: its default state
 /// joined to its sides as `updateShape` does, never across the chunk, with its water kept.
 // shortcut: a wall is placed as it comes; RS's supports only use fences.
-fn connect_block(world: &mut dyn FeatureWorld, pos: Vector3<i32>, chunk: (i32, i32), incoming: &'static BlockState) {
+pub(super) fn connect_block(world: &mut dyn FeatureWorld, pos: Vector3<i32>, chunk: (i32, i32), incoming: &'static BlockState) {
     let block = block_of(incoming);
     if !tagged(incoming, "minecraft:fences") {
         world.set_block_state(&pos, incoming);
