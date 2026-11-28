@@ -5,7 +5,7 @@ positions, as `locate` gives them), RADIUS (chunks around each start), and for `
 VANILLA (suffix of a Fabric run without the mod) and REPORT (vanilla's blocks.json from
 `net.minecraft.data.Main --reports`, for the default properties Fabric leaves out). Force-loads
 the squares, saves, and reads every block state; trees and plants, which Pumpkin decorates in
-parallel, stay out. Pumpkin starts twice (cold, then warm from an empty world). `changed` counts
+parallel, stay out, and random ticks are off. Pumpkin starts twice (cold, then warm from an empty world). `changed` counts
 the blocks the mod changes in Fabric and how many Pumpkin has the same.
 formations.py strip <in.jar> <out.jar> writes a content pack with no processors and no code.
 """
@@ -143,6 +143,8 @@ if mode == "fabric":
     instance(runtime / "filament-entity.8GniT5/fabric-1yy1pvzc/server", folder, mods)
     props = folder / "server.properties"
     text = re.sub(r"(?m)^level-type=.*$", r"level-type=minecraft\\:normal", props.read_text())
+    # Flushing many chunks trips the watchdog.
+    text = re.sub(r"(?m)^max-tick-time=.*$", "max-tick-time=-1", text)
     props.write_text(text.replace("generate-structures=false", "generate-structures=true"))
     command = fabric_command(runtime / "java25/bin/java")
 else:
@@ -159,6 +161,9 @@ for phase in (["cold", "warm"] if mode == "pumpkin" else ["cold"]):
                 server_ready(server, log)
             else:
                 wait_for(server, log, lambda r: "FABRIC_EXPERIMENT_READY" in r, 300)
+            # No random ticks: crops, farmland and saplings stay as generation left them.
+            send(server, "gamerule random_tick_speed 0")
+            time.sleep(1)
             for x, z in chunks:
                 response(server, log, f"forceload add {x * 16} {z * 16}", r"(Marked|Added|already)", 60)
             for x, z in chunks:

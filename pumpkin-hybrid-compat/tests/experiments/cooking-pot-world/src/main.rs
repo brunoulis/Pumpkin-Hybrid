@@ -27,6 +27,7 @@ mod filament_items;
 mod filament_pack_delivery;
 mod filament_projection;
 mod formations;
+mod formations_processors;
 mod generator;
 mod jigsaw;
 mod jigsaw_structures;
@@ -1002,6 +1003,7 @@ async fn run() -> Result<()> {
             }
         }
     }
+    formations_processors::install_from_mods()?;
     let processor_lists = jigsaw::processors(processor_jars)?;
     let template_pools = jigsaw::pools(pool_jars, &structure_templates, &processor_lists)?;
     let placed_features = placed_features::install(feature_overrides, &structure_templates)?;

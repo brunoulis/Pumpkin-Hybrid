@@ -84,6 +84,80 @@ pub enum FabricProcessor {
     },
     #[serde(rename = "minecraft:nop", alias = "nop")]
     Nop {},
+    /// Formations' processors, which run before vanilla's over the whole template.
+    #[serde(rename = "formations:biome_replacements")]
+    FormationsBiomeReplacements {},
+    #[serde(rename = "formations:block_age")]
+    FormationsBlockAge {
+        #[serde(default = "formations_mossy")]
+        mossy_chance: f32,
+        #[serde(default = "formations_degradation")]
+        degradation_chance: f32,
+        #[serde(default = "formations_disintegration")]
+        disintegration_chance: f32,
+    },
+    #[serde(rename = "formations:random_bed_color")]
+    FormationsBedColor {},
+    #[serde(rename = "formations:random_plant_growth")]
+    FormationsPlantGrowth {
+        #[serde(default, rename = "minGrowth")]
+        min_growth: f32,
+        #[serde(default = "one_float", rename = "maxGrowth")]
+        max_growth: f32,
+    },
+    #[serde(rename = "formations:fill_chiseled_bookshelves")]
+    FormationsBookshelves {
+        #[serde(default = "formations_book_chance", rename = "slotFillChance")]
+        slot_fill_chance: f32,
+        levels: Option<i32>,
+        min_levels: Option<i32>,
+        max_levels: Option<i32>,
+        #[serde(default = "yes")]
+        allow_curses: bool,
+    },
+    #[serde(rename = "formations:fill_brewing_stands")]
+    FormationsBrewingStands {
+        #[serde(default = "formations_potion_chance", rename = "slotFillChance")]
+        slot_fill_chance: f32,
+        /// Read by the codec, unused by the processor.
+        #[serde(default = "formations_blaze_powder", rename = "maxBlazePowder")]
+        max_blaze_powder: i32,
+    },
+    #[serde(rename = "formations:respawn_anchor_charges")]
+    FormationsRespawnAnchors {
+        #[serde(default, rename = "minCharges")]
+        min_charges: i32,
+        #[serde(default = "formations_charges", rename = "maxCharges")]
+        max_charges: i32,
+    },
+}
+
+const fn formations_mossy() -> f32 {
+    0.3
+}
+const fn formations_degradation() -> f32 {
+    0.15
+}
+const fn formations_disintegration() -> f32 {
+    0.05
+}
+const fn one_float() -> f32 {
+    1.0
+}
+const fn formations_book_chance() -> f32 {
+    0.4
+}
+const fn formations_potion_chance() -> f32 {
+    0.5
+}
+const fn formations_blaze_powder() -> i32 {
+    16
+}
+const fn formations_charges() -> i32 {
+    4
+}
+const fn yes() -> bool {
+    true
 }
 
 /// A block `HolderSet`: a `#tag`, one block or a list of blocks.
@@ -221,7 +295,63 @@ impl FabricProcessor {
             *tag = format!("#{id}");
             Ok(())
         };
+        let chance = |value: f32| (0.0..=1.0).contains(&value);
         match self {
+            Self::FormationsBiomeReplacements {} | Self::FormationsBedColor {} => return Ok(()),
+            Self::FormationsBlockAge {
+                mossy_chance,
+                degradation_chance,
+                disintegration_chance,
+            } => {
+                return [*mossy_chance, *degradation_chance, *disintegration_chance]
+                    .into_iter()
+                    .all(chance)
+                    .then_some(())
+                    .ok_or_else(|| "formations:block_age: probabilidad fuera de 0..=1".into());
+            }
+            Self::FormationsPlantGrowth {
+                min_growth,
+                max_growth,
+            } => {
+                return (chance(*min_growth) && chance(*max_growth))
+                    .then_some(())
+                    .ok_or_else(|| "formations:random_plant_growth: fuera de 0..=1".into());
+            }
+            Self::FormationsBookshelves {
+                slot_fill_chance,
+                levels,
+                min_levels,
+                max_levels,
+                ..
+            } => {
+                let range = |value: &Option<i32>| value.is_none_or(|v| (1..=1000).contains(&v));
+                return (chance(*slot_fill_chance)
+                    && range(levels)
+                    && range(min_levels)
+                    && range(max_levels))
+                .then_some(())
+                .ok_or_else(|| "formations:fill_chiseled_bookshelves: fuera del codec".into());
+            }
+            Self::FormationsBrewingStands {
+                slot_fill_chance,
+                max_blaze_powder,
+            } => {
+                return (chance(*slot_fill_chance) && (0..=64).contains(max_blaze_powder))
+                    .then_some(())
+                    .ok_or_else(|| "formations:fill_brewing_stands: fuera del codec".into());
+            }
+            Self::FormationsRespawnAnchors {
+                min_charges,
+                max_charges,
+            } => {
+                // As the codec's `validate`: maxCharges - minCharges may still be 0, which
+                // makes the processor's `nextInt(0)` throw; Formations then keeps the anchor.
+                return ((0..=4).contains(min_charges)
+                    && (0..=4).contains(max_charges)
+                    && min_charges <= max_charges)
+                    .then_some(())
+                    .ok_or_else(|| "formations:respawn_anchor_charges: fuera del codec".into());
+            }
             Self::Rule { rules, .. } => {
                 for rule in rules {
                     rule.input_predicate.validate()?;

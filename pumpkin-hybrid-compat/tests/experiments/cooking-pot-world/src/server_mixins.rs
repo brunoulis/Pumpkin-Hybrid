@@ -1087,6 +1087,11 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("FabricLoader", "getInstance") => {
             constant(Object::Loader, |known| matches!(known, Object::Loader))
         }
+        ("FabricLoader", "isModLoaded") => {
+            i64::from(loaded_mods().contains(read_string(arguments[0])?.as_str()))
+        }
+        // A server the profile starts is never Fabric's development environment.
+        ("FabricLoader", "isDevelopmentEnvironment") => 0,
         ("FabricLoader", "getConfigDir") => {
             let folder = std::env::current_dir().ok()?.join("config");
             std::fs::create_dir_all(&folder).ok()?;
@@ -2006,5 +2011,16 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             add(Object::Future)
         }
         _ => return None,
+    })
+}
+
+/// The mod ids Fabric Loader would load for `mods/`.
+fn loaded_mods() -> &'static std::collections::BTreeSet<String> {
+    static MODS: std::sync::OnceLock<std::collections::BTreeSet<String>> =
+        std::sync::OnceLock::new();
+    MODS.get_or_init(|| {
+        std::env::current_dir()
+            .map(|dir| pumpkin_hybrid_compat::jar_reader::fabric_mod_ids(&dir.join("mods")))
+            .unwrap_or_default()
     })
 }

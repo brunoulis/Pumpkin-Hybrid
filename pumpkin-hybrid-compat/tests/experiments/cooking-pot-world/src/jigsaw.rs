@@ -1,3 +1,4 @@
+use super::formations_processors::Processor as Formations;
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
@@ -54,6 +55,10 @@ fn compile_processors(definition: FabricProcessorList) -> Result<Arc<[StructureP
         .into_iter()
         .map(compile_processor)
         .collect::<Result<Arc<[_]>>>()
+}
+
+fn formations(processor: Formations) -> Result<StructureProcessor> {
+    Ok(StructureProcessor::Custom(processor.custom()?))
 }
 
 fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
@@ -181,6 +186,57 @@ fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
             delegate: Box::new(compile_processor(*delegate)?),
         }),
         FabricProcessor::Nop {} => Ok(StructureProcessor::Nop),
+        FabricProcessor::FormationsBiomeReplacements {} => {
+            formations(Formations::BiomeReplacements)
+        }
+        FabricProcessor::FormationsBlockAge {
+            mossy_chance,
+            degradation_chance,
+            disintegration_chance,
+        } => formations(Formations::BlockAge {
+            mossiness: mossy_chance,
+            degradation: degradation_chance,
+            disintegration: disintegration_chance,
+        }),
+        FabricProcessor::FormationsBedColor {} => formations(Formations::BedColor),
+        FabricProcessor::FormationsPlantGrowth {
+            min_growth,
+            max_growth,
+        } => formations(Formations::PlantGrowth {
+            min: min_growth,
+            max: max_growth,
+        }),
+        FabricProcessor::FormationsBookshelves {
+            slot_fill_chance,
+            levels,
+            min_levels,
+            max_levels,
+            allow_curses,
+        } => {
+            // As the codec: both bounds, or `levels` (10 by default) for both.
+            let (min_levels, max_levels) = match (min_levels, max_levels) {
+                (Some(min), Some(max)) => (min, max),
+                _ => (levels.unwrap_or(10), levels.unwrap_or(10)),
+            };
+            formations(Formations::Bookshelves {
+                chance: slot_fill_chance,
+                min_levels,
+                max_levels,
+                allow_curses,
+            })
+        }
+        FabricProcessor::FormationsBrewingStands {
+            slot_fill_chance, ..
+        } => formations(Formations::BrewingStands {
+            chance: slot_fill_chance,
+        }),
+        FabricProcessor::FormationsRespawnAnchors {
+            min_charges,
+            max_charges,
+        } => formations(Formations::RespawnAnchors {
+            min: min_charges,
+            max: max_charges,
+        }),
     }
 }
 

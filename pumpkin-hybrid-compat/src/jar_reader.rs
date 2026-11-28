@@ -179,3 +179,53 @@ mod tests {
         assert_eq!(&bytes, b"01");
     }
 }
+
+/// The mod ids Fabric Loader loads from `folder`: each JAR's `id` and `provides`, those of its
+/// nested JARs, and the loader's built-in mods.
+pub fn fabric_mod_ids(folder: &std::path::Path) -> std::collections::BTreeSet<String> {
+    fn collect(bytes: &[u8], ids: &mut std::collections::BTreeSet<String>) {
+        let Ok(mut jar) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+            return;
+        };
+        let mut metadata = String::new();
+        let Ok(value) = jar
+            .by_name("fabric.mod.json")
+            .map_err(drop)
+            .and_then(|mut entry| entry.read_to_string(&mut metadata).map_err(drop))
+            .and_then(|_| serde_json::from_str::<serde_json::Value>(&metadata).map_err(drop))
+        else {
+            return;
+        };
+        ids.extend(value["id"].as_str().map(str::to_owned));
+        ids.extend(
+            value["provides"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned)),
+        );
+        for nested in value["jars"].as_array().into_iter().flatten() {
+            let mut inner = Vec::new();
+            if let Some(file) = nested["file"].as_str()
+                && let Ok(mut entry) = jar.by_name(file)
+                && entry.read_to_end(&mut inner).is_ok()
+            {
+                collect(&inner, ids);
+            }
+        }
+    }
+    let mut ids: std::collections::BTreeSet<String> = ["minecraft", "java", "fabricloader"]
+        .map(str::to_owned)
+        .into();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|extension| extension == "jar")
+            && let Ok(bytes) = std::fs::read(entry.path())
+        {
+            collect(&bytes, &mut ids);
+        }
+    }
+    ids
+}

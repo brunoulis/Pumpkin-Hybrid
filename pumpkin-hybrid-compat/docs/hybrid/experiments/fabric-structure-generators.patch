@@ -1,7 +1,108 @@
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -315,6 +315,39 @@ pub(crate) fn enchant_with_levels_on(
+     result
+ }
+
++/// Vanilla `EnchantmentHelper.enchantItem` on a caller's random of any kind, as a mod's
++/// processor draws it (Formations' chiseled bookshelves): `item` enchanted with `cost` levels.
++pub fn enchant_item(
++    rng: &mut RandomGenerator,
++    item: &'static Item,
++    cost: i32,
++    options: Option<&LootEnchantmentOptions>,
++) -> ItemStack {
++    let params = LootContextParameters::default();
++    let mut generator = Generator {
++        params: &params,
++        rng: std::mem::replace(rng, RandomGenerator::Xoroshiro(Xoroshiro::from_seed(0))),
++        visited: HashSet::new(),
++        has_silk_touch: false,
++        has_shears: false,
++        additional_trade_cost: None,
++    };
++    let mut stack = Stack {
++        item,
++        count: 1,
++        patch: Vec::new(),
++    };
++    generator.enchant_with_levels(
++        &mut stack,
++        LootNumberProvider::Constant(f64::from(cost)),
++        options,
++    );
++    *rng = generator.rng;
++    let mut result = ItemStack::new(1, stack.item);
++    result.patch = stack.patch;
++    result
++}
++
+ pub(super) fn generate(
+     table: Table<'_>,
+     seed: i64,
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -17,6 +17,7 @@ use pumpkin_util::random::{
+ };
+
+ mod generation;
++pub use generation::enchant_item;
+ pub(crate) use generation::{apply_trade_functions, enchant_with_levels_on, enchantment_tag};
+ mod item_modifier;
+ mod predicates;
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -1651,12 +1651,42 @@ impl ProtoChunk {
+             let decorator_seed = get_decorator_seed(population_seed, index as u64, step as u64);
+             let mut random = RandomGenerator::Worldgen(WorldgenRandom::from_seed(decorator_seed));
+
++            // A host generator's processors may read the start's reference biome.
++            let references: Vec<_> = tasks
++                .iter()
++                .map(|task| {
++                    if !crate::generation::structure::has_custom_generator(structure_key) {
++                        return None;
++                    }
++                    let collector = task.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++                    let start = collector.pieces.first()?.get_structure_piece().bounding_box;
++                    let pos = Vector3::new(
++                        start.min.x + (start.max.x - start.min.x + 1) / 2,
++                        start.min.y,
++                        start.min.z + (start.max.z - start.min.z + 1) / 2,
++                    );
++                    let biome = cache
++                        .try_get_proto_chunk(pos.x >> 4, pos.z >> 4)
++                        .map(|chunk| {
++                            let bottom = biome_coords::from_block(chunk.bottom_y() as i32);
++                            let top = bottom + (chunk.height() >> 2) as i32 - 1;
++                            chunk.get_biome_id(
++                                biome_coords::from_block(pos.x),
++                                biome_coords::from_block(pos.y).clamp(bottom, top),
++                                biome_coords::from_block(pos.z),
++                            )
++                        });
++                    Some(crate::generation::structure::template::StartReference { pos, biome })
++                })
++                .collect();
+             let chunk = cache.get_center_chunk_mut();
+-            for collector_arc in tasks {
++            for (collector_arc, reference) in tasks.into_iter().zip(references) {
+                 let mut collector = collector_arc
+                     .lock()
+                     .unwrap_or_else(std::sync::PoisonError::into_inner);
++                let previous = crate::generation::structure::template::set_start_reference(reference);
+                 collector.generate_in_chunk(chunk, block_registry, &mut random, world_seed);
++                crate::generation::structure::template::set_start_reference(previous);
+             }
+         }
+     }
 diff --git a/crates/pumpkin-world/src/generation/structure/mod.rs b/crates/pumpkin-world/src/generation/structure/mod.rs
 --- a/crates/pumpkin-world/src/generation/structure/mod.rs
 +++ b/crates/pumpkin-world/src/generation/structure/mod.rs
-@@ -37,6 +37,24 @@ pub mod shiftable_piece;
+@@ -37,6 +37,31 @@ pub mod shiftable_piece;
  pub mod structures;
  pub mod template;
 
@@ -23,10 +124,17 @@ diff --git a/crates/pumpkin-world/src/generation/structure/mod.rs b/crates/pumpk
 +        .map_err(|_| "custom structure generators already installed")
 +}
 +
++/// Whether the host generates this structure.
++#[must_use]
++pub fn has_custom_generator(key: StructureKeys) -> bool {
++    matches!(key, StructureKeys::Dynamic(name)
++        if CUSTOM_GENERATORS.get().is_some_and(|all| all.contains_key(name)))
++}
++
  /// Creates a structure position by dispatching to the appropriate generator.
  /// Does NOT perform biome validation — callers that require it should add
  /// their own check after calling this function.
-@@ -58,6 +76,11 @@ fn generate_structure_position_checked(
+@@ -58,6 +83,11 @@ fn generate_structure_position_checked(
      context: StructureGeneratorContext<'_>,
      is_valid_biome: impl FnOnce(pumpkin_util::math::position::BlockPos) -> bool,
  ) -> Option<StructurePosition> {
@@ -58,7 +166,33 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
  }
 
  pub enum PoolElementKind {
-@@ -525,7 +528,8 @@ impl PoolElement {
+@@ -110,6 +113,25 @@ pub enum ProcessorListRef {
+     Empty,
+ }
+
++/// `SinglePoolElement.getSettings`: a terrain-matching element ends its processors with
++/// `TERRAIN_MATCHING`'s `GravityProcessor(WORLD_SURFACE_WG, -1)`.
++fn with_projection(
++    processors: Arc<[StructureProcessor]>,
++    projection: JigsawProjection,
++) -> Arc<[StructureProcessor]> {
++    if projection != JigsawProjection::TerrainMatching {
++        return processors;
++    }
++    processors
++        .iter()
++        .cloned()
++        .chain([StructureProcessor::Gravity {
++            heightmap: crate::generation::structure::template::processor::HeightmapType::WorldSurfaceWg,
++            offset: -1,
++        }])
++        .collect()
++}
++
+ impl ProcessorListRef {
+     pub(crate) fn resolve(&self) -> Arc<[StructureProcessor]> {
+         match self {
+@@ -525,7 +547,8 @@ impl PoolElement {
 
      #[must_use]
      pub fn get_ground_level_delta(&self) -> i32 {
@@ -68,7 +202,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
      }
 
      #[must_use]
-@@ -598,6 +602,7 @@ impl TemplatePool {
+@@ -598,6 +621,7 @@ impl TemplatePool {
                      weight: e.weight,
                      projection,
                      kind,
@@ -76,6 +210,24 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
                  })
              })
              .collect();
+@@ -897,7 +921,7 @@ impl StructurePieceBase for PoolElementStructurePiece {
+                     origin.y,
+                     origin.z + corner.1.min(0),
+                 );
+-                let processors = processor_list.resolve();
++                let processors = with_projection(processor_list.resolve(), self.element.projection);
+                 crate::generation::structure::template::place_template(
+                     chunk,
+                     &template,
+@@ -957,7 +981,7 @@ pub fn place_pool_element_templates(
+                 origin.y,
+                 origin.z + corner.1.min(0),
+             );
+-            let processors = processor_list.resolve();
++            let processors = with_projection(processor_list.resolve(), piece.element.projection);
+             crate::generation::structure::template::place_template_with_options(
+                 placer,
+                 &template,
 diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
 --- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
 +++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw_placement.rs
@@ -132,3 +284,178 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw_pla
  const fn is_start_too_close_to_world_height_limits(
      min_y: i32,
      max_y: i32,
+diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/crates/pumpkin-world/src/generation/structure/template/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/template/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/mod.rs
+@@ -57,6 +57,70 @@ pub use template_piece::TemplatePiece;
+
+ /// Abstraction over block placement, implemented by both [`ProtoChunk`] (worldgen) and
+ /// [`WorldBlockPlacer`] (live `/place template` command).
++/// A template block for a custom pre-pass: its world position before gravity, its state
++/// before rotation (`None` drops it, as Formations' `BlockInstance.NOTHING`) and its NBT.
++pub struct PrePassBlock {
++    pub pos: Vector3<i32>,
++    pub state: Option<&'static BlockState>,
++    pub nbt: Option<NbtCompound>,
++}
++
++/// The structure start's reference position, vanilla `StructureStart.placeInChunk`'s
++/// `referencePos` (the first piece's box, bottom centre), and the biome generated there.
++#[derive(Clone, Copy, Debug)]
++pub struct StartReference {
++    pub pos: Vector3<i32>,
++    pub biome: Option<u8>,
++}
++
++/// What a pre-pass sees: the custom processors of the placement in order, every block of the
++/// template, the rotation, the start reference and the world's blocks.
++pub struct PrePass<'a> {
++    pub processors: Vec<&'a processor::CustomProcessor>,
++    pub blocks: Vec<PrePassBlock>,
++    pub rotation: Rotation,
++    pub reference: Option<StartReference>,
++    pub world: &'a dyn Fn(&Vector3<i32>) -> pumpkin_data::BlockStateId,
++}
++
++pub type PrePassHook = Box<dyn Fn(&mut PrePass<'_>) + Send + Sync>;
++
++static PRE_PASS: std::sync::OnceLock<PrePassHook> = std::sync::OnceLock::new();
++
++thread_local! {
++    static START_REFERENCE: std::cell::Cell<Option<StartReference>> =
++        const { std::cell::Cell::new(None) };
++}
++
++/// Gives the host's pass over the templates that have custom processors, once.
++pub fn install_pre_pass(hook: PrePassHook) -> Result<(), &'static str> {
++    PRE_PASS
++        .set(hook)
++        .map_err(|_| "template pre-pass already installed")
++}
++
++/// Sets the reference of the start whose pieces this thread places next; returns the last.
++pub fn set_start_reference(reference: Option<StartReference>) -> Option<StartReference> {
++    START_REFERENCE.with(|cell| cell.replace(reference))
++}
++
++/// A state with its directional properties turned by `rotation`.
++fn rotate_state(state: &'static BlockState, rotation: Rotation) -> Option<&'static BlockState> {
++    if rotation == Rotation::None {
++        return Some(state);
++    }
++    let block = pumpkin_data::Block::from_state_id(state.id);
++    let entry = PaletteEntry {
++        name: block.name.to_owned(),
++        properties: block
++            .properties(state.id)
++            .map(|properties| properties.to_props())
++            .unwrap_or_default(),
++        state_id: Some(state.id),
++    };
++    BlockStateResolver::resolve(&entry, rotation, Mirror::default())
++}
++
+ pub trait BlockPlacer {
+     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
+     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
+@@ -125,7 +189,47 @@ pub fn place_template_with_options(
+     let mut context = processor::ProcessorContext::new(origin, processors, &mut context_rng);
+     let mut processed = Vec::with_capacity(template.blocks.len());
+
+-    for block in &template.blocks {
++    // A mod's processors over the whole template, before vanilla's and before the chunk filter.
++    let custom: Vec<&processor::CustomProcessor> = processors
++        .iter()
++        .filter_map(|processor| match processor {
++            processor::StructureProcessor::Custom(custom) => Some(custom),
++            _ => None,
++        })
++        .collect();
++    let pre_passed = match PRE_PASS.get() {
++        Some(hook) if !custom.is_empty() => {
++            let world = |pos: &Vector3<i32>| placer.get_block_state(pos);
++            let blocks = template
++                .blocks
++                .iter()
++                .map(|block| {
++                    let local = rotation.transform_pos(block.pos, template.size);
++                    PrePassBlock {
++                        pos: Vector3::new(world_x + local.x, origin.y + local.y, world_z + local.z),
++                        state: BlockStateResolver::resolve(
++                            &template.palette[block.state as usize],
++                            Rotation::None,
++                            Mirror::default(),
++                        ),
++                        nbt: block.nbt.clone(),
++                    }
++                })
++                .collect();
++            let mut pass = PrePass {
++                processors: custom,
++                blocks,
++                rotation,
++                reference: START_REFERENCE.with(std::cell::Cell::get),
++                world: &world,
++            };
++            hook(&mut pass);
++            Some(pass.blocks)
++        }
++        _ => None,
++    };
++
++    for (index, block) in template.blocks.iter().enumerate() {
+         // Rotate block position within template bounds
+         let local_pos = rotation.transform_pos(block.pos, template.size);
+
+@@ -169,9 +273,17 @@ pub fn place_template_with_options(
+         }
+
+         // Resolve block state with rotation applied to directional properties
+-        let Some(mut state) =
+-            BlockStateResolver::resolve(placed_entry, rotation, Mirror::default())
+-        else {
++        let resolved = match pre_passed.as_ref().map(|blocks| &blocks[index]) {
++            Some(passed) if std::ptr::eq(placed_entry, palette_entry) => {
++                let Some(raw) = passed.state else {
++                    continue;
++                };
++                block_entity_nbt.clone_from(&passed.nbt);
++                rotate_state(raw, rotation)
++            }
++            _ => BlockStateResolver::resolve(placed_entry, rotation, Mirror::default()),
++        };
++        let Some(mut state) = resolved else {
+             continue;
+         };
+
+diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs b/crates/pumpkin-world/src/generation/structure/template/processor.rs
+--- a/crates/pumpkin-world/src/generation/structure/template/processor.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/processor.rs
+@@ -56,6 +56,19 @@ pub enum StructureProcessor {
+     },
+     /// No-op processor that leaves blocks unchanged.
+     Nop,
++    /// A mod library's processor, as Formations': the template's pre-pass runs it, over every
++    /// block before vanilla's processors; here it leaves the block as it is.
++    Custom(CustomProcessor),
++}
++
++/// The host's data for a custom processor, which its pre-pass hook reads.
++#[derive(Clone)]
++pub struct CustomProcessor(pub std::sync::Arc<dyn std::any::Any + Send + Sync>);
++
++impl std::fmt::Debug for CustomProcessor {
++    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        formatter.write_str("CustomProcessor")
++    }
+ }
+
+ #[derive(Clone, Debug)]
+@@ -471,6 +484,7 @@ impl StructureProcessor {
+         rng: &mut impl RandomImpl,
+     ) -> Option<&'static BlockState> {
+         match self {
++            Self::Custom(_) => Some(state),
+             Self::Rule(rules) => {
+                 let world_state_id = placer.get_block_state(&world_pos);
+                 let world_state = BlockState::from_id(world_state_id);

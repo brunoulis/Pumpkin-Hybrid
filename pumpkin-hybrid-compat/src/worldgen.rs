@@ -23,6 +23,7 @@ pub mod filament_animation;
 pub mod filament_blueprint;
 pub mod filament_entity;
 pub mod filament_item;
+pub mod formations;
 mod functions;
 pub mod jigsaw_resources;
 pub mod jigsaw_structure;
