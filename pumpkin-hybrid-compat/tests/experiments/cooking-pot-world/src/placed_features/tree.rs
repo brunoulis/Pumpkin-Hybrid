@@ -240,6 +240,16 @@ pub(super) fn compile(definition: &TreeDefinition, sources: &mut String) -> Resu
             height: height.clone(),
             side_hole_chance: *side_hole_chance,
         }),
+        FoliageDefinition::RandomSpread {
+            foliage_height,
+            leaf_placement_attempts,
+            ..
+        } => FoliageType::RandomSpread(
+            pumpkin_world::generation::feature::features::tree::foliage::random_spread::RandomSpreadFoliagePlacer {
+                foliage_height: foliage_height.clone(),
+                leaf_placement_attempts: *leaf_placement_attempts,
+            },
+        ),
         FoliageDefinition::Blob { height, .. } => FoliageType::Blob(BlobFoliagePlacer {
             height: i32::from(*height),
         }),

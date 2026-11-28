@@ -895,6 +895,16 @@ impl Compiler<'_> {
                     stem_provider: state_provider(&settings.stem_provider, &mut sources.hash)?,
                 }))
             }
+            FeatureDefinition::HugeFungus(fungus) => {
+                ConfiguredFeature::HugeFungus(pumpkin_world::generation::feature::features::huge_fungus::HugeFungusFeature {
+                    valid_base_block: super::material::block_state(fungus.valid_base_block.clone())?,
+                    stem_state: super::material::block_state(fungus.stem_state.clone())?,
+                    hat_state: super::material::block_state(fungus.hat_state.clone())?,
+                    decor_state: super::material::block_state(fungus.decor_state.clone())?,
+                    replaceable_blocks: block_predicate(&fungus.replaceable_blocks, &mut sources.hash)?,
+                    planted: fungus.planted,
+                })
+            }
             FeatureDefinition::MultifaceGrowth(definition) => {
                 ConfiguredFeature::MultifaceGrowth(multiface_growth(definition, &mut sources.hash)?)
             }

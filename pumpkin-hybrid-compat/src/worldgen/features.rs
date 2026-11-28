@@ -51,6 +51,8 @@ pub enum FeatureDefinition {
     HugeBrownMushroom(Box<HugeMushroom>),
     #[serde(rename = "minecraft:multiface_growth", alias = "multiface_growth")]
     MultifaceGrowth(MultifaceGrowth),
+    #[serde(rename = "minecraft:huge_fungus", alias = "huge_fungus")]
+    HugeFungus(Box<HugeFungus>),
     #[serde(
         rename = "minecraft:netherrack_replace_blobs",
         alias = "netherrack_replace_blobs"
@@ -222,6 +224,19 @@ pub struct HugeMushroom {
     pub stem_provider: StateProvider,
     #[serde(default = "mushroom_foliage_radius")]
     pub foliage_radius: i32,
+}
+
+/// `HugeFungusConfiguration`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HugeFungus {
+    pub valid_base_block: MaterialBlock,
+    pub stem_state: MaterialBlock,
+    pub hat_state: MaterialBlock,
+    pub decor_state: MaterialBlock,
+    pub replaceable_blocks: FeaturePredicate,
+    #[serde(default)]
+    pub planted: bool,
 }
 
 fn mushroom_foliage_radius() -> i32 {
@@ -924,6 +939,7 @@ impl FeatureDefinition {
                 definition.cap_provider.validate()?;
                 definition.stem_provider.validate()?;
             }
+            Self::HugeFungus(definition) => definition.replaceable_blocks.validate()?,
             Self::MultifaceGrowth(definition) => {
                 definition.block = resource_id(&definition.block)?;
                 definition.can_be_placed_on.validate()?;

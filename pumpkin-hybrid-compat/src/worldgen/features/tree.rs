@@ -223,6 +223,16 @@ pub enum FoliageDefinition {
         height: IntProvider,
         side_hole_chance: f32,
     },
+    #[serde(
+        rename = "minecraft:random_spread_foliage_placer",
+        alias = "random_spread_foliage_placer"
+    )]
+    RandomSpread {
+        radius: IntProvider,
+        offset: IntProvider,
+        foliage_height: IntProvider,
+        leaf_placement_attempts: i32,
+    },
 }
 
 impl FoliageDefinition {
@@ -237,7 +247,8 @@ impl FoliageDefinition {
             | Self::DarkOak { radius, offset }
             | Self::MegaPine { radius, offset, .. }
             | Self::Cherry { radius, offset, .. }
-            | Self::Poplar { radius, offset, .. } => (radius, offset),
+            | Self::Poplar { radius, offset, .. }
+            | Self::RandomSpread { radius, offset, .. } => (radius, offset),
         }
     }
 }
@@ -498,6 +509,16 @@ impl TreeDefinition {
             } => {
                 bounds(height, "height", 0, 24)?;
                 probability("side_hole_chance", *side_hole_chance)?;
+            }
+            FoliageDefinition::RandomSpread {
+                foliage_height,
+                leaf_placement_attempts,
+                ..
+            } => {
+                bounds(foliage_height, "foliage_height", 1, 512)?;
+                if !(0..=256).contains(leaf_placement_attempts) {
+                    return Err("tree: leaf_placement_attempts fuera de 0..=256".into());
+                }
             }
             FoliageDefinition::Blob { height, .. } if *height > 16 => {
                 return Err("tree: height de blob_foliage_placer supera 16".into());

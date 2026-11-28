@@ -524,8 +524,14 @@ impl ContentProfile {
                 // A code mod with data, as XP Tome's recipe: its code runs compiled and its data
                 // loads as a data-only JAR's.
                 let mut code_with_data = false;
+                // A host runtime's code is the host's: only its data is read.
+                let hosted = runtimes.values().any(|hosted| *hosted == path);
                 let mut worldgen = match fabric_worldgen(&instance.join(&path)) {
                     Ok(worldgen) => worldgen,
+                    Err(_) if hosted => {
+                        fabric_code_mod_data(&instance.join(&path))
+                            .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?
+                    }
                     Err(error) => {
                         match pumpkin_hybrid_compat::aot::verify_code_mod(&instance.join(&path)) {
                             Ok(true) => {}
