@@ -26,6 +26,7 @@ pub mod filament_item;
 pub mod formations;
 mod functions;
 pub mod jigsaw_resources;
+pub mod repurposed_processors;
 pub mod jigsaw_structure;
 mod material;
 mod overlays;

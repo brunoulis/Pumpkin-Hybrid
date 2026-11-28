@@ -3,13 +3,16 @@
 repurposed_structures.py strip <rs.jar> <fabric.jar> <pumpkin.jar> writes two copies of the mod
 with only those structures, their sets and pools: processors become `minecraft:empty`, feature
 elements empty elements, and its features, processors, loot, spawners, trades and advancements
-are left out, as are the biome tags that add its dungeons and wells. The Fabric copy keeps the
+are left out (with KEEP_PROCESSORS=1 the processors, block tags and spawners stay), as are the biome tags that add its dungeons and wells. The Fabric copy keeps the
 code; the Pumpkin copy is data only. Blocks are then compared with formations.py.
 """
-import json, re, sys, zipfile
+import json, os, re, sys, zipfile
 
 JIGSAW = ("repurposed_structures:generic_jigsaw_structure", "repurposed_structures:generic_nether_jigsaw_structure")
-DROP = re.compile(r"^data/[^/]+/(advancement|loot_table|rs_spawners|villager_trade|worldgen/(feature|placed_feature|processor_list)|tags/(block|item|villager_trade))/")
+# KEEP_PROCESSORS=1 keeps the processors, their block tags and the spawner lists (stage 2).
+KEEP = os.environ.get("KEEP_PROCESSORS") == "1"
+DROP = re.compile(r"^data/[^/]+/(advancement|loot_table|villager_trade|worldgen/(feature|placed_feature)|tags/(item|villager_trade))/" if KEEP else
+                  r"^data/[^/]+/(advancement|loot_table|rs_spawners|villager_trade|worldgen/(feature|placed_feature|processor_list)|tags/(block|item|villager_trade))/")
 rid = lambda s: s if ":" in s else "minecraft:" + s
 
 
@@ -24,7 +27,7 @@ def entries(jar, kind):
 def element(e):
     if e["element_type"] == "minecraft:feature_pool_element":
         return {"element_type": "minecraft:empty_pool_element"}
-    if "processors" in e:
+    if "processors" in e and not KEEP:
         e["processors"] = "minecraft:empty"
     if "elements" in e:
         e["elements"] = [element(x) for x in e["elements"]]

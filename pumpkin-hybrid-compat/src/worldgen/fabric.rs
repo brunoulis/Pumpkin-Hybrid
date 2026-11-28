@@ -2326,9 +2326,9 @@ pub(crate) fn read_fabric_worldgen(
             read_json::<TagDefinition>(archive, &physical)?;
             continue;
         }
-        // Repurposed Structures' piece counts, which the host's jigsaw manager reads.
+        // Repurposed Structures' piece counts and spawner mobs, which the host reads.
         if name.starts_with("data/")
-            && name.split('/').nth(2) == Some("rs_pieces_spawn_counts")
+            && matches!(name.split('/').nth(2), Some("rs_pieces_spawn_counts" | "rs_spawners"))
             && name.ends_with(".json")
         {
             read_json::<serde_json::Value>(archive, &physical)?;

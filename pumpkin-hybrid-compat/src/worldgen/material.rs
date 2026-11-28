@@ -198,9 +198,24 @@ pub enum MaterialBlock {
     Name(String),
     State {
         id: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "scalar_properties")]
         properties: BTreeMap<String, String>,
     },
+}
+
+/// The string property values: each property's codec, `valueCodec().fieldOf(name).orElseGet`,
+/// gives a value that is not a string (as a JSON `false`) the property's default.
+fn scalar_properties<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, String>, D::Error> {
+    let raw = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(key, value)| match value {
+            Value::String(text) => Some((key, text)),
+            _ => None,
+        })
+        .collect())
 }
 
 impl MaterialBlock {

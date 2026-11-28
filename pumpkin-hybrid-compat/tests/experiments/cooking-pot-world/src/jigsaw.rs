@@ -105,6 +105,30 @@ fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
                                     min_chance,
                                     max_chance,
                                 },
+                                PositionPredicate::PieceOriginAxisAlignedLinearPos {
+                                    axis,
+                                    min_chance,
+                                    max_chance,
+                                    min_dist,
+                                    max_dist,
+                                } => PosRuleTest::PieceOriginAxisAlignedLinearPos {
+                                    axis: match axis.as_str() {
+                                        "x" => Axis::X,
+                                        "z" => Axis::Z,
+                                        _ => Axis::Y,
+                                    },
+                                    min_dist,
+                                    max_dist,
+                                    min_chance,
+                                    max_chance,
+                                },
+                                PositionPredicate::YValue {
+                                    min_y_value,
+                                    max_y_value,
+                                } => PosRuleTest::YValue {
+                                    min: min_y_value,
+                                    max: max_y_value,
+                                },
                             },
                             output_state: super::material::block_state(rule.output_state)?,
                             block_entity_modifier: match rule.block_entity_modifier {
@@ -186,6 +210,7 @@ fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
             delegate: Box::new(compile_processor(*delegate)?),
         }),
         FabricProcessor::Nop {} => Ok(StructureProcessor::Nop),
+        FabricProcessor::Repurposed { rs } => super::repurposed_processors::compile(rs, &compile_processor),
         FabricProcessor::FormationsBiomeReplacements {} => {
             formations(Formations::BiomeReplacements)
         }
@@ -248,6 +273,22 @@ fn predicate(definition: ProcessorPredicate) -> Result<RuleTest> {
     };
     Ok(match definition {
         ProcessorPredicate::AlwaysTrue {} => RuleTest::AlwaysTrue,
+        ProcessorPredicate::MatterPhase {
+            phase_to_test_for,
+            invert_condition,
+        } => {
+            use pumpkin_world::generation::structure::template::processor::MatterPhase;
+            RuleTest::MatterPhase {
+                phase: match phase_to_test_for.as_str() {
+                    "SOLID" => MatterPhase::Solid,
+                    "LIQUID" => MatterPhase::Liquid,
+                    "AIR" => MatterPhase::Air,
+                    "AIR_RAIL_OR_CHAIN" => MatterPhase::AirRailOrChain,
+                    _ => MatterPhase::LiquidRailOrChain,
+                },
+                invert: invert_condition,
+            }
+        }
         ProcessorPredicate::BlockMatch { block } => RuleTest::BlockMatch(block_id(&block)?),
         ProcessorPredicate::RandomBlockMatch { block, probability } => RuleTest::RandomBlockMatch {
             block: block_id(&block)?,

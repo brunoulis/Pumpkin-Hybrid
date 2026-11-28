@@ -256,27 +256,40 @@ pub(super) fn block_state(source: MaterialBlock) -> Result<&'static BlockState> 
     if properties.is_empty() {
         return Ok(block.default_state);
     }
-    let requested = properties
-        .iter()
-        .map(|(key, value)| {
-            Property::from_str_pair(key, value).ok_or_else(|| {
-                format!("{name}: propiedad de material inválida {key}={value}").into()
+    let text = |state: &BlockState| -> Vec<(&'static str, &'static str)> {
+        block
+            .properties(state.id)
+            .map(|values| {
+                values
+                    .to_props()
+                    .into_iter()
+                    .map(|value| (value.key_str(), value.value_str()))
+                    .collect()
             })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let state_id = block.from_properties(&requested).to_state_id(block);
-    let resolved = block
-        .properties(state_id)
-        .map(|values| values.to_props())
-        .unwrap_or_default();
-    // `matches_property` treats shared spellings (wall vs redstone `none`) as equal.
-    if !requested
-        .iter()
-        .all(|value| resolved.iter().any(|state| state.matches_property(*value)))
-    {
-        return Err(format!("{name}: propiedades de material fuera del estado del bloque").into());
+            .unwrap_or_default()
+    };
+    // Properties the state leaves out keep the block's defaults, as `StateDefinition`'s codec
+    // gives each missing property; values are compared as text, since a key such as `type`
+    // names several property enums.
+    // A key the block does not have is ignored and a value it cannot take keeps the default,
+    // as each property's `fieldOf(name).orElseGet(default)`.
+    let mut wanted: Vec<(&str, &str)> = text(block.default_state);
+    for (key, value) in &properties {
+        let valid = block
+            .states
+            .iter()
+            .any(|state| text(state).iter().any(|(k, v)| k == key && v == value));
+        if let Some(slot) = wanted.iter_mut().find(|(known, _)| known == key)
+            && valid
+        {
+            slot.1 = value.as_str();
+        }
     }
-    Ok(BlockState::from_id(state_id))
+    block
+        .states
+        .iter()
+        .find(|state| text(state) == wanted)
+        .ok_or_else(|| format!("{name}: propiedades de material fuera del estado del bloque").into())
 }
 
 #[cfg(test)]
@@ -284,7 +297,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_a_non_default_material_state_and_rejects_unknown_values() {
+    fn resolves_a_non_default_material_state_and_defaults_unknown_values() {
         let state = |axis: &str| MaterialBlock::State {
             id: "minecraft:basalt".into(),
             properties: [("axis".into(), axis.into())].into(),
@@ -293,8 +306,14 @@ mod tests {
         assert_ne!(horizontal.id, Block::BASALT.default_state.id);
         let properties = Block::BASALT.properties(horizontal.id).unwrap().to_props();
         assert!(properties.contains(&Property::from_str_pair("axis", "x").unwrap()));
-        let error = block_state(state("diagonal")).unwrap_err();
-        assert!(error.to_string().contains("axis=diagonal"), "{error}");
+        // A value the property cannot take keeps its default, and an unknown key is ignored.
+        assert_eq!(block_state(state("diagonal")).unwrap().id, Block::BASALT.default_state.id);
+        let ice = block_state(MaterialBlock::State {
+            id: "minecraft:blue_ice".into(),
+            properties: [("snowy".into(), "false".into())].into(),
+        })
+        .unwrap();
+        assert_eq!(ice.id, Block::BLUE_ICE.default_state.id);
         // `none` also spells a redstone side; vanilla resolves it on the wall's own property.
         let wall = block_state(MaterialBlock::State {
             id: "minecraft:cobblestone_wall".into(),

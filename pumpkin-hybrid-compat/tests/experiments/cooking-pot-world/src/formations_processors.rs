@@ -194,11 +194,11 @@ fn random(pos: Vector3<i32>) -> LegacyRand {
     LegacyRand::from_seed(hash_block_pos(pos.x, pos.y, pos.z) as u64)
 }
 
-fn block_of(state: &BlockState) -> &'static Block {
+pub(super) fn block_of(state: &BlockState) -> &'static Block {
     Block::from_state_id(state.id)
 }
 
-fn pairs(state: &BlockState) -> Vec<(&'static str, &'static str)> {
+pub(super) fn pairs(state: &BlockState) -> Vec<(&'static str, &'static str)> {
     block_of(state)
         .properties(state.id)
         .map(|properties| {
@@ -223,7 +223,7 @@ fn value(state: &BlockState, key: &str) -> Option<&'static str> {
 }
 
 /// `block`'s state with these properties; the others keep the block's defaults.
-fn build(block: &'static Block, set: &[(&str, &str)]) -> &'static BlockState {
+pub(super) fn build(block: &'static Block, set: &[(&str, &str)]) -> &'static BlockState {
     let mut properties: Vec<Property> = pairs(block.default_state)
         .into_iter()
         .filter_map(|(key, value)| Property::from_str_pair(key, value))
@@ -243,7 +243,7 @@ fn build(block: &'static Block, set: &[(&str, &str)]) -> &'static BlockState {
 }
 
 /// `state.setValue(key, value)`.
-fn with(state: &'static BlockState, key: &str, value: &str) -> &'static BlockState {
+pub(super) fn with(state: &'static BlockState, key: &str, value: &str) -> &'static BlockState {
     let mut set = pairs(state);
     if let Some(slot) = set.iter_mut().find(|(name, _)| *name == key) {
         slot.1 = Property::from_str_pair(key, value).map_or(slot.1, Property::value_str);
@@ -252,7 +252,7 @@ fn with(state: &'static BlockState, key: &str, value: &str) -> &'static BlockSta
 }
 
 /// `target.withPropertiesOf(source)`.
-fn with_properties_of(target: &'static Block, source: &BlockState) -> &'static BlockState {
+pub(super) fn with_properties_of(target: &'static Block, source: &BlockState) -> &'static BlockState {
     build(target, &pairs(source))
 }
 

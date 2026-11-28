@@ -1,3 +1,38 @@
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -1685,7 +1685,9 @@ impl ProtoChunk {
+                     .lock()
+                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                 let previous = crate::generation::structure::template::set_start_reference(reference);
++                let seed = crate::generation::structure::template::set_world_seed(world_seed);
+                 collector.generate_in_chunk(chunk, block_registry, &mut random, world_seed);
++                crate::generation::structure::template::set_world_seed(seed);
+                 crate::generation::structure::template::set_start_reference(previous);
+             }
+         }
+@@ -2110,6 +2112,21 @@ impl BlockPlacer for ProtoChunk {
+             }
+         })
+     }
++
++    fn biome_at(&self, pos: &Vector3<i32>) -> Option<u8> {
++        let bottom = biome_coords::from_block(self.bottom_y() as i32);
++        let top = bottom + (self.height() >> 2) as i32 - 1;
++        Some(self.get_biome_id(
++            biome_coords::from_block(pos.x),
++            biome_coords::from_block(pos.y).clamp(bottom, top),
++            biome_coords::from_block(pos.z),
++        ))
++    }
++
++    fn y_range(&self) -> Option<(i32, i32)> {
++        let bottom = self.bottom_y() as i32;
++        Some((bottom, bottom + self.height() as i32))
++    }
+ }
+
+ impl GenerationCache for ProtoChunk {
 diff --git a/crates/pumpkin-world/src/generation/structure/mod.rs b/crates/pumpkin-world/src/generation/structure/mod.rs
 --- a/crates/pumpkin-world/src/generation/structure/mod.rs
 +++ b/crates/pumpkin-world/src/generation/structure/mod.rs
@@ -100,3 +135,389 @@ diff --git a/crates/pumpkin-world/src/generation/structure/placement.rs b/crates
  }
 
  fn apply_frequency_reduction(
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs
+@@ -922,6 +922,7 @@ impl StructurePieceBase for PoolElementStructurePiece {
+                     origin.z + corner.1.min(0),
+                 );
+                 let processors = with_projection(processor_list.resolve(), self.element.projection);
++                let piece = crate::generation::structure::template::set_piece_position(Some(origin));
+                 crate::generation::structure::template::place_template(
+                     chunk,
+                     &template,
+@@ -934,6 +935,7 @@ impl StructurePieceBase for PoolElementStructurePiece {
+                     processors.as_ref(),
+                     Some(chunk_box),
+                 );
++                crate::generation::structure::template::set_piece_position(piece);
+                 crate::generation::structure::template::place_template_entities(
+                     chunk,
+                     &template,
+@@ -982,6 +984,7 @@ pub fn place_pool_element_templates(
+                 origin.z + corner.1.min(0),
+             );
+             let processors = with_projection(processor_list.resolve(), piece.element.projection);
++            let previous = crate::generation::structure::template::set_piece_position(Some(origin));
+             crate::generation::structure::template::place_template_with_options(
+                 placer,
+                 &template,
+@@ -994,6 +997,7 @@ pub fn place_pool_element_templates(
+                 chunk_box,
+                 keep_jigsaws,
+             );
++            crate::generation::structure::template::set_piece_position(previous);
+         });
+ }
+
+diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/crates/pumpkin-world/src/generation/structure/template/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/template/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/mod.rs
+@@ -90,6 +90,20 @@ static PRE_PASS: std::sync::OnceLock<PrePassHook> = std::sync::OnceLock::new();
+ thread_local! {
+     static START_REFERENCE: std::cell::Cell<Option<StartReference>> =
+         const { std::cell::Cell::new(None) };
++    static WORLD_SEED: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
++    static PIECE_POSITION: std::cell::Cell<Option<Vector3<i32>>> =
++        const { std::cell::Cell::new(None) };
++}
++
++/// Sets the position of the pool element this thread places next, vanilla's `position` of
++/// `processBlock`; returns the last.
++pub fn set_piece_position(position: Option<Vector3<i32>>) -> Option<Vector3<i32>> {
++    PIECE_POSITION.with(|cell| cell.replace(position))
++}
++
++/// Sets the world seed of the structures this thread places next; returns the last.
++pub fn set_world_seed(seed: i64) -> i64 {
++    WORLD_SEED.with(|cell| cell.replace(seed))
+ }
+
+ /// Gives the host's pass over the templates that have custom processors, once.
+@@ -121,6 +135,103 @@ fn rotate_state(state: &'static BlockState, rotation: Rotation) -> Option<&'stat
+     BlockStateResolver::resolve(&entry, rotation, Mirror::default())
+ }
+
++/// A template block a custom processor sees in its own pass, as vanilla's `processBlock`
++/// gives it: in the placement's processor order, after the earlier processors.
++pub struct CustomBlock<'a> {
++    /// The processor's index in the placement's list, and whether the element is legacy:
++    /// `StructurePlaceSettings.getProcessors()` puts the block ignore first or last for each.
++    pub index: usize,
++    pub legacy: bool,
++    /// The block's position in the template, unrotated, and in the world.
++    pub template_pos: Vector3<i32>,
++    pub pos: Vector3<i32>,
++    pub state: &'static BlockState,
++    pub nbt: &'a mut Option<NbtCompound>,
++    pub rotation: Rotation,
++    /// The world seed, as `WorldGenRegion.getSeed`.
++    pub seed: i64,
++    /// The pool element's position, vanilla's `position`, when a pool element is placed.
++    pub piece_pos: Option<Vector3<i32>>,
++    /// The chunk being generated: the placer holds only it.
++    pub chunk_box: Option<&'a pumpkin_util::math::block_box::BlockBox>,
++    pub placer: &'a mut dyn BlockPlacer,
++}
++
++/// A processed block a custom processor's `finalizeProcessing` sees.
++pub struct FinalBlock {
++    pub template_pos: Vector3<i32>,
++    pub pos: Vector3<i32>,
++    pub state: &'static BlockState,
++    pub nbt: Option<NbtCompound>,
++}
++
++/// What a custom processor's `finalizeProcessing` sees: every processed block in order.
++pub struct Finalize<'a> {
++    pub index: usize,
++    pub legacy: bool,
++    pub blocks: &'a mut Vec<FinalBlock>,
++    pub rotation: Rotation,
++    pub chunk_box: Option<&'a pumpkin_util::math::block_box::BlockBox>,
++    pub placer: &'a mut dyn BlockPlacer,
++}
++
++/// The host's custom processors: a block's new position and state, or `None` to drop it.
++pub struct CustomProcessing {
++    pub block: Box<
++        dyn Fn(&processor::CustomProcessor, &mut CustomBlock<'_>) -> Option<(Vector3<i32>, &'static BlockState)>
++            + Send
++            + Sync,
++    >,
++    pub finalize: Box<dyn Fn(&processor::CustomProcessor, &mut Finalize<'_>) + Send + Sync>,
++}
++
++static CUSTOM_PROCESSING: std::sync::OnceLock<CustomProcessing> = std::sync::OnceLock::new();
++
++/// Gives the host's per-block and finalizing passes of custom processors, once.
++pub fn install_custom_processing(processing: CustomProcessing) -> Result<(), &'static str> {
++    CUSTOM_PROCESSING
++        .set(processing)
++        .map_err(|_| "custom processing already installed")
++}
++
++/// A `BlockPlacer` behind a trait object, for the vanilla processors a host runs itself.
++pub struct DynPlacer<'a>(pub &'a mut dyn BlockPlacer);
++
++impl BlockPlacer for DynPlacer<'_> {
++    fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
++        self.0.get_block_state(pos)
++    }
++    fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
++        self.0.set_block_state(pos, state);
++    }
++    fn add_block_entity(&mut self, nbt: NbtCompound) {
++        self.0.add_block_entity(nbt);
++    }
++    fn height(&self, heightmap: processor::HeightmapType, x: i32, z: i32) -> Option<i32> {
++        self.0.height(heightmap, x, z)
++    }
++    fn biome_at(&self, pos: &Vector3<i32>) -> Option<u8> {
++        self.0.biome_at(pos)
++    }
++    fn y_range(&self) -> Option<(i32, i32)> {
++        self.0.y_range()
++    }
++}
++
++/// Runs a vanilla processor on one block as `processBlock` does, with the block's own random.
++pub fn process_vanilla(
++    processor: &StructureProcessor,
++    placer: &mut dyn BlockPlacer,
++    pos: Vector3<i32>,
++    state: &'static BlockState,
++    nbt: &mut Option<NbtCompound>,
++) -> Option<&'static BlockState> {
++    let mut rng = LegacyRand::from_seed(hash_block_pos(pos.x, pos.y, pos.z) as u64);
++    let mut context = processor::ProcessorContext::new(pos, std::slice::from_ref(processor), &mut rng);
++    let mut rng = LegacyRand::from_seed(hash_block_pos(pos.x, pos.y, pos.z) as u64);
++    processor.process_with_context(&DynPlacer(placer), pos, state, nbt, &mut context, &mut 0, &mut rng)
++}
++
+ pub trait BlockPlacer {
+     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
+     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
+@@ -130,6 +241,14 @@ pub trait BlockPlacer {
+     fn height(&self, _heightmap: processor::HeightmapType, _x: i32, _z: i32) -> Option<i32> {
+         None
+     }
++    /// The biome generated at a block, when the placer has biomes.
++    fn biome_at(&self, _pos: &Vector3<i32>) -> Option<u8> {
++        None
++    }
++    /// The placer's lowest block and the block above its top, when it knows them.
++    fn y_range(&self) -> Option<(i32, i32)> {
++        None
++    }
+ }
+
+ /// Places a template at a world origin with an un-rotated XZ offset.
+@@ -299,9 +418,34 @@ pub fn place_template_with_options(
+         // Apply processors
+         let mut should_place = true;
+         let mut capped_idx = 0;
++        context.template_pos = block.pos;
+         let mut rng =
+             LegacyRand::from_seed(hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64);
+-        for processor in processors {
++        for (processor_index, processor) in processors.iter().enumerate() {
++            if let (processor::StructureProcessor::Custom(custom), Some(processing)) =
++                (processor, CUSTOM_PROCESSING.get())
++            {
++                let mut block = CustomBlock {
++                    index: processor_index,
++                    legacy: skip_air,
++                    template_pos: block.pos,
++                    pos: world_pos,
++                    state,
++                    nbt: &mut block_entity_nbt,
++                    rotation,
++                    seed: WORLD_SEED.with(std::cell::Cell::get),
++                    piece_pos: PIECE_POSITION.with(std::cell::Cell::get),
++                    chunk_box,
++                    placer: &mut *placer,
++                };
++                let Some((pos, processed)) = (processing.block)(custom, &mut block) else {
++                    should_place = false;
++                    break;
++                };
++                world_pos = pos;
++                state = processed;
++                continue;
++            }
+             if let processor::StructureProcessor::Gravity { heightmap, offset } = processor
+                 && let Some(height) = placer.height(*heightmap, world_pos.x, world_pos.z)
+             {
+@@ -335,10 +479,39 @@ pub fn place_template_with_options(
+             continue;
+         }
+         // Vanilla processes every block before placing any, so gravity reads the untouched heightmap.
+-        processed.push((world_pos, state, block_entity_nbt));
++        processed.push(FinalBlock {
++            template_pos: block.pos,
++            pos: world_pos,
++            state,
++            nbt: block_entity_nbt,
++        });
++    }
++
++    if let Some(processing) = CUSTOM_PROCESSING.get() {
++        for (index, processor) in processors.iter().enumerate() {
++            if let processor::StructureProcessor::Custom(custom) = processor {
++                (processing.finalize)(
++                    custom,
++                    &mut Finalize {
++                        index,
++                        legacy: skip_air,
++                        blocks: &mut processed,
++                        rotation,
++                        chunk_box,
++                        placer: &mut *placer,
++                    },
++                );
++            }
++        }
+     }
+
+-    for (world_pos, state, block_entity_nbt) in processed {
++    for FinalBlock {
++        pos: world_pos,
++        state,
++        nbt: block_entity_nbt,
++        ..
++    } in processed
++    {
+         let Vector3 {
+             x: wx,
+             y: wy,
+diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs b/crates/pumpkin-world/src/generation/structure/template/processor.rs
+--- a/crates/pumpkin-world/src/generation/structure/template/processor.rs
++++ b/crates/pumpkin-world/src/generation/structure/template/processor.rs
+@@ -201,6 +201,33 @@ pub enum RuleTest {
+         min_inclusive: i32,
+         max_inclusive: i32,
+     },
++    /// Repurposed Structures' `MatterPhaseRuleTest`.
++    MatterPhase { phase: MatterPhase, invert: bool },
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum MatterPhase {
++    Solid,
++    Liquid,
++    Air,
++    AirRailOrChain,
++    LiquidRailOrChain,
++}
++
++/// Whether a state holds a fluid: water, lava, waterlogged or an always-water plant.
++fn has_fluid(state: &BlockState) -> bool {
++    let block = state.id.to_block_id();
++    state.is_waterlogged()
++        || [
++            pumpkin_data::Block::WATER.id,
++            pumpkin_data::Block::LAVA.id,
++            pumpkin_data::Block::BUBBLE_COLUMN.id,
++            pumpkin_data::Block::KELP.id,
++            pumpkin_data::Block::KELP_PLANT.id,
++            pumpkin_data::Block::SEAGRASS.id,
++            pumpkin_data::Block::TALL_SEAGRASS.id,
++        ]
++        .contains(&block)
+ }
+
+ #[derive(Clone, Debug)]
+@@ -257,6 +284,19 @@ impl RuleTest {
+                 min_inclusive,
+                 max_inclusive,
+             } => (*min_inclusive..=*max_inclusive).contains(&pos.y),
++            Self::MatterPhase { phase, invert } => {
++                let block = state.id.to_block_id();
++                let rail_or_chain =
++                    block == pumpkin_data::Block::IRON_CHAIN.id || block == pumpkin_data::Block::RAIL.id;
++                let matched = match phase {
++                    MatterPhase::Solid => !state.is_air() && !has_fluid(state) && state.can_occlude(),
++                    MatterPhase::Liquid => has_fluid(state),
++                    MatterPhase::Air => state.is_air(),
++                    MatterPhase::AirRailOrChain => state.is_air() || rail_or_chain,
++                    MatterPhase::LiquidRailOrChain => has_fluid(state) || rail_or_chain,
++                };
++                matched != *invert
++            }
+         }
+     }
+ }
+@@ -278,6 +318,17 @@ pub enum PosRuleTest {
+         min_chance: f32,
+         max_chance: f32,
+     },
++    /// Repurposed Structures' `PieceOriginAxisAlignedLinearPosRuleTest`: the distance along the
++    /// axis from the template's origin.
++    PieceOriginAxisAlignedLinearPos {
++        axis: Axis,
++        min_dist: i32,
++        max_dist: i32,
++        min_chance: f32,
++        max_chance: f32,
++    },
++    /// Repurposed Structures' `YValuePosRuleTest`.
++    YValue { min: i32, max: i32 },
+ }
+
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+@@ -294,10 +345,28 @@ impl PosRuleTest {
+         &self,
+         pos: Vector3<i32>,
+         structure_start: Vector3<i32>,
++        template_pos: Vector3<i32>,
+         rng: &mut impl RandomImpl,
+     ) -> bool {
+         match self {
+             Self::AlwaysTrue => true,
++            Self::PieceOriginAxisAlignedLinearPos {
++                axis,
++                min_dist,
++                max_dist,
++                min_chance,
++                max_chance,
++            } => {
++                let dist = match axis {
++                    Axis::X => template_pos.x.abs(),
++                    Axis::Y => template_pos.y.abs(),
++                    Axis::Z => template_pos.z.abs(),
++                };
++                let chance =
++                    calculate_linear_chance(dist, *min_dist, *max_dist, *min_chance, *max_chance);
++                rng.next_f32() <= chance
++            }
++            Self::YValue { min, max } => (*min..=*max).contains(&pos.y),
+             Self::LinearPos {
+                 min_dist,
+                 max_dist,
+@@ -410,6 +479,8 @@ pub fn check_block_has_tag(block_id: BlockId, tag: &str) -> bool {
+ #[derive(Clone, Debug, Default)]
+ pub struct ProcessorContext {
+     pub structure_start: Vector3<i32>,
++    /// The processed block's position in the template, vanilla's `templateRelativePos`.
++    pub template_pos: Vector3<i32>,
+     pub capped_limits: Vec<i32>,
+     pub capped_counts: Vec<i32>,
+ }
+@@ -426,6 +497,7 @@ impl ProcessorContext {
+         collect_capped_limits(processors, &mut capped_limits, &mut capped_counts, rng);
+         Self {
+             structure_start,
++            template_pos: Vector3::new(0, 0, 0),
+             capped_limits,
+             capped_counts,
+         }
+@@ -491,7 +563,7 @@ impl StructureProcessor {
+                 for rule in rules {
+                     if rule
+                         .position_predicate
+-                        .test(world_pos, context.structure_start, rng)
++                        .test(world_pos, context.structure_start, context.template_pos, rng)
+                         && rule.input_predicate.test(state, world_pos, rng)
+                         && rule.location_predicate.test(world_state, world_pos, rng)
+                     {

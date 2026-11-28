@@ -13,7 +13,8 @@ impl<'de> Deserialize<'de> for FabricProcessorList {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        super::repurposed_processors::wrap(&mut value);
         if value.is_array() {
             Vec::deserialize(value).map(|processors| Self { processors })
         } else {
@@ -122,6 +123,11 @@ pub enum FabricProcessor {
         /// Read by the codec, unused by the processor.
         #[serde(default = "formations_blaze_powder", rename = "maxBlazePowder")]
         max_blaze_powder: i32,
+    },
+    /// One of Repurposed Structures' processors, which the list reader wraps.
+    #[serde(rename = "repurposed_structures:any")]
+    Repurposed {
+        rs: super::repurposed_processors::RepurposedProcessor,
     },
     #[serde(rename = "formations:respawn_anchor_charges")]
     FormationsRespawnAnchors {
@@ -245,6 +251,22 @@ pub enum PositionPredicate {
         #[serde(default)]
         max_dist: i32,
     },
+    /// Repurposed Structures' distance along an axis from the template's origin.
+    #[serde(rename = "repurposed_structures:piece_origin_axis_aligned_linear_pos_rule_test")]
+    PieceOriginAxisAlignedLinearPos {
+        #[serde(default = "axis_y")]
+        axis: String,
+        #[serde(default)]
+        min_chance: f32,
+        #[serde(default)]
+        max_chance: f32,
+        #[serde(default)]
+        min_dist: i32,
+        #[serde(default)]
+        max_dist: i32,
+    },
+    #[serde(rename = "repurposed_structures:y_value_pos_rule_test")]
+    YValue { min_y_value: i32, max_y_value: i32 },
 }
 
 fn axis_y() -> String {
@@ -256,6 +278,13 @@ fn axis_y() -> String {
 pub enum ProcessorPredicate {
     #[serde(rename = "minecraft:always_true", alias = "always_true")]
     AlwaysTrue {},
+    /// Repurposed Structures' `MatterPhaseRuleTest`.
+    #[serde(rename = "repurposed_structures:matter_phase_rule_test")]
+    MatterPhase {
+        phase_to_test_for: String,
+        #[serde(default)]
+        invert_condition: bool,
+    },
     #[serde(rename = "minecraft:block_match", alias = "block_match")]
     BlockMatch { block: String },
     #[serde(rename = "minecraft:random_block_match", alias = "random_block_match")]
@@ -289,7 +318,7 @@ impl FabricProcessorList {
 }
 
 impl FabricProcessor {
-    fn validate(&mut self) -> Result<()> {
+    pub(super) fn validate(&mut self) -> Result<()> {
         let tag_id = |tag: &mut String| -> Result<()> {
             let id = resource_id(tag.strip_prefix('#').unwrap_or(tag))?;
             *tag = format!("#{id}");
@@ -298,6 +327,7 @@ impl FabricProcessor {
         let chance = |value: f32| (0.0..=1.0).contains(&value);
         match self {
             Self::FormationsBiomeReplacements {} | Self::FormationsBedColor {} => return Ok(()),
+            Self::Repurposed { rs } => return rs.validate(),
             Self::FormationsBlockAge {
                 mossy_chance,
                 degradation_chance,
@@ -377,6 +407,22 @@ impl FabricProcessor {
                             }
                             Some((*min_dist, *max_dist))
                         }
+                        PositionPredicate::PieceOriginAxisAlignedLinearPos {
+                            axis,
+                            min_dist,
+                            max_dist,
+                            ..
+                        } => {
+                            // Its constructor refuses an empty range.
+                            if !matches!(axis.as_str(), "x" | "y" | "z") || min_dist >= max_dist {
+                                return Err("piece_origin_axis_aligned_linear_pos: eje o rango inválido".into());
+                            }
+                            None
+                        }
+                        PositionPredicate::YValue {
+                            min_y_value,
+                            max_y_value,
+                        } => Some((*min_y_value, *max_y_value)),
                     };
                     if distances.is_some_and(|(min, max)| min > max) {
                         return Err("linear_pos: min_dist mayor que max_dist".into());
@@ -437,6 +483,16 @@ impl ProcessorPredicate {
     fn validate(&mut self) -> Result<()> {
         match self {
             Self::AlwaysTrue {} | Self::HeightMatch { .. } => {}
+            Self::MatterPhase {
+                phase_to_test_for, ..
+            } => {
+                if !matches!(
+                    phase_to_test_for.as_str(),
+                    "SOLID" | "LIQUID" | "AIR" | "AIR_RAIL_OR_CHAIN" | "LIQUID_RAIL_OR_CHAIN"
+                ) {
+                    return Err(format!("matter_phase_rule_test: fase {phase_to_test_for}").into());
+                }
+            }
             Self::BlockMatch { block } => *block = resource_id(block)?,
             Self::RandomBlockMatch { block, probability } => {
                 if !(0.0..=1.0).contains(probability) {

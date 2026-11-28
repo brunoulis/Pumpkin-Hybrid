@@ -38,6 +38,7 @@ mod mining_portals;
 mod modified_biome_source;
 mod ore_growth;
 mod repurposed;
+mod repurposed_processors;
 mod placed_features;
 mod pot_food;
 mod pot_loot;
@@ -1024,6 +1025,7 @@ async fn run() -> Result<()> {
     fabric_content::add_features(&content_jars, &placed_features)?;
     registry_tags::install_biomes(biome_tag_jars)?;
     repurposed::install(structure_jars.iter().map(|(jar, _)| jar.as_path()))?;
+    repurposed_processors::install_spawners(structure_jars.iter().map(|(jar, _)| jar.as_path()))?;
     jigsaw_structures::install(structure_jars, |id| template_pools.contains_key(id))?;
     registry_tags::install_structures(structure_tag_jars)?;
     let assets: String = structure_assets.into_iter().collect();
