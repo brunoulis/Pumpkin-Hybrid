@@ -58,8 +58,10 @@ fn read_feature_json(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
     entry: &str,
 ) -> Result<Value> {
-    serde_json::from_slice(&read_resource_with_limit(archive, entry, FEATURE_LIMIT)?)
-        .map_err(|error| format!("{entry}: {error}").into())
+    let mut value: Value = serde_json::from_slice(&read_resource_with_limit(archive, entry, FEATURE_LIMIT)?)
+        .map_err(|error| format!("{entry}: {error}"))?;
+    super::repurposed_features::wrap(&mut value);
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -1188,6 +1190,11 @@ pub struct FabricPlacedFeature {
 pub enum Placement {
     #[serde(rename = "minecraft:count", alias = "count")]
     Count { count: IntProvider },
+    /// One of Repurposed Structures' placement modifiers, which the feature reader wraps.
+    #[serde(rename = "repurposed_structures:placement")]
+    Repurposed {
+        rs: super::repurposed_features::RepurposedPlacement,
+    },
     #[serde(
         rename = "minecraft:count_on_every_layer",
         alias = "count_on_every_layer"
@@ -1362,6 +1369,13 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
             Placement::Count { count } => {
                 bounds(count, "count", 0, 4096)?;
                 candidates *= count.get_max() as u64;
+            }
+            Placement::Repurposed { rs } => {
+                rs.validate()?;
+                // `unlimited_count` has no codec bound; the placement bound still applies.
+                if let super::repurposed_features::RepurposedPlacement::UnlimitedCount { count } = rs {
+                    candidates *= count.get_max().max(0) as u64;
+                }
             }
             Placement::CountOnEveryLayer { count } => {
                 if *count > 256 {

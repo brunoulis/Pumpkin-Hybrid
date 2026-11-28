@@ -1,5 +1,5 @@
 use pumpkin_data::{
-    Block, BlockState, Property, biome_registry,
+    Block, BlockState, biome_registry,
     chunk::DoublePerlinNoiseParameters,
     material_rule::{
         AboveYMaterialCondition, BadLandsMaterialRule, BiomeMaterialCondition, BlockMaterialRule,
@@ -295,6 +295,7 @@ pub(super) fn block_state(source: MaterialBlock) -> Result<&'static BlockState> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_data::Property;
 
     #[test]
     fn resolves_a_non_default_material_state_and_defaults_unknown_values() {

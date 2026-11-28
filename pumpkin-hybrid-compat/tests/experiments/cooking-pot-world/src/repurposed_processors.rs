@@ -29,7 +29,7 @@ use pumpkin_world::generation::structure::template::{
     processor::{CustomProcessor, HeightmapType},
 };
 
-use super::formations_processors::{block_of, build, pairs, with, with_properties_of};
+use super::formations_processors::{block_of, pairs, with, with_properties_of};
 
 type Blocks = HashSet<u16>;
 
@@ -120,6 +120,72 @@ pub(super) struct Spawner {
 
 /// The `rs_spawners` lists: mob ids and weights, by file id.
 static SPAWNERS: OnceLock<HashMap<String, Vec<(String, f32)>>> = OnceLock::new();
+
+thread_local! {
+    /// For a feature's own settings: what `getProcessors().indexOf(this) + 1` adds to a
+    /// processor's index in its list.
+    static INDEX_BASE: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Vanilla's `processBlockInfos` for a feature's template: each block through the list, then
+/// each processor's `finalizeProcessing`. `index_base` is what `indexOf(this) + 1` adds to a
+/// processor's place in the list, for the processors the settings hold before it.
+pub(super) fn process_infos(
+    list: &[StructureProcessor],
+    placer: &mut dyn BlockPlacer,
+    mut blocks: Vec<FinalBlock>,
+    rotation: pumpkin_data::Rotation,
+    center: Option<&pumpkin_util::math::block_box::BlockBox>,
+    index_base: i64,
+) -> Vec<FinalBlock> {
+    let previous = INDEX_BASE.with(|cell| cell.replace(Some(index_base)));
+    blocks.retain_mut(|block| {
+        let (mut pos, mut state, mut nbt) = (block.pos, block.state, block.nbt.take());
+        for (index, processor) in list.iter().enumerate() {
+            let processed = match processor {
+                StructureProcessor::Custom(custom) => match custom.0.downcast_ref::<Processor>() {
+                    Some(own) => own.process(&mut CustomBlock {
+                        index,
+                        legacy: false,
+                        template_pos: block.template_pos,
+                        pos,
+                        state,
+                        nbt: &mut nbt,
+                        rotation,
+                        seed: 0,
+                        piece_pos: None,
+                        chunk_box: center,
+                        placer: &mut *placer,
+                    }),
+                    None => Some((pos, state)),
+                },
+                vanilla => process_vanilla(vanilla, placer, block.template_pos, pos, state, &mut nbt).map(|state| (pos, state)),
+            };
+            match processed {
+                Some((new_pos, new_state)) => (pos, state) = (new_pos, new_state),
+                None => return false,
+            }
+        }
+        (block.pos, block.state, block.nbt) = (pos, state, nbt);
+        true
+    });
+    for (index, processor) in list.iter().enumerate() {
+        if let StructureProcessor::Custom(custom) = processor
+            && let Some(own) = custom.0.downcast_ref::<Processor>()
+        {
+            own.finalize(&mut Finalize {
+                index,
+                legacy: false,
+                blocks: &mut blocks,
+                rotation,
+                chunk_box: center,
+                placer: &mut *placer,
+            });
+        }
+    }
+    INDEX_BASE.with(|cell| cell.set(previous));
+    blocks
+}
 
 fn block(name: &str) -> Result<&'static Block> {
     Block::from_name(name).ok_or_else(|| format!("repurposed_structures: bloque {name} desconocido").into())
@@ -541,7 +607,9 @@ fn pillar_block(
                 };
                 (pos, state) = processor.process(&mut nested)?;
             }
-            vanilla => state = process_vanilla(vanilla, placer, pos, state, &mut nbt)?,
+            // shortcut: the pillar block's own position stands for its template-relative one
+            // (`current - worldPos + referencePos`), which only the piece-origin rule test reads.
+            vanilla => state = process_vanilla(vanilla, placer, pos, pos, state, &mut nbt)?,
         }
     }
     Some(state)
@@ -818,6 +886,8 @@ impl Processor {
                 // replacement come before the list, the legacy ignore after it.
                 let offset = if block.index == usize::MAX {
                     0
+                } else if let Some(base) = INDEX_BASE.with(std::cell::Cell::get) {
+                    block.index as i64 + base
                 } else {
                     block.index as i64 + if block.legacy { 2 } else { 3 }
                 };
@@ -1066,7 +1136,7 @@ fn run(
                 placer,
             })
         }
-        vanilla => process_vanilla(vanilla, placer, pos, state, nbt).map(|state| (pos, state)),
+        vanilla => process_vanilla(vanilla, placer, template_pos, pos, state, nbt).map(|state| (pos, state)),
     }
 }
 
@@ -1180,9 +1250,15 @@ impl Spawner {
         Some(compound)
     }
 
-    /// `MobSpawnerManager.getSpawnerMob`.
     fn mob(&self, random: &mut LegacyRand) -> Option<String> {
-        let Some(mobs) = SPAWNERS.get().and_then(|all| all.get(&self.id)) else {
+        spawner_mob(&self.id, random)
+    }
+}
+
+/// `MobSpawnerManager.getSpawnerMob`.
+pub(super) fn spawner_mob(id: &str, random: &mut impl RandomImpl) -> Option<String> {
+    {
+        let Some(mobs) = SPAWNERS.get().and_then(|all| all.get(id)) else {
             // The manager logs and picks one of the dungeon's mobs.
             const DUNGEON: [&str; 4] = ["minecraft:skeleton", "minecraft:zombie", "minecraft:zombie", "minecraft:spider"];
             return Some(DUNGEON[random.next_bounded_i32(4) as usize].to_owned());

@@ -38,6 +38,7 @@ mod mining_portals;
 mod modified_biome_source;
 mod ore_growth;
 mod repurposed;
+mod repurposed_features;
 mod repurposed_processors;
 mod placed_features;
 mod pot_food;
@@ -1022,8 +1023,10 @@ async fn run() -> Result<()> {
     let template_pools = jigsaw::pools(pool_jars, &structure_templates, &processor_lists)?;
     let placed_features = placed_features::install(feature_overrides, &structure_templates)?;
     let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
-    fabric_content::add_features(&content_jars, &placed_features)?;
     registry_tags::install_biomes(biome_tag_jars)?;
+    // Fabric API's biome modifications: the Fabric content's and Repurposed Structures'.
+    let (additions, removals) = repurposed_features::biome_modifications(&placed_features)?;
+    fabric_content::add_features(&content_jars, &placed_features, additions, removals)?;
     repurposed::install(structure_jars.iter().map(|(jar, _)| jar.as_path()))?;
     repurposed_processors::install_spawners(structure_jars.iter().map(|(jar, _)| jar.as_path()))?;
     jigsaw_structures::install(structure_jars, |id| template_pools.contains_key(id))?;

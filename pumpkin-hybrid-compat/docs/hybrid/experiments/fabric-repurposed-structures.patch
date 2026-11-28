@@ -1,3 +1,225 @@
+diff --git a/crates/pumpkin-data/src/biome_registry.rs b/crates/pumpkin-data/src/biome_registry.rs
+--- a/crates/pumpkin-data/src/biome_registry.rs
++++ b/crates/pumpkin-data/src/biome_registry.rs
+@@ -252,6 +252,14 @@ fn builtin_carver_lists(
+ /// as Fabric's `BiomeModifications.addFeature` does: in call order and missing steps empty.
+ pub fn install_feature_additions(
+     additions: Vec<(u8, usize, PlacedFeature)>,
++) -> Result<(), &'static str> {
++    install_feature_modifications(additions, Vec::new())
++}
++
++/// Fabric API's biome modifications: the additions in order, then the removals.
++pub fn install_feature_modifications(
++    additions: Vec<(u8, usize, PlacedFeature)>,
++    removals: Vec<(u8, usize, PlacedFeature)>,
+ ) -> Result<(), &'static str> {
+     let mut lists: BTreeMap<u8, Vec<Vec<PlacedFeature>>> = BTreeMap::new();
+     for (id, step, feature) in additions {
+@@ -264,6 +272,15 @@ pub fn install_feature_additions(
+         }
+         steps[step].push(feature);
+     }
++    for (id, step, feature) in removals {
++        let biome = by_id(id).ok_or("unknown biome for a feature removal")?;
++        let steps = lists
++            .entry(id)
++            .or_insert_with(|| biome.features.iter().map(|step| step.to_vec()).collect());
++        if let Some(list) = steps.get_mut(step) {
++            list.retain(|kept| *kept != feature);
++        }
++    }
+     let lists = lists
+         .into_iter()
+         .map(|(id, steps)| {
+diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+@@ -85,6 +85,108 @@ use super::features::{
+ use crate::generation::proto_chunk::GenerationCache;
+ use crate::world::WorldPortalExt;
+
++/// What a mod's placement modifier sees of the generation region.
++pub trait FeatureView {
++    fn block_state(&self, pos: &pumpkin_util::math::vector3::Vector3<i32>) -> pumpkin_data::BlockStateId;
++    fn top_y(&self, heightmap: &pumpkin_util::HeightMap, x: i32, z: i32) -> i32;
++    fn biome(&self, pos: &pumpkin_util::math::vector3::Vector3<i32>) -> &'static pumpkin_data::chunk::Biome;
++    /// The lowest block and the block above the top.
++    fn y_range(&self) -> (i32, i32);
++    /// The chunk being decorated, `WorldGenRegion.getCenter`.
++    fn center_chunk(&self) -> (i32, i32);
++}
++
++/// What a mod's feature sees of the generation region, and changes in it.
++pub trait FeatureWorld: FeatureView {
++    fn set_block_state(&mut self, pos: &pumpkin_util::math::vector3::Vector3<i32>, state: &pumpkin_data::BlockState);
++    fn add_block_entity(&mut self, pos: &pumpkin_util::math::vector3::Vector3<i32>, nbt: pumpkin_nbt::compound::NbtCompound);
++    /// An entity of the center chunk, as a structure's.
++    fn add_entity(&mut self, nbt: pumpkin_nbt::compound::NbtCompound);
++    fn schedule_block_tick(&mut self, pos: BlockPos, block: &'static pumpkin_data::Block, delay: u8);
++    fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: &'static Fluid);
++    /// `BlockState.canSurvive` with the blocks' own placement rules.
++    fn can_place_at(&self, state: &'static pumpkin_data::BlockState, pos: &BlockPos) -> bool;
++}
++
++/// The generation cache as a mod's feature sees it.
++pub struct CacheWorld<'a, T> {
++    pub cache: &'a mut T,
++    pub registry: &'a dyn WorldPortalExt,
++    pub min_y: i32,
++    pub height: i32,
++}
++
++/// The generation cache as a mod's placement modifier sees it.
++pub struct CacheView<'a, T> {
++    pub cache: &'a T,
++    pub min_y: i32,
++    pub height: i32,
++}
++
++macro_rules! feature_view {
++    ($type:ident) => {
++        impl<T: GenerationCache> FeatureView for $type<'_, T> {
++            fn block_state(&self, pos: &pumpkin_util::math::vector3::Vector3<i32>) -> pumpkin_data::BlockStateId {
++                GenerationCache::get_block_state(&*self.cache, pos)
++            }
++            fn top_y(&self, heightmap: &pumpkin_util::HeightMap, x: i32, z: i32) -> i32 {
++                self.cache.get_top_y(heightmap, x, z)
++            }
++            fn biome(&self, pos: &pumpkin_util::math::vector3::Vector3<i32>) -> &'static pumpkin_data::chunk::Biome {
++                self.cache.get_biome_for_terrain_gen(pos.x, pos.y, pos.z)
++            }
++            fn y_range(&self) -> (i32, i32) {
++                (self.min_y, self.min_y + self.height)
++            }
++            fn center_chunk(&self) -> (i32, i32) {
++                let center = self.cache.get_center_chunk();
++                (center.x, center.z)
++            }
++        }
++    };
++}
++feature_view!(CacheWorld);
++feature_view!(CacheView);
++
++impl<T: GenerationCache> FeatureWorld for CacheWorld<'_, T> {
++    fn set_block_state(&mut self, pos: &pumpkin_util::math::vector3::Vector3<i32>, state: &pumpkin_data::BlockState) {
++        self.cache.set_block_state(pos, state);
++    }
++    fn add_block_entity(&mut self, pos: &pumpkin_util::math::vector3::Vector3<i32>, nbt: pumpkin_nbt::compound::NbtCompound) {
++        self.cache.add_block_entity(pos, nbt);
++    }
++    fn add_entity(&mut self, nbt: pumpkin_nbt::compound::NbtCompound) {
++        self.cache.get_center_chunk_mut().add_structure_entity(nbt);
++    }
++    fn schedule_block_tick(&mut self, pos: BlockPos, block: &'static pumpkin_data::Block, delay: u8) {
++        self.cache.schedule_generation_block_tick(pos, block, delay);
++    }
++    fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: &'static Fluid) {
++        self.cache.schedule_generation_fluid_tick(pos, fluid);
++    }
++    fn can_place_at(&self, state: &'static pumpkin_data::BlockState, pos: &BlockPos) -> bool {
++        let block = pumpkin_data::Block::from_state_id(state.id);
++        let accessor: &dyn crate::world::BlockAccessor = &*self.cache;
++        self.registry.can_place_at(block, state, accessor, pos)
++    }
++}
++
++/// A mod's feature, which the host's hook places.
++pub struct CustomFeature(pub std::sync::Arc<dyn std::any::Any + Send + Sync>);
++
++pub type CustomFeatureHook = Box<
++    dyn Fn(&CustomFeature, &mut dyn FeatureWorld, &mut RandomGenerator, BlockPos) -> bool + Send + Sync,
++>;
++
++static CUSTOM_FEATURES: OnceLock<CustomFeatureHook> = OnceLock::new();
++
++/// Gives the host's placer of custom features, once.
++pub fn install_custom_features(hook: CustomFeatureHook) -> Result<(), &'static str> {
++    CUSTOM_FEATURES
++        .set(hook)
++        .map_err(|_| "custom features already installed")
++}
++
+ pub type ConfiguredFeatureRegistry =
+     HashMap<pumpkin_data::configured_feature::ConfiguredFeature, ConfiguredFeature>;
+
+@@ -193,6 +295,7 @@ pub enum ConfiguredFeature {
+     RandomNeighborSpread(RandomNeighborSpreadFeature),
+     SingleBlockPillar(SingleBlockPillarFeature),
+     SteppedColumnCluster(SteppedColumnClusterFeature),
++    Custom(CustomFeature),
+ }
+
+ // Yes this may look ugly and you wonder why this is hard coded, but it makes sense to hardcode since we have to add logic for these in code
+@@ -577,6 +680,15 @@ impl ConfiguredFeature {
+             }
+             Self::NoOp => false,
+             Self::Template(feature) => feature.generate(chunk, random, pos),
++            Self::Custom(feature) => CUSTOM_FEATURES.get().is_some_and(|hook| {
++                let mut world = CacheWorld {
++                    cache: chunk,
++                    registry: block_registry,
++                    min_y: i32::from(min_y),
++                    height: i32::from(height),
++                };
++                hook(feature, &mut world, random, pos)
++            }),
+         }
+     }
+ }
+diff --git a/crates/pumpkin-world/src/generation/feature/placed_features.rs b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/placed_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/placed_features.rs
+@@ -224,6 +224,30 @@ pub enum PlacementModifier {
+     RandomChance(f32),
+     /// `RandomlySelectedPlacement`: applies one modifier picked with `nextInt(len)`.
+     RandomlySelected(Vec<PlacementModifier>),
++    /// A mod's placement modifier, which the host's hook applies.
++    Custom(CustomPlacement),
++}
++
++pub struct CustomPlacement(pub std::sync::Arc<dyn std::any::Any + Send + Sync>);
++
++pub type CustomPlacementHook = Box<
++    dyn Fn(
++            &CustomPlacement,
++            &dyn super::configured_features::FeatureView,
++            &mut RandomGenerator,
++            BlockPos,
++        ) -> Vec<BlockPos>
++        + Send
++        + Sync,
++>;
++
++static CUSTOM_PLACEMENTS: OnceLock<CustomPlacementHook> = OnceLock::new();
++
++/// Gives the host's custom placement modifiers, once.
++pub fn install_custom_placements(hook: CustomPlacementHook) -> Result<(), &'static str> {
++    CUSTOM_PLACEMENTS
++        .set(hook)
++        .map_err(|_| "custom placements already installed")
+ }
+
+ impl PlacementModifier {
+@@ -274,6 +298,17 @@ impl PlacementModifier {
+                     Box::new(std::iter::empty())
+                 }
+             }
++            Self::Custom(custom) => match CUSTOM_PLACEMENTS.get() {
++                Some(hook) => {
++                    let view = super::configured_features::CacheView {
++                        cache: chunk,
++                        min_y: i32::from(min_y),
++                        height: i32::from(height),
++                    };
++                    Box::new(hook(custom, &view, random, pos).into_iter())
++                }
++                None => Box::new(std::iter::empty()),
++            },
+             Self::RandomlySelected(placements) => {
+                 if placements.is_empty() {
+                     return Box::new(std::iter::empty());
 diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
 --- a/crates/pumpkin-world/src/generation/proto_chunk.rs
 +++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
@@ -194,7 +416,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
  }
 
  /// Gives the host's pass over the templates that have custom processors, once.
-@@ -121,6 +135,103 @@ fn rotate_state(state: &'static BlockState, rotation: Rotation) -> Option<&'stat
+@@ -121,6 +135,105 @@ fn rotate_state(state: &'static BlockState, rotation: Rotation) -> Option<&'stat
      BlockStateResolver::resolve(&entry, rotation, Mirror::default())
  }
 
@@ -285,12 +507,14 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
 +pub fn process_vanilla(
 +    processor: &StructureProcessor,
 +    placer: &mut dyn BlockPlacer,
++    template_pos: Vector3<i32>,
 +    pos: Vector3<i32>,
 +    state: &'static BlockState,
 +    nbt: &mut Option<NbtCompound>,
 +) -> Option<&'static BlockState> {
 +    let mut rng = LegacyRand::from_seed(hash_block_pos(pos.x, pos.y, pos.z) as u64);
 +    let mut context = processor::ProcessorContext::new(pos, std::slice::from_ref(processor), &mut rng);
++    context.template_pos = template_pos;
 +    let mut rng = LegacyRand::from_seed(hash_block_pos(pos.x, pos.y, pos.z) as u64);
 +    processor.process_with_context(&DynPlacer(placer), pos, state, nbt, &mut context, &mut 0, &mut rng)
 +}
@@ -298,7 +522,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
  pub trait BlockPlacer {
      fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
      fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
-@@ -130,6 +241,14 @@ pub trait BlockPlacer {
+@@ -130,6 +243,14 @@ pub trait BlockPlacer {
      fn height(&self, _heightmap: processor::HeightmapType, _x: i32, _z: i32) -> Option<i32> {
          None
      }
@@ -313,7 +537,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
  }
 
  /// Places a template at a world origin with an un-rotated XZ offset.
-@@ -299,9 +418,34 @@ pub fn place_template_with_options(
+@@ -299,9 +420,34 @@ pub fn place_template_with_options(
          // Apply processors
          let mut should_place = true;
          let mut capped_idx = 0;
@@ -349,7 +573,7 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
              if let processor::StructureProcessor::Gravity { heightmap, offset } = processor
                  && let Some(height) = placer.height(*heightmap, world_pos.x, world_pos.z)
              {
-@@ -335,10 +479,39 @@ pub fn place_template_with_options(
+@@ -335,10 +481,39 @@ pub fn place_template_with_options(
              continue;
          }
          // Vanilla processes every block before placing any, so gravity reads the untouched heightmap.
@@ -391,6 +615,15 @@ diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/cra
          let Vector3 {
              x: wx,
              y: wy,
+@@ -456,7 +631,7 @@ pub fn template_entities<'a>(
+ }
+
+ /// Returns the block entity ID for blocks that require one, or None if not needed.
+-pub(crate) fn get_block_entity_id(block_name: &str) -> Option<&'static str> {
++pub fn get_block_entity_id(block_name: &str) -> Option<&'static str> {
+     let name = block_name.strip_prefix("minecraft:").unwrap_or(block_name);
+     match name {
+         "furnace" => Some("minecraft:furnace"),
 diff --git a/crates/pumpkin-world/src/generation/structure/template/processor.rs b/crates/pumpkin-world/src/generation/structure/template/processor.rs
 --- a/crates/pumpkin-world/src/generation/structure/template/processor.rs
 +++ b/crates/pumpkin-world/src/generation/structure/template/processor.rs

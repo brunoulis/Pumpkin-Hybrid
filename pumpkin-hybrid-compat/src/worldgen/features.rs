@@ -27,6 +27,11 @@ pub struct FabricConfiguredFeature {
 pub enum FeatureDefinition {
     #[serde(rename = "minecraft:chorus_plant", alias = "chorus_plant")]
     ChorusPlant {},
+    /// One of Repurposed Structures' features, which the feature reader wraps.
+    #[serde(rename = "repurposed_structures:feature")]
+    Repurposed {
+        rs: super::repurposed_features::RepurposedFeature,
+    },
     #[serde(rename = "minecraft:disk", alias = "disk")]
     Disk {
         state_provider: StateProvider,
@@ -896,6 +901,7 @@ impl FeatureDefinition {
     pub(super) fn validate(&mut self) -> Result<()> {
         match self {
             Self::ChorusPlant {} | Self::NoOp(_) => {}
+            Self::Repurposed { rs } => rs.validate()?,
             Self::Disk {
                 state_provider,
                 target,
@@ -1184,6 +1190,7 @@ impl FeatureDefinition {
 
     pub fn visit_references(&self, visit: &mut impl FnMut(&'static str, &str)) {
         match self {
+            Self::Repurposed { rs } => rs.visit_references(visit),
             Self::VegetationPatch(patch) | Self::WaterloggedVegetationPatch(patch) => {
                 patch.vegetation_feature.visit_references(visit);
             }

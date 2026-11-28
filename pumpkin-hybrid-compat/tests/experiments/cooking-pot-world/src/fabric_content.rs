@@ -138,8 +138,9 @@ pub(super) fn register(
 pub(super) fn add_features(
     jars: &[(PathBuf, FabricContent)],
     placed: &InstalledFeatures,
+    mut additions: Vec<(u8, usize, pumpkin_data::placed_feature::PlacedFeature)>,
+    removals: Vec<(u8, usize, pumpkin_data::placed_feature::PlacedFeature)>,
 ) -> Result<()> {
-    let mut additions = Vec::new();
     for (jar, content) in jars {
         for addition in &content.features {
             let fail = |what: &str| format!("{}: {} {what}", jar.display(), addition.feature);
@@ -157,11 +158,11 @@ pub(super) fn add_features(
             additions.extend(biomes.iter().map(|biome| (biome.id, step, *feature)));
         }
     }
-    if additions.is_empty() {
+    if additions.is_empty() && removals.is_empty() {
         return Ok(());
     }
     let count = additions.len();
-    pumpkin_data::biome_registry::install_feature_additions(additions)?;
+    pumpkin_data::biome_registry::install_feature_modifications(additions, removals)?;
     pumpkin_world::generation::validate_feature_order()?;
     println!("Contenido Fabric: {count} features añadidas a biomas");
     Ok(())

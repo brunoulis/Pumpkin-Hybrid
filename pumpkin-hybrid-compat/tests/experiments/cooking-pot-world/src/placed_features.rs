@@ -95,6 +95,7 @@ mod tree;
 fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModifier> {
     Ok(match placement {
         Placement::Count { count } => PlacementModifier::Count(CountPlacementModifier { count }),
+        Placement::Repurposed { rs } => super::repurposed_features::placement(rs)?,
         Placement::CountOnEveryLayer { count } => {
             PlacementModifier::CountOnEveryLayer(CountOnEveryLayerPlacementModifier {
                 count: IntProvider::Constant(i32::from(count)),
@@ -865,6 +866,7 @@ impl Compiler<'_> {
     ) -> Result<ConfiguredFeature> {
         Ok(match definition {
             FeatureDefinition::ChorusPlant {} => ConfiguredFeature::ChorusPlant(ChorusPlantFeature),
+            FeatureDefinition::Repurposed { rs } => super::repurposed_features::feature(rs.clone())?,
             FeatureDefinition::Disk {
                 state_provider: provider,
                 target,
