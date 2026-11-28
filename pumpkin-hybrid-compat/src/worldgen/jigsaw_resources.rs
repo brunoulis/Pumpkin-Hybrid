@@ -361,6 +361,10 @@ pub enum PoolElement {
         alias = "single_pool_element"
     )]
     Single(TemplateElement),
+    /// Formations' `FormationsSinglePoolElement`: a single element with its own
+    /// `ground_level`; `validate` turns it into `Single`.
+    #[serde(rename = "formations:single_pool_element")]
+    FormationsSingle(FormationsElement),
     #[serde(
         rename = "minecraft:legacy_single_pool_element",
         alias = "legacy_single_pool_element"
@@ -386,8 +390,31 @@ pub enum PoolElement {
 
 impl PoolElement {
     fn validate(&mut self) -> Result<()> {
+        if let Self::FormationsSingle(element) = self {
+            let FormationsElement {
+                projection,
+                location,
+                processors,
+                ground_level,
+            } = std::mem::replace(
+                element,
+                FormationsElement {
+                    projection: Projection::Rigid,
+                    location: String::new(),
+                    processors: ProcessorListSource::Named(String::new()),
+                    ground_level: 0,
+                },
+            );
+            *self = Self::Single(TemplateElement {
+                projection,
+                location,
+                processors,
+                override_liquid_settings: None,
+                ground_level: Some(ground_level),
+            });
+        }
         match self {
-            Self::Empty { .. } => {}
+            Self::Empty { .. } | Self::FormationsSingle(_) => {}
             Self::Single(element) | Self::LegacySingle(element) => {
                 element.location = resource_id(&element.location)?;
                 match &mut element.processors {
@@ -411,7 +438,7 @@ impl PoolElement {
 
     fn visit_references(&self, visit: &mut impl FnMut(&'static str, &str)) {
         match self {
-            Self::Empty { .. } => {}
+            Self::Empty { .. } | Self::FormationsSingle(_) => {}
             Self::Single(element) | Self::LegacySingle(element) => {
                 visit("structure_template", &element.location);
                 if let ProcessorListSource::Named(name) = &element.processors {
@@ -439,6 +466,23 @@ pub struct TemplateElement {
     pub location: String,
     pub processors: ProcessorListSource,
     pub override_liquid_settings: Option<LiquidSettings>,
+    /// `getGroundLevelDelta` of a Formations element; vanilla's single elements give 1.
+    #[serde(skip)]
+    pub ground_level: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormationsElement {
+    pub projection: Projection,
+    pub location: String,
+    pub processors: ProcessorListSource,
+    #[serde(default = "one")]
+    pub ground_level: u32,
+}
+
+const fn one() -> u32 {
+    1
 }
 
 #[derive(Deserialize)]
@@ -512,6 +556,36 @@ impl FabricTemplatePool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_formations_element_is_a_single_element_with_its_ground_level() {
+        let mut pool: FabricTemplatePool = serde_json::from_value(json!({
+            "fallback": "minecraft:empty",
+            "elements": [
+                {"weight": 1, "element": {"element_type": "formations:single_pool_element",
+                    "location": "example:hut", "projection": "rigid", "ground_level": 4,
+                    "processors": "minecraft:empty"}},
+                {"weight": 2, "element": {"element_type": "formations:single_pool_element",
+                    "location": "example:well", "projection": "rigid",
+                    "processors": "minecraft:empty"}}
+            ]
+        }))
+        .unwrap();
+        pool.validate().unwrap();
+        let levels: Vec<_> = pool
+            .elements
+            .iter()
+            .map(|entry| match &entry.element {
+                PoolElement::Single(element) => element.ground_level,
+                _ => panic!("validate turns it into a single element"),
+            })
+            .collect();
+        assert_eq!(
+            levels,
+            [Some(4), Some(1)],
+            "Formations defaults ground_level to 1"
+        );
+    }
 
     #[test]
     fn reads_processor_types_without_a_namespace() {

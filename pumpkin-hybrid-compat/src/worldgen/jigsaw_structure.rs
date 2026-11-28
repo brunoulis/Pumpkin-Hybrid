@@ -8,6 +8,57 @@ use crate::Result;
 pub enum FabricStructure {
     #[serde(rename = "minecraft:jigsaw", alias = "jigsaw")]
     Jigsaw(JigsawStructure),
+    /// Formations' `SimpleStructure`: one element of `template` at a random column of the
+    /// start chunk, at the height its `placement` finds.
+    #[serde(rename = "formations:simple")]
+    FormationsSimple(FormationsSimple),
+    /// Formations' `PiecedStructure`: as `formations:simple`, with jigsaw children.
+    #[serde(rename = "formations:pieced")]
+    FormationsPieced(FormationsPieced),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormationsSimple {
+    pub biomes: BiomeSelection,
+    pub step: DecorationStep,
+    #[serde(default)]
+    pub terrain_adaptation: TerrainAdaptation,
+    #[serde(default)]
+    pub spawn_overrides: std::collections::BTreeMap<String, SpawnOverride>,
+    /// A template pool; Formations also takes an inline element, which no pack uses.
+    pub template: String,
+    pub placement: FormationsPlacement,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormationsPieced {
+    pub biomes: BiomeSelection,
+    pub step: DecorationStep,
+    #[serde(default)]
+    pub terrain_adaptation: TerrainAdaptation,
+    #[serde(default)]
+    pub spawn_overrides: std::collections::BTreeMap<String, SpawnOverride>,
+    pub start_pool: String,
+    pub max_depth: i32,
+    pub max_distance_from_center: i32,
+    pub placement: FormationsPlacement,
+}
+
+/// Formations' `StructurePlacement`: how a structure finds its height.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FormationsPlacement {
+    Surface,
+    Ceiling,
+    OnWater,
+    OnLava,
+    Underground,
+    UndergroundSurface,
+    UndergroundBuried,
+    UndergroundCeiling,
+    UndergroundOnLava,
 }
 
 #[derive(Deserialize)]
@@ -228,25 +279,69 @@ pub enum HeightProvider {
     },
 }
 
-impl FabricStructure {
-    pub(super) fn validate(&mut self) -> Result<()> {
-        let Self::Jigsaw(structure) = self;
-        for (category, spawn_override) in &mut structure.spawn_overrides {
-            if !MOB_CATEGORIES.contains(&category.as_str()) {
-                return Err(
-                    format!("jigsaw: categoría {category} fuera de spawn_overrides").into(),
-                );
-            }
-            for spawn in &mut spawn_override.spawns {
-                spawn.entity = resource_id(&spawn.entity)?;
-                if !(1..=i32::from(u8::MAX)).contains(&spawn.count.get_min())
-                    || spawn.count.get_max() < spawn.count.get_min()
-                    || spawn.count.get_max() > i32::from(u8::MAX)
-                {
-                    return Err("jigsaw: count de spawn_overrides fuera de 1..=255".into());
-                }
+/// Normalizes the mob ids of `spawn_overrides`, refusing unknown categories and counts.
+fn validate_spawn_overrides(
+    spawn_overrides: &mut std::collections::BTreeMap<String, SpawnOverride>,
+) -> Result<()> {
+    for (category, spawn_override) in spawn_overrides {
+        if !MOB_CATEGORIES.contains(&category.as_str()) {
+            return Err(format!("jigsaw: categoría {category} fuera de spawn_overrides").into());
+        }
+        for spawn in &mut spawn_override.spawns {
+            spawn.entity = resource_id(&spawn.entity)?;
+            if !(1..=i32::from(u8::MAX)).contains(&spawn.count.get_min())
+                || spawn.count.get_max() < spawn.count.get_min()
+                || spawn.count.get_max() > i32::from(u8::MAX)
+            {
+                return Err("jigsaw: count de spawn_overrides fuera de 1..=255".into());
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_biomes(biomes: &mut BiomeSelection) -> Result<()> {
+    match biomes {
+        BiomeSelection::Id(id) => {
+            *id = match id.strip_prefix('#') {
+                Some(tag) => format!("#{}", resource_id(tag)?),
+                None => resource_id(id)?,
+            };
+        }
+        BiomeSelection::List(ids) => {
+            for id in ids {
+                *id = resource_id(id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl FabricStructure {
+    pub(super) fn validate(&mut self) -> Result<()> {
+        let structure = match self {
+            Self::Jigsaw(structure) => structure,
+            Self::FormationsSimple(structure) => {
+                validate_spawn_overrides(&mut structure.spawn_overrides)?;
+                structure.template = resource_id(&structure.template)?;
+                return validate_biomes(&mut structure.biomes);
+            }
+            Self::FormationsPieced(structure) => {
+                validate_spawn_overrides(&mut structure.spawn_overrides)?;
+                // `Codec.intRange` of `PiecedStructure.CODEC`.
+                if !(0..=7).contains(&structure.max_depth)
+                    || !(1..=128).contains(&structure.max_distance_from_center)
+                {
+                    return Err(
+                        "formations:pieced: max_depth o max_distance_from_center fuera de rango"
+                            .into(),
+                    );
+                }
+                structure.start_pool = resource_id(&structure.start_pool)?;
+                return validate_biomes(&mut structure.biomes);
+            }
+        };
+        validate_spawn_overrides(&mut structure.spawn_overrides)?;
         if !(0..=20).contains(&structure.size) {
             return Err("jigsaw: size fuera de 0..=20".into());
         }
@@ -274,19 +369,7 @@ impl FabricStructure {
         if let Some(name) = &mut structure.start_jigsaw_name {
             *name = resource_id(name)?;
         }
-        match &mut structure.biomes {
-            BiomeSelection::Id(id) => {
-                *id = match id.strip_prefix('#') {
-                    Some(tag) => format!("#{}", resource_id(tag)?),
-                    None => resource_id(id)?,
-                };
-            }
-            BiomeSelection::List(ids) => {
-                for id in ids {
-                    *id = resource_id(id)?;
-                }
-            }
-        }
+        validate_biomes(&mut structure.biomes)?;
         match &structure.start_height {
             StartHeight::Anchor(value)
             | StartHeight::Provider(HeightProvider::Constant { value }) => value.validate(),
@@ -308,14 +391,42 @@ impl FabricStructure {
     }
 
     pub fn start_pool(&self) -> &str {
-        let Self::Jigsaw(structure) = self;
-        &structure.start_pool
+        match self {
+            Self::Jigsaw(structure) => &structure.start_pool,
+            Self::FormationsSimple(structure) => &structure.template,
+            Self::FormationsPieced(structure) => &structure.start_pool,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_formations_structures_and_checks_their_codec_ranges() {
+        let mut simple: FabricStructure = serde_json::from_str(
+            r##"{"type":"formations:simple","template":"example:huts","placement":"on_water",
+                "biomes":"#example:has_hut","step":"surface_structures",
+                "terrain_adaptation":"beard_thin","spawn_overrides":{}}"##,
+        )
+        .unwrap();
+        simple.validate().unwrap();
+        assert_eq!(simple.start_pool(), "example:huts");
+        let pieced = |depth: i32| {
+            serde_json::from_value::<FabricStructure>(serde_json::json!({
+                "type": "formations:pieced", "start_pool": "example:fountains", "max_depth": depth,
+                "max_distance_from_center": 116, "placement": "surface",
+                "biomes": "minecraft:plains", "step": "surface_structures"
+            }))
+            .unwrap()
+        };
+        pieced(2).validate().unwrap();
+        assert!(
+            pieced(8).validate().is_err(),
+            "PiecedStructure takes max_depth 0..=7"
+        );
+    }
 
     #[test]
     fn reads_independent_jigsaw_distances_and_checks_their_limits() {
@@ -359,7 +470,9 @@ mod tests {
                 {"type": "minecraft:direct", "alias": "e", "target": "f"}]}]}
         ]));
         structure.validate().unwrap();
-        let FabricStructure::Jigsaw(structure) = structure;
+        let FabricStructure::Jigsaw(structure) = structure else {
+            panic!("a jigsaw structure");
+        };
         assert!(
             matches!(&structure.pool_aliases[0], PoolAlias::Direct { alias, target }
             if alias == "minecraft:a" && target == "example:b")
@@ -386,7 +499,9 @@ mod tests {
         )
         .unwrap();
         definition.validate().unwrap();
-        let FabricStructure::Jigsaw(structure) = definition;
+        let FabricStructure::Jigsaw(structure) = definition else {
+            panic!("a jigsaw structure");
+        };
         assert!(matches!(structure.step, DecorationStep::RawGeneration));
     }
 

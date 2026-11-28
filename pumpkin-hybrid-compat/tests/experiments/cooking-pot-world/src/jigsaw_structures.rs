@@ -24,8 +24,53 @@ pub(super) fn install(
     has_pool: impl Fn(&str) -> bool,
 ) -> Result<()> {
     let mut entries = Vec::new();
+    let mut generators = std::collections::HashMap::new();
     for (jar, definitions) in jars {
-        for (id, FabricStructure::Jigsaw(definition)) in definitions {
+        for (id, definition) in definitions {
+            let definition = match definition {
+                FabricStructure::Jigsaw(definition) => definition,
+                FabricStructure::FormationsSimple(definition) => {
+                    let start = super::formations::Start {
+                        pool: definition.template,
+                        placement: definition.placement,
+                        kind: super::formations::Kind::Simple,
+                    };
+                    let registration = formations(
+                        &id,
+                        start,
+                        (definition.biomes, definition.step),
+                        definition.terrain_adaptation,
+                        definition.spawn_overrides,
+                        &has_pool,
+                        &mut generators,
+                    )
+                    .map_err(|error| format!("{}: structure {id}: {error}", jar.display()))?;
+                    entries.push((id, registration));
+                    continue;
+                }
+                FabricStructure::FormationsPieced(definition) => {
+                    let start = super::formations::Start {
+                        pool: definition.start_pool,
+                        placement: definition.placement,
+                        kind: super::formations::Kind::Pieced(
+                            definition.max_depth,
+                            definition.max_distance_from_center,
+                        ),
+                    };
+                    let registration = formations(
+                        &id,
+                        start,
+                        (definition.biomes, definition.step),
+                        definition.terrain_adaptation,
+                        definition.spawn_overrides,
+                        &has_pool,
+                        &mut generators,
+                    )
+                    .map_err(|error| format!("{}: structure {id}: {error}", jar.display()))?;
+                    entries.push((id, registration));
+                    continue;
+                }
+            };
             // Vanilla generators other than jigsaw ignore `start_pool`, so such a
             // replacement would silently keep the vanilla structure.
             if let Some(key) = StructureKeys::from_name(&id)
@@ -46,7 +91,124 @@ pub(super) fn install(
         println!("Generación Fabric: {} estructuras jigsaw", entries.len());
         structure_registry::install(entries)?;
     }
+    if !generators.is_empty() {
+        pumpkin_world::generation::structure::install_custom_generators(generators)?;
+    }
     Ok(())
+}
+
+/// A Formations structure: its settings as a structure's, and its start as the host's.
+fn formations(
+    id: &str,
+    start: super::formations::Start,
+    (biomes, step): (BiomeSelection, DecorationStep),
+    terrain: Terrain,
+    spawn_overrides: std::collections::BTreeMap<
+        String,
+        pumpkin_hybrid_compat::worldgen::jigsaw_structure::SpawnOverride,
+    >,
+    has_pool: &impl Fn(&str) -> bool,
+    generators: &mut std::collections::HashMap<
+        &'static str,
+        pumpkin_world::generation::structure::CustomGenerator,
+    >,
+) -> Result<Registration> {
+    if StructureKeys::from_name(id).is_some() {
+        return Err("una estructura de Formations no puede sustituir una vanilla".into());
+    }
+    if !super::formations::supported(start.placement) {
+        return Err(format!(
+            "colocación {:?} de Formations sin contrato",
+            start.placement
+        )
+        .into());
+    }
+    if !has_pool(&start.pool) && TemplatePool::discover(&start.pool).is_none() {
+        return Err(format!("template_pool {} desconocido", start.pool).into());
+    }
+    generators.insert(id.to_owned().leak(), super::formations::generator(start));
+    Ok(Registration {
+        biomes: resolve_biomes(biomes)?,
+        jigsaw_vertical_limit: 0,
+        structure: Structure {
+            biomes: "",
+            step: step_of(step),
+            start_pool: None,
+            start_jigsaw_name: None,
+            size: None,
+            terrain_adaptation: terrain_of(terrain),
+            start_height: None,
+            project_start_to_heightmap: None,
+            max_distance_from_center: None,
+            liquid_settings: None,
+            dimension_padding: None,
+            use_expansion_hack: None,
+            pool_aliases: &[],
+            spawn_overrides: spawn_overrides_of(spawn_overrides),
+            is_beached: None,
+            mineshaft_type: None,
+            biome_temp: None,
+            cluster_probability: None,
+            large_probability: None,
+            structure_type: StructureType::Jigsaw,
+        },
+    })
+}
+
+const fn step_of(step: DecorationStep) -> GenerationStep {
+    match step {
+        DecorationStep::RawGeneration => GenerationStep::RawGeneration,
+        DecorationStep::Lakes => GenerationStep::Lakes,
+        DecorationStep::LocalModifications => GenerationStep::LocalModifications,
+        DecorationStep::UndergroundStructures => GenerationStep::UndergroundStructures,
+        DecorationStep::SurfaceStructures => GenerationStep::SurfaceStructures,
+        DecorationStep::Strongholds => GenerationStep::Strongholds,
+        DecorationStep::UndergroundOres => GenerationStep::UndergroundOres,
+        DecorationStep::UndergroundDecoration => GenerationStep::UndergroundDecoration,
+        DecorationStep::FluidSprings => GenerationStep::FluidSprings,
+        DecorationStep::VegetalDecoration => GenerationStep::VegetalDecoration,
+        DecorationStep::TopLayerModification => GenerationStep::TopLayerModification,
+    }
+}
+
+const fn terrain_of(terrain: Terrain) -> TerrainAdaptation {
+    match terrain {
+        Terrain::None => TerrainAdaptation::None,
+        Terrain::BeardThin => TerrainAdaptation::BeardThin,
+        Terrain::BeardBox => TerrainAdaptation::BeardBox,
+        Terrain::Bury => TerrainAdaptation::Bury,
+        Terrain::Encapsulate => TerrainAdaptation::Encapsulate,
+    }
+}
+
+fn spawn_overrides_of(
+    overrides: std::collections::BTreeMap<
+        String,
+        pumpkin_hybrid_compat::worldgen::jigsaw_structure::SpawnOverride,
+    >,
+) -> &'static [SpawnOverride] {
+    overrides
+        .into_iter()
+        .map(|(category, spawn_override)| SpawnOverride {
+            category: category.leak(),
+            bounding_box: match spawn_override.bounding_box {
+                OverrideBox::Piece => BoundingBoxType::Piece,
+                OverrideBox::Full => BoundingBoxType::Full,
+            },
+            spawns: spawn_override
+                .spawns
+                .into_iter()
+                .map(|spawn| SpawnEntry {
+                    min_count: spawn.count.get_min() as u32,
+                    max_count: spawn.count.get_max() as u32,
+                    entity_type: spawn.entity.leak(),
+                    weight: spawn.weight,
+                })
+                .collect::<Vec<_>>()
+                .leak(),
+        })
+        .collect::<Vec<_>>()
+        .leak()
 }
 
 pub(super) fn resolve_biomes(selection: BiomeSelection) -> Result<Vec<u16>> {
@@ -105,29 +267,11 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
         jigsaw_vertical_limit: vertical,
         structure: Structure {
             biomes: "",
-            step: match definition.step {
-                DecorationStep::RawGeneration => GenerationStep::RawGeneration,
-                DecorationStep::Lakes => GenerationStep::Lakes,
-                DecorationStep::LocalModifications => GenerationStep::LocalModifications,
-                DecorationStep::UndergroundStructures => GenerationStep::UndergroundStructures,
-                DecorationStep::SurfaceStructures => GenerationStep::SurfaceStructures,
-                DecorationStep::Strongholds => GenerationStep::Strongholds,
-                DecorationStep::UndergroundOres => GenerationStep::UndergroundOres,
-                DecorationStep::UndergroundDecoration => GenerationStep::UndergroundDecoration,
-                DecorationStep::FluidSprings => GenerationStep::FluidSprings,
-                DecorationStep::VegetalDecoration => GenerationStep::VegetalDecoration,
-                DecorationStep::TopLayerModification => GenerationStep::TopLayerModification,
-            },
+            step: step_of(definition.step),
             start_pool: Some(definition.start_pool.leak()),
             start_jigsaw_name: definition.start_jigsaw_name.map(|id| &*id.leak()),
             size: Some(definition.size),
-            terrain_adaptation: match definition.terrain_adaptation {
-                Terrain::None => TerrainAdaptation::None,
-                Terrain::BeardThin => TerrainAdaptation::BeardThin,
-                Terrain::BeardBox => TerrainAdaptation::BeardBox,
-                Terrain::Bury => TerrainAdaptation::Bury,
-                Terrain::Encapsulate => TerrainAdaptation::Encapsulate,
-            },
+            terrain_adaptation: terrain_of(definition.terrain_adaptation),
             start_height: Some(start_height),
             project_start_to_heightmap: definition.project_start_to_heightmap.map(|projection| {
                 match projection {
@@ -149,29 +293,7 @@ fn compile(definition: JigsawStructure, has_pool: &impl Fn(&str) -> bool) -> Res
                 .map(pumpkin_hybrid_compat::worldgen::jigsaw_structure::DimensionPadding::sides),
             use_expansion_hack: Some(definition.use_expansion_hack),
             pool_aliases: leak_pool_aliases(definition.pool_aliases),
-            spawn_overrides: definition
-                .spawn_overrides
-                .into_iter()
-                .map(|(category, spawn_override)| SpawnOverride {
-                    category: category.leak(),
-                    bounding_box: match spawn_override.bounding_box {
-                        OverrideBox::Piece => BoundingBoxType::Piece,
-                        OverrideBox::Full => BoundingBoxType::Full,
-                    },
-                    spawns: spawn_override
-                        .spawns
-                        .into_iter()
-                        .map(|spawn| SpawnEntry {
-                            min_count: spawn.count.get_min() as u32,
-                            max_count: spawn.count.get_max() as u32,
-                            entity_type: spawn.entity.leak(),
-                            weight: spawn.weight,
-                        })
-                        .collect::<Vec<_>>()
-                        .leak(),
-                })
-                .collect::<Vec<_>>()
-                .leak(),
+            spawn_overrides: spawn_overrides_of(definition.spawn_overrides),
             is_beached: None,
             mineshaft_type: None,
             biome_temp: None,

@@ -249,11 +249,18 @@ pub(super) fn pools(
                 .elements
                 .into_iter()
                 .map(|entry| {
+                    let ground_level_delta = match &entry.element {
+                        Definition::Single(element) => element
+                            .ground_level
+                            .map(|delta| i32::try_from(delta).unwrap_or(i32::MAX)),
+                        _ => None,
+                    };
                     let (kind, projection) = element_kind(entry.element, templates, processors)?;
                     Ok(Arc::new(PoolElement {
                         kind,
                         projection,
                         weight: entry.weight,
+                        ground_level_delta,
                     }))
                 })
                 .collect::<Result<_>>()
@@ -286,6 +293,7 @@ fn element_kind(
     Ok(match element {
         Definition::Empty { .. } => (PoolElementKind::Empty, JigsawProjection::Rigid),
         Definition::Single(element) => single(element, false, templates, processors)?,
+        Definition::FormationsSingle(_) => unreachable!("validate turns it into Single"),
         Definition::LegacySingle(element) => single(element, true, templates, processors)?,
         Definition::List {
             elements,

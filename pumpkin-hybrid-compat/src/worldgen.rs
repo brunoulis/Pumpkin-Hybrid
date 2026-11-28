@@ -95,6 +95,8 @@ fn host_runtimes_match_only_their_pinned_jars() {
     assert_eq!(host_runtime(config), Some("forgeconfigapiport"));
     let architectury = "06b9e9cf5395789a00c47332dbb8d502e91286f77974f650a0267440dc401d52";
     assert_eq!(host_runtime(architectury), Some("architectury"));
+    let formations = "cc4a456a9f1ab85414a4cb654a29544176f9e74dab4b1882d568342e1f9b84b3";
+    assert_eq!(host_runtime(formations), Some("formations"));
 }
 
 /// Pinned runtime libraries whose server behaviour the host reimplements. Forge Config API
@@ -102,6 +104,8 @@ fn host_runtimes_match_only_their_pinned_jars() {
 /// Filament's own data only repeats vanilla's armor dye recipe and adds an empty item tag.
 /// Architectury's server code only fires its own events, so without a mod that uses its API
 /// (the profile checks that none does) it does nothing the host must reimplement.
+/// Formations' structure types and processors run natively; its other mixins and its tools
+/// only apply in a development environment.
 pub fn host_runtime(hash: &str) -> Option<&'static str> {
     include_str!("../worldgen-artifacts.lock")
         .lines()
@@ -119,6 +123,7 @@ pub fn host_runtime(hash: &str) -> Option<&'static str> {
                     | "modifiedbiomesource"
                     | "forgeconfigapiport"
                     | "architectury"
+                    | "formations"
             ) && pinned == hash
         })
         .map(|(role, _)| role)

@@ -26,6 +26,7 @@ mod filament_footprint;
 mod filament_items;
 mod filament_pack_delivery;
 mod filament_projection;
+mod formations;
 mod generator;
 mod jigsaw;
 mod jigsaw_structures;
