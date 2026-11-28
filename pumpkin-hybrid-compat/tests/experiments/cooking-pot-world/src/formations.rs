@@ -33,14 +33,6 @@ pub(super) struct Start {
     pub(super) kind: Kind,
 }
 
-/// The placements the generator has: the ones the pinned packs of the overworld use.
-pub(super) const fn supported(placement: Placement) -> bool {
-    matches!(
-        placement,
-        Placement::Surface | Placement::OnWater | Placement::OnLava
-    )
-}
-
 pub(super) fn generator(start: Start) -> CustomGenerator {
     Box::new(move |mut context| find(&start, &mut context))
 }
@@ -146,8 +138,186 @@ fn find_height(
         Placement::Surface => find_from_top(context, bounds, 10, 3.0, &BlockState::is_solid),
         Placement::OnWater => find_from_top(context, bounds, 1, 1.0, &is(&Block::WATER)),
         Placement::OnLava => find_from_top(context, bounds, 1, 1.0, &is(&Block::LAVA)),
-        _ => None,
+        Placement::Ceiling => ceiling(context, bounds),
+        Placement::Underground => {
+            let Space { min, max, span, .. } = underground_space(context, bounds)?;
+            Some(min + 1 + context.random.next_bounded_i32(max - min - span - 2))
+        }
+        Placement::UndergroundSurface => {
+            underground_floor(context, bounds, Step::Down, 20, &BlockState::is_solid)
+        }
+        Placement::UndergroundCeiling => {
+            underground_floor(context, bounds, Step::Up, 30, &BlockState::is_solid)
+        }
+        Placement::UndergroundOnLava => {
+            underground_floor(context, bounds, Step::Down, 40, &is(&Block::LAVA))
+        }
+        Placement::UndergroundBuried => buried(context, bounds),
     }
+}
+
+/// `NoiseColumn.getBlock`: air outside the noise column.
+fn block_at(sampler: &mut dyn HeightSampler, x: i32, z: i32, y: i32) -> &'static BlockState {
+    sampler
+        .sample_column_block(x, z, y)
+        .unwrap_or(Block::AIR.default_state)
+}
+
+/// `Math.round(IntStream.average())`.
+fn rounded_mean(values: &[i32]) -> i32 {
+    let mean = f64::from(values.iter().sum::<i32>()) / values.len() as f64;
+    (mean + 0.5).floor() as i32
+}
+
+/// The highest occupied block of each column, capped at the top of the level.
+fn highest(context: &mut StructureGeneratorContext<'_>, x: i32, z: i32) -> Option<i32> {
+    let max_y = context.level_max_y;
+    let sampler = context.height_sampler.as_deref_mut()?;
+    Some((sampler.estimate_height(x, z) - 1).min(max_y))
+}
+
+/// `CEILING`: each column's lowest non-air block above the bottom.
+fn ceiling(context: &mut StructureGeneratorContext<'_>, bounds: &BlockBox) -> Option<i32> {
+    let min_y = level_min_y(context);
+    let mut heights = [0; 5];
+    for (height, (x, z)) in heights.iter_mut().zip(corners_and_center(bounds)) {
+        let top = highest(context, x, z)?;
+        let sampler = context.height_sampler.as_deref_mut()?;
+        *height = (min_y + 1..top).find(|&y| !block_at(sampler, x, z, y).is_air())?;
+    }
+    let average = rounded_mean(&heights);
+    let offsets = heights.map(|y| (average - y).abs());
+    (f64::from(offsets.iter().sum::<i32>()) / 5.0 <= 4.0).then_some(average)
+}
+
+/// The gap the underground placements search: the highest of the columns' lowest non-air
+/// blocks (`min`), the lowest of their highest blocks (`max`) and the box's height.
+struct Space {
+    columns: [(i32, i32); 5],
+    min: i32,
+    max: i32,
+    span: i32,
+}
+
+/// The shared head of the underground placements, or `None` when the gap cannot hold the box.
+fn underground_space(
+    context: &mut StructureGeneratorContext<'_>,
+    bounds: &BlockBox,
+) -> Option<Space> {
+    let min_y = level_min_y(context);
+    let columns = corners_and_center(bounds);
+    let (mut min, mut max) = (i32::MIN, i32::MAX);
+    for &(x, z) in &columns {
+        let top = highest(context, x, z)?;
+        let sampler = context.height_sampler.as_deref_mut()?;
+        let lowest = (min_y + 1..top).find(|&y| !block_at(sampler, x, z, y).is_air())?;
+        min = min.max(lowest);
+        max = max.min(top);
+    }
+    let span = bounds.max.y - bounds.min.y + 1;
+    (max - min - 2 > span).then_some(Space {
+        columns,
+        min,
+        max,
+        span,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Down,
+    Up,
+}
+
+/// `UNDERGROUND_SURFACE`, `UNDERGROUND_CEILING` and `UNDERGROUND_ON_LAVA`: from a random
+/// height, leave the solid ground, cross the air in `step`'s direction and land on a block
+/// that passes `target`.
+fn underground_floor(
+    context: &mut StructureGeneratorContext<'_>,
+    bounds: &BlockBox,
+    step: Step,
+    max_air: i32,
+    target: &dyn Fn(&BlockState) -> bool,
+) -> Option<i32> {
+    let Space {
+        columns,
+        min,
+        max,
+        span,
+    } = underground_space(context, bounds)?;
+    let height = min + 1 + context.random.next_bounded_i32(max - min - span - 2);
+    let delta = match step {
+        Step::Down => -1,
+        Step::Up => 1,
+    };
+    let sampler = context.height_sampler.as_deref_mut()?;
+    let mut heights = [0; 5];
+    for (slot, &(x, z)) in heights.iter_mut().zip(&columns) {
+        let mut y = height;
+        let mut i = 0;
+        while i < 10 && y > min && !block_at(sampler, x, z, y).is_air() {
+            y += delta;
+            i += 1;
+        }
+        if !block_at(sampler, x, z, y).is_air() {
+            return None;
+        }
+        y += delta;
+        let mut i = 0;
+        while i < max_air && block_at(sampler, x, z, y).is_air() {
+            y += delta;
+            i += 1;
+        }
+        if !target(block_at(sampler, x, z, y)) {
+            return None;
+        }
+        *slot = y;
+    }
+    let average = rounded_mean(&heights);
+    let offsets = heights.map(|y| (average - y).abs());
+    let worst = offsets.into_iter().max().unwrap_or(0);
+    (worst <= 5 && f64::from(offsets.iter().sum::<i32>()) / 5.0 <= 3.0).then_some(average)
+}
+
+/// `UNDERGROUND_BURIED`: a height whose columns are solid over the whole box and two more.
+fn buried(context: &mut StructureGeneratorContext<'_>, bounds: &BlockBox) -> Option<i32> {
+    let Space {
+        columns,
+        min,
+        max,
+        span,
+    } = underground_space(context, bounds)?;
+    let height = min + span + 1 + context.random.next_bounded_i32(max - min - span - 2);
+    let sampler = context.height_sampler.as_deref_mut()?;
+    let mut solid = |x, z, y| block_at(sampler, x, z, y).is_solid();
+    let mut heights = [0; 5];
+    for (slot, &(x, z)) in heights.iter_mut().zip(&columns) {
+        let mut y = height;
+        let mut i = 0;
+        while i < 10 && y > min && !solid(x, z, y) {
+            y -= 1;
+            i += 1;
+        }
+        if !solid(x, z, y) {
+            return None;
+        }
+        y -= 2;
+        for _ in 0..span {
+            if !solid(x, z, y) {
+                return None;
+            }
+            y -= 1;
+        }
+        if !(solid(x, z, y) && solid(x, z, y - 1)) {
+            return None;
+        }
+        *slot = y;
+    }
+    let average = rounded_mean(&heights);
+    columns
+        .iter()
+        .all(|&(x, z)| solid(x, z, average) && solid(x, z, average + span))
+        .then_some(average)
 }
 
 /// `cornersAndCenter`: the four corners, then `BoundingBox.getCenter`.
@@ -202,6 +372,49 @@ fn find_from_top(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Netherrack with one cave from y 11 to 40.
+    struct Cave;
+
+    impl HeightSampler for Cave {
+        fn estimate_height(&mut self, _: i32, _: i32) -> i32 {
+            128
+        }
+
+        fn sample_column_block(&mut self, _: i32, _: i32, y: i32) -> Option<&'static BlockState> {
+            Some(match y {
+                11..=40 => Block::AIR.default_state,
+                0..=127 => Block::NETHERRACK.default_state,
+                _ => Block::AIR.default_state,
+            })
+        }
+    }
+
+    #[test]
+    fn underground_surface_lands_on_the_cave_floor() {
+        use pumpkin_util::random::{RandomGenerator, legacy_rand::LegacyRand};
+        let bounds = BlockBox::new(0, 0, 0, 6, 4, 6);
+        let mut found = 0;
+        for seed in 0..64 {
+            let mut cave = Cave;
+            let mut context = StructureGeneratorContext {
+                seed: 0,
+                chunk_x: 0,
+                chunk_z: 0,
+                random: RandomGenerator::Legacy(LegacyRand::from_seed(seed)),
+                sea_level: 32,
+                min_y: 0,
+                height: 128,
+                level_max_y: 255,
+                height_sampler: Some(&mut cave),
+                structure_key: None,
+            };
+            let height = find_height(Placement::UndergroundSurface, &mut context, &bounds);
+            assert!(height.is_none_or(|y| y == 10), "{height:?}");
+            found += usize::from(height.is_some());
+        }
+        assert!(found > 0);
+    }
 
     #[test]
     fn corners_come_before_the_center_of_the_box() {

@@ -1,7 +1,7 @@
 """Formations structures: Fabric 26.3 vs Pumpkin, block by block around structure starts.
 
 formations.py fabric|pumpkin|changed <trial> <.local>; env MODS, SUFFIX, STARTS ("x,z;..." block
-positions, as `locate` gives them), RADIUS (chunks around each start), and for `changed`
+positions, as `locate` gives them), DIMENSION (default overworld), RADIUS (chunks around each start), and for `changed`
 VANILLA (suffix of a Fabric run without the mod) and REPORT (vanilla's blocks.json from
 `net.minecraft.data.Main --reports`, for the default properties Fabric leaves out). Force-loads
 the squares, saves, and reads every block state; trees and plants, which Pumpkin decorates in
@@ -30,9 +30,12 @@ def java_lz4(data):
     return bytes(out)
 
 
+DIMENSION = os.environ.get("DIMENSION", "overworld")
+
+
 def region_chunk(world, x, z):
     name = f"r.{x // 32}.{z // 32}.mca"
-    path = next((p for p in (world / "dimensions/minecraft/overworld/region" / name, world / "region" / name) if p.is_file()), None)
+    path = next((p for p in (world / f"dimensions/minecraft/{DIMENSION}/region" / name, world / "region" / name) if p.is_file()), None)
     if path is None:
         return None
     with path.open("rb") as stream:
@@ -165,10 +168,10 @@ for phase in (["cold", "warm"] if mode == "pumpkin" else ["cold"]):
             send(server, "gamerule random_tick_speed 0")
             time.sleep(1)
             for x, z in chunks:
-                response(server, log, f"forceload add {x * 16} {z * 16}", r"(Marked|Added|already)", 60)
+                response(server, log, f"execute in minecraft:{DIMENSION} run forceload add {x * 16} {z * 16}", r"(Marked|Added|already)", 60)
             for x, z in chunks:
                 for _ in range(480):
-                    if response(server, log, f"execute if loaded {x * 16} 64 {z * 16}", r"Test (passed|failed)", 30)[1] == "passed":
+                    if response(server, log, f"execute in minecraft:{DIMENSION} if loaded {x * 16} 64 {z * 16}", r"Test (passed|failed)", 30)[1] == "passed":
                         break
                     time.sleep(0.5)
                 else:

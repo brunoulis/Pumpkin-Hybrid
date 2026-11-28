@@ -116,13 +116,6 @@ fn formations(
     if StructureKeys::from_name(id).is_some() {
         return Err("una estructura de Formations no puede sustituir una vanilla".into());
     }
-    if !super::formations::supported(start.placement) {
-        return Err(format!(
-            "colocación {:?} de Formations sin contrato",
-            start.placement
-        )
-        .into());
-    }
     if !has_pool(&start.pool) && TemplatePool::discover(&start.pool).is_none() {
         return Err(format!("template_pool {} desconocido", start.pool).into());
     }
