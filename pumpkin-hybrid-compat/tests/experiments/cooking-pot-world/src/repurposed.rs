@@ -173,6 +173,14 @@ pub(super) enum Kind {
     Generic,
     Nether,
     Mineshaft,
+    /// `CityNetherStructure`: the generic structure with open air around its chunk.
+    CityNether,
+    /// `ShipwreckNetherStructure`: the generic structure in open air or lava.
+    ShipwreckNether,
+    /// `StrongholdEndStructure`: the generic structure on thick land.
+    StrongholdEnd,
+    /// `MineshaftEndStructure`: started inside an End island.
+    MineshaftEnd,
 }
 
 /// A Repurposed Structures jigsaw structure, as registered.
@@ -180,6 +188,7 @@ pub(super) struct Definition {
     pub id: String,
     pub nether: bool,
     pub mineshaft: bool,
+    pub kind: Kind,
     pub structure: RepurposedJigsaw,
     /// The start height, sampled as vanilla's `HeightProvider`.
     pub start_height: pumpkin_data::structures::HeightProvider,
@@ -191,7 +200,7 @@ pub(super) fn generator(definition: Definition) -> CustomGenerator {
 }
 
 #[derive(Clone, Copy)]
-enum Heightmap {
+pub(super) enum Heightmap {
     WorldSurfaceWg,
     OceanFloorWg,
 }
@@ -208,7 +217,7 @@ fn is_ocean_floor(map: Heightmap) -> bool {
 }
 
 /// `GeneralUtils.getCachedFreeHeight`: `ChunkGenerator.getFirstFreeHeight`.
-fn free_height(context: &mut StructureGeneratorContext<'_>, x: i32, z: i32, map: Heightmap) -> i32 {
+pub(super) fn free_height(context: &mut StructureGeneratorContext<'_>, x: i32, z: i32, map: Heightmap) -> i32 {
     let Some(sampler) = context.height_sampler.as_deref_mut() else {
         return context.sea_level;
     };
@@ -306,9 +315,15 @@ fn find(
     valid_biome: &mut dyn FnMut(BlockPos) -> bool,
 ) -> Option<StructurePosition> {
     let structure = &definition.structure;
+    if definition.kind == Kind::MineshaftEnd {
+        return mineshaft_end(definition, context, valid_biome);
+    }
     let offset_y = definition.start_height.get(&mut context.random, context.min_y as i16, context.height, context.sea_level);
     let start = BlockPos::new(context.chunk_x << 4, offset_y, context.chunk_z << 4);
     if !definition.nether && !spawning_checks(structure, context, valid_biome, start) {
+        return None;
+    }
+    if !extra_checks(definition.kind, context, start) {
         return None;
     }
     if definition.nether && !nether_checks(structure, context, valid_biome, start) {
@@ -318,6 +333,107 @@ fn find(
     let top = allowance.and_then(|allowance| allowance.max_y_allowed).unwrap_or(i32::MAX);
     let bottom = allowance.and_then(|allowance| allowance.min_y_allowed).unwrap_or(i32::MIN);
     assemble(definition, context, valid_biome, start, offset_y, (top, bottom))
+}
+
+/// `MineshaftEndStructure.findGenerationPoint`: with a minimum thickness, the start is a random
+/// height in the island under the chunk corner, and the pieces stay between its bottom and ten
+/// blocks under its top.
+fn mineshaft_end(
+    definition: &Definition,
+    context: &mut StructureGeneratorContext<'_>,
+    valid_biome: &mut dyn FnMut(BlockPos) -> bool,
+) -> Option<StructurePosition> {
+    let (x, z) = (context.chunk_x << 4, context.chunk_z << 4);
+    let Some(minimum) = definition.structure.min_island_thickness_allowed else {
+        return assemble(definition, context, valid_biome, BlockPos::new(x, 35, z), 35, (53, 15));
+    };
+    let mut land = i32::MAX;
+    for distance in [60, 30] {
+        for (dx, dz) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+            land = land.min(free_height(context, x + dx * distance, z + dz * distance, Heightmap::WorldSurfaceWg) - 1);
+            if land - context.min_y < minimum {
+                return None;
+            }
+        }
+    }
+    // `analyzeLand`, which never sets the thickness: it stays `Integer.MAX_VALUE` over an island.
+    let (min_y, mut y) = (context.min_y, context.min_y + max_terrain(context));
+    let (mut top, mut bottom, mut thickness, mut inside) = (i32::MAX, i32::MIN, i32::MAX, false);
+    while y >= min_y {
+        let air = column_block(context, x, z, y).is_air();
+        if !air && !inside {
+            inside = true;
+            top = top.min(y);
+        } else if (air && inside) || y == min_y {
+            bottom = bottom.max(y);
+            break;
+        }
+        y -= 1;
+    }
+    if !inside {
+        (top, bottom, thickness) = (0, 0, 0);
+    }
+    if thickness < minimum {
+        return None;
+    }
+    let mut random = create_chunk_random(context.seed, context.chunk_x, context.chunk_z);
+    let start_y = random.next_bounded_i32((thickness - minimum + 1).max(1)).wrapping_add(bottom).wrapping_add(minimum / 2);
+    let max_y = top - 10;
+    let min_y = if max_y - bottom <= 10 { max_y - 10 } else { bottom };
+    assemble(definition, context, valid_biome, BlockPos::new(x, start_y, z), start_y, (max_y, min_y))
+}
+
+/// The `extraSpawningChecks` of the generic structure's subclasses, after its own.
+fn extra_checks(kind: Kind, context: &mut StructureGeneratorContext<'_>, start: BlockPos) -> bool {
+    let (x, y, z) = (start.0.x, start.0.y, start.0.z);
+    match kind {
+        Kind::CityNether => {
+            let top = max_terrain(context).min(context.sea_level + 45);
+            for chunk_x in context.chunk_x - 1..=context.chunk_x + 1 {
+                for chunk_z in context.chunk_z - 1..=context.chunk_z + 1 {
+                    if chunk_x == context.chunk_x && chunk_z == context.chunk_z {
+                        continue;
+                    }
+                    for y in context.sea_level + 20..top {
+                        if !column_block(context, chunk_x << 4, chunk_z << 4, y).is_air() {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        }
+        Kind::ShipwreckNether => {
+            for dx in (-16..=16).step_by(8) {
+                for dz in (-16..=16).step_by(8) {
+                    for dy in (0..=30).step_by(5) {
+                        let block = column_block(context, x + dx, z + dz, y + dy);
+                        let id = Block::from_state_id(block.id).id;
+                        let fluid = block.is_waterlogged() || id == Block::WATER.id || id == Block::LAVA.id || id == Block::BUBBLE_COLUMN.id;
+                        if !block.is_air() && !fluid {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        }
+        Kind::StrongholdEnd => {
+            let minimum = max_terrain(context).min(context.min_y + 45);
+            let mut land = i32::MAX;
+            for distance in [70, 35] {
+                for (dx, dz) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+                    land = land.min(free_height(context, x + dx * distance, z + dz * distance, Heightmap::WorldSurfaceWg)) - 1;
+                    if land < minimum {
+                        return false;
+                    }
+                }
+            }
+            land = land.min(free_height(context, x, z, Heightmap::WorldSurfaceWg)) - 1;
+            land >= minimum
+        }
+        Kind::Generic | Kind::Nether | Kind::Mineshaft | Kind::MineshaftEnd => true,
+    }
 }
 
 /// The Nether structure's codec has only the biome radius and the liquid checks.
@@ -337,7 +453,7 @@ fn liquid(definition: &RepurposedJigsaw) -> LiquidSettings {
     }
 }
 
-fn new_piece(
+pub(super) fn new_piece(
     element: &Arc<PoolElement>,
     pos: BlockPos,
     ground_level_delta: i32,
@@ -366,7 +482,7 @@ fn move_piece(piece: &mut PoolElementStructurePiece, x: i32, y: i32, z: i32) {
 }
 
 /// `GeneralUtils.movePieceProperly`: the junctions move too.
-fn move_properly(piece: &mut PoolElementStructurePiece, x: i32, y: i32, z: i32) {
+pub(super) fn move_properly(piece: &mut PoolElementStructurePiece, x: i32, y: i32, z: i32) {
     move_piece(piece, x, y, z);
     for junction in &mut piece.junctions {
         junction.source_x += x;
@@ -489,7 +605,17 @@ fn assemble(
         }
     }
     let mut pieces = components;
-    post_layout(definition, context, offset_y, start, &mut pieces);
+    if definition.kind == Kind::MineshaftEnd {
+        // Its adjuster: the whole moved down under the island's top.
+        let top = pieces.iter().map(|piece| piece.piece.bounding_box.max.y).max().unwrap_or(start.0.y);
+        if top > max_y {
+            for piece in &mut pieces {
+                move_properly(piece, 0, max_y - top, 0);
+            }
+        }
+    } else {
+        post_layout(definition, context, offset_y, start, &mut pieces);
+    }
     let top = pieces.iter().map(|piece| piece.piece.bounding_box.max.y).max()?;
     let mut collector = StructurePiecesCollector::new();
     if top <= context.level_max_y {
@@ -837,13 +963,13 @@ struct Assembler<'r> {
 }
 
 /// `JigsawBlock.canAttach`.
-fn can_attach(source: &JigsawBlock, target: &JigsawBlock) -> bool {
+pub(super) fn can_attach(source: &JigsawBlock, target: &JigsawBlock) -> bool {
     source.facing == target.facing.opposite()
         && (source.joint == JigsawJointType::Rollable || source.up == target.up)
         && source.target == target.name
 }
 
-fn shuffled_rotations(random: &mut RandomGenerator) -> [Rotation; 4] {
+pub(super) fn shuffled_rotations(random: &mut RandomGenerator) -> [Rotation; 4] {
     let mut rotations = Rotation::values();
     for i in (1..4).rev() {
         let j = random.next_bounded_i32(i as i32 + 1) as usize;
@@ -852,7 +978,7 @@ fn shuffled_rotations(random: &mut RandomGenerator) -> [Rotation; 4] {
     rotations
 }
 
-fn step_y(direction: pumpkin_util::BlockDirection) -> i32 {
+pub(super) fn step_y(direction: pumpkin_util::BlockDirection) -> i32 {
     match direction {
         pumpkin_util::BlockDirection::Up => 1,
         pumpkin_util::BlockDirection::Down => -1,

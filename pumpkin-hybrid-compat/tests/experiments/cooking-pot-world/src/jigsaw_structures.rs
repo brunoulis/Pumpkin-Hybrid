@@ -39,9 +39,79 @@ pub(super) fn install(
                     entries.push((id.clone(), repurposed(&jar, &id, definition, kind, &has_pool, &mut generators)?));
                     continue;
                 }
+                FabricStructure::RepurposedCityNether(definition) => {
+                    let kind = super::repurposed::Kind::CityNether;
+                    entries.push((id.clone(), repurposed(&jar, &id, definition, kind, &has_pool, &mut generators)?));
+                    continue;
+                }
+                FabricStructure::RepurposedShipwreckNether(definition) => {
+                    let kind = super::repurposed::Kind::ShipwreckNether;
+                    entries.push((id.clone(), repurposed(&jar, &id, definition, kind, &has_pool, &mut generators)?));
+                    continue;
+                }
+                FabricStructure::RepurposedStrongholdEnd(definition) => {
+                    let kind = super::repurposed::Kind::StrongholdEnd;
+                    entries.push((id.clone(), repurposed(&jar, &id, definition, kind, &has_pool, &mut generators)?));
+                    continue;
+                }
+                FabricStructure::RepurposedMineshaftEnd(definition) => {
+                    let kind = super::repurposed::Kind::MineshaftEnd;
+                    entries.push((id.clone(), repurposed(&jar, &id, definition, kind, &has_pool, &mut generators)?));
+                    continue;
+                }
                 FabricStructure::RepurposedMineshaft(definition) => {
                     let kind = super::repurposed::Kind::Mineshaft;
                     entries.push((id.clone(), repurposed(&jar, &id, definition, kind, &has_pool, &mut generators)?));
+                    continue;
+                }
+                FabricStructure::RepurposedMansion(definition) => {
+                    let pool = format!("repurposed_structures:mansions/{}/entrance", definition.mansion_type);
+                    let generator = super::repurposed_mansion::generator(super::repurposed_mansion::Mansion {
+                        mansion_type: definition.mansion_type,
+                        foundation: super::material::block_state(definition.foundation_block)
+                            .map_err(|error| format!("{}: structure {id}: {error}", jar.display()))?,
+                        pillar_only_to_land: definition.pillar_only_to_land,
+                        biome_radius: definition.valid_biome_radius_check,
+                        waterlog: !matches!(definition.liquid_settings, Some(LiquidSettings::IgnoreWaterlogging)),
+                    });
+                    let registration = custom(
+                        &id,
+                        (&pool, generator),
+                        (definition.biomes, definition.step),
+                        definition.terrain_adaptation,
+                        definition.spawn_overrides,
+                        &has_pool,
+                        &mut generators,
+                    )
+                    .map_err(|error| format!("{}: structure {id}: {error}", jar.display()))?;
+                    entries.push((id, registration));
+                    continue;
+                }
+                FabricStructure::RepurposedMonument(definition) => {
+                    let pool = format!("repurposed_structures:monuments/{}/rooms/core", definition.monument_type);
+                    let generator = super::repurposed_monument::generator(super::repurposed_monument::Monument {
+                        monument_type: definition.monument_type,
+                        biome_radius: definition.valid_biome_radius_check,
+                        fixed_y: definition.fixed_y_spawn,
+                        center_weight: definition.center_terrain_height_weight,
+                        liquid: match definition.liquid_settings {
+                            Some(LiquidSettings::IgnoreWaterlogging) => {
+                                pumpkin_world::generation::structure::structures::jigsaw_placement::LiquidSettings::IgnoreWaterlogDone
+                            }
+                            _ => pumpkin_world::generation::structure::structures::jigsaw_placement::LiquidSettings::ApplyWaterlog,
+                        },
+                    });
+                    let registration = custom(
+                        &id,
+                        (&pool, generator),
+                        (definition.biomes, definition.step),
+                        definition.terrain_adaptation,
+                        definition.spawn_overrides,
+                        &has_pool,
+                        &mut generators,
+                    )
+                    .map_err(|error| format!("{}: structure {id}: {error}", jar.display()))?;
+                    entries.push((id, registration));
                     continue;
                 }
                 FabricStructure::FormationsSimple(definition) => {
@@ -136,6 +206,7 @@ fn repurposed(
         id: id.to_owned(),
         nether: kind == super::repurposed::Kind::Nether,
         mineshaft: kind == super::repurposed::Kind::Mineshaft,
+        kind,
         structure,
         start_height,
     });

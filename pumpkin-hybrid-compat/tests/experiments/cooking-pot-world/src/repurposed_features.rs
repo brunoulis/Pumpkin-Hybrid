@@ -261,7 +261,7 @@ fn state(view: &dyn FeatureView, pos: Vector3<i32>) -> &'static BlockState {
     BlockState::from_id(view.block_state(&pos))
 }
 
-fn has_fluid(state: &BlockState) -> bool {
+pub(super) fn has_fluid(state: &BlockState) -> bool {
     let block = block_of(state);
     state.is_waterlogged()
         || [Block::WATER.id, Block::LAVA.id, Block::BUBBLE_COLUMN.id, Block::KELP.id, Block::KELP_PLANT.id, Block::SEAGRASS.id, Block::TALL_SEAGRASS.id]
@@ -373,25 +373,33 @@ fn processed(
         })
         .collect();
     let center = center_box(world);
-    process_infos(processors, &mut WorldPlacer(world), blocks, rotation, Some(&center), index_base)
+    process_infos(processors, &mut WorldPlacer(world), blocks, rotation, Some(&center), index_base, None)
 }
 
-/// `placeInWorld`'s placement: each processed block rotated, with its block entity and a loot
-/// seed from `random` for a container.
-fn place_blocks(world: &mut dyn FeatureWorld, blocks: Vec<FinalBlock>, rotation: pumpkin_data::Rotation, random: &mut RandomGenerator) {
+/// `placeInWorld`'s placement: each processed block mirrored and turned, with its block entity
+/// and a loot seed from `random` for a container; with `waterlog`, a waterloggable block put
+/// in a water source takes the water.
+pub(super) fn place_blocks(
+    placer: &mut dyn BlockPlacer,
+    blocks: Vec<FinalBlock>,
+    mirror: pumpkin_data::Mirror,
+    rotation: pumpkin_data::Rotation,
+    random: &mut RandomGenerator,
+    waterlog: bool,
+) {
     for block in blocks {
-        let mut state = block.state.rotate(rotation);
+        let mut state = block.state.mirror(mirror).rotate(rotation);
         let pos = block.pos;
-        let previous = BlockState::from_id(world.block_state(&pos));
-        // `placeLiquid`: a waterloggable block put where a water source was takes the water.
-        if is_water(previous)
+        let previous = BlockState::from_id(placer.get_block_state(&pos));
+        if waterlog
+            && is_water(previous)
             && is_source(previous)
             && !state.is_waterlogged()
             && let Some(waterlogged) = state.set_waterlogged(true)
         {
             state = waterlogged;
         }
-        world.set_block_state(&pos, state);
+        placer.set_block_state(&pos, state);
         if let Some(mut nbt) = block.nbt {
             let name = block_of(state).name;
             if let Some(id) = get_block_entity_id(name) {
@@ -402,7 +410,7 @@ fn place_blocks(world: &mut dyn FeatureWorld, blocks: Vec<FinalBlock>, rotation:
                 nbt.put_int("x", pos.x);
                 nbt.put_int("y", pos.y);
                 nbt.put_int("z", pos.z);
-                world.add_block_entity(&pos, nbt);
+                placer.add_block_entity(nbt);
             }
         }
     }
@@ -535,7 +543,7 @@ fn nbt_feature(
     }
     let position = Vector3::new(origin.x - template.size.x / 2, origin.y + height_offset, origin.z - template.size.z / 2);
     let blocks = processed(world, &template, position, pivot, rotation, &list, 1);
-    place_blocks(world, blocks, rotation, random);
+    place_blocks(&mut WorldPlacer(world), blocks, pumpkin_data::Mirror::None, rotation, random, true);
     place_entities(world, &template, position, pivot, rotation);
     true
 }
@@ -563,7 +571,7 @@ fn minecart(world: &mut dyn FeatureWorld, random: &mut RandomGenerator, origin: 
         properties: None,
     }])];
     let blocks = processed(world, &template, position, pivot, rotation, &list, 1);
-    place_blocks(world, blocks, rotation, random);
+    place_blocks(&mut WorldPlacer(world), blocks, pumpkin_data::Mirror::None, rotation, random, true);
     place_entities(world, &template, position, pivot, rotation);
     true
 }
@@ -754,6 +762,68 @@ fn connect_block(world: &mut dyn FeatureWorld, pos: Vector3<i32>, chunk: (i32, i
     world.set_block_state(&pos, placed);
 }
 
+/// A horizontal side of a fence, pane or bars after `updateShape` toward `neighbour`.
+fn connected_side(state: &'static BlockState, direction: Horizontal, neighbour: &BlockState) -> &'static BlockState {
+    let name = block_of(state).name;
+    let connects = if tagged(state, "minecraft:fences") {
+        fence_connects(neighbour, direction, tagged(state, "minecraft:wooden_fences"))
+    } else if name.ends_with("glass_pane") || name == "iron_bars" {
+        bars_connect(neighbour, direction)
+    } else {
+        return state;
+    };
+    with(state, facing_name(direction), if connects { "true" } else { "false" })
+}
+
+/// `IronBarsBlock.attachsTo`: a solid face that is no exception, bars or panes, or a wall.
+fn bars_connect(neighbour: &BlockState, direction: Horizontal) -> bool {
+    let toward = match direction {
+        Horizontal::North => pumpkin_data::BlockDirection::South,
+        Horizontal::South => pumpkin_data::BlockDirection::North,
+        Horizontal::East => pumpkin_data::BlockDirection::West,
+        Horizontal::West => pumpkin_data::BlockDirection::East,
+    };
+    let name = block_of(neighbour).name;
+    let exception = tagged(neighbour, "minecraft:leaves")
+        || tagged(neighbour, "minecraft:shulker_boxes")
+        || matches!(name, "barrier" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "pumpkin");
+    (!exception && neighbour.is_side_solid(toward))
+        || name.ends_with("glass_pane")
+        || name == "iron_bars"
+        || tagged(neighbour, "minecraft:walls")
+}
+
+/// `StructureTemplate.updateShapeAtEdge` for the horizontal faces of the placed `shape`: each
+/// fence, pane or bars on either side of a face out of the shape takes its connection, inside
+/// `bounds`.
+// shortcut: only fences, panes and bars; a wall at an edge keeps its template sides.
+pub(super) fn update_shape_at_edge(
+    placer: &mut dyn BlockPlacer,
+    shape: &std::collections::HashSet<Vector3<i32>>,
+    bounds: &BlockBox,
+) {
+    let mut faces: Vec<&Vector3<i32>> = shape.iter().collect();
+    faces.sort_by_key(|pos| (pos.x, pos.y, pos.z));
+    for &pos in faces {
+        for (direction, _, _) in HORIZONTAL {
+            let side = offset(pos, direction, 1);
+            if shape.contains(&side) || !bounds.contains_pos(&side) {
+                continue;
+            }
+            let state = BlockState::from_id(placer.get_block_state(&pos));
+            let neighbour = BlockState::from_id(placer.get_block_state(&side));
+            let updated = connected_side(state, direction, neighbour);
+            if updated.id != state.id {
+                placer.set_block_state(&pos, updated);
+            }
+            let back = connected_side(neighbour, opposite(direction), updated);
+            if back.id != neighbour.id {
+                placer.set_block_state(&side, back);
+            }
+        }
+    }
+}
+
 /// `FenceBlock.connectsTo`: a solid face that is no exception, a fence of the same kind, or a
 /// gate across the direction.
 fn fence_connects(neighbour: &BlockState, direction: Horizontal, wooden: bool) -> bool {
@@ -847,7 +917,7 @@ impl Dungeon {
         let list: Vec<StructureProcessor> = load_processor_list(&self.processors).iter().cloned().collect();
         let start = Vector3::new(position.x - half.x, position.y, position.z - half.z);
         let blocks = processed(world, &template, start, half, rotation, &list, 1);
-        place_blocks(world, blocks, rotation, random);
+        place_blocks(&mut WorldPlacer(world), blocks, pumpkin_data::Mirror::None, rotation, random, true);
         // The post pass runs the same list over the template again, for its processors' effects.
         let _ = processed(world, &template, start, half, rotation, &list, 1);
         self.spawn_loot_blocks(world, random, position, full, half_rotated);
@@ -1369,7 +1439,7 @@ fn powder_snow(world: &mut dyn FeatureWorld, origin: Vector3<i32>, range: i32) {
     }
 }
 
-fn tagged(state: &BlockState, tag: &str) -> bool {
+pub(super) fn tagged(state: &BlockState, tag: &str) -> bool {
     block_of(state).is_tagged_with(tag).unwrap_or(false)
 }
 

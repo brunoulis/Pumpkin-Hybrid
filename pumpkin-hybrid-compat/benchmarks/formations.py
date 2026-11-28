@@ -168,7 +168,7 @@ for phase in (["cold", "warm"] if mode == "pumpkin" else ["cold"]):
             send(server, "gamerule random_tick_speed 0")
             time.sleep(1)
             for x, z in chunks:
-                response(server, log, f"execute in minecraft:{DIMENSION} run forceload add {x * 16} {z * 16}", r"(Marked|Added|already)", 60)
+                response(server, log, f"execute in minecraft:{DIMENSION} run forceload add {x * 16} {z * 16}", r"(Marked|Added|already)", 600)
             for x, z in chunks:
                 for _ in range(480):
                     if response(server, log, f"execute in minecraft:{DIMENSION} if loaded {x * 16} 64 {z * 16}", r"Test (passed|failed)", 30)[1] == "passed":

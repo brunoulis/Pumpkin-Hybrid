@@ -129,7 +129,8 @@ thread_local! {
 
 /// Vanilla's `processBlockInfos` for a feature's template: each block through the list, then
 /// each processor's `finalizeProcessing`. `index_base` is what `indexOf(this) + 1` adds to a
-/// processor's place in the list, for the processors the settings hold before it.
+/// processor's place in the list, for the processors the settings hold before it. `piece` is
+/// the world seed and the pool element's position, for a structure piece's template.
 pub(super) fn process_infos(
     list: &[StructureProcessor],
     placer: &mut dyn BlockPlacer,
@@ -137,6 +138,7 @@ pub(super) fn process_infos(
     rotation: pumpkin_data::Rotation,
     center: Option<&pumpkin_util::math::block_box::BlockBox>,
     index_base: i64,
+    piece: Option<(i64, Vector3<i32>)>,
 ) -> Vec<FinalBlock> {
     let previous = INDEX_BASE.with(|cell| cell.replace(Some(index_base)));
     blocks.retain_mut(|block| {
@@ -152,8 +154,8 @@ pub(super) fn process_infos(
                         state,
                         nbt: &mut nbt,
                         rotation,
-                        seed: 0,
-                        piece_pos: None,
+                        seed: piece.map_or(0, |(seed, _)| seed),
+                        piece_pos: piece.map(|(_, pos)| pos),
                         chunk_box: center,
                         placer: &mut *placer,
                     }),

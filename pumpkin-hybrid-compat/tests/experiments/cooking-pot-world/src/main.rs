@@ -39,6 +39,8 @@ mod modified_biome_source;
 mod ore_growth;
 mod repurposed;
 mod repurposed_features;
+mod repurposed_mansion;
+mod repurposed_monument;
 mod repurposed_processors;
 mod placed_features;
 mod pot_food;

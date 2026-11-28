@@ -636,7 +636,9 @@ impl ContentProfile {
                         });
                     }
                     for (id, structure) in &worldgen.structures {
-                        record_reference(id, "template_pool", structure.start_pool());
+                        if let Some(pool) = structure.start_pool() {
+                            record_reference(id, "template_pool", pool);
+                        }
                     }
                     for set in &worldgen.structure_sets {
                         for structure in &set.structures {

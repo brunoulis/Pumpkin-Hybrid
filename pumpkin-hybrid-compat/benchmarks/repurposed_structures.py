@@ -9,7 +9,10 @@ code; the Pumpkin copy is data only. Blocks are then compared with formations.py
 import json, os, re, sys, zipfile
 
 JIGSAW = ("repurposed_structures:generic_jigsaw_structure", "repurposed_structures:generic_nether_jigsaw_structure",
-          "repurposed_structures:generic_mineshaft")
+          "repurposed_structures:generic_mineshaft", "repurposed_structures:mansion_structure",
+          "repurposed_structures:monument_structure", "repurposed_structures:city_nether_structure",
+          "repurposed_structures:shipwreck_nether_structure", "repurposed_structures:stronghold_end",
+          "repurposed_structures:mineshaft_end")
 # KEEP_PROCESSORS=1 keeps the processors, their block tags and the spawner lists (stage 2).
 KEEP = os.environ.get("KEEP_PROCESSORS") == "1"
 # KEEP_FEATURES=1 also keeps the dungeons and wells its biome modifier adds, with their tags (stage 3a).

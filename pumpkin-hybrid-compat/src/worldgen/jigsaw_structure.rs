@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{density::resource_id, fabric::VerticalAnchor};
+use super::{density::resource_id, fabric::VerticalAnchor, material::MaterialBlock};
 use crate::Result;
 
 #[derive(Deserialize)]
@@ -27,6 +27,64 @@ pub enum FabricStructure {
     /// terrain instead of centered and buried.
     #[serde(rename = "repurposed_structures:generic_mineshaft")]
     RepurposedMineshaft(RepurposedJigsaw),
+    /// `CityNetherStructure`, `ShipwreckNetherStructure` and `StrongholdEndStructure`: the
+    /// generic structure's codec, with a check of their own for open air or thick land.
+    #[serde(rename = "repurposed_structures:city_nether_structure")]
+    RepurposedCityNether(RepurposedJigsaw),
+    #[serde(rename = "repurposed_structures:shipwreck_nether_structure")]
+    RepurposedShipwreckNether(RepurposedJigsaw),
+    #[serde(rename = "repurposed_structures:stronghold_end")]
+    RepurposedStrongholdEnd(RepurposedJigsaw),
+    /// `MineshaftEndStructure`: the generic assembly started inside an End island, under its
+    /// top.
+    #[serde(rename = "repurposed_structures:mineshaft_end")]
+    RepurposedMineshaftEnd(RepurposedJigsaw),
+    /// Repurposed Structures' `MansionStructure`: the woodland mansion layout over its
+    /// `mansions/<mansion_type>/` pools, standing on pillars of `foundation_block`.
+    #[serde(rename = "repurposed_structures:mansion_structure")]
+    RepurposedMansion(RepurposedMansion),
+    /// Repurposed Structures' `MonumentStructure`: the ocean monument room graph over its
+    /// `monuments/<monument_type>/` pools.
+    #[serde(rename = "repurposed_structures:monument_structure")]
+    RepurposedMonument(RepurposedMonument),
+}
+
+/// The fields of `MonumentStructure.CODEC`.
+#[derive(Deserialize)]
+pub struct RepurposedMonument {
+    pub biomes: BiomeSelection,
+    pub step: DecorationStep,
+    #[serde(default)]
+    pub terrain_adaptation: TerrainAdaptation,
+    #[serde(default)]
+    pub spawn_overrides: std::collections::BTreeMap<String, SpawnOverride>,
+    pub monument_type: String,
+    pub valid_biome_radius_check: Option<i32>,
+    pub fixed_y_spawn: Option<i32>,
+    pub center_terrain_height_weight: Option<f32>,
+    pub liquid_settings: Option<LiquidSettings>,
+}
+
+/// The fields of `MansionStructure.CODEC`; its record codec ignores the rest, as the
+/// `start_height` its own files carry.
+#[derive(Deserialize)]
+pub struct RepurposedMansion {
+    pub biomes: BiomeSelection,
+    pub step: DecorationStep,
+    #[serde(default)]
+    pub terrain_adaptation: TerrainAdaptation,
+    #[serde(default)]
+    pub spawn_overrides: std::collections::BTreeMap<String, SpawnOverride>,
+    pub mansion_type: String,
+    pub foundation_block: MaterialBlock,
+    #[serde(default = "pillar_only_to_land")]
+    pub pillar_only_to_land: bool,
+    pub valid_biome_radius_check: Option<i32>,
+    pub liquid_settings: Option<LiquidSettings>,
+}
+
+const fn pillar_only_to_land() -> bool {
+    true
 }
 
 /// The fields of Repurposed Structures' two jigsaw structure codecs. Their record codecs ignore
@@ -58,6 +116,8 @@ pub struct RepurposedJigsaw {
     pub liquid_settings: Option<LiquidSettings>,
     /// Only the Nether structure's codec has these.
     pub ledge_offset_y: Option<i32>,
+    /// Only `MineshaftEndStructure`'s codec has this.
+    pub min_island_thickness_allowed: Option<i32>,
     pub land_search_direction: Option<LandSearch>,
 }
 
@@ -455,10 +515,36 @@ impl FabricStructure {
     pub(super) fn validate(&mut self) -> Result<()> {
         let structure = match self {
             Self::Jigsaw(structure) => structure,
-            Self::RepurposedJigsaw(structure) | Self::RepurposedMineshaft(structure) => {
+            Self::RepurposedJigsaw(structure)
+            | Self::RepurposedMineshaft(structure)
+            | Self::RepurposedCityNether(structure)
+            | Self::RepurposedShipwreckNether(structure)
+            | Self::RepurposedStrongholdEnd(structure) => {
+                return structure.validate(false);
+            }
+            Self::RepurposedMineshaftEnd(structure) => {
+                if structure.min_island_thickness_allowed.is_some_and(|thickness| !(1..=1000).contains(&thickness)) {
+                    return Err("repurposed_structures: un campo fuera del rango de su códec".into());
+                }
                 return structure.validate(false);
             }
             Self::RepurposedNetherJigsaw(structure) => return structure.validate(true),
+            Self::RepurposedMansion(structure) => {
+                validate_spawn_overrides(&mut structure.spawn_overrides)?;
+                if structure.valid_biome_radius_check.is_some_and(|radius| !(1..=100).contains(&radius)) {
+                    return Err("repurposed_structures: un campo fuera del rango de su códec".into());
+                }
+                structure.mansion_type = structure.mansion_type.to_lowercase();
+                return validate_biomes(&mut structure.biomes);
+            }
+            Self::RepurposedMonument(structure) => {
+                validate_spawn_overrides(&mut structure.spawn_overrides)?;
+                if structure.valid_biome_radius_check.is_some_and(|radius| !(1..=100).contains(&radius)) {
+                    return Err("repurposed_structures: un campo fuera del rango de su códec".into());
+                }
+                structure.monument_type = structure.monument_type.to_lowercase();
+                return validate_biomes(&mut structure.biomes);
+            }
             Self::FormationsSimple(structure) => {
                 validate_spawn_overrides(&mut structure.spawn_overrides)?;
                 structure.template = resource_id(&structure.template)?;
@@ -528,17 +614,21 @@ impl FabricStructure {
         }
     }
 
-    pub fn start_pool(&self) -> &str {
-        match self {
+    /// The start pool; a mansion has none.
+    pub fn start_pool(&self) -> Option<&str> {
+        Some(match self {
             Self::Jigsaw(structure) => &structure.start_pool,
             Self::FormationsSimple(structure) => &structure.template,
             Self::FormationsPieced(structure) => &structure.start_pool,
             Self::RepurposedJigsaw(structure)
             | Self::RepurposedNetherJigsaw(structure)
-            | Self::RepurposedMineshaft(structure) => {
-                &structure.start_pool
-            }
-        }
+            | Self::RepurposedMineshaft(structure)
+            | Self::RepurposedCityNether(structure)
+            | Self::RepurposedShipwreckNether(structure)
+            | Self::RepurposedStrongholdEnd(structure)
+            | Self::RepurposedMineshaftEnd(structure) => &structure.start_pool,
+            Self::RepurposedMansion(_) | Self::RepurposedMonument(_) => return None,
+        })
     }
 }
 
@@ -555,7 +645,7 @@ mod tests {
         )
         .unwrap();
         simple.validate().unwrap();
-        assert_eq!(simple.start_pool(), "example:huts");
+        assert_eq!(simple.start_pool(), Some("example:huts"));
         let pieced = |depth: i32| {
             serde_json::from_value::<FabricStructure>(serde_json::json!({
                 "type": "formations:pieced", "start_pool": "example:fountains", "max_depth": depth,
@@ -646,6 +736,30 @@ mod tests {
             panic!("a jigsaw structure");
         };
         assert!(matches!(structure.step, DecorationStep::RawGeneration));
+    }
+
+    #[test]
+    fn reads_a_repurposed_mansion_ignoring_the_fields_its_codec_lacks() {
+        let mut mansion: FabricStructure = serde_json::from_str(
+            r##"{"type":"repurposed_structures:mansion_structure","mansion_type":"Birch",
+                "foundation_block":{"id":"minecraft:dark_oak_wood","properties":{"axis":"y"}},
+                "biomes":"#repurposed_structures:has_structure/mansions/birch",
+                "step":"surface_structures","terrain_adaptation":"none",
+                "project_start_to_heightmap":"WORLD_SURFACE_WG","start_height":{"absolute":0},
+                "spawn_overrides":{}}"##,
+        )
+        .unwrap();
+        mansion.validate().unwrap();
+        assert_eq!(mansion.start_pool(), None);
+        let FabricStructure::RepurposedMansion(structure) = &mansion else {
+            panic!("a mansion");
+        };
+        assert_eq!(structure.mansion_type, "birch");
+        assert!(structure.pillar_only_to_land);
+        let out_of_range = serde_json::json!({"type":"repurposed_structures:mansion_structure",
+            "mansion_type":"oak","foundation_block":{"id":"minecraft:cobblestone"},
+            "biomes":"#minecraft:is_forest","step":"surface_structures","valid_biome_radius_check":0});
+        assert!(serde_json::from_value::<FabricStructure>(out_of_range).unwrap().validate().is_err());
     }
 
     #[test]

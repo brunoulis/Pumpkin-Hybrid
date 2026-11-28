@@ -473,6 +473,344 @@ diff --git a/crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs 
          });
  }
 
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/mansion/mod.rs b/crates/pumpkin-world/src/generation/structure/structures/mansion/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/mansion/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/mansion/mod.rs
+@@ -32,6 +32,46 @@ use self::{
+
+ const LOOT_TABLE: &str = "minecraft:chests/woodland_mansion";
+
++/// A mansion piece as the layout lays it.
++pub struct LaidPiece {
++    pub template: String,
++    pub position: Vector3<i32>,
++    pub rotation: Rotation,
++    pub mirror: Mirror,
++}
++
++/// The woodland mansion layout as Repurposed Structures 7.8.4's `MansionPieces` lays it: the
++/// grid, then each piece under the `pools` prefix handed to `sink` as it is laid, since its
++/// pool picks draw from `random` between pieces.
++pub fn lay_out_pooled_mansion(
++    random: &mut RandomGenerator,
++    origin: Vector3<i32>,
++    rotation: Rotation,
++    pools: &str,
++    sink: &mut dyn FnMut(&mut RandomGenerator, LaidPiece),
++) {
++    let grid = MansionGrid::new(random);
++    let mut laid = |random: &mut RandomGenerator, piece: PieceDescriptor| {
++        sink(
++            random,
++            LaidPiece {
++                template: piece.template,
++                position: piece.position,
++                rotation: piece.rotation,
++                mirror: piece.mirror.state_mirror(),
++            },
++        );
++    };
++    MansionPiecePlacer::create_with(
++        random,
++        origin,
++        rotation,
++        &grid,
++        Some(pools),
++        Some(&mut laid),
++    );
++}
++
+ pub struct MansionGenerator;
+
+ impl StructureGenerator for MansionGenerator {
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/mansion/placer.rs b/crates/pumpkin-world/src/generation/structure/structures/mansion/placer.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/mansion/placer.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/mansion/placer.rs
+@@ -28,63 +28,112 @@ struct PlacementData {
+     wall: &'static str,
+ }
+
++/// A floor's room templates: vanilla's numbered ones, or, with `pools`, the pool a Repurposed
++/// Structures mansion names per floor, which draws nothing.
+ #[derive(Clone, Copy)]
+-enum FloorRooms {
+-    First,
+-    Upper,
++struct FloorRooms<'p> {
++    floor: usize,
++    pools: Option<&'p str>,
+ }
+
+-impl FloorRooms {
++const FLOOR_NAMES: [&str; 3] = ["first_floor", "second_floor", "third_floor"];
++
++impl FloorRooms<'_> {
++    fn pool(self, room: &str) -> Option<String> {
++        self.pools
++            .map(|prefix| format!("{prefix}{}_{room}", FLOOR_NAMES[self.floor]))
++    }
++
++    const fn first(self) -> bool {
++        self.floor == 0
++    }
++
+     fn one_by_one(self, random: &mut RandomGenerator) -> String {
+-        let prefix = match self {
+-            Self::First => "1x1_a",
+-            Self::Upper => "1x1_b",
+-        };
+-        numbered(prefix, random, 5)
++        if let Some(pool) = self.pool("1x1_rooms") {
++            return pool;
++        }
++        numbered(if self.first() { "1x1_a" } else { "1x1_b" }, random, 5)
+     }
+
+-    fn one_by_one_secret(random: &mut RandomGenerator) -> String {
+-        numbered("1x1_as", random, 4)
++    fn one_by_one_secret(self, random: &mut RandomGenerator) -> String {
++        self.pool("1x1_secret_rooms")
++            .unwrap_or_else(|| numbered("1x1_as", random, 4))
+     }
+
+     fn one_by_two_side(self, random: &mut RandomGenerator, stairs: bool) -> String {
+-        match self {
+-            Self::First => numbered("1x2_a", random, 9),
+-            Self::Upper if stairs => "1x2_c_stairs".to_string(),
+-            Self::Upper => numbered("1x2_c", random, 4),
++        if let Some(pool) = self.pool(if stairs && !self.first() {
++            "1x2_c_stairs"
++        } else {
++            "1x2_rooms"
++        }) {
++            return pool;
++        }
++        if self.first() {
++            numbered("1x2_a", random, 9)
++        } else if stairs {
++            "1x2_c_stairs".to_string()
++        } else {
++            numbered("1x2_c", random, 4)
+         }
+     }
+
+     fn one_by_two_front(self, random: &mut RandomGenerator, stairs: bool) -> String {
+-        match self {
+-            Self::First => numbered("1x2_b", random, 5),
+-            Self::Upper if stairs => "1x2_d_stairs".to_string(),
+-            Self::Upper => numbered("1x2_d", random, 5),
++        if let Some(pool) = self.pool(if stairs && !self.first() {
++            "1x2_d_stairs"
++        } else {
++            "1x2_alternative_rooms"
++        }) {
++            return pool;
++        }
++        if self.first() {
++            numbered("1x2_b", random, 5)
++        } else if stairs {
++            "1x2_d_stairs".to_string()
++        } else {
++            numbered("1x2_d", random, 5)
+         }
+     }
+
+     fn one_by_two_secret(self, random: &mut RandomGenerator) -> String {
+-        match self {
+-            Self::First => numbered("1x2_s", random, 2),
+-            Self::Upper => numbered("1x2_se", random, 1),
++        if let Some(pool) = self.pool("1x2_secret_rooms") {
++            return pool;
++        }
++        if self.first() {
++            numbered("1x2_s", random, 2)
++        } else {
++            numbered("1x2_se", random, 1)
+         }
+     }
+
+     fn two_by_two(self, random: &mut RandomGenerator) -> String {
+-        match self {
+-            Self::First => numbered("2x2_a", random, 4),
+-            Self::Upper => numbered("2x2_b", random, 5),
++        if let Some(pool) = self.pool("2x2_rooms") {
++            return pool;
++        }
++        if self.first() {
++            numbered("2x2_a", random, 4)
++        } else {
++            numbered("2x2_b", random, 5)
+         }
+     }
++
++    fn two_by_two_secret(self) -> String {
++        self.pool("2x2_secret_rooms")
++            .unwrap_or_else(|| "2x2_s1".to_string())
++    }
+ }
+
+ fn numbered(prefix: &str, random: &mut RandomGenerator, count: i32) -> String {
+     format!("{prefix}{}", random.next_bounded_i32(count) + 1)
+ }
+
++/// Takes each piece as the placer lays it, with the random that comes next.
++pub(super) type PieceSink<'a> = dyn FnMut(&mut RandomGenerator, PieceDescriptor) + 'a;
++
+ pub(super) struct MansionPiecePlacer<'a> {
+     random: &'a mut RandomGenerator,
+     pieces: Vec<PieceDescriptor>,
++    pools: Option<&'a str>,
++    sink: Option<&'a mut PieceSink<'a>>,
+     start_x: i32,
+     start_y: i32,
+ }
+@@ -95,10 +144,25 @@ impl<'a> MansionPiecePlacer<'a> {
+         origin: Vector3<i32>,
+         rotation: Rotation,
+         mansion: &MansionGrid,
++    ) -> Vec<PieceDescriptor> {
++        Self::create_with(random, origin, rotation, mansion, None, None)
++    }
++
++    /// `create`, with Repurposed Structures' pool names under `pools` and each piece handed to
++    /// `sink` as it is laid, which draws from the random between pieces.
++    pub(super) fn create_with(
++        random: &'a mut RandomGenerator,
++        origin: Vector3<i32>,
++        rotation: Rotation,
++        mansion: &MansionGrid,
++        pools: Option<&'a str>,
++        sink: Option<&'a mut PieceSink<'a>>,
+     ) -> Vec<PieceDescriptor> {
+         let mut placer = Self {
+             random,
+             pieces: Vec::new(),
++            pools,
++            sink,
+             start_x: mansion.entrance_x + 1,
+             start_y: mansion.entrance_y + 1,
+         };
+@@ -117,12 +181,22 @@ impl<'a> MansionPiecePlacer<'a> {
+         rotation: Rotation,
+         mirror: TemplateMirror,
+     ) {
+-        self.pieces.push(PieceDescriptor {
+-            template: template.into(),
++        let mut template = template.into();
++        if let Some(prefix) = self.pools
++            && !template.contains(':')
++        {
++            template = format!("{prefix}{template}");
++        }
++        let piece = PieceDescriptor {
++            template,
+             position,
+             rotation,
+             mirror,
+-        });
++        };
++        match self.sink.as_mut() {
++            Some(sink) => sink(self.random, piece),
++            None => self.pieces.push(piece),
++        }
+     }
+
+     fn add_one_by_two_side(
+@@ -246,10 +320,9 @@ impl<'a> MansionPiecePlacer<'a> {
+             } else {
+                 &mansion.base
+             };
+-            let room_collection = if floor == 0 {
+-                FloorRooms::First
+-            } else {
+-                FloorRooms::Upper
++            let room_collection = FloorRooms {
++                floor,
++                pools: self.pools,
+             };
+             self.add_corridors(floor, floor_origin, rotation, rooms, grid);
+             self.add_rooms(
+@@ -297,7 +370,12 @@ impl<'a> MansionPiecePlacer<'a> {
+                     rotation.rotate(Direction::East),
+                     (x - self.start_x) * 8,
+                 );
+-                self.add("corridor_floor", position, rotation);
++                let corridor = if floor > 0 && self.pools.is_some() {
++                    "corridor_floor_high"
++                } else {
++                    "corridor_floor"
++                };
++                self.add(corridor, position, rotation);
+                 if grid.get(x, y - 1) == CORRIDOR
+                     || rooms.get(x, y - 1) & ROOM_CORRIDOR_FLAG == ROOM_CORRIDOR_FLAG
+                 {
+@@ -481,7 +559,7 @@ impl<'a> MansionPiecePlacer<'a> {
+                         }
+                     }
+                     (ROOM_2X2, Some(Direction::Up)) => {
+-                        self.add_room_2x2_secret(room_position, rotation);
++                        self.add_room_2x2_secret(room_position, rotation, room_collection);
+                     }
+                     (ROOM_2X2, Some(door_direction)) => {
+                         let mut room_direction = door_direction.clockwise();
+@@ -831,7 +909,7 @@ impl MansionPiecePlacer<'_> {
+             Some(Direction::North) => piece_rotation = Rotation::CounterClockwise90,
+             Some(Direction::West) => piece_rotation = Rotation::Rotate180,
+             Some(Direction::South) => piece_rotation = Rotation::Clockwise90,
+-            _ => room = FloorRooms::one_by_one_secret(self.random),
++            _ => room = rooms.one_by_one_secret(self.random),
+         }
+         let orientation = match piece_rotation {
+             Rotation::None => (1, 0),
+@@ -1029,9 +1107,14 @@ impl MansionPiecePlacer<'_> {
+         self.add_mirrored(template, position, piece_rotation, mirror);
+     }
+
+-    fn add_room_2x2_secret(&mut self, room_position: Vector3<i32>, rotation: Rotation) {
++    fn add_room_2x2_secret(
++        &mut self,
++        room_position: Vector3<i32>,
++        rotation: Rotation,
++        rooms: FloorRooms,
++    ) {
+         self.add(
+-            "2x2_s1",
++            rooms.two_by_two_secret(),
+             relative(room_position, rotation.rotate(Direction::East), 1),
+             rotation,
+         );
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/graph.rs b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/graph.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/graph.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/graph.rs
+@@ -10,7 +10,7 @@ const LEFT_CONNECT_INDEX: i32 = room_index(0, 1, 0);
+ const RIGHT_CONNECT_INDEX: i32 = room_index(4, 1, 0);
+
+ #[derive(Clone)]
+-pub(super) struct RoomDefinition {
++pub struct RoomDefinition {
+     pub index: i32,
+     pub connections: [Option<usize>; 6],
+     pub openings: [bool; 6],
+@@ -38,7 +38,8 @@ impl RoomDefinition {
+     }
+ }
+
+-pub(super) struct RoomGraph {
++/// Vanilla's `OceanMonumentPieces` room graph, which Repurposed Structures' monuments share.
++pub struct RoomGraph {
+     pub rooms: Vec<RoomDefinition>,
+     pub source: usize,
+     pub core: usize,
+diff --git a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
+--- a/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
++++ b/crates/pumpkin-world/src/generation/structure/structures/ocean_monument/mod.rs
+@@ -1,5 +1,5 @@
+ mod building;
+-mod graph;
++pub mod graph;
+ mod rooms;
+
+ use std::sync::{Arc, Mutex};
 diff --git a/crates/pumpkin-world/src/generation/structure/template/mod.rs b/crates/pumpkin-world/src/generation/structure/template/mod.rs
 --- a/crates/pumpkin-world/src/generation/structure/template/mod.rs
 +++ b/crates/pumpkin-world/src/generation/structure/template/mod.rs
