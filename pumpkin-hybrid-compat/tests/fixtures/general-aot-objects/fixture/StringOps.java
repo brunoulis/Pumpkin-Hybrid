@@ -75,6 +75,20 @@ public final class StringOps {
         return s.replace('a', (char) ('x' + (n >> 3 & 1))).hashCode() + s.replace('q', 'r').length();
     }
 
+    public static int replacedText(int n) {
+        String s = word(n);
+        String target = word(n >> 3);
+        String replacement = (n & 64) == 0 ? "-" : "";
+        String twice = s.replace("ab", "%s").replace("%s", "q");
+        return s.replace(target, replacement).hashCode() * 31 + twice.hashCode()
+            + (s.replace("zz", "y") == s ? 1 : 0);
+    }
+
+    /** Throws NullPointerException for a null replacement. */
+    public static int nullReplacement(int n) {
+        return "abc".replace("b", (n & 1) == 0 ? "x" : null).length();
+    }
+
     public static int joinedText(int n) {
         return word(n).concat(word(n >> 3)).hashCode() + word(n).concat("").length();
     }

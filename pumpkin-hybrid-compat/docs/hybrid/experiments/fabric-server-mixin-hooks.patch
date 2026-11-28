@@ -194,7 +194,48 @@ diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/ser
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
-@@ -6252,6 +6252,49 @@ impl World {
+@@ -16,7 +16,7 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
+ use pumpkin_world::poi::{PoiStorage, SectionPos};
+ use rayon::prelude::*;
+ use std::sync::atomic::Ordering::Relaxed;
+-use std::sync::{Arc, RwLock, Weak};
++use std::sync::{Arc, OnceLock, RwLock, Weak};
+ use std::{
+     collections::{BTreeMap, HashMap, btree_map::Entry},
+     sync::atomic::Ordering,
+@@ -243,6 +243,11 @@ struct ForcedEntityLoads {
+     retry_after_tick: i64,
+ }
+
++/// What a host runs once a joining player is in its level, after the join message, where
++/// vanilla's `ServerLevel.addNewPlayer` fires Fabric API's `ServerEntityEvents.ENTITY_LOAD`.
++pub static PLAYER_LOADED_HOOK: OnceLock<Box<dyn Fn(&Arc<Player>) + Send + Sync>> =
++    OnceLock::new();
++
+ /// Represents a Minecraft world, containing entities, players, and the underlying level data.
+ ///
+ /// Each dimension (Overworld, Nether, End) typically has its own `World`.
+@@ -4004,6 +4009,9 @@ impl World {
+             info!("{}", event.join_message.to_pretty_console());
+         }
+         server.notify_update_if_op(&player);
++        if let Some(hook) = PLAYER_LOADED_HOOK.get() {
++            hook(&player);
++        }
+     }
+
+     #[expect(clippy::too_many_lines)]
+@@ -4548,6 +4556,9 @@ impl World {
+             info!("{}", event.join_message.to_pretty_console());
+         }
+         server.notify_update_if_op(player);
++        if let Some(hook) = PLAYER_LOADED_HOOK.get() {
++            hook(player);
++        }
+     }
+
+     fn send_player_equipment(&self, from: &Player) {
+@@ -6252,6 +6263,49 @@ impl World {
          self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
      }
 

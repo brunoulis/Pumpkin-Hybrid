@@ -211,6 +211,14 @@ impl GeneralModule {
     }
 
     /// Whether the module compiled the method.
+    /// The server classes' members the module calls.
+    #[must_use]
+    pub fn host_slots(&self) -> &'static [HostSlot] {
+        RUNTIME
+            .get()
+            .map_or(&[], |runtime| runtime.slots.as_slice())
+    }
+
     pub fn has(&self, class: &str, name: &str, descriptor: &str) -> bool {
         self.exports
             .contains_key(&(class.to_owned(), name.to_owned(), descriptor.to_owned()))

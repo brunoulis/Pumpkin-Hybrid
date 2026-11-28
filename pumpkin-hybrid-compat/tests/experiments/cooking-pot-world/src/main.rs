@@ -886,6 +886,7 @@ async fn run() -> Result<()> {
         block_uses.extend(mining_portals::register(jar)?);
     }
     block_uses.extend(fabric_content::register(&content_jars)?);
+    server_mixins::install_collective()?;
     for jar in &code_jars {
         server_mixins::install(jar)?;
     }

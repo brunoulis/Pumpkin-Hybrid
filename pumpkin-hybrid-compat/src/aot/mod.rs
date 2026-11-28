@@ -4,6 +4,7 @@ mod clumps;
 mod command_blocker;
 mod cooking_pot;
 mod energy;
+pub mod dusk_config;
 pub mod fabric_command;
 pub mod fabric_content;
 mod flow;

@@ -98,6 +98,8 @@ fn host_runtimes_match_only_their_pinned_jars() {
     assert_eq!(host_runtime(architectury), Some("architectury"));
     let formations = "cc4a456a9f1ab85414a4cb654a29544176f9e74dab4b1882d568342e1f9b84b3";
     assert_eq!(host_runtime(formations), Some("formations"));
+    let collective = "1a35813b30f07060a4b8e8abe10d5185e568c2f9edd53e52bfe0592d27ad312b";
+    assert_eq!(host_runtime(collective), Some("collective"));
 }
 
 /// Pinned runtime libraries whose server behaviour the host reimplements. Forge Config API
@@ -107,6 +109,8 @@ fn host_runtimes_match_only_their_pinned_jars() {
 /// (the profile checks that none does) it does nothing the host must reimplement.
 /// Formations' structure types and processors run natively; its other mixins and its tools
 /// only apply in a development environment.
+/// Collective's API, its config files and its `/collective` command run natively; its mixins
+/// only fire its own events for Serilum mods.
 pub fn host_runtime(hash: &str) -> Option<&'static str> {
     include_str!("../worldgen-artifacts.lock")
         .lines()
@@ -125,6 +129,7 @@ pub fn host_runtime(hash: &str) -> Option<&'static str> {
                     | "forgeconfigapiport"
                     | "architectury"
                     | "formations"
+                    | "collective"
             ) && pinned == hash
         })
         .map(|(role, _)| role)

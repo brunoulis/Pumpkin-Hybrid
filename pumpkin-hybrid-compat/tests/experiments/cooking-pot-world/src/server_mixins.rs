@@ -66,6 +66,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
+mod collective;
 mod components;
 mod end_city;
 mod forge_config;
@@ -236,6 +237,9 @@ enum Object {
     AnvilInputs(Rc<RefCell<items::Anvil>>),
     AnvilResult(Rc<RefCell<items::Anvil>>),
     AnvilCost(Rc<RefCell<items::Anvil>>),
+    /// Fabric API's `ServerEntityEvents.ENTITY_LOAD` and a `ChatFormatting` colour, by index.
+    EntityLoadEvent,
+    Formatting(u8),
 }
 
 /// What a Brigadier node takes: its literal, or an argument of these types.
@@ -662,6 +666,11 @@ impl WireHooks for Wire {
 
 /// Loads the general module of a JAR whose mixins target Minecraft's classes and installs the
 /// engine's hooks for them.
+/// Collective's initializer, which Fabric runs before the mods that depend on it.
+pub(super) fn install_collective() -> Result<()> {
+    collective::install_from_mods()
+}
+
 pub(super) fn install(jar: &Path) -> Result<()> {
     let injections = server_injections(jar)?;
     let missing = unhooked(&injections);
@@ -671,6 +680,7 @@ pub(super) fn install(jar: &Path) -> Result<()> {
     let (directory, _) =
         pumpkin_hybrid_compat::aot::general_cached(jar, Path::new(".aot-cache/general"), &[])?;
     let module = Arc::new(GeneralModule::load(&directory, Box::new(serve))?);
+    collective::check(&module, jar)?;
     let find = |target: &str, method: &str| {
         injections
             .iter()
@@ -867,6 +877,16 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         return answer;
     }
     if let Some(answer) = components::serve(class, name, this.clone(), arguments) {
+        return answer;
+    }
+    if let Some(module) = MODULE.get()
+        && let Some(answer) = collective::serve(
+            module,
+            (class, name, &slot.descriptor),
+            this.clone(),
+            arguments,
+        )
+    {
         return answer;
     }
     if let Some(module) = MODULE.get()
@@ -1568,7 +1588,7 @@ pub(super) fn command_loader() -> Result<Option<PilotLoader>> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    if COMMANDS_INIT.get().is_none() && callbacks.is_empty() {
+    if COMMANDS_INIT.get().is_none() && callbacks.is_empty() && !collective::installed() {
         return Ok(None);
     }
     let (id, version) = pumpkin_hybrid_compat::aot::fabric_identity(jar)?;
@@ -1616,7 +1636,7 @@ impl Plugin for CodeCommands {
                 .ok_or("el registro de comandos del mod falló")?;
             let trees = REGISTERED.with(|registered| std::mem::take(&mut *registered.borrow_mut()));
             let plugin = context.get_metadata().name.clone();
-            let nodes: Vec<CommandDetachedNode> = trees
+            let mut nodes: Vec<CommandDetachedNode> = trees
                 .iter()
                 .map(|tree| {
                     let mut node: CommandDetachedNode =
@@ -1625,6 +1645,8 @@ impl Plugin for CodeCommands {
                     node
                 })
                 .collect();
+            // Collective registers its command from its own initializer, after the mods'.
+            nodes.extend(collective::command_nodes());
             let dispatchers = &context.server.command_dispatcher;
             let mut conflict = None;
             dispatchers.rcu(|dispatcher| {

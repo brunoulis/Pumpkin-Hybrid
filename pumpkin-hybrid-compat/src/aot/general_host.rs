@@ -618,7 +618,9 @@ pub(super) fn host_classes(
                 // host provides, and the Commons Lang `Pair` it returns.
                 || name.starts_with("fuzs/forgeconfigapiport/")
                 || name.starts_with("net/neoforged/")
-                || name.starts_with("org/apache/commons/lang3/"))
+                || name.starts_with("org/apache/commons/lang3/")
+                // Collective's API, which the host provides for the pinned library.
+                || name.starts_with("com/natamus/collective"))
                 && !defined.contains(name)
                 && !own(name)
         }));

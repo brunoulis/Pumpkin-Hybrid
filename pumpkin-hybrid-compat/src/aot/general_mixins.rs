@@ -569,6 +569,92 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
+/// Collective's `DuskConfig.init(name, modid, C.class)` gets the class's name instead of the
+/// class, and `C` gets a static setter per entry field (`dusk$set$<field>`): the host loads and
+/// saves the config natively and gives the fields the values it read.
+pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
+    use crate::aot::dusk_config::{DUSK_CONFIG, ENTRY, INIT, INIT_BY_NAME, setter};
+    use cafebabe::FieldAccessFlags;
+    let mut named = BTreeSet::new();
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            let Some(bytecode) = code.bytecode.as_mut() else {
+                continue;
+            };
+            for index in 1..bytecode.opcodes.len() {
+                let init = matches!(&bytecode.opcodes[index].1, Opcode::Invokestatic(call)
+                    if call.class_name == DUSK_CONFIG
+                        && call.name_and_type.name == "init"
+                        && call.name_and_type.descriptor == INIT);
+                let name = match &bytecode.opcodes[index - 1].1 {
+                    Opcode::Ldc(Loadable::ClassInfo(name))
+                    | Opcode::LdcW(Loadable::ClassInfo(name))
+                        if init =>
+                    {
+                        name.to_string()
+                    }
+                    _ => continue,
+                };
+                bytecode.opcodes[index - 1].1 = Opcode::Ldc(Loadable::LiteralConstant(
+                    LiteralConstant::String(Cow::Owned(name.clone())),
+                ));
+                bytecode.opcodes[index].1 =
+                    Opcode::Invokestatic(member_ref(DUSK_CONFIG, "init", INIT_BY_NAME));
+                named.insert(name);
+            }
+        }
+    }
+    for class in parsed.iter_mut() {
+        let name = class.this_class.to_string();
+        if !named.contains(&name) {
+            continue;
+        }
+        let mut setters = Vec::new();
+        for field in &class.fields {
+            if !field.access_flags.contains(FieldAccessFlags::STATIC)
+                || !annotations(&field.attributes)
+                    .any(|annotation| annotation.type_descriptor.to_string() == ENTRY)
+            {
+                continue;
+            }
+            let (descriptor, load) =
+                match (&field.descriptor.field_type, field.descriptor.dimensions) {
+                    (FieldType::Boolean, 0) => ("Z", Opcode::Iload(0)),
+                    (FieldType::Integer, 0) => ("I", Opcode::Iload(0)),
+                    (FieldType::Object(object), 0) if **object == *"java/lang/String" => {
+                        ("Ljava/lang/String;", Opcode::Aload(0))
+                    }
+                    // The host refuses the class when it reads its entries.
+                    _ => continue,
+                };
+            setters.push((field.name.to_string(), descriptor, load));
+        }
+        for (field, descriptor, load) in setters {
+            let Some(method) = method_descriptor(&format!("({descriptor})V")) else {
+                continue;
+            };
+            class.methods.push(MethodInfo {
+                access_flags: MethodAccessFlags::PUBLIC
+                    | MethodAccessFlags::STATIC
+                    | MethodAccessFlags::SYNTHETIC,
+                name: Cow::Owned(setter(&field)),
+                descriptor: method,
+                attributes: vec![code_attribute(
+                    vec![
+                        load,
+                        Opcode::Putstatic(member_ref(&name, &field, descriptor)),
+                        Opcode::Return,
+                    ],
+                    2,
+                )],
+            });
+        }
+    }
+}
+
 /// Calls of collection methods the frontend's lists and sets lack become calls to the models of
 /// `pumpkin/library`, which do what the JDK does: `addAll`, `removeIf`, `sort`,
 /// `Collections.swap` and `newSetFromMap`, `Comparator.comparingDouble`, the copying

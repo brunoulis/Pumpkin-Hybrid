@@ -1608,6 +1608,58 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
     case 25: return split(s, u, n, a, 0, status, arena, id, tag); /* split(String) */
     case 30: return split(s, u, n, a, b, status, arena, id, tag); /* split(String, int) */
     case 27: return string_format(u, n, a, status, arena, id, tag); /* String.format */
+    case 31: {                                  /* replace(CharSequence, CharSequence) */
+        if (!a || !b) {
+            set_status(status, STATUS_NPE);
+            return 0;
+        }
+        if (ptr(a)[0] != id || ptr(b)[0] != id) {
+            set_status(status, STATUS_UNSUPPORTED);
+            return 0;
+        }
+        int32_t m = length_of(a), r = length_of(b);
+        const uint16_t *v = units_of(a), *w = units_of(b);
+        /* An empty target matches before each unit and at the end, as the JDK's does. */
+        int64_t count = 0;
+        if (m == 0) {
+            count = (int64_t)n + 1;
+        } else {
+            for (int64_t at = index_of_string(u, n, v, m, 0); at >= 0;
+                 at = index_of_string(u, n, v, m, at + m))
+                count++;
+        }
+        if (count == 0) return s;
+        int64_t total = (int64_t)n + count * ((int64_t)r - m);
+        if (total > 0x7fffffff) {
+            set_status(status, STATUS_UNSUPPORTED);
+            return 0;
+        }
+        int64_t made = new_string(u, 0, status, arena, id, tag);
+        if (!made) return 0;
+        int64_t array = new_chars(total, status, arena, tag);
+        if (!array) return 0;
+        uint16_t *out = (uint16_t *)(intptr_t)(array + 8);
+        int64_t from = 0, put = 0;
+        if (m == 0) {
+            for (int32_t i = 0; i <= n; i++) {
+                memcpy(out + put, w, (size_t)r * 2);
+                put += r;
+                if (i < n) out[put++] = u[i];
+            }
+        } else {
+            for (int64_t at = index_of_string(u, n, v, m, 0); at >= 0;
+                 at = index_of_string(u, n, v, m, at + m)) {
+                memcpy(out + put, u + from, (size_t)(at - from) * 2);
+                put += at - from;
+                memcpy(out + put, w, (size_t)r * 2);
+                put += r;
+                from = at + m;
+            }
+            memcpy(out + put, u + from, (size_t)(n - from) * 2);
+        }
+        ptr(made)[1] = array;
+        return made;
+    }
     }
     set_status(status, STATUS_UNSUPPORTED);
     return 0;

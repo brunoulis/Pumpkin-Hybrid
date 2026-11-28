@@ -35,7 +35,7 @@ pub(super) enum StringCall {
 }
 
 /// The runtime's string methods: name, descriptor, arguments and result, in operation order.
-const RUNTIME: [(&str, &str, &[Kind], Kind); 31] = [
+const RUNTIME: [(&str, &str, &[Kind], Kind); 32] = [
     (
         "startsWith",
         "(Ljava/lang/String;)Z",
@@ -149,6 +149,13 @@ const RUNTIME: [(&str, &str, &[Kind], Kind); 31] = [
         "split",
         "(Ljava/lang/String;I)[Ljava/lang/String;",
         &[Kind::Ref, Kind::Int],
+        Kind::Ref,
+    ),
+    // Strings only as the `CharSequence`s; any other reports `UNSUPPORTED`.
+    (
+        "replace",
+        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;",
+        &[Kind::Ref, Kind::Ref],
         Kind::Ref,
     ),
 ];

@@ -6217,6 +6217,7 @@ fn compile_woven(
         mixins::map_put_all(&mut parsed);
         mixins::collection_calls(&mut parsed);
         mixins::gson_bindings(&mut parsed);
+        mixins::dusk_config_bindings(&mut parsed);
     }
     // A target whose mixins could not be woven compiles none of its methods: as vanilla they
     // would not be what the mod makes them.
