@@ -835,6 +835,7 @@ fn jdk_interface(name: &str) -> bool {
         || matches!(
             name,
             "java/util/Map"
+                | "java/util/concurrent/ConcurrentMap"
                 | "java/util/List"
                 | "java/util/Set"
                 | "java/util/Collection"
@@ -3235,8 +3236,11 @@ struct Emitter<'m> {
     fmodf: FuncId,
     calloc: FuncId,
     free: FuncId,
-    /// Module data of each static field.
+    /// Module data of each static field: its value, then whether a store reached it.
     statics: HashMap<(String, String), cranelift_module::DataId>,
+    /// Fields whose one store is in their class's `<clinit>`: once stored, their value is the
+    /// one Java holds, even when the rest of that initialization is refused.
+    early: BTreeSet<(String, String)>,
     /// Each class's initialization function, for classes whose own or a superclass's
     /// `<clinit>` runs.
     initializers: HashMap<String, FuncId>,
@@ -3470,6 +3474,41 @@ fn ensure_initialized(
     let propagate = builder.create_block();
     let done = builder.create_block();
     builder.ins().brif(failed, propagate, &[], done, &[]);
+    builder.switch_to_block(propagate);
+    exceptions::unwind(builder, result);
+    builder.switch_to_block(done);
+}
+
+/// A read of a field stored once by its class's `<clinit>`: when that initialization was
+/// refused after the store, the value is Java's and the read goes on.
+fn read_after_refusal(
+    builder: &mut FunctionBuilder<'_>,
+    initializer: Option<cranelift_codegen::ir::FuncRef>,
+    status: Value,
+    result: Kind,
+    address: Value,
+) {
+    let Some(initializer) = initializer else {
+        return;
+    };
+    builder.ins().call(initializer, &[status]);
+    let failed = builder
+        .ins()
+        .load(types::I32, MemFlagsData::new(), status, 0);
+    let refused = builder
+        .ins()
+        .icmp_imm_s(IntCC::Equal, failed, exceptions::UNSUPPORTED);
+    let stored = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), address, 8);
+    let stored = builder.ins().icmp_imm_s(IntCC::NotEqual, stored, 0);
+    let usable = builder.ins().band(refused, stored);
+    let zero = builder.ins().iconst(types::I32, 0);
+    let kept = builder.ins().select(usable, zero, failed);
+    builder.ins().store(MemFlagsData::new(), kept, status, 0);
+    let propagate = builder.create_block();
+    let done = builder.create_block();
+    builder.ins().brif(kept, propagate, &[], done, &[]);
     builder.switch_to_block(propagate);
     exceptions::unwind(builder, result);
     builder.switch_to_block(done);
@@ -4620,14 +4659,25 @@ impl Emitter<'_> {
                         }
                         continue;
                     };
-                    ensure_initialized(
-                        &mut b,
-                        initializer_refs.get(&field.0).copied(),
-                        status,
-                        candidate.result,
-                    );
                     let pointer = config.pointer_type();
                     let address = b.ins().symbol_value(pointer, static_refs[&field]);
+                    let early = self.early.contains(&field);
+                    if early && matches!(opcode, Opcode::Getstatic(_)) {
+                        read_after_refusal(
+                            &mut b,
+                            initializer_refs.get(&field.0).copied(),
+                            status,
+                            candidate.result,
+                            address,
+                        );
+                    } else {
+                        ensure_initialized(
+                            &mut b,
+                            initializer_refs.get(&field.0).copied(),
+                            status,
+                            candidate.result,
+                        );
+                    }
                     if matches!(opcode, Opcode::Getstatic(_)) {
                         stack.push(b.ins().load(kind.ty(), MemFlagsData::new(), address, 0));
                     } else {
@@ -4662,6 +4712,10 @@ impl Emitter<'_> {
                             );
                         }
                         b.ins().store(MemFlagsData::new(), value, address, 0);
+                        if early {
+                            let one = b.ins().iconst(types::I64, 1);
+                            b.ins().store(MemFlagsData::new(), one, address, 8);
+                        }
                     }
                 }
                 Opcode::AconstNull => stack.push(b.ins().iconst(types::I64, 0)),
@@ -6316,6 +6370,7 @@ fn compile_woven(
         calloc,
         free,
         statics: HashMap::new(),
+        early: BTreeSet::new(),
         initializers: HashMap::new(),
         refusals: HashMap::new(),
         folded: HashMap::new(),
@@ -6377,6 +6432,7 @@ fn compile_woven(
     // would not be what the mod makes them.
     let mut unwoven: BTreeSet<String> = BTreeSet::new();
     mixins::enum_value_of(&mut parsed);
+    mixins::concurrent_maps(&mut parsed);
     let woven = mixins::weave(&mut parsed, mixin_classes);
     let server_mixins: BTreeSet<String> = woven.server.keys().cloned().collect();
     for (target, reason) in woven.refused {
@@ -6523,6 +6579,34 @@ fn compile_woven(
     let ready = initializable(&classes, &plain.host_classes, &|key| {
         compiled_keys.contains(key)
     });
+    // shortcut: a store inside a loop of the `<clinit>` counts once; check the loop too if a
+    // field's first value ever differs from its last.
+    let mut writes: HashMap<(String, String), (usize, usize)> = HashMap::new();
+    for class in &parsed {
+        for method in &class.methods {
+            let Some(code) = unique_code_body(method)
+                .ok()
+                .and_then(|body| body.bytecode.as_ref())
+            else {
+                continue;
+            };
+            for (_, opcode) in &code.opcodes {
+                if let Opcode::Putstatic(member) = opcode
+                    && let Some(field) = statics.resolve(member)
+                {
+                    let own = method.name == "<clinit>" && *class.this_class == *field.0;
+                    let count = writes.entry(field).or_default();
+                    count.0 += 1;
+                    count.1 += usize::from(own);
+                }
+            }
+        }
+    }
+    emitter.early = writes
+        .into_iter()
+        .filter(|(_, count)| *count == (1, 1))
+        .map(|(field, _)| field)
+        .collect();
     // Every field has its data: one of a class that cannot initialize is behind its refusal.
     for (index, field) in statics.fields.keys().enumerate() {
         let data = emitter.module.declare_data(
@@ -6532,7 +6616,7 @@ fn compile_woven(
             false,
         )?;
         let mut description = cranelift_module::DataDescription::new();
-        description.define_zeroinit(8);
+        description.define_zeroinit(16);
         emitter.module.define_data(data, &description)?;
         emitter.statics.insert(field.clone(), data);
     }

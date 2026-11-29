@@ -660,6 +660,78 @@ pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
 /// `Collections.swap` and `newSetFromMap`, `Comparator.comparingDouble`, the copying
 /// `ArrayList` constructor, and a collection's `stream()` with the `Stream` and `IntStream`
 /// calls on it.
+/// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`: within one
+/// call nothing collects weak values and no other thread touches the map.
+/// shortcut: their null keys and values do not throw and iteration follows `HashMap`'s order;
+/// model them apart when a translated method depends on either.
+pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
+    const MAKER: &str = "com/google/common/collect/MapMaker";
+    const CONCURRENT: &str = "java/util/concurrent/ConcurrentHashMap";
+    const HASH_MAP: &str = "java/util/HashMap";
+    let map_class = |name: &str| matches!(name, MAKER | CONCURRENT).then_some(HASH_MAP);
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let replacement = match &*opcode {
+                        Opcode::New(name) => map_class(name).map(|to| Opcode::New(Cow::Borrowed(to))),
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name)) => match &**name {
+                            CONCURRENT => Some(HASH_MAP),
+                            "java/util/concurrent/ConcurrentMap" => Some("java/util/Map"),
+                            _ => None,
+                        }
+                        .map(|to| Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(to)))),
+                        Opcode::Invokespecial(call) if map_class(&call.class_name).is_some() => {
+                            Some(Opcode::Invokespecial(member_ref(
+                                HASH_MAP,
+                                &call.name_and_type.name,
+                                &call.name_and_type.descriptor,
+                            )))
+                        }
+                        // The builder's settings return the builder, and `makeMap` the map it is.
+                        Opcode::Invokevirtual(call) if &*call.class_name == MAKER => {
+                            match &*call.name_and_type.descriptor {
+                                "()Lcom/google/common/collect/MapMaker;"
+                                | "()Ljava/util/concurrent/ConcurrentMap;" => Some(Opcode::Checkcast(
+                                    ObjectArrayType::BinaryName(Cow::Borrowed(HASH_MAP)),
+                                )),
+                                "(I)Lcom/google/common/collect/MapMaker;" => Some(Opcode::Pop),
+                                _ => None,
+                            }
+                        }
+                        Opcode::Invokevirtual(call) if &*call.class_name == CONCURRENT => {
+                            Some(Opcode::Invokevirtual(member_ref(
+                                HASH_MAP,
+                                &call.name_and_type.name,
+                                &call.name_and_type.descriptor,
+                            )))
+                        }
+                        Opcode::Invokeinterface(call, count)
+                            if &*call.class_name == "java/util/concurrent/ConcurrentMap" =>
+                        {
+                            Some(Opcode::Invokeinterface(
+                                member_ref(
+                                    "java/util/Map",
+                                    &call.name_and_type.name,
+                                    &call.name_and_type.descriptor,
+                                ),
+                                *count,
+                            ))
+                        }
+                        _ => None,
+                    };
+                    if let Some(replacement) = replacement {
+                        *opcode = replacement;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
     const LISTS: &str = "pumpkin/library/Lists";
     const STREAM: &str = "pumpkin/library/ListStream";
