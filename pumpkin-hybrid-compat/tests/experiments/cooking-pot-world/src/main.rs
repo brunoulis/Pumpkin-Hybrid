@@ -1034,7 +1034,10 @@ async fn run() -> Result<()> {
     let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
     registry_tags::install_biomes(biome_tag_jars)?;
     // Fabric API's biome modifications: the Fabric content's and Repurposed Structures'.
-    let (additions, removals) = repurposed_features::biome_modifications(&placed_features)?;
+    let (mut additions, mut removals) = repurposed_features::biome_modifications(&placed_features)?;
+    let (code_additions, code_removals) = server_mixins::biome_modifications(&placed_features)?;
+    additions.extend(code_additions);
+    removals.extend(code_removals);
     fabric_content::add_features(&content_jars, &placed_features, additions, removals)?;
     repurposed::install(structure_jars.iter().map(|(jar, _)| jar.as_path()))?;
     repurposed_processors::install_spawners(structure_jars.iter().map(|(jar, _)| jar.as_path()))?;

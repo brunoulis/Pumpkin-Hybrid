@@ -237,7 +237,7 @@ impl GeneralModule {
         descriptor: &str,
         arguments: &[i64],
     ) -> Result<(i32, i64)> {
-        let outcome = self.call_raw(class, name, descriptor, arguments)?;
+        let outcome = one_thread(|| self.call_raw(class, name, descriptor, arguments))?;
         // With `PUMPKIN_AOT_TRACE`, a refused call names the last refusal site it reached, as the
         // compilation's trace numbers them (`SITE n`).
         if outcome.0 == 11 && std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
@@ -303,6 +303,37 @@ impl GeneralModule {
         });
         Ok((status, out))
     }
+}
+
+/// The module's statics and its permanent arena are shared by every thread, and its
+/// collections are not concurrent (`ConcurrentHashMap` is modelled as `HashMap`): its calls run
+/// one thread at a time. A call the server makes from inside one (a host slot that runs a
+/// lambda) is on the same thread and goes on.
+// shortcut: a host slot that waits for a lock another thread holds while that thread waits for
+// the module would deadlock; no slot waits on an engine lock today. Revisit before slots that
+// lock chunks from generation threads.
+static CALLS: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// How deep this thread is in the module's calls, so only the outer one takes `CALLS`.
+    static DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+fn one_thread<R>(call: impl FnOnce() -> R) -> R {
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            DEPTH.with(|depth| depth.set(depth.get() - 1));
+        }
+    }
+    let guard = (DEPTH.with(Cell::get) == 0)
+        .then(|| CALLS.lock().unwrap_or_else(PoisonError::into_inner));
+    DEPTH.with(|depth| depth.set(depth.get() + 1));
+    let leave = Leave;
+    let result = call();
+    drop(leave);
+    drop(guard);
+    result
 }
 
 /// Runs `calls` with one arena for every call of the module they make on this thread, so the
@@ -500,6 +531,10 @@ impl GeneralModule {
     /// or a command's change to a mod's state does.
     // shortcut: nothing is ever freed there; for initializers and commands, which run rarely.
     pub fn in_permanent_arena<R>(&self, calls: impl FnOnce() -> R) -> Result<R> {
+        one_thread(|| self.permanent_arena(calls))
+    }
+
+    fn permanent_arena<R>(&self, calls: impl FnOnce() -> R) -> Result<R> {
         // SAFETY: the module exports its permanent arena's header, three words.
         let header: *mut [i64; 3] = unsafe {
             *self

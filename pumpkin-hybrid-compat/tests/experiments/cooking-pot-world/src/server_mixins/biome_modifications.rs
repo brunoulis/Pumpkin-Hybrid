@@ -1,0 +1,214 @@
+//! Fabric API's `BiomeModifications` for code mods: what `create(id).add(phase, selector,
+//! modifier)` registers, run as Fabric's `BiomeModificationImpl.finalizeWorldGen` does once the
+//! biomes are installed: by phase, then by the modification's id, over each biome the selector
+//! picks, the modifier adding and removing placed features of its generation settings.
+
+use super::{MODULE, Object, add, argument, constant};
+use std::sync::{Mutex, PoisonError};
+
+/// `GenerationStep.Decoration` in ordinal order.
+const STEPS: [&str; 11] = [
+    "RAW_GENERATION",
+    "LAKES",
+    "LOCAL_MODIFICATIONS",
+    "UNDERGROUND_STRUCTURES",
+    "SURFACE_STRUCTURES",
+    "STRONGHOLDS",
+    "UNDERGROUND_ORES",
+    "UNDERGROUND_DECORATION",
+    "FLUID_SPRINGS",
+    "VEGETAL_DECORATION",
+    "TOP_LAYER_MODIFICATION",
+];
+
+/// `ModificationPhase` in ordinal order.
+const PHASES: [&str; 4] = ["ADDITIONS", "REMOVALS", "REPLACEMENTS", "POST_PROCESSING"];
+
+/// Which biomes a modification's selector picks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Selector {
+    All,
+    /// `foundInOverworld`, `foundInTheNether` and `foundInTheEnd`.
+    Dimension(&'static str),
+}
+
+/// A selector: the server's, or the mod's predicate (a lambda word).
+#[derive(Clone, Copy)]
+enum Picks {
+    Server(Selector),
+    Mod(i64),
+}
+
+/// One `add(phase, selector, modifier)` of a modification.
+#[derive(Clone, Copy)]
+struct Entry {
+    phase: usize,
+    picks: Picks,
+    modifier: i64,
+}
+
+static MODIFICATIONS: Mutex<Vec<(String, Vec<Entry>)>> = Mutex::new(Vec::new());
+
+/// The placed features the modifiers add and remove: (biome, step, placed feature id).
+static CHANGES: Mutex<(Vec<(u8, usize, String)>, Vec<(u8, usize, String)>)> =
+    Mutex::new((Vec::new(), Vec::new()));
+
+pub(super) fn serve(
+    (class, name): (&str, &str),
+    this: Option<Object>,
+    arguments: &[i64],
+) -> Option<Option<i64>> {
+    let modification = |index: usize| add(Object::BiomeModification(index));
+    let answer = match (class, name) {
+        ("BiomeModifications", "create") => match argument(arguments[0]) {
+            Some(Object::Identifier(id)) => {
+                let mut all = MODIFICATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+                all.push((id, Vec::new()));
+                Some(modification(all.len() - 1))
+            }
+            _ => None,
+        },
+        ("BiomeModification", "add") => (|| {
+            let Some(Object::BiomeModification(index)) = this.clone() else {
+                return None;
+            };
+            let Some(Object::Phase(phase)) = argument(arguments[0]) else {
+                return None;
+            };
+            let picks = match argument(arguments[1]) {
+                Some(Object::BiomeSelector(selector)) => Picks::Server(selector),
+                None if arguments[1] != 0 => Picks::Mod(arguments[1]),
+                _ => return None,
+            };
+            let entry = Entry {
+                phase,
+                picks,
+                modifier: arguments[2],
+            };
+            MODIFICATIONS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_mut(index)?
+                .1
+                .push(entry);
+            Some(modification(index))
+        })(),
+        ("ModificationPhase", field) if field.starts_with("static.") => {
+            let phase = PHASES.iter().position(|p| *p == &field[7..])?;
+            Some(constant(Object::Phase(phase), |known| {
+                matches!(known, Object::Phase(other) if *other == phase)
+            }))
+        }
+        ("BiomeSelectors", "all") => Some(selector(Selector::All)),
+        ("BiomeSelectors", "foundInOverworld") => Some(selector(Selector::Dimension("overworld"))),
+        ("BiomeSelectors", "foundInTheNether") => Some(selector(Selector::Dimension("the_nether"))),
+        ("BiomeSelectors", "foundInTheEnd") => Some(selector(Selector::Dimension("the_end"))),
+        ("GenerationStep$Decoration", field) if field.starts_with("static.") => {
+            let step = STEPS.iter().position(|s| *s == &field[7..])?;
+            Some(constant(Object::Step(step), |known| {
+                matches!(known, Object::Step(other) if *other == step)
+            }))
+        }
+        ("GenerationStep$Decoration", "ordinal") => match this? {
+            Object::Step(step) => Some(step as i64),
+            _ => None,
+        },
+        // A placed feature of the mod's own feature object with no placement modifiers, which
+        // a generator keeps for the modifiers to add.
+        ("PlacementUtils", "inlinePlaced")
+            if pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[1])
+                .is_some_and(|modifiers| modifiers.is_empty()) =>
+        {
+            Some(add(Object::InlinePlaced(arguments[0])))
+        }
+        ("BiomeModificationContext", "getGenerationSettings") => match this? {
+            Object::BiomeModificationContext(biome) => Some(add(Object::GenerationSettings(biome))),
+            _ => None,
+        },
+        ("BiomeModificationContext$GenerationSettingsContext", "addFeature" | "removeFeature") => {
+            (|| {
+                let Some(Object::GenerationSettings(biome)) = this.clone() else {
+                    return None;
+                };
+                let (Some(Object::Step(step)), Some(Object::ResourceKey(id))) =
+                    (argument(arguments[0]), argument(arguments[1]))
+                else {
+                    return None;
+                };
+                let mut changes = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
+                if name == "addFeature" {
+                    changes.0.push((biome, step, id));
+                    Some(0)
+                } else {
+                    changes.1.push((biome, step, id));
+                    // shortcut: says it removed the feature without checking that the biome had
+                    // it; a mod that reads the answer needs the biome's placed features here.
+                    Some(1)
+                }
+            })()
+        }
+        _ => return None,
+    };
+    Some(answer)
+}
+
+fn selector(selector: Selector) -> i64 {
+    constant(Object::BiomeSelector(selector), |known| {
+        matches!(known, Object::BiomeSelector(other) if *other == selector)
+    })
+}
+
+/// Runs the code mods' modifications over every biome of the vanilla dimensions: what they
+/// add and remove, as (biome, step, placed feature id).
+#[allow(clippy::type_complexity)]
+pub(super) fn run() -> Option<(Vec<(u8, usize, String)>, Vec<(u8, usize, String)>)> {
+    let mut modifications = MODIFICATIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if modifications.is_empty() {
+        return Some(Default::default());
+    }
+    let module = MODULE.get()?;
+    modifications.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut biomes: Vec<(u8, &'static str)> = Vec::new();
+    for dimension in ["overworld", "the_nether", "the_end"] {
+        for biome in pumpkin_world::generation::vanilla_dimension_biomes(dimension)? {
+            if !biomes.iter().any(|(id, _)| *id == biome.id) {
+                biomes.push((biome.id, dimension));
+            }
+        }
+    }
+    for phase in 0..PHASES.len() {
+        for (id, entries) in &modifications {
+            for entry in entries.iter().filter(|entry| entry.phase == phase) {
+                for &(biome, dimension) in &biomes {
+                    let picked = match entry.picks {
+                        Picks::Server(Selector::All) => true,
+                        Picks::Server(Selector::Dimension(wanted)) => wanted == dimension,
+                        Picks::Mod(predicate) => {
+                            let words = [add(Object::BiomeSelection(biome))];
+                            matches!(module.in_permanent_arena(|| module.run_lambda(predicate, &words)),
+                                Ok(Some(Ok((0, picked)))) if picked != 0)
+                        }
+                    };
+                    if !picked {
+                        continue;
+                    }
+                    let words = [
+                        add(Object::BiomeSelection(biome)),
+                        add(Object::BiomeModificationContext(biome)),
+                    ];
+                    let ran = module.in_permanent_arena(|| module.run_lambda(entry.modifier, &words));
+                    if !matches!(ran, Ok(Some(Ok((0, _))))) {
+                        super::warn(&format!("modificación de biomas {id}: el modificador falló"));
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    Some(std::mem::take(
+        &mut *CHANGES.lock().unwrap_or_else(PoisonError::into_inner),
+    ))
+}

@@ -463,6 +463,9 @@ impl Plain {
                     "java/util/function/Predicate",
                     "java/util/function/Supplier",
                     "java/util/function/Function",
+                    "java/util/function/Consumer",
+                    "java/util/function/BiConsumer",
+                    "java/lang/Runnable",
                 ]
                 .map(String::from),
             );
@@ -4493,6 +4496,13 @@ impl Emitter<'_> {
                     let value = self.class_literal(&mut b, id)?;
                     stack.push(value);
                 }
+                // In `Classes.isInstance`, a class with no `Class` object here is no `type` it
+                // can be given: its comparison is with `null`, which never matches.
+                Opcode::Ldc(Loadable::ClassInfo(_)) | Opcode::LdcW(Loadable::ClassInfo(_))
+                    if candidate.class == "pumpkin/library/Classes" =>
+                {
+                    stack.push(b.ins().iconst(types::I64, 0));
+                }
                 Opcode::Ldc(Loadable::LiteralConstant(literal))
                 | Opcode::LdcW(Loadable::LiteralConstant(literal))
                 | Opcode::Ldc2W(Loadable::LiteralConstant(literal)) => stack.push(match literal {
@@ -5971,7 +5981,14 @@ impl Emitter<'_> {
         b.ins().brif(refused, refuse, &[], done, &[]);
         b.switch_to_block(refuse);
         let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
-        self.mark_unsupported(&mut b, -200007)?;
+        // The site stays the `<clinit>`'s own refusal, which says why; -200007 only without one.
+        if let Some((address, unsupported)) = self.barrier_site(&mut b, -200007)? {
+            let site = b.ins().load(types::I64, MemFlagsData::new(), address, 0);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, site, 0);
+            let unsupported = b.ins().iconst(types::I64, unsupported);
+            let site = b.ins().select(none, unsupported, site);
+            b.ins().store(MemFlagsData::new(), site, address, 0);
+        }
         b.ins().store(MemFlagsData::new(), code, status, 0);
         b.ins().return_(&[]);
         b.switch_to_block(done);
@@ -6300,6 +6317,8 @@ const STREAM_MODELS: [&[u8]; 12] = [
 
 /// Fabric API's array-backed events, for a JAR that defines its own (`mixins::array_events`).
 const ARRAY_EVENT: &[u8] = include_bytes!("jdk/library/ArrayEvent.class");
+/// `Class.cast` and `isInstance`, for a JAR that calls them (`mixins::class_casts`).
+const CLASSES: &[u8] = include_bytes!("jdk/library/Classes.class");
 /// NeoForge's config enums, for a JAR that defines one (`mixins::config_enums`).
 const CONFIG_ENUMS: &[u8] = include_bytes!("jdk/library/ConfigEnums.class");
 
@@ -6562,7 +6581,16 @@ const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/Callba
 /// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
 /// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
 /// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
-pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 13] = [
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 14] = [
+    // Fabric API's biome modifications, as they start (`finalizeWorldGen`): the host runs the
+    // handler before the code mods' modifiers, once the biomes are installed.
+    (
+        "net/fabricmc/fabric/impl/biome/modification/BiomeModificationImpl",
+        "finalizeWorldGen",
+        "HEAD",
+        "Lnet/minecraft/core/RegistryAccess;",
+        false,
+    ),
     // The layout of an End city (`EndCityPieces.startHouseTower`), redirected by a mod whose
     // handler also takes the structure's `GenerationContext` (MixinExtras `@Local`).
     (
@@ -6830,6 +6858,12 @@ fn compile_woven(
         {
             parsed.push(cafebabe::parse_class(ARRAY_EVENT)?);
         }
+        if mixins::uses_class_casts(&parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Classes")
+        {
+            parsed.push(cafebabe::parse_class(CLASSES)?);
+        }
+        mixins::class_casts(&mut parsed);
         if mixins::config_enums(&mut parsed)
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/ConfigEnums")
         {

@@ -72,6 +72,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
+mod biome_modifications;
 mod collective;
 mod components;
 mod end_city;
@@ -309,6 +310,19 @@ enum Object {
     RegistryKey(&'static str),
     Holder(&'static str),
     ResourceKey(String),
+    /// Fabric API's biome modifications: one a mod created, a phase, a selector, a
+    /// `GenerationStep.Decoration` by ordinal, and the contexts a modifier gets for a biome.
+    BiomeModification(usize),
+    Phase(usize),
+    BiomeSelector(biome_modifications::Selector),
+    Step(usize),
+    BiomeSelection(u8),
+    BiomeModificationContext(u8),
+    GenerationSettings(u8),
+    /// `PlacementUtils.inlinePlaced(feature)` of a code mod's feature object, unplaced.
+    InlinePlaced(i64),
+    /// The server's `RegistryAccess`, which the handlers given one read nothing of.
+    RegistryAccess,
     /// `MapCodec.unit(supplier)` of a code mod's feature type.
     UnitCodec(i64),
     /// A `TagKey`: its registry and identifier.
@@ -461,6 +475,11 @@ fn lasting(object: &Object) -> bool {
             | Object::ResourceKey(_)
             | Object::Tag(..)
             | Object::UnitCodec(_)
+            | Object::BiomeModification(_)
+            | Object::Phase(_)
+            | Object::BiomeSelector(_)
+            | Object::Step(_)
+            | Object::InlinePlaced(_)
             | Object::ItemProperties(_)
             | Object::ModItem(_)
             | Object::Inert
@@ -850,6 +869,9 @@ pub(super) fn install(jars: &[PathBuf]) -> Result<()> {
             .set(Box::new(items::anvil_result))
             .map_err(|_| "ya hay un gancho del yunque")?;
     }
+    if let Some(injection) = find(BIOME_MODIFICATION, "finalizeWorldGen") {
+        BIOME_START.set(injection).ok();
+    }
     if let Some(injection) = find(COMMANDS, "<init>") {
         COMMANDS_INIT.set(injection).ok();
     }
@@ -1030,6 +1052,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         this.clone(),
         arguments,
     ) {
+        return answer;
+    }
+    if let Some(answer) = biome_modifications::serve((class, name), this.clone(), arguments) {
         return answer;
     }
     if let Some(answer) = end_city::serve(class, name, this.clone(), arguments) {
@@ -1502,6 +1527,8 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         ("ServerLevel" | "Level", "dimension") => key(world(this)?.dimension.minecraft_name),
         ("Level", "static.OVERWORLD") => key("minecraft:overworld"),
+        ("Level", "static.NETHER") => key("minecraft:the_nether"),
+        ("Level", "static.END") => key("minecraft:the_end"),
         ("ServerLevel" | "Level", "getServer") => {
             add(Object::Server(world(this)?.server.upgrade()?))
         }
@@ -1859,6 +1886,47 @@ fn save(server: &Server, suppress_log: bool, flush: bool, force: bool) {
         add(Object::Callback(Rc::new(Cell::new(false)))),
     ];
     run(module, injection, &words);
+}
+
+/// Fabric API's `BiomeModificationImpl`, whose `finalizeWorldGen` runs the biome
+/// modifications, and the handler a mod injects at its start.
+const BIOME_MODIFICATION: &str = "net/fabricmc/fabric/impl/biome/modification/BiomeModificationImpl";
+static BIOME_START: OnceLock<ServerInjection> = OnceLock::new();
+
+/// Fabric API's biome modifications of the code mods, as `finalizeWorldGen` runs them once the
+/// biomes are installed: the handler injected at its start, then each modifier. What they add
+/// and remove, as (biome, step, placed feature).
+#[allow(clippy::type_complexity)]
+pub(super) fn biome_modifications(
+    placed: &super::placed_features::InstalledFeatures,
+) -> Result<(
+    Vec<(u8, usize, pumpkin_data::placed_feature::PlacedFeature)>,
+    Vec<(u8, usize, pumpkin_data::placed_feature::PlacedFeature)>,
+)> {
+    if let (Some(module), Some(injection)) = (MODULE.get(), BIOME_START.get()) {
+        let words = [
+            add(Object::RegistryAccess),
+            add(Object::Callback(Rc::new(Cell::new(false)))),
+        ];
+        module
+            .in_permanent_arena(|| run(module, injection, &words))?
+            .ok_or("el gancho de inicio de las modificaciones de biomas falló")?;
+    }
+    let (additions, removals) =
+        biome_modifications::run().ok_or("las modificaciones de biomas de los mods fallaron")?;
+    let resolve = |changes: Vec<(u8, usize, String)>| {
+        changes
+            .into_iter()
+            .map(|(biome, step, id)| {
+                placed
+                    .biome_placements
+                    .get(&id)
+                    .map(|(feature, _)| (biome, step, *feature))
+                    .ok_or_else(|| format!("modificación de biomas: placed_feature {id} ausente"))
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()
+    };
+    Ok((resolve(additions)?, resolve(removals)?))
 }
 
 /// The handler that registers the mod's commands in `Commands`' constructor.

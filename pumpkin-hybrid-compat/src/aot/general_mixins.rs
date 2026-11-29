@@ -1028,6 +1028,103 @@ pub(super) fn config_enums(parsed: &mut [ClassFile<'_>]) -> bool {
     used
 }
 
+/// `Class.cast` and `Class.isInstance` in a mod's classes become the library's `Classes`, whose
+/// `isInstance` gets a body here: `if (type == C.class) return value instanceof C;` for each
+/// class of the JARs that a class literal names, then the unsupported `unknown`. Whether any
+/// class called them (the caller adds `Classes` first when so; see `uses_class_casts`).
+pub(super) fn class_casts(parsed: &mut [ClassFile<'_>]) {
+    const CLASSES: &str = "pumpkin/library/Classes";
+    // An interface has no `Class` object in the module: a cast to one stays unsupported.
+    let defined: BTreeSet<String> = parsed
+        .iter()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+        .filter(|class| !class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
+        .map(|class| class.this_class.to_string())
+        .collect();
+    let mut literals: BTreeSet<String> = BTreeSet::new();
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    match &*opcode {
+                        Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name))
+                            if defined.contains(name.as_ref()) =>
+                        {
+                            literals.insert(name.to_string());
+                        }
+                        Opcode::Invokevirtual(call) if call.class_name == "java/lang/Class" => {
+                            let replacement = match (
+                                call.name_and_type.name.as_ref(),
+                                call.name_and_type.descriptor.as_ref(),
+                            ) {
+                                ("cast", "(Ljava/lang/Object;)Ljava/lang/Object;") => {
+                                    ("cast", "(Ljava/lang/Class;Ljava/lang/Object;)Ljava/lang/Object;")
+                                }
+                                ("isInstance", "(Ljava/lang/Object;)Z") => {
+                                    ("isInstance", "(Ljava/lang/Class;Ljava/lang/Object;)Z")
+                                }
+                                _ => continue,
+                            };
+                            *opcode = Opcode::Invokestatic(member_ref(CLASSES, replacement.0, replacement.1));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let Some(target) = parsed.iter_mut().find(|class| *class.this_class == *CLASSES) else {
+        return;
+    };
+    let mut ops: Vec<Opcode<'static>> = Vec::new();
+    for class in &literals {
+        ops.push(Opcode::Aload(0));
+        ops.push(Opcode::LdcW(Loadable::ClassInfo(Cow::Owned(class.clone()))));
+        // Past the test and its return: the jump, two loads, `instanceof` and `ireturn`.
+        ops.push(Opcode::IfAcmpne(4 * STEP as i32));
+        ops.push(Opcode::Aload(1));
+        ops.push(Opcode::Instanceof(ObjectArrayType::BinaryName(Cow::Owned(class.clone()))));
+        ops.push(Opcode::Ireturn);
+    }
+    ops.extend([
+        Opcode::Aload(0),
+        Opcode::Aload(1),
+        Opcode::Invokestatic(member_ref(
+            CLASSES,
+            "unknown",
+            "(Ljava/lang/Class;Ljava/lang/Object;)Z",
+        )),
+        Opcode::Ireturn,
+    ]);
+    for method in &mut target.methods {
+        if method.name == "isInstance" {
+            method.attributes = vec![code_attribute(ops.clone(), 2)];
+        }
+    }
+}
+
+/// Whether a mod's class calls `Class.cast` or `Class.isInstance`.
+pub(super) fn uses_class_casts(parsed: &[ClassFile<'_>]) -> bool {
+    parsed.iter().filter(|class| !class.this_class.starts_with("pumpkin/library/")).any(|class| {
+        class.methods.iter().any(|method| {
+            super::unique_code_body(method)
+                .ok()
+                .and_then(|body| body.bytecode.as_ref())
+                .is_some_and(|code| {
+                    code.opcodes.iter().any(|(_, opcode)| matches!(opcode, Opcode::Invokevirtual(call)
+                        if call.class_name == "java/lang/Class"
+                            && matches!(call.name_and_type.name.as_ref(), "cast" | "isInstance")))
+                })
+        })
+    })
+}
+
 /// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`, and its
 /// `newKeySet()` a `HashSet`: within one
 /// call nothing collects weak values and no other thread touches the map.
