@@ -234,6 +234,27 @@ impl GeneralModule {
         descriptor: &str,
         arguments: &[i64],
     ) -> Result<(i32, i64)> {
+        let outcome = self.call_raw(class, name, descriptor, arguments)?;
+        // With `PUMPKIN_AOT_TRACE`, a refused call names the last refusal site it reached, as the
+        // compilation's trace numbers them (`SITE n`).
+        if outcome.0 == 11 && std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+            // SAFETY: a module exports its refusal site as one `i64`.
+            let site: Option<libloading::Symbol<'_, *mut i64>> =
+                unsafe { self.library.get(super::general::REFUSAL_SITE.as_bytes()).ok() };
+            // SAFETY: as above; the module is not running.
+            let reached = site.map_or(0, |site| unsafe { **site });
+            eprintln!("REFUSED {class}.{name}{descriptor} SITE {reached}");
+        }
+        Ok(outcome)
+    }
+
+    fn call_raw(
+        &self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        arguments: &[i64],
+    ) -> Result<(i32, i64)> {
         type Entry = unsafe extern "C" fn(*const i64, *mut i64) -> i32;
         type Shared = unsafe extern "C" fn(*const i64, *mut i64, *mut [i64; 3]) -> i32;
         let symbol = self
