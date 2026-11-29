@@ -891,7 +891,7 @@ fn plain_classes(
                     .iter()
                     .filter(|field| !field.access_flags.contains(FieldAccessFlags::STATIC))
                     .all(|field| match &field.descriptor.field_type {
-                        // Strings are immutable, so a field may keep one.
+                        // Strings and boxes are immutable, so a field may keep one.
                         // shortcut: any other type would make 23 000 classes of Minecraft plain;
                         // the `<clinit>` chains of what its entry points touch then reach 33 000
                         // methods and the compilation takes over ten minutes. Widen it when
@@ -903,6 +903,9 @@ fn plain_classes(
                         FieldType::Object(other) => {
                             current.contains(&other.to_string())
                                 || other.to_string() == strings::STRING
+                                || boxes::BOXES
+                                    .iter()
+                                    .any(|kind| kind.class() == other.to_string())
                                 || other.to_string() == "java/lang/Object"
                                 || interfaces.contains(&other.to_string())
                                 || jdk_interface(other)
