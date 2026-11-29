@@ -241,8 +241,8 @@ impl GeneralModule {
             // SAFETY: a module exports its refusal site as one `i64`.
             let site: Option<libloading::Symbol<'_, *mut i64>> =
                 unsafe { self.library.get(super::general::REFUSAL_SITE.as_bytes()).ok() };
-            // SAFETY: as above; the module is not running.
-            let reached = site.map_or(0, |site| unsafe { **site });
+            // SAFETY: as above; the module is not running and its data is not aligned.
+            let reached = site.map_or(0, |site| unsafe { (*site).read_unaligned() });
             eprintln!("REFUSED {class}.{name}{descriptor} SITE {reached}");
         }
         Ok(outcome)

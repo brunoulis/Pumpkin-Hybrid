@@ -430,12 +430,12 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
             unsafe { library.get(general::REFUSAL_SITE.as_bytes()).ok() };
         if let Some(site) = &site {
             // SAFETY: as above; the module is not running.
-            unsafe { ***site = 0 };
+            unsafe { (**site).write_unaligned(0) };
         }
         // SAFETY: `arguments` holds one slot per parameter of the compiled method.
         let status = unsafe { entry(arguments.as_ptr(), &raw mut result) };
         // SAFETY: as above.
-        let reached = site.as_ref().map_or(0, |site| unsafe { ***site });
+        let reached = site.as_ref().map_or(0, |site| unsafe { (**site).read_unaligned() });
         if status == 11 && reached != 0 {
             eprintln!("REFUSED {symbol}\t{args}\tSITE {reached}");
         }
