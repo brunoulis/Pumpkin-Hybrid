@@ -47,6 +47,9 @@ struct ModItem {
 
 static PROPERTIES: Mutex<Vec<Properties>> = Mutex::new(Vec::new());
 static ITEMS: Mutex<Vec<ModItem>> = Mutex::new(Vec::new());
+/// The feature types a code mod registers, by id: the supplier `MapCodec.unit` was given,
+/// which makes the mod's feature object.
+pub(super) static CODE_FEATURES: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
 /// One use of a mod item at a time: the module runs one call at a time.
 static USES: Mutex<()> = Mutex::new(());
 
@@ -199,7 +202,7 @@ fn registry_of(field: &str) -> Option<&'static str> {
         "FLUID" => "minecraft:fluid",
         "ENTITY_TYPE" => "minecraft:entity_type",
         "BIOME" => "minecraft:worldgen/biome",
-        "FEATURE" => "minecraft:worldgen/feature",
+        "FEATURE" | "FEATURE_TYPE" => "minecraft:worldgen/feature",
         "CONFIGURED_FEATURE" => "minecraft:worldgen/configured_feature",
         "PLACED_FEATURE" => "minecraft:worldgen/placed_feature",
         "STRUCTURE" => "minecraft:worldgen/structure",
@@ -252,6 +255,51 @@ pub(super) fn serve(
             _ => None,
         },
         ("TagKey", "instanceof") => Some(matches!(this, Some(Object::Tag(..))).into()),
+        // A vanilla registry by its field, as `Registries` names its key.
+        ("BuiltInRegistries", _) if name != "static.REGISTRY" && registry_of(name).is_some() => {
+            let registry = registry_of(name)?;
+            Some(constant(Object::BuiltInRegistry(registry), |known| {
+                matches!(known, Object::BuiltInRegistry(other) if *other == registry)
+            }))
+        }
+        ("Registry", "key") => match this? {
+            Object::BuiltInRegistry(registry) => Some(constant(Object::RegistryKey(registry), |known| {
+                matches!(known, Object::RegistryKey(other) if *other == registry)
+            })),
+            _ => None,
+        },
+        ("Registry", "getValueOrThrow")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:root"))) =>
+        {
+            match first() {
+                Some(Object::RegistryKey(registry)) => Some(constant(
+                    Object::BuiltInRegistry(registry),
+                    |known| matches!(known, Object::BuiltInRegistry(other) if *other == registry),
+                )),
+                _ => None,
+            }
+        }
+        // `MapCodec.unit(supplier)`: a feature type's codec, which makes the mod's feature.
+        ("MapCodec", "unit") if descriptor.starts_with("(Ljava/util/function/Supplier;)") => {
+            Some(add(Object::UnitCodec(arguments[0])))
+        }
+        // `Registry.register(BuiltInRegistries.FEATURE_TYPE, id, codec)`: the type's id reads as
+        // the mod's in its configured features.
+        ("Registry", "register")
+            if arguments.len() == 3
+                && matches!(first(), Some(Object::BuiltInRegistry("minecraft:worldgen/feature"))) =>
+        {
+            match (argument(arguments[1]), argument(arguments[2])) {
+                (Some(Object::Identifier(id)), Some(Object::UnitCodec(supplier))) => {
+                    CODE_FEATURES
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((id, supplier));
+                    Some(arguments[2])
+                }
+                _ => None,
+            }
+        }
         ("BuiltInRegistries", "static.REGISTRY") => Some(constant(
             Object::BuiltInRegistry("minecraft:root"),
             |known| matches!(known, Object::BuiltInRegistry("minecraft:root")),

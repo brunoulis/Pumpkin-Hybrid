@@ -309,6 +309,8 @@ enum Object {
     RegistryKey(&'static str),
     Holder(&'static str),
     ResourceKey(String),
+    /// `MapCodec.unit(supplier)` of a code mod's feature type.
+    UnitCodec(i64),
     /// A `TagKey`: its registry and identifier.
     Tag(&'static str, String),
     ItemProperties(usize),
@@ -458,6 +460,7 @@ fn lasting(object: &Object) -> bool {
             | Object::Holder(_)
             | Object::ResourceKey(_)
             | Object::Tag(..)
+            | Object::UnitCodec(_)
             | Object::ItemProperties(_)
             | Object::ModItem(_)
             | Object::Inert

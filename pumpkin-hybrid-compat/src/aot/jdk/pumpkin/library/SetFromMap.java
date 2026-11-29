@@ -17,6 +17,11 @@ public final class SetFromMap<E> implements Set<E> {
         this.map = map;
     }
 
+    /** `ConcurrentHashMap.newKeySet()`, as the frontend's maps are: a `HashSet`. */
+    public static <E> Set<E> newKeySet() {
+        return new java.util.HashSet<>();
+    }
+
     public static <E> Set<E> of(Map<E, Boolean> map) {
         if (!map.isEmpty()) {
             throw new IllegalArgumentException("Map is non-empty");

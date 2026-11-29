@@ -1028,7 +1028,8 @@ pub(super) fn config_enums(parsed: &mut [ClassFile<'_>]) -> bool {
     used
 }
 
-/// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`: within one
+/// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`, and its
+/// `newKeySet()` a `HashSet`: within one
 /// call nothing collects weak values and no other thread touches the map.
 /// shortcut: their null keys and values do not throw and iteration follows `HashMap`'s order;
 /// model them apart when a translated method depends on either.
@@ -1069,6 +1070,18 @@ pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
                                 "(I)Lcom/google/common/collect/MapMaker;" => Some(Opcode::Pop),
                                 _ => None,
                             }
+                        }
+                        Opcode::Invokestatic(call)
+                            if &*call.class_name == CONCURRENT
+                                && call.name_and_type.name == "newKeySet"
+                                && call.name_and_type.descriptor
+                                    == "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;" =>
+                        {
+                            Some(Opcode::Invokestatic(member_ref(
+                                "pumpkin/library/SetFromMap",
+                                "newKeySet",
+                                "()Ljava/util/Set;",
+                            )))
                         }
                         Opcode::Invokevirtual(call) if &*call.class_name == CONCURRENT => {
                             Some(Opcode::Invokevirtual(member_ref(
@@ -1223,6 +1236,12 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                     "(Ljava/util/ArrayList;Ljava/util/Collection;)V".to_owned(),
                 )
             }
+            (false, "java/util/stream/Stream", "of" | "empty" | "concat", descriptor)
+                if matches!(opcode, Opcode::Invokestatic(_)) =>
+            {
+                let descriptor = descriptor.replace("Ljava/util/stream/Stream;", &format!("L{STREAM};"));
+                return Some(Opcode::Invokestatic(member_ref(STREAM, &call.name_and_type.name, &descriptor)));
+            }
             (true, "java/util/stream/Stream" | "java/util/stream/IntStream", name, descriptor) => {
                 let descriptor = descriptor
                     .replace("Ljava/util/stream/Stream;", &format!("L{STREAM};"))
@@ -1360,6 +1379,12 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                 })
         })
         .collect();
+    // The methods more than one class of the JARs implements: a reference to one of them, as
+    // `this::onPostInit` that subclasses override, runs whichever the receiver has.
+    let mut implementers: HashMap<(String, String), usize> = HashMap::new();
+    for (_, name, descriptor) in &concrete {
+        *implementers.entry((name.clone(), descriptor.clone())).or_default() += 1;
+    }
     for class in parsed.iter_mut() {
         let owner = class.this_class.to_string();
         let mut bridges = Vec::new();
@@ -1429,11 +1454,16 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                     target.kind,
                     ReferenceKind::InvokeInterface | ReferenceKind::InvokeVirtual
                 ) && defined.contains(&*target.class_name)
-                    && !concrete.contains(&(
+                    && (!concrete.contains(&(
                         target.class_name.to_string(),
                         target.member_ref.name.to_string(),
                         target.member_ref.descriptor.to_string(),
-                    ));
+                    )) || implementers
+                        .get(&(
+                            target.member_ref.name.to_string(),
+                            target.member_ref.descriptor.to_string(),
+                        ))
+                        .is_some_and(|&count| count > 1));
                 if !bridged(&target.class_name)
                     && target.kind != ReferenceKind::NewInvokeSpecial
                     && !dispatched
