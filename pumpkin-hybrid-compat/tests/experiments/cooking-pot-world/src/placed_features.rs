@@ -866,6 +866,11 @@ impl Compiler<'_> {
     ) -> Result<ConfiguredFeature> {
         Ok(match definition {
             FeatureDefinition::ChorusPlant {} => ConfiguredFeature::ChorusPlant(ChorusPlantFeature),
+            // A code mod's feature needs its compiled `Feature.place` with the generation level
+            // as a server object, which the host does not serve yet.
+            FeatureDefinition::Code { feature, .. } => {
+                return Err(format!("feature {feature} de un mod de código sin colocador").into());
+            }
             FeatureDefinition::Repurposed { rs } => {
                 use pumpkin_hybrid_compat::worldgen::repurposed_features::RepurposedFeature;
                 match rs {

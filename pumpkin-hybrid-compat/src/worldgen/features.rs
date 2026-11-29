@@ -27,6 +27,14 @@ pub struct FabricConfiguredFeature {
 pub enum FeatureDefinition {
     #[serde(rename = "minecraft:chorus_plant", alias = "chorus_plant")]
     ChorusPlant {},
+    /// A feature of a type a code mod registers, which the feature reader wraps: the host
+    /// places it with the mod's compiled `Feature`.
+    #[serde(rename = "pumpkin:code_feature")]
+    Code {
+        feature: String,
+        #[serde(default)]
+        config: serde_json::Value,
+    },
     /// One of Repurposed Structures' features, which the feature reader wraps.
     #[serde(rename = "repurposed_structures:feature")]
     Repurposed {
@@ -915,7 +923,7 @@ impl PlacedSource {
 impl FeatureDefinition {
     pub(super) fn validate(&mut self) -> Result<()> {
         match self {
-            Self::ChorusPlant {} | Self::NoOp(_) => {}
+            Self::ChorusPlant {} | Self::NoOp(_) | Self::Code { .. } => {}
             Self::Repurposed { rs } => rs.validate()?,
             Self::Disk {
                 state_provider,

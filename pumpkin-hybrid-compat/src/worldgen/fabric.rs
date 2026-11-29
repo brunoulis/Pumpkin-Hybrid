@@ -61,7 +61,55 @@ fn read_feature_json(
     let mut value: Value = serde_json::from_slice(&read_resource_with_limit(archive, entry, FEATURE_LIMIT)?)
         .map_err(|error| format!("{entry}: {error}"))?;
     super::repurposed_features::wrap(&mut value);
+    if let Some(namespace) = CODE_NAMESPACE.with(|code| code.borrow().clone()) {
+        wrap_code_features(&mut value, &namespace);
+    }
     Ok(value)
+}
+
+/// Puts back the namespace an outer read had when the code mod's data is read.
+struct CodeNamespace(Option<String>);
+
+impl Drop for CodeNamespace {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        CODE_NAMESPACE.with(|code| code.replace(previous));
+    }
+}
+
+thread_local! {
+    /// The namespace of the code mod whose data is being read: its feature types are the
+    /// ones its initializer registers.
+    static CODE_NAMESPACE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Wraps each feature of a type in the code mod's namespace, at any depth, as
+/// `{"type": "pumpkin:code_feature", "feature": type, "config": …}`.
+fn wrap_code_features(value: &mut Value, namespace: &str) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| wrap_code_features(item, namespace)),
+        Value::Object(object) => {
+            for inner in object.values_mut() {
+                wrap_code_features(inner, namespace);
+            }
+            let kind = object
+                .get("type")
+                .and_then(Value::as_str)
+                .filter(|kind| kind.split_once(':').is_some_and(|(space, _)| space == namespace))
+                .map(str::to_owned);
+            // A feature's `type` has its `config` beside it; a placement modifier has none.
+            if let Some(kind) = kind
+                && object.contains_key("config")
+            {
+                let config = object.remove("config").unwrap_or(Value::Null);
+                object.clear();
+                object.insert("type".to_owned(), "pumpkin:code_feature".into());
+                object.insert("feature".to_owned(), kind.into());
+                object.insert("config".to_owned(), config);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -1632,6 +1680,10 @@ pub(crate) fn read_fabric_worldgen(
     }
 
     let metadata: Value = read_fabric_metadata(archive)?;
+    let namespace = command_initializers_verified
+        .then(|| metadata["id"].as_str().map(str::to_owned))
+        .flatten();
+    let _namespace = CodeNamespace(CODE_NAMESPACE.with(|code| code.replace(namespace)));
     for field in ["jars", "languageAdapters"] {
         if metadata.get(field).is_some_and(|value| {
             !value.as_array().is_some_and(Vec::is_empty)
