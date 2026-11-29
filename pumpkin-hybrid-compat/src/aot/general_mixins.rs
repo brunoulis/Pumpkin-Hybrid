@@ -660,6 +660,35 @@ pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
 /// `Collections.swap` and `newSetFromMap`, `Comparator.comparingDouble`, the copying
 /// `ArrayList` constructor, and a collection's `stream()` with the `Stream` and `IntStream`
 /// calls on it.
+/// `Set.of` and `Map.of` become the library's `SetsOf` and `MapsOf`, which take the same
+/// arguments.
+pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>]) {
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let Opcode::Invokestatic(call) = &*opcode else {
+                        continue;
+                    };
+                    let target = match (&*call.class_name, &*call.name_and_type.name) {
+                        ("java/util/Set", "of") => "pumpkin/library/SetsOf",
+                        ("java/util/Map", "of") => "pumpkin/library/MapsOf",
+                        _ => continue,
+                    };
+                    let descriptor = call.name_and_type.descriptor.to_string();
+                    *opcode = Opcode::Invokestatic(member_ref(target, "of", &descriptor));
+                }
+            }
+        }
+    }
+}
+
 /// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`: within one
 /// call nothing collects weak values and no other thread touches the map.
 /// shortcut: their null keys and values do not throw and iteration follows `HashMap`'s order;

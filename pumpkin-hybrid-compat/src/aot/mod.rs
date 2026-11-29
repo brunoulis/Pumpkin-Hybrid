@@ -395,8 +395,20 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
         // SAFETY: the symbol comes from the module's manifest and takes this ABI.
         let entry: libloading::Symbol<'_, Entry> = unsafe { library.get(symbol.as_bytes())? };
         let mut result = 0i64;
+        // SAFETY: a module exports its refusal site as one `i64`.
+        let site: Option<libloading::Symbol<'_, *mut i64>> =
+            unsafe { library.get(general::REFUSAL_SITE.as_bytes()).ok() };
+        if let Some(site) = &site {
+            // SAFETY: as above; the module is not running.
+            unsafe { ***site = 0 };
+        }
         // SAFETY: `arguments` holds one slot per parameter of the compiled method.
         let status = unsafe { entry(arguments.as_ptr(), &raw mut result) };
+        // SAFETY: as above.
+        let reached = site.as_ref().map_or(0, |site| unsafe { ***site });
+        if status == 11 && reached != 0 {
+            eprintln!("REFUSED {symbol}\t{args}\tSITE {reached}");
+        }
         let outcome = match status {
             0 => format!("ok:{:016x}", result as u64),
             1 => "exc:ArithmeticException".to_owned(),

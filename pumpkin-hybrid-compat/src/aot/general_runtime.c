@@ -1276,10 +1276,24 @@ static int decimal_digit(uint16_t c) {
     return -1;
 }
 
-/* Integer.parseInt(s): the JDK's loop, which accumulates negatively; null, an empty string, a
- * lone sign, a unit that is no digit and overflow are NumberFormatException. */
-static int64_t parse_int(int64_t s, int64_t status) {
-    if (!s) goto bad;
+/* A unit's value as `Character.digit(c, radix)`: decimal digits of any script, ASCII and
+ * fullwidth Latin letters; -1 when it is none below `radix`. */
+static int radix_digit(uint16_t c, int radix) {
+    int d = decimal_digit(c);
+    if (d < 0) {
+        if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
+        else if (c >= 0xFF41 && c <= 0xFF5A) d = c - 0xFF41 + 10;
+        else if (c >= 0xFF21 && c <= 0xFF3A) d = c - 0xFF21 + 10;
+    }
+    return d < radix ? d : -1;
+}
+
+/* Integer.parseInt(s, radix): the JDK's loop, which accumulates negatively; null, an empty
+ * string, a lone sign, a unit that is no digit, overflow and a radix outside 2..36 are
+ * NumberFormatException. */
+static int64_t parse_int_radix(int64_t s, int64_t radix, int64_t status) {
+    if (!s || radix < 2 || radix > 36) goto bad;
     int32_t n = length_of(s), i = 0;
     const uint16_t *u = units_of(s);
     if (!n) goto bad;
@@ -1293,11 +1307,11 @@ static int64_t parse_int(int64_t s, int64_t status) {
         if (n == 1) goto bad;
         i = 1;
     }
-    int32_t multmin = limit / 10, result = 0;
+    int32_t multmin = limit / (int32_t)radix, result = 0;
     while (i < n) {
-        int digit = decimal_digit(u[i++]);
+        int digit = radix_digit(u[i++], (int)radix);
         if (digit < 0 || result < multmin) goto bad;
-        result *= 10;
+        result *= (int32_t)radix;
         if (result < limit + digit) goto bad;
         result -= digit;
     }
@@ -1306,6 +1320,9 @@ bad:
     set_status(status, STATUS_NUMBER_FORMAT);
     return 0;
 }
+
+/* Integer.parseInt(s). */
+static int64_t parse_int(int64_t s, int64_t status) { return parse_int_radix(s, 10, status); }
 
 static int hex_digit(uint16_t c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
@@ -1643,6 +1660,7 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
         return 1;
     }
     if (op == 28) return parse_int(s, status);    /* Integer.parseInt, null included */
+    if (op == 34) return parse_int_radix(s, a, status);
     if (op == 29) return parse_double(s, status); /* Double.parseDouble */
     /* Pattern.compile: `b` carries the Pattern class id. */
     if (op == 32) return pattern_compile(s, 0, b, status, arena);

@@ -3241,6 +3241,8 @@ struct Emitter<'m> {
     /// Fields whose one store is in their class's `<clinit>`: once stored, their value is the
     /// one Java holds, even when the rest of that initialization is refused.
     early: BTreeSet<(String, String)>,
+    /// The last refusal site numbered, when tracing.
+    refusal_sites: i64,
     /// Each class's initialization function, for classes whose own or a superclass's
     /// `<clinit>` runs.
     initializers: HashMap<String, FuncId>,
@@ -3297,6 +3299,8 @@ pub(super) const INITIALIZING: &str = "pumpkin_aot_initializing";
 /// The permanent arena `<clinit>` allocates in, which lives as long as the module.
 pub(super) const PERMANENT_BYTES: i64 = 16 << 20;
 const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
+/// The last refusal site a traced module reached.
+pub(super) const REFUSAL_SITE: &str = "pumpkin_aot_refusal_site";
 
 /// Calls a class's initialization function and returns at once if it failed.
 /// After a call that may throw: leaves through the unwind block when the status is set.
@@ -4398,7 +4402,7 @@ impl Emitter<'_> {
                 }),
                 Opcode::Ldc(loadable) | Opcode::LdcW(loadable) | Opcode::Ldc2W(loadable) => {
                     let kind = unmade_constant(loadable).ok_or("constante")?;
-                    trace_refusal(&candidate, opcode);
+                    self.mark_refusal(&mut b, &candidate, opcode)?;
                     refuse(&mut b, status, candidate.result);
                     stack.push(zero(&mut b, kind));
                 }
@@ -4649,12 +4653,12 @@ impl Emitter<'_> {
                         // Unmodelled: as the checker allowed, `UNSUPPORTED`.
                         let kind = field_kind(&member.name_and_type.descriptor).ok_or("campo")?;
                         if matches!(opcode, Opcode::Getstatic(_)) {
-                            trace_refusal(&candidate, opcode);
+                            self.mark_refusal(&mut b, &candidate, opcode)?;
                             refuse(&mut b, status, candidate.result);
                             stack.push(zero(&mut b, kind));
                         } else {
                             pop(&mut stack)?;
-                            trace_refusal(&candidate, opcode);
+                            self.mark_refusal(&mut b, &candidate, opcode)?;
                             refuse(&mut b, status, candidate.result);
                         }
                         continue;
@@ -4744,7 +4748,7 @@ impl Emitter<'_> {
                     stack.push(b.ins().iconst(types::I64, 0));
                 }
                 Opcode::New(name) if !plain.concrete.contains(name.as_ref()) => {
-                    trace_refusal(&candidate, opcode);
+                    self.mark_refusal(&mut b, &candidate, opcode)?;
                     refuse(&mut b, status, candidate.result);
                     stack.push(b.ins().iconst(types::I64, 0));
                 }
@@ -4811,7 +4815,7 @@ impl Emitter<'_> {
                     let (captured, returned) =
                         method_kinds(&call.name_and_type.descriptor).ok_or("invokedynamic")?;
                     stack.truncate(stack.len() - captured.len());
-                    trace_refusal(&candidate, opcode);
+                    self.mark_refusal(&mut b, &candidate, opcode)?;
                     refuse(&mut b, status, candidate.result);
                     if returned != Kind::Void {
                         stack.push(zero(&mut b, returned));
@@ -4846,7 +4850,7 @@ impl Emitter<'_> {
                     let done = b.create_block();
                     b.ins().brif(object, present, &[], done, &[]);
                     b.switch_to_block(present);
-                    trace_refusal(&candidate, opcode);
+                    self.mark_refusal(&mut b, &candidate, opcode)?;
                     refuse(&mut b, status, candidate.result);
                     b.ins().jump(done, &[]);
                     b.switch_to_block(done);
@@ -5079,7 +5083,7 @@ impl Emitter<'_> {
                     }
                     let object = pop(&mut stack)?;
                     null_check(&mut b, status, candidate.result, object);
-                    trace_refusal(&candidate, opcode);
+                    self.mark_refusal(&mut b, &candidate, opcode)?;
                     refuse(&mut b, status, candidate.result);
                     if matches!(opcode, Opcode::Getfield(_)) {
                         stack.push(zero(&mut b, kind));
@@ -5341,7 +5345,7 @@ impl Emitter<'_> {
                         b.switch_to_block(*module);
                     }
                     let value = if targets.is_empty() {
-                        trace_refusal(&candidate, opcode);
+                        self.mark_refusal(&mut b, &candidate, opcode)?;
                         refuse(&mut b, status, candidate.result);
                         (returned != Kind::Void).then(|| zero(&mut b, returned))
                     } else if let [(_, callee)] = targets.as_slice()
@@ -5574,7 +5578,7 @@ impl Emitter<'_> {
                             b.inst_results(call).first().copied()
                         } else {
                             // The callee did not compile: the check below returns at once.
-                            trace_refusal(&candidate, opcode);
+                            self.mark_refusal(&mut b, &candidate, opcode)?;
                             let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
                             b.ins().store(MemFlagsData::new(), code, status, 0);
                             (returned != Kind::Void).then(|| zero(&mut b, returned))
@@ -5651,6 +5655,33 @@ impl Emitter<'_> {
     ) -> Result<()> {
         let permanent = self.permanent_arena(b)?;
         write_barrier(b, arena, permanent, status, result, object);
+        Ok(())
+    }
+
+    /// With `PUMPKIN_AOT_TRACE`, a refusal also stores its site in `REFUSAL_SITE`, and the
+    /// trace prints `SITE <id>` with the method and operation, so a run can name it.
+    fn mark_refusal(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        candidate: &Candidate<'_, '_>,
+        opcode: &Opcode<'_>,
+    ) -> Result<()> {
+        trace_refusal(candidate, opcode);
+        if std::env::var_os("PUMPKIN_AOT_TRACE").is_none() {
+            return Ok(());
+        }
+        self.refusal_sites += 1;
+        eprintln!(
+            "SITE {} {}.{}{}: {opcode:?}",
+            self.refusal_sites, candidate.class, candidate.method.name, candidate.method.descriptor
+        );
+        let data = self
+            .module
+            .declare_data(REFUSAL_SITE, Linkage::Export, true, false)?;
+        let data = self.module.declare_data_in_func(data, b.func);
+        let address = b.ins().symbol_value(types::I64, data);
+        let site = b.ins().iconst(types::I64, self.refusal_sites);
+        b.ins().store(MemFlagsData::new(), site, address, 0);
         Ok(())
     }
 
@@ -5984,7 +6015,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 22] = [
+const LIBRARY_MODELS: [&[u8]; 24] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6007,6 +6038,23 @@ const LIBRARY_MODELS: [&[u8]; 22] = [
     include_bytes!("jdk/library/ListStream.class"),
     include_bytes!("jdk/library/IntListStream.class"),
     include_bytes!("jdk/library/Memoized.class"),
+    include_bytes!("jdk/library/SetsOf.class"),
+    include_bytes!("jdk/library/MapsOf.class"),
+];
+/// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
+/// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
+const MINECRAFT_MODELS: [&[u8]; 11] = [
+    include_bytes!("jdk/library/AbstractQueue.class"),
+    include_bytes!("jdk/library/Arrays.class"),
+    include_bytes!("jdk/library/Optional.class"),
+    include_bytes!("jdk/library/IdentityHashMap.class"),
+    include_bytes!("jdk/library/Logger.class"),
+    include_bytes!("jdk/library/LogUtils.class"),
+    include_bytes!("jdk/library/LogUtils$Dropped.class"),
+    include_bytes!("jdk/library/StringUtils.class"),
+    include_bytes!("jdk/library/NumberUtils.class"),
+    include_bytes!("jdk/library/SetsOf.class"),
+    include_bytes!("jdk/library/MapsOf.class"),
 ];
 /// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
 const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [
@@ -6371,6 +6419,7 @@ fn compile_woven(
         free,
         statics: HashMap::new(),
         early: BTreeSet::new(),
+        refusal_sites: 0,
         initializers: HashMap::new(),
         refusals: HashMap::new(),
         folded: HashMap::new(),
@@ -6427,7 +6476,18 @@ fn compile_woven(
         mixins::collection_calls(&mut parsed);
         mixins::gson_bindings(&mut parsed);
         mixins::dusk_config_bindings(&mut parsed);
+    } else {
+        for bytes in MINECRAFT_MODELS {
+            let class = cafebabe::parse_class(bytes)?;
+            if !parsed
+                .iter()
+                .any(|other| other.this_class == class.this_class)
+            {
+                parsed.push(class);
+            }
+        }
     }
+    mixins::immutable_factories(&mut parsed);
     // A target whose mixins could not be woven compiles none of its methods: as vanilla they
     // would not be what the mod makes them.
     let mut unwoven: BTreeSet<String> = BTreeSet::new();
@@ -6651,6 +6711,12 @@ fn compile_woven(
     let mut description = cranelift_module::DataDescription::new();
     description.define_zeroinit(8);
     emitter.module.define_data(initializing, &description)?;
+    let site = emitter
+        .module
+        .declare_data(REFUSAL_SITE, Linkage::Export, true, false)?;
+    let mut description = cranelift_module::DataDescription::new();
+    description.define_zeroinit(8);
+    emitter.module.define_data(site, &description)?;
     let mut flags = BTreeMap::new();
     for class in ready.iter().filter(|class| chain_initializes(class)) {
         let mut signature = emitter.module.make_signature();

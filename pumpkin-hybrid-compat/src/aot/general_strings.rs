@@ -35,7 +35,7 @@ pub(super) enum StringCall {
 }
 
 /// The runtime's string methods: name, descriptor, arguments and result, in operation order.
-const RUNTIME: [(&str, &str, &[Kind], Kind); 34] = [
+const RUNTIME: [(&str, &str, &[Kind], Kind); 35] = [
     (
         "startsWith",
         "(Ljava/lang/String;)Z",
@@ -162,6 +162,8 @@ const RUNTIME: [(&str, &str, &[Kind], Kind); 34] = [
     // is sure Java compiles it; any other reports `UNSUPPORTED`.
     ("compile", "(Ljava/lang/String;)Ljava/util/regex/Pattern;", &[], Kind::Ref),
     ("compile", "(Ljava/lang/String;I)Ljava/util/regex/Pattern;", &[Kind::Int], Kind::Ref),
+    // `Integer.parseInt` with a radix, the string as `this`.
+    ("parseInt", "(Ljava/lang/String;I)I", &[Kind::Int], Kind::Int),
 ];
 
 /// `java.util.regex.Pattern`, which only `Pattern.compile` makes.
