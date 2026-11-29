@@ -390,21 +390,33 @@ pub(super) fn serve(
             let id = <&'static pumpkin_data::Block as pumpkin_util::resource_location::ToResourceLocation>::to_resource_location(&found);
             Some(add(Object::Identifier(id.to_string())))
         }
-        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "size") => match this? {
-            Object::BlockTag(ids) => Some(ids.len() as i64),
-            _ => None,
-        },
-        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "get") => match this? {
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "size")
+            if matches!(this, Some(Object::BlockTag(_))) =>
+        {
+            match this? {
+                Object::BlockTag(ids) => Some(ids.len() as i64),
+                _ => None,
+            }
+        }
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "get")
+            if matches!(this, Some(Object::BlockTag(_))) =>
+        {
+            match this? {
             Object::BlockTag(ids) => {
                 let id = *ids.get(usize::try_from(arguments[0]).ok()?)?;
                 let id = pumpkin_data::BlockId::new(id)?;
                 Some(add(Object::BlockHolder(pumpkin_data::Block::from_id(id))))
             }
             _ => None,
-        },
-        ("HolderSet" | "HolderSet$Named", "instanceof") => {
-            Some(matches!(this, Some(Object::BlockTag(_))).into())
+            }
         }
+        ("HolderSet" | "HolderSet$Named", "instanceof") => {
+            Some(matches!(this, Some(Object::BlockTag(_) | Object::FeatureSet(_))).into())
+        }
+        ("Holder", "instanceof") => Some(
+            matches!(this, Some(Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::Holder(_)))
+                .into(),
+        ),
         ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::BlockHolder(_))) => {
             let Some(Object::BlockHolder(found)) = this else { return None };
             Some(super::block(found))

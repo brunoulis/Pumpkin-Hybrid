@@ -24,6 +24,16 @@ public final class Lists {
     }
 
     /** `Iterable.forEach`, the default: each element in iteration order. */
+    /** `List.copyOf`: an unmodifiable copy that refuses null elements, as `List.of`. */
+    public static List<Object> copyOf(Collection<?> c) {
+        Object[] elements = new Object[c.size()];
+        int i = 0;
+        for (Object e : c) {
+            elements[i++] = e;
+        }
+        return List.of(elements);
+    }
+
     /**
      * `Collections.singletonList`: one element, `null` allowed, of a fixed size.
      * shortcut: `set` replaces it, where the JDK's throws; model it when a mod sets one.

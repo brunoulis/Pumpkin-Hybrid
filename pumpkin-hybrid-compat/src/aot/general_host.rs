@@ -599,13 +599,30 @@ impl Emitter<'_> {
         status: Value,
         arena: Value,
         result: Kind,
+        (local, foreign): (&[i64], i64),
     ) -> Result<()> {
         let object = stack.pop().ok_or("pila vacía")?;
+        let present = b.create_block();
         let ask = b.create_block();
         let done = b.create_block();
         b.append_block_param(done, types::I32);
         let no = b.ins().iconst(types::I32, i64::from(cast));
-        b.ins().brif(object, ask, &[], done, &[no.into()]);
+        b.ins().brif(object, present, &[], done, &[no.into()]);
+        // The module's own objects answer here: those of its classes (or lambdas) that
+        // implement the server's interface are instances; any other is none.
+        b.switch_to_block(present);
+        let class = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
+        let is_foreign = b.ins().icmp_imm_s(IntCC::Equal, class, foreign);
+        let own = b.create_block();
+        b.ins().brif(is_foreign, ask, &[], own, &[]);
+        b.switch_to_block(own);
+        let mut member = b.ins().iconst(types::I8, 0);
+        for &id in local {
+            let same = b.ins().icmp_imm_s(IntCC::Equal, class, id);
+            member = b.ins().bor(member, same);
+        }
+        let member = b.ins().uextend(types::I32, member);
+        b.ins().jump(done, &[member.into()]);
         b.switch_to_block(ask);
         let word = self.host_word(b, slot, object, &[], &[], status, arena)?;
         super::propagate(b, status, result);

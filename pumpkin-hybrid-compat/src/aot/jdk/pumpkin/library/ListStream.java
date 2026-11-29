@@ -74,6 +74,15 @@ public final class ListStream {
         return stream;
     }
 
+    /** `Optional.stream()`: its value, or nothing. */
+    public static ListStream ofOptional(Optional<?> optional) {
+        ListStream stream = new ListStream();
+        if (optional.isPresent()) {
+            stream.elements.add(optional.get());
+        }
+        return stream;
+    }
+
     public static ListStream empty() {
         return new ListStream();
     }

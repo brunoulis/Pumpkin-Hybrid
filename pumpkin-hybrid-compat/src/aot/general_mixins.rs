@@ -1594,6 +1594,12 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                     1,
                 ));
             }
+            (false, "java/util/List", "copyOf", "(Ljava/util/Collection;)Ljava/util/List;") => {
+                (LISTS, "copyOf", "(Ljava/util/Collection;)Ljava/util/List;".to_owned())
+            }
+            (true, "java/util/Optional", "stream", "()Ljava/util/stream/Stream;") => {
+                (STREAM, "ofOptional", format!("(Ljava/util/Optional;)L{STREAM};"))
+            }
             (false, "java/util/Collections", "singletonList", "(Ljava/lang/Object;)Ljava/util/List;") => {
                 (LISTS, "singletonList", "(Ljava/lang/Object;)Ljava/util/List;".to_owned())
             }

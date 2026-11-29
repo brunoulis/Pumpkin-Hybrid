@@ -228,6 +228,15 @@ enum Object {
     Dispatcher,
     Builder(Rc<RefCell<Node>>),
     WordType,
+    /// Brigadier's quotable string, float with its bounds, and vanilla's block state and block
+    /// position argument types.
+    PhraseType,
+    FloatType(f32, f32),
+    BlockStateType,
+    BlockPosType,
+    IntRangeType,
+    HexColorType,
+    TeamColorType,
     CommandNode,
     /// A `DynamicCommandExceptionType`, which a command's static keeps, with the target of its
     /// message function.
@@ -260,6 +269,9 @@ enum Object {
     Context(*const CommandContext<'static>),
     Source(*const CommandSource),
     Permissions(*const CommandSource),
+    /// `Commands.LEVEL_*` and the predicate `Commands.hasPermission` makes of one, by level.
+    PermissionCheck(u8),
+    PermissionPredicate(u8),
     /// `Permission.HasCommandLevel`, by vanilla's level.
     Permission(u8),
     Text(String),
@@ -321,6 +333,13 @@ enum Object {
     GenerationSettings(u8),
     /// `PlacementUtils.inlinePlaced(feature)` of a code mod's feature object, unplaced.
     InlinePlaced(i64),
+    /// A biome, its generation settings, one step's placed features (as their ids), a placed
+    /// feature's holder and the placed feature.
+    Biome(u8),
+    BiomeSettings(u8),
+    FeatureSet(Rc<Vec<String>>),
+    PlacedHolder(String),
+    Placed(String),
     /// The server's `RegistryAccess`, which the handlers given one read nothing of.
     RegistryAccess,
     /// A fluid.
@@ -367,8 +386,18 @@ enum Kind {
     #[default]
     Literal,
     Word,
+    /// `StringArgumentType.string()`: a word or a quoted phrase.
+    Phrase,
     Integer(i32, i32),
+    Float(f32, f32),
     Dimension,
+    /// `BlockStateArgument.block(context)` and `BlockPosArgument.blockPos()`.
+    BlockState,
+    BlockPos,
+    /// `new RangeArgument.Ints()`, `HexColorArgument.hexColor()` and `TeamColorArgument.teamColor()`.
+    IntRange,
+    HexColor,
+    TeamColor,
 }
 
 /// A Brigadier node the mod builds, with its lambdas' targets.
@@ -376,9 +405,11 @@ enum Kind {
 struct Node {
     name: String,
     argument: Kind,
-    requires: Option<Target>,
-    executes: Option<Target>,
-    suggests: Option<Target>,
+    requires: Option<Call>,
+    /// `requires(Commands.hasPermission(check))`: vanilla's permission level.
+    level: Option<u8>,
+    executes: Option<Call>,
+    suggests: Option<Call>,
     children: Vec<Rc<RefCell<Node>>>,
 }
 
@@ -386,9 +417,10 @@ struct Node {
 struct Spec {
     name: String,
     argument: Kind,
-    requires: Option<Target>,
-    executes: Option<Target>,
-    suggests: Option<Target>,
+    requires: Option<Call>,
+    level: Option<u8>,
+    executes: Option<Call>,
+    suggests: Option<Call>,
     children: Vec<Spec>,
 }
 
@@ -398,6 +430,7 @@ impl Spec {
             name: node.name.clone(),
             argument: node.argument,
             requires: node.requires.clone(),
+            level: node.level,
             executes: node.executes.clone(),
             suggests: node.suggests.clone(),
             children: node
@@ -716,6 +749,27 @@ fn warn(text: &str) {
 
 /// A compiled method: class, name and descriptor.
 type Target = (String, String, String);
+
+/// A lambda the mod handed the server: its target and the values it captured, first.
+#[derive(Clone)]
+struct Call {
+    target: Target,
+    captured: Vec<i64>,
+}
+
+impl Call {
+    fn of(module: &GeneralModule, word: i64) -> Option<Self> {
+        let (target, captured) = module.lambda_call(word)?;
+        Some(Self { target, captured })
+    }
+
+    /// The target's words: the captured values, then `rest`.
+    fn words(&self, rest: &[i64]) -> Vec<i64> {
+        let mut words = self.captured.clone();
+        words.extend_from_slice(rest);
+        words
+    }
+}
 
 /// The hooks of a JAR's mixins into `RedstoneWireBlock`.
 struct Wire {
@@ -2196,12 +2250,20 @@ impl EventHandler<ServerTickStartEvent> for CodeEvents {
 
 /// A Brigadier node as Pumpkin's: its requirement, executor and children.
 fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
-    if let Some(target) = spec.requires.clone() {
+    // Vanilla's `LevelBasedPermissionSet`: the console has every level.
+    if let Some(level) = spec.level {
         builder = builder.requires(Requirement(Arc::new(move |source: &CommandSource| {
-            let words = [add(Object::Source(source))];
+            source
+                .player_or_none()
+                .is_none_or(|player| player.permission_lvl.load() as u8 >= level)
+        })));
+    }
+    if let Some(call) = spec.requires.clone() {
+        builder = builder.requires(Requirement(Arc::new(move |source: &CommandSource| {
+            let words = call.words(&[add(Object::Source(source))]);
             MODULE
                 .get()
-                .and_then(|module| invoke(module, &target, &words))
+                .and_then(|module| invoke(module, &call.target, &words))
                 .is_some_and(|value| value != 0)
         })));
     }
@@ -2222,6 +2284,33 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
         let node: DetachedNode = match child.argument {
             Kind::Literal => configure(literal(name), child).into(),
             Kind::Word => with_suggestions!(argument_node(name, StringArgumentType::SingleWord)),
+            Kind::Phrase => {
+                with_suggestions!(argument_node(name, StringArgumentType::QuotablePhrase))
+            }
+            Kind::Float(min, max) => with_suggestions!(argument_node(
+                name,
+                pumpkin_core::command::argument_types::core::float::FloatArgumentType::new(min, max)
+            )),
+            Kind::BlockState => with_suggestions!(argument_node(
+                name,
+                pumpkin_core::command::argument_types::block::BlockArgumentType
+            )),
+            Kind::IntRange => with_suggestions!(argument_node(
+                name,
+                pumpkin_core::command::argument_types::range::IntRangeArgumentType
+            )),
+            Kind::HexColor => with_suggestions!(argument_node(
+                name,
+                pumpkin_core::command::argument_types::hex_color::HexColorArgumentType
+            )),
+            Kind::TeamColor => with_suggestions!(argument_node(
+                name,
+                pumpkin_core::command::argument_types::team_color::TeamColorArgumentType
+            )),
+            Kind::BlockPos => with_suggestions!(argument_node(
+                name,
+                pumpkin_core::command::argument_types::coordinates::block_pos::BlockPosArgumentType
+            )),
             Kind::Integer(min, max) => {
                 with_suggestions!(argument_node(name, IntegerArgumentType::new(min, max)))
             }
@@ -2235,7 +2324,7 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
 }
 
 /// A command's `Command` lambda, run on the context of the call.
-struct CodeCommand(Target);
+struct CodeCommand(Call);
 
 /// The type of the errors a mod's command throws, which carry the mod's message.
 static MOD_ERROR: LiteralCommandErrorType =
@@ -2258,8 +2347,9 @@ impl CommandExecutor for CodeCommand {
         let outcome = module
             .in_permanent_arena(|| {
                 together(|| {
-                    let words = [add(Object::Context(context))];
-                    let outcome = together(|| module.call(&self.0.0, &self.0.1, &self.0.2, &words));
+                    let words = self.0.words(&[add(Object::Context(context))]);
+                    let target = &self.0.target;
+                    let outcome = together(|| module.call(&target.0, &target.1, &target.2, &words));
                     if let Some(server) = &context.source.server {
                         save(server, true, false, false);
                     }
@@ -2270,7 +2360,7 @@ impl CommandExecutor for CodeCommand {
                             Some(Object::SyntaxError(text)) => Err(Some(text)),
                             _ => Err(None),
                         },
-                        other => report(other, &self.0).ok_or(None),
+                        other => report(other, &self.0.target).ok_or(None),
                     }
                 })
             })
@@ -2287,7 +2377,7 @@ impl CommandExecutor for CodeCommand {
 }
 
 /// A `SuggestionProvider` lambda: the matches it adds to the builder.
-struct CodeSuggestions(Target);
+struct CodeSuggestions(Call);
 
 impl SuggestionProvider for CodeSuggestions {
     fn suggest(
@@ -2302,11 +2392,11 @@ impl SuggestionProvider for CodeSuggestions {
         if let Some(module) = MODULE.get() {
             // SAFETY: as for the command, the context is lent for this call only.
             let context: &CommandContext<'static> = unsafe { std::mem::transmute(context) };
-            let words = [
+            let words = self.0.words(&[
                 add(Object::Context(context)),
                 add(Object::Suggestions(found.clone())),
-            ];
-            invoke(module, &self.0, &words);
+            ]);
+            invoke(module, &self.0.target, &words);
         }
         for text in std::mem::take(&mut found.borrow_mut().1) {
             builder = builder.suggest(text);
@@ -2351,9 +2441,31 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             ..Node::default()
         })))),
         ("StringArgumentType", "word") => add(Object::WordType),
+        ("StringArgumentType", "string") => add(Object::PhraseType),
+        ("FloatArgumentType", "floatArg") => {
+            let bound = |at: usize| arguments.get(at).map(|&word| f32::from_bits(word as u32));
+            let (min, max) = match slot.descriptor.as_str() {
+                "()Lcom/mojang/brigadier/arguments/FloatArgumentType;" => (-f32::MAX, f32::MAX),
+                "(F)Lcom/mojang/brigadier/arguments/FloatArgumentType;" => (bound(0)?, f32::MAX),
+                _ => (bound(0)?, bound(1)?),
+            };
+            add(Object::FloatType(min, max))
+        }
+        ("BlockStateArgument", "block") => add(Object::BlockStateType),
+        ("BlockPosArgument", "blockPos") => add(Object::BlockPosType),
+        ("RangeArgument$Ints", "<init>") => add(Object::IntRangeType),
+        ("HexColorArgument", "hexColor") => add(Object::HexColorType),
+        ("TeamColorArgument", "teamColor") => add(Object::TeamColorType),
         ("Commands", "argument") => {
             let kind = match argument(arguments[1])? {
                 Object::WordType => Kind::Word,
+                Object::PhraseType => Kind::Phrase,
+                Object::FloatType(min, max) => Kind::Float(min, max),
+                Object::BlockStateType => Kind::BlockState,
+                Object::BlockPosType => Kind::BlockPos,
+                Object::IntRangeType => Kind::IntRange,
+                Object::HexColorType => Kind::HexColor,
+                Object::TeamColorType => Kind::TeamColor,
                 Object::IntegerType(min, max) => Kind::Integer(min, max),
                 Object::DimensionType => Kind::Dimension,
                 _ => return None,
@@ -2500,7 +2612,13 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             "requires" | "executes" | "suggests",
         ) => {
             let node = builder(&this)?;
-            let target = module.lambda_target(arguments[0])?;
+            if name == "requires"
+                && let Some(Object::PermissionPredicate(level)) = argument(arguments[0])
+            {
+                node.borrow_mut().level = Some(level);
+                return Some(wrap(receiver?));
+            }
+            let target = Call::of(module, arguments[0])?;
             let mut node = node.borrow_mut();
             match name {
                 "requires" => node.requires = Some(target),
@@ -2567,6 +2685,24 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             0
         }
         ("CommandSourceStack", "permissions") => add(Object::Permissions(source(this)?)),
+        // `Commands.LEVEL_*`, vanilla's permission checks by level, and `hasPermission(check)`.
+        ("Commands", _) if name.starts_with("static.LEVEL_") => {
+            let level = match name {
+                "static.LEVEL_ALL" => 0,
+                "static.LEVEL_MODERATORS" => 1,
+                "static.LEVEL_GAMEMASTERS" => 2,
+                "static.LEVEL_ADMINS" => 3,
+                "static.LEVEL_OWNERS" => 4,
+                _ => return None,
+            };
+            constant(Object::PermissionCheck(level), |known| matches!(known, Object::PermissionCheck(other) if *other == level))
+        }
+        ("Commands", "hasPermission") => match argument(arguments[0])? {
+            Object::PermissionCheck(level) => constant(Object::PermissionPredicate(level), |known| {
+                matches!(known, Object::PermissionPredicate(other) if *other == level)
+            }),
+            _ => return None,
+        },
         ("Permissions", _) if name.starts_with("static.COMMANDS_") => {
             add(Object::Permission(match name {
                 "static.COMMANDS_MODERATOR" => 1,

@@ -192,6 +192,26 @@ impl GeneralModule {
         (*captured == 0 && self.has(&target.0, &target.1, &target.2)).then(|| target.clone())
     }
 
+    /// A compiled lambda's target and the values it captured, which the server may keep while
+    /// the lambda lives (one made in the permanent arena lives with the module): calling the
+    /// target with them first, then the interface's arguments, runs the lambda.
+    pub fn lambda_call(&self, word: i64) -> Option<((String, String, String), Vec<i64>)> {
+        if word == 0 || handle_of(word).is_some() {
+            return None;
+        }
+        // SAFETY: the module passes object pointers, whose first word is the class id.
+        let id = unsafe { *(word as *const i64) };
+        let (target, captured) = self.lambdas.get(&id)?;
+        if !self.has(&target.0, &target.1, &target.2) {
+            return None;
+        }
+        // SAFETY: a lambda keeps its captured values in the words after its header.
+        let words = (0..*captured)
+            .map(|index| unsafe { *((word + 8 + 8 * index as i64) as *const i64) })
+            .collect();
+        Some((target.clone(), words))
+    }
+
     /// Runs a lambda the module handed the server, as its interface method would: its target
     /// with the captured values first, then `arguments`. `None` for an object that is no
     /// lambda of the module, or one whose target did not compile.

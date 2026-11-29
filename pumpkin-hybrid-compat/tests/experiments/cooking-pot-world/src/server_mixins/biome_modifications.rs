@@ -4,6 +4,8 @@
 //! picks, the modifier adding and removing placed features of its generation settings.
 
 use super::{MODULE, Object, add, argument, constant};
+use pumpkin_hybrid_compat::aot::general_runtime::{array_list, list_push};
+use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
 
 /// `GenerationStep.Decoration` in ordinal order.
@@ -121,6 +123,51 @@ pub(super) fn serve(
         {
             Some(add(Object::InlinePlaced(arguments[0])))
         }
+        // What a selector or a modifier reads of a biome: its placed features by step, as the
+        // modifications so far leave them.
+        ("BiomeSelectionContext", "getBiome") => match this? {
+            Object::BiomeSelection(biome) => Some(add(Object::Biome(biome))),
+            _ => None,
+        },
+        ("BiomeSelectionContext", "getPlacedFeatureKey") => match argument(arguments[0])? {
+            Object::Placed(id) => Some(add(Object::ResourceKey(id))),
+            _ => None,
+        },
+        ("Biome", "getGenerationSettings") => match this? {
+            Object::Biome(biome) => Some(add(Object::BiomeSettings(biome))),
+            _ => None,
+        },
+        ("BiomeGenerationSettings", "features") => match this? {
+            Object::BiomeSettings(biome) => (|| {
+                let list = array_list()?;
+                for step in current_features(biome)? {
+                    list_push(list, add(Object::FeatureSet(Rc::new(step))))?;
+                }
+                Some(list)
+            })(),
+            _ => None,
+        },
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$Direct", "size")
+            if matches!(this, Some(Object::FeatureSet(_))) =>
+        {
+            let Some(Object::FeatureSet(ids)) = this else { return None };
+            Some(ids.len() as i64)
+        }
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$Direct", "get")
+            if matches!(this, Some(Object::FeatureSet(_))) =>
+        {
+            let Some(Object::FeatureSet(ids)) = this else { return None };
+            let id = ids.get(usize::try_from(arguments[0]).ok()?)?.clone();
+            Some(add(Object::PlacedHolder(id)))
+        }
+        ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::PlacedHolder(_))) => {
+            let Some(Object::PlacedHolder(id)) = this else { return None };
+            Some(add(Object::Placed(id)))
+        }
+        ("Holder" | "Holder$Reference", "isBound") if matches!(this, Some(Object::PlacedHolder(_))) => {
+            Some(1)
+        }
+        ("PlacedFeature", "instanceof") => Some(matches!(this, Some(Object::Placed(_))).into()),
         ("BiomeModificationContext", "getGenerationSettings") => match this? {
             Object::BiomeModificationContext(biome) => Some(add(Object::GenerationSettings(biome))),
             _ => None,
@@ -150,6 +197,35 @@ pub(super) fn serve(
         _ => return None,
     };
     Some(answer)
+}
+
+/// A biome's placed features by step, as their ids: vanilla's, with what the modifications so
+/// far add and remove, as Fabric's live generation settings.
+fn current_features(biome: u8) -> Option<Vec<Vec<String>>> {
+    let found = pumpkin_data::biome_registry::by_id(biome)?;
+    let name = |feature: &pumpkin_data::placed_feature::PlacedFeature| {
+        let name = feature.to_name();
+        if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") }
+    };
+    let mut steps: Vec<Vec<String>> = pumpkin_data::biome_registry::features(found)
+        .iter()
+        .map(|step| step.iter().map(name).collect())
+        .collect();
+    let changes = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
+    for (at, step, id) in &changes.0 {
+        if *at == biome {
+            if steps.len() <= *step {
+                steps.resize(step + 1, Vec::new());
+            }
+            steps[*step].push(id.clone());
+        }
+    }
+    for (at, step, id) in &changes.1 {
+        if *at == biome && let Some(list) = steps.get_mut(*step) {
+            list.retain(|kept| kept != id);
+        }
+    }
+    Some(steps)
 }
 
 fn selector(selector: Selector) -> i64 {
@@ -201,7 +277,12 @@ pub(super) fn run() -> Option<(Vec<(u8, usize, String)>, Vec<(u8, usize, String)
                     ];
                     let ran = module.in_permanent_arena(|| module.run_lambda(entry.modifier, &words));
                     if !matches!(ran, Ok(Some(Ok((0, _))))) {
-                        super::warn(&format!("modificación de biomas {id}: el modificador falló"));
+                        let status = match &ran {
+                            Ok(Some(Ok((status, _)))) => format!("estado {status}"),
+                            Ok(None) => "sin lambda compilada".to_owned(),
+                            _ => "error".to_owned(),
+                        };
+                        super::warn(&format!("modificación de biomas {id}: el modificador falló ({status})"));
                         return None;
                     }
                 }

@@ -2944,17 +2944,17 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     // A static lambda body of a mod, which the server runs with the words the lambda captured
     // (the module's objects and arrays) and hands back what it makes, as a config's default.
     // Only a mod the server installs (one with server mixins): the measured sets keep theirs.
-    let lambda_body = is_static
-        && host::against_minecraft(&plain.host_classes)
+    // A body that captures `this` takes it first, as the lambda's first captured word.
+    let lambda_body = host::against_minecraft(&plain.host_classes)
         && !plain.server_mixins.is_empty()
         && candidate.method.access_flags.contains(MethodAccessFlags::SYNTHETIC)
         && plain
             .lambdas
             .values()
-            .any(|lambda| !lambda.instance && lambda.target == key(candidate));
+            .any(|lambda| lambda.instance != is_static && lambda.target == key(candidate));
     !added.contains(&key(candidate))
         && candidate.method.name != "<clinit>"
-        && (is_static || hosted)
+        && (is_static || hosted || lambda_body)
         && (handler
             || lambda_body
             || host::exportable(
@@ -2970,6 +2970,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
                     types
                 })))
         && (candidate.result != Kind::Ref
+            || lambda_body
             || ((hosted || (is_static && host::against_minecraft(&plain.host_classes)))
                 && returns_foreign)
             // A lambda's body or bridge the server runs, as a builder's `Configuration::new`:
@@ -4487,6 +4488,12 @@ impl Emitter<'_> {
                             }
                         }
                         host::HostOp::Instanceof | host::HostOp::Checkcast => {
+                            let foreign = plain.ids.get(host::FOREIGN).copied().unwrap_or(-1);
+                            let local: Vec<i64> = plain
+                                .family(&key.0)
+                                .into_iter()
+                                .filter(|&id| id != foreign)
+                                .collect();
                             self.host_instanceof(
                                 &mut b,
                                 slot,
@@ -4495,6 +4502,7 @@ impl Emitter<'_> {
                                 status,
                                 arena,
                                 candidate.result,
+                                (&local, foreign),
                             )?;
                         }
                     }
@@ -7396,7 +7404,9 @@ fn compile_woven(
         lambdas: plain
             .lambdas
             .values()
-            .filter(|lambda| !lambda.instance && lambda.construct.is_none())
+            // A body that takes the receiver gets it as its first captured word, or as the
+            // first argument of a reference to a method of the receiver's type.
+            .filter(|lambda| lambda.construct.is_none())
             .filter(|lambda| lambda.unbox.iter().all(Option::is_none) && lambda.rebox.is_none())
             .map(|lambda| {
                 (
