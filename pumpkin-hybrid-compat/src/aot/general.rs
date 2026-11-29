@@ -292,6 +292,9 @@ struct Plain {
     lambdas: HashMap<(String, u16, String), Lambda>,
     /// Interfaces of the server, and the table slot of each of their methods called.
     foreign: BTreeSet<String>,
+    /// Interfaces of the JARs that module classes implement and the server may also pass:
+    /// a call on one dispatches on the receiver, and a server object's goes to the table.
+    mixed: BTreeSet<String>,
     host_slots: BTreeMap<Key, usize>,
     /// The JAR's classes that extend a host class: their objects are the server's.
     hosted: BTreeSet<String>,
@@ -427,8 +430,13 @@ impl Plain {
     /// The types that cross to the server as its objects: the server checks that an `Object`,
     /// an `Iterable` or an `Iterator` it receives is one of its wrappers.
     fn wire_types(&self) -> BTreeSet<String> {
-        let mut types: BTreeSet<String> =
-            self.foreign.iter().chain(&self.hosted).cloned().collect();
+        let mut types: BTreeSet<String> = self
+            .foreign
+            .iter()
+            .chain(&self.hosted)
+            .chain(&self.mixed)
+            .cloned()
+            .collect();
         if !self.host_classes.is_empty() {
             types.extend(
                 [
@@ -826,6 +834,12 @@ fn plain_classes(
         .map(|class| (class.this_class.to_string(), class))
         .collect();
     let against_minecraft = host::against_minecraft(host_classes);
+    // An interface of the JARs, like `Object`, can only stand for what the module makes.
+    let interfaces: BTreeSet<String> = parsed
+        .iter()
+        .filter(|class| class.access_flags.contains(ClassAccessFlags::INTERFACE))
+        .map(|class| class.this_class.to_string())
+        .collect();
     let mut names: BTreeSet<String> = parsed
         .iter()
         .filter(|class| {
@@ -865,6 +879,7 @@ fn plain_classes(
                             current.contains(&other.to_string())
                                 || other.to_string() == strings::STRING
                                 || other.to_string() == "java/lang/Object"
+                                || interfaces.contains(&other.to_string())
                                 || against_minecraft
                         }
                         _ => true,
@@ -2837,7 +2852,11 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     !added.contains(&key(candidate))
         && candidate.method.name != "<clinit>"
         && (is_static || hosted)
-        && (handler || host::exportable(&candidate.method.descriptor.to_string(), &plain.foreign)
+        && (handler
+            || host::exportable(
+                &candidate.method.descriptor.to_string(),
+                &plain.foreign.union(&plain.mixed).cloned().collect(),
+            )
             // Against Minecraft's types the server also passes `Object`s: its own or the
             // module's, as a command's exception argument.
             || (host::against_minecraft(&plain.host_classes)
@@ -5159,6 +5178,53 @@ impl Emitter<'_> {
                     let mut arguments: Vec<Value> = stack.split_off(stack.len() - parameters.len());
                     null_check(&mut b, status, candidate.result, arguments[0]);
                     arguments.extend([status, arena]);
+                    // On a mixed interface a server object's call goes to the table (or reports
+                    // `UNSUPPORTED` without a slot); a module object's dispatches below.
+                    let mixed = matches!(opcode, Opcode::Invokeinterface(..))
+                        .then(|| member_key(member))
+                        .filter(|key| plain.mixed.contains(&key.0));
+                    let merged = mixed.as_ref().map(|key| {
+                        let merged = b.create_block();
+                        if returned != Kind::Void {
+                            b.append_block_param(merged, returned.ty());
+                        }
+                        let server = b.create_block();
+                        let module = b.create_block();
+                        let id = b.ins().load(types::I64, MemFlagsData::new(), arguments[0], 0);
+                        let is_server = b.ins().icmp_imm_s(IntCC::Equal, id, plain.ids[host::FOREIGN]);
+                        b.ins().brif(is_server, server, &[], module, &[]);
+                        b.switch_to_block(server);
+                        (merged, module, key.clone())
+                    });
+                    if let Some((merged, module, key)) = &merged {
+                        let wired = plain
+                            .host_slots
+                            .get(key)
+                            .copied()
+                            .zip(host::wires(&key.2, &plain.wire_types()));
+                        let value = if let Some((slot, (wires, wire))) = wired {
+                            let values = &arguments[1..arguments.len() - 2];
+                            let word = self.host_word(&mut b, slot, arguments[0], &wires, values, status, arena)?;
+                            match wire {
+                                host::Wire::Void => None,
+                                host::Wire::Int => Some(b.ins().ireduce(types::I32, word)),
+                                host::Wire::Float => {
+                                    let bits = b.ins().ireduce(types::I32, word);
+                                    Some(b.ins().bitcast(types::F32, MemFlagsData::new(), bits))
+                                }
+                                host::Wire::Double => Some(b.ins().bitcast(types::F64, MemFlagsData::new(), word)),
+                                host::Wire::Long | host::Wire::Str | host::Wire::Foreign => Some(word),
+                            }
+                        } else {
+                            trace_refusal(&candidate, opcode);
+                            let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+                            b.ins().store(MemFlagsData::new(), code, status, 0);
+                            (returned != Kind::Void).then(|| zero(&mut b, returned))
+                        };
+                        let results: Vec<_> = value.into_iter().map(Into::into).collect();
+                        b.ins().jump(*merged, &results);
+                        b.switch_to_block(*module);
+                    }
                     let value = if targets.is_empty() {
                         trace_refusal(&candidate, opcode);
                         refuse(&mut b, status, candidate.result);
@@ -5210,6 +5276,14 @@ impl Emitter<'_> {
                         }
                         b.switch_to_block(joined);
                         b.block_params(joined).first().copied()
+                    };
+                    let value = if let Some((merged, _, _)) = merged {
+                        let results: Vec<_> = value.into_iter().map(Into::into).collect();
+                        b.ins().jump(merged, &results);
+                        b.switch_to_block(merged);
+                        b.block_params(merged).first().copied()
+                    } else {
+                        value
                     };
                     let thrown = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
                     let propagate = b.create_block();

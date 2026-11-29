@@ -74,9 +74,11 @@ fn read_string(pointer: i64) -> String {
     }
 }
 
-fn handle_of(wrapper: i64) -> Option<i64> {
-    // SAFETY: server objects are the wrappers this host made.
-    (wrapper != 0).then(|| unsafe { *((wrapper + 8) as *const i64) })
+fn handle_of(wrapper: i64, foreign: i64) -> Option<i64> {
+    // SAFETY: a reference the module passes is one of its objects or a wrapper this host made,
+    // both with their class id first.
+    (wrapper != 0 && unsafe { *(wrapper as *const i64) } == foreign)
+        .then(|| unsafe { *((wrapper + 8) as *const i64) })
 }
 
 /// The parameters of a descriptor, one character or `L…;` each.
@@ -103,7 +105,8 @@ fn parameters(descriptor: &str) -> Vec<String> {
 fn call(slot: i64, receiver: i64, arguments: &[i64]) -> i64 {
     with_host(|host| {
         let (name, descriptor) = host.slots[slot as usize].clone();
-        let handle = handle_of(receiver).unwrap_or(0);
+        let foreign = host.foreign_id;
+        let handle = handle_of(receiver, foreign).unwrap_or(0);
         let mut rendered = String::new();
         for (index, (kind, &word)) in parameters(&descriptor).iter().zip(arguments).enumerate() {
             if index > 0 {
@@ -124,10 +127,12 @@ fn call(slot: i64, receiver: i64, arguments: &[i64]) -> i64 {
                 "D" => {
                     let _ = write!(rendered, "{}", f64::from_bits(word as u64) as i64);
                 }
-                kind if kind.starts_with('L') => match handle_of(word) {
+                // A module object is no proxy of the JVM's host, which renders it `#null`.
+                kind if kind.starts_with('L') => match handle_of(word, foreign) {
                     Some(other) => {
                         let _ = write!(rendered, "#{other}");
                     }
+                    None if word != 0 => rendered.push_str("#null"),
                     None => rendered.push_str("null"),
                 },
                 // The module sign-extends `int` arguments; Java's narrow types keep their value.

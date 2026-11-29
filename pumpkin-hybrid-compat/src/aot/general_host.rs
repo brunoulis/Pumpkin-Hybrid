@@ -381,6 +381,17 @@ pub(super) fn host_interfaces(
             .extend(class.interfaces.iter().map(ToString::to_string));
     }
     foreign.extend(plain.mixin_interfaces.iter().cloned());
+    // The JARs' interfaces that module classes implement: the server may pass its own.
+    let interfaces: BTreeSet<String> = parsed
+        .iter()
+        .filter(|class| class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
+        .map(|class| class.this_class.to_string())
+        .collect();
+    plain.mixed = members
+        .iter()
+        .map(|member| member.class_name.to_string())
+        .filter(|owner| interfaces.contains(owner) && !foreign.contains(owner))
+        .collect();
     plain.foreign = foreign;
     plain.host_classes.clone_from(host_classes);
     // `Object`, `Iterable` and `Iterator` cross only to host classes, which check them.
@@ -416,6 +427,18 @@ pub(super) fn host_interfaces(
                     slots.insert(key, slot);
                 }
             }
+        }
+    }
+    // A slot for each method called on a mixed interface, for a server object's call.
+    let mixed_types = plain.wire_types();
+    for member in &members {
+        let key = super::member_key(member);
+        if !plain.mixed.contains(&key.0) || slots.contains_key(&key) {
+            continue;
+        }
+        if wires(&key.2, &mixed_types).is_some_and(|(arguments, _)| arguments.len() <= MAX_ARGUMENTS) {
+            let slot = slots.len();
+            slots.insert(key, slot);
         }
     }
     // The server's iterables iterate on the server.
@@ -503,7 +526,7 @@ impl Emitter<'_> {
 
     /// The table call itself: `fn(slot, receiver, arguments…, status, arena) -> i64`.
     #[expect(clippy::too_many_arguments)]
-    fn host_word(
+    pub(super) fn host_word(
         &mut self,
         b: &mut FunctionBuilder<'_>,
         slot: usize,
