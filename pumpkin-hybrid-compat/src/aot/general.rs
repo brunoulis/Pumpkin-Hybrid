@@ -4993,6 +4993,33 @@ impl Emitter<'_> {
                     }
                     stack.push(object);
                 }
+                // `CharSequence`: a string is one; `null` passes or is not an instance; any other
+                // object (a builder, or what is none) reports `UNSUPPORTED`.
+                Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+                | Opcode::Instanceof(ObjectArrayType::BinaryName(name))
+                    if name == "java/lang/CharSequence" =>
+                {
+                    let object = pop(&mut stack)?;
+                    let is_cast = matches!(opcode, Opcode::Checkcast(_));
+                    let present = b.create_block();
+                    let other = b.create_block();
+                    let done = b.create_block();
+                    b.append_block_param(done, if is_cast { types::I64 } else { types::I32 });
+                    let null_result = if is_cast { object } else { b.ins().iconst(types::I32, 0) };
+                    b.ins().brif(object, present, &[], done, &[null_result.into()]);
+                    b.switch_to_block(present);
+                    let id = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
+                    let string = b.ins().icmp_imm_s(IntCC::Equal, id, plain.ids[strings::STRING]);
+                    let yes = if is_cast { object } else { b.ins().iconst(types::I32, 1) };
+                    b.ins().brif(string, done, &[yes.into()], other, &[]);
+                    b.switch_to_block(other);
+                    self.mark_refusal(&mut b, &candidate, opcode)?;
+                    refuse(&mut b, status, candidate.result);
+                    let no = if is_cast { object } else { b.ins().iconst(types::I32, 0) };
+                    b.ins().jump(done, &[no.into()]);
+                    b.switch_to_block(done);
+                    stack.push(b.block_params(done)[0]);
+                }
                 // A type the frontend does not model: `null` passes or is not an instance, as
                 // in Java; any object reports `UNSUPPORTED`.
                 Opcode::Checkcast(ObjectArrayType::BinaryName(name))
@@ -6287,7 +6314,11 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 42] = [
+const LIBRARY_MODELS: [&[u8]; 46] = [
+    include_bytes!("jdk/library/Strings.class"),
+    include_bytes!("jdk/library/AbstractCollection.class"),
+    include_bytes!("jdk/library/AbstractSet.class"),
+    include_bytes!("jdk/library/StringUtils.class"),
     include_bytes!("jdk/library/StringJoiner.class"),
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
@@ -6350,6 +6381,10 @@ const STREAM_MODELS: [&[u8]; 12] = [
 
 /// Fabric API's array-backed events, for a JAR that defines its own (`mixins::array_events`).
 const ARRAY_EVENT: &[u8] = include_bytes!("jdk/library/ArrayEvent.class");
+/// The boxes of parsed strings (`mixins::parsed_boxes`).
+const PARSED: &[u8] = include_bytes!("jdk/library/Parsed.class");
+/// The module's stream over a server's holder set (`mixins::holder_streams`).
+const HOLDERS: &[u8] = include_bytes!("jdk/library/Holders.class");
 /// A directory's entries, for a JAR that lists one (`mixins::directory_streams`).
 const DIRECTORY_LISTING: &[u8] = include_bytes!("jdk/library/DirectoryListing.class");
 /// The frontend's regex matcher, for a JAR that uses `java.util.regex` (`mixins::regex_calls`).
@@ -6900,6 +6935,16 @@ fn compile_woven(
         {
             parsed.push(cafebabe::parse_class(ARRAY_EVENT)?);
         }
+        if mixins::parsed_boxes(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Parsed")
+        {
+            parsed.push(cafebabe::parse_class(PARSED)?);
+        }
+        if mixins::holder_streams(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Holders")
+        {
+            parsed.push(cafebabe::parse_class(HOLDERS)?);
+        }
         if mixins::directory_streams(&mut parsed)
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/DirectoryListing")
         {
@@ -6982,6 +7027,13 @@ fn compile_woven(
     if host::against_minecraft(&host_classes) {
         mixins::host_method_bridges(&mut parsed, &host_classes);
         mixins::optional_host_results(&mut parsed, &host_classes);
+        // The bridges may call what a mod's classes call, as `Integer::valueOf`.
+        if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER))
+            && mixins::parsed_boxes(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Parsed")
+        {
+            parsed.push(cafebabe::parse_class(PARSED)?);
+        }
     }
     let plain = plain_classes(&parsed, &host_classes, &server_mixins);
     emitter.string_id = plain.ids[strings::STRING];

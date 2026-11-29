@@ -1308,6 +1308,82 @@ pub(super) fn enum_maps(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
+/// `stream()` of a server's `HolderSet` in a mod's classes becomes the library's
+/// `Holders.stream`, the module's stream over its holders. Whether any class calls it.
+pub(super) fn holder_streams(parsed: &mut [ClassFile<'_>]) -> bool {
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let streamed = match &*opcode {
+                        Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call) => {
+                            call.class_name.starts_with("net/minecraft/core/HolderSet")
+                                && call.name_and_type.name == "stream"
+                                && call.name_and_type.descriptor == "()Ljava/util/stream/Stream;"
+                        }
+                        _ => false,
+                    };
+                    if streamed {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/Holders",
+                            "stream",
+                            "(Lnet/minecraft/core/HolderSet;)Lpumpkin/library/ListStream;",
+                        ));
+                        used = true;
+                    }
+                }
+            }
+        }
+    }
+    used
+}
+
+/// `Integer.valueOf(String)`, `Double.valueOf(String)`, `Float.valueOf(String)` and
+/// `Boolean.valueOf(String)` in a mod's classes become the library's `Parsed`, which boxes what
+/// the parse gives. Whether any class calls one.
+pub(super) fn parsed_boxes(parsed: &mut [ClassFile<'_>]) -> bool {
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let Opcode::Invokestatic(call) = &*opcode else {
+                        continue;
+                    };
+                    if call.name_and_type.name != "valueOf" {
+                        continue;
+                    }
+                    let target = match (call.class_name.as_ref(), call.name_and_type.descriptor.as_ref()) {
+                        ("java/lang/Integer", "(Ljava/lang/String;)Ljava/lang/Integer;") => "integer",
+                        ("java/lang/Integer", "(Ljava/lang/String;I)Ljava/lang/Integer;") => "integer",
+                        ("java/lang/Double", "(Ljava/lang/String;)Ljava/lang/Double;") => "decimal",
+                        ("java/lang/Float", "(Ljava/lang/String;)Ljava/lang/Float;") => "single",
+                        ("java/lang/Boolean", "(Ljava/lang/String;)Ljava/lang/Boolean;") => "truth",
+                        _ => continue,
+                    };
+                    let descriptor = call.name_and_type.descriptor.to_string();
+                    *opcode = Opcode::Invokestatic(member_ref("pumpkin/library/Parsed", target, &descriptor));
+                    used = true;
+                }
+            }
+        }
+    }
+    used
+}
+
 /// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`, and its
 /// `newKeySet()` a `HashSet`: within one
 /// call nothing collects weak values and no other thread touches the map.
@@ -1409,6 +1485,38 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
     const GUAVA_SUPPLIER: &str = "com/google/common/base/Supplier";
     const SUPPLIER: &str = "Ljava/util/function/Supplier;";
     let lists = |owner: &str| matches!(owner, "java/util/List" | "java/util/ArrayList");
+    // The JARs' collections that extend the modelled `AbstractCollection` and keep `Collection`'s
+    // own `stream()`: theirs is the collection's stream too.
+    let parents: HashMap<String, (Option<String>, bool)> = parsed
+        .iter()
+        .map(|class| {
+            let streams = class.methods.iter().any(|method| {
+                method.name == "stream" && method.descriptor.to_string() == "()Ljava/util/stream/Stream;"
+            });
+            (
+                class.this_class.to_string(),
+                (class.super_class.as_deref().map(str::to_owned), streams),
+            )
+        })
+        .collect();
+    let collected: BTreeSet<String> = parents
+        .keys()
+        .filter(|name| {
+            let mut current = Some((*name).clone());
+            while let Some(class) = current {
+                if class == "java/util/AbstractCollection" {
+                    return true;
+                }
+                match parents.get(&class) {
+                    Some((_, true)) => return false,
+                    Some((parent, false)) => current = parent.clone(),
+                    None => return false,
+                }
+            }
+            false
+        })
+        .cloned()
+        .collect();
     let replacement = |opcode: &Opcode<'_>| -> Option<Opcode<'static>> {
         let (call, virtual_call) = match opcode {
             Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call) => (call, true),
@@ -1428,7 +1536,9 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 "(Ljava/util/Collection;Ljava/util/Collection;)Z".to_owned(),
             ),
             (true, _, "forEach", "(Ljava/util/function/Consumer;)V")
-                if COLLECTIONS.contains(&owner) || owner == "java/lang/Iterable" =>
+                if COLLECTIONS.contains(&owner)
+                    || owner == "java/lang/Iterable"
+                    || collected.contains(owner) =>
             {
                 (
                     LISTS,
@@ -1464,7 +1574,7 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 if matches!(
                     owner,
                     "java/util/Collection" | "java/util/List" | "java/util/Set"
-                ) =>
+                ) || collected.contains(owner) =>
             {
                 (STREAM, "of", format!("(Ljava/util/Collection;)L{STREAM};"))
             }
@@ -1483,6 +1593,9 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                     member_ref("java/util/function/Supplier", "get", "()Ljava/lang/Object;"),
                     1,
                 ));
+            }
+            (false, "java/util/Collections", "singletonList", "(Ljava/lang/Object;)Ljava/util/List;") => {
+                (LISTS, "singletonList", "(Ljava/lang/Object;)Ljava/util/List;".to_owned())
             }
             (false, "java/util/Collections", "swap", "(Ljava/util/List;II)V") => {
                 (LISTS, "swap", "(Ljava/util/List;II)V".to_owned())

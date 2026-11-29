@@ -24,6 +24,14 @@ public final class Lists {
     }
 
     /** `Iterable.forEach`, the default: each element in iteration order. */
+    /**
+     * `Collections.singletonList`: one element, `null` allowed, of a fixed size.
+     * shortcut: `set` replaces it, where the JDK's throws; model it when a mod sets one.
+     */
+    public static List<Object> singletonList(Object element) {
+        return java.util.Arrays.asList(new Object[] {element});
+    }
+
     public static void forEach(Iterable<?> it, java.util.function.Consumer<Object> action) {
         Objects.requireNonNull(action);
         for (Object element : it) {

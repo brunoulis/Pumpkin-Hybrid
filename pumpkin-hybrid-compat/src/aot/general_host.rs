@@ -444,16 +444,19 @@ pub(super) fn host_interfaces(
             slots.insert(key, slot);
         }
     }
-    // A server object's text, which `String.valueOf` and concatenation ask the server for.
+    // A server object's text, which `String.valueOf` and concatenation ask the server for, and
+    // for a mod its `equals` and `hashCode`, which its maps and sets ask.
     if !plain.foreign.is_empty() {
-        let key = (
-            "java/lang/Object".to_owned(),
-            "toString".to_owned(),
-            "()Ljava/lang/String;".to_owned(),
-        );
-        if !slots.contains_key(&key) {
-            let slot = slots.len();
-            slots.insert(key, slot);
+        let mut reserved = vec![("toString", "()Ljava/lang/String;")];
+        if against_minecraft(&plain.host_classes) {
+            reserved.extend([("equals", "(Ljava/lang/Object;)Z"), ("hashCode", "()I")]);
+        }
+        for (name, descriptor) in reserved {
+            let key = ("java/lang/Object".to_owned(), name.to_owned(), descriptor.to_owned());
+            if !slots.contains_key(&key) {
+                let slot = slots.len();
+                slots.insert(key, slot);
+            }
         }
     }
     // The server's iterables iterate on the server.

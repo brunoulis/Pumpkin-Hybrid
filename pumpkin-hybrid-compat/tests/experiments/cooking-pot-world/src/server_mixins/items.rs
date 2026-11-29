@@ -195,10 +195,16 @@ fn sound(name: &str) -> Option<i64> {
 
 /// The server's side of the item calls; `None` when the slot is not one of them, or its
 /// objects are not the items' (a dimension's `ResourceKey`), so another part serves it.
+/// An item, one handle for each, as Java's identity.
+fn item(found: &'static pumpkin_data::item::Item) -> i64 {
+    constant(Object::Item(found), |known| matches!(known, Object::Item(other) if other.id == found.id))
+}
+
 /// The key of a vanilla registry by its field in `Registries`.
 fn registry_of(field: &str) -> Option<&'static str> {
     Some(match field.strip_prefix("static.")? {
         "BLOCK" => "minecraft:block",
+        "ITEM" => "minecraft:item",
         "FLUID" => "minecraft:fluid",
         "ENTITY_TYPE" => "minecraft:entity_type",
         "BIOME" => "minecraft:worldgen/biome",
@@ -311,6 +317,101 @@ pub(super) fn serve(
                 _ => Some(0),
             }
         }
+        // A block tag of the server's or a datapack's: `Registry.get(tagKey)`, which a bridge
+        // wraps in an `Optional`, empty for a tag nobody defines.
+        ("Registry" | "DefaultedRegistry", "get")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:block"))) =>
+        {
+            match first()? {
+                Object::Tag("minecraft:block", tag) => {
+                    let key = pumpkin_data::tag::RegistryKey::Block;
+                    let ids = pumpkin_data::dynamic_tag::with_ids(key, &tag, <[u16]>::to_vec)
+                        .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(<[u16]>::to_vec));
+                    Some(ids.map_or(0, |ids| add(Object::BlockTag(std::rc::Rc::new(ids)))))
+                }
+                _ => None,
+            }
+        }
+        // The block registry by key, as a `DefaultedRegistry`: air for a key it lacks.
+        ("Registry" | "DefaultedRegistry", "containsKey" | "getValue")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:block"))) =>
+        {
+            let Some(Object::Identifier(id)) = first() else { return Some(None) };
+            let found = <&'static pumpkin_data::Block as pumpkin_util::resource_location::FromResourceLocation>::from_resource_location(&id.clone().into());
+            Some(match (name, found) {
+                ("containsKey", found) => i64::from(found.is_some()),
+                (_, Some(found)) => super::block(found),
+                (_, None) => super::block(&pumpkin_data::Block::AIR),
+            })
+        }
+        // The fluid registry by key: empty for a key it lacks.
+        ("Registry" | "DefaultedRegistry", "containsKey" | "getValue" | "getKey")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:fluid"))) =>
+        {
+            use pumpkin_data::fluid::Fluid;
+            use pumpkin_util::resource_location::{FromResourceLocation, ToResourceLocation};
+            let fluid = |found: &'static Fluid| {
+                constant(Object::Fluid(found), |known| matches!(known, Object::Fluid(other) if other.id == found.id))
+            };
+            if name == "getKey" {
+                let Some(Object::Fluid(found)) = first() else { return Some(None) };
+                return Some(Some(add(Object::Identifier(found.to_resource_location()))));
+            }
+            let Some(Object::Identifier(id)) = first() else { return Some(None) };
+            let found = <&'static Fluid>::from_resource_location(&id);
+            Some(match (name, found) {
+                ("containsKey", found) => i64::from(found.is_some()),
+                (_, found) => fluid(found.unwrap_or(&Fluid::EMPTY)),
+            })
+        }
+        // The item registry by key: air for a key it lacks.
+        ("Registry" | "DefaultedRegistry", "containsKey" | "getValue")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:item"))) =>
+        {
+            let Some(Object::Identifier(id)) = first() else { return Some(None) };
+            let found = pumpkin_data::item::Item::from_registry_key(&id);
+            Some(match (name, found) {
+                ("containsKey", found) => i64::from(found.is_some()),
+                (_, found) => item(found.unwrap_or(&pumpkin_data::item::Item::AIR)),
+            })
+        }
+        ("Registry" | "DefaultedRegistry", "getKey")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:item"))) =>
+        {
+            let Some(Object::Item(found)) = first() else { return Some(None) };
+            let key = found.registry_key;
+            let id = if key.contains(':') { key.to_owned() } else { format!("minecraft:{key}") };
+            Some(add(Object::Identifier(id)))
+        }
+        ("Registry" | "DefaultedRegistry", "getKey")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:block"))) =>
+        {
+            let Some(Object::Block(found)) = first() else { return Some(None) };
+            let id = <&'static pumpkin_data::Block as pumpkin_util::resource_location::ToResourceLocation>::to_resource_location(&found);
+            Some(add(Object::Identifier(id.to_string())))
+        }
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "size") => match this? {
+            Object::BlockTag(ids) => Some(ids.len() as i64),
+            _ => None,
+        },
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "get") => match this? {
+            Object::BlockTag(ids) => {
+                let id = *ids.get(usize::try_from(arguments[0]).ok()?)?;
+                let id = pumpkin_data::BlockId::new(id)?;
+                Some(add(Object::BlockHolder(pumpkin_data::Block::from_id(id))))
+            }
+            _ => None,
+        },
+        ("HolderSet" | "HolderSet$Named", "instanceof") => {
+            Some(matches!(this, Some(Object::BlockTag(_))).into())
+        }
+        ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::BlockHolder(_))) => {
+            let Some(Object::BlockHolder(found)) = this else { return None };
+            Some(super::block(found))
+        }
+        ("Holder" | "Holder$Reference", "isBound") if matches!(this, Some(Object::BlockHolder(_))) => {
+            Some(1)
+        }
         ("Holder$Reference", "value") => match this? {
             Object::Holder(registry) => Some(constant(
                 Object::BuiltInRegistry(registry),
@@ -394,7 +495,7 @@ pub(super) fn serve(
             Some(matches!(this, Some(Object::ComponentType(_))).into())
         }
         ("Item" | "ItemLike", "instanceof") => {
-            Some(matches!(this, Some(Object::ModItem(_))).into())
+            Some(matches!(this, Some(Object::ModItem(_) | Object::Item(_))).into())
         }
         // `Registry.register(BuiltInRegistries.ITEM, id, item)`.
         ("Registry", "register")

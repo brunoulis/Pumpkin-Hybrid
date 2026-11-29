@@ -799,12 +799,22 @@ impl Emitter<'_> {
             cases.push((case(&mut b, class_id), target));
         }
         // Lists, maps, views and entries compare and hash their contents, which this does not do.
-        for class in [super::collections::ARRAY_LIST, super::host::FOREIGN]
+        for class in [super::collections::ARRAY_LIST]
             .into_iter()
             .chain(super::collections::OTHER_LISTS)
             .chain(super::maps::CLASSES)
         {
             cases.push((case(&mut b, plain.ids[class]), None));
+        }
+        // A server object answers on the server, when it has the slot; else it is unsupported.
+        let (name, descriptor) = call.method();
+        let foreign_slot = plain
+            .host_slots
+            .get(&("java/lang/Object".to_owned(), name.to_owned(), descriptor.to_owned()))
+            .copied();
+        let foreign_block = case(&mut b, plain.ids[super::host::FOREIGN]);
+        if foreign_slot.is_none() {
+            cases.push((foreign_block, None));
         }
         switch.emit(&mut b, class, fallback);
         b.switch_to_block(string_block);
@@ -833,6 +843,14 @@ impl Emitter<'_> {
             let zero = b.ins().iconst(types::I32, 0);
             b.ins().return_(&[zero]);
         };
+        if let Some(slot) = foreign_slot {
+            b.switch_to_block(foreign_block);
+            let values: Vec<Value> = other.into_iter().collect();
+            let wires = vec![super::host::Wire::Foreign; values.len()];
+            let answer = self.host_word(&mut b, slot, this, &wires, &values, status, arena)?;
+            let answer = b.ins().ireduce(types::I32, answer);
+            b.ins().return_(&[answer]);
+        }
         for (block, target) in cases {
             b.switch_to_block(block);
             match target {

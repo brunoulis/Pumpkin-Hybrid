@@ -7,6 +7,7 @@ package java.util;
 
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 public final class Optional<T> {
@@ -53,6 +54,20 @@ public final class Optional<T> {
         }
     }
 
+    public T orElseThrow() {
+        if (value == null) {
+            throw new NoSuchElementException("No value present");
+        }
+        return value;
+    }
+
+    public <X extends Throwable> T orElseThrow(Supplier<? extends X> exceptionSupplier) throws X {
+        if (value != null) {
+            return value;
+        }
+        throw exceptionSupplier.get();
+    }
+
     public T orElse(T other) {
         return value != null ? value : other;
     }
@@ -64,5 +79,57 @@ public final class Optional<T> {
     public <U> Optional<U> map(Function<? super T, ? extends U> mapper) {
         Objects.requireNonNull(mapper);
         return value == null ? empty() : Optional.ofNullable(mapper.apply(value));
+    }
+
+    public Optional<T> filter(Predicate<? super T> predicate) {
+        Objects.requireNonNull(predicate);
+        if (value == null) {
+            return this;
+        }
+        return predicate.test(value) ? this : empty();
+    }
+
+    @SuppressWarnings("unchecked")
+    public <U> Optional<U> flatMap(Function<? super T, ? extends Optional<? extends U>> mapper) {
+        Objects.requireNonNull(mapper);
+        if (value == null) {
+            return empty();
+        }
+        return Objects.requireNonNull((Optional<U>) mapper.apply(value));
+    }
+
+    @SuppressWarnings("unchecked")
+    public Optional<T> or(Supplier<? extends Optional<? extends T>> supplier) {
+        Objects.requireNonNull(supplier);
+        if (value != null) {
+            return this;
+        }
+        return Objects.requireNonNull((Optional<T>) supplier.get());
+    }
+
+    public void ifPresentOrElse(Consumer<? super T> action, Runnable emptyAction) {
+        if (value != null) {
+            action.accept(value);
+        } else {
+            emptyAction.run();
+        }
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        return obj instanceof Optional<?> other && Objects.equals(value, other.value);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hashCode(value);
+    }
+
+    @Override
+    public String toString() {
+        return value != null ? ("Optional[" + value + "]") : "Optional.empty";
     }
 }

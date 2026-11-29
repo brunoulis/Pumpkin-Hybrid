@@ -323,8 +323,18 @@ enum Object {
     InlinePlaced(i64),
     /// The server's `RegistryAccess`, which the handlers given one read nothing of.
     RegistryAccess,
+    /// A fluid.
+    Fluid(&'static pumpkin_data::fluid::Fluid),
+    /// A vanilla or registered item.
+    Item(&'static pumpkin_data::item::Item),
+    /// `Shapes.block()`, the full block's shape, and an `AABB`'s bounds.
+    FullShape,
+    Aabb([f64; 6]),
     /// `MapCodec.unit(supplier)` of a code mod's feature type.
     UnitCodec(i64),
+    /// A block tag's `HolderSet.Named`, by the blocks' ids, and a block's `Holder`.
+    BlockTag(Rc<Vec<u16>>),
+    BlockHolder(&'static Block),
     /// A `TagKey`: its registry and identifier.
     Tag(&'static str, String),
     ItemProperties(usize),
@@ -475,6 +485,8 @@ fn lasting(object: &Object) -> bool {
             | Object::ResourceKey(_)
             | Object::Tag(..)
             | Object::UnitCodec(_)
+            | Object::FullShape
+            | Object::Aabb(_)
             | Object::BiomeModification(_)
             | Object::Phase(_)
             | Object::BiomeSelector(_)
@@ -506,7 +518,7 @@ fn state(id: u16) -> i64 {
     )
 }
 
-fn block(block: &'static Block) -> i64 {
+pub(super) fn block(block: &'static Block) -> i64 {
     constant(
         Object::Block(block),
         |known| matches!(known, Object::Block(other) if other.id == block.id),
@@ -1043,6 +1055,58 @@ fn inside_server(path: PathBuf) -> Option<PathBuf> {
     (!up && inside).then_some(path)
 }
 
+/// A value object's text, which its `equals` compares and its `hashCode` follows; `None` for
+/// the objects Java compares by identity (blocks, states, levels), which the server's constants
+/// keep one handle each.
+fn value_text(object: &Object) -> Option<String> {
+    match object {
+        Object::Identifier(id) => Some(format!("identifier {id}")),
+        Object::ResourceKey(id) | Object::Key(id) => Some(format!("key {id}")),
+        Object::Tag(registry, id) => Some(format!("tag {registry} {id}")),
+        Object::Path(path) => Some(format!("path {}", path.display())),
+        _ => None,
+    }
+}
+
+/// `String.hashCode`.
+fn java_hash(text: &str) -> i32 {
+    text.encode_utf16()
+        .fold(0_i32, |hash, unit| hash.wrapping_mul(31).wrapping_add(i32::from(unit)))
+}
+
+/// `equals` and `hashCode` of a server object. An `Identifier` hashes as vanilla's (its
+/// namespace's and path's), a path as `UnixPath` (its bytes); other value objects by their
+/// text, and the rest by identity, which for the server's constants is their handle.
+fn identity(name: &str, receiver: u64, this: &Object, arguments: &[i64]) -> Option<i64> {
+    if name == "equals" {
+        let other_handle = pumpkin_hybrid_compat::aot::general_runtime::handle_of(arguments[0]);
+        let same = match (value_text(this), argument(arguments[0]).as_ref().and_then(value_text)) {
+            (Some(a), Some(b)) => a == b,
+            (Some(_), None) => false,
+            (None, _) => other_handle == Some(receiver),
+        };
+        return Some(i64::from(same));
+    }
+    let hash = match this {
+        Object::Identifier(id) => {
+            let (namespace, path) = id.split_once(':')?;
+            java_hash(namespace).wrapping_mul(31).wrapping_add(java_hash(path))
+        }
+        Object::Path(path) => path
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .fold(0_i32, |hash, &byte| hash.wrapping_mul(31).wrapping_add(i32::from(byte))),
+        other => match value_text(other) {
+            Some(text) => java_hash(&text),
+            // shortcut: identity as the handle, which differs for two handles of one server
+            // object that is not a constant; such objects have no slot in a map today.
+            None => (receiver ^ (receiver >> 32)) as i32,
+        },
+    };
+    Some(i64::from(hash))
+}
+
 /// The slot a handler calls, served on Pumpkin's objects; `None` for one Pumpkin does not
 /// model, which the module reports as `UNSUPPORTED` and the log names once.
 fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
@@ -1057,6 +1121,7 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
                 Some(Object::CommandEvent) => " en CommandRegistrationCallback".to_owned(),
                 Some(Object::Server(_)) => " en el servidor".to_owned(),
                 Some(Object::World(_)) => " en un nivel".to_owned(),
+                Some(Object::BuiltInRegistry(registry)) => format!(" en el registro {registry}"),
                 Some(_) => " en otro objeto del servidor".to_owned(),
                 None => String::new(),
             };
@@ -1075,6 +1140,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     let this = get(receiver);
     let class = slot.class.rsplit('/').next().unwrap_or_default();
     let name = slot.name.as_str();
+    if slot.class == "java/lang/Object" && matches!(name, "equals" | "hashCode") {
+        return identity(name, receiver?, &this?, arguments);
+    }
     if let Some(answer) = items::serve(
         (&slot.class, class, name, &slot.descriptor),
         this.clone(),
@@ -1146,6 +1214,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         )
         .into(),
         ("BlockState", "instanceof") => matches!(this, Some(Object::State(_))).into(),
+        ("Block", "instanceof") => matches!(this, Some(Object::Block(_))).into(),
+        ("Shapes", "block") => constant(Object::FullShape, |known| matches!(known, Object::FullShape)),
+        ("VoxelShape", "bounds") => match this? {
+            Object::FullShape => add(Object::Aabb([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])),
+            _ => return None,
+        },
         ("IServerLevel", "alternate_current$getWireHandler")
         | ("ServerLevelMixin", "get.wireHandler") => level_field(&world(this)?)?,
         ("ServerLevelMixin", "set.wireHandler") => {
