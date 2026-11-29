@@ -4888,6 +4888,23 @@ impl Emitter<'_> {
                         let same = b.ins().icmp_imm_s(IntCC::Equal, id, class);
                         member = b.ins().bor(member, same);
                     }
+                    // When the JAR is Minecraft itself, a server object may implement one of its
+                    // interfaces, which the module cannot tell: the test is refused. A mod's own
+                    // interfaces are not the server's.
+                    if !host::against_minecraft(&plain.host_classes)
+                        && plain.interfaces.contains(name.as_ref())
+                        && let Some(&foreign) = plain.ids.get(host::FOREIGN)
+                    {
+                        let unknown = b.ins().icmp_imm_s(IntCC::Equal, id, foreign);
+                        let refused = b.create_block();
+                        let known = b.create_block();
+                        b.ins().brif(unknown, refused, &[], known, &[]);
+                        b.switch_to_block(refused);
+                        self.mark_refusal(&mut b, &candidate, opcode)?;
+                        refuse(&mut b, status, candidate.result);
+                        b.ins().jump(known, &[]);
+                        b.switch_to_block(known);
+                    }
                     if is_cast {
                         let ok = b.create_block();
                         let fail = b.create_block();
