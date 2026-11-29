@@ -1373,8 +1373,8 @@ pub(super) fn enum_maps(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
-/// `stream()` of a server's `HolderSet` in a mod's classes becomes the library's
-/// `Holders.stream`, the module's stream over its holders. Whether any class calls it.
+/// `stream()` of a server's `HolderSet` and `registryKeySet()` of a registry in a mod's classes
+/// become the library's `Holders.stream` and `keySet`. Whether any class calls one.
 pub(super) fn holder_streams(parsed: &mut [ClassFile<'_>]) -> bool {
     let mut used = false;
     for class in parsed
@@ -1387,6 +1387,21 @@ pub(super) fn holder_streams(parsed: &mut [ClassFile<'_>]) -> bool {
             };
             for bytecode in code.bytecode.iter_mut() {
                 for (_, opcode) in &mut bytecode.opcodes {
+                    // `Registry.registryKeySet()`: the module's set of the keys the server lists.
+                    if matches!(&*opcode, Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call)
+                        if call.class_name.starts_with("net/minecraft/core/")
+                            && call.class_name.ends_with("Registry")
+                            && call.name_and_type.name == "registryKeySet"
+                            && call.name_and_type.descriptor == "()Ljava/util/Set;")
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/Holders",
+                            "keySet",
+                            "(Lnet/minecraft/core/Registry;)Ljava/util/Set;",
+                        ));
+                        used = true;
+                        continue;
+                    }
                     let streamed = match &*opcode {
                         Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call) => {
                             call.class_name.starts_with("net/minecraft/core/HolderSet")

@@ -28,7 +28,34 @@ public final class Lists {
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static Comparator<Object> comparing(java.util.function.Function<Object, Object> keyExtractor) {
         Objects.requireNonNull(keyExtractor);
-        return (c1, c2) -> ((Comparable) keyExtractor.apply(c1)).compareTo(keyExtractor.apply(c2));
+        return (c1, c2) -> compareNatural(keyExtractor.apply(c1), keyExtractor.apply(c2));
+    }
+
+    /** `a.compareTo(b)` in natural order: strings and boxes as the JDK compares them. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static int compareNatural(Object a, Object b) {
+        if (a instanceof String s) {
+            return s.compareTo((String) b);
+        }
+        if (a instanceof Integer i) {
+            return Integer.compare(i, (Integer) b);
+        }
+        if (a instanceof Long l) {
+            return Long.compare(l, (Long) b);
+        }
+        if (a instanceof Double d) {
+            return Double.compare(d, (Double) b);
+        }
+        if (a instanceof Float f) {
+            return Float.compare(f, (Float) b);
+        }
+        if (a instanceof Boolean z) {
+            return Boolean.compare(z, (Boolean) b);
+        }
+        if (a instanceof Character c) {
+            return Character.compare(c, (Character) b);
+        }
+        return ((Comparable) a).compareTo(b);
     }
 
     /** `Collection.removeIf`, as the interface writes it: through the iterator's `remove`. */

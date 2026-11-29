@@ -327,10 +327,9 @@ pub(super) fn serve(
             })),
             _ => None,
         },
-        // The biome registry's keys, as a list of the module's.
-        // shortcut: a list, not a set; the keys are distinct, so only a mod that casts it to
-        // `Set` or calls a set's own methods tells.
-        ("Registry", "registryKeySet")
+        // The biome registry's keys, in id order, as a list of the module's, which
+        // `Holders.keySet` makes the registry's key set.
+        ("Registry", "registryKeyList")
             if matches!(this, Some(Object::BuiltInRegistry("minecraft:worldgen/biome"))) =>
         {
             (|| {

@@ -259,13 +259,16 @@ impl GeneralModule {
     ) -> Result<(i32, i64)> {
         let mut outcome = one_thread(|| self.call_raw(class, name, descriptor, arguments))?;
         // A traced refusal carries the frontend's line that emitted it (`UNSITE`).
-        if outcome.0 > 255 && outcome.0 & 0xff == 11 {
+        if outcome.0 > 255 {
             eprintln!("UNSITE {} reached", outcome.0 >> 8);
-            outcome.0 = 11;
+            outcome.0 &= 0xff;
         }
         // With `PUMPKIN_AOT_TRACE`, a refused call names the last refusal site it reached, as the
         // compilation's trace numbers them (`SITE n`).
-        if outcome.0 == 11 && std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+        if (outcome.0 == 11
+            || (outcome.0 == 7 && std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_some()))
+            && std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
+        {
             // SAFETY: a module exports its refusal site as one `i64`.
             let site: Option<libloading::Symbol<'_, *mut i64>> =
                 unsafe { self.library.get(super::general::REFUSAL_SITE.as_bytes()).ok() };

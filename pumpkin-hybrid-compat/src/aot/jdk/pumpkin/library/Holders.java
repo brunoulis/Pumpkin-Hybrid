@@ -1,6 +1,7 @@
 /*
- * `HolderSet.stream()` for a mod's classes: the server's holder set, read through its `size`
- * and `get`, as the module's stream. A call to `stream()` on a holder set becomes `stream`.
+ * `HolderSet.stream()` and `Registry.registryKeySet()` for a mod's classes: the server's holder
+ * set, read through its `size` and `get`, as the module's stream, and a registry's keys, which
+ * the server lists, as the module's set. Calls to them become `stream` and `keySet`.
  * Compiled into `library/`, against a stub of Minecraft's `HolderSet`, by
  *   javac --release 25 -cp src/aot/jdk/stubs -d <out> src/aot/jdk/pumpkin/library/Holders.java
  */
@@ -11,6 +12,15 @@ import net.minecraft.core.HolderSet;
 
 public final class Holders {
     private Holders() {}
+
+    /** `Registry.registryKeySet()`: the server's keys, in its order, as the module's set. */
+    public static java.util.Set<Object> keySet(net.minecraft.core.Registry<?> registry) {
+        java.util.LinkedHashSet<Object> keys = new java.util.LinkedHashSet<>();
+        for (Object key : registry.registryKeyList()) {
+            keys.add(key);
+        }
+        return keys;
+    }
 
     public static ListStream stream(HolderSet<?> set) {
         ArrayList<Object> holders = new ArrayList<>();

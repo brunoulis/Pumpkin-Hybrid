@@ -3382,11 +3382,17 @@ fn refuse(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
 /// leave no site.
 #[track_caller]
 fn unsupported_code() -> i64 {
-    static LINES: std::sync::Mutex<Vec<&'static std::panic::Location<'static>>> =
-        std::sync::Mutex::new(Vec::new());
     if std::env::var_os("PUMPKIN_AOT_TRACE").is_none() {
         return exceptions::UNSUPPORTED;
     }
+    traced(exceptions::UNSUPPORTED)
+}
+
+/// `code` plus 256 times the number of the frontend's line that emits it (`UNSITE n`).
+#[track_caller]
+fn traced(code: i64) -> i64 {
+    static LINES: std::sync::Mutex<Vec<&'static std::panic::Location<'static>>> =
+        std::sync::Mutex::new(Vec::new());
     let here = std::panic::Location::caller();
     let mut lines = LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let number = match lines.iter().position(|line| *line == here) {
@@ -3397,7 +3403,7 @@ fn unsupported_code() -> i64 {
             lines.len()
         }
     };
-    exceptions::UNSUPPORTED + 256 * number as i64
+    code + 256 * number as i64
 }
 
 /// The kind of a field descriptor, a class the frontend does not model being opaque.
@@ -3764,7 +3770,14 @@ fn static_store_barrier(
 /// Sets the exception status and returns.
 #[track_caller]
 fn throw(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind, code: i64) {
-    let code = if code == exceptions::UNSUPPORTED { unsupported_code() } else { code };
+    let code = if code == exceptions::UNSUPPORTED {
+        unsupported_code()
+    } else if code == CLASS_CAST && std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_some() {
+        // Only on request: a catch of the cast sees another status.
+        traced(code)
+    } else {
+        code
+    };
     let code = builder.ins().iconst(types::I32, code);
     builder.ins().store(MemFlagsData::new(), code, status, 0);
     exceptions::unwind(builder, result);
@@ -5099,6 +5112,9 @@ impl Emitter<'_> {
                         let fail = b.create_block();
                         b.ins().brif(member, ok, &[], fail, &[]);
                         b.switch_to_block(fail);
+                        if std::env::var_os("PUMPKIN_AOT_TRACE_CASTS").is_some() {
+                            self.mark_refusal(&mut b, &candidate, opcode)?;
+                        }
                         throw(&mut b, status, candidate.result, CLASS_CAST);
                         b.switch_to_block(ok);
                         b.ins().jump(done, &[object.into()]);
@@ -7064,6 +7080,11 @@ fn compile_woven(
                 && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Chars")
             {
                 parsed.push(cafebabe::parse_class(CHARS)?);
+            }
+            if mixins::holder_streams(&mut parsed)
+                && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Holders")
+            {
+                parsed.push(cafebabe::parse_class(HOLDERS)?);
             }
             mixins::collection_calls(&mut parsed);
         }
