@@ -663,9 +663,11 @@ pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
 /// `Set.of`, `Map.of` and `System.getProperty` become the library's `SetsOf`, `MapsOf` and
 /// `SystemProperties`, which take the same arguments; Guava's weak and strong interners become
 /// `HashInterner`. Properties and interners only for Minecraft's own classes: a mod runs in a
-/// server that may set properties, and shares its interners. `new Object()` makes a `Lock`.
+/// server that may set properties, and shares its interners. `new Object()` makes a `Lock`; in
+/// Minecraft's classes an empty fastutil array or linked map is the modelled `LinkedHashMap`.
 pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool) {
     const LOCK: &str = "pumpkin/library/Lock";
+    const LINKED_MAP: &str = "java/util/LinkedHashMap";
     for class in parsed
         .iter_mut()
         .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
@@ -686,6 +688,25 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
                         bytecode.opcodes[at - 2].1 = Opcode::New(Cow::Borrowed(LOCK));
                         bytecode.opcodes[at].1 =
                             Opcode::Invokespecial(member_ref(LOCK, "<init>", "()V"));
+                    }
+                    // fastutil's insertion-ordered maps, made empty, as the modelled linked map.
+                    let ordered = |name: &str| {
+                        matches!(
+                            name,
+                            "it/unimi/dsi/fastutil/objects/Object2ObjectArrayMap"
+                                | "it/unimi/dsi/fastutil/objects/Object2ObjectLinkedOpenHashMap"
+                        )
+                    };
+                    let linked = minecraft
+                        && matches!(&bytecode.opcodes[at - 2].1, Opcode::New(name) if ordered(name))
+                        && matches!(bytecode.opcodes[at - 1].1, Opcode::Dup)
+                        && matches!(&bytecode.opcodes[at].1, Opcode::Invokespecial(call)
+                            if ordered(&call.class_name) && call.name_and_type.name == "<init>"
+                                && call.name_and_type.descriptor == "()V");
+                    if linked {
+                        bytecode.opcodes[at - 2].1 = Opcode::New(Cow::Borrowed(LINKED_MAP));
+                        bytecode.opcodes[at].1 =
+                            Opcode::Invokespecial(member_ref(LINKED_MAP, "<init>", "()V"));
                     }
                 }
                 for (_, opcode) in &mut bytecode.opcodes {

@@ -1,9 +1,8 @@
 //! `equals` and `hashCode` on any object. Two module functions switch on the class id:
 //! strings and boxes use their own comparison, a class of the JAR that overrides the method
-//! calls its compiled override, and the rest take `Object`'s. `Object.equals` is identity, but
-//! `Object.hashCode` is the JVM's identity hash, which nothing can reproduce, so it reports
-//! `UNSUPPORTED`, as an override that did not compile does. A mod compiled against Minecraft
-//! gets an identity hash of its own instead, since what it keeps in hashed maps must work.
+//! calls its compiled override, and the rest take `Object`'s. `Object.equals` is identity, and
+//! `Object.hashCode` an identity hash of the module's own: the JVM's is arbitrary, and what a
+//! method keeps in hashed maps must work.
 
 use super::boxes::{BOXES, box_equals, box_hash};
 use super::exceptions::UNSUPPORTED;
@@ -827,17 +826,16 @@ impl Emitter<'_> {
                 let same = b.ins().uextend(types::I32, same);
                 b.ins().return_(&[same]);
             }
-            // A mod's object without its own `hashCode`, as the keys of a `LinkedHashMap`, whose
-            // order does not depend on it: an identity hash from its address, the same for the
-            // object while it lives. The JVM's is arbitrary as well.
-            None if super::host::against_minecraft(&plain.host_classes) => {
+            // An object without its own `hashCode`, as the keys of a hashed map or a record's
+            // component: an identity hash from its address, the same for the object while it
+            // lives. The JVM's is arbitrary as well, so only a method that returns it differs.
+            None => {
                 let shifted = b.ins().ushr_imm_u(this, 3);
                 let mixed = b.ins().imul_imm_s(shifted, 0x9E37_79B1);
                 let high = b.ins().ushr_imm_u(mixed, 33);
                 let hash = b.ins().ireduce(types::I32, high);
                 b.ins().return_(&[hash]);
             }
-            None => unsupported(&mut b),
         }
         b.seal_all_blocks();
         b.finalize(config);

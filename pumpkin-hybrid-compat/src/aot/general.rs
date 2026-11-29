@@ -6047,7 +6047,7 @@ const LIBRARY_MODELS: [&[u8]; 25] = [
 ];
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 18] = [
+const MINECRAFT_MODELS: [&[u8]; 19] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6066,6 +6066,7 @@ const MINECRAFT_MODELS: [&[u8]; 18] = [
     include_bytes!("jdk/library/ResourceLeakDetector$Level.class"),
     include_bytes!("jdk/library/Duration.class"),
     include_bytes!("jdk/library/Lock.class"),
+    include_bytes!("jdk/library/UUID.class"),
 ];
 /// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
 const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [
