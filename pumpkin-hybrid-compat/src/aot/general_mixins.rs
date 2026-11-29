@@ -189,6 +189,144 @@ struct Injection {
 /// JDK's lookup over the constants: the frontend has no reflection for `Enum.valueOf`. The
 /// loop compares names in `$VALUES` and throws what the JDK throws, a `NullPointerException`
 /// for `null` and an `IllegalArgumentException` naming the constant otherwise.
+/// `Class.getEnumConstants` and `Enum.getDeclaringClass` through `pumpkin/library/Enums`,
+/// whose bodies compare the class with each enum of the JARs: `constants` returns that enum's
+/// `values()`, and `declaring` the enum of a constant with its own body (`E$1 extends E`).
+pub(super) fn enum_reflection(parsed: &mut [ClassFile<'_>]) {
+    const ENUMS: &str = "pumpkin/library/Enums";
+    let enums: Vec<String> = parsed
+        .iter()
+        .filter(|class| class.super_class.as_deref() == Some("java/lang/Enum"))
+        .filter(|class| {
+            let values = format!("()[L{};", class.this_class);
+            class.methods.iter().any(|method| {
+                method.name == "values" && method.descriptor.to_string() == values
+            })
+        })
+        .map(|class| class.this_class.to_string())
+        .collect();
+    let bodies: Vec<(String, String)> = parsed
+        .iter()
+        .filter_map(|class| {
+            let parent = class.super_class.as_deref()?;
+            enums
+                .iter()
+                .any(|name| name == parent)
+                .then(|| (class.this_class.to_string(), parent.to_owned()))
+        })
+        .collect();
+    let mut rewritten = false;
+    for class in parsed.iter_mut().filter(|class| *class.this_class != *ENUMS) {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let replacement = match &*opcode {
+                        Opcode::Invokevirtual(call)
+                            if call.class_name == "java/lang/Class"
+                                && call.name_and_type.name == "getEnumConstants" =>
+                        {
+                            Some(("constants", "(Ljava/lang/Class;)[Ljava/lang/Object;"))
+                        }
+                        Opcode::Invokevirtual(call)
+                            if call.name_and_type.name == "getDeclaringClass"
+                                && call.name_and_type.descriptor == "()Ljava/lang/Class;"
+                                && (call.class_name == "java/lang/Enum"
+                                    || enums.iter().any(|name| *name == call.class_name)) =>
+                        {
+                            Some(("declaring", "(Ljava/lang/Enum;)Ljava/lang/Class;"))
+                        }
+                        _ => None,
+                    };
+                    if let Some((name, descriptor)) = replacement {
+                        *opcode = Opcode::Invokestatic(member_ref(ENUMS, name, descriptor));
+                        rewritten = true;
+                    }
+                }
+                // An enum's constants are an `Enum[]`, or `null`: a cast to `Enum[]` or
+                // `Object[]` right after cannot fail: it becomes the cast to `Object` every value
+                // passes, which keeps the offsets.
+                for at in 1..bytecode.opcodes.len() {
+                    let constants = matches!(&bytecode.opcodes[at - 1].1, Opcode::Invokestatic(call)
+                        if *call.class_name == *ENUMS && call.name_and_type.name == "constants");
+                    let widening = matches!(&bytecode.opcodes[at].1,
+                        Opcode::Checkcast(ObjectArrayType::ArrayType(target))
+                            if target.dimensions == 1
+                                && matches!(&target.field_type, cafebabe::descriptors::FieldType::Object(name)
+                                    if name.to_string() == "java/lang/Enum" || name.to_string() == "java/lang/Object"));
+                    if constants && widening {
+                        bytecode.opcodes[at].1 = Opcode::Checkcast(ObjectArrayType::BinaryName(
+                            Cow::Borrowed("java/lang/Object"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if !rewritten {
+        return;
+    }
+    let Some(target) = parsed.iter_mut().find(|class| *class.this_class == *ENUMS) else {
+        return;
+    };
+    let class_info = |name: &str| Loadable::ClassInfo(Cow::Owned(name.to_owned()));
+    // `if (argument == E.class) return <result>;` for each pair, then the default.
+    let chain = |pairs: Vec<(String, Vec<Opcode<'static>>)>, otherwise: Vec<Opcode<'static>>| {
+        let mut ops: Vec<Opcode<'static>> = Vec::new();
+        for (class, result) in pairs {
+            ops.push(Opcode::Aload(0));
+            ops.push(Opcode::LdcW(class_info(&class)));
+            let skip = result.len() as i32 + 2;
+            ops.push(Opcode::IfAcmpne(skip * STEP as i32));
+            ops.extend(result);
+            ops.push(Opcode::Areturn);
+        }
+        ops.extend(otherwise);
+        ops
+    };
+    let constants = chain(
+        enums
+            .iter()
+            .map(|name| {
+                (
+                    name.clone(),
+                    vec![Opcode::Invokestatic(member_ref(name, "values", &format!("()[L{name};")))],
+                )
+            })
+            .collect(),
+        vec![Opcode::AconstNull, Opcode::Areturn],
+    );
+    let mut declaring = vec![
+        Opcode::Aload(0),
+        Opcode::Invokevirtual(member_ref("java/lang/Object", "getClass", "()Ljava/lang/Class;")),
+        Opcode::Astore(1),
+    ];
+    let mut tail = chain(
+        bodies
+            .iter()
+            .map(|(body, parent)| (body.clone(), vec![Opcode::LdcW(class_info(parent))]))
+            .collect(),
+        vec![Opcode::Aload(1), Opcode::Areturn],
+    );
+    // The comparisons are on the class, kept in local 1.
+    for op in &mut tail {
+        if matches!(op, Opcode::Aload(0)) {
+            *op = Opcode::Aload(1);
+        }
+    }
+    declaring.extend(tail);
+    for method in &mut target.methods {
+        let ops = match &*method.name {
+            "constants" => constants.clone(),
+            "declaring" => declaring.clone(),
+            _ => continue,
+        };
+        method.attributes = vec![code_attribute(ops, 2)];
+    }
+}
+
 pub(super) fn enum_value_of(parsed: &mut [ClassFile<'_>]) {
     for class in parsed.iter_mut() {
         if class.super_class.as_deref() != Some("java/lang/Enum") {

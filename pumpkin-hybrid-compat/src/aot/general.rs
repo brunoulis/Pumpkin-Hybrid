@@ -6088,7 +6088,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 32] = [
+const LIBRARY_MODELS: [&[u8]; 37] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6121,6 +6121,11 @@ const LIBRARY_MODELS: [&[u8]; 32] = [
     include_bytes!("jdk/library/CharMatcher$Or.class"),
     include_bytes!("jdk/library/CharMatcher$AnyOf.class"),
     include_bytes!("jdk/library/CharMatcher$LetterOrDigit.class"),
+    include_bytes!("jdk/library/Ints.class"),
+    include_bytes!("jdk/library/Longs.class"),
+    include_bytes!("jdk/library/Floats.class"),
+    include_bytes!("jdk/library/Doubles.class"),
+    include_bytes!("jdk/library/Enums.class"),
 ];
 /// The frontend's `java.io` streams over the host's `HostFiles`, for a JAR that builds its own:
 /// `uses_streams` says when.
@@ -6174,7 +6179,7 @@ fn uses_streams(parsed: &[ClassFile<'_>]) -> bool {
 
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 29] = [
+const MINECRAFT_MODELS: [&[u8]; 30] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6204,6 +6209,7 @@ const MINECRAFT_MODELS: [&[u8]; 29] = [
     include_bytes!("jdk/library/CharMatcher$Or.class"),
     include_bytes!("jdk/library/CharMatcher$AnyOf.class"),
     include_bytes!("jdk/library/CharMatcher$LetterOrDigit.class"),
+    include_bytes!("jdk/library/Enums.class"),
 ];
 /// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
 const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [
@@ -6681,6 +6687,7 @@ fn compile_woven(
     // would not be what the mod makes them.
     let mut unwoven: BTreeSet<String> = BTreeSet::new();
     mixins::enum_value_of(&mut parsed);
+    mixins::enum_reflection(&mut parsed);
     mixins::concurrent_maps(&mut parsed);
     mixins::entry_runners(&mut parsed, entrypoints);
     let woven = mixins::weave(&mut parsed, mixin_classes);

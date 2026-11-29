@@ -133,7 +133,7 @@ public class DecimalFormat {
             last--;
         }
         if (last > 0) {
-            out.append('.').append(fraction, 0, last);
+            out.append('.').append(fraction.toString().substring(0, last));
         }
         return out.toString();
     }
