@@ -906,6 +906,7 @@ fn plain_classes(
                                 || boxes::BOXES
                                     .iter()
                                     .any(|kind| kind.class() == other.to_string())
+                                || other.to_string() == "java/lang/Class"
                                 || other.to_string() == "java/lang/Object"
                                 || interfaces.contains(&other.to_string())
                                 || jdk_interface(other)
@@ -6047,7 +6048,7 @@ const LIBRARY_MODELS: [&[u8]; 25] = [
 ];
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 19] = [
+const MINECRAFT_MODELS: [&[u8]; 22] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6067,6 +6068,9 @@ const MINECRAFT_MODELS: [&[u8]; 19] = [
     include_bytes!("jdk/library/Duration.class"),
     include_bytes!("jdk/library/Lock.class"),
     include_bytes!("jdk/library/UUID.class"),
+    include_bytes!("jdk/library/ThreadLocal.class"),
+    include_bytes!("jdk/library/ThreadLocal$Supplied.class"),
+    include_bytes!("jdk/library/AtomicInteger.class"),
 ];
 /// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
 const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [
@@ -6654,8 +6658,9 @@ fn compile_woven(
     let ready = initializable(&classes, &plain.host_classes, &|key| {
         compiled_keys.contains(key)
     });
-    // shortcut: a store inside a loop of the `<clinit>` counts once; check the loop too if a
-    // field's first value ever differs from its last.
+    // shortcut: a store inside a loop of the `<clinit>` counts once, and an object of another
+    // mutable class could still change after its store; check both if a field's first value
+    // ever differs from its last.
     let mut writes: HashMap<(String, String), (usize, usize)> = HashMap::new();
     for class in &parsed {
         for method in &class.methods {
@@ -6670,8 +6675,16 @@ fn compile_woven(
                     && let Some(field) = statics.resolve(member)
                 {
                     let own = method.name == "<clinit>" && *class.this_class == *field.0;
+                    // The rest of the `<clinit>` may fill an array or a collection it stored.
+                    let filled = {
+                        let descriptor = &*member.name_and_type.descriptor;
+                        descriptor.starts_with('[')
+                            || ["Ljava/util/", "Lit/unimi/", "Lcom/google/common/collect/"]
+                                .iter()
+                                .any(|prefix| descriptor.starts_with(prefix))
+                    };
                     let count = writes.entry(field).or_default();
-                    count.0 += 1;
+                    count.0 += 1 + usize::from(filled);
                     count.1 += usize::from(own);
                 }
             }
