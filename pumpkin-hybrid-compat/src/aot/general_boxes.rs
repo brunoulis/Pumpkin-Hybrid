@@ -99,6 +99,9 @@ pub(super) enum BoxCall {
     Unbox(BoxType, BoxType),
     Equals(BoxType),
     HashCode(BoxType),
+    /// `Number`'s `xValue()`, on whichever numeric box the object is; any other `Number`
+    /// reports `UNSUPPORTED`.
+    NumberValue(BoxType),
 }
 
 impl BoxCall {
@@ -113,7 +116,7 @@ impl BoxCall {
                 },
                 Kind::Ref,
             ),
-            Self::Unbox(_, to) => (&[Kind::Ref], to.kind()),
+            Self::Unbox(_, to) | Self::NumberValue(to) => (&[Kind::Ref], to.kind()),
             Self::Equals(_) => (&[Kind::Ref, Kind::Ref], Kind::Int),
             Self::HashCode(_) => (&[Kind::Ref], Kind::Int),
         }
@@ -122,6 +125,19 @@ impl BoxCall {
 
 /// `valueOf` through `invokestatic`; the other methods through `invokevirtual` on the box.
 pub(super) fn box_call(member: &MemberRef<'_>, virtual_call: bool) -> Option<BoxCall> {
+    if virtual_call && member.class_name == "java/lang/Number" {
+        let to = match member.name_and_type.name.as_ref() {
+            "byteValue" => BoxType::Byte,
+            "shortValue" => BoxType::Short,
+            "intValue" => BoxType::Integer,
+            "longValue" => BoxType::Long,
+            "floatValue" => BoxType::Float,
+            "doubleValue" => BoxType::Double,
+            _ => return None,
+        };
+        return (member.name_and_type.descriptor == format!("(){}", to.descriptor()))
+            .then_some(BoxCall::NumberValue(to));
+    }
     let kind = BoxType::of(member.class_name.as_ref())?;
     let name = member.name_and_type.name.as_ref();
     let descriptor = member.name_and_type.descriptor.as_ref();
@@ -312,6 +328,29 @@ impl Emitter<'_> {
                 super::null_check(b, status, result, this);
                 let value = b.ins().load(kind.kind().ty(), flags(), this, OBJECT_HEADER);
                 convert(b, value, kind, to)
+            }
+            BoxCall::NumberValue(to) => {
+                let this = stack.pop().ok_or("pila vacía")?;
+                super::null_check(b, status, result, this);
+                let id = b.ins().load(types::I64, flags(), this, 0);
+                let done = b.create_block();
+                b.append_block_param(done, to.kind().ty());
+                for kind in BOXES.into_iter().filter(|kind| kind.numeric()) {
+                    let here = b.create_block();
+                    let next = b.create_block();
+                    let same = b.ins().icmp_imm_s(IntCC::Equal, id, self.box_ids[&kind]);
+                    b.ins().brif(same, here, &[], next, &[]);
+                    b.switch_to_block(here);
+                    let value = b.ins().load(kind.kind().ty(), flags(), this, OBJECT_HEADER);
+                    let value = convert(b, value, kind, to);
+                    b.ins().jump(done, &[value.into()]);
+                    b.switch_to_block(next);
+                }
+                super::refuse(b, status, result);
+                let zero = super::zero(b, to.kind());
+                b.ins().jump(done, &[zero.into()]);
+                b.switch_to_block(done);
+                b.block_params(done)[0]
             }
             BoxCall::HashCode(kind) => {
                 let this = stack.pop().ok_or("pila vacía")?;
