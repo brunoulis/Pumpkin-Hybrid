@@ -192,6 +192,24 @@ fn sound(name: &str) -> Option<i64> {
 
 /// The server's side of the item calls; `None` when the slot is not one of them, or its
 /// objects are not the items' (a dimension's `ResourceKey`), so another part serves it.
+/// The key of a vanilla registry by its field in `Registries`.
+fn registry_of(field: &str) -> Option<&'static str> {
+    Some(match field.strip_prefix("static.")? {
+        "BLOCK" => "minecraft:block",
+        "FLUID" => "minecraft:fluid",
+        "ENTITY_TYPE" => "minecraft:entity_type",
+        "BIOME" => "minecraft:worldgen/biome",
+        "FEATURE" => "minecraft:worldgen/feature",
+        "CONFIGURED_FEATURE" => "minecraft:worldgen/configured_feature",
+        "PLACED_FEATURE" => "minecraft:worldgen/placed_feature",
+        "STRUCTURE" => "minecraft:worldgen/structure",
+        "DIMENSION_TYPE" => "minecraft:dimension_type",
+        "DIMENSION" => "minecraft:dimension",
+        "LEVEL_STEM" => "minecraft:dimension",
+        _ => return None,
+    })
+}
+
 #[allow(clippy::too_many_lines)]
 pub(super) fn serve(
     (full_class, class, name, descriptor): (&str, &str, &str, &str),
@@ -210,6 +228,30 @@ pub(super) fn serve(
             Object::RegistryKey("minecraft:data_component_type"),
             |known| matches!(known, Object::RegistryKey("minecraft:data_component_type")),
         )),
+        ("Registries", _) if registry_of(name).is_some() => {
+            let registry = registry_of(name)?;
+            Some(constant(Object::RegistryKey(registry), |known| {
+                matches!(known, Object::RegistryKey(other) if *other == registry)
+            }))
+        }
+        // A tag's key: its registry and its identifier.
+        ("TagKey", "create") => match (first(), argument(arguments[1])) {
+            (Some(Object::RegistryKey(registry)), Some(Object::Identifier(id))) => {
+                Some(add(Object::Tag(registry, id)))
+            }
+            _ => None,
+        },
+        ("TagKey", "location") => match this? {
+            Object::Tag(_, id) => Some(add(Object::Identifier(id))),
+            _ => None,
+        },
+        ("TagKey", "registry") => match this? {
+            Object::Tag(registry, _) => Some(constant(Object::RegistryKey(registry), |known| {
+                matches!(known, Object::RegistryKey(other) if *other == registry)
+            })),
+            _ => None,
+        },
+        ("TagKey", "instanceof") => Some(matches!(this, Some(Object::Tag(..))).into()),
         ("BuiltInRegistries", "static.REGISTRY") => Some(constant(
             Object::BuiltInRegistry("minecraft:root"),
             |known| matches!(known, Object::BuiltInRegistry("minecraft:root")),

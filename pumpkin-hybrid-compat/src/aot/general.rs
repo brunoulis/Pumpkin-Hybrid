@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[path = "general_boxes.rs"]
 mod boxes;
 #[path = "general_collections.rs"]
-mod collections;
+pub(crate) mod collections;
 #[path = "general_exceptions.rs"]
 mod exceptions;
 #[path = "general_fold.rs"]
@@ -2938,10 +2938,20 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     // A server mixin's handler takes what the server has at its injection point: server
     // objects, or `null` for what Pumpkin has no counterpart of.
     let handler = hosted && plain.server_mixins.contains(&candidate.class);
+    // A static lambda body of a mod, which the server runs with the words the lambda captured
+    // (the module's objects and arrays) and hands back what it makes, as a config's default.
+    let lambda_body = is_static
+        && host::against_minecraft(&plain.host_classes)
+        && candidate.method.access_flags.contains(MethodAccessFlags::SYNTHETIC)
+        && plain
+            .lambdas
+            .values()
+            .any(|lambda| !lambda.instance && lambda.target == key(candidate));
     !added.contains(&key(candidate))
         && candidate.method.name != "<clinit>"
         && (is_static || hosted)
         && (handler
+            || lambda_body
             || host::exportable(
                 &candidate.method.descriptor.to_string(),
                 &plain.foreign.union(&plain.mixed).cloned().collect(),
@@ -6288,6 +6298,11 @@ const STREAM_MODELS: [&[u8]; 12] = [
     include_bytes!("jdk/library/IOUtils.class"),
 ];
 
+/// Fabric API's array-backed events, for a JAR that defines its own (`mixins::array_events`).
+const ARRAY_EVENT: &[u8] = include_bytes!("jdk/library/ArrayEvent.class");
+/// NeoForge's config enums, for a JAR that defines one (`mixins::config_enums`).
+const CONFIG_ENUMS: &[u8] = include_bytes!("jdk/library/ConfigEnums.class");
+
 /// Whether the JAR opens a file stream or extends a `java.io` stream, which the server's file
 /// objects do not serve: it then gets the frontend's streams.
 fn uses_streams(parsed: &[ClassFile<'_>]) -> bool {
@@ -6809,6 +6824,16 @@ fn compile_woven(
                     parsed.push(class);
                 }
             }
+        }
+        if mixins::array_events(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/ArrayEvent")
+        {
+            parsed.push(cafebabe::parse_class(ARRAY_EVENT)?);
+        }
+        if mixins::config_enums(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/ConfigEnums")
+        {
+            parsed.push(cafebabe::parse_class(CONFIG_ENUMS)?);
         }
         mixins::map_put_all(&mut parsed);
         mixins::collection_calls(&mut parsed);

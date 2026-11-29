@@ -3,8 +3,10 @@
 //! which loads the TOML file, corrects it as `ModConfigSpec.correct` does and writes it as
 //! NightConfig's `TomlWriter`, with Forge Config API Port's backups.
 
-use super::{Object, add, argument, constant};
-use pumpkin_hybrid_compat::aot::general_runtime::{read_array, read_string};
+use super::{MODULE, Object, add, argument, constant};
+use pumpkin_hybrid_compat::aot::general_runtime::{
+    array_list, list_push, read_array, read_list, read_string, string,
+};
 use std::{
     collections::HashMap,
     fs,
@@ -24,6 +26,17 @@ enum Kind {
     Int { default: i32, min: i32, max: i32 },
     Double { default: f64, min: f64, max: f64 },
     Bool { default: bool },
+    /// `defineEnum`: the default's index in the enum's constants (the mod's objects) and names.
+    Enum {
+        default: usize,
+        constants: &'static [i64],
+        names: &'static [String],
+    },
+    /// `defineListAllowEmpty` of strings: the default and the mod's element validator.
+    Strings {
+        default: &'static [String],
+        validator: i64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -229,6 +242,63 @@ pub(super) fn serve(
                 )
             })()
         }
+        // `ConfigEnums.define`: the enum's constants and names, which NeoForge lists in the
+        // comment; a value matches a name ignoring case (`EnumGetMethod.NAME_IGNORECASE`).
+        ("ModConfigSpec$Builder", "defineEnum")
+            if descriptor
+                == "(Ljava/lang/String;Ljava/lang/Enum;[Ljava/lang/Object;[Ljava/lang/String;)Lnet/neoforged/neoforge/common/ModConfigSpec$EnumValue;" =>
+        {
+            (|| {
+                let index = builder()?;
+                let name = read_string(arguments[0])?;
+                let constants = read_array(arguments[2])?;
+                let names = read_array(arguments[3])?
+                    .into_iter()
+                    .map(read_string)
+                    .collect::<Option<Vec<_>>>()?;
+                let default = constants.iter().position(|&c| c == arguments[1])?;
+                with(index, |spec| {
+                    spec.comment.push(format!(" Allowed Values: {}", names.join(", ")));
+                })?;
+                let kind = Kind::Enum {
+                    default,
+                    constants: Box::leak(constants.into_boxed_slice()),
+                    names: Box::leak(names.into_boxed_slice()),
+                };
+                define(index, &name, kind)
+            })()
+        }
+        // `defineListAllowEmpty(path, default, newElement, validator)` with the default made
+        // once, as NeoForge asks its supplier for each correction of the same list.
+        ("ModConfigSpec$Builder", "defineListAllowEmpty")
+            if descriptor.starts_with("(Ljava/util/List;Ljava/util/function/Supplier;") =>
+        {
+            (|| {
+                let index = builder()?;
+                let path = read_list(arguments[0])?
+                    .into_iter()
+                    .map(read_string)
+                    .collect::<Option<Vec<_>>>()?
+                    .join(".");
+                let made = module.run_lambda(arguments[1], &[])?.ok()?;
+                let (0, list) = made else {
+                    return None;
+                };
+                let default = read_list(list)?
+                    .into_iter()
+                    .map(read_string)
+                    .collect::<Option<Vec<_>>>()?;
+                let kind = Kind::Strings {
+                    default: Box::leak(default.into_boxed_slice()),
+                    validator: arguments[3],
+                };
+                define(index, &path, kind)
+            })()
+        }
+        // `build()`, which `configure` also ends with.
+        ("ModConfigSpec$Builder", "build") => builder().map(|index| add(Object::ConfigSpec(index))),
+        // `worldRestart()` only marks the next value for the client's config screen.
+        ("ModConfigSpec$Builder", "worldRestart") => builder().map(|index| add(Object::ConfigBuilder(index))),
         // `configure(f)`: `f` builds the mod's object on the builder, then the spec is built.
         ("ModConfigSpec$Builder", "configure") => (|| {
             let index = builder()?;
@@ -266,19 +336,24 @@ pub(super) fn serve(
                 |known| matches!(known, Object::ConfigType(other) if *other == kind),
             ))
         }
-        // Forge Config API Port loads a startup config as it is registered; the other types
-        // load later, which the host does not do yet.
+        // Forge Config API Port loads a startup or common config as it is registered; client
+        // and server configs load later, which the host does not do yet.
         // Forge Config API Port fires `Reloading` when a config file changes while the server
         // runs; Pumpkin watches no config file, so its listeners never run, as on a server
         // whose files nobody edits.
         ("ModConfigEventsHelper", "getReloadingEvent") => Some(add(Object::Inert)),
-        ("ConfigRegistry", "register") if arguments.len() == 4 => (|| {
-            let (Some(Object::ConfigType("STARTUP")), Some(Object::ConfigSpec(index))) =
+        // `register(modId, type, spec[, file])`. On Fabric a common config loads as it is
+        // registered too, there being no later loading stage; its file is `modId-common.toml`.
+        ("ConfigRegistry", "register") if matches!(arguments.len(), 3 | 4) => (|| {
+            let (Some(Object::ConfigType(kind @ ("STARTUP" | "COMMON"))), Some(Object::ConfigSpec(index))) =
                 (argument(arguments[1]), argument(arguments[2]))
             else {
                 return None;
             };
-            let file = read_string(arguments[3])?;
+            let file = match arguments.get(3) {
+                Some(&file) => read_string(file)?,
+                None => format!("{}-{}.toml", read_string(arguments[0])?, kind.to_lowercase()),
+            };
             let folder = std::env::current_dir().ok()?;
             let table = load(
                 index,
@@ -287,9 +362,10 @@ pub(super) fn serve(
                 &file,
             )?;
             with(index, |spec| spec.loaded = Some(table))?;
-            Some(add(Object::ModConfig))
+            Some(if arguments.len() == 3 { 0 } else { add(Object::ModConfig) })
         })(),
         ("ModConfigSpec$IntValue", "getAsInt" | "get")
+        | ("ModConfigSpec$EnumValue", "get")
         | ("ModConfigSpec$DoubleValue", "getAsDouble" | "get")
         | ("ModConfigSpec$BooleanValue", "getAsBoolean" | "get")
         | ("ModConfigSpec$ConfigValue", "get") => (|| {
@@ -313,6 +389,21 @@ pub(super) fn serve(
                 }
                 ("getAsDouble" | "get", Value::Float(d)) => Some(d.to_bits() as i64),
                 ("getAsBoolean" | "get", Value::Bool(b)) => Some(i64::from(b)),
+                ("get", value) => match option_kind(index, path)? {
+                    Kind::Enum { constants, names, .. } => {
+                        let Value::Str(text) = value else { return None };
+                        let at = names.iter().position(|n| n.eq_ignore_ascii_case(&text))?;
+                        Some(constants[at])
+                    }
+                    Kind::Strings { .. } => {
+                        let list = array_list()?;
+                        for element in strings(&value)? {
+                            list_push(list, string(&element))?;
+                        }
+                        Some(list)
+                    }
+                    _ => None,
+                },
                 _ => None,
             }
         })(),
@@ -326,6 +417,8 @@ fn default_text(kind: Kind) -> String {
         Kind::Int { default, .. } => default.to_string(),
         Kind::Double { default, .. } => java_double(default),
         Kind::Bool { default } => default.to_string(),
+        Kind::Enum { default, names, .. } => names[default].clone(),
+        Kind::Strings { default, .. } => array_text(default),
     }
 }
 
@@ -336,7 +429,7 @@ fn range_text(kind: Kind) -> String {
         Kind::Int { min, max, .. } if min == i32::MIN => format!("< {max}"),
         Kind::Int { min, max, .. } => format!("{min} ~ {max}"),
         Kind::Double { min, max, .. } => format!("{} ~ {}", java_double(min), java_double(max)),
-        Kind::Bool { .. } => String::new(),
+        Kind::Bool { .. } | Kind::Enum { .. } | Kind::Strings { .. } => String::new(),
     }
 }
 
@@ -537,6 +630,16 @@ fn test(kind: Kind, value: Option<&Value>) -> bool {
         }
         Kind::Double { min, max, .. } => number(value).is_some_and(|n| min <= n && n <= max),
         Kind::Bool { .. } => matches!(value, Some(Value::Bool(_))),
+        Kind::Enum { names, .. } => matches!(value, Some(Value::Str(text))
+            if names.iter().any(|n| n.eq_ignore_ascii_case(text))),
+        // Each element a string the mod's validator accepts.
+        Kind::Strings { validator, .. } => value.and_then(strings).is_some_and(|elements| {
+            elements.iter().all(|element| {
+                MODULE.get().is_some_and(|module| {
+                    matches!(module.run_lambda(validator, &[string(element)]), Some(Ok((0, accepted))) if accepted != 0)
+                })
+            })
+        }),
     }
 }
 
@@ -558,6 +661,52 @@ fn fix(kind: Kind, value: Option<Value>) -> Value {
             None => Value::Float(default),
         },
         Kind::Bool { default } => Value::Bool(default),
+        Kind::Enum { default, names, .. } => Value::Str(names[default].clone()),
+        Kind::Strings { default, .. } => Value::Raw(array_text(default)),
+    }
+}
+
+/// The option a value's getter reads, from its spec.
+fn option_kind(index: usize, path: &[String]) -> Option<Kind> {
+    with(index, |spec| {
+        let (key, levels) = path.split_last()?;
+        let mut level = &spec.root;
+        for part in levels {
+            level = match level.iter().find(|(k, _)| k == part)? {
+                (_, SpecNode::Level(children)) => children,
+                _ => return None,
+            };
+        }
+        match level.iter().find(|(k, _)| k == key)? {
+            (_, SpecNode::Value(option)) => Some(option.kind),
+            _ => None,
+        }
+    })?
+}
+
+/// NightConfig's array of strings on one line: `["a", "b"]`.
+fn array_text(elements: &[String]) -> String {
+    let quoted: Vec<String> = elements.iter().map(|e| basic(e)).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+/// The strings of an array kept as written, `None` when it holds anything else.
+fn strings(value: &Value) -> Option<Vec<String>> {
+    let Value::Raw(text) = value else { return None };
+    let mut rest = text.strip_prefix('[')?.trim_start();
+    let mut out = Vec::new();
+    loop {
+        if let Some(after) = rest.strip_prefix(']') {
+            return after.trim().is_empty().then_some(out);
+        }
+        let (element, after) = parse_string(rest)?;
+        out.push(element);
+        rest = after.trim_start();
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after.trim_start();
+        } else if !rest.starts_with(']') {
+            return None;
+        }
     }
 }
 

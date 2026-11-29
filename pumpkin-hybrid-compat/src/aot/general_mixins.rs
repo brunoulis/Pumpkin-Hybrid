@@ -926,6 +926,108 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
     }
 }
 
+/// Fabric API's `EventFactory.createArrayBacked`, and `Event.register`/`invoker`, in a mod's
+/// classes become the library's `ArrayEvent`, which keeps the listeners of an event the mod
+/// defines and passes Fabric API's own events (server objects) on. The event's class literal
+/// is not needed: an interface has none in the module. Whether any class made an event.
+pub(super) fn array_events(parsed: &mut [ClassFile<'_>]) -> bool {
+    const EVENT: &str = "pumpkin/library/ArrayEvent";
+    let mut made = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for at in 0..bytecode.opcodes.len() {
+                    let replacement = match &bytecode.opcodes[at].1 {
+                        Opcode::Invokestatic(call)
+                            if call.class_name == "net/fabricmc/fabric/api/event/EventFactory"
+                                && call.name_and_type.name == "createArrayBacked" =>
+                        {
+                            let descriptor = match call.name_and_type.descriptor.as_ref() {
+                                "(Ljava/lang/Class;Ljava/util/function/Function;)Lnet/fabricmc/fabric/api/event/Event;" => {
+                                    "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;"
+                                }
+                                "(Ljava/lang/Class;Ljava/lang/Object;Ljava/util/function/Function;)Lnet/fabricmc/fabric/api/event/Event;" => {
+                                    "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;"
+                                }
+                                _ => continue,
+                            };
+                            // The class literal javac loads first, a few instructions back.
+                            if let Some(literal) = bytecode.opcodes[at.saturating_sub(4)..at]
+                                .iter_mut()
+                                .find(|(_, op)| matches!(op, Opcode::Ldc(Loadable::ClassInfo(_)) | Opcode::LdcW(Loadable::ClassInfo(_))))
+                            {
+                                literal.1 = Opcode::AconstNull;
+                            }
+                            made = true;
+                            member_ref(EVENT, "create", descriptor)
+                        }
+                        Opcode::Invokevirtual(call)
+                            if call.class_name == "net/fabricmc/fabric/api/event/Event" =>
+                        {
+                            match (call.name_and_type.name.as_ref(), call.name_and_type.descriptor.as_ref()) {
+                                ("register", "(Ljava/lang/Object;)V") => {
+                                    member_ref(EVENT, "register", "(Ljava/lang/Object;Ljava/lang/Object;)V")
+                                }
+                                ("invoker", "()Ljava/lang/Object;") => {
+                                    member_ref(EVENT, "invoker", "(Ljava/lang/Object;)Ljava/lang/Object;")
+                                }
+                                _ => continue,
+                            }
+                        }
+                        _ => continue,
+                    };
+                    bytecode.opcodes[at].1 = Opcode::Invokestatic(replacement);
+                }
+            }
+        }
+    }
+    made
+}
+
+/// NeoForge's `Builder.defineEnum(path, default)` in a mod's classes becomes the library's
+/// `ConfigEnums.define`, which gives the server's builder the enum's constants and names.
+/// Whether any class defines one.
+pub(super) fn config_enums(parsed: &mut [ClassFile<'_>]) -> bool {
+    const BUILDER: &str = "net/neoforged/neoforge/common/ModConfigSpec$Builder";
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let Opcode::Invokevirtual(call) = &*opcode else {
+                        continue;
+                    };
+                    if call.class_name == BUILDER
+                        && call.name_and_type.name == "defineEnum"
+                        && call.name_and_type.descriptor
+                            == "(Ljava/lang/String;Ljava/lang/Enum;)Lnet/neoforged/neoforge/common/ModConfigSpec$EnumValue;"
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/ConfigEnums",
+                            "define",
+                            "(Lnet/neoforged/neoforge/common/ModConfigSpec$Builder;Ljava/lang/String;Ljava/lang/Enum;)Lnet/neoforged/neoforge/common/ModConfigSpec$EnumValue;",
+                        ));
+                        used = true;
+                    }
+                }
+            }
+        }
+    }
+    used
+}
+
 /// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`: within one
 /// call nothing collects weak values and no other thread touches the map.
 /// shortcut: their null keys and values do not throw and iteration follows `HashMap`'s order;

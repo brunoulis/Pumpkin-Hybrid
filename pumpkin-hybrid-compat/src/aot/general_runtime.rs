@@ -41,6 +41,8 @@ struct Runtime {
     /// `java.util.ArrayList`'s and `java.lang.Double`'s class ids, 0 when the module has none.
     list_id: i64,
     double_id: i64,
+    /// The immutable lists' class ids (`List.of`, `Arrays.asList`), laid out as `ArrayList`.
+    other_list_ids: [i64; 4],
     /// The module's count of `<clinit>`s running, or null for a module without one.
     initializing: usize,
 }
@@ -150,6 +152,7 @@ impl GeneralModule {
                     integer_cache,
                     list_id,
                     double_id,
+                    other_list_ids: super::general::collections::OTHER_LISTS.map(class_id),
                     // SAFETY: the module exports the counter's eight bytes under this name.
                     initializing: unsafe {
                         library
@@ -408,13 +411,20 @@ pub fn array_list() -> Option<i64> {
     Some(list)
 }
 
-/// The elements of one of the module's `ArrayList`s, `None` for anything else.
+/// The elements of one of the module's `ArrayList`s or immutable lists, `None` for anything
+/// else.
 pub fn read_list(word: i64) -> Option<Vec<i64>> {
     let runtime = RUNTIME.get()?;
     // SAFETY: the module passes object pointers, whose first word is the class id; a list has
     // its array and size next, and the array its length first and the elements at 8.
     unsafe {
-        if word == 0 || runtime.list_id == 0 || *(word as *const i64) != runtime.list_id {
+        if word == 0 {
+            return None;
+        }
+        let class = *(word as *const i64);
+        if class == 0
+            || (class != runtime.list_id && !runtime.other_list_ids.contains(&class))
+        {
             return None;
         }
         let (elements, size) = (*((word + 8) as *const i64), *((word + 16) as *const i64));
@@ -428,6 +438,10 @@ pub fn read_list(word: i64) -> Option<Vec<i64>> {
 /// Appends `element` to one of the module's `ArrayList`s, as its `add`: a new array with room
 /// for it in the call's arena, and one more modification.
 pub fn list_push(word: i64, element: i64) -> Option<()> {
+    // SAFETY: `read_list` below checks the object; only an `ArrayList` grows.
+    if word == 0 || unsafe { *(word as *const i64) } != RUNTIME.get()?.list_id {
+        return None;
+    }
     let mut elements = read_list(word)?;
     elements.push(element);
     let array = arena_allocate(8 + 8 * elements.len() as i64)?;

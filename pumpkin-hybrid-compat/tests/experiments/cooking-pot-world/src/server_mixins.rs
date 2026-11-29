@@ -29,7 +29,13 @@ use pumpkin_core::{
         },
     },
     entity::player::Player,
-    plugin::api::{Context, Plugin, PluginFuture},
+    plugin::{
+        BoxFuture, EventHandler,
+        api::{
+            Context, EventPriority, Plugin, PluginFuture,
+            events::{player::player_join::PlayerJoinEvent, server::server_tick_start::ServerTickStartEvent},
+        },
+    },
     server::{SAVE_HOOKS, SaveHooks, Server},
     world::World,
 };
@@ -109,6 +115,14 @@ pub(super) enum Lifecycle {
     /// `ServerChunkEvents.CHUNK_LOAD(level, chunk, generated)` and `CHUNK_UNLOAD(level, chunk)`.
     ChunkLoad,
     ChunkUnload,
+    /// `ServerPlayerEvents.JOIN(player)` and `ServerTickEvents.START_LEVEL_TICK(level)`.
+    PlayerJoin,
+    LevelTickStart,
+    /// `AttackBlockCallback`, `AttackEntityCallback` and `UseBlockCallback`: the engine gives no
+    /// face or hit result to fire them with, so their listeners are kept and not run.
+    AttackBlock,
+    AttackEntity,
+    UseBlock,
 }
 
 /// The listeners of each lifecycle event, in registration order: the module's lambda objects,
@@ -295,6 +309,8 @@ enum Object {
     RegistryKey(&'static str),
     Holder(&'static str),
     ResourceKey(String),
+    /// A `TagKey`: its registry and identifier.
+    Tag(&'static str, String),
     ItemProperties(usize),
     ModItem(usize),
     Inert,
@@ -390,6 +406,19 @@ thread_local! {
 fn add(object: Object) -> i64 {
     // In the permanent arena a static may keep the object, as a config's `File`: it lasts.
     if pumpkin_hybrid_compat::aot::general_runtime::in_permanent() && lasting(&object) {
+        // A level or the server is one object, as Java's: identity-stable, so a mod's map
+        // keyed by the level finds it again, and events run each tick add nothing.
+        match &object {
+            Object::World(world) => {
+                let world = world.clone();
+                return constant(object, |known| matches!(known, Object::World(other) if Arc::ptr_eq(other, &world)));
+            }
+            Object::Server(server) => {
+                let server = server.clone();
+                return constant(object, |known| matches!(known, Object::Server(other) if Arc::ptr_eq(other, &server)));
+            }
+            _ => {}
+        }
         let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
         constants.push(Constant(object));
         return wrap(CONSTANT + constants.len() as u64 - 1);
@@ -428,6 +457,7 @@ fn lasting(object: &Object) -> bool {
             | Object::RegistryKey(_)
             | Object::Holder(_)
             | Object::ResourceKey(_)
+            | Object::Tag(..)
             | Object::ItemProperties(_)
             | Object::ModItem(_)
             | Object::Inert
@@ -1053,6 +1083,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             matches!(this, Some(Object::World(_))).into()
         }
         ("MinecraftServer", "instanceof") => matches!(this, Some(Object::Server(_))).into(),
+        // Fabric API's events the server serves, and those it ignores.
+        ("Event", "instanceof") => matches!(
+            this,
+            Some(Object::LifecycleEvent(_) | Object::CommandEvent | Object::Inert)
+        )
+        .into(),
         ("BlockState", "instanceof") => matches!(this, Some(Object::State(_))).into(),
         ("IServerLevel", "alternate_current$getWireHandler")
         | ("ServerLevelMixin", "get.wireHandler") => level_field(&world(this)?)?,
@@ -1835,7 +1871,16 @@ pub(super) fn command_loader() -> Result<Option<PilotLoader>> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    if COMMANDS_INIT.get().is_none() && callbacks.is_empty() && !collective::installed() {
+    let listens = LIFECYCLE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(event, _)| matches!(event, Lifecycle::PlayerJoin | Lifecycle::LevelTickStart));
+    if COMMANDS_INIT.get().is_none()
+        && callbacks.is_empty()
+        && !collective::installed()
+        && !listens
+    {
         return Ok(None);
     }
     let (id, version) = pumpkin_hybrid_compat::aot::fabric_identity(jar)?;
@@ -1859,6 +1904,8 @@ impl Plugin for CodeCommands {
     fn on_load(&self, context: Arc<Context>) -> PluginFuture<'_, std::result::Result<(), String>> {
         Box::pin(async move {
             let module = MODULE.get().ok_or("sin módulo de mixins del servidor")?;
+            context.register_event::<PlayerJoinEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
+            context.register_event::<ServerTickStartEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
             // `Commands`' constructor, where a mixin registers on its dispatcher and Fabric API
             // calls the `CommandRegistrationCallback`s with the dispatcher, the registries and
             // the selection.
@@ -1918,6 +1965,36 @@ impl Plugin for CodeCommands {
             }
             context.reload_commands_for_everyone();
             Ok(())
+        })
+    }
+}
+
+/// Fires Fabric's player and level tick events from Pumpkin's.
+struct CodeEvents;
+
+impl EventHandler<PlayerJoinEvent> for CodeEvents {
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerJoinEvent,
+    ) -> BoxFuture<'a, ()> {
+        let player = event.player.clone();
+        Box::pin(async move {
+            fire(Lifecycle::PlayerJoin, &|| vec![add(Object::Player(player.clone()))]);
+        })
+    }
+}
+
+impl EventHandler<ServerTickStartEvent> for CodeEvents {
+    fn handle_blocking<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        _event: &'a mut ServerTickStartEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            for world in server.worlds.load().iter() {
+                fire(Lifecycle::LevelTickStart, &|| vec![add(Object::World(world.clone()))]);
+            }
         })
     }
 }
@@ -2144,8 +2221,12 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             Object::Identifier(id) => string(&id),
             _ => return None,
         },
-        ("CommonLifecycleEvents" | "ServerLifecycleEvents" | "ServerLevelEvents" | "ServerChunkEvents", _)
-            if name.starts_with("static.") =>
+        (
+            "CommonLifecycleEvents" | "ServerLifecycleEvents" | "ServerLevelEvents"
+            | "ServerChunkEvents" | "ServerPlayerEvents" | "ServerTickEvents"
+            | "AttackBlockCallback" | "AttackEntityCallback" | "UseBlockCallback",
+            _,
+        ) if name.starts_with("static.") =>
         {
             let event = match (class, name) {
                 ("CommonLifecycleEvents", "static.TAGS_LOADED") => Lifecycle::TagsLoaded,
@@ -2157,6 +2238,11 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
                 ("ServerLevelEvents", "static.UNLOAD") => Lifecycle::LevelUnload,
                 ("ServerChunkEvents", "static.CHUNK_LOAD") => Lifecycle::ChunkLoad,
                 ("ServerChunkEvents", "static.CHUNK_UNLOAD") => Lifecycle::ChunkUnload,
+                ("ServerPlayerEvents", "static.JOIN") => Lifecycle::PlayerJoin,
+                ("ServerTickEvents", "static.START_LEVEL_TICK") => Lifecycle::LevelTickStart,
+                ("AttackBlockCallback", "static.EVENT") => Lifecycle::AttackBlock,
+                ("AttackEntityCallback", "static.EVENT") => Lifecycle::AttackEntity,
+                ("UseBlockCallback", "static.EVENT") => Lifecycle::UseBlock,
                 _ => return None,
             };
             constant(Object::LifecycleEvent(event), |known| {
