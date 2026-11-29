@@ -6065,7 +6065,7 @@ const LIBRARY_MODELS: [&[u8]; 25] = [
 ];
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 22] = [
+const MINECRAFT_MODELS: [&[u8]; 23] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6073,6 +6073,7 @@ const MINECRAFT_MODELS: [&[u8]; 22] = [
     include_bytes!("jdk/library/Logger.class"),
     include_bytes!("jdk/library/LogUtils.class"),
     include_bytes!("jdk/library/LogUtils$Dropped.class"),
+    include_bytes!("jdk/library/LoggerFactory.class"),
     include_bytes!("jdk/library/StringUtils.class"),
     include_bytes!("jdk/library/NumberUtils.class"),
     include_bytes!("jdk/library/SetsOf.class"),

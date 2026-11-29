@@ -72,6 +72,7 @@ pub(super) enum LibraryCall {
     BitCountLong,
     LeadingZerosInt,
     LeadingZerosLong,
+    HighestOneBitInt,
     TrailingZerosInt,
     TrailingZerosLong,
     HashLong,
@@ -183,6 +184,7 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         ("java/lang/Integer", "bitCount", "(I)I") => C::BitCountInt,
         ("java/lang/Long", "bitCount", "(J)I") => C::BitCountLong,
         ("java/lang/Integer", "numberOfLeadingZeros", "(I)I") => C::LeadingZerosInt,
+        ("java/lang/Integer", "highestOneBit", "(I)I") => C::HighestOneBitInt,
         ("java/lang/Long", "numberOfLeadingZeros", "(J)I") => C::LeadingZerosLong,
         ("java/lang/Integer", "numberOfTrailingZeros", "(I)I") => C::TrailingZerosInt,
         ("java/lang/Long", "numberOfTrailingZeros", "(J)I") => C::TrailingZerosLong,
@@ -244,6 +246,7 @@ impl LibraryCall {
             C::SignumInt
             | C::BitCountInt
             | C::LeadingZerosInt
+            | C::HighestOneBitInt
             | C::TrailingZerosInt
             | C::MixInt
             | C::IsWhitespace
@@ -505,6 +508,13 @@ impl Emitter<'_> {
             }
             C::BitCountInt => b.ins().popcnt(x),
             C::LeadingZerosInt => b.ins().clz(x),
+            // `i & (MIN_VALUE >>> numberOfLeadingZeros(i))`; both shifts take the count mod 32.
+            C::HighestOneBitInt => {
+                let zeros = b.ins().clz(x);
+                let top = b.ins().iconst(types::I32, i64::from(i32::MIN));
+                let bit = b.ins().ushr(top, zeros);
+                b.ins().band(x, bit)
+            }
             C::TrailingZerosInt => b.ins().ctz(x),
             C::BitCountLong | C::LeadingZerosLong | C::TrailingZerosLong => {
                 let value = match call {
