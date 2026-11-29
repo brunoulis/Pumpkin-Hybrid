@@ -1080,7 +1080,17 @@ enum {
     STATUS_NUMBER_FORMAT = 17
 };
 
-static void set_status(int64_t status, int code) { *(int32_t *)(intptr_t)status = code; }
+/* The module's last refusal site (see `REFUSAL_SITE`): the runtime's own refusals store the
+ * negated line of this file, so a traced run can name them too. Module data is unaligned. */
+extern int64_t pumpkin_aot_refusal_site;
+static void set_status_at(int64_t status, int code, int line) {
+    if (code == STATUS_UNSUPPORTED) {
+        int64_t site = -line;
+        memcpy(&pumpkin_aot_refusal_site, &site, sizeof site);
+    }
+    *(int32_t *)(intptr_t)status = code;
+}
+#define set_status(status, code) set_status_at((status), (code), __LINE__)
 static int32_t length_of(int64_t s) { return *(int32_t *)(intptr_t)ptr(s)[1]; }
 static const uint16_t *units_of(int64_t s) { return (const uint16_t *)(intptr_t)(ptr(s)[1] + 8); }
 
