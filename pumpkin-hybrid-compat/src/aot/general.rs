@@ -6043,7 +6043,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 25] = [
+const LIBRARY_MODELS: [&[u8]; 32] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6069,10 +6069,17 @@ const LIBRARY_MODELS: [&[u8]; 25] = [
     include_bytes!("jdk/library/SetsOf.class"),
     include_bytes!("jdk/library/MapsOf.class"),
     include_bytes!("jdk/library/Lock.class"),
+    include_bytes!("jdk/library/SystemProperties.class"),
+    include_bytes!("jdk/library/DecimalFormat.class"),
+    include_bytes!("jdk/library/DecimalFormatSymbols.class"),
+    include_bytes!("jdk/library/CharMatcher.class"),
+    include_bytes!("jdk/library/CharMatcher$Or.class"),
+    include_bytes!("jdk/library/CharMatcher$AnyOf.class"),
+    include_bytes!("jdk/library/CharMatcher$LetterOrDigit.class"),
 ];
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 23] = [
+const MINECRAFT_MODELS: [&[u8]; 29] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6096,6 +6103,12 @@ const MINECRAFT_MODELS: [&[u8]; 23] = [
     include_bytes!("jdk/library/ThreadLocal.class"),
     include_bytes!("jdk/library/ThreadLocal$Supplied.class"),
     include_bytes!("jdk/library/AtomicInteger.class"),
+    include_bytes!("jdk/library/DecimalFormat.class"),
+    include_bytes!("jdk/library/DecimalFormatSymbols.class"),
+    include_bytes!("jdk/library/CharMatcher.class"),
+    include_bytes!("jdk/library/CharMatcher$Or.class"),
+    include_bytes!("jdk/library/CharMatcher$AnyOf.class"),
+    include_bytes!("jdk/library/CharMatcher$LetterOrDigit.class"),
 ];
 /// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
 const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [

@@ -84,6 +84,8 @@ pub(super) enum LibraryCall {
     /// `Character.isWhitespace(int)` and `Character.isSpaceChar(int)`.
     IsWhitespace,
     IsSpaceChar,
+    /// `Character.isLetterOrDigit`, over the runtime's table of the JDK's ranges.
+    IsLetterOrDigit,
     /// `Math.clamp(double, double, double)` and its `float` form.
     ClampDouble,
     ClampFloat,
@@ -198,6 +200,7 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         ("it/unimi/dsi/fastutil/HashCommon", "mix", "(J)J") => C::MixLong,
         ("java/lang/Character", "isWhitespace", "(I)Z") => C::IsWhitespace,
         ("java/lang/Character", "isSpaceChar", "(I)Z") => C::IsSpaceChar,
+        ("java/lang/Character", "isLetterOrDigit", "(C)Z" | "(I)Z") => C::IsLetterOrDigit,
         (_, "clamp", "(DDD)D") if math => C::ClampDouble,
         (_, "clamp", "(FFF)F") if math => C::ClampFloat,
         _ => return None,
@@ -250,7 +253,8 @@ impl LibraryCall {
             | C::TrailingZerosInt
             | C::MixInt
             | C::IsWhitespace
-            | C::IsSpaceChar => (&[Int], Int),
+            | C::IsSpaceChar
+            | C::IsLetterOrDigit => (&[Int], Int),
             C::MixLong => (&[Long], Long),
             C::ClampDouble => (&[Double, Double, Double], Double),
             C::ClampFloat => (&[Float, Float, Float], Float),
@@ -562,6 +566,23 @@ impl Emitter<'_> {
                     IDEOGRAPHIC_SPACE,
                 ],
             ),
+            C::IsLetterOrDigit => {
+                let mut signature = self.module.make_signature();
+                signature
+                    .params
+                    .push(cranelift_codegen::ir::AbiParam::new(types::I32));
+                signature
+                    .returns
+                    .push(cranelift_codegen::ir::AbiParam::new(types::I32));
+                let routine = self.module.declare_function(
+                    "pumpkin_is_letter_or_digit",
+                    Linkage::Import,
+                    &signature,
+                )?;
+                let routine = self.module.declare_func_in_func(routine, b.func);
+                let call = b.ins().call(routine, &[x]);
+                b.inst_results(call)[0]
+            }
             C::IsSpaceChar => {
                 let mut ranges = SPACE_SEPARATORS.to_vec();
                 ranges.push(IDEOGRAPHIC_SPACE);

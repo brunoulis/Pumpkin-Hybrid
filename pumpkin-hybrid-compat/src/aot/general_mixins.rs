@@ -759,13 +759,14 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
                     let Opcode::Invokestatic(call) = &*opcode else {
                         continue;
                     };
-                    let name = call.name_and_type.name.to_string();
-                    let target = match (&*call.class_name, name.as_str()) {
+                    let mut name = call.name_and_type.name.to_string();
+                    if !minecraft && &*call.class_name == "java/lang/System" && name == "getProperty" {
+                        name = "platformProperty".to_owned();
+                    }
+                    let target = match (&*call.class_name, call.name_and_type.name.as_ref()) {
                         ("java/util/Set", "of") => "pumpkin/library/SetsOf",
                         ("java/util/Map", "of") => "pumpkin/library/MapsOf",
-                        ("java/lang/System", "getProperty") if minecraft => {
-                            "pumpkin/library/SystemProperties"
-                        }
+                        ("java/lang/System", "getProperty") => "pumpkin/library/SystemProperties",
                         (
                             "com/google/common/collect/Interners",
                             "newWeakInterner" | "newStrongInterner",
