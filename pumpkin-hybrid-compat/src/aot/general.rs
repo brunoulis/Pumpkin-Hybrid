@@ -4327,6 +4327,9 @@ impl Emitter<'_> {
                 {
                     let (key, op) = host::host_key(opcode, plain).expect("clave del servidor");
                     let slot = plain.host_slots[&key];
+                    if std::env::var("PUMPKIN_AOT_TRACE").is_ok_and(|value| value == "dispatch") {
+                        eprintln!("HOSTCALL {}.{}{} -> {}.{}{}", candidate.class, candidate.method.name, candidate.method.descriptor, key.0, key.1, key.2);
+                    }
                     let (arguments, returned) =
                         host::wires(&key.2, &plain.wire_types()).ok_or("tipos del servidor")?;
                     match op {

@@ -685,7 +685,12 @@ pub(super) fn hosted_classes(
         parsed
             .iter()
             .filter(|class| {
-                class.super_class.as_deref() == Some("java/lang/Object")
+                // An interface that extends `ModInitializer`, as a library's mod base, is the
+                // JAR's: its implementations are what the loader makes.
+                !class
+                    .access_flags
+                    .contains(cafebabe::ClassAccessFlags::INTERFACE)
+                    && class.super_class.as_deref() == Some("java/lang/Object")
                     && class.interfaces.iter().any(|interface| {
                         matches!(
                             &**interface,
