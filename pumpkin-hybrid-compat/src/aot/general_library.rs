@@ -659,9 +659,20 @@ pub(super) struct RandomCall {
     pub(super) result: Kind,
 }
 
-pub(super) fn random_call(member: &MemberRef<'_>) -> Option<RandomCall> {
+pub(super) fn random_call(member: &MemberRef<'_>, plain: &super::Plain) -> Option<RandomCall> {
     use Kind::{Double, Float, Int, Long, Void};
-    if member.class_name != RANDOM {
+    // A subclass's call reaches `Random`'s method when the subclass does not override it.
+    let class = member.class_name.as_ref();
+    let inherited = class != RANDOM
+        && plain.chain(class).any(|owner| owner == RANDOM)
+        && plain
+            .resolve(
+                class,
+                &member.name_and_type.name,
+                &member.name_and_type.descriptor,
+            )
+            .is_none();
+    if class != RANDOM && !inherited {
         return None;
     }
     let (op, parameters, result): (i64, &'static [Kind], Kind) = match (

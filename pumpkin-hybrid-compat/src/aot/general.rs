@@ -880,10 +880,12 @@ fn plain_classes(
         let current = names.clone();
         names.retain(|name| {
             let class = by_name[name];
+            // `Random`'s subclasses keep its generator in its modelled layout.
             let parent = class.super_class.as_deref().is_some_and(|parent| {
                 parent == "java/lang/Object"
                     || current.contains(parent)
                     || exceptions::is_throwable(parent)
+                    || parent == library::RANDOM
             });
             parent
                 && class
@@ -933,7 +935,11 @@ fn plain_classes(
         if let Some(parent) = class
             .super_class
             .as_deref()
-            .filter(|parent| names.contains(*parent) || exceptions::is_throwable(parent))
+            .filter(|parent| {
+                names.contains(*parent)
+                    || exceptions::is_throwable(parent)
+                    || *parent == library::RANDOM
+            })
         {
             plain.supers.insert(name.clone(), parent.to_owned());
         }
@@ -1304,6 +1310,7 @@ fn plain_classes(
     );
     // Layouts, superclasses first: inherited fields keep their offsets after the header.
     let mut done: BTreeSet<String> = BTreeSet::new();
+    done.insert(library::RANDOM.to_owned());
     // The JDK exceptions: `detailMessage` and `cause` before a subclass's own fields.
     for &(name, parent) in exceptions::THROWABLES {
         plain
@@ -2144,9 +2151,9 @@ fn step(
             });
         }
         Opcode::Invokevirtual(member) | Opcode::Invokespecial(member)
-            if library::random_call(member).is_some() =>
+            if library::random_call(member, context.plain).is_some() =>
         {
-            let call = library::random_call(member).expect("llamada");
+            let call = library::random_call(member, context.plain).expect("llamada");
             for &kind in call.parameters.iter().rev() {
                 pop(stack, kind)?;
             }
@@ -5255,9 +5262,9 @@ impl Emitter<'_> {
                     self.class_call(&mut b, call, &mut stack, status, candidate.result)?;
                 }
                 Opcode::Invokevirtual(member) | Opcode::Invokespecial(member)
-                    if library::random_call(member).is_some() =>
+                    if library::random_call(member, plain).is_some() =>
                 {
-                    let call = library::random_call(member).expect("llamada");
+                    let call = library::random_call(member, plain).expect("llamada");
                     self.random_call(&mut b, call, &mut stack, status, candidate.result)?;
                 }
                 Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
