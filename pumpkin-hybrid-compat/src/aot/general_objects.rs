@@ -279,6 +279,17 @@ impl Emitter<'_> {
         .map(|map| case(&mut b, plain.ids[map]))
         .collect();
         let node_block = case(&mut b, plain.ids[super::maps::NODE]);
+        // A server object's text is the server's.
+        let foreign_text = plain
+            .host_slots
+            .get(&(
+                "java/lang/Object".to_owned(),
+                "toString".to_owned(),
+                "()Ljava/lang/String;".to_owned(),
+            ))
+            .copied()
+            .zip(plain.ids.get(super::host::FOREIGN).copied())
+            .map(|(slot, id)| (slot, case(&mut b, id)));
         let throwable_blocks: Vec<_> = throwables
             .iter()
             .map(|(class_id, name, own_message)| (case(&mut b, *class_id), name, *own_message))
@@ -287,8 +298,16 @@ impl Emitter<'_> {
         for list in super::collections::OTHER_LISTS {
             switch.set_entry(plain.ids[list] as u128, list_block);
         }
+        // Before the switch, in a block every case follows.
+        let site = self.barrier_site(&mut b, -200101)?;
         switch.emit(&mut b, class, fallback);
+        // The text of an object no case prints: the site names its class, as -(1000000 + id).
         let unsupported = |b: &mut FunctionBuilder<'_>| {
+            if let Some((address, _)) = site {
+                let code = b.ins().iadd_imm_s(class, 1_000_000);
+                let code = b.ins().ineg(code);
+                b.ins().store(MemFlagsData::new(), code, address, 0);
+            }
             let code = b.ins().iconst(types::I32, UNSUPPORTED);
             b.ins().store(MemFlagsData::new(), code, status, 0);
             let zero = b.ins().iconst(types::I64, 0);
@@ -296,6 +315,11 @@ impl Emitter<'_> {
         };
         b.switch_to_block(string_block);
         b.ins().return_(&[this]);
+        if let Some((slot, block)) = foreign_text {
+            b.switch_to_block(block);
+            let text = self.host_word(&mut b, slot, this, &[], &[], status, arena)?;
+            b.ins().return_(&[text]);
+        }
         b.switch_to_block(builder_block);
         let mut stack = vec![this];
         self.builder_call(
@@ -503,8 +527,14 @@ impl Emitter<'_> {
                 (block, target)
             })
             .collect();
+        // Before the switch, in a block every case follows.
+        let site = self.barrier_site(&mut b, -200102)?;
         switch.emit(&mut b, class, fallback);
         let unsupported = |b: &mut FunctionBuilder<'_>| {
+            if let Some((address, code)) = site {
+                let code = b.ins().iconst(types::I64, code);
+                b.ins().store(MemFlagsData::new(), code, address, 0);
+            }
             let code = b.ins().iconst(types::I32, UNSUPPORTED);
             b.ins().store(MemFlagsData::new(), code, status, 0);
             let zero = b.ins().iconst(types::I64, 0);
@@ -614,6 +644,7 @@ impl Emitter<'_> {
         b.ins().brif(deep, refuse, &[], descend, &[]);
         b.switch_to_block(refuse);
         let code = b.ins().iconst(types::I32, UNSUPPORTED);
+        self.mark_unsupported(b, -200010)?;
         b.ins().store(MemFlagsData::new(), code, text.status, 0);
         let zero = b.ins().iconst(types::I64, 0);
         b.ins().return_(&[zero]);
@@ -1102,6 +1133,7 @@ impl Emitter<'_> {
             b.ins().brif(bad, refuse, &[], known, &[]);
             b.switch_to_block(refuse);
             let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            self.mark_unsupported(&mut b, -200012)?;
             b.ins().store(MemFlagsData::new(), code, status, 0);
             let zero = b.ins().iconst(types::I64, 0);
             b.ins().return_(&[zero]);
@@ -1168,6 +1200,7 @@ impl Emitter<'_> {
             }
             b.switch_to_block(fallback);
             let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            self.mark_unsupported(&mut b, -200013)?;
             b.ins().store(MemFlagsData::new(), code, status, 0);
             let zero = b.ins().iconst(types::I64, 0);
             b.ins().return_(&[zero]);
@@ -1310,6 +1343,7 @@ impl Emitter<'_> {
         }
         b.switch_to_block(fallback);
         let code = b.ins().iconst(types::I32, UNSUPPORTED);
+        self.mark_unsupported(&mut b, -200014)?;
         b.ins().store(MemFlagsData::new(), code, status, 0);
         if result == Kind::Void {
             b.ins().return_(&[]);

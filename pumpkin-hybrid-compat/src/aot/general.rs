@@ -3577,6 +3577,7 @@ fn write_barrier(
     status: Value,
     result: Kind,
     object: Value,
+    site: Option<(Value, i64)>,
 ) {
     let end = builder
         .ins()
@@ -3593,6 +3594,10 @@ fn write_barrier(
     let fine = builder.create_block();
     builder.ins().brif(inside, fine, &[], refuse, &[]);
     builder.switch_to_block(refuse);
+    if let Some((address, code)) = site {
+        let code = builder.ins().iconst(types::I64, code);
+        builder.ins().store(MemFlagsData::new(), code, address, 0);
+    }
     throw(builder, status, result, exceptions::UNSUPPORTED);
     builder.switch_to_block(fine);
 }
@@ -3607,6 +3612,7 @@ fn static_store_barrier(
     status: Value,
     result: Kind,
     value: Value,
+    site: Option<(Value, i64)>,
 ) {
     let end = builder
         .ins()
@@ -3624,6 +3630,10 @@ fn static_store_barrier(
     let next = builder.create_block();
     builder.ins().brif(fine, next, &[], refuse_block, &[]);
     builder.switch_to_block(refuse_block);
+    if let Some((address, code)) = site {
+        let code = builder.ins().iconst(types::I64, code);
+        builder.ins().store(MemFlagsData::new(), code, address, 0);
+    }
     throw(builder, status, result, exceptions::UNSUPPORTED);
     builder.switch_to_block(next);
 }
@@ -4094,6 +4104,7 @@ impl Emitter<'_> {
         b.ins().brif(too_deep, refuse, &[], run, &[]);
         b.switch_to_block(refuse);
         let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+        self.mark_unsupported(&mut b, -200002)?;
         b.ins().store(MemFlagsData::new(), code, status, 0);
         if result == Kind::Void {
             b.ins().return_(&[]);
@@ -4720,6 +4731,7 @@ impl Emitter<'_> {
                         }
                         if kind == Kind::Ref {
                             let permanent = self.permanent_arena(&mut b)?;
+                            let site = self.barrier_site(&mut b, -100_001)?;
                             static_store_barrier(
                                 &mut b,
                                 arena,
@@ -4727,6 +4739,7 @@ impl Emitter<'_> {
                                 status,
                                 candidate.result,
                                 value,
+                                site,
                             );
                         }
                         b.ins().store(MemFlagsData::new(), value, address, 0);
@@ -5067,7 +5080,8 @@ impl Emitter<'_> {
                     null_check(&mut b, status, candidate.result, array);
                     if matches!(element, Element::Ref) {
                         let permanent = self.permanent_arena(&mut b)?;
-                        write_barrier(&mut b, arena, permanent, status, candidate.result, array);
+                        let site = self.barrier_site(&mut b, -100_002)?;
+                        write_barrier(&mut b, arena, permanent, status, candidate.result, array, site);
                     }
                     let address =
                         element_address(&mut b, status, candidate.result, array, index, element);
@@ -5133,7 +5147,8 @@ impl Emitter<'_> {
                     null_check(&mut b, status, candidate.result, object);
                     if kind == Kind::Ref {
                         let permanent = self.permanent_arena(&mut b)?;
-                        write_barrier(&mut b, arena, permanent, status, candidate.result, object);
+                        let site = self.barrier_site(&mut b, -100_003)?;
+                        write_barrier(&mut b, arena, permanent, status, candidate.result, object, site);
                     }
                     if kind == Kind::Int {
                         value = match narrow {
@@ -5666,6 +5681,7 @@ impl Emitter<'_> {
         b.switch_to_block(entry);
         let status = b.block_params(entry)[0];
         let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+        self.mark_unsupported(&mut b, -200006)?;
         b.ins().store(MemFlagsData::new(), code, status, 0);
         b.ins().return_(&[]);
         b.seal_all_blocks();
@@ -5685,8 +5701,33 @@ impl Emitter<'_> {
         object: Value,
     ) -> Result<()> {
         let permanent = self.permanent_arena(b)?;
-        write_barrier(b, arena, permanent, status, result, object);
+        let site = self.barrier_site(b, -100_004)?;
+        write_barrier(b, arena, permanent, status, result, object, site);
         Ok(())
+    }
+
+    /// With `PUMPKIN_AOT_TRACE`, stores an emitted refusal's code (-2000nn, numbered in the
+    /// source order of the frontend's files) in `REFUSAL_SITE`.
+    pub(super) fn mark_unsupported(&mut self, b: &mut FunctionBuilder<'_>, code: i64) -> Result<()> {
+        if let Some((address, code)) = self.barrier_site(b, code)? {
+            let code = b.ins().iconst(types::I64, code);
+            b.ins().store(MemFlagsData::new(), code, address, 0);
+        }
+        Ok(())
+    }
+
+    /// With `PUMPKIN_AOT_TRACE`, the address of `REFUSAL_SITE` and a barrier's own code, which
+    /// it stores when it refuses: -100001 a static, -100002 an array, -100003 a field and
+    /// -100004 a helper's store.
+    pub(super) fn barrier_site(&mut self, b: &mut FunctionBuilder<'_>, code: i64) -> Result<Option<(Value, i64)>> {
+        if std::env::var_os("PUMPKIN_AOT_TRACE").is_none() {
+            return Ok(None);
+        }
+        let data = self
+            .module
+            .declare_data(REFUSAL_SITE, Linkage::Export, true, false)?;
+        let data = self.module.declare_data_in_func(data, b.func);
+        Ok(Some((b.ins().symbol_value(types::I64, data), code)))
     }
 
     /// With `PUMPKIN_AOT_TRACE`, a refusal also stores its site in `REFUSAL_SITE`, and the
@@ -5780,6 +5821,7 @@ impl Emitter<'_> {
         b.ins().brif(refused, refuse, &[], done, &[]);
         b.switch_to_block(refuse);
         let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+        self.mark_unsupported(&mut b, -200007)?;
         b.ins().store(MemFlagsData::new(), code, status, 0);
         b.ins().return_(&[]);
         b.switch_to_block(done);

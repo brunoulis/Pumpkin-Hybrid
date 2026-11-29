@@ -157,6 +157,8 @@ enum Object {
     /// entrypoint object.
     CommandEvent,
     Loader,
+    /// Fabric's `EnvType`: `true` for `CLIENT`.
+    EnvType(bool),
     Entrypoint,
     /// `Commands.CommandSelection`.
     Selection,
@@ -872,6 +874,17 @@ fn axis(direction: BlockDirection) -> u8 {
     }
 }
 
+/// A path a mod may use: relative, or absolute under the server's directory, never through
+/// `..`; `None` for any other.
+fn inside_server(path: PathBuf) -> Option<PathBuf> {
+    let up = path
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir));
+    let inside = path.is_relative()
+        || std::env::current_dir().is_ok_and(|server| path.starts_with(server));
+    (!up && inside).then_some(path)
+}
+
 /// The slot a handler calls, served on Pumpkin's objects; `None` for one Pumpkin does not
 /// model, which the module reports as `UNSUPPORTED` and the log names once.
 fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
@@ -998,6 +1011,107 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             Object::Path(path) => path.exists().into(),
             _ => return None,
         },
+        // A server object's text, as `String.valueOf` gives it: a path's, as Java prints a
+        // `Path`, and an identifier's `namespace:path`.
+        ("Object", "toString") => match this? {
+            Object::Path(path) | Object::Storage(path) => string(&path.to_string_lossy()),
+            Object::Identifier(id) => string(&id),
+            _ => return None,
+        },
+        // `Paths.get` and `Path.of(first, more...)`, only inside the server's directory.
+        ("Paths", "get") | ("Path", "of")
+            if slot.descriptor == "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;" =>
+        {
+            let mut path = PathBuf::from(read_string(arguments[0])?);
+            for part in pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[1])? {
+                path.push(read_string(part)?);
+            }
+            add(Object::Path(inside_server(path)?))
+        }
+        ("File", "<init>") if slot.descriptor == "(Ljava/lang/String;)Ljava/io/File;" => {
+            add(Object::Path(inside_server(PathBuf::from(read_string(arguments[0])?))?))
+        }
+        ("Path", "resolve") if slot.descriptor == "(Ljava/nio/file/Path;)Ljava/nio/file/Path;" => {
+            match (this?, argument(arguments[0])?) {
+                (Object::Path(path), Object::Path(other)) => {
+                    add(Object::Path(inside_server(path.join(other))?))
+                }
+                _ => return None,
+            }
+        }
+        ("Path", "toAbsolutePath") => match this? {
+            Object::Path(path) => add(Object::Path(std::path::absolute(path).ok()?)),
+            _ => return None,
+        },
+        // `normalize` drops `.` and folds `..`, as Java's does without the file system.
+        ("Path", "normalize") => match this? {
+            Object::Path(path) => {
+                let mut out = PathBuf::new();
+                for part in path.components() {
+                    match part {
+                        std::path::Component::CurDir => {}
+                        std::path::Component::ParentDir if out.file_name().is_some() => {
+                            out.pop();
+                        }
+                        other => out.push(other),
+                    }
+                }
+                add(Object::Path(out))
+            }
+            _ => return None,
+        },
+        ("Path", "getFileName") => match this? {
+            Object::Path(path) => path.file_name().map_or(0, |name| add(Object::Path(PathBuf::from(name)))),
+            _ => return None,
+        },
+        ("Path", "toString") => match this? {
+            Object::Path(path) => string(&path.to_string_lossy()),
+            _ => return None,
+        },
+        ("Path", "instanceof") => matches!(this, Some(Object::Path(_))).into(),
+        ("File", "getName") => match this? {
+            Object::Path(path) => string(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()),
+            _ => return None,
+        },
+        ("File", "isFile") => match this? {
+            Object::Path(path) => path.is_file().into(),
+            _ => return None,
+        },
+        ("File", "canRead" | "canWrite") => match this? {
+            Object::Path(path) => path.exists().into(),
+            _ => return None,
+        },
+        // `createNewFile`: true when it made the file, false when one was there.
+        ("File", "createNewFile") => match this? {
+            Object::Path(path) => std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .is_ok()
+                .into(),
+            _ => return None,
+        },
+        ("File", "renameTo") => match (this?, argument(arguments[0])?) {
+            (Object::Path(from), Object::Path(to)) => std::fs::rename(from, to).is_ok().into(),
+            _ => return None,
+        },
+        ("File", "static.separatorChar") => i64::from(b'/'),
+        // A `BufferedReader` or `BufferedWriter` over another is that one.
+        ("BufferedWriter" | "BufferedReader", "<init>") => {
+            match argument(arguments[0])? {
+                object @ (Object::Writer(_) | Object::Reader(_) | Object::Chars(_)) => add(object),
+                _ => return None,
+            }
+        }
+        ("FabricLoader", "getEnvironmentType") => {
+            constant(Object::EnvType(false), |known| matches!(known, Object::EnvType(false)))
+        }
+        ("EnvType", "static.CLIENT") => {
+            constant(Object::EnvType(true), |known| matches!(known, Object::EnvType(true)))
+        }
+        ("EnvType", "static.SERVER") => {
+            constant(Object::EnvType(false), |known| matches!(known, Object::EnvType(false)))
+        }
         ("Files", "newBufferedReader") => match argument(arguments[0])? {
             Object::Path(path) => {
                 let text = std::fs::read_to_string(path).ok()?;
@@ -1146,6 +1260,8 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             std::fs::create_dir_all(&folder).ok()?;
             add(Object::Path(folder))
         }
+        // The server's own directory, where Fabric's game directory is.
+        ("FabricLoader", "getGameDir") => add(Object::Path(std::env::current_dir().ok()?)),
         ("Path", "toFile") => match this? {
             Object::Path(path) => add(Object::Path(path)),
             _ => return None,

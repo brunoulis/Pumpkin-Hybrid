@@ -57,8 +57,9 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 21] = [
+const SERVER_FILES: [&str; 22] = [
     "java/nio/file/Path",
+    "java/nio/file/Paths",
     "java/io/File",
     "java/io/FileReader",
     "java/io/FileWriter",
@@ -437,6 +438,18 @@ pub(super) fn host_interfaces(
             continue;
         }
         if wires(&key.2, &mixed_types).is_some_and(|(arguments, _)| arguments.len() <= MAX_ARGUMENTS) {
+            let slot = slots.len();
+            slots.insert(key, slot);
+        }
+    }
+    // A server object's text, which `String.valueOf` and concatenation ask the server for.
+    if !plain.foreign.is_empty() {
+        let key = (
+            "java/lang/Object".to_owned(),
+            "toString".to_owned(),
+            "()Ljava/lang/String;".to_owned(),
+        );
+        if !slots.contains_key(&key) {
             let slot = slots.len();
             slots.insert(key, slot);
         }
