@@ -663,8 +663,9 @@ pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
 /// `Set.of`, `Map.of` and `System.getProperty` become the library's `SetsOf`, `MapsOf` and
 /// `SystemProperties`, which take the same arguments; Guava's weak and strong interners become
 /// `HashInterner`. Properties and interners only for Minecraft's own classes: a mod runs in a
-/// server that may set properties, and shares its interners.
+/// server that may set properties, and shares its interners. `new Object()` makes a `Lock`.
 pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool) {
+    const LOCK: &str = "pumpkin/library/Lock";
     for class in parsed
         .iter_mut()
         .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
@@ -674,6 +675,19 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
                 continue;
             };
             for bytecode in code.bytecode.iter_mut() {
+                // `new Object()`, as javac writes it, makes a `Lock`; a constructor's own
+                // `Object.<init>` stays.
+                for at in 2..bytecode.opcodes.len() {
+                    let made = matches!(&bytecode.opcodes[at - 2].1, Opcode::New(name) if name == "java/lang/Object")
+                        && matches!(bytecode.opcodes[at - 1].1, Opcode::Dup)
+                        && matches!(&bytecode.opcodes[at].1, Opcode::Invokespecial(call)
+                            if call.class_name == "java/lang/Object" && call.name_and_type.name == "<init>");
+                    if made {
+                        bytecode.opcodes[at - 2].1 = Opcode::New(Cow::Borrowed(LOCK));
+                        bytecode.opcodes[at].1 =
+                            Opcode::Invokespecial(member_ref(LOCK, "<init>", "()V"));
+                    }
+                }
                 for (_, opcode) in &mut bytecode.opcodes {
                     let Opcode::Invokestatic(call) = &*opcode else {
                         continue;

@@ -6018,7 +6018,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 24] = [
+const LIBRARY_MODELS: [&[u8]; 25] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6043,10 +6043,11 @@ const LIBRARY_MODELS: [&[u8]; 24] = [
     include_bytes!("jdk/library/Memoized.class"),
     include_bytes!("jdk/library/SetsOf.class"),
     include_bytes!("jdk/library/MapsOf.class"),
+    include_bytes!("jdk/library/Lock.class"),
 ];
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 17] = [
+const MINECRAFT_MODELS: [&[u8]; 18] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6064,6 +6065,7 @@ const MINECRAFT_MODELS: [&[u8]; 17] = [
     include_bytes!("jdk/library/ResourceLeakDetector.class"),
     include_bytes!("jdk/library/ResourceLeakDetector$Level.class"),
     include_bytes!("jdk/library/Duration.class"),
+    include_bytes!("jdk/library/Lock.class"),
 ];
 /// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
 const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [
