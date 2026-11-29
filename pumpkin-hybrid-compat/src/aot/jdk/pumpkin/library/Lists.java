@@ -23,6 +23,33 @@ public final class Lists {
         }
     }
 
+    /** `toArray()`: the elements in iteration order. */
+    public static Object[] toArray(Collection<?> c) {
+        Object[] out = new Object[c.size()];
+        int at = 0;
+        for (Object element : c) {
+            out[at++] = element;
+        }
+        return out;
+    }
+
+    /**
+     * `toArray(T[])`, as the JDK's collections: into `a` when it is long enough, with `null`
+     * after the last element, else into a copy of `a`'s type of the collection's size.
+     */
+    public static Object[] toArray(Collection<?> c, Object[] a) {
+        int size = c.size();
+        Object[] out = a.length >= size ? a : java.util.Arrays.copyOf(a, size);
+        int at = 0;
+        for (Object element : c) {
+            out[at++] = element;
+        }
+        if (out.length > size) {
+            out[size] = null;
+        }
+        return out;
+    }
+
     /** `addAll`: each element of a copy of `other`, so a collection may add itself. */
     public static boolean addAll(Collection<Object> c, Collection<?> other) {
         ArrayList<Object> copy = new ArrayList<>();

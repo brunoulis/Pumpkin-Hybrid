@@ -1032,6 +1032,20 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 "addAll",
                 "(Ljava/util/Collection;Ljava/util/Collection;)Z".to_owned(),
             ),
+            (true, _, "toArray", "()[Ljava/lang/Object;") if COLLECTIONS.contains(&owner) => (
+                LISTS,
+                "toArray",
+                "(Ljava/util/Collection;)[Ljava/lang/Object;".to_owned(),
+            ),
+            (true, _, "toArray", "([Ljava/lang/Object;)[Ljava/lang/Object;")
+                if COLLECTIONS.contains(&owner) =>
+            {
+                (
+                    LISTS,
+                    "toArray",
+                    "(Ljava/util/Collection;[Ljava/lang/Object;)[Ljava/lang/Object;".to_owned(),
+                )
+            }
             (true, _, "removeIf", "(Ljava/util/function/Predicate;)Z") if lists(owner) => (
                 LISTS,
                 "removeIf",

@@ -114,6 +114,10 @@ fn kind_of(descriptor: &cafebabe::descriptors::FieldDescriptor<'_>, plain: &Plai
 
 /// The tag of an array of a class the frontend does not model, after the elements' tags.
 const OPAQUE_TAG: i64 = Element::Ref as i64 + 2;
+/// The tag of an array of references made by `anewarray` of a class the module knows:
+/// `TYPED_BASE` plus the class id, so a cast to that class's array can be checked. Any other
+/// array of references keeps the reference tag, whose element type the module does not know.
+const TYPED_BASE: i64 = 1 << 16;
 
 /// An array element: its size, how it loads and stores, and the tag in the array header.
 #[derive(Clone, Copy)]
@@ -2237,6 +2241,11 @@ fn step(
             pop(stack, Ref)?;
             stack.push(Int);
         }
+        Opcode::Invokestatic(member) if is_copy_of(member) => {
+            pop(stack, Int)?;
+            pop(stack, Ref)?;
+            stack.push(Ref);
+        }
         Opcode::Invokevirtual(member) if array_clone(member).is_some() => {
             pop(stack, Ref)?;
             stack.push(Ref);
@@ -2432,6 +2441,13 @@ fn step(
 }
 
 /// `clone()` of an array: the element its copy moves.
+/// `Arrays.copyOf(T[], int)`: a copy with the original's tag, so of its type, as the JDK's.
+fn is_copy_of(member: &MemberRef<'_>) -> bool {
+    member.class_name == "java/util/Arrays"
+        && member.name_and_type.name == "copyOf"
+        && member.name_and_type.descriptor == "([Ljava/lang/Object;I)[Ljava/lang/Object;"
+}
+
 fn array_clone(member: &MemberRef<'_>) -> Option<Element> {
     let element = member.class_name.strip_prefix('[')?;
     if member.name_and_type.name != "clone"
@@ -3354,6 +3370,7 @@ fn array_test(
     is_cast: bool,
     status: Value,
     result: Kind,
+    plain: &Plain,
 ) -> Value {
     use cafebabe::descriptors::FieldType;
     let reference_tag = Element::Ref as i64 + 1;
@@ -3383,12 +3400,70 @@ fn array_test(
         .brif(object, present, &[], done, &[null_result.into()]);
     b.switch_to_block(present);
     let tag = b.ins().load(types::I32, MemFlagsData::new(), object, 4);
+    // The class ids an element of a `C[]` may have: `C`'s family, when the module knows `C`.
+    let family = match (target.dimensions, &target.field_type) {
+        (1, FieldType::Object(name)) if name.to_string() != "java/lang/Object" => {
+            Some(plain.family(&name.to_string())).filter(|family| !family.is_empty())
+        }
+        _ => None,
+    };
+    if let Some(family) = family {
+        // A typed array of a class in the family fits; another typed array or a primitive one
+        // does not; an array whose elements' type the module does not know is refused.
+        let typed = b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, tag, TYPED_BASE);
+        let typed_block = b.create_block();
+        let untyped_block = b.create_block();
+        b.ins().brif(typed, typed_block, &[], untyped_block, &[]);
+        b.switch_to_block(untyped_block);
+        let reference = b.ins().icmp_imm_s(IntCC::Equal, tag, reference_tag);
+        let opaque = b.ins().icmp_imm_s(IntCC::Equal, tag, OPAQUE_TAG);
+        let unknown = b.ins().bor(reference, opaque);
+        let refused = b.create_block();
+        let primitive = b.create_block();
+        b.ins().brif(unknown, refused, &[], primitive, &[]);
+        b.switch_to_block(refused);
+        refuse(b, status, result);
+        let unknown_result = if is_cast { object } else { b.ins().iconst(types::I32, 0) };
+        b.ins().jump(done, &[unknown_result.into()]);
+        b.switch_to_block(primitive);
+        if is_cast {
+            throw(b, status, result, CLASS_CAST);
+        } else {
+            let no = b.ins().iconst(types::I32, 0);
+            b.ins().jump(done, &[no.into()]);
+        }
+        b.switch_to_block(typed_block);
+        let class = b.ins().iadd_imm_s(tag, -TYPED_BASE);
+        let mut member = b.ins().iconst(types::I8, 0);
+        for id in family {
+            let same = b.ins().icmp_imm_s(IntCC::Equal, class, id);
+            member = b.ins().bor(member, same);
+        }
+        let fitting = b.create_block();
+        let wrong = b.create_block();
+        b.ins().brif(member, fitting, &[], wrong, &[]);
+        b.switch_to_block(wrong);
+        if is_cast {
+            throw(b, status, result, CLASS_CAST);
+        } else {
+            let no = b.ins().iconst(types::I32, 0);
+            b.ins().jump(done, &[no.into()]);
+        }
+        b.switch_to_block(fitting);
+        let fit_result = if is_cast { object } else { b.ins().iconst(types::I32, 1) };
+        b.ins().jump(done, &[fit_result.into()]);
+        b.switch_to_block(done);
+        return b.block_params(done)[0];
+    }
     let expected = exact.unwrap_or(reference_tag);
     let mut fits = b.ins().icmp_imm_s(IntCC::Equal, tag, expected);
     if expected == reference_tag {
-        // An array of a class the frontend does not model is an array of references too.
+        // An array of a class the frontend does not model is an array of references too, and
+        // so is a typed one.
         let opaque = b.ins().icmp_imm_s(IntCC::Equal, tag, OPAQUE_TAG);
         fits = b.ins().bor(fits, opaque);
+        let typed = b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, tag, TYPED_BASE);
+        fits = b.ins().bor(fits, typed);
     }
     let fitting = b.create_block();
     let wrong = b.create_block();
@@ -4971,10 +5046,18 @@ impl Emitter<'_> {
                     b.ins().store(MemFlagsData::new(), count, array, 0);
                     let opaque = matches!(opcode, Opcode::Anewarray(element)
                         if !array_element_plain(element, plain));
+                    let typed = match opcode {
+                        Opcode::Anewarray(ObjectArrayType::BinaryName(name)) => {
+                            plain.ids.get(name.as_ref()).copied()
+                        }
+                        _ => None,
+                    };
                     let tag = b.ins().iconst(
                         types::I32,
                         if opaque {
                             OPAQUE_TAG
+                        } else if let Some(id) = typed {
+                            TYPED_BASE + id
                         } else {
                             element as i64 + 1
                         },
@@ -4988,6 +5071,60 @@ impl Emitter<'_> {
                     stack.push(b.ins().load(types::I32, MemFlagsData::new(), array, 0));
                 }
                 // A word-by-word copy in the call's arena: arrays are allocated in whole words.
+                Opcode::Invokestatic(member) if is_copy_of(member) => {
+                    let length = pop(&mut stack)?;
+                    let array = pop(&mut stack)?;
+                    null_check(&mut b, status, candidate.result, array);
+                    let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, length, 0);
+                    let negative_block = b.create_block();
+                    let sized = b.create_block();
+                    b.ins().brif(negative, negative_block, &[], sized, &[]);
+                    b.switch_to_block(negative_block);
+                    throw(&mut b, status, candidate.result, NEGATIVE_ARRAY_SIZE);
+                    b.switch_to_block(sized);
+                    let wide = b.ins().sextend(types::I64, length);
+                    let bytes = b.ins().ishl_imm_u(wide, 3);
+                    let total = b.ins().iadd_imm_s(bytes, i64::from(ARRAY_HEADER));
+                    let copy = allocate(&mut b, arena, status, candidate.result, total);
+                    let tag = b.ins().load(types::I32, MemFlagsData::new(), array, 4);
+                    b.ins().store(MemFlagsData::new(), length, copy, 0);
+                    b.ins().store(MemFlagsData::new(), tag, copy, 4);
+                    // The original's elements up to the shorter length, then `null`.
+                    let count = b.ins().load(types::I32, MemFlagsData::new(), array, 0);
+                    let count = b.ins().sextend(types::I64, count);
+                    let shorter = b.ins().icmp(IntCC::SignedLessThan, count, wide);
+                    let kept = b.ins().select(shorter, count, wide);
+                    let head = b.create_block();
+                    b.append_block_param(head, types::I64);
+                    let body = b.create_block();
+                    let exit = b.create_block();
+                    let zero = b.ins().iconst(types::I64, 0);
+                    b.ins().jump(head, &[zero.into()]);
+                    b.switch_to_block(head);
+                    let at = b.block_params(head)[0];
+                    let more = b.ins().icmp(IntCC::SignedLessThan, at, wide);
+                    b.ins().brif(more, body, &[], exit, &[]);
+                    b.switch_to_block(body);
+                    let offset = b.ins().ishl_imm_u(at, 3);
+                    let inside = b.ins().icmp(IntCC::SignedLessThan, at, kept);
+                    let read = b.create_block();
+                    let write = b.create_block();
+                    b.append_block_param(write, types::I64);
+                    let null = b.ins().iconst(types::I64, 0);
+                    b.ins().brif(inside, read, &[], write, &[null.into()]);
+                    b.switch_to_block(read);
+                    let from = b.ins().iadd(array, offset);
+                    let word = b.ins().load(types::I64, MemFlagsData::new(), from, ARRAY_HEADER);
+                    b.ins().jump(write, &[word.into()]);
+                    b.switch_to_block(write);
+                    let word = b.block_params(write)[0];
+                    let to = b.ins().iadd(copy, offset);
+                    b.ins().store(MemFlagsData::new(), word, to, ARRAY_HEADER);
+                    let next = b.ins().iadd_imm_s(at, 1);
+                    b.ins().jump(head, &[next.into()]);
+                    b.switch_to_block(exit);
+                    stack.push(copy);
+                }
                 Opcode::Invokevirtual(member) if array_clone(member).is_some() => {
                     let element = array_clone(member).ok_or("clon")?;
                     let array = pop(&mut stack)?;
@@ -5035,6 +5172,7 @@ impl Emitter<'_> {
                         matches!(opcode, Opcode::Checkcast(_)),
                         status,
                         candidate.result,
+                        plain,
                     );
                     stack.push(value);
                 }
@@ -6088,7 +6226,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 37] = [
+const LIBRARY_MODELS: [&[u8]; 40] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6126,6 +6264,9 @@ const LIBRARY_MODELS: [&[u8]; 37] = [
     include_bytes!("jdk/library/Floats.class"),
     include_bytes!("jdk/library/Doubles.class"),
     include_bytes!("jdk/library/Enums.class"),
+    include_bytes!("jdk/library/ImmutableList.class"),
+    include_bytes!("jdk/library/ImmutableList$Builder.class"),
+    include_bytes!("jdk/library/ImmutableList$Cursor.class"),
 ];
 /// The frontend's `java.io` streams over the host's `HostFiles`, for a JAR that builds its own:
 /// `uses_streams` says when.
