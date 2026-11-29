@@ -6043,7 +6043,7 @@ const LIBRARY_MODELS: [&[u8]; 24] = [
 ];
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
-const MINECRAFT_MODELS: [&[u8]; 11] = [
+const MINECRAFT_MODELS: [&[u8]; 17] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6055,6 +6055,12 @@ const MINECRAFT_MODELS: [&[u8]; 11] = [
     include_bytes!("jdk/library/NumberUtils.class"),
     include_bytes!("jdk/library/SetsOf.class"),
     include_bytes!("jdk/library/MapsOf.class"),
+    include_bytes!("jdk/library/SystemProperties.class"),
+    include_bytes!("jdk/library/HashInterner.class"),
+    include_bytes!("jdk/library/AbstractCollection.class"),
+    include_bytes!("jdk/library/ResourceLeakDetector.class"),
+    include_bytes!("jdk/library/ResourceLeakDetector$Level.class"),
+    include_bytes!("jdk/library/Duration.class"),
 ];
 /// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
 const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [
@@ -6487,7 +6493,10 @@ fn compile_woven(
             }
         }
     }
-    mixins::immutable_factories(&mut parsed);
+    mixins::immutable_factories(
+        &mut parsed,
+        exported.is_none_or(|own| own.contains(MINECRAFT_MARKER)),
+    );
     // A target whose mixins could not be woven compiles none of its methods: as vanilla they
     // would not be what the mod makes them.
     let mut unwoven: BTreeSet<String> = BTreeSet::new();

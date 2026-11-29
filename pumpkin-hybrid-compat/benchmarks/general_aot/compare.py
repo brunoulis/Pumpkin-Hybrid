@@ -28,5 +28,9 @@ for s, a, o in java:
     if canon(ret, o) != canon(ret, n.get(k, 'missing')): bad[s].append((a, o, n.get(k)))
 ok = methods - set(bad)
 print(f'arena-full cases skipped in {len(arena)} methods'); print(f'methods compared {len(methods)}, all cases equal {len(ok)}, differing {len(bad)}, skipped by the JVM {len(skipped - methods)}; cases {cases}')
+# With COMPARE_SYMBOLS set, the differing symbols, so a caller can rerun them alone.
+import os
+if os.environ.get('COMPARE_SYMBOLS'):
+    for s in bad: print('DIFFSYM', s)
 for s, d in list(bad.items())[:10]:
     m = manifest[s]; print('DIFF', m[1], m[2], m[3], d[0])

@@ -9,6 +9,10 @@ public final class StringUtils {
     private StringUtils() {}
 
     public static boolean isEmpty(CharSequence text) {
+        // A `String` without an interface call; any other `CharSequence` as the library does.
+        if (text instanceof String string) {
+            return string.isEmpty();
+        }
         return text == null || text.length() == 0;
     }
 }

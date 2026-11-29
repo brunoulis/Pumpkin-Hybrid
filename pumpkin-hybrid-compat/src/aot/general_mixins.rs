@@ -660,9 +660,11 @@ pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
 /// `Collections.swap` and `newSetFromMap`, `Comparator.comparingDouble`, the copying
 /// `ArrayList` constructor, and a collection's `stream()` with the `Stream` and `IntStream`
 /// calls on it.
-/// `Set.of` and `Map.of` become the library's `SetsOf` and `MapsOf`, which take the same
-/// arguments.
-pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>]) {
+/// `Set.of`, `Map.of` and `System.getProperty` become the library's `SetsOf`, `MapsOf` and
+/// `SystemProperties`, which take the same arguments; Guava's weak and strong interners become
+/// `HashInterner`. Properties and interners only for Minecraft's own classes: a mod runs in a
+/// server that may set properties, and shares its interners.
+pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool) {
     for class in parsed
         .iter_mut()
         .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
@@ -676,13 +678,28 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>]) {
                     let Opcode::Invokestatic(call) = &*opcode else {
                         continue;
                     };
-                    let target = match (&*call.class_name, &*call.name_and_type.name) {
+                    let name = call.name_and_type.name.to_string();
+                    let target = match (&*call.class_name, name.as_str()) {
                         ("java/util/Set", "of") => "pumpkin/library/SetsOf",
                         ("java/util/Map", "of") => "pumpkin/library/MapsOf",
+                        ("java/lang/System", "getProperty") if minecraft => {
+                            "pumpkin/library/SystemProperties"
+                        }
+                        (
+                            "com/google/common/collect/Interners",
+                            "newWeakInterner" | "newStrongInterner",
+                        ) if minecraft => {
+                            *opcode = Opcode::Invokestatic(member_ref(
+                                "pumpkin/library/HashInterner",
+                                "create",
+                                "()Lcom/google/common/collect/Interner;",
+                            ));
+                            continue;
+                        }
                         _ => continue,
                     };
                     let descriptor = call.name_and_type.descriptor.to_string();
-                    *opcode = Opcode::Invokestatic(member_ref(target, "of", &descriptor));
+                    *opcode = Opcode::Invokestatic(member_ref(target, &name, &descriptor));
                 }
             }
         }
