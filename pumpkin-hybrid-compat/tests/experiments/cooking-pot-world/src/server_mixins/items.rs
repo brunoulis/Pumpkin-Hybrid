@@ -317,6 +317,69 @@ pub(super) fn serve(
                 _ => Some(0),
             }
         }
+        // `RegistryAccess.lookup(key)`, which a bridge wraps in an `Optional`: the registries
+        // the server serves.
+        ("RegistryAccess", "lookup") if matches!(this, Some(Object::RegistryAccess)) => match first()? {
+            Object::RegistryKey(
+                registry @ ("minecraft:block" | "minecraft:item" | "minecraft:fluid" | "minecraft:worldgen/biome"),
+            ) => Some(constant(Object::BuiltInRegistry(registry), |known| {
+                matches!(known, Object::BuiltInRegistry(other) if *other == registry)
+            })),
+            _ => None,
+        },
+        // The biome registry's keys, as a list of the module's.
+        // shortcut: a list, not a set; the keys are distinct, so only a mod that casts it to
+        // `Set` or calls a set's own methods tells.
+        ("Registry", "registryKeySet")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:worldgen/biome"))) =>
+        {
+            (|| {
+                let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+                for id in 0..=u8::MAX {
+                    if let Some(biome) = pumpkin_data::biome_registry::by_id(id) {
+                        let key = if biome.registry_id.contains(':') {
+                            biome.registry_id.to_owned()
+                        } else {
+                            format!("minecraft:{}", biome.registry_id)
+                        };
+                        pumpkin_hybrid_compat::aot::general_runtime::list_push(list, add(Object::ResourceKey(key)))?;
+                    }
+                }
+                Some(list)
+            })()
+        }
+        // A biome tag: its biomes, as a holder set.
+        ("Registry" | "DefaultedRegistry", "get")
+            if matches!(this, Some(Object::BuiltInRegistry("minecraft:worldgen/biome"))) =>
+        {
+            match first()? {
+                Object::Tag("minecraft:worldgen/biome", tag) => Some(
+                    pumpkin_data::biome_tags::get(&tag).map_or(0, |found| {
+                        add(Object::BiomeTag(std::rc::Rc::new(found.ids.iter().filter_map(|&id| u8::try_from(id).ok()).collect())))
+                    }),
+                ),
+                _ => None,
+            }
+        }
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "size")
+            if matches!(this, Some(Object::BiomeTag(_))) =>
+        {
+            let Some(Object::BiomeTag(ids)) = this else { return None };
+            Some(ids.len() as i64)
+        }
+        ("HolderSet" | "HolderSet$Named" | "HolderSet$ListBacked", "get")
+            if matches!(this, Some(Object::BiomeTag(_))) =>
+        {
+            let Some(Object::BiomeTag(ids)) = this else { return None };
+            Some(add(Object::BiomeHolder(*ids.get(usize::try_from(arguments[0]).ok()?)?)))
+        }
+        ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::BiomeHolder(_))) => {
+            let Some(Object::BiomeHolder(id)) = this else { return None };
+            Some(add(Object::Biome(id)))
+        }
+        ("Holder" | "Holder$Reference", "isBound") if matches!(this, Some(Object::BiomeHolder(_))) => {
+            Some(1)
+        }
         // A block tag of the server's or a datapack's: `Registry.get(tagKey)`, which a bridge
         // wraps in an `Optional`, empty for a tag nobody defines.
         ("Registry" | "DefaultedRegistry", "get")
@@ -411,10 +474,10 @@ pub(super) fn serve(
             }
         }
         ("HolderSet" | "HolderSet$Named", "instanceof") => {
-            Some(matches!(this, Some(Object::BlockTag(_) | Object::FeatureSet(_))).into())
+            Some(matches!(this, Some(Object::BlockTag(_) | Object::FeatureSet(_) | Object::BiomeTag(_))).into())
         }
         ("Holder", "instanceof") => Some(
-            matches!(this, Some(Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::Holder(_)))
+            matches!(this, Some(Object::BlockHolder(_) | Object::PlacedHolder(_) | Object::BiomeHolder(_) | Object::Holder(_)))
                 .into(),
         ),
         ("Holder" | "Holder$Reference", "value") if matches!(this, Some(Object::BlockHolder(_))) => {

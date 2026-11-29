@@ -147,8 +147,16 @@ fn fire(event: Lifecycle, words: &dyn Fn() -> Vec<i64>) {
     for listener in listeners {
         let ran = module.in_permanent_arena(|| module.run_lambda(listener, &words()));
         if !matches!(ran, Ok(Some(Ok((0, _))))) {
-            let target = module.lambda_target(listener);
-            warn(&format!("{event:?}: el oyente {target:?} falló"));
+            let target = module.lambda_call(listener).map(|(target, _)| target);
+            let status = match &ran {
+                Ok(Some(Ok((status, word)))) => match argument(*word) {
+                    Some(_) => format!("estado {status}, objeto del servidor"),
+                    None => format!("estado {status}"),
+                },
+                Ok(None) => "sin lambda compilada".to_owned(),
+                _ => "error".to_owned(),
+            };
+            warn(&format!("{event:?}: el oyente {target:?} falló ({status})"));
         }
     }
 }
@@ -176,6 +184,11 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
         });
     }
     fire(Lifecycle::ServerStopped, &|| vec![add(Object::Server(server.clone()))]);
+    if std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
+        && let Some(used) = MODULE.get().and_then(|module| module.permanent_used())
+    {
+        eprintln!("PERMANENT {used} bytes");
+    }
 }
 
 /// Each vanilla dimension type's bottom and height when the mod's `DimensionType` handlers
@@ -354,6 +367,9 @@ enum Object {
     /// A block tag's `HolderSet.Named`, by the blocks' ids, and a block's `Holder`.
     BlockTag(Rc<Vec<u16>>),
     BlockHolder(&'static Block),
+    /// A biome tag's holder set, by the biomes' ids, and a biome's holder.
+    BiomeTag(Rc<Vec<u8>>),
+    BiomeHolder(u8),
     /// A `TagKey`: its registry and identifier.
     Tag(&'static str, String),
     ItemProperties(usize),
@@ -1259,6 +1275,25 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         ("IServerLevel" | "ServerLevel" | "Level", "instanceof") => {
             matches!(this, Some(Object::World(_))).into()
+        }
+        // A level's game time is its age in ticks; the server's levels are never the client's.
+        ("Level" | "ServerLevel" | "LevelReader" | "LevelAccessor" | "WorldGenLevel" | "LevelTimeAccess", "getGameTime") => {
+            match this? {
+                Object::World(world) => world.get_world_age(),
+                _ => return None,
+            }
+        }
+        ("Level" | "ServerLevel" | "LevelReader" | "LevelAccessor" | "WorldGenLevel", "registryAccess") => {
+            match this? {
+                Object::World(_) => constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess)),
+                _ => return None,
+            }
+        }
+        ("Level" | "ServerLevel" | "LevelReader" | "LevelAccessor" | "WorldGenLevel", "isClientSide") => {
+            match this? {
+                Object::World(_) => 0,
+                _ => return None,
+            }
         }
         ("MinecraftServer", "instanceof") => matches!(this, Some(Object::Server(_))).into(),
         // Fabric API's events the server serves, and those it ignores.

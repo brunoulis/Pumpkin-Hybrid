@@ -441,8 +441,70 @@ pub(super) fn enum_value_of(parsed: &mut [ClassFile<'_>]) {
 /// JDK's loop over the other map's entries, which the frontend's maps have no operation for.
 pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
     const MAPS: &str = "pumpkin/library/Maps";
+    // The JARs' classes that implement `Map` (themselves or through a parent of the JARs) and
+    // keep some of its default methods: a call to one runs the interface's body.
+    let by_name: HashMap<String, (Option<String>, Vec<String>, BTreeSet<(String, String)>)> = parsed
+        .iter()
+        .map(|class| {
+            (
+                class.this_class.to_string(),
+                (
+                    class.super_class.as_deref().map(str::to_owned),
+                    class.interfaces.iter().map(ToString::to_string).collect(),
+                    class.methods.iter().map(|m| (m.name.to_string(), m.descriptor.to_string())).collect(),
+                ),
+            )
+        })
+        .collect();
+    let keeps_default = |owner: &str, name: &str, descriptor: &str| -> bool {
+        let mut current = Some(owner.to_owned());
+        let mut is_map = false;
+        while let Some(class) = current {
+            let Some((parent, interfaces, methods)) = by_name.get(&class) else {
+                break;
+            };
+            if methods.contains(&(name.to_owned(), descriptor.to_owned())) {
+                return false;
+            }
+            is_map |= interfaces.iter().any(|i| i == "java/util/Map");
+            current = parent.clone();
+        }
+        is_map
+    };
+    const DEFAULTS: [(&str, &str, &str); 6] = [
+        ("getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+        ("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+        ("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;"),
+        ("computeIfPresent", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;"),
+        ("compute", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;"),
+        ("merge", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;", "(Ljava/util/Map;Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;"),
+    ];
+    for class in parsed.iter_mut().filter(|class| &*class.this_class != MAPS) {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let Opcode::Invokevirtual(call) = &*opcode else {
+                        continue;
+                    };
+                    let Some(&(name, _, descriptor)) = DEFAULTS.iter().find(|(name, descriptor, _)| {
+                        call.name_and_type.name == *name && call.name_and_type.descriptor == *descriptor
+                    }) else {
+                        continue;
+                    };
+                    if keeps_default(&call.class_name, name, &call.name_and_type.descriptor) {
+                        *opcode = Opcode::Invokestatic(member_ref(MAPS, name, descriptor));
+                    }
+                }
+            }
+        }
+    }
     let put_all = |call: &MemberRef<'_>| {
-        call.name_and_type.name == "putAll" && call.name_and_type.descriptor == "(Ljava/util/Map;)V"
+        (call.name_and_type.name == "putAll" && call.name_and_type.descriptor == "(Ljava/util/Map;)V")
+            || (call.name_and_type.name == "forEach"
+                && call.name_and_type.descriptor == "(Ljava/util/function/BiConsumer;)V")
     };
     for class in parsed.iter_mut().filter(|class| &*class.this_class != MAPS) {
         for method in &mut class.methods {
@@ -466,11 +528,13 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
                         _ => false,
                     };
                     if replace {
-                        *opcode = Opcode::Invokestatic(member_ref(
-                            MAPS,
-                            "putAll",
-                            "(Ljava/util/Map;Ljava/util/Map;)V",
-                        ));
+                        let for_each = matches!(opcode,
+                            Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call) if call.name_and_type.name == "forEach");
+                        *opcode = Opcode::Invokestatic(if for_each {
+                            member_ref(MAPS, "forEach", "(Ljava/util/Map;Ljava/util/function/BiConsumer;)V")
+                        } else {
+                            member_ref(MAPS, "putAll", "(Ljava/util/Map;Ljava/util/Map;)V")
+                        });
                     }
                 }
             }
@@ -1290,11 +1354,12 @@ pub(super) fn enum_maps(parsed: &mut [ClassFile<'_>]) {
                         Opcode::Checkcast(ObjectArrayType::BinaryName(name)) if name == ENUM_MAP => {
                             Some(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(TREE_MAP))))
                         }
+                        // `EnumMap.put(K, V)` erases `K` to `Enum`; the tree's takes `Object`.
                         Opcode::Invokevirtual(call) if call.class_name == ENUM_MAP => {
                             Some(Opcode::Invokevirtual(member_ref(
                                 TREE_MAP,
                                 &call.name_and_type.name,
-                                &call.name_and_type.descriptor,
+                                &call.name_and_type.descriptor.replace("Ljava/lang/Enum;", "Ljava/lang/Object;"),
                             )))
                         }
                         _ => None,
@@ -1382,6 +1447,109 @@ pub(super) fn parsed_boxes(parsed: &mut [ClassFile<'_>]) -> bool {
         }
     }
     used
+}
+
+/// `Character.isWhitespace(char)`, `String.join` and a `super.toString()` that is `Object`'s in a
+/// mod's classes become the library's `Chars`. Whether any class calls one.
+pub(super) fn char_calls(parsed: &mut [ClassFile<'_>]) -> bool {
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    // `super.toString()` that reaches `Object`'s.
+                    if matches!(&*opcode, Opcode::Invokespecial(call)
+                        if call.class_name == "java/lang/Object"
+                            && call.name_and_type.name == "toString"
+                            && call.name_and_type.descriptor == "()Ljava/lang/String;")
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/Chars",
+                            "objectString",
+                            "(Ljava/lang/Object;)Ljava/lang/String;",
+                        ));
+                        used = true;
+                        continue;
+                    }
+                    let Opcode::Invokestatic(call) = &*opcode else {
+                        continue;
+                    };
+                    let known = matches!(
+                        (call.class_name.as_ref(), call.name_and_type.name.as_ref(), call.name_and_type.descriptor.as_ref()),
+                        ("java/lang/Character", "isWhitespace", "(C)Z")
+                            | ("java/lang/String", "join", "(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;")
+                            | ("java/lang/String", "join", "(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;")
+                    );
+                    if known {
+                        let (name, descriptor) = (call.name_and_type.name.to_string(), call.name_and_type.descriptor.to_string());
+                        *opcode = Opcode::Invokestatic(member_ref("pumpkin/library/Chars", &name, &descriptor));
+                        used = true;
+                    }
+                }
+            }
+        }
+    }
+    used
+}
+
+/// A static call to a method a class inherits, as javac writes `parseOresFrom(...)` in a
+/// subclass, names the class that declares it, as the JVM resolves it: that class, not the
+/// caller's, is the one the call initializes.
+pub(super) fn inherited_statics(parsed: &mut [ClassFile<'_>]) {
+    let classes: HashMap<String, (Option<String>, BTreeSet<(String, String)>)> = parsed
+        .iter()
+        .map(|class| {
+            let statics = class
+                .methods
+                .iter()
+                .filter(|method| method.access_flags.contains(MethodAccessFlags::STATIC))
+                .map(|method| (method.name.to_string(), method.descriptor.to_string()))
+                .collect();
+            (
+                class.this_class.to_string(),
+                (class.super_class.as_deref().map(str::to_owned), statics),
+            )
+        })
+        .collect();
+    let declaring = |owner: &str, name: &str, descriptor: &str| -> Option<String> {
+        let wanted = (name.to_owned(), descriptor.to_owned());
+        let (mut parent, statics) = classes.get(owner)?.clone();
+        if statics.contains(&wanted) {
+            return None;
+        }
+        while let Some(class) = parent {
+            let (next, statics) = classes.get(&class)?;
+            if statics.contains(&wanted) {
+                return Some(class);
+            }
+            parent = next.clone();
+        }
+        None
+    };
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let Opcode::Invokestatic(call) = &*opcode else {
+                        continue;
+                    };
+                    if let Some(owner) = declaring(&call.class_name, &call.name_and_type.name, &call.name_and_type.descriptor) {
+                        let (name, descriptor) = (call.name_and_type.name.to_string(), call.name_and_type.descriptor.to_string());
+                        *opcode = Opcode::Invokestatic(member_ref(&owner, &name, &descriptor));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`, and its
@@ -1560,6 +1728,15 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                     "(Ljava/util/Collection;[Ljava/lang/Object;)[Ljava/lang/Object;".to_owned(),
                 )
             }
+            (true, _, "removeIf", "(Ljava/util/function/Predicate;)Z")
+                if !lists(owner) && (COLLECTIONS.contains(&owner) || collected.contains(owner)) =>
+            {
+                (
+                    LISTS,
+                    "removeIfAny",
+                    "(Ljava/util/Collection;Ljava/util/function/Predicate;)Z".to_owned(),
+                )
+            }
             (true, _, "removeIf", "(Ljava/util/function/Predicate;)Z") if lists(owner) => (
                 LISTS,
                 "removeIf",
@@ -1594,6 +1771,26 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                     1,
                 ));
             }
+            (
+                false,
+                "java/util/Comparator",
+                "comparing",
+                "(Ljava/util/function/Function;)Ljava/util/Comparator;",
+            ) => (
+                LISTS,
+                "comparing",
+                "(Ljava/util/function/Function;)Ljava/util/Comparator;".to_owned(),
+            ),
+            (false, "java/util/Collections", "unmodifiableSet", "(Ljava/util/Set;)Ljava/util/Set;") => (
+                "pumpkin/library/UnmodifiableSet",
+                "of",
+                "(Ljava/util/Set;)Ljava/util/Set;".to_owned(),
+            ),
+            (false, "java/util/Collections", "unmodifiableList", "(Ljava/util/List;)Ljava/util/List;") => (
+                "pumpkin/library/UnmodifiableList",
+                "of",
+                "(Ljava/util/List;)Ljava/util/List;".to_owned(),
+            ),
             (false, "java/util/List", "copyOf", "(Ljava/util/Collection;)Ljava/util/List;") => {
                 (LISTS, "copyOf", "(Ljava/util/Collection;)Ljava/util/List;".to_owned())
             }
@@ -1634,6 +1831,13 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                     "init",
                     "(Ljava/util/ArrayList;Ljava/util/Collection;)V".to_owned(),
                 )
+            }
+            (false, "java/util/Arrays", "stream", "([Ljava/lang/Object;)Ljava/util/stream/Stream;") => {
+                return Some(Opcode::Invokestatic(member_ref(
+                    STREAM,
+                    "of",
+                    &format!("([Ljava/lang/Object;)L{STREAM};"),
+                )));
             }
             (false, "java/util/stream/Stream", "of" | "empty" | "concat", descriptor)
                 if matches!(opcode, Opcode::Invokestatic(_)) =>

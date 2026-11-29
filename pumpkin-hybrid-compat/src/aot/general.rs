@@ -3341,8 +3341,12 @@ const CLASS_CAST: i64 = 7;
 /// How many `<clinit>`s run now, which the server reads: what they get from it stays with the
 /// statics they fill, as in the permanent arena.
 pub(super) const INITIALIZING: &str = "pumpkin_aot_initializing";
-/// The permanent arena `<clinit>` allocates in, which lives as long as the module.
-pub(super) const PERMANENT_BYTES: i64 = 16 << 20;
+/// The permanent arena `<clinit>` allocates in, which lives as long as the module. Its pages
+/// are zeroed as they are first touched, so its size costs what is used: a mod whose
+/// initializers, biome modifiers and listeners run there needs tens of megabytes.
+// shortcut: nothing in it is ever freed; listeners that run every tick grow it until it is
+// full, when their calls report `ARENA_FULL`. Collect it when a mod runs long enough for that.
+pub(super) const PERMANENT_BYTES: i64 = 512 << 20;
 const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
 /// The last refusal site a traced module reached.
 pub(super) const REFUSAL_SITE: &str = "pumpkin_aot_refusal_site";
@@ -6322,7 +6326,13 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 46] = [
+const LIBRARY_MODELS: [&[u8]; 52] = [
+    include_bytes!("jdk/library/UnmodifiableSet.class"),
+    include_bytes!("jdk/library/UnmodifiableSet$1.class"),
+    include_bytes!("jdk/library/ArrayUtils.class"),
+    include_bytes!("jdk/library/UnmodifiableList.class"),
+    include_bytes!("jdk/library/UnmodifiableList$1.class"),
+    include_bytes!("jdk/library/UnmodifiableList$2.class"),
     include_bytes!("jdk/library/Strings.class"),
     include_bytes!("jdk/library/AbstractCollection.class"),
     include_bytes!("jdk/library/AbstractSet.class"),
@@ -6389,6 +6399,8 @@ const STREAM_MODELS: [&[u8]; 12] = [
 
 /// Fabric API's array-backed events, for a JAR that defines its own (`mixins::array_events`).
 const ARRAY_EVENT: &[u8] = include_bytes!("jdk/library/ArrayEvent.class");
+/// `Character.isWhitespace` and `String.join` (`mixins::char_calls`).
+const CHARS: &[u8] = include_bytes!("jdk/library/Chars.class");
 /// The boxes of parsed strings (`mixins::parsed_boxes`).
 const PARSED: &[u8] = include_bytes!("jdk/library/Parsed.class");
 /// The module's stream over a server's holder set (`mixins::holder_streams`).
@@ -6948,6 +6960,11 @@ fn compile_woven(
         {
             parsed.push(cafebabe::parse_class(PARSED)?);
         }
+        if mixins::char_calls(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Chars")
+        {
+            parsed.push(cafebabe::parse_class(CHARS)?);
+        }
         if mixins::holder_streams(&mut parsed)
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Holders")
         {
@@ -7003,6 +7020,7 @@ fn compile_woven(
     mixins::enum_reflection(&mut parsed);
     mixins::concurrent_maps(&mut parsed);
     mixins::enum_maps(&mut parsed);
+    mixins::inherited_statics(&mut parsed);
     mixins::entry_runners(&mut parsed, entrypoints);
     let woven = mixins::weave(&mut parsed, mixin_classes);
     let server_mixins: BTreeSet<String> = woven.server.keys().cloned().collect();
@@ -7036,11 +7054,18 @@ fn compile_woven(
         mixins::host_method_bridges(&mut parsed, &host_classes);
         mixins::optional_host_results(&mut parsed, &host_classes);
         // The bridges may call what a mod's classes call, as `Integer::valueOf`.
-        if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER))
-            && mixins::parsed_boxes(&mut parsed)
-            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Parsed")
-        {
-            parsed.push(cafebabe::parse_class(PARSED)?);
+        if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
+            if mixins::parsed_boxes(&mut parsed)
+                && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Parsed")
+            {
+                parsed.push(cafebabe::parse_class(PARSED)?);
+            }
+            if mixins::char_calls(&mut parsed)
+                && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Chars")
+            {
+                parsed.push(cafebabe::parse_class(CHARS)?);
+            }
+            mixins::collection_calls(&mut parsed);
         }
     }
     let plain = plain_classes(&parsed, &host_classes, &server_mixins);

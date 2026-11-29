@@ -551,6 +551,20 @@ unsafe fn word(header: *mut [i64; 3], index: usize) -> i64 {
 }
 
 impl GeneralModule {
+    /// The bytes the permanent arena holds so far, once something reserved it.
+    pub fn permanent_used(&self) -> Option<i64> {
+        // SAFETY: the module exports its permanent arena's header, three words.
+        let header: *mut [i64; 3] = unsafe {
+            *self
+                .library
+                .get::<*mut [i64; 3]>(b"pumpkin_aot_permanent_arena")
+                .ok()?
+        };
+        // SAFETY: as in `in_permanent_arena`: `[next, end, ...]`.
+        let (next, end) = unsafe { (word(header, 0), word(header, 1)) };
+        (end != 0).then(|| super::general::PERMANENT_BYTES - (end - next))
+    }
+
     /// Runs `calls` in the module's permanent arena, where `<clinit>` builds the statics: what
     /// they make stays for the module's life, so a static map may keep it, as an initializer's
     /// or a command's change to a mod's state does.

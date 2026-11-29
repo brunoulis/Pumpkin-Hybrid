@@ -92,16 +92,22 @@ public class DecimalFormat {
                 }
             }
             if (up) {
-                int i = kept.length() - 1;
-                while (i >= 0 && kept.charAt(i) == '9') {
-                    kept.setCharAt(i, '0');
+                // The carry, rebuilt with appends: the trailing nines become zeros.
+                String before = kept.toString();
+                int i = before.length() - 1;
+                while (i >= 0 && before.charAt(i) == '9') {
                     i--;
                 }
+                kept = new StringBuilder();
                 if (i < 0) {
-                    kept.insert(0, '1');
+                    kept.append('1');
                     point++;
                 } else {
-                    kept.setCharAt(i, (char) (kept.charAt(i) + 1));
+                    kept.append(before.substring(0, i));
+                    kept.append((char) (before.charAt(i) + 1));
+                }
+                for (int zero = i + 1; zero < before.length(); zero++) {
+                    kept.append('0');
                 }
                 if (keep < 0) {
                     point = keep + 1;

@@ -24,6 +24,27 @@ public final class Lists {
     }
 
     /** `Iterable.forEach`, the default: each element in iteration order. */
+    /** `Comparator.comparing(keyExtractor)`: the natural order of the keys. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static Comparator<Object> comparing(java.util.function.Function<Object, Object> keyExtractor) {
+        Objects.requireNonNull(keyExtractor);
+        return (c1, c2) -> ((Comparable) keyExtractor.apply(c1)).compareTo(keyExtractor.apply(c2));
+    }
+
+    /** `Collection.removeIf`, as the interface writes it: through the iterator's `remove`. */
+    public static boolean removeIfAny(Collection<?> c, java.util.function.Predicate<Object> filter) {
+        Objects.requireNonNull(filter);
+        boolean removed = false;
+        java.util.Iterator<?> each = c.iterator();
+        while (each.hasNext()) {
+            if (filter.test(each.next())) {
+                each.remove();
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
     /** `List.copyOf`: an unmodifiable copy that refuses null elements, as `List.of`. */
     public static List<Object> copyOf(Collection<?> c) {
         Object[] elements = new Object[c.size()];
