@@ -1442,6 +1442,194 @@ unsupported:
     return 0;
 }
 
+/* A conservative check of Java's regex syntax: 1 only for a regex built from literals, the
+ * escapes below, '.', anchors, simple classes, groups (plain, non-capturing, named, lookahead
+ * and inline flags), alternation and one quantifier per atom, all of which java.util.regex
+ * compiles. 0 means unknown, never invalid: the caller reports UNSUPPORTED. */
+typedef struct {
+    const uint16_t *u;
+    int32_t n, i;
+    /* Group names so far, as (start, length): Java refuses a name twice. */
+    int32_t names[16][2], named;
+} regex_reader;
+
+static int regex_alpha(uint16_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static int regex_digit(uint16_t c) { return c >= '0' && c <= '9'; }
+/* An ASCII unit of `set`; the terminator is never one. */
+static int regex_in(uint16_t c, const char *set) { return c && c < 0x80 && strchr(set, (char)c); }
+
+/* After a backslash: a non-alphanumeric unit, or a known letter escape. */
+static int regex_escape(regex_reader *r, int in_class) {
+    if (r->i >= r->n) return 0;
+    uint16_t c = r->u[r->i++];
+    if (!regex_alpha(c) && !regex_digit(c)) return 1;
+    if (regex_in(c, "dDsSwWnrtfvhH")) return 1;
+    return !in_class && regex_in(c, "bB");
+}
+
+static int regex_class(regex_reader *r) {
+    if (r->i < r->n && r->u[r->i] == '^') r->i++;
+    if (r->i >= r->n || r->u[r->i] == ']') return 0;
+    while (r->i < r->n && r->u[r->i] != ']') {
+        uint16_t c = r->u[r->i];
+        if (c == '[' || c == '&') return 0;
+        if (c == '\\') {
+            r->i++;
+            if (!regex_escape(r, 1)) return 0;
+            continue;
+        }
+        r->i++;
+        if (r->i + 1 < r->n && r->u[r->i] == '-' && r->u[r->i + 1] != ']') {
+            uint16_t to = r->u[r->i + 1];
+            if (to == '[' || to == '\\' || to == '&' || to < c) return 0;
+            r->i += 2;
+        }
+    }
+    if (r->i >= r->n) return 0;
+    r->i++;
+    return 1;
+}
+
+static int regex_alternation(regex_reader *r, int depth);
+
+/* After '(': 1 for a group a quantifier may follow, 2 for one it may not, 0 for unknown. */
+static int regex_group(regex_reader *r, int depth) {
+    int result = 1;
+    if (r->i < r->n && r->u[r->i] == '?') {
+        r->i++;
+        if (r->i >= r->n) return 0;
+        uint16_t c = r->u[r->i];
+        if (c == ':') {
+            r->i++;
+        } else if (c == '=' || c == '!') {
+            r->i++;
+            result = 2;
+        } else if (c == '<') {
+            r->i++;
+            int32_t start = r->i;
+            if (r->i >= r->n || !regex_alpha(r->u[r->i])) return 0;
+            while (r->i < r->n && (regex_alpha(r->u[r->i]) || regex_digit(r->u[r->i]))) r->i++;
+            if (r->i >= r->n || r->u[r->i] != '>') return 0;
+            int32_t length = r->i - start;
+            for (int32_t k = 0; k < r->named; k++) {
+                if (r->names[k][1] == length &&
+                    !memcmp(r->u + r->names[k][0], r->u + start, (size_t)length * 2))
+                    return 0;
+            }
+            if (r->named == 16) return 0;
+            r->names[r->named][0] = start;
+            r->names[r->named][1] = length;
+            r->named++;
+            r->i++;
+        } else {
+            /* Inline flags, alone "(?i)" or over a group "(?i:...)". */
+            int any = 0;
+            while (r->i < r->n && regex_in(r->u[r->i], "imsuUd-")) {
+                r->i++;
+                any = 1;
+            }
+            if (!any || r->i >= r->n) return 0;
+            if (r->u[r->i] == ')') {
+                r->i++;
+                return 2;
+            }
+            if (r->u[r->i] != ':') return 0;
+            r->i++;
+        }
+    }
+    if (!regex_alternation(r, depth + 1)) return 0;
+    if (r->i >= r->n || r->u[r->i] != ')') return 0;
+    r->i++;
+    return result;
+}
+
+static int regex_quantifier(regex_reader *r) {
+    uint16_t c = r->u[r->i];
+    if (c == '*' || c == '+' || c == '?') {
+        r->i++;
+    } else {
+        r->i++;
+        int64_t low = 0, high = 0, digits = 0;
+        while (r->i < r->n && regex_digit(r->u[r->i]) && digits < 6) {
+            low = low * 10 + (r->u[r->i++] - '0');
+            digits++;
+        }
+        if (!digits) return 0;
+        if (r->i < r->n && r->u[r->i] == ',') {
+            r->i++;
+            digits = 0;
+            while (r->i < r->n && regex_digit(r->u[r->i]) && digits < 6) {
+                high = high * 10 + (r->u[r->i++] - '0');
+                digits++;
+            }
+            if (digits && high < low) return 0;
+        }
+        if (r->i >= r->n || r->u[r->i] != '}') return 0;
+        r->i++;
+    }
+    if (r->i < r->n && (r->u[r->i] == '?' || r->u[r->i] == '+')) r->i++;
+    return !(r->i < r->n && regex_in(r->u[r->i], "*+?{"));
+}
+
+static int regex_alternation(regex_reader *r, int depth) {
+    if (depth > 32) return 0;
+    for (;;) {
+        while (r->i < r->n && r->u[r->i] != '|' && r->u[r->i] != ')') {
+            uint16_t c = r->u[r->i++];
+            int quantifiable = 1;
+            if (c == '\\') {
+                if (!regex_escape(r, 0)) return 0;
+            } else if (c == '[') {
+                if (!regex_class(r)) return 0;
+            } else if (c == '(') {
+                int group = regex_group(r, depth);
+                if (!group) return 0;
+                quantifiable = group == 1;
+            } else if (c == '^' || c == '$') {
+                quantifiable = 0;
+            } else if (!c || regex_in(c, "*+?{}]")) {
+                return 0;
+            }
+            if (r->i < r->n && regex_in(r->u[r->i], "*+?{")) {
+                if (!quantifiable || !regex_quantifier(r)) return 0;
+            }
+        }
+        if (r->i < r->n && r->u[r->i] == '|') {
+            r->i++;
+            continue;
+        }
+        return 1;
+    }
+}
+
+/* Pattern.compile(regex, flags): [pattern id, regex, flags], when the flags are known and the
+ * regex surely compiles; unknown flags throw IllegalArgumentException, as the JDK's. */
+static int64_t pattern_compile(int64_t s, int64_t flags, int64_t pattern, int64_t status,
+                               int64_t arena) {
+    if (flags & ~0x1ffLL) {
+        set_status(status, STATUS_ILLEGAL_ARGUMENT);
+        return 0;
+    }
+    /* COMMENTS and CANON_EQ change what the regex means; LITERAL takes any text. */
+    if (flags & 0x84) {
+        set_status(status, STATUS_UNSUPPORTED);
+        return 0;
+    }
+    if (!(flags & 0x10)) {
+        regex_reader r = {units_of(s), length_of(s), 0, {{0}}, 0};
+        if (!regex_alternation(&r, 0) || r.i != r.n) {
+            set_status(status, STATUS_UNSUPPORTED);
+            return 0;
+        }
+    }
+    int64_t object = allocate(arena, status, 24);
+    if (!object) return 0;
+    ptr(object)[0] = pattern;
+    ptr(object)[1] = s;
+    ptr(object)[2] = flags;
+    return object;
+}
+
 int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t status,
                           int64_t arena, int64_t id, int64_t tag) {
     /* Boolean.parseBoolean: "true" in any case, and null is false. */
@@ -1456,6 +1644,9 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
     }
     if (op == 28) return parse_int(s, status);    /* Integer.parseInt, null included */
     if (op == 29) return parse_double(s, status); /* Double.parseDouble */
+    /* Pattern.compile: `b` carries the Pattern class id. */
+    if (op == 32) return pattern_compile(s, 0, b, status, arena);
+    if (op == 33) return pattern_compile(s, a, b, status, arena);
     int32_t n = length_of(s);
     const uint16_t *u = units_of(s);
     /* Operations whose first argument is a string refuse null, as the JDK's do. */

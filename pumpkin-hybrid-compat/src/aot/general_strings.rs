@@ -35,7 +35,7 @@ pub(super) enum StringCall {
 }
 
 /// The runtime's string methods: name, descriptor, arguments and result, in operation order.
-const RUNTIME: [(&str, &str, &[Kind], Kind); 32] = [
+const RUNTIME: [(&str, &str, &[Kind], Kind); 34] = [
     (
         "startsWith",
         "(Ljava/lang/String;)Z",
@@ -158,7 +158,16 @@ const RUNTIME: [(&str, &str, &[Kind], Kind); 32] = [
         &[Kind::Ref, Kind::Ref],
         Kind::Ref,
     ),
+    // `Pattern.compile`, with the regex as `this`: a `Pattern` that keeps it, when the runtime
+    // is sure Java compiles it; any other reports `UNSUPPORTED`.
+    ("compile", "(Ljava/lang/String;)Ljava/util/regex/Pattern;", &[], Kind::Ref),
+    ("compile", "(Ljava/lang/String;I)Ljava/util/regex/Pattern;", &[Kind::Int], Kind::Ref),
 ];
+
+/// `java.util.regex.Pattern`, which only `Pattern.compile` makes.
+pub(super) const PATTERN: &str = "java/util/regex/Pattern";
+/// Its id, its regex and its flags.
+pub(super) const PATTERN_BYTES: i32 = 24;
 
 /// `Boolean.parseBoolean` and `String.format`, run as the runtime's string operations with
 /// their first argument as the string; `parseBoolean` takes `null`.
@@ -175,6 +184,7 @@ pub(super) fn static_runtime(member: &MemberRef<'_>) -> Option<(u8, bool)> {
             Some((at(name)? as u8, true))
         }
         ("java/lang/Double", "parseDouble") => Some((at(name)? as u8, false)),
+        (PATTERN, "compile") => Some((at(name)? as u8, false)),
         (STRING, "format") => Some((at(name)? as u8, false)),
         _ => None,
     }
@@ -847,6 +857,9 @@ impl Emitter<'_> {
         }
         while words.len() < 4 {
             words.push(b.ins().iconst(types::I64, 0));
+        }
+        if RUNTIME[op as usize].0 == "compile" {
+            words[3] = b.ins().iconst(types::I64, self.pattern_id);
         }
         let id = b.ins().iconst(types::I64, self.string_id);
         let tag = b.ins().iconst(types::I64, i64::from(super::char_tag()));

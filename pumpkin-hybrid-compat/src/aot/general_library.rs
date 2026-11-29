@@ -39,6 +39,7 @@ pub(super) enum LibraryCall {
     SignumDouble,
     SignumFloat,
     NextUp,
+    NextDown,
     ToIntExact,
     FloorModLongInt,
     FloorDivLongInt,
@@ -122,6 +123,7 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         (_, "signum", "(D)D") if math => C::SignumDouble,
         (_, "signum", "(F)F") if math => C::SignumFloat,
         (_, "nextUp", "(D)D") if math => C::NextUp,
+        (_, "nextDown", "(D)D") if math => C::NextDown,
         (_, "toIntExact", "(J)I") if math => C::ToIntExact,
         (_, "floorMod", "(JI)I") if math => C::FloorModLongInt,
         (_, "floorDiv", "(JI)J") if math => C::FloorDivLongInt,
@@ -205,7 +207,7 @@ impl LibraryCall {
         use Kind::{Double, Float, Int, Long};
         use LibraryCall as C;
         match self {
-            C::Floor | C::Ceil | C::Rint | C::SignumDouble | C::NextUp | C::Fdlibm(_) => {
+            C::Floor | C::Ceil | C::Rint | C::SignumDouble | C::NextUp | C::NextDown | C::Fdlibm(_) => {
                 (&[Double], Double)
             }
             C::Fdlibm2(_) => (&[Double, Double], Double),
@@ -383,6 +385,22 @@ impl Emitter<'_> {
                 let next = b.ins().select(positive, up, down);
                 let next = b.ins().bitcast(types::F64, flags(), next);
                 let smallest = b.ins().f64const(Ieee64::with_bits(1));
+                let next = b.ins().select(is_zero, smallest, next);
+                b.ins().select(keep, x, next)
+            }
+            // `Math.nextDown`: NaN and negative infinity stay, a zero gives `-Double.MIN_VALUE`.
+            C::NextDown => {
+                let bits = b.ins().bitcast(types::I64, flags(), x);
+                let infinity = b.ins().f64const(Ieee64::with_float(f64::NEG_INFINITY));
+                let zero = b.ins().f64const(Ieee64::with_float(0.0));
+                let keep = b.ins().fcmp(FloatCC::UnorderedOrEqual, x, infinity);
+                let is_zero = b.ins().fcmp(FloatCC::Equal, x, zero);
+                let positive = b.ins().fcmp(FloatCC::GreaterThan, x, zero);
+                let up = b.ins().iadd_imm_s(bits, 1);
+                let down = b.ins().iadd_imm_s(bits, -1);
+                let next = b.ins().select(positive, down, up);
+                let next = b.ins().bitcast(types::F64, flags(), next);
+                let smallest = b.ins().f64const(Ieee64::with_bits(0x8000_0000_0000_0001));
                 let next = b.ins().select(is_zero, smallest, next);
                 b.ins().select(keep, x, next)
             }

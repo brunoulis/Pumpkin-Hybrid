@@ -1009,6 +1009,20 @@ fn plain_classes(
         },
     );
     plain.concrete.insert(strings::STRING_BUILDER.to_owned());
+    // `Pattern`: only `Pattern.compile` makes one, keeping its regex and flags.
+    plain
+        .ids
+        .insert(strings::PATTERN.to_owned(), plain.ids.len() as i64 + 1);
+    plain.classes.insert(
+        strings::PATTERN.to_owned(),
+        Layout {
+            size: strings::PATTERN_BYTES,
+            fields: HashMap::from([
+                ("pattern".to_owned(), (Kind::Ref, Narrow::None, OBJECT_HEADER)),
+                ("flags".to_owned(), (Kind::Int, Narrow::None, OBJECT_HEADER + 8)),
+            ]),
+        },
+    );
     // `ArrayList` and its iterator, behind `List`, `Collection`, `Iterable` and `Iterator`.
     // Both hold references, so no static field may keep one.
     for (name, size, concrete, interfaces) in [
@@ -3175,6 +3189,7 @@ struct Emitter<'m> {
     helpers: Option<strings::Helpers>,
     builder_helpers: Option<strings::BuilderHelpers>,
     string_id: i64,
+    pattern_id: i64,
 }
 
 /// Exception status codes the exports return.
@@ -6183,6 +6198,7 @@ fn compile_woven(
         helpers: None,
         builder_helpers: None,
         string_id: 0,
+        pattern_id: 0,
     };
     let mut rejected = BTreeMap::new();
     let mut exports = Vec::new();
@@ -6257,6 +6273,7 @@ fn compile_woven(
     }
     let plain = plain_classes(&parsed, &host_classes, &server_mixins);
     emitter.string_id = plain.ids[strings::STRING];
+    emitter.pattern_id = plain.ids[strings::PATTERN];
     emitter.iterator_id = plain.ids[collections::ITERATOR];
     emitter.other_list_ids = collections::OTHER_LISTS.map(|list| plain.ids[list]);
     // `getSimpleName` of nested classes, as `InnerClasses` names them; "" when anonymous.
