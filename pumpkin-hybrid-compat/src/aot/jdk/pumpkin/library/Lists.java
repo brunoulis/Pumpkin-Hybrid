@@ -23,6 +23,14 @@ public final class Lists {
         }
     }
 
+    /** `Iterable.forEach`, the default: each element in iteration order. */
+    public static void forEach(Iterable<?> it, java.util.function.Consumer<Object> action) {
+        Objects.requireNonNull(action);
+        for (Object element : it) {
+            action.accept(element);
+        }
+    }
+
     /** `toArray()`: the elements in iteration order. */
     public static Object[] toArray(Collection<?> c) {
         Object[] out = new Object[c.size()];

@@ -1334,6 +1334,14 @@ impl Emitter<'_> {
                 (block, target)
             })
             .collect();
+        // With `PUMPKIN_AOT_TRACE`, a receiver no case takes names this helper and its class:
+        // -(1e9 + helper * 1e5 + class id), with `HELPER <n>` in the trace.
+        self.typed_helper_count += 1;
+        let helper_number = self.typed_helper_count;
+        if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+            eprintln!("HELPER {helper_number} {}.{}{}", key.0, key.1, key.2);
+        }
+        let site = self.barrier_site(&mut b, 0)?;
         switch.emit(&mut b, class, fallback);
         for (block, target) in cases {
             b.switch_to_block(block);
@@ -1343,7 +1351,11 @@ impl Emitter<'_> {
         }
         b.switch_to_block(fallback);
         let code = b.ins().iconst(types::I32, UNSUPPORTED);
-        self.mark_unsupported(&mut b, -200014)?;
+        if let Some((address, _)) = site {
+            let code = b.ins().iadd_imm_s(class, 1_000_000_000 + helper_number * 100_000);
+            let code = b.ins().ineg(code);
+            b.ins().store(MemFlagsData::new(), code, address, 0);
+        }
         b.ins().store(MemFlagsData::new(), code, status, 0);
         if result == Kind::Void {
             b.ins().return_(&[]);

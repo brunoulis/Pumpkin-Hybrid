@@ -268,6 +268,10 @@ pub(super) fn serve(
         }
         // Forge Config API Port loads a startup config as it is registered; the other types
         // load later, which the host does not do yet.
+        // Forge Config API Port fires `Reloading` when a config file changes while the server
+        // runs; Pumpkin watches no config file, so its listeners never run, as on a server
+        // whose files nobody edits.
+        ("ModConfigEventsHelper", "getReloadingEvent") => Some(add(Object::Inert)),
         ("ConfigRegistry", "register") if arguments.len() == 4 => (|| {
             let (Some(Object::ConfigType("STARTUP")), Some(Object::ConfigSpec(index))) =
                 (argument(arguments[1]), argument(arguments[2]))

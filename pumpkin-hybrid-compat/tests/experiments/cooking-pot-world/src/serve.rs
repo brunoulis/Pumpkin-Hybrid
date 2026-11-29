@@ -488,6 +488,7 @@ pub async fn run(
     for loader in loaders {
         loader.activate(&app).await?;
     }
+    super::server_mixins::server_started(&app.server);
     if let Some(demo) = demo {
         let world = load_test_chunk(&app.server).await?;
         if !demo.reload {
@@ -496,7 +497,9 @@ pub async fn run(
     }
     crate::world_portals::open(&app.server)?;
     println!("FABRIC_EXPERIMENT_READY");
+    let server = app.server.clone();
     app.start().await;
+    super::server_mixins::server_stopped(&server);
     Ok(())
 }
 

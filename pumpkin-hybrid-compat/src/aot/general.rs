@@ -3270,6 +3270,8 @@ struct Emitter<'m> {
     early: BTreeSet<(String, String)>,
     /// The last refusal site numbered, when tracing.
     refusal_sites: i64,
+    /// The typed interface helpers numbered, when tracing.
+    typed_helper_count: i64,
     /// Each class's initialization function, for classes whose own or a superclass's
     /// `<clinit>` runs.
     initializers: HashMap<String, FuncId>,
@@ -6226,7 +6228,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 40] = [
+const LIBRARY_MODELS: [&[u8]; 41] = [
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6267,6 +6269,7 @@ const LIBRARY_MODELS: [&[u8]; 40] = [
     include_bytes!("jdk/library/ImmutableList.class"),
     include_bytes!("jdk/library/ImmutableList$Builder.class"),
     include_bytes!("jdk/library/ImmutableList$Cursor.class"),
+    include_bytes!("jdk/library/Splitter.class"),
 ];
 /// The frontend's `java.io` streams over the host's `HostFiles`, for a JAR that builds its own:
 /// `uses_streams` says when.
@@ -6353,8 +6356,9 @@ const MINECRAFT_MODELS: [&[u8]; 30] = [
     include_bytes!("jdk/library/Enums.class"),
 ];
 /// The superinterfaces of the JDK's collection interfaces, which no JAR defines.
-const JDK_SUPERINTERFACES: [(&str, &[&str]); 12] = [
+const JDK_SUPERINTERFACES: [(&str, &[&str]); 13] = [
     ("java/util/Collection", &["java/lang/Iterable"]),
+    ("java/util/ListIterator", &["java/util/Iterator"]),
     ("java/util/SequencedCollection", &["java/util/Collection"]),
     ("java/util/List", &["java/util/SequencedCollection"]),
     ("java/util/Set", &["java/util/Collection"]),
@@ -6745,6 +6749,7 @@ fn compile_woven(
         statics: HashMap::new(),
         early: BTreeSet::new(),
         refusal_sites: 0,
+        typed_helper_count: 0,
         initializers: HashMap::new(),
         refusals: HashMap::new(),
         folded: HashMap::new(),

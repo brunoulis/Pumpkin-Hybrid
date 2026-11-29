@@ -88,7 +88,80 @@ static ANVIL_RESULT: OnceLock<ServerInjection> = OnceLock::new();
 static CODE: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
 
 /// The `CommandRegistrationCallback`s the mod registered on Fabric API's event.
-static COMMAND_CALLBACKS: Mutex<Vec<Target>> = Mutex::new(Vec::new());
+/// The module's lambda objects, which may capture values; registered from the initializers,
+/// they live in its permanent arena.
+static COMMAND_CALLBACKS: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+/// Fabric API's lifecycle events a code mod listens to, and when the host fires each.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Lifecycle {
+    /// `CommonLifecycleEvents.TAGS_LOADED(registries, client)`, once the server's tags are bound.
+    TagsLoaded,
+    /// `ServerLifecycleEvents.SERVER_STARTING(server)`, then `SERVER_STARTED(server)`.
+    ServerStarting,
+    ServerStarted,
+    /// `ServerLifecycleEvents.SERVER_STOPPING(server)` and `SERVER_STOPPED(server)`.
+    ServerStopping,
+    ServerStopped,
+    /// `ServerLevelEvents.LOAD(server, level)` and `UNLOAD(server, level)`.
+    LevelLoad,
+    LevelUnload,
+    /// `ServerChunkEvents.CHUNK_LOAD(level, chunk, generated)` and `CHUNK_UNLOAD(level, chunk)`.
+    ChunkLoad,
+    ChunkUnload,
+}
+
+/// The listeners of each lifecycle event, in registration order: the module's lambda objects,
+/// which may capture values (as `this::tagsUpdated`) and live in its permanent arena, where
+/// the initializers that register them run.
+static LIFECYCLE: Mutex<Vec<(Lifecycle, i64)>> = Mutex::new(Vec::new());
+
+/// Runs an event's listeners in the permanent arena, as Fabric runs them on objects that last:
+/// what they keep in the mod's statics stays.
+fn fire(event: Lifecycle, words: &dyn Fn() -> Vec<i64>) {
+    let Some(module) = MODULE.get() else {
+        return;
+    };
+    let listeners: Vec<i64> = LIFECYCLE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(kind, _)| *kind == event)
+        .map(|&(_, listener)| listener)
+        .collect();
+    for listener in listeners {
+        let ran = module.in_permanent_arena(|| module.run_lambda(listener, &words()));
+        if !matches!(ran, Ok(Some(Ok((0, _))))) {
+            let target = module.lambda_target(listener);
+            warn(&format!("{event:?}: el oyente {target:?} falló"));
+        }
+    }
+}
+
+/// Fabric's events once the server has its tags and levels: `TAGS_LOADED`, `SERVER_STARTING`,
+/// each level's `LOAD`, then `SERVER_STARTED`.
+pub(super) fn server_started(server: &Arc<pumpkin_core::server::Server>) {
+    fire(Lifecycle::TagsLoaded, &|| vec![add(Object::Server(server.clone())), 0]);
+    fire(Lifecycle::ServerStarting, &|| vec![add(Object::Server(server.clone()))]);
+    for world in server.worlds.load().iter() {
+        fire(Lifecycle::LevelLoad, &|| {
+            vec![add(Object::Server(server.clone())), add(Object::World(world.clone()))]
+        });
+    }
+    fire(Lifecycle::ServerStarted, &|| vec![add(Object::Server(server.clone()))]);
+}
+
+/// Fabric's events as the server stops: `SERVER_STOPPING`, each level's `UNLOAD`, then
+/// `SERVER_STOPPED`.
+pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
+    fire(Lifecycle::ServerStopping, &|| vec![add(Object::Server(server.clone()))]);
+    for world in server.worlds.load().iter() {
+        fire(Lifecycle::LevelUnload, &|| {
+            vec![add(Object::Server(server.clone())), add(Object::World(world.clone()))]
+        });
+    }
+    fire(Lifecycle::ServerStopped, &|| vec![add(Object::Server(server.clone()))]);
+}
 
 /// Each vanilla dimension type's bottom and height when the mod's `DimensionType` handlers
 /// change them.
@@ -156,6 +229,8 @@ enum Object {
     /// Fabric API's `CommandRegistrationCallback.EVENT`, Fabric Loader and a mod's
     /// entrypoint object.
     CommandEvent,
+    /// One of Fabric API's lifecycle events, as `Lifecycle` names it.
+    LifecycleEvent(Lifecycle),
     Loader,
     /// Fabric's `EnvType`: `true` for `CLIENT`.
     EnvType(bool),
@@ -893,8 +968,17 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     if answer.is_none() {
         let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
         if !reported.contains(slot) {
+            let on = match get(receiver) {
+                Some(Object::LifecycleEvent(event)) => format!(" en {event:?}"),
+                Some(Object::Inert) => " en un objeto inerte".to_owned(),
+                Some(Object::CommandEvent) => " en CommandRegistrationCallback".to_owned(),
+                Some(Object::Server(_)) => " en el servidor".to_owned(),
+                Some(Object::World(_)) => " en un nivel".to_owned(),
+                Some(_) => " en otro objeto del servidor".to_owned(),
+                None => String::new(),
+            };
             warn(&format!(
-                "Mixins del servidor: sin servir {}.{}{}",
+                "Mixins del servidor: sin servir {}.{}{}{on}",
                 slot.class, slot.name, slot.descriptor
             ));
             reported.push(slot.clone());
@@ -1768,7 +1852,7 @@ pub(super) fn command_loader() -> Result<Option<PilotLoader>> {
 
 struct CodeCommands {
     injection: Option<ServerInjection>,
-    callbacks: Vec<Target>,
+    callbacks: Vec<i64>,
 }
 
 impl Plugin for CodeCommands {
@@ -1789,9 +1873,12 @@ impl Plugin for CodeCommands {
                         ];
                         run(module, injection, &words)?;
                     }
-                    for callback in &self.callbacks {
+                    for &callback in &self.callbacks {
                         let words = [add(Object::Dispatcher), 0, add(Object::Selection)];
-                        invoke(module, callback, &words)?;
+                        match module.run_lambda(callback, &words)? {
+                            Ok((0, _)) => {}
+                            _ => return None,
+                        }
                     }
                     Some(())
                 })
@@ -2057,6 +2144,41 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             Object::Identifier(id) => string(&id),
             _ => return None,
         },
+        ("CommonLifecycleEvents" | "ServerLifecycleEvents" | "ServerLevelEvents" | "ServerChunkEvents", _)
+            if name.starts_with("static.") =>
+        {
+            let event = match (class, name) {
+                ("CommonLifecycleEvents", "static.TAGS_LOADED") => Lifecycle::TagsLoaded,
+                ("ServerLifecycleEvents", "static.SERVER_STARTING") => Lifecycle::ServerStarting,
+                ("ServerLifecycleEvents", "static.SERVER_STARTED") => Lifecycle::ServerStarted,
+                ("ServerLifecycleEvents", "static.SERVER_STOPPING") => Lifecycle::ServerStopping,
+                ("ServerLifecycleEvents", "static.SERVER_STOPPED") => Lifecycle::ServerStopped,
+                ("ServerLevelEvents", "static.LOAD") => Lifecycle::LevelLoad,
+                ("ServerLevelEvents", "static.UNLOAD") => Lifecycle::LevelUnload,
+                ("ServerChunkEvents", "static.CHUNK_LOAD") => Lifecycle::ChunkLoad,
+                ("ServerChunkEvents", "static.CHUNK_UNLOAD") => Lifecycle::ChunkUnload,
+                _ => return None,
+            };
+            constant(Object::LifecycleEvent(event), |known| {
+                matches!(known, Object::LifecycleEvent(other) if *other == event)
+            })
+        }
+        ("Event", "register") if matches!(this, Some(Object::LifecycleEvent(_))) => {
+            let Some(Object::LifecycleEvent(event)) = this else {
+                return None;
+            };
+            // The lambda object itself, which `fire` runs with its captured values.
+            if arguments[0] == 0
+                || pumpkin_hybrid_compat::aot::general_runtime::handle_of(arguments[0]).is_some()
+            {
+                return None;
+            }
+            LIFECYCLE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((event, arguments[0]));
+            0
+        }
         ("CommandRegistrationCallback", "static.EVENT") => {
             constant(Object::CommandEvent, |known| {
                 matches!(known, Object::CommandEvent)
@@ -2064,11 +2186,16 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
         }
         ("Event", "register") => match this? {
             Object::CommandEvent => {
-                let target = module.lambda_target(arguments[0])?;
+                if arguments[0] == 0
+                    || pumpkin_hybrid_compat::aot::general_runtime::handle_of(arguments[0])
+                        .is_some()
+                {
+                    return None;
+                }
                 COMMAND_CALLBACKS
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .push(target);
+                    .push(arguments[0]);
                 0
             }
             _ => return None,

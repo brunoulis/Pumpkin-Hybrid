@@ -1032,6 +1032,15 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 "addAll",
                 "(Ljava/util/Collection;Ljava/util/Collection;)Z".to_owned(),
             ),
+            (true, _, "forEach", "(Ljava/util/function/Consumer;)V")
+                if COLLECTIONS.contains(&owner) || owner == "java/lang/Iterable" =>
+            {
+                (
+                    LISTS,
+                    "forEach",
+                    "(Ljava/lang/Iterable;Ljava/util/function/Consumer;)V".to_owned(),
+                )
+            }
             (true, _, "toArray", "()[Ljava/lang/Object;") if COLLECTIONS.contains(&owner) => (
                 LISTS,
                 "toArray",
@@ -1232,6 +1241,23 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
     let bridged = |class: &str| {
         host.contains(class) || (class.starts_with("java/") && !defined.contains(class))
     };
+    // The JARs' methods with a body, which a method reference can bind without dispatch.
+    let concrete: BTreeSet<(String, String, String)> = parsed
+        .iter()
+        .flat_map(|class| {
+            class
+                .methods
+                .iter()
+                .filter(|method| !method.access_flags.contains(MethodAccessFlags::ABSTRACT))
+                .map(|method| {
+                    (
+                        class.this_class.to_string(),
+                        method.name.to_string(),
+                        method.descriptor.to_string(),
+                    )
+                })
+        })
+        .collect();
     for class in parsed.iter_mut() {
         let owner = class.this_class.to_string();
         let mut bridges = Vec::new();
@@ -1295,7 +1321,21 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
                 }
                 // A constructor reference has no static target the server could run, as
                 // `Configuration::new` passed to a builder: it gets a bridge too.
-                if !bridged(&target.class_name) && target.kind != ReferenceKind::NewInvokeSpecial {
+                // A reference to a method the JAR's class does not implement itself, as
+                // `this::tagsUpdated` of an interface, needs the call's dispatch: a bridge too.
+                let dispatched = matches!(
+                    target.kind,
+                    ReferenceKind::InvokeInterface | ReferenceKind::InvokeVirtual
+                ) && defined.contains(&*target.class_name)
+                    && !concrete.contains(&(
+                        target.class_name.to_string(),
+                        target.member_ref.name.to_string(),
+                        target.member_ref.descriptor.to_string(),
+                    ));
+                if !bridged(&target.class_name)
+                    && target.kind != ReferenceKind::NewInvokeSpecial
+                    && !dispatched
+                {
                     continue;
                 }
                 let name = &*target.member_ref.name;
