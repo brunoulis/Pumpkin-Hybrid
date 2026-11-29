@@ -41,6 +41,14 @@ pub(super) const THROWABLES: &[(&str, Option<&str>)] = &[
     ),
     ("java/lang/Exception", Some("java/lang/Throwable")),
     ("java/lang/RuntimeException", Some("java/lang/Exception")),
+    // A missing directory a mod lists: `FileSystemException(file)`'s message is the file, as
+    // `Throwable(String)`'s.
+    ("java/io/IOException", Some("java/lang/Exception")),
+    ("java/nio/file/FileSystemException", Some("java/io/IOException")),
+    (
+        "java/nio/file/NoSuchFileException",
+        Some("java/nio/file/FileSystemException"),
+    ),
     (
         "java/lang/IllegalArgumentException",
         Some("java/lang/RuntimeException"),

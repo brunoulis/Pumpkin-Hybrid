@@ -978,6 +978,7 @@ fn bump(b: &mut FunctionBuilder<'_>, list: Value) {
     b.ins().store(MemFlagsData::new(), mods, list, MODS);
 }
 
+#[track_caller]
 pub(super) fn fail_if(
     b: &mut FunctionBuilder<'_>,
     condition: Value,

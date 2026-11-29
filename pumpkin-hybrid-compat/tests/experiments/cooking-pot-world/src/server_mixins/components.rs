@@ -174,6 +174,17 @@ pub(super) fn serve(
             let (namespace, path) = (read_string(arguments[0])?, read_string(arguments[1])?);
             Some(add(Object::Identifier(format!("{namespace}:{path}"))))
         })(),
+        // `Identifier.parse`: `minecraft` without a namespace; an invalid one, which vanilla
+        // throws for, is left to the module to refuse.
+        ("Identifier", "parse") => (|| {
+            let text = read_string(arguments[0])?;
+            let (namespace, path) = text.split_once(':').unwrap_or(("minecraft", &text));
+            let valid = |s: &str, extra: &str| {
+                s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.-".contains(c) || extra.contains(c))
+            };
+            (valid(namespace, "") && valid(path, "/"))
+                .then(|| add(Object::Identifier(format!("{namespace}:{path}"))))
+        })(),
         // `Registry.register(registry, id, value)`: a component type takes its slot.
         ("Registry", "register") if arguments.len() == 3 => (|| {
             let (

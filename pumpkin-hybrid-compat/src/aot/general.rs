@@ -2943,8 +2943,10 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     let handler = hosted && plain.server_mixins.contains(&candidate.class);
     // A static lambda body of a mod, which the server runs with the words the lambda captured
     // (the module's objects and arrays) and hands back what it makes, as a config's default.
+    // Only a mod the server installs (one with server mixins): the measured sets keep theirs.
     let lambda_body = is_static
         && host::against_minecraft(&plain.host_classes)
+        && !plain.server_mixins.is_empty()
         && candidate.method.access_flags.contains(MethodAccessFlags::SYNTHETIC)
         && plain
             .lambdas
@@ -3363,10 +3365,34 @@ fn trace_refusal(candidate: &Candidate<'_, '_>, opcode: &Opcode<'_>) {
 
 /// An operation the frontend does not model: `UNSUPPORTED`, then the usual status check. Its
 /// operands are popped and its result is a zero nothing reads.
+#[track_caller]
 fn refuse(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
-    let code = builder.ins().iconst(types::I32, exceptions::UNSUPPORTED);
+    let code = builder.ins().iconst(types::I32, unsupported_code());
     builder.ins().store(MemFlagsData::new(), code, status, 0);
     propagate(builder, status, result);
+}
+
+/// `UNSUPPORTED`; with `PUMPKIN_AOT_TRACE`, plus 256 times the number of the frontend's line
+/// that emits it (`UNSITE n file:line`), which the runtime decodes: it names refusals that
+/// leave no site.
+#[track_caller]
+fn unsupported_code() -> i64 {
+    static LINES: std::sync::Mutex<Vec<&'static std::panic::Location<'static>>> =
+        std::sync::Mutex::new(Vec::new());
+    if std::env::var_os("PUMPKIN_AOT_TRACE").is_none() {
+        return exceptions::UNSUPPORTED;
+    }
+    let here = std::panic::Location::caller();
+    let mut lines = LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let number = match lines.iter().position(|line| *line == here) {
+        Some(at) => at + 1,
+        None => {
+            lines.push(here);
+            eprintln!("UNSITE {} {}:{}", lines.len(), here.file(), here.line());
+            lines.len()
+        }
+    };
+    exceptions::UNSUPPORTED + 256 * number as i64
 }
 
 /// The kind of a field descriptor, a class the frontend does not model being opaque.
@@ -3549,9 +3575,10 @@ fn initialize_for_use(
     let failed = builder
         .ins()
         .load(types::I32, MemFlagsData::new(), status, 0);
+    let low = builder.ins().band_imm_u(failed, 0xff);
     let refused = builder
         .ins()
-        .icmp_imm_s(IntCC::Equal, failed, exceptions::UNSUPPORTED);
+        .icmp_imm_s(IntCC::Equal, low, exceptions::UNSUPPORTED);
     let zero = builder.ins().iconst(types::I32, 0);
     let kept = builder.ins().select(refused, zero, failed);
     builder.ins().store(MemFlagsData::new(), kept, status, 0);
@@ -3600,9 +3627,10 @@ fn read_after_refusal(
     let failed = builder
         .ins()
         .load(types::I32, MemFlagsData::new(), status, 0);
+    let low = builder.ins().band_imm_u(failed, 0xff);
     let refused = builder
         .ins()
-        .icmp_imm_s(IntCC::Equal, failed, exceptions::UNSUPPORTED);
+        .icmp_imm_s(IntCC::Equal, low, exceptions::UNSUPPORTED);
     let stored = builder
         .ins()
         .load(types::I64, MemFlagsData::new(), address, 8);
@@ -3729,7 +3757,9 @@ fn static_store_barrier(
 }
 
 /// Sets the exception status and returns.
+#[track_caller]
 fn throw(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind, code: i64) {
+    let code = if code == exceptions::UNSUPPORTED { unsupported_code() } else { code };
     let code = builder.ins().iconst(types::I32, code);
     builder.ins().store(MemFlagsData::new(), code, status, 0);
     exceptions::unwind(builder, result);
@@ -6036,9 +6066,10 @@ impl Emitter<'_> {
         b.switch_to_block(fail);
         // An `UNSUPPORTED` initialization is refused, not Java's failure: the status stays.
         let failed = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
+        let low = b.ins().band_imm_u(failed, 0xff);
         let unsupported = b
             .ins()
-            .icmp_imm_s(IntCC::Equal, failed, exceptions::UNSUPPORTED);
+            .icmp_imm_s(IntCC::Equal, low, exceptions::UNSUPPORTED);
         let mark_refused = b.create_block();
         let mark_failed = b.create_block();
         b.ins()
@@ -6161,9 +6192,10 @@ impl Emitter<'_> {
             b.ins().call(initializer, &[status]);
             let failed = b.ins().load(types::I32, MemFlagsData::new(), status, 0);
             // A refused class still runs its methods; its statics report `UNSUPPORTED`.
+            let low = b.ins().band_imm_u(failed, 0xff);
             let refused = b
                 .ins()
-                .icmp_imm_s(IntCC::Equal, failed, exceptions::UNSUPPORTED);
+                .icmp_imm_s(IntCC::Equal, low, exceptions::UNSUPPORTED);
             let zero_status = b.ins().iconst(types::I32, 0);
             let kept = b.ins().select(refused, zero_status, failed);
             b.ins().store(MemFlagsData::new(), kept, status, 0);
@@ -6255,7 +6287,8 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 41] = [
+const LIBRARY_MODELS: [&[u8]; 42] = [
+    include_bytes!("jdk/library/StringJoiner.class"),
     include_bytes!("jdk/library/AbstractQueue.class"),
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
@@ -6317,6 +6350,15 @@ const STREAM_MODELS: [&[u8]; 12] = [
 
 /// Fabric API's array-backed events, for a JAR that defines its own (`mixins::array_events`).
 const ARRAY_EVENT: &[u8] = include_bytes!("jdk/library/ArrayEvent.class");
+/// A directory's entries, for a JAR that lists one (`mixins::directory_streams`).
+const DIRECTORY_LISTING: &[u8] = include_bytes!("jdk/library/DirectoryListing.class");
+/// The frontend's regex matcher, for a JAR that uses `java.util.regex` (`mixins::regex_calls`).
+const REGEX_MODELS: [&[u8]; 4] = [
+    include_bytes!("jdk/library/Regex.class"),
+    include_bytes!("jdk/library/RegexMatcher.class"),
+    include_bytes!("jdk/library/RegexMatcher$Frame.class"),
+    include_bytes!("jdk/library/RegexNode.class"),
+];
 /// `Class.cast` and `isInstance`, for a JAR that calls them (`mixins::class_casts`).
 const CLASSES: &[u8] = include_bytes!("jdk/library/Classes.class");
 /// NeoForge's config enums, for a JAR that defines one (`mixins::config_enums`).
@@ -6858,6 +6900,19 @@ fn compile_woven(
         {
             parsed.push(cafebabe::parse_class(ARRAY_EVENT)?);
         }
+        if mixins::directory_streams(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/DirectoryListing")
+        {
+            parsed.push(cafebabe::parse_class(DIRECTORY_LISTING)?);
+        }
+        if mixins::regex_calls(&mut parsed) {
+            for bytes in REGEX_MODELS {
+                let class = cafebabe::parse_class(bytes)?;
+                if !parsed.iter().any(|other| other.this_class == class.this_class) {
+                    parsed.push(class);
+                }
+            }
+        }
         if mixins::uses_class_casts(&parsed)
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Classes")
         {
@@ -6894,6 +6949,7 @@ fn compile_woven(
     mixins::enum_value_of(&mut parsed);
     mixins::enum_reflection(&mut parsed);
     mixins::concurrent_maps(&mut parsed);
+    mixins::enum_maps(&mut parsed);
     mixins::entry_runners(&mut parsed, entrypoints);
     let woven = mixins::weave(&mut parsed, mixin_classes);
     let server_mixins: BTreeSet<String> = woven.server.keys().cloned().collect();

@@ -237,7 +237,12 @@ impl GeneralModule {
         descriptor: &str,
         arguments: &[i64],
     ) -> Result<(i32, i64)> {
-        let outcome = one_thread(|| self.call_raw(class, name, descriptor, arguments))?;
+        let mut outcome = one_thread(|| self.call_raw(class, name, descriptor, arguments))?;
+        // A traced refusal carries the frontend's line that emitted it (`UNSITE`).
+        if outcome.0 > 255 && outcome.0 & 0xff == 11 {
+            eprintln!("UNSITE {} reached", outcome.0 >> 8);
+            outcome.0 = 11;
+        }
         // With `PUMPKIN_AOT_TRACE`, a refused call names the last refusal site it reached, as the
         // compilation's trace numbers them (`SITE n`).
         if outcome.0 == 11 && std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
@@ -669,6 +674,11 @@ fn dispatch(slot: i64, receiver: i64, arguments: &[i64], status: i64) -> i64 {
         (runtime.dispatch)(slot, handle_of(receiver), arguments)
     });
     answer.unwrap_or_else(|| {
+        if std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
+            && let Some(slot) = RUNTIME.get().and_then(|runtime| runtime.slots.get(slot as usize))
+        {
+            eprintln!("HOSTREFUSED {}.{}{}", slot.class, slot.name, slot.descriptor);
+        }
         // SAFETY: the module passes its status word, which it checks after the call.
         unsafe { (status as *mut i32).write(UNSUPPORTED) };
         0

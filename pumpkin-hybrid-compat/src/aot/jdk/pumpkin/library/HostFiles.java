@@ -6,6 +6,7 @@
 package pumpkin.library;
 
 import java.io.File;
+import java.nio.file.Path;
 
 public final class HostFiles {
     private HostFiles() {}
@@ -15,4 +16,10 @@ public final class HostFiles {
 
     /** Writes the bytes, one per char; `false` when it cannot. */
     public static native boolean write(File file, String bytes);
+
+    /**
+     * The entries of a directory whose names match a glob of literal characters and `*`, in
+     * the order the file system lists them; `null` when it cannot be listed.
+     */
+    public static native Path[] list(Path directory, String glob);
 }

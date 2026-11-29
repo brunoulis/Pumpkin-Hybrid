@@ -320,6 +320,151 @@ enum Compute {
     Merge,
 }
 
+/// `TreeMap.computeIfAbsent`, `computeIfPresent`, `compute` and `merge` as the JDK writes them,
+/// over the tree's `getEntry`, `put` and `deleteEntry`: the function's run must leave `modCount`
+/// alone, an entry with a null value counts as absent, and a null result removes the key.
+fn emit_tree_compute(b: &mut FunctionBuilder<'_>, mode: Compute, params: &[Value], callees: &[FuncRef]) {
+    let (map, key, value, function, status, arena) = (
+        params[0], params[1], params[2], params[3], params[4], params[5],
+    );
+    let (find, put, remove, apply1, apply2) = (callees[0], callees[1], callees[2], callees[3], callees[4]);
+    let zero = b.ins().iconst(types::I64, 0);
+    let fail = |b: &mut FunctionBuilder<'_>, condition: Value, code: i64| {
+        let refuse = b.create_block();
+        let next = b.create_block();
+        b.ins().brif(condition, refuse, &[], next, &[]);
+        b.switch_to_block(refuse);
+        let code = b.ins().iconst(types::I32, code);
+        b.ins().store(MemFlagsData::new(), code, status, 0);
+        let zero = b.ins().iconst(types::I64, 0);
+        b.ins().return_(&[zero]);
+        b.switch_to_block(next);
+    };
+    let missing = b.ins().icmp_imm_s(IntCC::Equal, function, 0);
+    fail(b, missing, 2);
+    if mode == Compute::Merge {
+        let missing = b.ins().icmp_imm_s(IntCC::Equal, value, 0);
+        fail(b, missing, 2);
+    }
+    let found = b.ins().call(find, &[map, key, zero, status, arena]);
+    let node = b.inst_results(found)[0];
+    leave_if_thrown(b, status);
+    let present = b.create_block();
+    let absent = b.create_block();
+    b.ins().brif(node, present, &[], absent, &[]);
+    // The node's value, or 0 without one.
+    b.switch_to_block(present);
+    let old_present = load(b, node, VALUE);
+    let joined = b.create_block();
+    let old = b.append_block_param(joined, types::I64);
+    b.ins().jump(joined, &[old_present.into()]);
+    b.switch_to_block(absent);
+    b.ins().jump(joined, &[zero.into()]);
+    b.switch_to_block(joined);
+    let has_value = b.ins().icmp_imm_s(IntCC::NotEqual, old, 0);
+    // Stores `fresh` as the key's value: in its node, or a new one.
+    let set = |b: &mut FunctionBuilder<'_>, fresh: Value| {
+        let in_node = b.create_block();
+        let insert = b.create_block();
+        b.ins().brif(node, in_node, &[], insert, &[]);
+        b.switch_to_block(in_node);
+        store(b, fresh, node, VALUE);
+        b.ins().return_(&[fresh]);
+        b.switch_to_block(insert);
+        b.ins().call(put, &[map, key, fresh, zero, status, arena]);
+        leave_if_thrown(b, status);
+        b.ins().return_(&[fresh]);
+    };
+    // Runs the function, then `ConcurrentModificationException` if it changed the map.
+    let run = |b: &mut FunctionBuilder<'_>, call: FuncRef, arguments: &[Value]| {
+        let before = load(b, map, MODS);
+        let mut all = vec![function];
+        all.extend_from_slice(arguments);
+        all.extend([status, arena]);
+        let found = b.ins().call(call, &all);
+        let fresh = b.inst_results(found)[0];
+        leave_if_thrown(b, status);
+        let now = load(b, map, MODS);
+        let changed = b.ins().icmp(IntCC::NotEqual, now, before);
+        fail(b, changed, CONCURRENT_MODIFICATION);
+        fresh
+    };
+    // A null result: the node goes, if there is one.
+    let drop = |b: &mut FunctionBuilder<'_>| {
+        let delete = b.create_block();
+        let done = b.create_block();
+        b.ins().brif(node, delete, &[], done, &[]);
+        b.switch_to_block(delete);
+        b.ins().call(remove, &[map, key, status, arena]);
+        leave_if_thrown(b, status);
+        b.ins().jump(done, &[]);
+        b.switch_to_block(done);
+        let zero = b.ins().iconst(types::I64, 0);
+        b.ins().return_(&[zero]);
+    };
+    let compute = b.create_block();
+    let keep_old = b.create_block();
+    match mode {
+        Compute::IfAbsent => {
+            b.ins().brif(has_value, keep_old, &[], compute, &[]);
+            b.switch_to_block(keep_old);
+            b.ins().return_(&[old]);
+            b.switch_to_block(compute);
+            let fresh = run(b, apply1, &[key]);
+            let store_it = b.create_block();
+            let none = b.create_block();
+            b.ins().brif(fresh, store_it, &[], none, &[]);
+            b.switch_to_block(none);
+            b.ins().return_(&[zero]);
+            b.switch_to_block(store_it);
+            set(b, fresh);
+        }
+        Compute::IfPresent => {
+            b.ins().brif(has_value, compute, &[], keep_old, &[]);
+            b.switch_to_block(keep_old);
+            b.ins().return_(&[zero]);
+            b.switch_to_block(compute);
+            let fresh = run(b, apply2, &[key, old]);
+            let store_it = b.create_block();
+            let none = b.create_block();
+            b.ins().brif(fresh, store_it, &[], none, &[]);
+            b.switch_to_block(none);
+            drop(b);
+            b.switch_to_block(store_it);
+            set(b, fresh);
+        }
+        Compute::Always => {
+            b.ins().jump(compute, &[]);
+            b.switch_to_block(keep_old);
+            b.ins().return_(&[old]);
+            b.switch_to_block(compute);
+            let fresh = run(b, apply2, &[key, old]);
+            let store_it = b.create_block();
+            let none = b.create_block();
+            b.ins().brif(fresh, store_it, &[], none, &[]);
+            b.switch_to_block(none);
+            drop(b);
+            b.switch_to_block(store_it);
+            set(b, fresh);
+        }
+        Compute::Merge => {
+            // An absent key, or one with a null value, takes the given value.
+            b.ins().brif(has_value, compute, &[], keep_old, &[]);
+            b.switch_to_block(keep_old);
+            set(b, value);
+            b.switch_to_block(compute);
+            let fresh = run(b, apply2, &[old, value]);
+            let store_it = b.create_block();
+            let none = b.create_block();
+            b.ins().brif(fresh, store_it, &[], none, &[]);
+            b.switch_to_block(none);
+            drop(b);
+            b.switch_to_block(store_it);
+            set(b, fresh);
+        }
+    }
+}
+
 /// `HashMap.computeIfAbsent`, `computeIfPresent`, `compute` and `merge` as the JDK writes them:
 /// the table grows first when `size > threshold`, a new node goes at the head of its bin, the
 /// function's run must leave `modCount` alone, and a null result removes the key.
@@ -489,7 +634,7 @@ fn emit_compute(
         let grow = b.create_block();
         b.ins().brif(small, grow, &[], tree, &[]);
         b.switch_to_block(tree);
-        let code = b.ins().iconst(types::I32, UNSUPPORTED);
+        let code = b.ins().iconst(types::I32, super::unsupported_code());
         b.ins().store(MemFlagsData::new(), code, status, 0);
         let zero = b.ins().iconst(types::I64, 0);
         b.ins().return_(&[zero]);
@@ -1183,7 +1328,7 @@ impl Emitter<'_> {
                 leave_if_thrown(b, status);
                 b.ins().jump(inserted, &[]);
                 b.switch_to_block(tree);
-                let code = b.ins().iconst(types::I32, UNSUPPORTED);
+                let code = b.ins().iconst(types::I32, super::unsupported_code());
                 b.ins().store(MemFlagsData::new(), code, status, 0);
                 b.ins().return_(&[zero]);
                 b.switch_to_block(compare);
@@ -1662,7 +1807,7 @@ impl Emitter<'_> {
                 let present = b.inst_results(found)[0];
                 b.ins().return_(&[present]);
                 b.switch_to_block(entries);
-                let code = b.ins().iconst(types::I32, UNSUPPORTED);
+                let code = b.ins().iconst(types::I32, super::unsupported_code());
                 b.ins().store(MemFlagsData::new(), code, status, 0);
                 let zero = b.ins().iconst(types::I64, 0);
                 b.ins().return_(&[zero]);
@@ -1690,14 +1835,12 @@ impl Emitter<'_> {
                 ],
                 |b, params, callees| emit_compute(b, mode, params, callees, node_id),
             )?;
-            // shortcut: a tree's compute methods report UNSUPPORTED; write them with
-            // `getEntry`, `put` and `deleteEntry` when a mod needs them.
-            compute.push(self.tree_or(6, hashed, &[], |b, params, _| {
-                let code = b.ins().iconst(types::I32, UNSUPPORTED);
-                b.ins().store(MemFlagsData::new(), code, params[4], 0);
-                let zero = b.ins().iconst(types::I64, 0);
-                b.ins().return_(&[zero]);
-            })?);
+            compute.push(self.tree_or(
+                6,
+                hashed,
+                &[find, put, remove, functions[0], functions[1]],
+                |b, params, callees| emit_tree_compute(b, mode, params, callees),
+            )?);
         }
         Ok(MapHelpers {
             compute: [compute[0], compute[1], compute[2], compute[3]],

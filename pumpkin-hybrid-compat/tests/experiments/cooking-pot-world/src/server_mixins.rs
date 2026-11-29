@@ -1006,6 +1006,34 @@ fn axis(direction: BlockDirection) -> u8 {
 
 /// A path a mod may use: relative, or absolute under the server's directory, never through
 /// `..`; `None` for any other.
+/// A glob of literal characters and `*` (any run of characters) over a whole name.
+fn glob_matches(glob: &str, name: &str) -> bool {
+    let parts: Vec<&str> = glob.split('*').collect();
+    let (first, rest) = parts.split_first().expect("split gives one part");
+    let Some(mut remaining) = name.strip_prefix(first) else {
+        return false;
+    };
+    let Some((last, middle)) = rest.split_last() else {
+        return remaining.is_empty();
+    };
+    for part in middle {
+        match remaining.find(part) {
+            Some(at) => remaining = &remaining[at + part.len()..],
+            None => return false,
+        }
+    }
+    remaining.len() >= last.len() && remaining.ends_with(last)
+}
+
+#[test]
+fn globs_match_as_java() {
+    assert!(glob_matches("*.cfg", "Copper.cfg"));
+    assert!(!glob_matches("*.cfg", "Copper.cfg.bak"));
+    assert!(glob_matches("a*b*c", "abbc"));
+    assert!(!glob_matches("a*bc", "abc_"));
+    assert!(glob_matches("x", "x"));
+}
+
 fn inside_server(path: PathBuf) -> Option<PathBuf> {
     let up = path
         .components()
@@ -1266,6 +1294,28 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 Ok(bytes) => string(&bytes.iter().map(|&byte| char::from(byte)).collect::<String>()),
                 Err(_) => 0,
             },
+            _ => return None,
+        },
+        // A directory's entries whose names match a glob of literals and `*`, as the file
+        // system lists them (`DirectoryListing`).
+        ("HostFiles", "list") => match argument(arguments[0])? {
+            Object::Path(directory) => {
+                let glob = read_string(arguments[1])?;
+                if glob.contains(['?', '[', ']', '{', '}', '\\', '/']) {
+                    return None;
+                }
+                let Ok(entries) = std::fs::read_dir(inside_server(directory.clone())?) else {
+                    return Some(0);
+                };
+                let mut paths = Vec::new();
+                for entry in entries {
+                    let name = entry.ok()?.file_name().into_string().ok()?;
+                    if glob_matches(&glob, &name) {
+                        paths.push(add(Object::Path(directory.join(name))));
+                    }
+                }
+                object_array(&paths)
+            }
             _ => return None,
         },
         ("HostFiles", "write") => match argument(arguments[0])? {

@@ -5,7 +5,6 @@
 //! method keeps in hashed maps must work.
 
 use super::boxes::{BOXES, box_equals, box_hash};
-use super::exceptions::UNSUPPORTED;
 use super::{Emitter, FuncId, Key, Kind, MemberRef, OBJECT_HEADER, Plain, Value};
 use crate::Result;
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -308,7 +307,7 @@ impl Emitter<'_> {
                 let code = b.ins().ineg(code);
                 b.ins().store(MemFlagsData::new(), code, address, 0);
             }
-            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            let code = b.ins().iconst(types::I32, super::unsupported_code());
             b.ins().store(MemFlagsData::new(), code, status, 0);
             let zero = b.ins().iconst(types::I64, 0);
             b.ins().return_(&[zero]);
@@ -535,7 +534,7 @@ impl Emitter<'_> {
                 let code = b.ins().iconst(types::I64, code);
                 b.ins().store(MemFlagsData::new(), code, address, 0);
             }
-            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            let code = b.ins().iconst(types::I32, super::unsupported_code());
             b.ins().store(MemFlagsData::new(), code, status, 0);
             let zero = b.ins().iconst(types::I64, 0);
             b.ins().return_(&[zero]);
@@ -643,7 +642,7 @@ impl Emitter<'_> {
         let descend = b.create_block();
         b.ins().brif(deep, refuse, &[], descend, &[]);
         b.switch_to_block(refuse);
-        let code = b.ins().iconst(types::I32, UNSUPPORTED);
+        let code = b.ins().iconst(types::I32, super::unsupported_code());
         self.mark_unsupported(b, -200010)?;
         b.ins().store(MemFlagsData::new(), code, text.status, 0);
         let zero = b.ins().iconst(types::I64, 0);
@@ -829,7 +828,7 @@ impl Emitter<'_> {
             b.ins().return_(&[value]);
         }
         let unsupported = |b: &mut FunctionBuilder<'_>| {
-            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            let code = b.ins().iconst(types::I32, super::unsupported_code());
             b.ins().store(MemFlagsData::new(), code, status, 0);
             let zero = b.ins().iconst(types::I32, 0);
             b.ins().return_(&[zero]);
@@ -1132,7 +1131,7 @@ impl Emitter<'_> {
             let known = b.create_block();
             b.ins().brif(bad, refuse, &[], known, &[]);
             b.switch_to_block(refuse);
-            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            let code = b.ins().iconst(types::I32, super::unsupported_code());
             self.mark_unsupported(&mut b, -200012)?;
             b.ins().store(MemFlagsData::new(), code, status, 0);
             let zero = b.ins().iconst(types::I64, 0);
@@ -1199,7 +1198,7 @@ impl Emitter<'_> {
                 b.ins().return_(&[chosen]);
             }
             b.switch_to_block(fallback);
-            let code = b.ins().iconst(types::I32, UNSUPPORTED);
+            let code = b.ins().iconst(types::I32, super::unsupported_code());
             self.mark_unsupported(&mut b, -200013)?;
             b.ins().store(MemFlagsData::new(), code, status, 0);
             let zero = b.ins().iconst(types::I64, 0);
@@ -1350,7 +1349,7 @@ impl Emitter<'_> {
             b.ins().return_(&values);
         }
         b.switch_to_block(fallback);
-        let code = b.ins().iconst(types::I32, UNSUPPORTED);
+        let code = b.ins().iconst(types::I32, super::unsupported_code());
         if let Some((address, _)) = site {
             let code = b.ins().iadd_imm_s(class, 1_000_000_000 + helper_number * 100_000);
             let code = b.ins().ineg(code);

@@ -1125,6 +1125,189 @@ pub(super) fn uses_class_casts(parsed: &[ClassFile<'_>]) -> bool {
     })
 }
 
+/// `java.util.regex` in a mod's classes becomes the library's `Regex` and `RegexMatcher`, and
+/// `String.matches`, `replaceFirst` and `replaceAll` their statics. Whether any class uses them.
+pub(super) fn regex_calls(parsed: &mut [ClassFile<'_>]) -> bool {
+    const REGEX: &str = "pumpkin/library/Regex";
+    const MATCHER: &str = "pumpkin/library/RegexMatcher";
+    let retype = |descriptor: &str| {
+        descriptor
+            .replace("Ljava/util/regex/Pattern;", &format!("L{REGEX};"))
+            .replace("Ljava/util/regex/Matcher;", &format!("L{MATCHER};"))
+    };
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let replacement = match &*opcode {
+                        Opcode::Invokestatic(call) if call.class_name == "java/util/regex/Pattern" => {
+                            Some(Opcode::Invokestatic(member_ref(
+                                REGEX,
+                                &call.name_and_type.name,
+                                &retype(&call.name_and_type.descriptor),
+                            )))
+                        }
+                        Opcode::Invokevirtual(call) if call.class_name == "java/util/regex/Pattern" => {
+                            let descriptor = retype(&call.name_and_type.descriptor).replacen('(', &format!("(L{REGEX};"), 1);
+                            Some(Opcode::Invokestatic(member_ref(REGEX, &call.name_and_type.name, &descriptor)))
+                        }
+                        Opcode::Invokestatic(call) if call.class_name == "java/util/regex/Matcher" => {
+                            Some(Opcode::Invokestatic(member_ref(
+                                MATCHER,
+                                &call.name_and_type.name,
+                                &retype(&call.name_and_type.descriptor),
+                            )))
+                        }
+                        Opcode::Invokevirtual(call) if call.class_name == "java/util/regex/Matcher" => {
+                            Some(Opcode::Invokevirtual(member_ref(
+                                MATCHER,
+                                &call.name_and_type.name,
+                                &retype(&call.name_and_type.descriptor),
+                            )))
+                        }
+                        Opcode::Invokevirtual(call)
+                            if call.class_name == "java/lang/String"
+                                && matches!(
+                                    (call.name_and_type.name.as_ref(), call.name_and_type.descriptor.as_ref()),
+                                    ("matches", "(Ljava/lang/String;)Z")
+                                        | ("replaceFirst" | "replaceAll", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;")
+                                ) =>
+                        {
+                            let descriptor = call.name_and_type.descriptor.replacen('(', "(Ljava/lang/String;", 1);
+                            Some(Opcode::Invokestatic(member_ref(REGEX, &call.name_and_type.name, &descriptor)))
+                        }
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+                            if matches!(name.as_ref(), "java/util/regex/Pattern" | "java/util/regex/Matcher") =>
+                        {
+                            let to = if name.as_ref() == "java/util/regex/Pattern" { REGEX } else { MATCHER };
+                            Some(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(to))))
+                        }
+                        _ => None,
+                    };
+                    if let Some(replacement) = replacement {
+                        *opcode = replacement;
+                        used = true;
+                    }
+                }
+            }
+        }
+    }
+    used
+}
+
+/// `Files.newDirectoryStream(dir, glob)` in a mod's classes becomes the library's
+/// `DirectoryListing.of`, which iterates in the module what the server lists. Whether any class
+/// calls it.
+pub(super) fn directory_streams(parsed: &mut [ClassFile<'_>]) -> bool {
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    if matches!(&*opcode, Opcode::Invokestatic(call)
+                        if call.class_name == "java/nio/file/Files"
+                            && call.name_and_type.name == "newDirectoryStream"
+                            && call.name_and_type.descriptor
+                                == "(Ljava/nio/file/Path;Ljava/lang/String;)Ljava/nio/file/DirectoryStream;")
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/DirectoryListing",
+                            "of",
+                            "(Ljava/nio/file/Path;Ljava/lang/String;)Ljava/nio/file/DirectoryStream;",
+                        ));
+                        used = true;
+                    }
+                }
+            }
+        }
+    }
+    used
+}
+
+/// `new EnumMap(E.class)` becomes `new TreeMap(null)`: an enum's natural order is its
+/// ordinal's, the order an `EnumMap` keeps, and both refuse a null key. Its calls go to the
+/// tree. A method with an `EnumMap` made from a class that is no literal stays as it is.
+// shortcut: a key of another enum is not a `ClassCastException` until it is compared, as in an
+// `EnumMap`; model the key type when a mod depends on that.
+pub(super) fn enum_maps(parsed: &mut [ClassFile<'_>]) {
+    const ENUM_MAP: &str = "java/util/EnumMap";
+    const TREE_MAP: &str = "java/util/TreeMap";
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                let ops = &mut bytecode.opcodes;
+                let made = ops
+                    .iter()
+                    .filter(|(_, op)| matches!(op, Opcode::New(name) if name == ENUM_MAP))
+                    .count();
+                let literal_inits: Vec<usize> = (1..ops.len())
+                    .filter(|&at| {
+                        matches!(&ops[at].1, Opcode::Invokespecial(call)
+                            if call.class_name == ENUM_MAP
+                                && call.name_and_type.name == "<init>"
+                                && call.name_and_type.descriptor == "(Ljava/lang/Class;)V")
+                            && matches!(&ops[at - 1].1,
+                                Opcode::Ldc(Loadable::ClassInfo(_)) | Opcode::LdcW(Loadable::ClassInfo(_)))
+                    })
+                    .collect();
+                let inits = ops
+                    .iter()
+                    .filter(|(_, op)| matches!(op, Opcode::Invokespecial(call)
+                        if call.class_name == ENUM_MAP && call.name_and_type.name == "<init>"))
+                    .count();
+                if made != inits || inits != literal_inits.len() {
+                    continue;
+                }
+                for at in literal_inits {
+                    ops[at - 1].1 = Opcode::AconstNull;
+                    ops[at].1 = Opcode::Invokespecial(member_ref(
+                        TREE_MAP,
+                        "<init>",
+                        "(Ljava/util/Comparator;)V",
+                    ));
+                }
+                for (_, op) in ops.iter_mut() {
+                    let replacement = match &*op {
+                        Opcode::New(name) if name == ENUM_MAP => {
+                            Some(Opcode::New(Cow::Borrowed(TREE_MAP)))
+                        }
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name)) if name == ENUM_MAP => {
+                            Some(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(TREE_MAP))))
+                        }
+                        Opcode::Invokevirtual(call) if call.class_name == ENUM_MAP => {
+                            Some(Opcode::Invokevirtual(member_ref(
+                                TREE_MAP,
+                                &call.name_and_type.name,
+                                &call.name_and_type.descriptor,
+                            )))
+                        }
+                        _ => None,
+                    };
+                    if let Some(replacement) = replacement {
+                        *op = replacement;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`, and its
 /// `newKeySet()` a `HashSet`: within one
 /// call nothing collects weak values and no other thread touches the map.
