@@ -35,7 +35,7 @@ pub(super) enum StringCall {
 }
 
 /// The runtime's string methods: name, descriptor, arguments and result, in operation order.
-const RUNTIME: [(&str, &str, &[Kind], Kind); 35] = [
+const RUNTIME: [(&str, &str, &[Kind], Kind); 36] = [
     (
         "startsWith",
         "(Ljava/lang/String;)Z",
@@ -164,6 +164,8 @@ const RUNTIME: [(&str, &str, &[Kind], Kind); 35] = [
     ("compile", "(Ljava/lang/String;I)Ljava/util/regex/Pattern;", &[Kind::Int], Kind::Ref),
     // `Integer.parseInt` with a radix, the string as `this`.
     ("parseInt", "(Ljava/lang/String;I)I", &[Kind::Int], Kind::Int),
+    // `Float.parseFloat`, rounded to a float directly, the string as `this`.
+    ("parseFloat", "(Ljava/lang/String;)F", &[], Kind::Float),
 ];
 
 /// `java.util.regex.Pattern`, which only `Pattern.compile` makes.
@@ -185,7 +187,9 @@ pub(super) fn static_runtime(member: &MemberRef<'_>) -> Option<(u8, bool)> {
         ("java/lang/Boolean", "parseBoolean") | ("java/lang/Integer", "parseInt") => {
             Some((at(name)? as u8, true))
         }
-        ("java/lang/Double", "parseDouble") => Some((at(name)? as u8, false)),
+        ("java/lang/Double", "parseDouble") | ("java/lang/Float", "parseFloat") => {
+            Some((at(name)? as u8, false))
+        }
         (PATTERN, "compile") => Some((at(name)? as u8, false)),
         (STRING, "format") => Some((at(name)? as u8, false)),
         _ => None,
@@ -872,6 +876,10 @@ impl Emitter<'_> {
         stack.push(match returned {
             Kind::Int => b.ins().ireduce(types::I32, word),
             Kind::Double => b.ins().bitcast(types::F64, MemFlagsData::new(), word),
+            Kind::Float => {
+                let bits = b.ins().ireduce(types::I32, word);
+                b.ins().bitcast(types::F32, MemFlagsData::new(), bits)
+            }
             _ => word,
         });
         Ok(())

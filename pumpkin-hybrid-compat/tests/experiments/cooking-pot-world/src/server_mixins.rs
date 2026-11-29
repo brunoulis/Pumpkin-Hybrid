@@ -1112,6 +1112,24 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("EnvType", "static.SERVER") => {
             constant(Object::EnvType(false), |known| matches!(known, Object::EnvType(false)))
         }
+        // The frontend's `java.io` streams read and write whole files, one char per byte.
+        ("HostFiles", "read") => match argument(arguments[0])? {
+            Object::Path(path) => match std::fs::read(inside_server(path)?) {
+                Ok(bytes) => string(&bytes.iter().map(|&byte| char::from(byte)).collect::<String>()),
+                Err(_) => 0,
+            },
+            _ => return None,
+        },
+        ("HostFiles", "write") => match argument(arguments[0])? {
+            Object::Path(path) => {
+                let bytes: Option<Vec<u8>> = read_string(arguments[1])?
+                    .chars()
+                    .map(|c| u8::try_from(u32::from(c)).ok())
+                    .collect();
+                i64::from(std::fs::write(inside_server(path)?, bytes?).is_ok())
+            }
+            _ => return None,
+        },
         ("Files", "newBufferedReader") => match argument(arguments[0])? {
             Object::Path(path) => {
                 let text = std::fs::read_to_string(path).ok()?;

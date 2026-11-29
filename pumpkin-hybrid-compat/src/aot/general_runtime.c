@@ -1340,7 +1340,7 @@ static int hex_digit(uint16_t c) {
 
 /* The bits of a decimal or hexadecimal number from u[i] to before u[n] (its sign before i),
  * as `FloatingDecimal` reads it, or 0 when it is not one. */
-static int number_bits(const uint16_t *u, int32_t i, int32_t n, int64_t *bits) {
+static int number_bits(const uint16_t *u, int32_t i, int32_t n, int64_t *bits, int as_float) {
     /* The number without its suffix, in ASCII for strtod. */
     int32_t end = n;
     if (end > i && (u[end - 1] == 'f' || u[end - 1] == 'F' || u[end - 1] == 'd' || u[end - 1] == 'D'))
@@ -1377,6 +1377,14 @@ static int number_bits(const uint16_t *u, int32_t i, int32_t n, int64_t *bits) {
         while (j < end && u[j] >= '0' && u[j] <= '9') j++;
         if (j == exponent || j != end) return 0;
     }
+    if (as_float) {
+        /* Float.parseFloat rounds once, to the nearest float, as strtof does. */
+        float single = strtof(text, 0);
+        int32_t low;
+        memcpy(&low, &single, 4);
+        *bits = (int64_t)(uint32_t)low;
+        return 1;
+    }
     double value = strtod(text, 0);
     memcpy(bits, &value, 8);
     return 1;
@@ -1386,7 +1394,7 @@ static int number_bits(const uint16_t *u, int32_t i, int32_t n, int64_t *bits) {
  * up to ' ', an optional sign, then `NaN`, `Infinity`, a hexadecimal number with its binary
  * exponent or a decimal one, and at most one of fFdD at the end. strtod rounds the number,
  * correctly as the JDK does. Anything else is NumberFormatException. The bits come back. */
-static int64_t parse_double(int64_t s, int64_t status) {
+static int64_t parse_number(int64_t s, int64_t status, int as_float) {
     int32_t n = length_of(s), from = 0;
     const uint16_t *u = units_of(s);
     while (from < n && u[from] <= ' ') from++;
@@ -1407,17 +1415,24 @@ static int64_t parse_double(int64_t s, int64_t status) {
         if (n - i != k) goto bad;
         for (int32_t j = 0; j < k; j++)
             if (u[i + j] != (uint16_t)word[j]) goto bad;
+        if (as_float) {
+            if (word == nan) return 0x7fc00000LL;
+            return negative ? 0xff800000LL : 0x7f800000LL;
+        }
         double value = word == nan ? NAN : (negative ? -INFINITY : INFINITY);
         int64_t bits;
         memcpy(&bits, &value, 8);
         return word == nan ? 0x7ff8000000000000LL : bits;
     }
     int64_t bits;
-    if (number_bits(u, i, n, &bits)) return bits;
+    if (number_bits(u, i, n, &bits, as_float)) return bits;
 bad:
     set_status(status, STATUS_NUMBER_FORMAT);
     return 0;
 }
+
+static int64_t parse_double(int64_t s, int64_t status) { return parse_number(s, status, 0); }
+static int64_t parse_float(int64_t s, int64_t status) { return parse_number(s, status, 1); }
 
 /* String.format with `%s` of strings or null, `%%` and `%n`: the JDK's output for those. */
 static int64_t string_format(const uint16_t *u, int32_t n, int64_t args, int64_t status, int64_t arena,
@@ -1672,6 +1687,7 @@ int64_t pumpkin_string_op(int64_t op, int64_t s, int64_t a, int64_t b, int64_t s
     if (op == 28) return parse_int(s, status);    /* Integer.parseInt, null included */
     if (op == 34) return parse_int_radix(s, a, status);
     if (op == 29) return parse_double(s, status); /* Double.parseDouble */
+    if (op == 35) return parse_float(s, status);  /* Float.parseFloat */
     /* Pattern.compile: `b` carries the Pattern class id. */
     if (op == 32) return pattern_compile(s, 0, b, status, arena);
     if (op == 33) return pattern_compile(s, a, b, status, arena);

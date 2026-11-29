@@ -6122,6 +6122,56 @@ const LIBRARY_MODELS: [&[u8]; 32] = [
     include_bytes!("jdk/library/CharMatcher$AnyOf.class"),
     include_bytes!("jdk/library/CharMatcher$LetterOrDigit.class"),
 ];
+/// The frontend's `java.io` streams over the host's `HostFiles`, for a JAR that builds its own:
+/// `uses_streams` says when.
+const STREAM_MODELS: [&[u8]; 12] = [
+    include_bytes!("jdk/library/Reader.class"),
+    include_bytes!("jdk/library/BufferedReader.class"),
+    include_bytes!("jdk/library/InputStreamReader.class"),
+    include_bytes!("jdk/library/InputStream.class"),
+    include_bytes!("jdk/library/FileInputStream.class"),
+    include_bytes!("jdk/library/PushbackInputStream.class"),
+    include_bytes!("jdk/library/Writer.class"),
+    include_bytes!("jdk/library/BufferedWriter.class"),
+    include_bytes!("jdk/library/OutputStreamWriter.class"),
+    include_bytes!("jdk/library/OutputStream.class"),
+    include_bytes!("jdk/library/FileOutputStream.class"),
+    include_bytes!("jdk/library/IOUtils.class"),
+];
+
+/// Whether the JAR opens a file stream or extends a `java.io` stream, which the server's file
+/// objects do not serve: it then gets the frontend's streams.
+fn uses_streams(parsed: &[ClassFile<'_>]) -> bool {
+    const OPENED: [&str; 4] = [
+        "java/io/FileInputStream",
+        "java/io/FileOutputStream",
+        "java/io/InputStreamReader",
+        "java/io/OutputStreamWriter",
+    ];
+    const EXTENDED: [&str; 4] = [
+        "java/io/Reader",
+        "java/io/Writer",
+        "java/io/InputStream",
+        "java/io/OutputStream",
+    ];
+    parsed.iter().any(|class| {
+        class
+            .super_class
+            .as_deref()
+            .is_some_and(|parent| EXTENDED.contains(&parent))
+            || class.methods.iter().any(|method| {
+                unique_code_body(method)
+                    .ok()
+                    .and_then(|body| body.bytecode.as_ref())
+                    .is_some_and(|code| {
+                        code.opcodes.iter().any(|(_, opcode)| {
+                            matches!(opcode, Opcode::New(name) if OPENED.contains(&name.as_ref()))
+                        })
+                    })
+            })
+    })
+}
+
 /// Models for Minecraft's own classes: the JDK's that a mod also gets, a logger that drops its
 /// messages and two commons-lang3 helpers. A mod keeps the server's logger, which writes them.
 const MINECRAFT_MODELS: [&[u8]; 29] = [
@@ -6598,6 +6648,14 @@ fn compile_woven(
                 .any(|other| other.this_class == class.this_class)
             {
                 parsed.push(class);
+            }
+        }
+        if uses_streams(&parsed) {
+            for bytes in STREAM_MODELS {
+                let class = cafebabe::parse_class(bytes)?;
+                if !parsed.iter().any(|other| other.this_class == class.this_class) {
+                    parsed.push(class);
+                }
             }
         }
         mixins::map_put_all(&mut parsed);

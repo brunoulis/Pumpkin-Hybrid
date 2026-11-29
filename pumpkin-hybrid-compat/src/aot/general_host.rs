@@ -57,7 +57,9 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 22] = [
+const SERVER_FILES: [&str; 23] = [
+    // The file primitives under the frontend's own `java.io` streams.
+    "pumpkin/library/HostFiles",
     "java/nio/file/Path",
     "java/nio/file/Paths",
     "java/io/File",
@@ -641,7 +643,14 @@ pub(super) fn host_classes(
         .collect();
     if against_minecraft(&host) {
         // The JDK's files, which a mod reaches through Minecraft's level paths, and the log.
-        host.extend(SERVER_FILES.iter().map(|&name| name.to_owned()));
+        // Unless the JAR brings the class, as the frontend's streams do (`STREAM_MODELS`).
+        let brought: BTreeSet<&str> = parsed.iter().map(|class| &*class.this_class).collect();
+        host.extend(
+            SERVER_FILES
+                .iter()
+                .filter(|name| !brought.contains(*name))
+                .map(|&name| name.to_owned()),
+        );
         let defined: BTreeSet<String> = parsed
             .iter()
             .map(|class| class.this_class.to_string())
