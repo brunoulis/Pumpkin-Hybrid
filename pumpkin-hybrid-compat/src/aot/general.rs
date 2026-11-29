@@ -579,7 +579,12 @@ impl Plain {
             self.implementors.get(class).into_iter().flatten().collect()
         };
         for receiver in receivers {
-            let target = self.resolve(receiver, name, descriptor)?;
+            let Some(target) = self.resolve(receiver, name, descriptor) else {
+                if std::env::var("PUMPKIN_AOT_TRACE").is_ok_and(|value| value == "dispatch") {
+                    eprintln!("UNRESOLVED {class}.{name}{descriptor} on {receiver}");
+                }
+                return None;
+            };
             targets.entry(target).or_default().push(self.ids[receiver]);
         }
         if targets.is_empty() {
@@ -823,6 +828,25 @@ fn method_kinds(descriptor: &str) -> Option<(Vec<Kind>, Kind)> {
     Some((kinds, result))
 }
 
+/// The JDK's interfaces a field may name like `Object`: what such a field holds is one of the
+/// module's collections, maps or lambdas, never an object of the JDK's own classes.
+fn jdk_interface(name: &str) -> bool {
+    name.starts_with("java/util/function/")
+        || matches!(
+            name,
+            "java/util/Map"
+                | "java/util/List"
+                | "java/util/Set"
+                | "java/util/Collection"
+                | "java/lang/Iterable"
+                | "java/util/Iterator"
+                | "java/util/Comparator"
+                | "java/lang/Runnable"
+                | "java/lang/CharSequence"
+                | "java/lang/Comparable"
+        )
+}
+
 fn plain_classes(
     parsed: &[ClassFile<'_>],
     host_classes: &BTreeSet<String>,
@@ -880,6 +904,7 @@ fn plain_classes(
                                 || other.to_string() == strings::STRING
                                 || other.to_string() == "java/lang/Object"
                                 || interfaces.contains(&other.to_string())
+                                || jdk_interface(other)
                                 || against_minecraft
                         }
                         _ => true,
@@ -966,12 +991,12 @@ fn plain_classes(
             .filter(|class| class.access_flags.contains(ClassAccessFlags::INTERFACE))
             .map(|class| class.this_class.to_string()),
     );
-    // Default and private methods of the JAR's interfaces. An interface with a `<clinit>`
-    // would be initialized by its defaults' first use, so it stays out.
-    for class in parsed.iter().filter(|class| {
-        class.access_flags.contains(ClassAccessFlags::INTERFACE)
-            && !class.methods.iter().any(|method| method.name == "<clinit>")
-    }) {
+    // Default and private methods of the JAR's interfaces. An interface with a `<clinit>` that
+    // declares one is initialized with each class that implements it (JLS 12.4.2).
+    for class in parsed
+        .iter()
+        .filter(|class| class.access_flags.contains(ClassAccessFlags::INTERFACE))
+    {
         let name = class.this_class.to_string();
         plain.defaults.insert(name.clone());
         for method in &class.methods {
@@ -1440,6 +1465,35 @@ const MAX_DEPTH: i64 = 512;
 struct ClassInfo {
     super_class: Option<String>,
     has_clinit: bool,
+    /// Its direct superinterfaces, in its `implements` (or `extends`) order.
+    interfaces: Vec<String>,
+    /// An interface that declares a default method, which a class's initialization initializes.
+    declares_defaults: bool,
+    interface: bool,
+}
+
+/// JLS 12.4.2, step 7: the superinterfaces of a class that declare a default method, which
+/// its initialization initializes after its superclass. Each direct interface's superinterfaces
+/// come before it, left to right; an interface initializes none.
+fn default_superinterfaces(class: &str, classes: &BTreeMap<String, ClassInfo>) -> Vec<String> {
+    fn visit(interface: &str, classes: &BTreeMap<String, ClassInfo>, out: &mut Vec<String>) {
+        let Some(info) = classes.get(interface) else {
+            return;
+        };
+        for parent in &info.interfaces {
+            visit(parent, classes, out);
+        }
+        if info.declares_defaults && !out.iter().any(|known| known == interface) {
+            out.push(interface.to_owned());
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(info) = classes.get(class).filter(|info| !info.interface) {
+        for interface in &info.interfaces {
+            visit(interface, classes, &mut out);
+        }
+    }
+    out
 }
 
 /// Static fields the frontend stores in module data: primitives, primitive arrays and plain
@@ -1545,7 +1599,10 @@ fn initializable(
                             && (exceptions::is_throwable(parent) || host.contains(parent)))
                 }
             };
-            if own && parent {
+            let interfaces = default_superinterfaces(name, classes)
+                .iter()
+                .all(|interface| ready.contains(interface));
+            if own && parent && interfaces {
                 ready.insert(name.clone());
             }
         }
@@ -2075,7 +2132,11 @@ fn step(
             if objects::class_call(member).is_some() =>
         {
             pop(stack, Ref)?;
-            stack.push(Ref);
+            stack.push(if objects::class_call(member) == Some(objects::ClassCall::AssertionStatus) {
+                Int
+            } else {
+                Ref
+            });
         }
         Opcode::Invokevirtual(member) | Opcode::Invokespecial(member)
             if library::random_call(member).is_some() =>
@@ -5216,7 +5277,7 @@ impl Emitter<'_> {
                                 host::Wire::Long | host::Wire::Str | host::Wire::Foreign => Some(word),
                             }
                         } else {
-                            trace_refusal(&candidate, opcode);
+                            // Only a server object's call is refused here, at run time.
                             let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
                             b.ins().store(MemFlagsData::new(), code, status, 0);
                             (returned != Kind::Void).then(|| zero(&mut b, returned))
@@ -5555,7 +5616,7 @@ impl Emitter<'_> {
         &mut self,
         id: FuncId,
         flag: cranelift_module::DataId,
-        parent: Option<FuncId>,
+        parents: &[FuncId],
         clinit: Option<FuncId>,
         (permanent, initializing): (cranelift_module::DataId, cranelift_module::DataId),
     ) -> Result<()> {
@@ -5570,7 +5631,10 @@ impl Emitter<'_> {
         let initializing = self
             .module
             .declare_data_in_func(initializing, &mut context.func);
-        let parent = parent.map(|id| self.module.declare_func_in_func(id, &mut context.func));
+        let parents: Vec<_> = parents
+            .iter()
+            .map(|&id| self.module.declare_func_in_func(id, &mut context.func))
+            .collect();
         let clinit = clinit.map(|id| self.module.declare_func_in_func(id, &mut context.func));
         let calloc = self
             .module
@@ -5613,7 +5677,7 @@ impl Emitter<'_> {
             b.ins().brif(failed, fail, &[], next, &[]);
             b.switch_to_block(next);
         };
-        if let Some(parent) = parent {
+        for &parent in &parents {
             b.ins().call(parent, &[status]);
             check(&mut b);
         }
@@ -6413,6 +6477,15 @@ fn compile_woven(
                 ClassInfo {
                     super_class: class.super_class.as_ref().map(ToString::to_string),
                     has_clinit: class.methods.iter().any(|method| method.name == "<clinit>"),
+                    interfaces: class.interfaces.iter().map(ToString::to_string).collect(),
+                    interface: class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE),
+                    declares_defaults: class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE)
+                        && class.methods.iter().any(|method| {
+                            !method.name.starts_with('<')
+                                && !method.access_flags.intersects(
+                                    MethodAccessFlags::STATIC | MethodAccessFlags::ABSTRACT,
+                                )
+                        }),
                 },
             )
         })
@@ -6464,13 +6537,18 @@ fn compile_woven(
         emitter.statics.insert(field.clone(), data);
     }
     // A class needs an initializer when it or a superclass runs a `<clinit>`.
+    // A class needs one also when an interface its initialization initializes runs one.
     let chain_initializes = |name: &str| {
         let mut current = Some(name.to_owned());
         while let Some(class) = current {
             let Some(info) = classes.get(&class) else {
                 return false;
             };
-            if info.has_clinit {
+            if info.has_clinit
+                || default_superinterfaces(&class, &classes)
+                    .iter()
+                    .any(|interface| classes.get(interface).is_some_and(|info| info.has_clinit))
+            {
                 return true;
             }
             current = info.super_class.clone();
@@ -6620,14 +6698,17 @@ fn compile_woven(
     }
     for (class, &flag) in &flags {
         let id = emitter.initializers[class];
-        let parent = classes[class]
+        let parents: Vec<FuncId> = classes[class]
             .super_class
-            .as_ref()
-            .and_then(|parent| emitter.initializers.get(parent).copied());
+            .iter()
+            .cloned()
+            .chain(default_superinterfaces(class, &classes))
+            .filter_map(|parent| emitter.initializers.get(&parent).copied())
+            .collect();
         let clinit = ids
             .get(&(class.clone(), "<clinit>".to_owned(), "()V".to_owned()))
             .map(|(id, ..)| *id);
-        emitter.initializer(id, flag, parent, clinit, (permanent, initializing))?;
+        emitter.initializer(id, flag, &parents, clinit, (permanent, initializing))?;
     }
     Ok(Compiled {
         object: module.finish().emit()?,

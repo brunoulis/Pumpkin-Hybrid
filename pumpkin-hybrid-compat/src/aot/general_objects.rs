@@ -1000,6 +1000,8 @@ pub(super) enum ClassCall {
     Of,
     Name,
     SimpleName,
+    /// `desiredAssertionStatus`: the module runs as a JVM without `-ea` does, so `false`.
+    AssertionStatus,
 }
 
 pub(super) fn class_call(member: &MemberRef<'_>) -> Option<ClassCall> {
@@ -1011,6 +1013,7 @@ pub(super) fn class_call(member: &MemberRef<'_>) -> Option<ClassCall> {
         (_, "getClass", "()Ljava/lang/Class;") => Some(ClassCall::Of),
         (CLASS, "getName", "()Ljava/lang/String;") => Some(ClassCall::Name),
         (CLASS, "getSimpleName", "()Ljava/lang/String;") => Some(ClassCall::SimpleName),
+        (CLASS, "desiredAssertionStatus", "()Z") => Some(ClassCall::AssertionStatus),
         _ => None,
     }
 }
@@ -1192,6 +1195,11 @@ impl Emitter<'_> {
     ) -> Result<()> {
         let this = stack.pop().ok_or("pila vacía")?;
         super::null_check(b, status, result, this);
+        if call == ClassCall::AssertionStatus {
+            super::propagate(b, status, result);
+            stack.push(b.ins().iconst(types::I32, 0));
+            return Ok(());
+        }
         let helpers = self.class_helpers.as_ref().ok_or("clases")?;
         let (get_class, name) = (helpers.get_class, helpers.name);
         let found = if call == ClassCall::Of {

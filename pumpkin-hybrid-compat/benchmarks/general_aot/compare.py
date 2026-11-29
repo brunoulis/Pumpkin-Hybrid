@@ -11,14 +11,21 @@ def canon(ret, outcome):
     if ret == 'D' and (v >> 52 & 0x7ff) == 0x7ff and v & ((1 << 52) - 1): return 'NaN'
     return outcome + ';' + calls
 methods, bad, skipped, cases, arena = set(), collections.defaultdict(list), set(), 0, set()
-n = {(s, a): o for s, a, o in native}
+# The n-th run of a case pairs with the n-th: a method can see the statics an earlier run left.
+n, seen = {}, collections.Counter()
+for s, a, o in native:
+    seen[(s, a)] += 1
+    n[(s, a, seen[(s, a)])] = o
+runs = collections.Counter()
 for s, a, o in java:
+    runs[(s, a)] += 1
+    k = (s, a, runs[(s, a)])
     if o == 'skip': skipped.add(s); continue
     # A native skip, with the server calls made before it, is never compared.
-    if n.get((s, a), '').partition(';')[0] == 'skip': arena.add(s); continue
+    if n.get(k, '').partition(';')[0] == 'skip': arena.add(s); continue
     ret = manifest[s][3][-1]
     cases += 1; methods.add(s)
-    if canon(ret, o) != canon(ret, n.get((s, a), 'missing')): bad[s].append((a, o, n.get((s, a))))
+    if canon(ret, o) != canon(ret, n.get(k, 'missing')): bad[s].append((a, o, n.get(k)))
 ok = methods - set(bad)
 print(f'arena-full cases skipped in {len(arena)} methods'); print(f'methods compared {len(methods)}, all cases equal {len(ok)}, differing {len(bad)}, skipped by the JVM {len(skipped - methods)}; cases {cases}')
 for s, d in list(bad.items())[:10]:
