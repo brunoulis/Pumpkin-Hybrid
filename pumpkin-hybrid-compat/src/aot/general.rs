@@ -6222,10 +6222,38 @@ pub fn compile_jars(jar: &std::path::Path, libraries: &[&std::path::Path]) -> Re
     for path in std::iter::once(jar).chain(libraries.iter().copied()) {
         mixin_classes.extend(mixins::configured(&jar_resources(path)?));
     }
-    compile_woven(&classes, Some(&own), &mixin_classes)
+    let entrypoints = jar_entrypoints(std::iter::once(jar))?;
+    compile_woven(&classes, Some(&own), &mixin_classes, &entrypoints)
 }
 
-pub use mixins::ServerInjection;
+/// Compiles JARs that run together as one module, as a mod and the code mods it depends on:
+/// all their classes are its own, so each one's methods are exported and their statics shared.
+pub fn compile_group(jars: &[&std::path::Path]) -> Result<Compiled> {
+    let mut seen = BTreeSet::new();
+    let mut classes = Vec::new();
+    let mut mixin_classes = Vec::new();
+    for jar in jars {
+        jar_classes(jar, &mut seen, &mut classes)?;
+        mixin_classes.extend(mixins::configured(&jar_resources(jar)?));
+    }
+    let entrypoints = jar_entrypoints(jars.iter().copied())?;
+    compile_woven(&classes, Some(&seen.clone()), &mixin_classes, &entrypoints)
+}
+
+/// The `main` initializers the JARs' `fabric.mod.json` declare; none for a JAR without one.
+fn jar_entrypoints<'p>(
+    jars: impl Iterator<Item = &'p std::path::Path>,
+) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for jar in jars {
+        if let Ok(initializers) = super::inert_fabric::fabric_initializers(jar) {
+            found.extend(initializers);
+        }
+    }
+    Ok(found)
+}
+
+pub use mixins::{ENTRY_RUNNER, ServerInjection};
 
 /// The injections of a mod's mixins into Minecraft's classes, which the server runs at its
 /// hooks: see `mixins::server_injections`.
@@ -6412,7 +6440,7 @@ pub fn compile_classes(
     classes: &[Vec<u8>],
     exported: Option<&BTreeSet<String>>,
 ) -> Result<Compiled> {
-    compile_woven(classes, exported, &[])
+    compile_woven(classes, exported, &[], &BTreeSet::new())
 }
 
 /// `compile_classes` with the mixin classes the mods' configurations list woven in first.
@@ -6420,6 +6448,7 @@ fn compile_woven(
     classes: &[Vec<u8>],
     exported: Option<&BTreeSet<String>>,
     mixin_classes: &[String],
+    entrypoints: &BTreeSet<String>,
 ) -> Result<Compiled> {
     let target = native::target()?;
     let mut module = native::new_module(target)?;
@@ -6530,6 +6559,7 @@ fn compile_woven(
     let mut unwoven: BTreeSet<String> = BTreeSet::new();
     mixins::enum_value_of(&mut parsed);
     mixins::concurrent_maps(&mut parsed);
+    mixins::entry_runners(&mut parsed, entrypoints);
     let woven = mixins::weave(&mut parsed, mixin_classes);
     let server_mixins: BTreeSet<String> = woven.server.keys().cloned().collect();
     for (target, reason) in woven.refused {

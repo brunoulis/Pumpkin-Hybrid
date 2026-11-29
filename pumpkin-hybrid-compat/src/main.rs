@@ -268,6 +268,11 @@ fn execute() -> Result<()> {
             return Err(process.exec().into());
         }
         #[cfg(target_os = "linux")]
+        ["aot-general-compile-group", out, jars @ ..] => {
+            let jars: Vec<&Path> = jars.iter().map(Path::new).collect();
+            aot::general_compile_group(&jars, Path::new(out))?;
+        }
+        #[cfg(target_os = "linux")]
         ["aot-general-compile", jar, out, libraries @ ..] => {
             let libraries: Vec<&Path> = libraries.iter().map(Path::new).collect();
             aot::general_compile(Path::new(jar), Path::new(out), &libraries)?;

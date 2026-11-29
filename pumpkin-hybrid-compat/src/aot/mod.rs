@@ -39,7 +39,8 @@ pub use cooking_pot::{
 pub use energy::cable::{PreparedCableTick, prepare_cable_tick};
 pub use energy::{PreparedEnergyTransfer, prepare_energy_transfer};
 pub use homes::{PreparedHomes, prepare_homes};
-pub use inert_fabric::{fabric_identity, fabric_initializers, verify_code_mod};
+pub use general::ENTRY_RUNNER;
+pub use inert_fabric::{code_mod_order, fabric_identity, fabric_initializers, verify_code_mod};
 pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
 pub use solid_fuel::{
     GeneratorFuel, GeneratorTick, PreparedSolidFuel, RebornPowerMode, TransferSlot,
@@ -325,7 +326,36 @@ pub fn general_cached(jar: &Path, cache: &Path, libraries: &[&Path]) -> Result<(
 /// `<out>/module.so`, with `<out>/manifest.tsv` naming the symbol, class, method and descriptor.
 #[cfg(target_os = "linux")]
 pub fn general_compile(jar: &Path, out: &Path, libraries: &[&Path]) -> Result<()> {
-    let compiled = general::compile_jars(jar, libraries)?;
+    write_module(&general::compile_jars(jar, libraries)?, out)
+}
+
+/// As `general_compile`, for JARs that run together as one module (`general::compile_group`).
+#[cfg(target_os = "linux")]
+pub fn general_compile_group(jars: &[&Path], out: &Path) -> Result<()> {
+    write_module(&general::compile_group(jars)?, out)
+}
+
+/// As `general_cached`, for a group of JARs compiled as one module.
+#[cfg(target_os = "linux")]
+pub fn general_cached_group(jars: &[&Path], cache: &Path) -> Result<(PathBuf, bool)> {
+    let mut options = general::LINK_OPTIONS.to_vec();
+    options.push("group");
+    let identity = general_identity(jars, &options)?;
+    let out = cache.join(&identity);
+    if out.join("manifest.tsv").is_file() && out.join("module.so").is_file() {
+        return Ok((out, true));
+    }
+    fs::create_dir_all(cache)?;
+    let partial = cache.join(format!("{identity}.partial-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&partial);
+    general_compile_group(jars, &partial)?;
+    let _ = fs::remove_dir_all(&out);
+    fs::rename(&partial, &out)?;
+    Ok((out, false))
+}
+
+#[cfg(target_os = "linux")]
+fn write_module(compiled: &general::Compiled, out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
     let object = out.join("module.o");
     fs::write(&object, &compiled.object)?;

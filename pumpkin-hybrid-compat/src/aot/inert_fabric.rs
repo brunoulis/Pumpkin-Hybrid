@@ -125,6 +125,40 @@ pub fn fabric_initializers(path: &std::path::Path) -> Result<Vec<String>> {
     code_initializers(&metadata)
 }
 
+/// Code mods in the order Fabric Loader runs their initializers here: a mod after the mods of
+/// the group it `depends` on, otherwise in the given order. A dependency cycle keeps the rest
+/// in the given order.
+pub fn code_mod_order(jars: &[std::path::PathBuf]) -> Result<Vec<std::path::PathBuf>> {
+    let mut entries = Vec::new();
+    for jar in jars {
+        let mut archive = ZipArchive::new(crate::jar_reader::JarReader::open(jar)?)?;
+        let metadata: Value = crate::jar_reader::read_fabric_metadata(&mut archive)?;
+        let id = metadata["id"].as_str().unwrap_or_default().to_owned();
+        let depends: Vec<String> = metadata["depends"]
+            .as_object()
+            .map(|depends| depends.keys().cloned().collect())
+            .unwrap_or_default();
+        entries.push((jar.clone(), id, depends));
+    }
+    let ids: Vec<String> = entries.iter().map(|entry| entry.1.clone()).collect();
+    let mut placed: Vec<String> = Vec::new();
+    let mut order = Vec::new();
+    while !entries.is_empty() {
+        let ready = entries
+            .iter()
+            .position(|(_, _, depends)| {
+                depends
+                    .iter()
+                    .all(|id| !ids.contains(id) || placed.contains(id))
+            })
+            .unwrap_or(0);
+        let (jar, id, _) = entries.remove(ready);
+        placed.push(id);
+        order.push(jar);
+    }
+    Ok(order)
+}
+
 /// A Fabric JAR's `id` and `version`.
 pub fn fabric_identity(path: &std::path::Path) -> Result<(String, String)> {
     let mut archive = ZipArchive::new(crate::jar_reader::JarReader::open(path)?)?;

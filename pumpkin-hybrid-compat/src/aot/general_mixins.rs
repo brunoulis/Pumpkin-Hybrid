@@ -660,6 +660,52 @@ pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
 /// `Collections.swap` and `newSetFromMap`, `Comparator.comparingDouble`, the copying
 /// `ArrayList` constructor, and a collection's `stream()` with the `Stream` and `IntStream`
 /// calls on it.
+/// The static method that makes a Fabric entrypoint the module owns and runs its
+/// `onInitialize`, as Fabric Loader does with the constructor without arguments.
+pub const ENTRY_RUNNER: &str = "pumpkin$initialize";
+
+/// Gives each entrypoint whose object cannot be the server's (it extends a class or keeps
+/// instance fields) an `ENTRY_RUNNER`, so the module makes the object and the host calls it.
+pub(super) fn entry_runners(parsed: &mut [ClassFile<'_>], entrypoints: &BTreeSet<String>) {
+    use cafebabe::FieldAccessFlags;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| entrypoints.contains(&*class.this_class))
+    {
+        let server_owned = class.super_class.as_deref() == Some("java/lang/Object")
+            && class
+                .fields
+                .iter()
+                .all(|field| field.access_flags.contains(FieldAccessFlags::STATIC));
+        let constructor = class
+            .methods
+            .iter()
+            .any(|method| method.name == "<init>" && method.descriptor.to_string() == "()V");
+        let Some(descriptor) = method_descriptor("()V") else {
+            continue;
+        };
+        if server_owned || !constructor {
+            continue;
+        }
+        let name = class.this_class.to_string();
+        let ops = vec![
+            Opcode::New(Cow::Owned(name.clone())),
+            Opcode::Dup,
+            Opcode::Invokespecial(member_ref(&name, "<init>", "()V")),
+            Opcode::Invokevirtual(member_ref(&name, "onInitialize", "()V")),
+            Opcode::Return,
+        ];
+        class.methods.push(MethodInfo {
+            access_flags: MethodAccessFlags::PUBLIC
+                | MethodAccessFlags::STATIC
+                | MethodAccessFlags::SYNTHETIC,
+            name: Cow::Borrowed(ENTRY_RUNNER),
+            descriptor,
+            attributes: vec![code_attribute(ops, 0)],
+        });
+    }
+}
+
 /// `Set.of`, `Map.of` and `System.getProperty` become the library's `SetsOf`, `MapsOf` and
 /// `SystemProperties`, which take the same arguments; Guava's weak and strong interners become
 /// `HashInterner`. Properties and interners only for Minecraft's own classes: a mod runs in a
@@ -1392,16 +1438,10 @@ pub(super) fn server_injections(
                                 return Err(format!("{name}.{}: inyector sin gancho", method.name));
                             }
                         };
+                        // An `ordinal` names which call: ` #n` after the call's target.
                         let point = match &injection.point {
                             _ if kind == "REDIRECT"
-                                && !matches!(
-                                    injection.point,
-                                    Point::Invoke {
-                                        ordinal: None,
-                                        after: false,
-                                        ..
-                                    }
-                                ) =>
+                                && !matches!(injection.point, Point::Invoke { after: false, .. }) =>
                             {
                                 return Err(format!(
                                     "{name}.{}: @Redirect sin INVOKE simple",
@@ -1415,15 +1455,16 @@ pub(super) fn server_injections(
                                 owner,
                                 name,
                                 descriptor,
-                                ordinal: None,
+                                ordinal,
                                 after: false,
                             } => format!(
-                                "{kind} {}.{name}{descriptor}",
-                                owner.as_deref().unwrap_or(&target)
+                                "{kind} {}.{name}{descriptor}{}",
+                                owner.as_deref().unwrap_or(&target),
+                                ordinal.map(|at| format!(" #{at}")).unwrap_or_default()
                             ),
                             Point::Invoke { .. } => {
                                 return Err(format!(
-                                    "{name}.{}: INVOKE con ordinal o AFTER",
+                                    "{name}.{}: INVOKE con AFTER",
                                     method.name
                                 ));
                             }

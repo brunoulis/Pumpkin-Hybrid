@@ -671,16 +671,32 @@ pub(super) fn install_collective() -> Result<()> {
     collective::install_from_mods()
 }
 
-pub(super) fn install(jar: &Path) -> Result<()> {
-    let injections = server_injections(jar)?;
+/// The code mods of the instance run as one module, as their statics are shared in Fabric: a
+/// mod reads what the code mods it depends on keep.
+pub(super) fn install(jars: &[PathBuf]) -> Result<()> {
+    let jars = pumpkin_hybrid_compat::aot::code_mod_order(jars)?;
+    let Some(jar) = jars.last().map(PathBuf::as_path) else {
+        return Ok(());
+    };
+    let mut injections = Vec::new();
+    for member in &jars {
+        injections.extend(server_injections(member)?);
+    }
     let missing = unhooked(&injections);
     if !missing.is_empty() {
         return Err(format!("{}: sin gancho para {}", jar.display(), missing.join(", ")).into());
     }
-    let (directory, _) =
-        pumpkin_hybrid_compat::aot::general_cached(jar, Path::new(".aot-cache/general"), &[])?;
+    let cache = Path::new(".aot-cache/general");
+    let (directory, _) = if let [single] = jars.as_slice() {
+        pumpkin_hybrid_compat::aot::general_cached(single, cache, &[])?
+    } else {
+        let members: Vec<&Path> = jars.iter().map(PathBuf::as_path).collect();
+        pumpkin_hybrid_compat::aot::general_cached_group(&members, cache)?
+    };
     let module = Arc::new(GeneralModule::load(&directory, Box::new(serve))?);
-    collective::check(&module, jar)?;
+    for member in &jars {
+        collective::check(&module, member)?;
+    }
     let find = |target: &str, method: &str| {
         injections
             .iter()
@@ -753,14 +769,27 @@ pub(super) fn install(jar: &Path) -> Result<()> {
     }
     // Fabric Loader runs the `main` initializers before the server makes its levels; what they
     // keep in the mod's statics stays, so they run in the permanent arena.
-    for class in pumpkin_hybrid_compat::aot::fabric_initializers(jar)? {
-        if !module.has(&class, "onInitialize", "()V") {
-            return Err(format!("{}: {class}.onInitialize sin compilar", jar.display()).into());
+    for member in &jars {
+        for class in pumpkin_hybrid_compat::aot::fabric_initializers(member)? {
+            // An entrypoint the module makes runs through its runner; one that is the
+            // server's object gets the loader's.
+            let runner = pumpkin_hybrid_compat::aot::ENTRY_RUNNER;
+            let (method, words) = if module.has(&class, runner, "()V") {
+                ((class, runner.to_owned(), "()V".to_owned()), Vec::new())
+            } else if module.has(&class, "onInitialize", "()V") {
+                (
+                    (class, "onInitialize".to_owned(), "()V".to_owned()),
+                    vec![add(Object::Entrypoint)],
+                )
+            } else {
+                return Err(
+                    format!("{}: {class}.onInitialize sin compilar", member.display()).into(),
+                );
+            };
+            module
+                .in_permanent_arena(|| invoke(&module, &method, &words))?
+                .ok_or_else(|| format!("{}: {}.onInitialize falló", member.display(), method.0))?;
         }
-        let method = (class, "onInitialize".to_owned(), "()V".to_owned());
-        module
-            .in_permanent_arena(|| invoke(&module, &method, &[add(Object::Entrypoint)]))?
-            .ok_or_else(|| format!("{}: {}.onInitialize falló", jar.display(), method.0))?;
     }
     // `DimensionType.minY` and `height`, which vanilla reads whenever it needs a level's range:
     // the handlers' values once the initializers ran, which nothing changes until a restart.

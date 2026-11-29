@@ -912,9 +912,7 @@ async fn run() -> Result<()> {
     }
     server_mixins::install_collective()?;
     midnight::install_from_mods()?;
-    for jar in &code_jars {
-        server_mixins::install(jar)?;
-    }
+    server_mixins::install(&code_jars)?;
     // The range a mod's `DimensionType` handlers give a vanilla dimension type, over what a
     // data JAR gave it, as a mixin's value wins over the codec's.
     for (id, min_y, height) in server_mixins::dimension_ranges() {
