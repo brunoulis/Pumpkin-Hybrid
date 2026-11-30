@@ -1393,6 +1393,31 @@ Un JAR que trae metadatos de algún cargador debe traer los del declarado. Si no
 
 `prepare-content-aot --neoforge` y `--forge` declaran su cargador en una instancia que no declara ninguno. En una que declara otro, o que tiene JAR de otro cargador, se detienen antes de escribir nada. Un valor desconocido, o una tabla `[mods]` sin `loader` cuando hay que declararlo, da un error que dice qué escribir.
 
+### Metadatos de Forge y NeoForge
+
+En una instancia que declara Forge o NeoForge, `content_profile/loader_mods.rs` lee de cada JAR de `mods/` su `META-INF/mods.toml` o `META-INF/neoforge.mods.toml`. Comprueba las dependencias y da el orden de carga. Lo hace al preparar y al arrancar la instancia, y también con `check-loader-dependencies <instancia>`, que lista los mods en ese orden.
+
+- **Plataforma.**
+
+  | Cargador | Minecraft | Cargador | `javafml` y `lowcodefml` |
+  | --- | --- | --- | --- |
+  | NeoForge | 26.3 | `neoforge` 26.3.0.113 | FancyModLoader 12.0.12 |
+  | Forge | 26.3 | `forge` 66.1.9 | 66.1.9 |
+
+  `loaderVersion` se comprueba contra el lenguaje que pide `modLoader`. Otro lenguaje, como Kotlin for Forge, queda fuera del perfil.
+- **Mods.** Un JAR puede declarar varios `[[mods]]`. `version = "${file.jarVersion}"` se lee del `Implementation-Version` del manifiesto. Un id repetido entre JAR se rechaza.
+- **Dependencias.** El `type` de NeoForge puede ser:
+  - `required`: falta o fuera de rango, error;
+  - `optional`: fuera de rango, error;
+  - `incompatible`: dentro de rango, error;
+  - `discouraged`: dentro de rango, aviso.
+
+  Forge usa `mandatory = true/false`. Una dependencia de `side = "CLIENT"` no obliga al servidor.
+- **Rangos.** Son los de Maven, como los lee FML: `[a,b)`, `(,b]`, `[a]`, uniones como `(,1.0],[1.2,)`, y una versión suelta, `*` o nada, que admiten cualquier versión. Las versiones se comparan como el `ComparableVersion` de Maven: números como enteros, de modo que 8.4 va antes que 8.40, y calificadores ordenados `alpha < beta < milestone < rc < snapshot < (versión) < sp`. Falta el anidado tras un `-` que hace Maven; ningún rango del corpus depende de él.
+- **Orden de carga.** `ordering = "AFTER"` pone el mod después de su dependencia y `"BEFORE"` antes, entre los mods presentes. Si no hay restricción, el orden es el del id. Un ciclo se rechaza nombrando sus mods.
+
+Con los JAR reales, Collective 8.87 y First Join Message 3.9 resuelven para NeoForge y para Forge, con Collective primero. Quitando Collective, el error dice `mods/firstjoinmessage-26.3.0-3.9.jar (firstjoinmessage): falta collective [8.40,)`. Los metadatos de Random Items Command y de Clumps NeoForge cumplen sus plataformas. Los JAR anidados de JarJar aún no se leen.
+
 ### Clumps NeoForge con plugins Bukkit
 
 El instalador verifica los JAR originales del [perfil NeoForge 26.3](../../neoforge-artifacts.lock). El traductor lee `META-INF/neoforge.mods.toml`, comprueba JavaFML y las dependencias del perfil y resuelve desde el TOML la configuración de Mixins. La configuración, los dos destinos de orbes y los proveedores de la variante NeoForge se validan antes de publicar el ELF. El compilador de fusión, reducción y Mending es compartido con Fabric. El host ejecuta el perfil limitado a Clumps con los dos plugins Bukkit admitidos.

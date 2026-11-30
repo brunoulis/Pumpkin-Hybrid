@@ -119,7 +119,8 @@ La fila se cierra cuando se cumplen los cuatro criterios.
 | Fase | Estado |
 | --- | --- |
 | 10.1 | Hecha: la instancia declara `[mods] loader` en su `pumpkin.toml`, y el instalador rechaza cada JAR de otro cargador nombrando el JAR y los dos cargadores ([cargador de la instancia](AOT.md#cargador-de-la-instancia)). |
-| 10.2–10.5 | Pendientes. |
+| 10.2 | Hecha: `mods.toml` y `neoforge.mods.toml` con sus dependencias, rangos de Maven, versiones de la plataforma y orden de carga; `check-loader-dependencies` ([metadatos de Forge y NeoForge](AOT.md#metadatos-de-forge-y-neoforge)). |
+| 10.3–10.5 | Pendientes. |
 
 ## Restricciones
 

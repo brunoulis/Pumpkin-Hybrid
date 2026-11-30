@@ -156,6 +156,14 @@ fn execute() -> Result<()> {
             }
         }
         #[cfg(target_os = "linux")]
+        ["check-loader-dependencies", instance] => {
+            let (loader, mods) =
+                content_profile::inspect_loader_dependencies(Path::new(instance))?;
+            for module in mods {
+                println!("{loader:?} {} {}  {}", module.id, module.version, module.source);
+            }
+        }
+        #[cfg(target_os = "linux")]
         ["check-content-aot", instance] => {
             let plan = content_profile::ContentProfile::load()?.resolve(
                 Path::new(instance),
@@ -424,7 +432,7 @@ fn execute() -> Result<()> {
         }
         _ => {
             return Err(
-                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge | --mining-dimensions | --worldgen] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-fabric-dependencies <instancia> | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
+                "Uso: pumpkin-hybrid-compat prepare [--accept-eula] | prepare-client | run | prepare-teleport <instancia> | check-fabric <instancia> | run-fabric <instancia> <binario-pumpkin> | prepare-aot <instancia> [--command-blocker] [--clumps] | run-aot <instancia> <binario-host> [--command-blocker] [--clumps] | prepare-content-aot <instancia> [--command-blocker] [--teleport-commands | --neoforge | --forge | --mining-dimensions | --worldgen] | prepare-content-client <directorio-cliente> [--instance <instancia>] | check-fabric-dependencies <instancia> | check-loader-dependencies <instancia> | check-content-aot <instancia> | run-content-aot <instancia> <binario-host> <puerto> [--bukkit <JAR>] [--listen <IP> | --demo | --reload] | aot-pilot <jar> <caché> <x y z | --null> | aot-clumps-resolve <jar> <caché> [<xp>:<cantidad>...] | aot-pot-tick <jar> <caché> <progreso> <duración> <calor> <ingredientes> <duración-receta|->".into(),
             );
         }
     }

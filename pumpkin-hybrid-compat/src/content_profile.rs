@@ -1,5 +1,6 @@
 //! Inventory for the pinned Minecraft 26.3 content profiles.
 mod dependencies;
+mod loader_mods;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -607,6 +608,13 @@ impl ContentProfile {
                         .map(PathBuf::as_path),
                 ),
         )?;
+        // A Forge or NeoForge instance's mods depend on each other and the platform as their
+        // metadata says.
+        let declared = declared_loader(instance)?;
+        if declared != Loader::Fabric {
+            let paths = jars(instance, "mods")?;
+            loader_mods::resolve(instance, declared, paths.iter().map(PathBuf::as_path))?;
+        }
         Ok(ContentPlan {
             loader,
             pot,
@@ -1191,6 +1199,24 @@ pub(crate) fn inspect_fabric_dependencies(instance: &Path) -> Result<Vec<depende
         }
     }
     dependencies::resolve(instance, installed.iter().map(PathBuf::as_path))
+}
+
+/// The Forge or NeoForge mods of an instance that declares one of them, checked against each
+/// other and the platform, in load order; the loader is the declared one.
+pub(crate) fn inspect_loader_dependencies(
+    instance: &Path,
+) -> Result<(Loader, Vec<loader_mods::LoaderMod>)> {
+    let loader = check_loaders(instance)?;
+    if loader == Loader::Fabric {
+        return Err(format!(
+            "{}: la instancia declara Fabric; usa check-fabric-dependencies",
+            instance.display()
+        )
+        .into());
+    }
+    let paths = jars(instance, "mods")?;
+    let mods = loader_mods::resolve(instance, loader, paths.iter().map(PathBuf::as_path))?;
+    Ok((loader, mods))
 }
 
 /// Whether a class of the JAR names an Architectury class: a mod that only declares the
