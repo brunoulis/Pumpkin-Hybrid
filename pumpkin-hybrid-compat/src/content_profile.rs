@@ -224,6 +224,8 @@ pub(super) struct ContentPlan {
     pub world_portal: Option<PathBuf>,
     /// DimensionFixer JAR whose aliases the host applies natively.
     pub dimension_fixer: Option<PathBuf>,
+    /// NeoForge mods the host runs compiled, in load order.
+    pub neoforge_code: Vec<PathBuf>,
 }
 
 struct InstalledMods {
@@ -233,6 +235,8 @@ struct InstalledMods {
     code: Vec<PathBuf>,
     /// Pinned JARs the host implements natively, by role.
     runtimes: BTreeMap<&'static str, PathBuf>,
+    /// In an instance that declares NeoForge, the NeoForge mods the host runs compiled.
+    neoforge: Vec<PathBuf>,
 }
 
 impl ContentProfile {
@@ -545,6 +549,7 @@ impl ContentProfile {
             commands,
             code,
             runtimes,
+            neoforge: neoforge_mods,
         } = self.installed_mods(instance)?;
         let loader = Loader::from_mods(&found);
         if demo && loader != Loader::Fabric {
@@ -611,9 +616,18 @@ impl ContentProfile {
         // A Forge or NeoForge instance's mods depend on each other and the platform as their
         // metadata says.
         let declared = declared_loader(instance)?;
+        let mut neoforge_code = Vec::new();
         if declared != Loader::Fabric {
             let paths = jars(instance, "mods")?;
-            loader_mods::resolve(instance, declared, paths.iter().map(PathBuf::as_path))?;
+            let ordered =
+                loader_mods::resolve(instance, declared, paths.iter().map(PathBuf::as_path))?;
+            // The compiled NeoForge mods, in load order; a JAR may declare several mods.
+            for module in ordered {
+                let path = PathBuf::from(&module.source);
+                if neoforge_mods.contains(&path) && !neoforge_code.contains(&path) {
+                    neoforge_code.push(path);
+                }
+            }
         }
         Ok(ContentPlan {
             loader,
@@ -632,11 +646,13 @@ impl ContentProfile {
             code,
             world_portal: runtimes.get("worldportal").cloned(),
             dimension_fixer: runtimes.get("dimensionfixer").cloned(),
+            neoforge_code,
         })
     }
 
     fn installed_mods(&self, instance: &Path) -> Result<InstalledMods> {
-        check_loaders(instance)?;
+        let declared = check_loaders(instance)?;
+        let mut neoforge = Vec::new();
         pumpkin_hybrid_compat::worldgen::jigsaw_resources::configure_pools(&instance.join("mods"));
         let mut found = BTreeMap::new();
         let mut terrain = Vec::new();
@@ -670,6 +686,13 @@ impl ContentProfile {
                 ])
                 .find(|artifact| artifact.hash == hash);
             let Some(artifact) = artifact else {
+                // A NeoForge mod runs compiled, from its `@Mod` classes and event bus.
+                if declared == Loader::NeoForge
+                    && jar_loaders(&instance.join(&path))?.contains(&Loader::NeoForge)
+                {
+                    neoforge.push(path);
+                    continue;
+                }
                 // A code mod with data, as XP Tome's recipe: its code runs compiled and its data
                 // loads as a data-only JAR's.
                 let mut code_with_data = false;
@@ -1071,6 +1094,7 @@ impl ContentProfile {
             commands,
             code,
             runtimes,
+            neoforge,
         })
     }
 

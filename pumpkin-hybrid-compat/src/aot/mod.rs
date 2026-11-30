@@ -40,7 +40,9 @@ pub use energy::cable::{PreparedCableTick, prepare_cable_tick};
 pub use energy::{PreparedEnergyTransfer, prepare_energy_transfer};
 pub use homes::{PreparedHomes, prepare_homes};
 pub use general::{
-    ENTRY_RUNNER, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR,
+    ENTRY_RUNNER, EVENT_PRIORITIES, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR,
+    NEOFORGE_RUNNER_DESCRIPTOR, NeoForgeMod, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR, Subscriber,
+    neoforge_mods, neoforge_subscribers,
 };
 pub use inert_fabric::{code_mod_order, fabric_identity, fabric_initializers, verify_code_mod};
 pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
@@ -333,15 +335,22 @@ pub fn general_compile(jar: &Path, out: &Path, libraries: &[&Path]) -> Result<()
 
 /// As `general_compile`, for JARs that run together as one module (`general::compile_group`).
 #[cfg(target_os = "linux")]
-pub fn general_compile_group(jars: &[&Path], out: &Path) -> Result<()> {
-    write_module(&general::compile_group(jars)?, out)
+pub fn general_compile_group(jars: &[&Path], out: &Path, neoforge: bool) -> Result<()> {
+    write_module(&general::compile_group(jars, neoforge)?, out)
 }
 
 /// As `general_cached`, for a group of JARs compiled as one module.
 #[cfg(target_os = "linux")]
-pub fn general_cached_group(jars: &[&Path], cache: &Path) -> Result<(PathBuf, bool)> {
+pub fn general_cached_group(
+    jars: &[&Path],
+    cache: &Path,
+    neoforge: bool,
+) -> Result<(PathBuf, bool)> {
     let mut options = general::LINK_OPTIONS.to_vec();
     options.push("group");
+    if neoforge {
+        options.push("neoforge");
+    }
     let identity = general_identity(jars, &options)?;
     let out = cache.join(&identity);
     if out.join("manifest.tsv").is_file() && out.join("module.so").is_file() {
@@ -350,7 +359,7 @@ pub fn general_cached_group(jars: &[&Path], cache: &Path) -> Result<(PathBuf, bo
     fs::create_dir_all(cache)?;
     let partial = cache.join(format!("{identity}.partial-{}", std::process::id()));
     let _ = fs::remove_dir_all(&partial);
-    general_compile_group(jars, &partial)?;
+    general_compile_group(jars, &partial, neoforge)?;
     let _ = fs::remove_dir_all(&out);
     fs::rename(&partial, &out)?;
     Ok((out, false))

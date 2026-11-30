@@ -79,6 +79,7 @@ mod end_city;
 mod engine_hooks;
 mod forge_config;
 mod items;
+mod neoforge;
 mod saved_data;
 
 const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
@@ -392,24 +393,30 @@ pub(super) fn server_started(server: &Arc<pumpkin_core::server::Server>) {
     SERVER.set(Arc::downgrade(server)).ok();
     fire(Lifecycle::TagsLoaded, &|| vec![add(Object::Server(server.clone())), 0]);
     fire(Lifecycle::ServerStarting, &|| vec![add(Object::Server(server.clone()))]);
+    for event in [neoforge::SERVER_ABOUT_TO_START, neoforge::SERVER_STARTING] {
+        neoforge::post(None, &neoforge::Event::Server(event, server.clone()), false);
+    }
     for world in server.worlds.load().iter() {
         fire(Lifecycle::LevelLoad, &|| {
             vec![add(Object::Server(server.clone())), add(Object::World(world.clone()))]
         });
     }
     fire(Lifecycle::ServerStarted, &|| vec![add(Object::Server(server.clone()))]);
+    neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_STARTED, server.clone()), false);
 }
 
 /// Fabric's events as the server stops: `SERVER_STOPPING`, each level's `UNLOAD`, then
 /// `SERVER_STOPPED`.
 pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
     fire(Lifecycle::ServerStopping, &|| vec![add(Object::Server(server.clone()))]);
+    neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_STOPPING, server.clone()), false);
     for world in server.worlds.load().iter() {
         fire(Lifecycle::LevelUnload, &|| {
             vec![add(Object::Server(server.clone())), add(Object::World(world.clone()))]
         });
     }
     fire(Lifecycle::ServerStopped, &|| vec![add(Object::Server(server.clone()))]);
+    neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_STOPPED, server.clone()), false);
     if let Some(module) = MODULE.get() {
         saved_data::save(module);
         engine_hooks::shutdown(module);
@@ -551,6 +558,13 @@ enum Object {
     CommandEvent,
     /// One of Fabric API's lifecycle events, as `Lifecycle` names it.
     LifecycleEvent(Lifecycle),
+    /// NeoForge: a mod's event bus (by index) or the game's (`None`), a mod's container, the
+    /// dedicated server's `Dist`, an `EventPriority` and an event the host posts.
+    NeoBus(Option<usize>),
+    NeoContainer(String),
+    NeoDist,
+    NeoPriority(usize),
+    NeoEvent(neoforge::Event),
     Loader,
     /// Fabric's `EnvType`: `true` for `CLIENT`.
     EnvType(bool),
@@ -821,6 +835,10 @@ fn lasting(object: &Object) -> bool {
         object,
         Object::World(_)
             | Object::Server(_)
+            | Object::NeoBus(_)
+            | Object::NeoContainer(_)
+            | Object::NeoDist
+            | Object::NeoPriority(_)
             | Object::Pos(..)
             | Object::Path(_)
             | Object::Storage(_)
@@ -1352,8 +1370,14 @@ pub(super) fn install_collective() -> Result<()> {
 
 /// The code mods of the instance run as one module, as their statics are shared in Fabric: a
 /// mod reads what the code mods it depends on keep.
-pub(super) fn install(jars: &[PathBuf]) -> Result<()> {
-    let jars = pumpkin_hybrid_compat::aot::code_mod_order(jars)?;
+/// `neoforge`: the JARs are NeoForge mods, already in load order, run from their `@Mod`
+/// classes and event buses instead of Fabric's initializers.
+pub(super) fn install(jars: &[PathBuf], neoforge: bool) -> Result<()> {
+    let jars = if neoforge {
+        jars.to_vec()
+    } else {
+        pumpkin_hybrid_compat::aot::code_mod_order(jars)?
+    };
     let Some(jar) = jars.last().map(PathBuf::as_path) else {
         return Ok(());
     };
@@ -1366,11 +1390,12 @@ pub(super) fn install(jars: &[PathBuf]) -> Result<()> {
         return Err(format!("{}: sin gancho para {}", jar.display(), missing.join(", ")).into());
     }
     let cache = Path::new(".aot-cache/general");
-    let (directory, _) = if let [single] = jars.as_slice() {
-        pumpkin_hybrid_compat::aot::general_cached(single, cache, &[])?
-    } else {
-        let members: Vec<&Path> = jars.iter().map(PathBuf::as_path).collect();
-        pumpkin_hybrid_compat::aot::general_cached_group(&members, cache)?
+    let (directory, _) = match jars.as_slice() {
+        [single] if !neoforge => pumpkin_hybrid_compat::aot::general_cached(single, cache, &[])?,
+        _ => {
+            let members: Vec<&Path> = jars.iter().map(PathBuf::as_path).collect();
+            pumpkin_hybrid_compat::aot::general_cached_group(&members, cache, neoforge)?
+        }
     };
     let module = Arc::new(GeneralModule::load(&directory, Box::new(serve))?);
     for member in &jars {
@@ -1449,9 +1474,13 @@ pub(super) fn install(jars: &[PathBuf]) -> Result<()> {
             .set(Box::new(wire))
             .map_err(|_| "ya hay ganchos del cable de redstone")?;
     }
+    // NeoForge's FML builds the `@Mod` objects and posts the mod lifecycle on their buses.
+    if neoforge {
+        neoforge::construct(&module, &jars)?;
+    }
     // Fabric Loader runs the `main` initializers before the server makes its levels; what they
     // keep in the mod's statics stays, so they run in the permanent arena.
-    for member in &jars {
+    for member in jars.iter().filter(|_| !neoforge) {
         for class in pumpkin_hybrid_compat::aot::fabric_initializers(member)? {
             // An entrypoint the module makes runs through its runner; one that is the
             // server's object gets the loader's.
@@ -1759,6 +1788,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             this.clone(),
             arguments,
         )
+    {
+        return answer;
+    }
+    if let Some(module) = MODULE.get()
+        && neoforge::installed()
+        && let Some(answer) = neoforge::serve(module, (class, name, &slot.descriptor), this.clone(), arguments)
     {
         return answer;
     }
@@ -3528,10 +3563,20 @@ pub(super) fn command_loader() -> Result<Option<PilotLoader>> {
         && callbacks.is_empty()
         && !collective::installed()
         && !listens
+        && !neoforge::listens(neoforge::REGISTER_COMMANDS)
     {
         return Ok(None);
     }
-    let (id, version) = pumpkin_hybrid_compat::aot::fabric_identity(jar)?;
+    // A NeoForge mod has no `fabric.mod.json`: the plugin takes its first mod's id.
+    let (id, version) = match pumpkin_hybrid_compat::aot::fabric_identity(jar) {
+        Ok(identity) => identity,
+        Err(_) if neoforge::installed() => {
+            let found = pumpkin_hybrid_compat::aot::neoforge_mods(jar)?;
+            let id = found.first().ok_or("NeoForge: un JAR sin @Mod")?.id.clone();
+            (id, "1".to_owned())
+        }
+        Err(error) => return Err(error),
+    };
     Ok(Some(PilotLoader::new(
         jar.clone(),
         vec![(directory.clone(), true)],
@@ -3579,6 +3624,8 @@ impl Plugin for CodeCommands {
                 })
                 .map_err(|error| error.to_string())?
                 .ok_or("el registro de comandos del mod falló")?;
+            // NeoForge's `RegisterCommandsEvent`, on the game's bus, with the same dispatcher.
+            neoforge::post(None, &neoforge::Event::RegisterCommands, true);
             let trees = REGISTERED.with(|registered| std::mem::take(&mut *registered.borrow_mut()));
             let plugin = context.get_metadata().name.clone();
             let mut nodes: Vec<CommandDetachedNode> = trees

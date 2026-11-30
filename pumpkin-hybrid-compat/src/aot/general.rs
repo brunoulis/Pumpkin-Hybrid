@@ -320,6 +320,10 @@ struct Plain {
     /// interfaces, which the server's objects implement.
     server_mixins: BTreeSet<String>,
     mixin_interfaces: BTreeSet<String>,
+    /// A NeoForge group: the server installs it and runs its lambdas and `@SubscribeEvent`
+    /// methods, which `IEventBus.register` names by reflection.
+    neoforge: bool,
+    subscribers: BTreeSet<Key>,
     /// Server classes, as Minecraft's world types: every use of one goes through the table.
     host_classes: BTreeSet<String>,
     /// The JAR's interfaces whose default and private methods compile.
@@ -3029,14 +3033,16 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     // Only a mod the server installs (one with server mixins): the measured sets keep theirs.
     // A body that captures `this` takes it first, as the lambda's first captured word.
     let lambda_body = host::against_minecraft(&plain.host_classes)
-        && !plain.server_mixins.is_empty()
+        && (!plain.server_mixins.is_empty() || plain.neoforge)
         && plain
             .lambdas
             .values()
             .any(|lambda| lambda.instance != is_static && lambda.target == key(candidate));
+    // A NeoForge listener the server calls by its annotation, on its object if not static.
+    let subscriber = plain.subscribers.contains(&key(candidate));
     !added.contains(&key(candidate))
         && candidate.method.name != "<clinit>"
-        && (is_static || hosted || lambda_body)
+        && (is_static || hosted || lambda_body || subscriber)
         && (handler
             || lambda_body
             || host::exportable(
@@ -6906,12 +6912,13 @@ pub fn compile_jars(jar: &std::path::Path, libraries: &[&std::path::Path]) -> Re
         mixin_classes.extend(mixins::configured(&jar_resources(path)?));
     }
     let entrypoints = jar_entrypoints(std::iter::once(jar))?;
-    compile_woven(&classes, Some(&own), &mixin_classes, &entrypoints)
+    compile_woven(&classes, Some(&own), &mixin_classes, &entrypoints, false)
 }
 
 /// Compiles JARs that run together as one module, as a mod and the code mods it depends on:
 /// all their classes are its own, so each one's methods are exported and their statics shared.
-pub fn compile_group(jars: &[&std::path::Path]) -> Result<Compiled> {
+/// `neoforge`: the JARs are NeoForge mods, whose entry points are their `@Mod` classes.
+pub fn compile_group(jars: &[&std::path::Path], neoforge: bool) -> Result<Compiled> {
     let mut seen = BTreeSet::new();
     let mut classes = Vec::new();
     let mut mixin_classes = Vec::new();
@@ -6919,8 +6926,12 @@ pub fn compile_group(jars: &[&std::path::Path]) -> Result<Compiled> {
         jar_classes(jar, &mut seen, &mut classes)?;
         mixin_classes.extend(mixins::configured(&jar_resources(jar)?));
     }
-    let entrypoints = jar_entrypoints(jars.iter().copied())?;
-    compile_woven(&classes, Some(&seen.clone()), &mixin_classes, &entrypoints)
+    let entrypoints = if neoforge {
+        BTreeSet::new()
+    } else {
+        jar_entrypoints(jars.iter().copied())?
+    };
+    compile_woven(&classes, Some(&seen.clone()), &mixin_classes, &entrypoints, neoforge)
 }
 
 /// The `main` initializers the JARs' `fabric.mod.json` declare; none for a JAR without one.
@@ -6937,9 +6948,41 @@ fn jar_entrypoints<'p>(
 }
 
 pub use mixins::{
-    ENTRY_RUNNER, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR,
-    ServerInjection,
+    ENTRY_RUNNER, EVENT_PRIORITIES, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR,
+    NEOFORGE_RUNNER_DESCRIPTOR, NeoForgeMod, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR,
+    ServerInjection, Subscriber,
 };
+
+fn parsed_jar(jar: &std::path::Path, read: impl FnOnce(&[ClassFile<'_>]) -> Result<()>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut classes = Vec::new();
+    jar_classes(jar, &mut seen, &mut classes)?;
+    let parsed: Vec<ClassFile<'_>> = classes
+        .iter()
+        .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
+        .collect();
+    read(&parsed)
+}
+
+/// The NeoForge `@Mod` classes of a JAR the server runs, with their mod ids.
+pub fn neoforge_mods(jar: &std::path::Path) -> Result<Vec<NeoForgeMod>> {
+    let mut found = Vec::new();
+    parsed_jar(jar, |parsed| {
+        found = mixins::neoforge_mods(parsed);
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// The `@SubscribeEvent` methods of a JAR, which its `IEventBus.register` calls name.
+pub fn neoforge_subscribers(jar: &std::path::Path) -> Result<Vec<Subscriber>> {
+    let mut found = Vec::new();
+    parsed_jar(jar, |parsed| {
+        found = mixins::subscribers(parsed);
+        Ok(())
+    })?;
+    Ok(found)
+}
 
 /// The injections of a mod's mixins into Minecraft's classes, which the server runs at its
 /// hooks: see `mixins::server_injections`.
@@ -7235,7 +7278,7 @@ pub fn compile_classes(
     classes: &[Vec<u8>],
     exported: Option<&BTreeSet<String>>,
 ) -> Result<Compiled> {
-    compile_woven(classes, exported, &[], &BTreeSet::new())
+    compile_woven(classes, exported, &[], &BTreeSet::new(), false)
 }
 
 /// `compile_classes` with the mixin classes the mods' configurations list woven in first.
@@ -7244,6 +7287,7 @@ fn compile_woven(
     exported: Option<&BTreeSet<String>>,
     mixin_classes: &[String],
     entrypoints: &BTreeSet<String>,
+    neoforge: bool,
 ) -> Result<Compiled> {
     let target = native::target()?;
     let mut module = native::new_module(target)?;
@@ -7423,6 +7467,19 @@ fn compile_woven(
     mixins::enum_maps(&mut parsed);
     mixins::inherited_statics(&mut parsed);
     mixins::entry_runners(&mut parsed, entrypoints);
+    let subscribers: BTreeSet<Key> = if neoforge {
+        let mods = mixins::neoforge_mods(&parsed)
+            .into_iter()
+            .map(|module| module.class)
+            .collect();
+        mixins::neoforge_runners(&mut parsed, &mods)?;
+        mixins::subscribers(&parsed)
+            .into_iter()
+            .map(|subscriber| (subscriber.class, subscriber.name, subscriber.descriptor))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
         mixins::server_bridges(&mut parsed);
     }
@@ -7487,7 +7544,9 @@ fn compile_woven(
         mixins::class_casts(&mut parsed, &host_classes);
         mixins::random_overrides(&mut parsed);
     }
-    let plain = plain_classes(&parsed, &host_classes, &server_mixins);
+    let mut plain = plain_classes(&parsed, &host_classes, &server_mixins);
+    plain.neoforge = neoforge;
+    plain.subscribers = subscribers;
     emitter.string_id = plain.ids[strings::STRING];
     emitter.pattern_id = plain.ids[strings::PATTERN];
     emitter.iterator_id = plain.ids[collections::ITERATOR];

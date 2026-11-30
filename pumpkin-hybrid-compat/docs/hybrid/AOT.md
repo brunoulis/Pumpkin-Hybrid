@@ -1418,6 +1418,34 @@ En una instancia que declara Forge o NeoForge, `content_profile/loader_mods.rs` 
 
 Con los JAR reales, Collective 8.87 y First Join Message 3.9 resuelven para NeoForge y para Forge, con Collective primero. Quitando Collective, el error dice `mods/firstjoinmessage-26.3.0-3.9.jar (firstjoinmessage): falta collective [8.40,)`. Los metadatos de Random Items Command y de Clumps NeoForge cumplen sus plataformas. Los JAR anidados de JarJar aún no se leen.
 
+### Bus de eventos de NeoForge
+
+En una instancia que declara NeoForge, el lanzador pasa al host los mods NeoForge, en su orden de carga, con `--neoforge-code`. Se compilan en un solo módulo con la opción `neoforge`, que entra en la clave de la caché.
+
+- **Constructor.** Los puntos de entrada son las clases `@Mod`, salvo las de `dist = CLIENT`. Cada una recibe un ejecutor `pumpkin$initialize(IEventBus, ModContainer, Dist)` que llama al constructor con los argumentos que declara y en su orden, como hace FML. Una clase sin ese constructor se rechaza.
+- **Oyentes.** Los métodos `@SubscribeEvent` y los cuerpos de lambda del mod se exportan: los de instancia reciben su objeto delante. Así el host puede llamar a lo que `IEventBus.register` nombra por reflexión.
+- **Bus.** El host da a cada mod su propio bus y `NeoForge.EVENT_BUS` para el juego (`server_mixins/neoforge.rs`). Un oyente llega de tres formas:
+  - `addListener(Consumer)` o `addListener(EventPriority, Consumer)`: el evento es el último parámetro del método al que apunta la lambda;
+  - `register(Clase.class)`: los métodos `@SubscribeEvent` estáticos de esa clase;
+  - `register(objeto)`: sus métodos de instancia.
+
+  Un registro sin oyentes se rechaza, como en NeoForge. Un evento corre sus oyentes de `HIGHEST` a `LOWEST` y, dentro de una prioridad, en orden de registro.
+- **Eventos publicados.**
+  - Tras los constructores, `FMLCommonSetupEvent` y `FMLLoadCompleteEvent` en cada bus de mod.
+  - Al arrancar, `ServerAboutToStartEvent`, `ServerStartingEvent` y `ServerStartedEvent`.
+  - Al parar, `ServerStoppingEvent` y `ServerStoppedEvent`.
+  - Al registrar comandos, `RegisterCommandsEvent`, cuyo `getDispatcher()` es el dispatcher de los comandos de Fabric.
+
+  Por ahora, un oyente solo recibe la clase exacta de su evento, no sus subclases.
+
+El mod de prueba `tests/fixtures/neoforge-bus-probe` se compila con `javac` contra stubs de la API de NeoForge, que no entran en su JAR. Usa todas esas formas: el constructor con bus y contenedor, una referencia a método, lambdas en dos prioridades, una clase con métodos estáticos de prioridad `HIGHEST`, `NORMAL` y `LOWEST`, y una instancia. Con un comando `/busprobe`, Pumpkin responde lo mismo en frío y en caliente:
+
+`ctor:busprobe,setup,complete:high,complete:normal,starting:highest:true,starting:inst,starting:lowest,started`
+
+Es el orden que da la especificación del bus de NeoForge; todavía no se ha comparado con un servidor NeoForge real.
+
+Al probarlo apareció un fallo de Pumpkin: al completar un `pumpkin.toml` incompleto, lo reescribía desde su estructura y borraba las tablas que no conoce, `[mods]` incluida, así que el segundo arranque perdía el cargador. Ahora `pumpkin-config` añade al final las tablas desconocidas de primer nivel.
+
 ### Clumps NeoForge con plugins Bukkit
 
 El instalador verifica los JAR originales del [perfil NeoForge 26.3](../../neoforge-artifacts.lock). El traductor lee `META-INF/neoforge.mods.toml`, comprueba JavaFML y las dependencias del perfil y resuelve desde el TOML la configuración de Mixins. La configuración, los dos destinos de orbes y los proveedores de la variante NeoForge se validan antes de publicar el ELF. El compilador de fusión, reducción y Mending es compartido con Fabric. El host ejecuta el perfil limitado a Clumps con los dos plugins Bukkit admitidos.

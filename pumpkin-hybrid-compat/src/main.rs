@@ -203,6 +203,9 @@ fn execute() -> Result<()> {
             for path in plan.code {
                 println!("Mixins Fabric  {}", path.display());
             }
+            for path in plan.neoforge_code {
+                println!("NeoForge  {}", path.display());
+            }
             for module in plan.fabric_mods {
                 println!("Fabric {} {}  {}", module.id, module.version, module.source);
             }
@@ -271,14 +274,22 @@ fn execute() -> Result<()> {
             for jar in plan.code {
                 process.arg("--fabric-code").arg(jar);
             }
+            for jar in plan.neoforge_code {
+                process.arg("--neoforge-code").arg(jar);
+            }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);
             return Err(process.exec().into());
         }
         #[cfg(target_os = "linux")]
         ["aot-general-compile-group", out, jars @ ..] => {
+            // `--neoforge` first: the JARs are NeoForge mods, run from their `@Mod` classes.
+            let (neoforge, jars) = match jars {
+                ["--neoforge", rest @ ..] => (true, rest),
+                _ => (false, jars),
+            };
             let jars: Vec<&Path> = jars.iter().map(Path::new).collect();
-            aot::general_compile_group(&jars, Path::new(out))?;
+            aot::general_compile_group(&jars, Path::new(out), neoforge)?;
         }
         #[cfg(target_os = "linux")]
         ["aot-general-compile", jar, out, libraries @ ..] => {

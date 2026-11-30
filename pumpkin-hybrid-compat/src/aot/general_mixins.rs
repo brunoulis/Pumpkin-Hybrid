@@ -912,6 +912,148 @@ pub(super) fn entry_runners(parsed: &mut [ClassFile<'_>], entrypoints: &BTreeSet
     }
 }
 
+/// NeoForge's mod class annotation and the event bus's listener annotation.
+const NEOFORGE_MOD: &str = "Lnet/neoforged/fml/common/Mod;";
+const SUBSCRIBE_EVENT: &str = "Lnet/neoforged/bus/api/SubscribeEvent;";
+/// What NeoForge hands a `@Mod` constructor, in the order `NEOFORGE_RUNNER_DESCRIPTOR` takes
+/// them: the mod's bus, its container and the side.
+const NEOFORGE_ARGUMENTS: [&str; 3] = [
+    "Lnet/neoforged/bus/api/IEventBus;",
+    "Lnet/neoforged/fml/ModContainer;",
+    "Lnet/neoforged/api/distmarker/Dist;",
+];
+/// The `ENTRY_RUNNER` of a `@Mod` class: it builds the mod object with what its constructor
+/// asks for, as FML does.
+pub const NEOFORGE_RUNNER_DESCRIPTOR: &str = "(Lnet/neoforged/bus/api/IEventBus;Lnet/neoforged/fml/ModContainer;Lnet/neoforged/api/distmarker/Dist;)V";
+/// `EventPriority`'s constants, first to last.
+pub const EVENT_PRIORITIES: [&str; 5] = ["HIGHEST", "HIGH", "NORMAL", "LOW", "LOWEST"];
+
+/// A NeoForge `@Mod` class and the mod id it gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeoForgeMod {
+    pub class: String,
+    pub id: String,
+}
+
+/// A `@SubscribeEvent` method, which `IEventBus.register` of its class (if static) or of an
+/// object of its class (if not) adds as a listener of the event its parameter names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subscriber {
+    pub class: String,
+    pub name: String,
+    pub descriptor: String,
+    pub is_static: bool,
+    /// The index in `EVENT_PRIORITIES`.
+    pub priority: usize,
+}
+
+/// The `@Mod` classes the server runs: not those of `dist = CLIENT` only.
+pub(super) fn neoforge_mods(parsed: &[ClassFile<'_>]) -> Vec<NeoForgeMod> {
+    parsed
+        .iter()
+        .filter_map(|class| {
+            let annotation = annotations(&class.attributes)
+                .find(|annotation| annotation.type_descriptor.to_string() == NEOFORGE_MOD)?;
+            let server = match element(annotation, "dist") {
+                Some(AnnotationElementValue::ArrayValue(sides)) => sides.iter().any(|side| {
+                    matches!(side, AnnotationElementValue::EnumConstant { const_name, .. }
+                        if const_name == "DEDICATED_SERVER")
+                }),
+                _ => true,
+            };
+            let id = strings(element(annotation, "value")).into_iter().next()?;
+            server.then(|| NeoForgeMod {
+                class: class.this_class.to_string(),
+                id,
+            })
+        })
+        .collect()
+}
+
+/// The `@SubscribeEvent` methods of the classes, with their priority.
+pub(super) fn subscribers(parsed: &[ClassFile<'_>]) -> Vec<Subscriber> {
+    let mut found = Vec::new();
+    for class in parsed {
+        for method in &class.methods {
+            let Some(annotation) = annotations(&method.attributes)
+                .find(|annotation| annotation.type_descriptor.to_string() == SUBSCRIBE_EVENT)
+            else {
+                continue;
+            };
+            let priority = match element(annotation, "priority") {
+                Some(AnnotationElementValue::EnumConstant { const_name, .. }) => EVENT_PRIORITIES
+                    .iter()
+                    .position(|name| *name == const_name)
+                    .unwrap_or(2),
+                _ => 2,
+            };
+            found.push(Subscriber {
+                class: class.this_class.to_string(),
+                name: method.name.to_string(),
+                descriptor: method.descriptor.to_string(),
+                is_static: method.access_flags.contains(MethodAccessFlags::STATIC),
+                priority,
+            });
+        }
+    }
+    found
+}
+
+/// Gives each `@Mod` class an `ENTRY_RUNNER` that takes the bus, the container and the side and
+/// calls the constructor with those it declares, in its order. A class with no such
+/// constructor is refused, as FML refuses it.
+pub(super) fn neoforge_runners(
+    parsed: &mut [ClassFile<'_>],
+    mods: &BTreeSet<String>,
+) -> Result<(), String> {
+    for class in parsed
+        .iter_mut()
+        .filter(|class| mods.contains(&*class.this_class))
+    {
+        let name = class.this_class.to_string();
+        let parameters = class.methods.iter().find_map(|method| {
+            if method.name != "<init>" {
+                return None;
+            }
+            let indices: Option<Vec<u16>> = method
+                .descriptor
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    let text = parameter.to_string();
+                    NEOFORGE_ARGUMENTS
+                        .iter()
+                        .position(|argument| *argument == text)
+                        .map(|index| index as u16)
+                })
+                .collect();
+            Some((indices?, method.descriptor.to_string()))
+        });
+        let Some((indices, constructor)) = parameters else {
+            return Err(format!(
+                "{name}: @Mod sin constructor de IEventBus, ModContainer y Dist"
+            ));
+        };
+        let Some(descriptor) = method_descriptor(NEOFORGE_RUNNER_DESCRIPTOR) else {
+            continue;
+        };
+        let mut ops = vec![Opcode::New(Cow::Owned(name.clone())), Opcode::Dup];
+        ops.extend(indices.into_iter().map(Opcode::Aload));
+        ops.push(Opcode::Invokespecial(member_ref(&name, "<init>", &constructor)));
+        ops.push(Opcode::Pop);
+        ops.push(Opcode::Return);
+        class.methods.push(MethodInfo {
+            access_flags: MethodAccessFlags::PUBLIC
+                | MethodAccessFlags::STATIC
+                | MethodAccessFlags::SYNTHETIC,
+            name: Cow::Borrowed(ENTRY_RUNNER),
+            descriptor,
+            attributes: vec![code_attribute(ops, 3)],
+        });
+    }
+    Ok(())
+}
+
 /// The interfaces the JARs define, not the library's.
 pub(super) fn jar_interface_names(parsed: &[ClassFile<'_>]) -> BTreeSet<String> {
     parsed

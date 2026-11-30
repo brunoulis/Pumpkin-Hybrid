@@ -98,6 +98,8 @@ pub struct GeneralModule {
     exports: HashMap<(String, String, String), String>,
     /// Each lambda class id's static target and how many values it captures.
     lambdas: HashMap<i64, ((String, String, String), usize)>,
+    /// Each class id's name (`classes.tsv`).
+    classes: HashMap<i64, String>,
 }
 
 fn tsv(path: &Path) -> Result<Vec<Vec<String>>> {
@@ -212,10 +214,18 @@ impl GeneralModule {
                 );
             }
         }
+        let classes = tsv(&directory.join("classes.tsv"))?
+            .into_iter()
+            .filter_map(|row| match row.as_slice() {
+                [id, name] => Some((id.parse().ok()?, name.clone())),
+                _ => None,
+            })
+            .collect();
         Ok(Self {
             library,
             exports,
             lambdas,
+            classes,
         })
     }
 
@@ -229,6 +239,22 @@ impl GeneralModule {
         let id = unsafe { *(word as *const i64) };
         let (target, captured) = self.lambdas.get(&id)?;
         (*captured == 0 && self.has(&target.0, &target.1, &target.2)).then(|| target.clone())
+    }
+
+    /// The class of an object of the module, and for a `Class` object (`Foo.class`) the class it
+    /// stands for: what a mod hands `IEventBus.register`.
+    pub fn class_of(&self, word: i64) -> Option<(&str, Option<&str>)> {
+        if word == 0 || handle_of(word).is_some() {
+            return None;
+        }
+        // SAFETY: the module passes object pointers, whose first word is the class id; a
+        // `Class` object keeps the id of its class in the next word.
+        let id = unsafe { *(word as *const i64) };
+        let class = self.classes.get(&id)?;
+        let stands_for = (class == "java/lang/Class")
+            .then(|| self.classes.get(&unsafe { *((word + 8) as *const i64) }))
+            .flatten();
+        Some((class, stands_for.map(String::as_str)))
     }
 
     /// A compiled lambda's target and the values it captured, which the server may keep while

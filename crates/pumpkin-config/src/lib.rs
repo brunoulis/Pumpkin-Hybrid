@@ -319,6 +319,20 @@ pub trait LoadConfiguration {
                 }
             };
 
+            // Tables the configuration does not know, as a mod loader's `[mods]`, stay in the
+            // file when it is rewritten.
+            let unknown: toml::Table = toml::Value::try_from(Self::default())
+                .ok()
+                .and_then(|defaults| defaults.as_table().cloned())
+                .zip(parsed_toml_value.as_table())
+                .map(|(defaults, parsed)| {
+                    parsed
+                        .iter()
+                        .filter(|(key, _)| !defaults.contains_key(*key))
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
             let (merged_config, changed) = Self::merge_with_default_toml(parsed_toml_value);
 
             if changed {
@@ -329,7 +343,13 @@ pub trait LoadConfiguration {
                 println!(
                     "{file_name} changed because values were missing. The missing values were filled with default values."
                 );
-                match toml::to_string(&merged_config) {
+                match toml::to_string(&merged_config).and_then(|known| {
+                    if unknown.is_empty() {
+                        Ok(known)
+                    } else {
+                        Ok(format!("{known}\n{}", toml::to_string(&unknown)?))
+                    }
+                }) {
                     Ok(toml_str) => {
                         if let Err(err) = fs::write(&path, toml_str) {
                             warn!(
@@ -444,7 +464,22 @@ pub trait LoadConfiguration {
 mod tests {
     use toml::from_str;
 
-    use super::BasicConfiguration;
+    use super::{BasicConfiguration, LoadConfiguration, PumpkinConfig};
+
+    #[test]
+    fn a_rewritten_config_keeps_the_tables_it_does_not_know() {
+        let directory = std::env::temp_dir().join(format!("pumpkin-config-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("pumpkin.toml");
+        std::fs::write(&path, "seed = \"1\"\n\n[mods]\nloader = \"neoforge\"\n").unwrap();
+        let config = PumpkinConfig::load(&directory);
+        let written: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(config.basic.seed.0, pumpkin_util::world_seed::Seed::from("1").0);
+        // The missing values were filled in, and `[mods]` stayed.
+        assert!(written.contains_key("allow_nether"), "{written:?}");
+        assert_eq!(written["mods"]["loader"].as_str(), Some("neoforge"));
+    }
 
     #[test]
     fn accepts_transfers_defaults_to_true() {

@@ -120,7 +120,8 @@ La fila se cierra cuando se cumplen los cuatro criterios.
 | --- | --- |
 | 10.1 | Hecha: la instancia declara `[mods] loader` en su `pumpkin.toml`, y el instalador rechaza cada JAR de otro cargador nombrando el JAR y los dos cargadores ([cargador de la instancia](AOT.md#cargador-de-la-instancia)). |
 | 10.2 | Hecha: `mods.toml` y `neoforge.mods.toml` con sus dependencias, rangos de Maven, versiones de la plataforma y orden de carga; `check-loader-dependencies` ([metadatos de Forge y NeoForge](AOT.md#metadatos-de-forge-y-neoforge)). |
-| 10.3–10.5 | Pendientes. |
+| 10.3 | En curso. Etapa 1, hecha: el bus en sí. Las clases `@Mod` se ejecutan como puntos de entrada, con `IEventBus`, `ModContainer` y `Dist`. Funcionan `addListener` con y sin prioridad y `register` de clases e instancias con `@SubscribeEvent`, tanto en el bus del mod como en `NeoForge.EVENT_BUS`. El orden va por prioridad y, dentro de cada una, por registro. Se cubren los eventos de ciclo de vida y `RegisterCommandsEvent`, y se prueba con el mod de prueba `busprobe`. Etapa 2: los eventos de jugador, entidad, tick y bloque (`BreakBlockEvent` cancelable), con los mods descargados. |
+| 10.4–10.5 | Pendientes. |
 
 ## Restricciones
 
