@@ -251,6 +251,15 @@ impl GeneralModule {
             .map_or(&[], |runtime| runtime.slots.as_slice())
     }
 
+    /// The classes that export a method of this name and descriptor.
+    pub fn exporters(&self, name: &str, descriptor: &str) -> Vec<String> {
+        self.exports
+            .keys()
+            .filter(|(_, method, signature)| method == name && signature == descriptor)
+            .map(|(class, ..)| class.clone())
+            .collect()
+    }
+
     pub fn has(&self, class: &str, name: &str, descriptor: &str) -> bool {
         self.exports
             .contains_key(&(class.to_owned(), name.to_owned(), descriptor.to_owned()))

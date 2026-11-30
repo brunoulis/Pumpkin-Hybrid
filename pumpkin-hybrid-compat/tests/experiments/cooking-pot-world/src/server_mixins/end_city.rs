@@ -316,13 +316,26 @@ pub(super) fn serve(
             };
             // SAFETY: as for `startHouseTower`, the layout's random while it runs.
             let random = unsafe { &mut *random };
+            // Vanilla's `RandomSource`; an argument that throws there is left unserved.
             match (name, arguments.len()) {
                 ("nextInt", 0) => Some(i64::from(random.next_i32())),
-                ("nextInt", _) => {
+                ("nextInt", 1) => {
                     let bound = arguments[0] as i32;
                     (bound > 0).then(|| i64::from(random.next_bounded_i32(bound)))
                 }
+                // `nextInt(origin, bound)`: `origin + nextInt(bound - origin)`.
+                ("nextInt", _) => {
+                    let (origin, bound) = (arguments[0] as i32, arguments[1] as i32);
+                    (origin < bound).then(|| i64::from(origin + random.next_bounded_i32(bound - origin)))
+                }
+                ("nextIntBetweenInclusive", _) => {
+                    let (min, max) = (arguments[0] as i32, arguments[1] as i32);
+                    Some(i64::from(random.next_bounded_i32(max - min + 1) + min))
+                }
+                ("nextLong", _) => Some(random.next_i64()),
                 ("nextFloat", _) => Some(i64::from(random.next_f32().to_bits())),
+                ("nextDouble", _) => Some(random.next_f64().to_bits() as i64),
+                ("nextGaussian", _) => Some(random.next_gaussian().to_bits() as i64),
                 ("nextBoolean", _) => Some(i64::from(random.next_bool())),
                 _ => None,
             }

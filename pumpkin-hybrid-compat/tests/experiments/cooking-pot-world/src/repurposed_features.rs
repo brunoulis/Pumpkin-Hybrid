@@ -50,6 +50,8 @@ enum Feature {
     Minecart { template: String, water: bool },
     /// Its mobs, corals, piles, selector, connected blocks and breakage.
     Extra(Box<super::repurposed_decor::Extra>),
+    /// A feature of a type a code mod registers, by the type's id: its compiled `Feature`.
+    Code(String),
 }
 
 struct Support {
@@ -107,6 +109,12 @@ fn entries(list: Vec<WeightedId>) -> Vec<(String, i32)> {
 }
 
 /// One of the features the feature builder reads the parts of, as the engine's custom one.
+/// A code mod's feature, by its type's id, which its compiled `Feature.place` places.
+pub(super) fn code(feature: String) -> Result<ConfiguredFeature> {
+    ensure_installed()?;
+    Ok(ConfiguredFeature::Custom(CustomFeature(Arc::new(Feature::Code(feature)))))
+}
+
 pub(super) fn extra(extra: super::repurposed_decor::Extra) -> Result<ConfiguredFeature> {
     ensure_installed()?;
     Ok(ConfiguredFeature::Custom(CustomFeature(Arc::new(Feature::Extra(Box::new(extra))))))
@@ -540,6 +548,7 @@ impl Feature {
             Self::Support(support) => support.place(world, random, origin.0),
             Self::Minecart { template, water } => minecart(world, random, origin.0, template, *water),
             Self::Extra(extra) => extra.place(world, random, origin),
+            Self::Code(id) => super::server_mixins::place_code_feature(id, world, random, origin),
         }
     }
 }

@@ -39,7 +39,9 @@ pub use cooking_pot::{
 pub use energy::cable::{PreparedCableTick, prepare_cable_tick};
 pub use energy::{PreparedEnergyTransfer, prepare_energy_transfer};
 pub use homes::{PreparedHomes, prepare_homes};
-pub use general::ENTRY_RUNNER;
+pub use general::{
+    ENTRY_RUNNER, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR,
+};
 pub use inert_fabric::{code_mod_order, fabric_identity, fabric_initializers, verify_code_mod};
 pub use safe_position::{BlockSample, PreparedSafePosition, prepare_safe_position};
 pub use solid_fuel::{

@@ -908,6 +908,82 @@ pub(super) fn entry_runners(parsed: &mut [ClassFile<'_>], entrypoints: &BTreeSet
     }
 }
 
+/// The static bridge the server calls to place a code mod's feature object: `Feature.place`
+/// on it, as Minecraft's `ConfiguredFeature.place` does.
+pub const FEATURE_PLACER: &str = "pumpkin$place";
+pub const FEATURE_PLACER_DESCRIPTOR: &str = "(Ljava/lang/Object;Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Z";
+/// The static bridge the server calls to get a `Supplier`'s value, as `MapCodec.unit`'s.
+pub const SUPPLIER_GETTER: &str = "pumpkin$get";
+pub const SUPPLIER_GETTER_DESCRIPTOR: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+
+/// Bridges the server calls on a code mod's objects: `pumpkin$place` in each class of the JARs
+/// that implements Minecraft's `Feature` with its own `place`, and `pumpkin$get` in each that
+/// implements `Supplier` with its own `get`. Each casts its object and calls the method, so a
+/// subclass's override runs.
+pub(super) fn server_bridges(parsed: &mut [ClassFile<'_>]) {
+    const FEATURE: &str = "net/minecraft/world/level/levelgen/feature/Feature";
+    const PLACE: &str = "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Z";
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+        .filter(|class| !class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
+    {
+        let name = class.this_class.to_string();
+        let defines = |method_name: &str, descriptor: &str| {
+            class.methods.iter().any(|method| {
+                method.name == method_name
+                    && method.descriptor.to_string() == descriptor
+                    && !method.access_flags.contains(MethodAccessFlags::ABSTRACT)
+            })
+        };
+        let implements = |interface: &str| class.interfaces.iter().any(|i| **i == *interface);
+        let mut bridges = Vec::new();
+        if implements(FEATURE) && defines("place", PLACE) {
+            bridges.push((
+                FEATURE_PLACER,
+                FEATURE_PLACER_DESCRIPTOR,
+                vec![
+                    Opcode::Aload(0),
+                    Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(name.clone()))),
+                    Opcode::Aload(1),
+                    Opcode::Aload(2),
+                    Opcode::Aload(3),
+                    Opcode::Aload(4),
+                    Opcode::Invokevirtual(member_ref(&name, "place", PLACE)),
+                    Opcode::Ireturn,
+                ],
+                5,
+            ));
+        }
+        if implements("java/util/function/Supplier") && defines("get", "()Ljava/lang/Object;") {
+            bridges.push((
+                SUPPLIER_GETTER,
+                SUPPLIER_GETTER_DESCRIPTOR,
+                vec![
+                    Opcode::Aload(0),
+                    Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(name.clone()))),
+                    Opcode::Invokevirtual(member_ref(&name, "get", "()Ljava/lang/Object;")),
+                    Opcode::Areturn,
+                ],
+                1,
+            ));
+        }
+        for (bridge, descriptor, ops, locals) in bridges {
+            let Some(descriptor) = method_descriptor(descriptor) else {
+                continue;
+            };
+            class.methods.push(MethodInfo {
+                access_flags: MethodAccessFlags::PUBLIC
+                    | MethodAccessFlags::STATIC
+                    | MethodAccessFlags::SYNTHETIC,
+                name: Cow::Borrowed(bridge),
+                descriptor,
+                attributes: vec![code_attribute(ops, locals)],
+            });
+        }
+    }
+}
+
 /// `Set.of`, `Map.of` and `System.getProperty` become the library's `SetsOf`, `MapsOf` and
 /// `SystemProperties`, which take the same arguments; Guava's weak and strong interners become
 /// `HashInterner`. Properties and interners only for Minecraft's own classes: a mod runs in a

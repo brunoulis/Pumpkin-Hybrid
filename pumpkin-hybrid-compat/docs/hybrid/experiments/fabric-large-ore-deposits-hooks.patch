@@ -1,3 +1,17 @@
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -9171,6 +9171,10 @@ pub struct WorldPortal(pub Arc<World>);
+
+ // Pure Beauty :cap:
+ impl WorldPortalExt for WorldPortal {
++    fn level(&self) -> Option<&dyn std::any::Any> {
++        Some(&self.0)
++    }
++
+     fn can_place_at(
+         &self,
+         block: &pumpkin_data::Block,
 diff --git a/crates/pumpkin-world/src/chunk_system/schedule.rs b/crates/pumpkin-world/src/chunk_system/schedule.rs
 --- a/crates/pumpkin-world/src/chunk_system/schedule.rs
 +++ b/crates/pumpkin-world/src/chunk_system/schedule.rs
@@ -61,6 +75,30 @@ new file mode 100644
 +pub fn ore_veins_enabled(settings: bool) -> bool {
 +    ORE_VEINS.get().copied().unwrap_or(settings)
 +}
+diff --git a/crates/pumpkin-world/src/generation/feature/configured_features.rs b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+--- a/crates/pumpkin-world/src/generation/feature/configured_features.rs
++++ b/crates/pumpkin-world/src/generation/feature/configured_features.rs
+@@ -106,6 +106,10 @@ pub trait FeatureWorld: FeatureView {
+     fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: &'static Fluid);
+     /// `BlockState.canSurvive` with the blocks' own placement rules.
+     fn can_place_at(&self, state: &'static pumpkin_data::BlockState, pos: &BlockPos) -> bool;
++    /// The level being generated, as `WorldPortalExt::level` gives it.
++    fn level(&self) -> Option<&dyn std::any::Any> {
++        None
++    }
+     /// Places a placed feature the mod's feature holds, as `PlacedFeature.place`.
+     fn place_feature(
+         &mut self,
+@@ -158,6 +162,9 @@ feature_view!(CacheWorld);
+ feature_view!(CacheView);
+
+ impl<T: GenerationCache> FeatureWorld for CacheWorld<'_, T> {
++    fn level(&self) -> Option<&dyn std::any::Any> {
++        self.registry.level()
++    }
+     fn set_block_state(&mut self, pos: &pumpkin_util::math::vector3::Vector3<i32>, state: &pumpkin_data::BlockState) {
+         self.cache.set_block_state(pos, state);
+     }
 diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
 --- a/crates/pumpkin-world/src/generation/generator/mod.rs
 +++ b/crates/pumpkin-world/src/generation/generator/mod.rs
@@ -164,3 +202,19 @@ diff --git a/crates/pumpkin-world/src/lib.rs b/crates/pumpkin-world/src/lib.rs
          Vec::new(),
          Vec::new(),
          None,
+diff --git a/crates/pumpkin-world/src/world.rs b/crates/pumpkin-world/src/world.rs
+--- a/crates/pumpkin-world/src/world.rs
++++ b/crates/pumpkin-world/src/world.rs
+@@ -57,6 +57,12 @@ impl std::fmt::Display for GetBlockError {
+ }
+
+ pub trait WorldPortalExt: Send + Sync {
++    /// The level behind the portal, for a mod's feature that asks for it
++    /// (`WorldGenLevel.getLevel()`): the server's own type, which the host downcasts.
++    fn level(&self) -> Option<&dyn std::any::Any> {
++        None
++    }
++
+     fn can_place_at(
+         &self,
+         block: &Block,

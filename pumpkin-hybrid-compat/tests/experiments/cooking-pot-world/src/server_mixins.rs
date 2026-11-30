@@ -161,6 +161,95 @@ fn fire(event: Lifecycle, words: &dyn Fn() -> Vec<i64>) {
     }
 }
 
+/// Each code mod feature type's object, which its codec's supplier made once, by the type's id.
+static CODE_FEATURE_OBJECTS: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
+
+/// The feature object of a code mod's feature type: `MapCodec.unit`'s supplier's value, made
+/// once in the permanent arena, as the codec's `Lazy` keeps it.
+fn code_feature_object(module: &GeneralModule, id: &str) -> Option<i64> {
+    use pumpkin_hybrid_compat::aot::{SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR};
+    if let Some(&(_, object)) = CODE_FEATURE_OBJECTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(known, _)| known == id)
+    {
+        return Some(object);
+    }
+    let supplier = items::CODE_FEATURES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(known, _)| known == id)
+        .map(|&(_, supplier)| supplier)?;
+    let object = module
+        .exporters(SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR)
+        .into_iter()
+        .find_map(|class| {
+            let ran = module.in_permanent_arena(|| {
+                together(|| module.call(&class, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR, &[supplier]))
+            });
+            match ran {
+                Ok(Ok((0, object))) if object != 0 => Some(object),
+                _ => None,
+            }
+        })?;
+    CODE_FEATURE_OBJECTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((id.to_owned(), object));
+    Some(object)
+}
+
+/// Places a code mod's feature, as Minecraft's `ConfiguredFeature.place` calls `Feature.place`
+/// with the generation region, the chunk generator, the random and the origin.
+pub(super) fn place_code_feature(
+    id: &str,
+    world: &mut dyn pumpkin_world::generation::feature::configured_features::FeatureWorld,
+    random: &mut RandomGenerator,
+    origin: pumpkin_util::math::position::BlockPos,
+) -> bool {
+    use pumpkin_hybrid_compat::aot::{FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR};
+    let Some(module) = MODULE.get() else {
+        return false;
+    };
+    let Some(feature) = code_feature_object(module, id) else {
+        warn(&format!("feature {id}: sin objeto del mod"));
+        return false;
+    };
+    // SAFETY: the region and the random are lent for this call only; the objects that name them
+    // go with the call's scope.
+    let world: *mut (dyn pumpkin_world::generation::feature::configured_features::FeatureWorld + 'static) =
+        unsafe { std::mem::transmute(world) };
+    let random: *mut RandomGenerator = random;
+    // What the feature keeps between placements (its targets, its caches) lives in its fields.
+    // shortcut: in the permanent arena, which never frees what a placement leaves; give the
+    // module a collector before long runs with code features.
+    let placed = module.in_permanent_arena(|| together(|| {
+        let words = [
+            feature,
+            add(Object::GenLevel(world)),
+            // The chunk generator: the features read none of it.
+            add(Object::Inert),
+            add(Object::Random(random)),
+            add(Object::Pos(origin.0.x, origin.0.y, origin.0.z)),
+        ];
+        for class in module.exporters(FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR) {
+            match module.call(&class, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR, &words) {
+                Ok((0, placed)) => return placed != 0,
+                // Not this class's object.
+                Ok((7, _)) => {}
+                other => {
+                    report(other, &(class, FEATURE_PLACER.to_owned(), FEATURE_PLACER_DESCRIPTOR.to_owned()));
+                    return false;
+                }
+            }
+        }
+        false
+    }));
+    placed.unwrap_or(false)
+}
+
 /// The server, once it runs, for the hooks the engine calls without it.
 static SERVER: OnceLock<std::sync::Weak<Server>> = OnceLock::new();
 
@@ -471,8 +560,13 @@ enum Object {
     /// A vanilla `Heightmap.Types` and the predicate its `isOpaque()` gives.
     HeightmapType(&'static str),
     OpaquePredicate(&'static str),
+    /// A `ChunkPos`.
+    ChunkPos(i32, i32),
     /// A chunk's `ChunkHolder` as it unloads.
     ChunkHolder(Arc<World>, i32, i32),
+    /// The generation region a code mod's feature is placed in, as its `WorldGenLevel`: valid
+    /// while the placement runs.
+    GenLevel(*mut (dyn pumpkin_world::generation::feature::configured_features::FeatureWorld + 'static)),
     /// `Shapes.block()`, the full block's shape, and an `AABB`'s bounds.
     FullShape,
     Aabb([f64; 6]),
@@ -650,6 +744,7 @@ fn lasting(object: &Object) -> bool {
             | Object::UnitCodec(_)
             | Object::FullShape
             | Object::HeightmapType(_)
+            | Object::ChunkPos(..)
             | Object::OpaquePredicate(_)
             | Object::Aabb(_)
             | Object::BiomeModification(_)
@@ -1251,6 +1346,8 @@ fn value_text(object: &Object) -> Option<String> {
         Object::ResourceKey(id) | Object::Key(id) => Some(format!("key {id}")),
         Object::Tag(registry, id) => Some(format!("tag {registry} {id}")),
         Object::Path(path) => Some(format!("path {}", path.display())),
+        Object::ChunkPos(x, z) => Some(format!("chunk {x} {z}")),
+        Object::Pos(x, y, z) => Some(format!("pos {x} {y} {z}")),
         _ => None,
     }
 }
@@ -1279,6 +1376,13 @@ fn identity(name: &str, receiver: u64, this: &Object, arguments: &[i64]) -> Opti
             let (namespace, path) = id.split_once(':')?;
             java_hash(namespace).wrapping_mul(31).wrapping_add(java_hash(path))
         }
+        // `ChunkPos.hash(x, z)` and `Vec3i.hashCode`, as vanilla's.
+        Object::ChunkPos(x, z) => {
+            let k = 1_664_525_i32.wrapping_mul(*x).wrapping_add(1_013_904_223);
+            let l = 1_664_525_i32.wrapping_mul(*z ^ -559_038_737).wrapping_add(1_013_904_223);
+            k ^ l
+        }
+        Object::Pos(x, y, z) => y.wrapping_add(z.wrapping_mul(31)).wrapping_mul(31).wrapping_add(*x),
         Object::Path(path) => path
             .as_os_str()
             .as_encoded_bytes()
@@ -1911,6 +2015,96 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 .map_or(0, |world| add(Object::World(world.clone()))),
             _ => return None,
         },
+        // The generation region a code mod's feature is placed in (`WorldGenRegion`).
+        (
+            "WorldGenLevel" | "ServerLevelAccessor" | "LevelAccessor" | "LevelReader" | "BlockGetter"
+            | "LevelWriter" | "LevelHeightAccessor" | "CommonLevelAccessor" | "WorldGenRegion",
+            _,
+        ) if matches!(this, Some(Object::GenLevel(_))) => {
+            let Some(Object::GenLevel(region)) = this else { return None };
+            // SAFETY: the region is lent for the placement that made the object, which runs now.
+            let region = unsafe { &mut *region };
+            match name {
+                "getLevel" => {
+                    let world = region.level()?.downcast_ref::<Arc<World>>()?.clone();
+                    add(Object::World(world))
+                }
+                "getBlockState" => match argument(arguments[0])? {
+                    Object::Pos(x, y, z) => {
+                        state(region.block_state(&Vector3::new(x, y, z)).as_u16())
+                    }
+                    _ => return None,
+                },
+                // `setBlock(pos, state, flags)`: placed as worldgen places, no updates.
+                "setBlock" => match (argument(arguments[0])?, argument(arguments[1])?) {
+                    (Object::Pos(x, y, z), Object::State(id)) => {
+                        region.set_block_state(&Vector3::new(x, y, z), BlockStateId::new(id)?.to_state());
+                        1
+                    }
+                    _ => return None,
+                },
+                "getMinY" => i64::from(region.y_range().0),
+                "getMaxY" => i64::from(region.y_range().1 - 1),
+                "getHeight" if arguments.is_empty() => {
+                    let (min, top) = region.y_range();
+                    i64::from(top - min)
+                }
+                "getHeight" => {
+                    let Some(Object::HeightmapType(kind)) = argument(arguments[0]) else {
+                        return None;
+                    };
+                    let heightmap = match kind {
+                        "WORLD_SURFACE_WG" => pumpkin_util::HeightMap::WorldSurfaceWg,
+                        "WORLD_SURFACE" => pumpkin_util::HeightMap::WorldSurface,
+                        "OCEAN_FLOOR_WG" => pumpkin_util::HeightMap::OceanFloorWg,
+                        "OCEAN_FLOOR" => pumpkin_util::HeightMap::OceanFloor,
+                        "MOTION_BLOCKING" => pumpkin_util::HeightMap::MotionBlocking,
+                        _ => pumpkin_util::HeightMap::MotionBlockingNoLeaves,
+                    };
+                    i64::from(region.top_y(&heightmap, arguments[1] as i32, arguments[2] as i32))
+                }
+                "isClientSide" => 0,
+                "instanceof" => 1,
+                _ => return None,
+            }
+        }
+        // A chunk's position, as `ChunkPos` keeps it: its coordinates as fields and methods.
+        ("ChunkPos", "containing") => match argument(arguments[0])? {
+            Object::Pos(x, _, z) => add(Object::ChunkPos(x >> 4, z >> 4)),
+            _ => return None,
+        },
+        ("ChunkPos", "<init>") if slot.descriptor == "(II)V" || slot.descriptor.starts_with("(II)") => {
+            add(Object::ChunkPos(arguments[0] as i32, arguments[1] as i32))
+        }
+        ("ChunkPos", "get.x" | "x") => match this? {
+            Object::ChunkPos(x, _) => i64::from(x),
+            _ => return None,
+        },
+        ("ChunkPos", "get.z" | "z") => match this? {
+            Object::ChunkPos(_, z) => i64::from(z),
+            _ => return None,
+        },
+        ("ChunkPos", "getMinBlockX") => match this? {
+            Object::ChunkPos(x, _) => i64::from(x << 4),
+            _ => return None,
+        },
+        ("ChunkPos", "getMinBlockZ") => match this? {
+            Object::ChunkPos(_, z) => i64::from(z << 4),
+            _ => return None,
+        },
+        ("ChunkPos", "getMaxBlockX") => match this? {
+            Object::ChunkPos(x, _) => i64::from((x << 4) + 15),
+            _ => return None,
+        },
+        ("ChunkPos", "getMaxBlockZ") => match this? {
+            Object::ChunkPos(_, z) => i64::from((z << 4) + 15),
+            _ => return None,
+        },
+        ("ChunkPos", "toLong") => match this? {
+            Object::ChunkPos(x, z) => i64::from(x as u32) | (i64::from(z as u32) << 32),
+            _ => return None,
+        },
+        ("ChunkPos", "instanceof") => matches!(this, Some(Object::ChunkPos(..))).into(),
         ("BlockPos", "getX" | "getY" | "getZ") => {
             let pos = position(this)?;
             i64::from(match name {

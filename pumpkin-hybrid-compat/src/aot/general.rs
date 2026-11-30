@@ -1277,6 +1277,10 @@ fn plain_classes(
             plain.supers.insert(name, "java/lang/Number".to_owned());
         }
     }
+    // The primitive types' `Class` objects (`Integer.TYPE`), named as Java names them.
+    for (_, name) in PRIMITIVE_CLASSES {
+        plain.ids.insert(name.to_owned(), plain.ids.len() as i64 + 1);
+    }
     // `java.lang.Class`: the module's class objects, which nothing creates at run time.
     plain
         .ids
@@ -1425,6 +1429,29 @@ fn plain_classes(
                 })
         })
         .collect();
+    // The server's classes a mod names by literal (`CompoundTag.class`): `Class` objects of the
+    // module, named as Java names them, which a map may key by. Against Minecraft only.
+    if host::against_minecraft(host_classes) {
+        for class in parsed {
+            for method in &class.methods {
+                let Ok(body) = unique_code_body(method) else {
+                    continue;
+                };
+                let Some(code) = body.bytecode.as_ref() else {
+                    continue;
+                };
+                for (_, opcode) in &code.opcodes {
+                    if let Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name)) = opcode
+                        && !name.starts_with('[')
+                        && host_classes.contains(name.as_ref())
+                        && !plain.ids.contains_key(name.as_ref())
+                    {
+                        plain.ids.insert(name.to_string(), plain.ids.len() as i64 + 1);
+                    }
+                }
+            }
+        }
+    }
     plain.index_instances();
     // Lambdas once every class is known: their types may name the JDK's boxes and collections.
     for site in sites {
@@ -2146,6 +2173,7 @@ fn step(
             stack.push(returned);
         }
         Opcode::Getstatic(member) if boxes::constant(member).is_some() => stack.push(Ref),
+        Opcode::Getstatic(member) if primitive_class(member).is_some() => stack.push(Ref),
         Opcode::Getstatic(member) if library::locale_constant(member).is_some() => stack.push(Ref),
         Opcode::Invokevirtual(member) | Opcode::Invokeinterface(member, _)
             if objects::class_call(member).is_some() =>
@@ -3406,6 +3434,27 @@ fn traced(code: i64) -> i64 {
         }
     };
     code + 256 * number as i64
+}
+
+/// Each box class whose `TYPE` is a primitive type's `Class`, and that type's name.
+const PRIMITIVE_CLASSES: [(&str, &str); 9] = [
+    ("java/lang/Byte", "byte"),
+    ("java/lang/Short", "short"),
+    ("java/lang/Integer", "int"),
+    ("java/lang/Long", "long"),
+    ("java/lang/Float", "float"),
+    ("java/lang/Double", "double"),
+    ("java/lang/Boolean", "boolean"),
+    ("java/lang/Character", "char"),
+    ("java/lang/Void", "void"),
+];
+
+/// The primitive type `getstatic Integer.TYPE` and its kin read.
+fn primitive_class(member: &MemberRef<'_>) -> Option<&'static str> {
+    (member.name_and_type.name == "TYPE" && member.name_and_type.descriptor == "Ljava/lang/Class;")
+        .then(|| PRIMITIVE_CLASSES.iter().find(|(owner, _)| *owner == member.class_name.as_ref()))
+        .flatten()
+        .map(|(_, name)| *name)
 }
 
 /// The kind of a field descriptor, a class the frontend does not model being opaque.
@@ -4799,7 +4848,8 @@ impl Emitter<'_> {
                 Opcode::Getstatic(member) | Opcode::Putstatic(member)
                     if !matches!(opcode, Opcode::Getstatic(_))
                         || (boxes::constant(member).is_none()
-                            && library::locale_constant(member).is_none()) =>
+                            && library::locale_constant(member).is_none()
+                            && primitive_class(member).is_none()) =>
                 {
                     let field = statics.resolve(member);
                     if matches!(opcode, Opcode::Getstatic(_))
@@ -5507,6 +5557,13 @@ impl Emitter<'_> {
                 Opcode::Invokevirtual(member) if boxes::box_call(member, true).is_some() => {
                     let call = boxes::box_call(member, true).expect("llamada");
                     self.box_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                }
+                // `Integer.TYPE` and its kin: the primitive type's `Class`.
+                Opcode::Getstatic(member) if primitive_class(member).is_some() => {
+                    let name = primitive_class(member).ok_or("clase primitiva")?;
+                    let id = plain.ids[name];
+                    let value = self.class_literal(&mut b, id)?;
+                    stack.push(value);
                 }
                 Opcode::Getstatic(member) if library::locale_constant(member).is_some() => {
                     let index = library::locale_constant(member).expect("constante");
@@ -6668,7 +6725,10 @@ fn jar_entrypoints<'p>(
     Ok(found)
 }
 
-pub use mixins::{ENTRY_RUNNER, ServerInjection};
+pub use mixins::{
+    ENTRY_RUNNER, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR,
+    ServerInjection,
+};
 
 /// The injections of a mod's mixins into Minecraft's classes, which the server runs at its
 /// hooks: see `mixins::server_injections`.
@@ -7070,6 +7130,9 @@ fn compile_woven(
     mixins::enum_maps(&mut parsed);
     mixins::inherited_statics(&mut parsed);
     mixins::entry_runners(&mut parsed, entrypoints);
+    if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
+        mixins::server_bridges(&mut parsed);
+    }
     let woven = mixins::weave(&mut parsed, mixin_classes);
     let server_mixins: BTreeSet<String> = woven.server.keys().cloned().collect();
     for (target, reason) in woven.refused {
