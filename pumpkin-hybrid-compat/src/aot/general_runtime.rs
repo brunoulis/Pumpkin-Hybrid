@@ -47,6 +47,9 @@ struct Runtime {
     other_list_ids: [i64; 4],
     /// The module's count of `<clinit>`s running, or null for a module without one.
     initializing: usize,
+    /// The module's call depth and `toString` depth (`pumpkin_aot_depth`,
+    /// `pumpkin_aot_string_depth`), each null when the module has none.
+    depths: [usize; 2],
 }
 
 thread_local! {
@@ -57,6 +60,29 @@ thread_local! {
     /// Whether the calls run in the module's permanent arena, whose objects keep what the server
     /// builds for them.
     static PERMANENT: Cell<bool> = const { Cell::new(false) };
+    /// The permanent arena's header while a reclaimable run goes on (see `in_reclaimable_arena`),
+    /// or null, and the objects the server built for that run.
+    static TRACKED: Cell<*mut [i64; 3]> = const { Cell::new(std::ptr::null_mut()) };
+    static TRACKED_BUILT: RefCell<Vec<Box<[u64]>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Reclaimable runs whose objects went, runs whose objects stayed, and the bytes those kept.
+static RECLAIM_STATS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// `(reclaimed runs, kept runs, bytes kept)` so far.
+pub fn reclaim_stats() -> (u64, u64, u64) {
+    let read = |at: usize| RECLAIM_STATS[at].load(std::sync::atomic::Ordering::Relaxed);
+    (read(0), read(1), read(2))
+}
+
+/// Keeps what the current reclaimable run made: the server holds one of its objects.
+pub fn retain() {
+    let header = TRACKED.with(Cell::get);
+    if !header.is_null() {
+        // SAFETY: the permanent arena's header has its escaped word after the arena's.
+        unsafe { header.cast::<i64>().add(4).write_unaligned(1) };
+    }
 }
 
 /// The arena the frontend's barriers expect: `ARENA_BYTES` before its end.
@@ -168,6 +194,10 @@ impl GeneralModule {
                             .get::<*const u8>(b"pumpkin_aot_initializing")
                             .map_or(0, |symbol| *symbol as usize)
                     },
+                    // SAFETY: as `initializing`, the module's eight-byte depths.
+                    depths: [&b"pumpkin_aot_depth"[..], b"pumpkin_aot_string_depth"].map(|name| unsafe {
+                        library.get::<*const u8>(name).map_or(0, |symbol| *symbol as usize)
+                    }),
                 })
                 .map_err(|_| "ya hay un módulo general con clases del servidor")?;
         }
@@ -275,7 +305,13 @@ impl GeneralModule {
         descriptor: &str,
         arguments: &[i64],
     ) -> Result<(i32, i64)> {
+        let started = trace_lock().then(std::time::Instant::now);
         let mut outcome = one_thread(|| self.call_raw(class, name, descriptor, arguments))?;
+        if let Some(started) = started
+            && started.elapsed().as_millis() > 500
+        {
+            eprintln!("SLOW {class}.{name}{descriptor} {} ms", started.elapsed().as_millis());
+        }
         // A traced refusal carries the frontend's line that emitted it (`UNSITE`).
         if outcome.0 > 255 {
             eprintln!("UNSITE {} reached", outcome.0 >> 8);
@@ -358,11 +394,167 @@ impl GeneralModule {
 // shortcut: a host slot that waits for a lock another thread holds while that thread waits for
 // the module would deadlock; no slot waits on an engine lock today. Revisit before slots that
 // lock chunks from generation threads.
+// A world generation worker's calls are of low priority (`low_priority`): they let the server's
+// other threads have the lock first, and give it to them at the worker's calls to the server
+// (`yield_to_others`), so a placement of seconds does not hold the server's tick.
 static CALLS: Mutex<()> = Mutex::new(());
 
 thread_local! {
     /// How deep this thread is in the module's calls, so only the outer one takes `CALLS`.
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// The outer call's hold of `CALLS`, which `yield_to_others` may give up for a while.
+    static HELD: std::cell::RefCell<Option<std::sync::MutexGuard<'static, ()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Whether this thread's calls give way to the others' (`low_priority`).
+    static LOW: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The threads of high priority waiting for `CALLS`, and the gate low-priority ones wait at
+/// while there are any.
+static HIGH_WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static GATE: Mutex<()> = Mutex::new(());
+static GATE_OPEN: std::sync::Condvar = std::sync::Condvar::new();
+
+/// The module's count of monitors held (`general::INITIALIZING`'s second word), or null.
+fn monitors() -> Option<*mut i64> {
+    RUNTIME
+        .get()
+        .filter(|runtime| runtime.initializing != 0)
+        .map(|runtime| (runtime.initializing + 8) as *mut i64)
+}
+
+/// Takes `CALLS` for this thread's outer call: a low-priority thread first lets every waiting
+/// high-priority one have it. Whoever takes it holds no monitor yet: a new call has none and a
+/// thread gives the module away only with none (`yield_to_others`), so the count starts at 0,
+/// which also clears what a throw out of a `synchronized` method left.
+fn acquire() {
+    acquire_lock();
+    if let Some(held) = monitors() {
+        // SAFETY: the module's eight bytes, written only by the thread holding `CALLS`.
+        unsafe { held.write_unaligned(0) };
+    }
+}
+
+/// How long after a high-priority thread's call low-priority ones keep away: the server's tick
+/// makes many short calls one after another, which would otherwise each wait for the worker's
+/// next call to the server.
+const GRACE: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// When a high-priority thread's last outer call ended, since `EPOCH`.
+static HIGH_LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+
+fn since_epoch() -> std::time::Duration {
+    EPOCH.get_or_init(std::time::Instant::now).elapsed()
+}
+
+fn acquire_lock() {
+    if LOW.with(Cell::get) {
+        let mut gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if HIGH_WAITING.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                gate = GATE_OPEN.wait(gate).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            let last = std::time::Duration::from_micros(HIGH_LAST.load(std::sync::atomic::Ordering::Acquire));
+            let quiet = since_epoch().saturating_sub(last);
+            if quiet >= GRACE {
+                break;
+            }
+            gate = GATE_OPEN
+                .wait_timeout(gate, GRACE - quiet)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(gate);
+        let guard = CALLS.lock().unwrap_or_else(PoisonError::into_inner);
+        HELD.with(|held| *held.borrow_mut() = Some(guard));
+    } else {
+        HIGH_WAITING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let guard = CALLS.lock().unwrap_or_else(PoisonError::into_inner);
+        if HIGH_WAITING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
+            let _gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            GATE_OPEN.notify_all();
+        }
+        HELD.with(|held| *held.borrow_mut() = Some(guard));
+    }
+}
+
+/// Runs `calls` with this thread's module calls of low priority: a world generation worker's,
+/// which give the lock to the server's other threads at each call to the server
+/// (`yield_to_others`), so a long placement does not stop the server's tick.
+pub fn low_priority<R>(calls: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOW.with(|low| low.set(self.0));
+        }
+    }
+    let _restore = Restore(LOW.with(|low| low.replace(true)));
+    calls()
+}
+
+/// At a call to the server from a low-priority thread's module code: when a high-priority
+/// thread waits, gives it the lock and takes it back after. Not inside a `<clinit>`, whose
+/// class another thread would see half made, nor inside `synchronized`; the server calls it only where the module's own
+/// collections are not halfway through a change (see the server's `serve`). The current
+/// reclaimable run's objects stay (`retain`), as another thread's may now follow them in the
+/// permanent arena.
+pub fn yield_to_others() {
+    if !LOW.with(Cell::get)
+        || HIGH_WAITING.load(std::sync::atomic::Ordering::Acquire) == 0
+        || HELD.with(|held| held.borrow().is_none())
+    {
+        return;
+    }
+    // SAFETY: the module's counters, eight bytes each that may be unaligned, which only the
+    // thread holding `CALLS` (this one) writes.
+    let initializing = RUNTIME.get().is_some_and(|runtime| {
+        runtime.initializing != 0 && unsafe { (runtime.initializing as *const i64).read_unaligned() } > 0
+    });
+    let in_monitor = monitors().is_some_and(|held| unsafe { held.read_unaligned() } > 0);
+    if initializing || in_monitor {
+        return;
+    }
+    retain();
+    // The module's depths are this thread's while it holds the module: the others start from
+    // 0, and it gets its own back.
+    let depths = RUNTIME.get().map_or([0; 2], |runtime| runtime.depths).map(|at| at as *mut i64);
+    // SAFETY: the module's eight-byte counters, which only the thread holding `CALLS` touches.
+    let kept = depths.map(|depth| {
+        if depth.is_null() {
+            return 0;
+        }
+        unsafe {
+            let kept = depth.read_unaligned();
+            depth.write_unaligned(0);
+            kept
+        }
+    });
+    HELD.with(|held| drop(held.borrow_mut().take()));
+    acquire();
+    for (depth, kept) in depths.into_iter().zip(kept) {
+        if !depth.is_null() {
+            // SAFETY: as above; this thread holds `CALLS` again, and whoever ran meanwhile
+            // left 0.
+            unsafe { depth.write_unaligned(kept) };
+        }
+    }
+}
+
+/// With `PUMPKIN_AOT_TRACE`: outer calls, total and longest wait for the lock and total and
+/// longest hold, in microseconds.
+static LOCK_STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// `(outer calls, waited ms, longest wait ms, held ms, longest hold ms)` so far.
+pub fn lock_stats() -> (u64, u64, u64, u64, u64) {
+    let read = |at: usize| LOCK_STATS[at].load(std::sync::atomic::Ordering::Relaxed);
+    (read(0), read(1) / 1000, read(2) / 1000, read(3) / 1000, read(4) / 1000)
+}
+
+fn trace_lock() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE").is_some())
 }
 
 fn one_thread<R>(call: impl FnOnce() -> R) -> R {
@@ -372,12 +564,41 @@ fn one_thread<R>(call: impl FnOnce() -> R) -> R {
             DEPTH.with(|depth| depth.set(depth.get() - 1));
         }
     }
-    let guard = (DEPTH.with(Cell::get) == 0)
-        .then(|| CALLS.lock().unwrap_or_else(PoisonError::into_inner));
+    let outer = DEPTH.with(Cell::get) == 0;
+    let traced = outer && trace_lock();
+    let asked = traced.then(std::time::Instant::now);
+    /// Gives up the outer call's hold, also when it unwinds.
+    struct Release(bool);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            if self.0 {
+                HELD.with(|held| drop(held.borrow_mut().take()));
+                if !LOW.with(Cell::get) {
+                    HIGH_LAST.store(since_epoch().as_micros() as u64, std::sync::atomic::Ordering::Release);
+                }
+            }
+        }
+    }
+    if outer {
+        acquire();
+    }
+    let guard = Release(outer);
+    let got = asked.map(|asked| {
+        let waited = asked.elapsed().as_micros() as u64;
+        LOCK_STATS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        LOCK_STATS[1].fetch_add(waited, std::sync::atomic::Ordering::Relaxed);
+        LOCK_STATS[2].fetch_max(waited, std::sync::atomic::Ordering::Relaxed);
+        std::time::Instant::now()
+    });
     DEPTH.with(|depth| depth.set(depth.get() + 1));
     let leave = Leave;
     let result = call();
     drop(leave);
+    if let Some(got) = got {
+        let held = got.elapsed().as_micros() as u64;
+        LOCK_STATS[3].fetch_add(held, std::sync::atomic::Ordering::Relaxed);
+        LOCK_STATS[4].fetch_max(held, std::sync::atomic::Ordering::Relaxed);
+    }
     drop(guard);
     result
 }
@@ -440,6 +661,14 @@ pub fn read_integer(word: i64) -> Option<i32> {
 pub fn object_array(elements: &[i64]) -> i64 {
     let mut words = Vec::with_capacity(elements.len() + 1);
     words.push(elements.len() as u64 | ((super::general::opaque_tag() as u64) << 32));
+    words.extend(elements.iter().map(|&element| element as u64));
+    built(words)
+}
+
+/// A `long[]` for the module, alive until the outer call ends.
+pub fn long_array(elements: &[i64]) -> i64 {
+    let mut words = Vec::with_capacity(elements.len() + 1);
+    words.push(elements.len() as u64 | ((super::general::long_tag() as u64) << 32));
     words.extend(elements.iter().map(|&element| element as u64));
     built(words)
 }
@@ -547,7 +776,9 @@ pub fn list_push(word: i64, element: i64) -> Option<()> {
 fn built(words: Vec<u64>) -> i64 {
     let boxed = words.into_boxed_slice();
     let pointer = boxed.as_ptr() as i64;
-    if in_permanent() {
+    if in_permanent() && !TRACKED.with(Cell::get).is_null() {
+        TRACKED_BUILT.with(|built| built.borrow_mut().push(boxed));
+    } else if in_permanent() {
         Box::leak(boxed);
     } else {
         BUILT.with(|built| built.borrow_mut().push(boxed));
@@ -601,7 +832,85 @@ impl GeneralModule {
         one_thread(|| self.permanent_arena(calls))
     }
 
-    fn permanent_arena<R>(&self, calls: impl FnOnce() -> R) -> Result<R> {
+    /// Runs `calls` as `in_permanent_arena`, then gives the arena back what they made when
+    /// nothing older kept it: no store into an object from before the run or into a static
+    /// reached it, and the server kept none of it (`retain`). The objects then go, zeroed for
+    /// the next run, with what the server built for them; whether they went. For the calls a
+    /// server's event or hook makes often, whose result the server reads as a primitive or its
+    /// own object: a returned object of the module's may be gone.
+    pub fn in_reclaimable_arena<R>(&self, calls: impl FnOnce() -> R) -> Result<(R, bool)> {
+        self.in_reclaimable_arena_then(calls, || {})
+    }
+
+    /// As `in_reclaimable_arena`, running `reclaimed` before the module's lock goes when the
+    /// run's objects went, so the server drops what it kept for them with no other call between.
+    pub fn in_reclaimable_arena_then<R>(
+        &self,
+        calls: impl FnOnce() -> R,
+        reclaimed: impl FnOnce(),
+    ) -> Result<(R, bool)> {
+        one_thread(|| {
+            let header = self.permanent_header()?;
+            // Another thread's reclaimable run that gave way (`yield_to_others`) keeps its mark:
+            // this run then reclaims nothing either.
+            // SAFETY: the permanent arena's header, `[next, end, thrown, mark, escaped]`.
+            let marked = unsafe { header.cast::<i64>().add(3).read_unaligned() } != 0;
+            // `PUMPKIN_AOT_KEEP_ALL` keeps every run's objects, to tell a reclaim's effect apart.
+            if !TRACKED.with(Cell::get).is_null()
+                || in_permanent()
+                || marked
+                || std::env::var_os("PUMPKIN_AOT_KEEP_ALL").is_some()
+            {
+                return self.permanent_arena(calls).map(|result| (result, false));
+            }
+            let words = header.cast::<i64>();
+            /// Ends the run, also when it unwinds: what it made is reclaimed unless it escaped.
+            struct End(*mut i64);
+            impl Drop for End {
+                fn drop(&mut self) {
+                    TRACKED.with(|tracked| tracked.set(std::ptr::null_mut()));
+                    let built = TRACKED_BUILT.with(|built| std::mem::take(&mut *built.borrow_mut()));
+                    // SAFETY: the permanent arena's header, `[next, end, thrown, mark, escaped]`;
+                    // the words from the mark to `next` are the run's, which nothing kept.
+                    unsafe {
+                        let mark = self.0.add(3).read_unaligned();
+                        let escaped = self.0.add(4).read_unaligned() != 0 || std::thread::panicking();
+                        self.0.add(3).write_unaligned(0);
+                        self.0.add(4).write_unaligned(0);
+                        let next = self.0.read_unaligned();
+                        if escaped {
+                            RECLAIM_STATS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            RECLAIM_STATS[2].fetch_add((next - mark) as u64, std::sync::atomic::Ordering::Relaxed);
+                            built.into_iter().for_each(|built| drop(Box::leak(built)));
+                        } else {
+                            RECLAIM_STATS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            std::ptr::write_bytes(mark as *mut u8, 0, (next - mark) as usize);
+                            self.0.write_unaligned(mark);
+                            drop(built);
+                        }
+                    }
+                }
+            }
+            // SAFETY: as above.
+            unsafe {
+                words.add(3).write_unaligned(words.read_unaligned());
+                words.add(4).write_unaligned(0);
+            }
+            TRACKED.with(|tracked| tracked.set(header));
+            let end = End(words);
+            let result = self.permanent_arena(calls);
+            // SAFETY: as above.
+            let went = unsafe { words.add(4).read_unaligned() } == 0;
+            drop(end);
+            if went {
+                reclaimed();
+            }
+            result.map(|result| (result, went))
+        })
+    }
+
+    /// The permanent arena's header, its block reserved.
+    fn permanent_header(&self) -> Result<*mut [i64; 3]> {
         // SAFETY: the module exports its permanent arena's header, three words.
         let header: *mut [i64; 3] = unsafe {
             *self
@@ -622,6 +931,11 @@ impl GeneralModule {
                     .write_unaligned(base + super::general::PERMANENT_BYTES);
             }
         }
+        Ok(header)
+    }
+
+    fn permanent_arena<R>(&self, calls: impl FnOnce() -> R) -> Result<R> {
+        let header = self.permanent_header()?;
         struct Restore(*mut [i64; 3], bool);
         impl Drop for Restore {
             fn drop(&mut self) {

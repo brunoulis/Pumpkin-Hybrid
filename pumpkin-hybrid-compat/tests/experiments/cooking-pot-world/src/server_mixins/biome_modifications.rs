@@ -87,6 +87,7 @@ pub(super) fn serve(
                 picks,
                 modifier: arguments[2],
             };
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
             MODIFICATIONS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

@@ -119,6 +119,8 @@ fn with<R>(index: usize, f: impl FnOnce(&mut Spec) -> R) -> Option<R> {
 }
 
 fn define(index: usize, name: &str, kind: Kind) -> Option<i64> {
+    // The kind may hold the mod's validator.
+    pumpkin_hybrid_compat::aot::general_runtime::retain();
     let entry = with(index, |spec| {
         let comment = (!spec.comment.is_empty()).then(|| spec.comment.join("\n"));
         spec.comment.clear();

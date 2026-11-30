@@ -67,6 +67,8 @@ pub(super) enum UseResult {
 pub(super) struct Anvil {
     inputs: [ItemStack; 2],
     change: AnvilResultChange,
+    /// The menu's player (`AnvilMenu.player`), when it is still on the server.
+    player: Option<Arc<Player>>,
 }
 
 /// The behaviours of the registered mod items, for Pumpkin's item registry.
@@ -120,6 +122,7 @@ fn item_id(object: &Object) -> Option<u16> {
             .get(*index)?
             .registered
             .map(|(id, _)| id),
+        Object::Item(item) => Some(item.id),
         _ => None,
     }
 }
@@ -287,6 +290,9 @@ pub(super) fn serve(
             _ => None,
         },
         ("TagKey", "instanceof") => Some(matches!(this, Some(Object::Tag(..))).into()),
+        ("ItemStack", "instanceof") => {
+            Some(matches!(this, Some(Object::Stack(_) | Object::HandStack(..))).into())
+        }
         // A vanilla registry by its field, as `Registries` names its key.
         ("BuiltInRegistries", _) if name != "static.REGISTRY" && registry_of(name).is_some() => {
             let registry = registry_of(name)?;
@@ -323,6 +329,7 @@ pub(super) fn serve(
         {
             match (argument(arguments[1]), argument(arguments[2])) {
                 (Some(Object::Identifier(id)), Some(Object::UnitCodec(supplier))) => {
+                    pumpkin_hybrid_compat::aot::general_runtime::retain();
                     CODE_FEATURES
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -531,6 +538,10 @@ pub(super) fn serve(
             Object::ResourceKey(id) => Some(add(Object::Identifier(id))),
             _ => None,
         },
+        ("Identifier", "getNamespace") => match this? {
+            Object::Identifier(id) => Some(string(id.split_once(':').map_or("minecraft", |(namespace, _)| namespace))),
+            _ => None,
+        },
         ("Identifier", "getPath") => match this? {
             Object::Identifier(id) => Some(string(id.split_once(':').map_or(&*id, |(_, p)| p))),
             _ => None,
@@ -578,6 +589,7 @@ pub(super) fn serve(
                         .unwrap_or_else(PoisonError::into_inner)
                         .get(index)?
                         .clone();
+                    pumpkin_hybrid_compat::aot::general_runtime::retain();
                     let mut items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
                     items.push(ModItem {
                         class: full_class.to_owned(),
@@ -677,7 +689,10 @@ pub(super) fn serve(
             player.set_experience(level, progress, points);
             Some(0)
         }
-        ("Player", "level") => Some(add(Object::World(player(this)?.world()))),
+        // A player's world, also as `ServerPlayer` or `Entity`.
+        ("Player" | "ServerPlayer" | "LivingEntity" | "Entity", "level") if matches!(this, Some(Object::Player(_))) => {
+            Some(add(Object::World(player(this)?.world())))
+        }
         ("Player", "blockPosition") => {
             let position = player(this)?.get_entity().block_pos.load();
             Some(add(Object::Pos(position.0.x, position.0.y, position.0.z)))
@@ -762,6 +777,29 @@ pub(super) fn serve(
                     .clamp(0, stack.get_max_damage().unwrap_or(0)),
             )
         }),
+        // In an item tag, as the registry or a data pack has it.
+        ("ItemStack", "is") if descriptor == "(Lnet/minecraft/tags/TagKey;)Z" => {
+            let Some(Object::Tag("minecraft:item", tag)) = first() else {
+                return None;
+            };
+            let id = with_stack(&this?, |stack| stack.item.id)?;
+            let key = pumpkin_data::tag::RegistryKey::Item;
+            Some(
+                pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.contains(&id))
+                    .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.contains(&id)))
+                    .unwrap_or(false)
+                    .into(),
+            )
+        }
+        // A block's item, by its registry name as vanilla's block items; air for none.
+        ("Block", "asItem") => match this? {
+            Object::Block(block) => Some(item_object(Item::from_registry_key(block.name).unwrap_or(&Item::AIR))),
+            _ => None,
+        },
+        ("Item", "getDefaultInstance") => {
+            let item = Item::from_id(item_id(&this?)?)?;
+            Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(1, item))))))
+        }
         ("ItemStack", "is") => {
             let id = item_id(&first()?)?;
             with_stack(&this?, |stack| i64::from(stack.item.id == id))
@@ -812,6 +850,13 @@ pub(super) fn serve(
             Object::Anvil(anvil) => Some(add(Object::AnvilResult(anvil))),
             _ => None,
         },
+        (_, "get.player") if matches!(this, Some(Object::Anvil(_))) => match this? {
+            Object::Anvil(anvil) => {
+                let player = anvil.borrow().player.clone()?;
+                Some(add(Object::Player(player)))
+            }
+            _ => None,
+        },
         (_, "get.cost") if matches!(this, Some(Object::Anvil(_))) => match this? {
             Object::Anvil(anvil) => Some(add(Object::AnvilCost(anvil))),
             _ => None,
@@ -857,14 +902,29 @@ pub(super) fn serve(
 }
 
 /// What the mod's hook at `AnvilMenu.createResult`'s return changes for these inputs.
-pub(super) fn anvil_result(left: &ItemStack, right: &ItemStack) -> AnvilResultChange {
+pub(super) fn anvil_result(
+    left: &ItemStack,
+    right: &ItemStack,
+    inventory: &Arc<pumpkin_inventory::player::player_inventory::PlayerInventory>,
+) -> AnvilResultChange {
     let (Some(module), Some(injection)) = (MODULE.get(), super::ANVIL_RESULT.get()) else {
         return AnvilResultChange::default();
     };
+    // The menu's player, found before the module's lock: the server's player list has its own.
+    let player = super::SERVER
+        .get()
+        .and_then(std::sync::Weak::upgrade)
+        .and_then(|server| {
+            server
+                .get_all_players()
+                .into_iter()
+                .find(|player| Arc::ptr_eq(&player.inventory, inventory))
+        });
     let _one = USES.lock().unwrap_or_else(PoisonError::into_inner);
     let anvil = Rc::new(RefCell::new(Anvil {
         inputs: [left.clone(), right.clone()],
         change: AnvilResultChange::default(),
+        player,
     }));
     let words = [
         add(Object::Anvil(anvil.clone())),

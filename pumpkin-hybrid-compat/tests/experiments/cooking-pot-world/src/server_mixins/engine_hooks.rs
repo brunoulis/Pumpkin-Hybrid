@@ -68,13 +68,35 @@ fn level(dimension: &Path) -> Option<Arc<World>> {
         .cloned()
 }
 
-/// Runs a hook's handler in a scope of its own; a failure is logged with the hook's name.
+/// With `PUMPKIN_AOT_TRACE`, how often each hook ran, printed as the server stops.
+static HOOK_RUNS: std::sync::Mutex<std::collections::BTreeMap<String, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn trace_hooks() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE").is_some())
+}
+
+/// Runs a hook's handler in a scope of its own; a failure is logged with the hook's name. The
+/// server object it returned, read before the scope ends.
 fn hooked(
     module: &GeneralModule,
     injection: &ServerInjection,
     words: impl FnOnce() -> Vec<i64>,
-) -> Option<i64> {
-    let ran = super::together(|| run(module, injection, &words()));
+) -> Option<Option<Object>> {
+    if trace_hooks() {
+        *HOOK_RUNS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(format!("{}.{}", injection.target.rsplit('/').next().unwrap_or_default(), injection.method))
+            .or_default() += 1;
+    }
+    // In the permanent arena, where the mod's state the handler changes lives.
+    let ran = super::reclaimable(module, || {
+        super::together(|| run(module, injection, &words()).map(argument))
+    })
+    .ok()
+    .flatten();
     if ran.is_none() {
         warn(&format!(
             "{}.{}: el manejador {}.{} falló",
@@ -216,9 +238,7 @@ pub(super) fn install(
                         )),
                     ]
                 });
-                target
-                    .and_then(|word| position(argument(word)))
-                    .unwrap_or(pos)
+                position(target.flatten()).unwrap_or(pos)
             }))
             .map_err(|_| "ya hay un gancho del pincel")?;
     }
@@ -262,7 +282,7 @@ pub(super) fn install(
                         add(Object::Chunk(world.clone(), pos.x, pos.y)),
                     ]
                 });
-                match data.and_then(argument) {
+                match data.flatten() {
                     Some(Object::ChunkSave(structures)) => structures.take(),
                     _ => NbtCompound::new(),
                 }
@@ -276,6 +296,11 @@ pub(super) fn install(
 pub(super) fn shutdown(module: &GeneralModule) {
     if let Some(injection) = SHUTDOWN.get() {
         hooked(module, injection, || vec![callback()]);
+    }
+    if trace_hooks() {
+        for (hook, runs) in HOOK_RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
+            eprintln!("HOOK RUNS {hook} {runs}");
+        }
     }
 }
 
@@ -346,6 +371,27 @@ fn compound<R>(object: &Object, f: impl FnOnce(&mut NbtCompound) -> R) -> Option
         Object::Compound(tag) | Object::ChunkSave(tag) => Some(f(&mut tag.borrow_mut())),
         _ => None,
     }
+}
+
+/// The tag of an NBT object the module holds.
+fn tag_of(word: i64) -> Option<NbtTag> {
+    Some(match argument(word)? {
+        Object::Compound(tag) => NbtTag::Compound(tag.borrow().clone()),
+        Object::ListTag(list) => NbtTag::List(list.borrow().clone()),
+        Object::LongArray(values) => NbtTag::LongArray(values.to_vec()),
+        _ => return None,
+    })
+}
+
+/// The object of an NBT tag for the module.
+// shortcut: compounds, lists and long arrays, the tags mods' data read yet.
+fn object_of(tag: &NbtTag) -> Option<i64> {
+    Some(match tag {
+        NbtTag::Compound(tag) => add(Object::Compound(Rc::new(RefCell::new(tag.clone())))),
+        NbtTag::List(list) => add(Object::ListTag(Rc::new(RefCell::new(list.clone())))),
+        NbtTag::LongArray(values) => add(Object::LongArray(values.as_slice().into())),
+        _ => return None,
+    })
 }
 
 /// The calls on the objects of these hooks.
@@ -426,10 +472,7 @@ pub(super) fn serve(
             add(Object::Compound(Rc::new(RefCell::new(child))))
         }
         ("CompoundTag", "put") => {
-            let value = match argument(arguments[1])? {
-                Object::Compound(child) => NbtTag::Compound(child.borrow().clone()),
-                _ => return None,
-            };
+            let value = tag_of(arguments[1])?;
             let key = key()?;
             compound(&this?, |tag| tag.child_tags.insert(key.into(), value))?;
             0
@@ -446,6 +489,106 @@ pub(super) fn serve(
             })??
         }
         ("CompoundTag", "isEmpty") => compound(&this?, |tag| tag.is_empty())?.into(),
+        ("CompoundTag", "putLong") => {
+            let key = key()?;
+            compound(&this?, |tag| tag.put(&key, NbtTag::Long(arguments[1])))?;
+            0
+        }
+        ("CompoundTag", "putInt") => {
+            let (key, value) = (key()?, arguments[1] as i32);
+            compound(&this?, |tag| tag.put(&key, NbtTag::Int(value)))?;
+            0
+        }
+        ("CompoundTag", "putBoolean") => {
+            let (key, value) = (key()?, arguments[1] != 0);
+            compound(&this?, |tag| tag.put(&key, NbtTag::Byte(i8::from(value))))?;
+            0
+        }
+        ("CompoundTag", "getLongOr") => {
+            compound(&this?, |tag| match tag.child_tags.get(key()?.as_str()) {
+                Some(NbtTag::Long(value)) => Some(*value),
+                _ => Some(arguments[1]),
+            })??
+        }
+        ("CompoundTag", "getBooleanOr") => {
+            compound(&this?, |tag| match tag.child_tags.get(key()?.as_str()) {
+                Some(NbtTag::Byte(value)) => Some(i64::from(*value != 0)),
+                _ => Some(arguments[1]),
+            })??
+        }
+        // The value of `getCompound`'s `Optional`, or null: the module wraps it.
+        ("CompoundTag", "getCompound") => {
+            let child = compound(&this?, |tag| tag.get_compound(&key()?).cloned())?;
+            child.map_or(0, |child| add(Object::Compound(Rc::new(RefCell::new(child)))))
+        }
+        ("CompoundTag", "getListOrEmpty") => {
+            let list = compound(&this?, |tag| match tag.child_tags.get(key()?.as_str()) {
+                Some(NbtTag::List(list)) => Some(list.clone()),
+                _ => Some(Vec::new()),
+            })??;
+            add(Object::ListTag(Rc::new(RefCell::new(list))))
+        }
+        ("Tag", "instanceof") => matches!(
+            this,
+            Some(Object::Compound(_) | Object::ListTag(_) | Object::LongArray(_))
+        )
+        .into(),
+        ("ListTag", "<init>") => add(Object::ListTag(Rc::new(RefCell::new(Vec::new())))),
+        ("ListTag", "instanceof") => matches!(this, Some(Object::ListTag(_))).into(),
+        (_, "add") if matches!(this, Some(Object::ListTag(_))) => {
+            let Some(Object::ListTag(list)) = this else { return None };
+            list.borrow_mut().push(tag_of(arguments[0])?);
+            1
+        }
+        (_, "addAll") if matches!(this, Some(Object::ListTag(_))) => {
+            let (Some(Object::ListTag(list)), Some(Object::ListTag(other))) = (this, argument(arguments[0])) else {
+                return None;
+            };
+            let other = other.borrow().clone();
+            let changed = !other.is_empty();
+            list.borrow_mut().extend(other);
+            changed.into()
+        }
+        (_, "iterator") if matches!(this, Some(Object::ListTag(_))) => {
+            let Some(Object::ListTag(list)) = this else { return None };
+            let elements = list.borrow().clone();
+            add(Object::TagIterator(Rc::new(RefCell::new((elements, 0)))))
+        }
+        ("Iterator", "hasNext") if matches!(this, Some(Object::TagIterator(_))) => {
+            let Some(Object::TagIterator(at)) = this else { return None };
+            let (elements, next) = &*at.borrow();
+            (*next < elements.len()).into()
+        }
+        ("Iterator", "next") if matches!(this, Some(Object::TagIterator(_))) => {
+            let Some(Object::TagIterator(at)) = this else { return None };
+            let mut at = at.borrow_mut();
+            let (elements, next) = &mut *at;
+            // shortcut: past the end is refused, not Java's `NoSuchElementException`.
+            let tag = elements.get(*next)?.clone();
+            *next += 1;
+            object_of(&tag)?
+        }
+        // Its elements, of which the module makes a stream (`mixins::optional_host_results`).
+        ("ListTag", "stream") => match this? {
+            Object::ListTag(list) => {
+                let elements: Option<Vec<i64>> = list.borrow().iter().map(object_of).collect();
+                pumpkin_hybrid_compat::aot::general_runtime::object_array(&elements?)
+            }
+            _ => return None,
+        },
+        (_, "size") if matches!(this, Some(Object::ListTag(_))) => {
+            let Some(Object::ListTag(list)) = this else { return None };
+            list.borrow().len() as i64
+        }
+        ("LongArrayTag", "<init>") => {
+            let values = pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[0])?;
+            add(Object::LongArray(values.into()))
+        }
+        ("LongArrayTag", "instanceof") => matches!(this, Some(Object::LongArray(_))).into(),
+        ("LongArrayTag", "getAsLongArray") => match this? {
+            Object::LongArray(values) => pumpkin_hybrid_compat::aot::general_runtime::long_array(&values),
+            _ => return None,
+        },
         _ => return None,
     };
     Some(Some(answer))

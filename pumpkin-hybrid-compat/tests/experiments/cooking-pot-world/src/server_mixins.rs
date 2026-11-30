@@ -79,6 +79,7 @@ mod end_city;
 mod engine_hooks;
 mod forge_config;
 mod items;
+mod saved_data;
 
 const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
 const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
@@ -146,7 +147,7 @@ fn fire(event: Lifecycle, words: &dyn Fn() -> Vec<i64>) {
         .map(|&(_, listener)| listener)
         .collect();
     for listener in listeners {
-        let ran = module.in_permanent_arena(|| module.run_lambda(listener, &words()));
+        let ran = reclaimable(module, || together(|| module.run_lambda(listener, &words())));
         if !matches!(ran, Ok(Some(Ok((0, _))))) {
             let target = module.lambda_call(listener).map(|(target, _)| target);
             let status = match &ran {
@@ -198,11 +199,18 @@ fn code_feature_object(module: &GeneralModule, id: &str) -> Option<i64> {
                 _ => None,
             }
         })?;
+    pumpkin_hybrid_compat::aot::general_runtime::retain();
     CODE_FEATURE_OBJECTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push((id.to_owned(), object));
     Some(object)
+}
+
+thread_local! {
+    /// Whether this thread places a code feature in the chunk `PUMPKIN_TRACE_RANDOM` names
+    /// (`x,z`), whose draws are then printed.
+    pub(super) static TRACE_RANDOM: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Places a code mod's feature, as Minecraft's `ConfiguredFeature.place` calls `Feature.place`
@@ -226,10 +234,20 @@ pub(super) fn place_code_feature(
     let world: *mut (dyn pumpkin_world::generation::feature::configured_features::FeatureWorld + 'static) =
         unsafe { std::mem::transmute(world) };
     let random: *mut RandomGenerator = random;
-    // What the feature keeps between placements (its targets, its caches) lives in its fields.
-    // shortcut: in the permanent arena, which never frees what a placement leaves; give the
-    // module a collector before long runs with code features.
-    let placed = module.in_permanent_arena(|| together(|| {
+    // What the feature keeps between placements (its targets, its caches) lives in its fields:
+    // a placement that keeps something keeps all it made.
+    // shortcut: what such a placement made and dropped stays too; give the module a collector
+    // if long runs with code features fill the permanent arena.
+    let traced = std::env::var("PUMPKIN_TRACE_RANDOM").ok().is_some_and(|chunk| {
+        chunk == format!("{},{}", origin.0.x >> 4, origin.0.z >> 4)
+    });
+    if traced {
+        eprintln!("RTRACE place {id} {:?}", origin.0);
+    }
+    TRACE_RANDOM.with(|trace| trace.set(traced));
+    let started = std::env::var_os("PUMPKIN_AOT_TRACE").is_some().then(std::time::Instant::now);
+    // A generation worker's: of low priority, so the server's tick goes on during it.
+    let placed = pumpkin_hybrid_compat::aot::general_runtime::low_priority(|| reclaimable(module, || together(|| {
         let words = [
             feature,
             add(Object::GenLevel(world)),
@@ -250,13 +268,15 @@ pub(super) fn place_code_feature(
             }
         }
         false
-    }));
+    })));
+    TRACE_RANDOM.with(|trace| trace.set(false));
+    if let Some(started) = started
+        && started.elapsed().as_millis() > 500
+    {
+        eprintln!("SLOWPLACE {id} {:?} {} ms", origin.0, started.elapsed().as_millis());
+    }
     placed.unwrap_or(false)
 }
-
-/// The levels' saved data of code mods, by the type's id: the module's objects.
-// SAFETY of the words: the data is made in the permanent arena (see `SavedDataStorage.keep`).
-static SAVED_DATA: Mutex<Vec<(Arc<World>, String, i64)>> = Mutex::new(Vec::new());
 
 /// The server, once it runs, for the hooks the engine calls without it.
 static SERVER: OnceLock<std::sync::Weak<Server>> = OnceLock::new();
@@ -317,7 +337,7 @@ fn generation_hooks(
             let mut stops = Vec::with_capacity(count as usize);
             for id in 0..count {
                 let id = u16::try_from(id).map_err(|_| "Heightmap: demasiados estados")?;
-                let ran = module.in_permanent_arena(|| module.run_lambda(predicate, &[state(id)]))?;
+                let ran = reclaimable(module, || module.run_lambda(predicate, &[state(id)]))?;
                 let Some(Ok((0, answer))) = ran else {
                     return Err(format!("Heightmap: el predicado del mod falló en el estado {id}").into());
                 };
@@ -348,7 +368,7 @@ fn generation_hooks(
                 };
                 let packed = i64::from(pos.x as u32) | (i64::from(pos.y as u32) << 32);
                 // What the handler keeps (a level's targets) lives with the mod's statics.
-                let ran = module.in_permanent_arena(|| {
+                let ran = reclaimable(&module, || together(|| {
                     let words = [
                         add(Object::Inert),
                         packed,
@@ -356,7 +376,7 @@ fn generation_hooks(
                         add(Object::Callback(Rc::new(Cell::new(false)))),
                     ];
                     run(&module, &injection, &words)
-                });
+                }));
                 if !matches!(ran, Ok(Some(_))) {
                     warn(&format!("ChunkMap.scheduleUnload: el manejador falló en {pos:?}"));
                 }
@@ -391,12 +411,18 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
     }
     fire(Lifecycle::ServerStopped, &|| vec![add(Object::Server(server.clone()))]);
     if let Some(module) = MODULE.get() {
+        saved_data::save(module);
         engine_hooks::shutdown(module);
     }
     if std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
         && let Some(used) = MODULE.get().and_then(|module| module.permanent_used())
     {
         eprintln!("PERMANENT {used} bytes");
+        let (reclaimed, kept, bytes) = pumpkin_hybrid_compat::aot::general_runtime::reclaim_stats();
+        eprintln!("RECLAIM {reclaimed} runs reclaimed, {kept} kept with {bytes} bytes");
+        let (calls, waited, max_wait, held, max_held) = pumpkin_hybrid_compat::aot::general_runtime::lock_stats();
+        eprintln!("CONSTANTS {}", CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).len());
+        eprintln!("LOCK {calls} outer calls, waited {waited} ms (max {max_wait} ms), held {held} ms (max {max_held} ms)");
         eprintln!(
             "CODE FEATURE BLOCKS {}",
             CODE_FEATURE_BLOCKS.load(std::sync::atomic::Ordering::Relaxed)
@@ -430,6 +456,19 @@ enum Object {
     Direction(BlockDirection),
     /// `Direction.Axis`: 0 for x, 1 for y, 2 for z.
     Axis(u8),
+    /// A `Direction.Plane` by its ordinal (horizontal, vertical) and a `Direction.AxisDirection`
+    /// (whether positive).
+    Plane(u8),
+    /// A level's `DimensionType`, read from its dimension.
+    LevelDimension(Arc<World>),
+    /// A `Vec3`.
+    Vec3(f64, f64, f64),
+    /// `NormalNoise.createParity`'s parameters, the noise they make with a random, and a random
+    /// a mod made (`new LegacyRandomSource(seed)`).
+    NoiseParams(i32, Rc<[f64]>),
+    Noise(Rc<pumpkin_util::noise::perlin::NormalNoise>),
+    OwnedRandom(Rc<RefCell<RandomGenerator>>),
+    AxisDirection(bool),
     /// A dimension's `ResourceKey`.
     Key(String),
     /// The server's `LevelStorageAccess`, at the world's folder.
@@ -444,6 +483,8 @@ enum Object {
     ChunkSource(Arc<World>),
     /// `RedstoneWireBlock.POWER`.
     Power,
+    /// A `BlockStateProperties` property by its key, read and set on Pumpkin's states.
+    StateProperty(&'static str),
     /// `InstantNeighborUpdater` of a level.
     Updater(Arc<World>),
     Callback(Rc<Cell<bool>>),
@@ -471,6 +512,19 @@ enum Object {
     ItemEntity(*const pumpkin_core::entity::item::ItemEntity),
     /// A `CompoundTag`, which the objects that read it share.
     Compound(Rc<RefCell<pumpkin_nbt::compound::NbtCompound>>),
+    /// A `ListTag` and a `LongArrayTag`.
+    ListTag(Rc<RefCell<Vec<pumpkin_nbt::tag::NbtTag>>>),
+    LongArray(Rc<[i64]>),
+    /// An iterator over a `ListTag`'s elements: the list's copy and the next index.
+    TagIterator(Rc<RefCell<(Vec<pumpkin_nbt::tag::NbtTag>, usize)>>),
+    /// `CompoundTag.CODEC`; then, as a mod's `RecordCodecBuilder` function builds its codec, a
+    /// field of it, the field with its getter, the fields, and the fields with the function
+    /// that makes the record of their values.
+    CompoundCodec,
+    CompoundField(Rc<str>),
+    RecordField(Rc<str>, i64),
+    RecordFields(Rc<Vec<(Rc<str>, i64)>>),
+    RecordShape(Rc<Vec<(Rc<str>, i64)>>, i64),
     /// The `SerializableChunkData` of a chunk being saved, with its structure data.
     ChunkSave(Rc<RefCell<pumpkin_nbt::compound::NbtCompound>>),
     /// A `BlockHitResult` on a block.
@@ -586,6 +640,9 @@ enum Object {
     RegistryAccess,
     /// A fluid.
     Fluid(&'static pumpkin_data::fluid::Fluid),
+    /// A block state's `FluidState`, by its fluid: the source for a source or a waterlogged
+    /// block, the flowing one for a level, empty for none.
+    FluidState(&'static pumpkin_data::fluid::Fluid),
     /// A vanilla or registered item.
     Item(&'static pumpkin_data::item::Item),
     /// A vanilla `Heightmap.Types` and the predicate its `isOpaque()` gives.
@@ -735,8 +792,18 @@ fn add(object: Object) -> i64 {
                 let server = server.clone();
                 return constant(object, |known| matches!(known, Object::Server(other) if Arc::ptr_eq(other, &server)));
             }
+            // Positions are values: one object for each, so a placement's thousands of them
+            // do not each stay.
+            &Object::Pos(x, y, z) => {
+                return constant(object, |known| matches!(known, &Object::Pos(a, b, c) if (a, b, c) == (x, y, z)));
+            }
+            &Object::ChunkPos(x, z) => {
+                return constant(object, |known| matches!(known, &Object::ChunkPos(a, b) if (a, b) == (x, z)));
+            }
             _ => {}
         }
+        // One that holds the module's words needs no `retain`: a reclaimed run drops the
+        // constants it added with the objects they hold.
         let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
         constants.push(Constant(object));
         return wrap(CONSTANT + constants.len() as u64 - 1);
@@ -782,6 +849,7 @@ fn lasting(object: &Object) -> bool {
             | Object::HeightmapType(_)
             | Object::ChunkPos(..)
             | Object::RecordCodec(_)
+            | Object::CompoundCodec
             | Object::OpaquePredicate(_)
             | Object::Aabb(_)
             | Object::BiomeModification(_)
@@ -795,9 +863,45 @@ fn lasting(object: &Object) -> bool {
     )
 }
 
+/// Runs `calls` in the module's permanent arena and gives back what they made when nothing
+/// kept it (`GeneralModule::in_reclaimable_arena`), with the server's constants they added.
+/// For the server's events and hooks, whose results it reads as primitives or its objects.
+// Both under the module's lock: another thread's call may add constants that stay.
+fn reclaimable<R>(module: &GeneralModule, calls: impl FnOnce() -> R) -> Result<R> {
+    let before = Cell::new(0);
+    let (result, _) = module.in_reclaimable_arena_then(
+        || {
+            before.set(CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).len());
+            calls()
+        },
+        || CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).truncate(before.get()),
+    )?;
+    Ok(result)
+}
+
+fn trace_on() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE").is_some())
+}
+
 /// The process's handle of a constant, the same object each time, as Java's.
 fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
     let mut constants = CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner);
+    // The common constants are found by a hash of what they are, checked with `same`, so a
+    // stale entry (a reclaimed run's constant, see `reclaimable`) is only a miss.
+    if let Some(key) = constant_key(&object) {
+        let mut index = CONSTANT_INDEX.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = index.get_or_insert_with(HashMap::new);
+        if let Some(&at) = index.get(&key)
+            && constants.get(at).is_some_and(|known| same(&known.0))
+        {
+            return wrap(CONSTANT + at as u64);
+        }
+        constants.push(Constant(object));
+        let at = constants.len() - 1;
+        index.insert(key, at);
+        return wrap(CONSTANT + at as u64);
+    }
     let index = constants
         .iter()
         .position(|known| same(&known.0))
@@ -806,6 +910,41 @@ fn constant(object: Object, same: impl Fn(&Object) -> bool) -> i64 {
             constants.len() - 1
         });
     wrap(CONSTANT + index as u64)
+}
+
+/// Where `constant` put each of the common constants: by `constant_key`. Locked after
+/// `CONSTANTS`, never alone before it.
+static CONSTANT_INDEX: Mutex<Option<HashMap<u64, usize>>> = Mutex::new(None);
+
+/// A hash of what a common constant is, for `constant`'s index; `None` for the rare ones,
+/// which a scan finds.
+fn constant_key(object: &Object) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(object).hash(&mut hasher);
+    match object {
+        Object::State(id) => id.hash(&mut hasher),
+        Object::Pos(x, y, z) => (x, y, z).hash(&mut hasher),
+        Object::ChunkPos(x, z) => (x, z).hash(&mut hasher),
+        Object::Block(block) => block.id.hash(&mut hasher),
+        Object::Item(item) => item.id.hash(&mut hasher),
+        Object::Fluid(fluid) => fluid.id.hash(&mut hasher),
+        Object::Direction(side) => (*side as u8).hash(&mut hasher),
+        Object::Axis(axis) | Object::Plane(axis) => axis.hash(&mut hasher),
+        Object::AxisDirection(positive) => positive.hash(&mut hasher),
+        Object::Key(id) => id.hash(&mut hasher),
+        Object::World(world) => (Arc::as_ptr(world) as usize).hash(&mut hasher),
+        Object::Server(server) => (Arc::as_ptr(server) as usize).hash(&mut hasher),
+        Object::RegistryKey(name)
+        | Object::BuiltInRegistry(name)
+        | Object::Holder(name)
+        | Object::StateProperty(name)
+        | Object::HeightmapType(name)
+        | Object::OpaquePredicate(name) => name.hash(&mut hasher),
+        Object::Tag(registry, id) => (registry, id).hash(&mut hasher),
+        _ => return None,
+    }
+    Some(hasher.finish())
 }
 
 fn state(id: u16) -> i64 {
@@ -826,6 +965,87 @@ fn direction(direction: BlockDirection) -> i64 {
     constant(
         Object::Direction(direction),
         |known| matches!(known, Object::Direction(other) if *other == direction),
+    )
+}
+
+/// A block state's fluid as its `FluidState` has it: the source for a source or a waterlogged
+/// block (and the water plants), the flowing fluid for a level, empty for none.
+fn fluid_of(state: BlockStateId) -> &'static pumpkin_data::fluid::Fluid {
+    use pumpkin_data::fluid::Fluid;
+    Fluid::from_state_id(state).unwrap_or(
+        if state.is_waterlogged()
+            || matches!(
+                state.to_block_id(),
+                pumpkin_data::BlockId::KELP
+                    | pumpkin_data::BlockId::KELP_PLANT
+                    | pumpkin_data::BlockId::SEAGRASS
+                    | pumpkin_data::BlockId::TALL_SEAGRASS
+                    | pumpkin_data::BlockId::BUBBLE_COLUMN
+            )
+        {
+            &Fluid::WATER
+        } else {
+            &Fluid::EMPTY
+        },
+    )
+}
+
+/// The random of the generation region at `address`, made on its first use on this thread and
+/// kept until another region asks: `RandomState.getOrCreateRandomFactory(worldgen_region_random)`
+/// at the center chunk's corner, as vanilla's `WorldGenRegion` has it.
+fn region_random(address: usize, center: (i32, i32), seed: u64) -> *mut RandomGenerator {
+    use pumpkin_util::random::xoroshiro128::Xoroshiro;
+    thread_local! {
+        static REGION: RefCell<Option<(usize, (i32, i32), Box<RandomGenerator>)>> = const { RefCell::new(None) };
+    }
+    REGION.with(|region| {
+        let mut region = region.borrow_mut();
+        if !matches!(&*region, Some((known, at, _)) if *known == address && *at == center) {
+            let factory = Xoroshiro::from_seed(seed)
+                .next_splitter()
+                .split_string("minecraft:worldgen_region_random")
+                .next_splitter();
+            let random = factory.split_pos(center.0 << 4, 0, center.1 << 4);
+            *region = Some((address, center, Box::new(RandomGenerator::Xoroshiro(random))));
+        }
+        let (_, _, random) = region.as_mut().expect("just set");
+        &raw mut **random
+    })
+}
+
+/// The value of a state's property `key`, `None` when its block has none.
+fn state_property(state: BlockStateId, key: &str) -> Option<&'static str> {
+    Block::from_state_id(state)
+        .properties(state)?
+        .to_props()
+        .into_iter()
+        .find(|prop| prop.key_str() == key)
+        .map(|prop| prop.value_str())
+}
+
+/// `state` with its property `key` set to `value`, `None` when the block has no such property
+/// or value.
+fn with_property(state: BlockStateId, key: &str, value: &str) -> Option<BlockStateId> {
+    let block = Block::from_state_id(state);
+    let mut props = block.properties(state)?.to_props();
+    let at = props.iter().position(|prop| prop.key_str() == key)?;
+    props[at] = pumpkin_data::block_properties::Property::from_str_pair(key, value)?;
+    Some(block.from_properties(&props).to_state_id(block))
+}
+
+/// A float argument, which crosses as its bits.
+fn float(word: i64) -> f32 {
+    f32::from_bits(word as u32)
+}
+
+fn plane(ordinal: u8) -> i64 {
+    constant(Object::Plane(ordinal), |known| matches!(known, Object::Plane(other) if *other == ordinal))
+}
+
+fn axis_direction(positive: bool) -> i64 {
+    constant(
+        Object::AxisDirection(positive),
+        |known| matches!(known, Object::AxisDirection(other) if *other == positive),
     )
 }
 
@@ -1440,7 +1660,19 @@ fn identity(name: &str, receiver: u64, this: &Object, arguments: &[i64]) -> Opti
 /// model, which the module reports as `UNSUPPORTED` and the log names once.
 fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
     static REPORTED: Mutex<Vec<HostSlot>> = Mutex::new(Vec::new());
+    // A generation worker gives the module to the server's waiting threads here, at a call of
+    // its own code: never in `equals`, `hashCode`, `toString` or `compareTo`, which the
+    // module's collections call halfway through a change.
+    if !(slot.class == "java/lang/Object" || matches!(slot.name.as_str(), "compareTo" | "equals" | "hashCode" | "toString")) {
+        pumpkin_hybrid_compat::aot::general_runtime::yield_to_others();
+    }
+    let started = trace_on().then(std::time::Instant::now);
     let answer = serve_slot(slot, receiver, arguments);
+    if let Some(started) = started
+        && started.elapsed().as_millis() > 1000
+    {
+        eprintln!("SLOWSLOT {}.{} {} ms", slot.class, slot.name, started.elapsed().as_millis());
+    }
     if std::env::var_os("PUMPKIN_AOT_TRACE_CALLS").is_some() {
         eprintln!("CALL {}.{} -> {answer:?}", slot.class, slot.name);
     }
@@ -1471,12 +1703,35 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
 fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
     let this = get(receiver);
     let class = slot.class.rsplit('/').next().unwrap_or_default();
+    // A level answers through each interface vanilla's `ServerLevel` implements.
+    let class = if matches!(this, Some(Object::World(_)))
+        && matches!(
+            class,
+            "WorldGenLevel"
+                | "ServerLevelAccessor"
+                | "LevelAccessor"
+                | "LevelReader"
+                | "BlockGetter"
+                | "LevelWriter"
+                | "LevelHeightAccessor"
+                | "CommonLevelAccessor"
+                | "LevelTimeAccess"
+        ) {
+        "ServerLevel"
+    } else {
+        class
+    };
     let name = slot.name.as_str();
     if slot.class == "java/lang/Object" && matches!(name, "equals" | "hashCode") {
         return identity(name, receiver?, &this?, arguments);
     }
     if name == "instanceof.hosted" {
         return items::hosted_instance(&slot.class, &this?);
+    }
+    if let Some(module) = MODULE.get()
+        && let Some(answer) = saved_data::serve(module, class, name, this.as_ref(), arguments)
+    {
+        return answer;
     }
     if let Some(answer) = engine_hooks::serve(class, name, this.clone(), arguments) {
         return answer;
@@ -1551,7 +1806,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 _ => return None,
             }
         }
-        // A level's saved data, by the type's id: what `SavedDataStore` keeps there.
         // The level's own random, one per thread as vanilla's is the server thread's.
         // shortcut: seeded per thread, not from the world; upgrade when a mod needs its sequence.
         ("ServerLevel", "getRandom") => {
@@ -1564,40 +1818,8 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             add(Object::Random(LEVEL_RANDOM.with(std::cell::UnsafeCell::get)))
         }
-        ("ServerLevel", "getDataStorage") => match this? {
-            Object::World(world) => add(Object::DataStorage(world)),
-            _ => return None,
-        },
-        ("SavedDataStorage", "find") => match this? {
-            Object::DataStorage(world) => {
-                let key = read_string(arguments[0])?;
-                SAVED_DATA
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .iter()
-                    .find(|(at, known, _)| Arc::ptr_eq(at, &world) && *known == key)
-                    .map_or(0, |&(_, _, data)| data)
-            }
-            _ => return None,
-        },
-        // Made in the permanent arena, as the level's data lives with it.
-        ("SavedDataStorage", "keep") if pumpkin_hybrid_compat::aot::general_runtime::in_permanent() => {
-            match this? {
-                Object::DataStorage(world) => {
-                    let key = read_string(arguments[0])?;
-                    SAVED_DATA
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push((world, key, arguments[1]));
-                    0
-                }
-                _ => return None,
-            }
-        }
-        // The codec of a mod's record: kept, as its function only runs to encode or decode.
-        ("RecordCodecBuilder", "create") => add(Object::RecordCodec(arguments[0])),
         ("DataFixTypes", field) if field.starts_with("static.") => add(Object::Inert),
-        ("CompoundTag", "static.CODEC") => add(Object::Inert),
+        ("CompoundTag", "static.CODEC") => constant(Object::CompoundCodec, |known| matches!(known, Object::CompoundCodec)),
         ("Level" | "ServerLevel" | "LevelReader" | "LevelAccessor" | "WorldGenLevel", "registryAccess") => {
             match this? {
                 Object::World(_) => constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess)),
@@ -1623,6 +1845,14 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         .into(),
         ("BlockState", "instanceof") => matches!(this, Some(Object::State(_))).into(),
         ("Block", "instanceof") => matches!(this, Some(Object::Block(_))).into(),
+        // A vanilla block's class and interfaces below `Block`, as 26.3 makes it.
+        (_, "instanceof")
+            if slot.class.starts_with("net/minecraft/world/level/block/")
+                && matches!(this, Some(Object::Block(_))) =>
+        {
+            let Some(Object::Block(block)) = this else { return None };
+            block_classes(block.name).contains(&class).into()
+        }
         ("Heightmap$Types", field) if field.starts_with("static.") => {
             let Some(name) = HEIGHTMAP_TYPES.iter().find(|name| **name == &field[7..]) else {
                 return None;
@@ -1654,11 +1884,105 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 .unwrap_or(false);
             i64::from(tagged)
         }
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "getFluidState") => match this? {
+            Object::State(id) => add(Object::FluidState(fluid_of(BlockStateId::new(id)?))),
+            _ => return None,
+        },
+        ("ServerLevel" | "Level", "getFluidState") => {
+            let (world, pos) = (world(this)?, position(argument(arguments[0]))?);
+            add(Object::FluidState(fluid_of(world.get_block_state_id(&pos))))
+        }
+        ("FluidState", "isEmpty") => match this? {
+            Object::FluidState(fluid) => (fluid.id == pumpkin_data::fluid::Fluid::EMPTY.id).into(),
+            _ => return None,
+        },
+        ("FluidState", "getType") => match this? {
+            Object::FluidState(fluid) => {
+                constant(Object::Fluid(fluid), |known| matches!(known, Object::Fluid(other) if other.id == fluid.id))
+            }
+            _ => return None,
+        },
+        ("FluidState", "is") if slot.descriptor == "(Lnet/minecraft/tags/TagKey;)Z" => {
+            let (Some(Object::FluidState(fluid)), Some(Object::Tag("minecraft:fluid", tag))) =
+                (this, argument(arguments[0]))
+            else {
+                return None;
+            };
+            let key = pumpkin_data::tag::RegistryKey::Fluid;
+            let id = fluid.id;
+            pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.contains(&id))
+                .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.contains(&id)))
+                .unwrap_or(false)
+                .into()
+        }
+        ("ServerLevel" | "Level", "scheduleTick") if slot.descriptor.contains("block/Block;I)") => {
+            let (Some(world), Some(pos), Some(Object::Block(block))) =
+                (world(this), position(argument(arguments[0])), argument(arguments[1]))
+            else {
+                return None;
+            };
+            let delay = u8::try_from(arguments[2].max(0)).unwrap_or(u8::MAX);
+            world.schedule_block_tick(block, pos, delay, pumpkin_world::tick::TickPriority::Normal);
+            0
+        }
+        // `NormalNoise.createParity(firstOctave, amplitudes).create(random)`, by Pumpkin's
+        // parity noise, the one its 26.3 generation uses; `get` as the noise's.
+        ("NormalNoise", "createParity") if slot.descriptor.starts_with("(I[D)") => {
+            let amplitudes: Vec<f64> = pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[1])?
+                .into_iter()
+                .map(|bits| f64::from_bits(bits as u64))
+                .collect();
+            add(Object::NoiseParams(arguments[0] as i32, amplitudes.into()))
+        }
+        ("NormalNoise", "create") => {
+            let Some(Object::NoiseParams(first, amplitudes)) = this else { return None };
+            let noise = match argument(arguments[0])? {
+                Object::OwnedRandom(random) => {
+                    pumpkin_util::noise::perlin::NormalNoise::new(&mut *random.borrow_mut(), first, &amplitudes, false)
+                }
+                // SAFETY: the random is lent for the call that made the object.
+                Object::Random(random) => {
+                    pumpkin_util::noise::perlin::NormalNoise::new(unsafe { &mut *random }, first, &amplitudes, false)
+                }
+                _ => return None,
+            };
+            add(Object::Noise(Rc::new(noise)))
+        }
+        ("Noise" | "NormalNoise", "get") if slot.descriptor == "(DDD)F" => {
+            use pumpkin_util::noise::perlin::Noise as _;
+            let Some(Object::Noise(noise)) = this else { return None };
+            let at = |word: i64| f64::from_bits(word as u64);
+            i64::from(noise.get(at(arguments[0]), at(arguments[1]), at(arguments[2])).to_bits())
+        }
+        ("LegacyRandomSource", "<init>") => add(Object::OwnedRandom(Rc::new(RefCell::new(
+            RandomGenerator::Legacy(pumpkin_util::random::legacy_rand::LegacyRand::from_seed(arguments[0] as u64)),
+        )))),
+        // `new WorldgenRandom(source)` draws from the source.
+        ("WorldgenRandom", "<init>") => match argument(arguments[0])? {
+            Object::OwnedRandom(_) | Object::Random(_) => arguments[0],
+            _ => return None,
+        },
+        ("ServerLevel" | "Level", "scheduleTick") if slot.descriptor.contains("material/Fluid;I)") => {
+            let (Some(world), Some(pos), Some(Object::Fluid(fluid))) =
+                (world(this), position(argument(arguments[0])), argument(arguments[1]))
+            else {
+                return None;
+            };
+            let delay = u8::try_from(arguments[2].max(0)).unwrap_or(u8::MAX);
+            world.schedule_fluid_tick(fluid, pos, delay, pumpkin_world::tick::TickPriority::Normal);
+            0
+        }
         ("ChunkHolder", "getLatestChunk") => match this? {
             Object::ChunkHolder(world, x, z) => add(Object::Chunk(world, x, z)),
             _ => return None,
         },
-        ("LevelChunk", "instanceof") => matches!(this, Some(Object::Chunk(..))).into(),
+        ("LevelChunk" | "ChunkAccess", "instanceof") => matches!(this, Some(Object::Chunk(..))).into(),
+        ("LevelChunk" | "ChunkAccess", "getPos") => match this? {
+            Object::Chunk(_, x, z) => add(Object::ChunkPos(x, z)),
+            _ => return None,
+        },
+        // The server's players are `ServerPlayer`s, and so `Player`s and `LivingEntity`s.
+        ("ServerPlayer" | "Player" | "LivingEntity" | "Entity", "instanceof") if matches!(this, Some(Object::Player(_))) => 1,
         ("LevelChunk" | "ChunkAccess", "getLevel") => match this? {
             Object::Chunk(world, ..) => add(Object::World(world)),
             _ => return None,
@@ -1714,8 +2038,17 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("Object", "toString") => match this? {
             Object::Path(path) | Object::Storage(path) => string(&path.to_string_lossy()),
             Object::Identifier(id) => string(&id),
+            // As vanilla's `BlockPos` (a `Vec3i`) and `ChunkPos` print.
+            Object::Pos(x, y, z) => string(&format!("BlockPos{{x={x}, y={y}, z={z}}}")),
+            Object::ChunkPos(x, z) => string(&format!("[{x}, {z}]")),
             _ => return None,
         },
+        ("ServerLevel", "getLevel") if matches!(this, Some(Object::World(_))) => {
+            match this? {
+                Object::World(world) => add(Object::World(world)),
+                _ => return None,
+            }
+        }
         // `Paths.get` and `Path.of(first, more...)`, only inside the server's directory.
         ("Paths", "get") | ("Path", "of")
             if slot.descriptor == "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;" =>
@@ -2133,6 +2466,53 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                     }
                     _ => return None,
                 },
+                // Vanilla's `WorldGenRegion` random: the level's `worldgen_region_random`
+                // factory at the center chunk, one per region, as the region's features share it.
+                "getRandom" => {
+                    let seed = region.level()?.downcast_ref::<Arc<World>>()?.level.seed.0;
+                    add(Object::Random(region_random(region as *const _ as *const () as usize, region.center_chunk(), seed)))
+                }
+                "isOutsideBuildHeight" => {
+                    let y = match argument(arguments[0]) {
+                        Some(Object::Pos(_, y, _)) => y,
+                        _ if slot.descriptor == "(I)Z" => arguments[0] as i32,
+                        _ => return None,
+                    };
+                    let (min, top) = region.y_range();
+                    (y < min || y >= top).into()
+                }
+                // What the region has of its level: the seed, sea level and dimension.
+                "getSeed" => region.level()?.downcast_ref::<Arc<World>>()?.level.seed.0 as i64,
+                "getSeaLevel" => i64::from(region.level()?.downcast_ref::<Arc<World>>()?.sea_level),
+                "dimensionType" => add(Object::LevelDimension(region.level()?.downcast_ref::<Arc<World>>()?.clone())),
+                "scheduleTick" if slot.descriptor.contains("block/Block;I)") => {
+                    let (Some(pos), Some(Object::Block(block))) = (position(argument(arguments[0])), argument(arguments[1])) else {
+                        return None;
+                    };
+                    region.schedule_block_tick(pos, block, u8::try_from(arguments[2].max(0)).unwrap_or(u8::MAX));
+                    0
+                }
+                "scheduleTick" if slot.descriptor.contains("material/Fluid;I)") => {
+                    let (Some(pos), Some(Object::Fluid(fluid))) = (position(argument(arguments[0])), argument(arguments[1])) else {
+                        return None;
+                    };
+                    // shortcut: the region schedules a fluid at its own delay; upgrade when a
+                    // mod's fluid tick delay must be kept in generation.
+                    region.schedule_fluid_tick(pos, fluid);
+                    0
+                }
+                "getBlockEntity" => match argument(arguments[0])? {
+                    Object::Pos(x, y, z) => block_entity(region.block_state(&Vector3::new(x, y, z))),
+                    _ => return None,
+                },
+                "isEmptyBlock" => match argument(arguments[0])? {
+                    Object::Pos(x, y, z) => region.block_state(&Vector3::new(x, y, z)).to_state().is_air().into(),
+                    _ => return None,
+                },
+                "getFluidState" => match argument(arguments[0])? {
+                    Object::Pos(x, y, z) => add(Object::FluidState(fluid_of(region.block_state(&Vector3::new(x, y, z))))),
+                    _ => return None,
+                },
                 // `setBlock(pos, state, flags)`: placed as worldgen places, no updates.
                 "setBlock" => match (argument(arguments[0])?, argument(arguments[1])?) {
                     (Object::Pos(x, y, z), Object::State(id)) => {
@@ -2207,6 +2587,11 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             Object::ChunkPos(x, z) => i64::from(x as u32) | (i64::from(z as u32) << 32),
             _ => return None,
         },
+        ("ChunkPos", "equals") => match (this?, argument(arguments[0])) {
+            (Object::ChunkPos(x, z), Some(Object::ChunkPos(a, b))) => (x == a && z == b).into(),
+            (Object::ChunkPos(..), _) => 0,
+            _ => return None,
+        },
         ("ChunkPos", "instanceof") => matches!(this, Some(Object::ChunkPos(..))).into(),
         ("BlockPos", "getX" | "getY" | "getZ") => {
             let pos = position(this)?;
@@ -2224,6 +2609,71 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             _ => return None,
         },
+        // Vanilla's offsets of a position, by a count when given one; `MutableBlockPos` is
+        // the host's immutable one, so each gives a new position.
+        ("BlockPos" | "Vec3i", "above" | "below" | "north" | "south" | "east" | "west") => {
+            let pos = position(this)?;
+            let count = if slot.descriptor.starts_with("(I)") { arguments[0] as i32 } else { 1 };
+            let (dx, dy, dz) = match name {
+                "above" => (0, 1, 0),
+                "below" => (0, -1, 0),
+                "north" => (0, 0, -1),
+                "south" => (0, 0, 1),
+                "east" => (1, 0, 0),
+                _ => (-1, 0, 0),
+            };
+            add(Object::Pos(
+                pos.0.x.wrapping_add(dx * count),
+                pos.0.y.wrapping_add(dy * count),
+                pos.0.z.wrapping_add(dz * count),
+            ))
+        }
+        ("BlockPos", "relative") if slot.descriptor.starts_with("(Lnet/minecraft/core/Direction;I)") => {
+            let (Some(pos), Some(Object::Direction(direction))) = (position(this), argument(arguments[0])) else {
+                return None;
+            };
+            let step = direction.to_offset();
+            let count = arguments[1] as i32;
+            add(Object::Pos(
+                pos.0.x.wrapping_add(step.x * count),
+                pos.0.y.wrapping_add(step.y * count),
+                pos.0.z.wrapping_add(step.z * count),
+            ))
+        }
+        ("BlockPos" | "Vec3i", "atY") => {
+            let pos = position(this)?;
+            add(Object::Pos(pos.0.x, arguments[0] as i32, pos.0.z))
+        }
+        ("BlockPos" | "Vec3i", "offset") if slot.descriptor.starts_with("(III)") => {
+            let pos = position(this)?;
+            add(Object::Pos(
+                pos.0.x.wrapping_add(arguments[0] as i32),
+                pos.0.y.wrapping_add(arguments[1] as i32),
+                pos.0.z.wrapping_add(arguments[2] as i32),
+            ))
+        }
+        ("BlockPos" | "Vec3i", "offset" | "subtract") if slot.descriptor.starts_with("(Lnet/minecraft/core/Vec3i;)") => {
+            let (pos, other) = (position(this)?, position(argument(arguments[0]))?);
+            let sign = if name == "offset" { 1 } else { -1 };
+            add(Object::Pos(
+                pos.0.x.wrapping_add(sign * other.0.x),
+                pos.0.y.wrapping_add(sign * other.0.y),
+                pos.0.z.wrapping_add(sign * other.0.z),
+            ))
+        }
+        ("BlockPos" | "Vec3i", "distManhattan") => {
+            let (pos, other) = (position(this)?, position(argument(arguments[0]))?);
+            i64::from(
+                (pos.0.x - other.0.x).abs() + (pos.0.y - other.0.y).abs() + (pos.0.z - other.0.z).abs(),
+            )
+        }
+        // `Vec3i.distSqr`: in doubles, as vanilla.
+        ("BlockPos" | "Vec3i", "distSqr") => {
+            let (pos, other) = (position(this)?, position(argument(arguments[0]))?);
+            let d = |a: i32, b: i32| f64::from(a) - f64::from(b);
+            let (x, y, z) = (d(pos.0.x, other.0.x), d(pos.0.y, other.0.y), d(pos.0.z, other.0.z));
+            (x * x + y * y + z * z).to_bits() as i64
+        }
         ("BlockPos", "equals") => {
             let pos = position(this)?;
             (position(argument(arguments[0])) == Some(pos)).into()
@@ -2239,6 +2689,15 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                     .wrapping_add(pos.0.x),
             )
         }
+        // `BlockPos.of(long)`, `asLong`'s inverse, each field sign-extended.
+        ("BlockPos", "of") if slot.descriptor == "(J)Lnet/minecraft/core/BlockPos;" => {
+            let packed = arguments[0];
+            add(Object::Pos(
+                (packed >> 38) as i32,
+                ((packed << 52) >> 52) as i32,
+                ((packed << 26) >> 38) as i32,
+            ))
+        }
         // `BlockPos.asLong`: 26 bits of x, 26 of z and 12 of y.
         ("BlockPos", "asLong") => {
             let pos = position(this)?;
@@ -2247,12 +2706,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 | (i64::from(pos.0.y) & mask(12))
                 | ((i64::from(pos.0.z) & mask(26)) << 12)
         }
-        ("ServerLevel" | "Level", "getMinY") => i64::from(world(this)?.dimension.min_y),
-        ("ServerLevel" | "Level", "getMaxY") => {
+        ("ServerLevel" | "Level" | "LevelHeightAccessor", "getMinY") if matches!(this, Some(Object::World(_))) => i64::from(world(this)?.dimension.min_y),
+        ("ServerLevel" | "Level" | "LevelHeightAccessor", "getMaxY") if matches!(this, Some(Object::World(_))) => {
             let world = world(this)?;
             i64::from(world.dimension.min_y + world.dimension.height - 1)
         }
-        ("ServerLevel" | "Level", "getSectionIndex") => {
+        ("ServerLevel" | "Level" | "LevelHeightAccessor", "getSectionIndex") if matches!(this, Some(Object::World(_))) => {
             let world = world(this)?;
             i64::from((arguments[0] as i32 >> 4) - (world.dimension.min_y >> 4))
         }
@@ -2326,6 +2785,25 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         ("BlockState", "getBlock") => block(Block::from_state_id(state_id(this)?)),
         ("BlockState", "isAir") => state_id(this)?.to_state().is_air().into(),
+        // The state's flags as vanilla's `BlockStateBase` keeps them.
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "canBeReplaced") if slot.descriptor == "()Z" => {
+            state_id(this)?.to_state().replaceable().into()
+        }
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "canOcclude") => state_id(this)?.to_state().can_occlude().into(),
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "isSolidRender") if slot.descriptor == "()Z" => {
+            state_id(this)?.to_state().is_solid_render().into()
+        }
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "isSolid") => state_id(this)?.to_state().is_solid().into(),
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "isRandomlyTicking") => {
+            state_id(this)?.to_state().has_random_ticks().into()
+        }
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "isFaceSturdy") => match argument(arguments[2])? {
+            Object::Direction(side) => state_id(this)?.to_state().is_side_solid(side).into(),
+            _ => return None,
+        },
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "isCollisionShapeFullBlock") => {
+            state_id(this)?.to_state().is_full_cube().into()
+        }
         // Pumpkin's conductor test, the one its own wire uses.
         ("BlockState", "isRedstoneConductor") => state_id(this)?.to_state().is_solid_block().into(),
         // shortcut: Pumpkin asks a block whether it emits power from a side; vanilla's
@@ -2367,6 +2845,66 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 )
             })
         }
+        // In a generation region, by the region's own placement rules.
+        ("BlockState", "canSurvive") if matches!(argument(arguments[0]), Some(Object::GenLevel(_))) => {
+            let Some(Object::GenLevel(region)) = argument(arguments[0]) else { return None };
+            let placed = state_id(this)?.to_state();
+            let pos = position(argument(arguments[1]))?;
+            // SAFETY: the region is lent for the placement that made the object.
+            unsafe { &*region }.can_place_at(placed, &pos).into()
+        }
+        // `Vec3`, as vanilla computes it in doubles.
+        ("Vec3", "<init>") => add(Object::Vec3(
+            f64::from_bits(arguments[0] as u64),
+            f64::from_bits(arguments[1] as u64),
+            f64::from_bits(arguments[2] as u64),
+        )),
+        ("Vec3", "atLowerCornerOf") => {
+            let pos = position(argument(arguments[0]))?;
+            add(Object::Vec3(f64::from(pos.0.x), f64::from(pos.0.y), f64::from(pos.0.z)))
+        }
+        ("Vec3", "normalize") => match this? {
+            Object::Vec3(x, y, z) => {
+                let length = (x * x + y * y + z * z).sqrt();
+                // Vanilla's bound is the float `1.0E-5F`.
+                if length < f64::from(1.0e-5_f32) {
+                    add(Object::Vec3(0.0, 0.0, 0.0))
+                } else {
+                    add(Object::Vec3(x / length, y / length, z / length))
+                }
+            }
+            _ => return None,
+        },
+        ("Vec3", "scale") => match this? {
+            Object::Vec3(x, y, z) => {
+                let factor = f64::from_bits(arguments[0] as u64);
+                add(Object::Vec3(x * factor, y * factor, z * factor))
+            }
+            _ => return None,
+        },
+        ("Vec3", "add") if slot.descriptor.starts_with("(Lnet/minecraft/world/phys/Vec3;)") => {
+            match (this?, argument(arguments[0])?) {
+                (Object::Vec3(x, y, z), Object::Vec3(a, b, c)) => add(Object::Vec3(x + a, y + b, z + c)),
+                _ => return None,
+            }
+        }
+        ("Vec3", "x" | "y" | "z" | "get.x" | "get.y" | "get.z") => match this? {
+            Object::Vec3(x, y, z) => match name.trim_start_matches("get.") {
+                "x" => x,
+                "y" => y,
+                _ => z,
+            }
+            .to_bits() as i64,
+            _ => return None,
+        },
+        ("Vec3", "instanceof") => matches!(this, Some(Object::Vec3(..))).into(),
+        // `BlockPos.containing(position)`: each coordinate floored.
+        ("BlockPos", "containing") if slot.descriptor.starts_with("(Lnet/minecraft/core/Position;)") => {
+            match argument(arguments[0])? {
+                Object::Vec3(x, y, z) => add(Object::Pos(x.floor() as i32, y.floor() as i32, z.floor() as i32)),
+                _ => return None,
+            }
+        }
         ("BlockState", "canSurvive") => {
             let id = state_id(this)?;
             let world = world(argument(arguments[0]))?;
@@ -2389,6 +2927,51 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         }
         ("RedstoneWireBlock", "static.POWER") => {
             constant(Object::Power, |known| matches!(known, Object::Power))
+        }
+        ("BlockStateProperties", "static.FACING" | "static.HORIZONTAL_FACING" | "static.LIT" | "static.WATERLOGGED") => {
+            let key = match name {
+                "static.FACING" | "static.HORIZONTAL_FACING" => "facing",
+                "static.LIT" => "lit",
+                _ => "waterlogged",
+            };
+            constant(Object::StateProperty(key), |known| matches!(known, Object::StateProperty(other) if *other == key))
+        }
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "hasProperty") => match argument(arguments[0])? {
+            Object::StateProperty(key) => state_property(state_id(this)?, key).is_some().into(),
+            _ => return None,
+        },
+        ("BlockState", "getValue") if matches!(argument(arguments[0]), Some(Object::StateProperty(_))) => {
+            let Some(Object::StateProperty(key)) = argument(arguments[0]) else { return None };
+            // Vanilla throws for a property the state lacks: left unserved.
+            let value = state_property(state_id(this)?, key)?;
+            match key {
+                "facing" => direction(match value {
+                    "down" => BlockDirection::Down,
+                    "up" => BlockDirection::Up,
+                    "north" => BlockDirection::North,
+                    "south" => BlockDirection::South,
+                    "west" => BlockDirection::West,
+                    _ => BlockDirection::East,
+                }),
+                _ => pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?,
+            }
+        }
+        ("BlockState", "setValue") if matches!(argument(arguments[0]), Some(Object::StateProperty(_))) => {
+            let Some(Object::StateProperty(key)) = argument(arguments[0]) else { return None };
+            let value = match argument(arguments[1]) {
+                Some(Object::Direction(side)) => match side {
+                    BlockDirection::Down => "down",
+                    BlockDirection::Up => "up",
+                    BlockDirection::North => "north",
+                    BlockDirection::South => "south",
+                    BlockDirection::West => "west",
+                    BlockDirection::East => "east",
+                },
+                _ if pumpkin_hybrid_compat::aot::general_runtime::boolean(true) == Some(arguments[1]) => "true",
+                _ if pumpkin_hybrid_compat::aot::general_runtime::boolean(false) == Some(arguments[1]) => "false",
+                _ => return None,
+            };
+            state(with_property(state_id(this)?, key, value)?.as_u16())
         }
         ("BlockState", "getValue") => match argument(arguments[0])? {
             Object::Power => {
@@ -2413,6 +2996,79 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             _ => return None,
         },
+        // Vanilla's `Mth`, by its overloads: floats and doubles cross as their bits.
+        ("Mth", "sqrt") if slot.descriptor == "(F)F" => i64::from(float(arguments[0]).sqrt().to_bits()),
+        ("Mth", "abs") if slot.descriptor == "(I)I" => i64::from((arguments[0] as i32).wrapping_abs()),
+        ("Mth", "abs") if slot.descriptor == "(F)F" => i64::from(float(arguments[0]).abs().to_bits()),
+        ("Mth", "floor") if slot.descriptor == "(D)I" => i64::from(f64::from_bits(arguments[0] as u64).floor() as i32),
+        ("Mth", "floor") if slot.descriptor == "(F)I" => i64::from(float(arguments[0]).floor() as i32),
+        ("Mth", "ceil") if slot.descriptor == "(D)I" => i64::from(f64::from_bits(arguments[0] as u64).ceil() as i32),
+        ("Mth", "ceil") if slot.descriptor == "(F)I" => i64::from(float(arguments[0]).ceil() as i32),
+        ("Mth", "square") if slot.descriptor == "(I)I" => {
+            i64::from((arguments[0] as i32).wrapping_mul(arguments[0] as i32))
+        }
+        ("Mth", "square") if slot.descriptor == "(J)J" => arguments[0].wrapping_mul(arguments[0]),
+        ("Mth", "square") if slot.descriptor == "(F)F" => {
+            let value = float(arguments[0]);
+            i64::from((value * value).to_bits())
+        }
+        ("Mth", "square") if slot.descriptor == "(D)D" => {
+            let value = f64::from_bits(arguments[0] as u64);
+            (value * value).to_bits() as i64
+        }
+        ("Mth", "wrapDegrees") if slot.descriptor == "(F)F" => {
+            let mut value = float(arguments[0]) % 360.0;
+            if value >= 180.0 {
+                value -= 360.0;
+            }
+            if value < -180.0 {
+                value += 360.0;
+            }
+            i64::from(value.to_bits())
+        }
+        ("Mth", "wrapDegrees") if slot.descriptor == "(D)D" => {
+            let mut value = f64::from_bits(arguments[0] as u64) % 360.0;
+            if value >= 180.0 {
+                value -= 360.0;
+            }
+            if value < -180.0 {
+                value += 360.0;
+            }
+            value.to_bits() as i64
+        }
+        ("Mth", "wrapDegrees") if slot.descriptor == "(I)I" => {
+            let mut value = (arguments[0] as i32) % 360;
+            if value >= 180 {
+                value -= 360;
+            }
+            if value < -180 {
+                value += 360;
+            }
+            i64::from(value)
+        }
+        // Vanilla's table of sines: 65536 steps of the circle.
+        // shortcut: the table from Rust's `sin`, which may differ from Java's `Math.sin` in an
+        // entry's last bit before the float cast; compare with Java's table if a mod relies on one.
+        ("Mth", "sin" | "cos") if slot.descriptor == "(F)F" => {
+            let step = (float(arguments[0]) * 10430.378_f32) as i32;
+            let index = if name == "cos" { step.wrapping_add(16384) } else { step } & 65535;
+            let sine = ((f64::from(index) * std::f64::consts::PI * 2.0 / 65536.0).sin()) as f32;
+            i64::from(sine.to_bits())
+        }
+        ("Mth", "getSeed") if slot.descriptor == "(III)J" => {
+            let (x, y, z) = (arguments[0] as i32, arguments[1] as i32, arguments[2] as i32);
+            let mut seed = i64::from(x.wrapping_mul(3_129_871)) ^ i64::from(z).wrapping_mul(116_129_781) ^ i64::from(y);
+            seed = seed.wrapping_mul(seed).wrapping_mul(42_317_861).wrapping_add(seed.wrapping_mul(11));
+            seed >> 16
+        }
+        ("Mth", "getSeed") if slot.descriptor == "(Lnet/minecraft/core/Vec3i;)J" => match argument(arguments[0])? {
+            Object::Pos(x, y, z) => {
+                let mut seed = i64::from(x.wrapping_mul(3_129_871)) ^ i64::from(z).wrapping_mul(116_129_781) ^ i64::from(y);
+                seed = seed.wrapping_mul(seed).wrapping_mul(42_317_861).wrapping_add(seed.wrapping_mul(11));
+                seed >> 16
+            }
+            _ => return None,
+        },
         ("Mth", "clamp") if slot.descriptor == "(III)I" => {
             let (value, low, high) = (
                 arguments[0] as i32,
@@ -2430,6 +3086,47 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             "static.EAST" => BlockDirection::East,
             _ => return None,
         }),
+        // Vanilla's order: down, up, north, south, west, east.
+        ("Direction", "values") => object_array(&[
+            BlockDirection::Down,
+            BlockDirection::Up,
+            BlockDirection::North,
+            BlockDirection::South,
+            BlockDirection::West,
+            BlockDirection::East,
+        ]
+        .map(direction)),
+        ("Direction", "instanceof") => matches!(this, Some(Object::Direction(_))).into(),
+        ("Direction", "getStepX" | "getStepY" | "getStepZ") => match this? {
+            Object::Direction(side) => {
+                let step = side.to_offset();
+                i64::from(match name {
+                    "getStepX" => step.x,
+                    "getStepY" => step.y,
+                    _ => step.z,
+                })
+            }
+            _ => return None,
+        },
+        ("Direction", "getAxisDirection") => match this? {
+            Object::Direction(side) => {
+                let step = side.to_offset();
+                axis_direction(step.x + step.y + step.z > 0)
+            }
+            _ => return None,
+        },
+        // Clockwise about the vertical axis: north, east, south, west.
+        ("Direction", "getClockWise") => match this? {
+            Object::Direction(side) => direction(match side {
+                BlockDirection::North => BlockDirection::East,
+                BlockDirection::East => BlockDirection::South,
+                BlockDirection::South => BlockDirection::West,
+                BlockDirection::West => BlockDirection::North,
+                // Vanilla throws for up and down.
+                _ => return None,
+            }),
+            _ => return None,
+        },
         ("Direction", "getOpposite") => match this? {
             Object::Direction(side) => direction(side.opposite()),
             _ => return None,
@@ -2444,6 +3141,58 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             _ => return None,
         },
+        ("Direction$Axis", "getPlane") => match this? {
+            Object::Axis(axis) => plane(u8::from(axis == 1)),
+            _ => return None,
+        },
+        ("Direction$Axis", "ordinal") => match this? {
+            Object::Axis(axis) => i64::from(axis),
+            _ => return None,
+        },
+        ("Direction$Plane", "static.HORIZONTAL") => plane(0),
+        ("Direction$Plane", "static.VERTICAL") => plane(1),
+        ("Direction$Plane", "values") => object_array(&[plane(0), plane(1)]),
+        ("Direction$Plane", "ordinal") => match this? {
+            Object::Plane(ordinal) => i64::from(ordinal),
+            _ => return None,
+        },
+        // The plane's directions in vanilla's order, which the module makes a stream of.
+        ("Direction$Plane", "stream") => match this? {
+            Object::Plane(0) => object_array(
+                &[BlockDirection::North, BlockDirection::East, BlockDirection::South, BlockDirection::West]
+                    .map(direction),
+            ),
+            Object::Plane(_) => object_array(&[BlockDirection::Up, BlockDirection::Down].map(direction)),
+            _ => return None,
+        },
+        ("Direction$AxisDirection", "static.POSITIVE") => axis_direction(true),
+        ("Direction$AxisDirection", "static.NEGATIVE") => axis_direction(false),
+        ("Direction$AxisDirection", "ordinal") => match this? {
+            Object::AxisDirection(positive) => i64::from(!positive),
+            _ => return None,
+        },
+        // `Direction.get(axisDirection, axis)`.
+        ("Direction", "get") => match (argument(arguments[0])?, argument(arguments[1])?) {
+            (Object::AxisDirection(positive), Object::Axis(axis)) => direction(match (axis, positive) {
+                (0, true) => BlockDirection::East,
+                (0, false) => BlockDirection::West,
+                (1, true) => BlockDirection::Up,
+                (1, false) => BlockDirection::Down,
+                (_, true) => BlockDirection::South,
+                (_, false) => BlockDirection::North,
+            }),
+            _ => return None,
+        },
+        ("BlockPos" | "Vec3i", "get") if slot.descriptor.starts_with("(Lnet/minecraft/core/Direction$Axis;)") => {
+            match (this?, argument(arguments[0])?) {
+                (Object::Pos(x, y, z), Object::Axis(axis)) => i64::from([x, y, z][usize::from(axis.min(2))]),
+                _ => return None,
+            }
+        }
+        // X, Y, Z, as vanilla orders them.
+        ("Direction$Axis", "values") => object_array(&[0_u8, 1, 2].map(|axis| {
+            constant(Object::Axis(axis), |known| matches!(known, Object::Axis(other) if *other == axis))
+        })),
         ("Direction$Axis", "isHorizontal") => match this? {
             Object::Axis(axis) => (axis != 1).into(),
             _ => return None,
@@ -2502,6 +3251,138 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             world.set_block_state(&pos, new, flags(arguments[2]));
             (old != new).into()
         }
+        // A loaded level's heightmaps, as vanilla's: the first free height above the column's
+        // top block of the type, by the generation's own tests.
+        ("ServerLevel" | "Level", "getHeight")
+            if slot.descriptor == "(Lnet/minecraft/world/level/levelgen/Heightmap$Types;II)I" =>
+        {
+            let (Some(world), Some(Object::HeightmapType(kind))) = (world(this), argument(arguments[0])) else {
+                return None;
+            };
+            let (x, z) = (arguments[1] as i32, arguments[2] as i32);
+            let (min, top) = (world.dimension.min_y, world.dimension.min_y + world.dimension.height);
+            let counts = |id: BlockStateId| {
+                let state = id.to_state();
+                let block = pumpkin_data::BlockId::from_state_id(id);
+                let blocks = pumpkin_data::block_properties::blocks_movement(state, block);
+                match kind {
+                    "WORLD_SURFACE" | "WORLD_SURFACE_WG" => !state.is_air(),
+                    "OCEAN_FLOOR" | "OCEAN_FLOOR_WG" => blocks,
+                    "MOTION_BLOCKING" => blocks || state.is_liquid(),
+                    _ => (blocks || state.is_liquid()) && !block.has_tag(pumpkin_data::tag::Block::MINECRAFT_LEAVES),
+                }
+            };
+            let found = (min..top)
+                .rev()
+                .find(|&y| counts(world.get_block_state_id(&BlockPos(Vector3::new(x, y, z)))));
+            i64::from(found.map_or(min, |y| y + 1))
+        }
+        ("ServerLevel" | "Level", "getBlockEntity") => {
+            let (world, pos) = (world(this)?, position(argument(arguments[0]))?);
+            block_entity(world.get_block_state_id(&pos))
+        }
+        ("ServerLevel" | "Level", "isEmptyBlock") => {
+            let (world, pos) = (world(this)?, position(argument(arguments[0]))?);
+            world.get_block_state_id(&pos).to_state().is_air().into()
+        }
+        ("ServerLevel" | "Level", "getSeaLevel") => i64::from(world(this)?.sea_level),
+        ("ServerLevel" | "Level", "getSeed") => world(this)?.level.seed.0 as i64,
+        ("ServerLevel" | "Level", "hasChunk") if slot.descriptor == "(II)Z" => {
+            let world = world(this)?;
+            let (x, z) = (arguments[0] as i32, arguments[1] as i32);
+            world.has_chunks_at(x << 4, z << 4, x << 4, z << 4).into()
+        }
+        ("ServerLevel" | "Level", "hasChunkAt") if slot.descriptor.starts_with("(Lnet/minecraft/core/BlockPos;)") => {
+            world(this)?.is_loaded(&position(argument(arguments[0]))?).into()
+        }
+        // `setBlockAndUpdate`: `setBlock` with vanilla's default flags, 3.
+        ("ServerLevel" | "Level", "setBlockAndUpdate") => {
+            let world = world(this)?;
+            let pos = position(argument(arguments[0]))?;
+            let new = state_id(argument(arguments[1]))?;
+            let old = world.get_block_state_id(&pos);
+            world.set_block_state(&pos, new, flags(3));
+            (old != new).into()
+        }
+        ("ServerLevel" | "Level", "removeBlock") => {
+            let world = world(this)?;
+            let pos = position(argument(arguments[0]))?;
+            let old = world.get_block_state_id(&pos);
+            // The fluid's own block, as `FluidState.createLegacyBlock`: air for none, the
+            // liquid itself, or a source of water where a block was waterlogged.
+            let new = if fluid_of(old).id == pumpkin_data::fluid::Fluid::EMPTY.id {
+                BlockStateId::new(0)?
+            } else if pumpkin_data::fluid::Fluid::from_state_id(old).is_some() {
+                old
+            } else {
+                pumpkin_data::Block::WATER.default_state.id
+            };
+            world.set_block_state(&pos, new, flags(3 | if arguments[1] != 0 { 64 } else { 0 }));
+            (old != new).into()
+        }
+        ("ServerLevel" | "Level", "dimensionType") => add(Object::LevelDimension(world(this)?)),
+        ("DimensionType", "hasCeiling" | "hasSkyLight" | "minY" | "height" | "logicalHeight" | "coordinateScale")
+            if matches!(this, Some(Object::LevelDimension(_))) =>
+        {
+            let Some(Object::LevelDimension(world)) = this else { return None };
+            let dimension = &world.dimension;
+            match name {
+                "hasCeiling" => dimension.has_ceiling.into(),
+                "hasSkyLight" => dimension.has_skylight.into(),
+                "minY" => i64::from(dimension.min_y),
+                "height" => i64::from(dimension.height),
+                "logicalHeight" => i64::from(dimension.logical_height),
+                _ => dimension.coordinate_scale.to_bits() as i64,
+            }
+        }
+        // `DoublePlantBlock.placeAt(level, state, pos, flags)`: its lower half at `pos` and its
+        // upper half above, each waterlogged where water is, as vanilla's.
+        ("DoublePlantBlock", "placeAt") => {
+            let level = argument(arguments[0])?;
+            let plant = state_id(argument(arguments[1]))?;
+            let pos = position(argument(arguments[2]))?;
+            let above = BlockPos(Vector3::new(pos.0.x, pos.0.y + 1, pos.0.z));
+            let read = |at: &BlockPos| -> Option<BlockStateId> {
+                match &level {
+                    Object::World(world) => Some(world.get_block_state_id(at)),
+                    // SAFETY: the region is lent for the placement that made the object.
+                    Object::GenLevel(region) => Some(unsafe { &mut **region }.block_state(&at.0)),
+                    _ => None,
+                }
+            };
+            for (at, half) in [(pos, "lower"), (above, "upper")] {
+                let mut placed = with_property(plant, "half", half)?;
+                if let Some(wet) = with_property(
+                    placed,
+                    "waterlogged",
+                    if fluid_of(read(&at)?).id == pumpkin_data::fluid::Fluid::WATER.id { "true" } else { "false" },
+                ) {
+                    placed = wet;
+                }
+                match &level {
+                    Object::World(world) => {
+                        world.set_block_state(&at, placed, flags(arguments[3]));
+                    }
+                    // SAFETY: as above.
+                    Object::GenLevel(region) => {
+                        unsafe { &mut **region }.set_block_state(&at.0, placed.to_state());
+                    }
+                    _ => return None,
+                }
+            }
+            0
+        }
+        ("WorldGenRegion", "instanceof") => matches!(this, Some(Object::GenLevel(_))).into(),
+        ("ServerLevel" | "Level", "isOutsideBuildHeight") => {
+            let world = world(this)?;
+            let y = match argument(arguments[0]) {
+                Some(Object::Pos(_, y, _)) => y,
+                _ if slot.descriptor == "(I)Z" => arguments[0] as i32,
+                _ => return None,
+            };
+            let min = world.dimension.min_y;
+            (y < min || y >= min + world.dimension.height).into()
+        }
         ("ServerLevel" | "Level", "getBlockState") => {
             let world = world(this)?;
             let pos = position(argument(arguments[0]))?;
@@ -2509,6 +3390,35 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         }
         _ => return serve_command(slot, receiver, arguments),
     })
+}
+
+/// The classes and interfaces a vanilla block's object is an instance of, by simple name,
+/// below `Block`: `block_classes.tsv`, which Minecraft 26.3's registry gives after its
+/// bootstrap (`BuiltInRegistries.BLOCK`, each block's class chain and interfaces).
+fn block_classes(name: &str) -> &'static [&'static str] {
+    static TABLE: OnceLock<HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            include_str!("server_mixins/block_classes.tsv")
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.split('\t');
+                    Some((fields.next()?, fields.collect()))
+                })
+                .collect()
+        })
+        .get(name)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// `getBlockEntity` at a block: null for a block that is no `EntityBlock`, as vanilla's;
+/// otherwise an object the module can only test (nothing of a block entity is served yet).
+fn block_entity(state: BlockStateId) -> i64 {
+    if block_classes(Block::from_state_id(state).name).contains(&"EntityBlock") {
+        add(Object::Inert)
+    } else {
+        0
+    }
 }
 
 /// Any world of the scope, for a slot whose receiver carries none.
@@ -3055,6 +3965,7 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             {
                 return None;
             }
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
             LIFECYCLE
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -3074,6 +3985,7 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
                 {
                     return None;
                 }
+                pumpkin_hybrid_compat::aot::general_runtime::retain();
                 COMMAND_CALLBACKS
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

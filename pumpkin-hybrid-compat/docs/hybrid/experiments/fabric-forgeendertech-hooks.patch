@@ -227,6 +227,52 @@ diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src
          let repairable = self.get_data_component::<crate::data_component_impl::RepairableImpl>();
          repairable.is_some_and(|r| r.is_valid_repair_item(repair_item))
      }
+diff --git a/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs b/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs
+--- a/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs
+@@ -27,8 +27,10 @@
+     pub repair_item_count_cost: Option<i32>,
+ }
+ 
+-/// The hook a host installs, called with the two inputs once the result is computed.
+-pub type AnvilResultHook = Box<dyn Fn(&ItemStack, &ItemStack) -> AnvilResultChange + Send + Sync>;
++/// The hook a host installs, called with the two inputs once the result is computed, and the
++/// inventory of the player whose menu it is (`AnvilMenu.player`).
++pub type AnvilResultHook =
++    Box<dyn Fn(&ItemStack, &ItemStack, &Arc<PlayerInventory>) -> AnvilResultChange + Send + Sync>;
+ 
+ pub static ANVIL_RESULT_HOOK: std::sync::OnceLock<AnvilResultHook> = std::sync::OnceLock::new();
+ 
+@@ -120,6 +122,8 @@
+     pub repair_cost: Arc<AtomicI32>,
+     pub repair_item_count_cost: Arc<AtomicI32>,
+     pub only_renaming: Arc<AtomicBool>,
++    /// The menu's player's inventory, for `ANVIL_RESULT_HOOK`.
++    player_inventory: Arc<PlayerInventory>,
+ }
+ 
+ #[must_use]
+@@ -219,6 +223,7 @@
+             repair_cost: cost.clone(),
+             repair_item_count_cost: repair_item_count_cost.clone(),
+             only_renaming: only_renaming.clone(),
++            player_inventory: player_inventory.clone(),
+         };
+ 
+         // Slot 0: Input slot
+@@ -295,7 +300,11 @@
+         let Some(hook) = ANVIL_RESULT_HOOK.get() else {
+             return;
+         };
+-        let change = hook(&self.inventory.get_stack(0), &self.inventory.get_stack(1));
++        let change = hook(
++            &self.inventory.get_stack(0),
++            &self.inventory.get_stack(1),
++            &self.player_inventory,
++        );
+         if change.clear_result {
+             self.inventory.set_stack(2, ItemStack::EMPTY.clone());
+         }
 diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
 --- a/crates/pumpkin-world/src/chunk/format/mod.rs
 +++ b/crates/pumpkin-world/src/chunk/format/mod.rs

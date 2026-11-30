@@ -1,7 +1,7 @@
 /*
  * Collection methods the frontend's lists and sets lack, as the JDK's: a call to `addAll`,
  * `removeIf`, `sort`, `Collections.swap`, `Comparator.comparingDouble` or the copying
- * `ArrayList` constructor becomes a call to the method here.
+ * `ArrayList` constructor, or `Collections.shuffle`, becomes a call to the method here.
  */
 package pumpkin.library;
 
@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Random;
 import java.util.function.Predicate;
 import java.util.function.ToDoubleFunction;
 
@@ -204,6 +205,24 @@ public final class Lists {
     /** `Collections.swap`. */
     public static void swap(List<Object> list, int i, int j) {
         list.set(i, list.set(j, list.get(i)));
+    }
+
+    /** `Collections.shuffle(list)`'s own random, made on first use as the JDK's. */
+    private static Random shuffler;
+
+    /** `Collections.shuffle(list)`: as with a random of its own. */
+    public static void shuffle(List<Object> list) {
+        if (shuffler == null) {
+            shuffler = new Random();
+        }
+        shuffle(list, shuffler);
+    }
+
+    /** `Collections.shuffle(list, rnd)`: the JDK's swaps from the end, one `nextInt` each. */
+    public static void shuffle(List<Object> list, Random rnd) {
+        for (int i = list.size(); i > 1; i--) {
+            swap(list, i - 1, rnd.nextInt(i));
+        }
     }
 
     /** `Comparator.comparingDouble`: by the keys, compared as `Double.compare`. */

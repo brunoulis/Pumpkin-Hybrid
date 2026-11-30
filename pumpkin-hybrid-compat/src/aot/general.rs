@@ -475,6 +475,12 @@ impl Plain {
             // The module's lists, which a server slot fills through the runtime, as the pieces
             // of an End city's layout.
             types.insert("java/util/List".to_owned());
+            // The module's streams, optionals and collections, which a server slot makes or
+            // reads through the runtime, as an NBT list's.
+            types.extend(
+                ["java/util/stream/Stream", "java/util/Optional", "java/util/Collection"]
+                    .map(String::from),
+            );
             // The module's lambdas, which the server runs through their target: see `lambdas`.
             types.extend(
                 [
@@ -3018,12 +3024,12 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     // objects, or `null` for what Pumpkin has no counterpart of.
     let handler = hosted && plain.server_mixins.contains(&candidate.class);
     // A static lambda body of a mod, which the server runs with the words the lambda captured
-    // (the module's objects and arrays) and hands back what it makes, as a config's default.
+    // (the module's objects and arrays) and hands back what it makes, as a config's default;
+    // also a method a reference names, as a codec's `WorldTargets::load`.
     // Only a mod the server installs (one with server mixins): the measured sets keep theirs.
     // A body that captures `this` takes it first, as the lambda's first captured word.
     let lambda_body = host::against_minecraft(&plain.host_classes)
         && !plain.server_mixins.is_empty()
-        && candidate.method.access_flags.contains(MethodAccessFlags::SYNTHETIC)
         && plain
             .lambdas
             .values()
@@ -3417,7 +3423,8 @@ const ARRAY_INDEX: i64 = 5;
 const INITIALIZATION_ERROR: i64 = 6;
 const CLASS_CAST: i64 = 7;
 /// How many `<clinit>`s run now, which the server reads: what they get from it stays with the
-/// statics they fill, as in the permanent arena.
+/// statics they fill, as in the permanent arena. The second word counts the monitors held
+/// (`synchronized`), which the server reads to not give the module to another thread inside one.
 pub(super) const INITIALIZING: &str = "pumpkin_aot_initializing";
 /// The permanent arena `<clinit>` allocates in, which lives as long as the module. Its pages
 /// are zeroed as they are first touched, so its size costs what is used: a mod whose
@@ -3426,6 +3433,11 @@ pub(super) const INITIALIZING: &str = "pumpkin_aot_initializing";
 // full, when their calls report `ARENA_FULL`. Collect it when a mod runs long enough for that.
 pub(super) const PERMANENT_BYTES: i64 = 512 << 20;
 const PERMANENT_ARENA: &str = "pumpkin_aot_permanent_arena";
+/// The permanent arena's header has two words after an arena's: the mark of a reclaimable run
+/// (0 when none; see `GeneralModule::in_reclaimable_arena`) and whether the run's objects
+/// escaped it, a store from older objects or a static having reached them.
+pub(super) const PERMANENT_MARK: i32 = exceptions::ARENA_HEADER;
+pub(super) const PERMANENT_ESCAPED: i32 = exceptions::ARENA_HEADER + 8;
 /// The last refusal site a traced module reached.
 pub(super) const REFUSAL_SITE: &str = "pumpkin_aot_refusal_site";
 
@@ -3817,10 +3829,35 @@ fn write_barrier(
     let below = builder.ins().icmp(IntCC::UnsignedLessThan, object, end);
     let inside = builder.ins().band(above, below);
     let initializing = builder.ins().icmp(IntCC::Equal, arena, permanent);
-    let inside = builder.ins().bor(inside, initializing);
     let refuse = builder.create_block();
     let fine = builder.create_block();
+    let temporary = builder.create_block();
+    let tracked = builder.create_block();
+    builder.ins().brif(initializing, tracked, &[], temporary, &[]);
+    builder.switch_to_block(temporary);
     builder.ins().brif(inside, fine, &[], refuse, &[]);
+    // In the permanent arena with a mark, a store into an object from before the mark keeps
+    // what the call made: the call's objects stay (`PERMANENT_ESCAPED`).
+    builder.switch_to_block(tracked);
+    let mark = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), arena, PERMANENT_MARK);
+    let next = builder.ins().load(types::I64, MemFlagsData::new(), arena, 0);
+    let after_mark = builder
+        .ins()
+        .icmp(IntCC::UnsignedGreaterThanOrEqual, object, mark);
+    let before_next = builder.ins().icmp(IntCC::UnsignedLessThan, object, next);
+    let young = builder.ins().band(after_mark, before_next);
+    let untracked = builder.ins().icmp_imm_s(IntCC::Equal, mark, 0);
+    let fine_here = builder.ins().bor(young, untracked);
+    let escape = builder.create_block();
+    builder.ins().brif(fine_here, fine, &[], escape, &[]);
+    builder.switch_to_block(escape);
+    let one = builder.ins().iconst(types::I64, 1);
+    builder
+        .ins()
+        .store(MemFlagsData::new(), one, arena, PERMANENT_ESCAPED);
+    builder.ins().jump(fine, &[]);
     builder.switch_to_block(refuse);
     if let Some((address, code)) = site {
         let code = builder.ins().iconst(types::I64, code);
@@ -3852,11 +3889,30 @@ fn static_store_barrier(
     let below = builder.ins().icmp(IntCC::UnsignedLessThan, value, end);
     let inside = builder.ins().band(above, below);
     let initializing = builder.ins().icmp(IntCC::Equal, arena, permanent);
-    let outside = builder.ins().icmp_imm_s(IntCC::Equal, inside, 0);
-    let fine = builder.ins().bor(outside, initializing);
     let refuse_block = builder.create_block();
     let next = builder.create_block();
-    builder.ins().brif(fine, next, &[], refuse_block, &[]);
+    let temporary = builder.create_block();
+    let tracked = builder.create_block();
+    builder.ins().brif(initializing, tracked, &[], temporary, &[]);
+    builder.switch_to_block(temporary);
+    builder.ins().brif(inside, refuse_block, &[], next, &[]);
+    // In the permanent arena with a mark, a static keeps what it is given: the call's objects
+    // stay (`PERMANENT_ESCAPED`).
+    builder.switch_to_block(tracked);
+    let mark = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), arena, PERMANENT_MARK);
+    let tracking = builder.ins().icmp_imm_s(IntCC::NotEqual, mark, 0);
+    let stored = builder.ins().icmp_imm_s(IntCC::NotEqual, value, 0);
+    let escapes = builder.ins().band(tracking, stored);
+    let escape = builder.create_block();
+    builder.ins().brif(escapes, escape, &[], next, &[]);
+    builder.switch_to_block(escape);
+    let one = builder.ins().iconst(types::I64, 1);
+    builder
+        .ins()
+        .store(MemFlagsData::new(), one, arena, PERMANENT_ESCAPED);
+    builder.ins().jump(next, &[]);
     builder.switch_to_block(refuse_block);
     if let Some((address, code)) = site {
         let code = builder.ins().iconst(types::I64, code);
@@ -4307,8 +4363,8 @@ impl Emitter<'_> {
 
     /// `id` calls `body` one level deeper; past `MAX_DEPTH` levels it reports `UNSUPPORTED`
     /// instead of risking the native stack.
-    // shortcut: one count for the process, so concurrent calls share it; make it thread-local
-    // when modules run on several threads.
+    // One count for the module, which one thread runs at a time: a thread that gives the module
+    // to another (`general_runtime::yield_to_others`) keeps its count aside meanwhile.
     fn depth_guard(
         &mut self,
         id: FuncId,
@@ -4467,6 +4523,13 @@ impl Emitter<'_> {
         let params = b.block_params(entry).to_vec();
         let status = params[candidate.parameters.len()];
         let arena = params[candidate.parameters.len() + 1];
+        // A `synchronized` method holds its monitor until it returns. A throw out of it leaves
+        // the count up, which only keeps the module from being given away until the server's
+        // next outer call resets it.
+        let synchronized = candidate.method.access_flags.contains(MethodAccessFlags::SYNCHRONIZED);
+        if synchronized {
+            self.monitors(&mut b, 1)?;
+        }
         let mut used: BTreeSet<(u16, Kind)> = BTreeSet::new();
         for (_, opcode) in code {
             match opcode {
@@ -5040,10 +5103,12 @@ impl Emitter<'_> {
                 // The host calls a module from one thread at a time, as its initialization
                 // flags and permanent arena already require, so no other thread can hold a
                 // monitor: only `null` is observable. javac pairs every exit with its entry, so
-                // `IllegalMonitorStateException` cannot come.
+                // `IllegalMonitorStateException` cannot come. The count of monitors held keeps
+                // the server from giving the module to another thread inside one.
                 Opcode::Monitorenter | Opcode::Monitorexit => {
                     let object = pop(&mut stack)?;
                     null_check(&mut b, status, candidate.result, object);
+                    self.monitors(&mut b, if matches!(opcode, Opcode::Monitorenter) { 1 } else { -1 })?;
                 }
                 Opcode::Aload(slot) => {
                     let var = variable(&mut b, *slot, Kind::Ref);
@@ -5594,6 +5659,9 @@ impl Emitter<'_> {
                 }
                 Opcode::Areturn => {
                     let value = pop(&mut stack)?;
+                    if synchronized {
+                        self.monitors(&mut b, -1)?;
+                    }
                     b.ins().return_(&[value]);
                     reachable = false;
                 }
@@ -5603,6 +5671,9 @@ impl Emitter<'_> {
                     reachable = false;
                 }
                 Opcode::Return => {
+                    if synchronized {
+                        self.monitors(&mut b, -1)?;
+                    }
                     b.ins().return_(&[]);
                     reachable = false;
                 }
@@ -5917,6 +5988,9 @@ impl Emitter<'_> {
                 }
                 Opcode::Ireturn | Opcode::Lreturn | Opcode::Freturn | Opcode::Dreturn => {
                     let value = pop(&mut stack)?;
+                    if synchronized {
+                        self.monitors(&mut b, -1)?;
+                    }
                     b.ins().return_(&[value]);
                     reachable = false;
                 }
@@ -6160,6 +6234,19 @@ impl Emitter<'_> {
         let address = b.ins().symbol_value(types::I64, data);
         let site = b.ins().iconst(types::I64, self.refusal_sites);
         b.ins().store(MemFlagsData::new(), site, address, 0);
+        Ok(())
+    }
+
+    /// Adds `delta` to the count of monitors held (`INITIALIZING`'s second word).
+    fn monitors(&mut self, b: &mut FunctionBuilder<'_>, delta: i64) -> Result<()> {
+        let data = self
+            .module
+            .declare_data(INITIALIZING, Linkage::Export, true, false)?;
+        let data = self.module.declare_data_in_func(data, b.func);
+        let address = b.ins().symbol_value(types::I64, data);
+        let held = b.ins().load(types::I64, MemFlagsData::new(), address, 8);
+        let held = b.ins().iadd_imm_s(held, delta);
+        b.ins().store(MemFlagsData::new(), held, address, 8);
         Ok(())
     }
 
@@ -6477,6 +6564,11 @@ pub fn char_tag() -> i32 {
 // `general_runtime.c` writes this tag on the `String[]` of `split`.
 const _: () = assert!(Element::Ref as i64 + 1 == 9);
 
+/// The tag of a `long[]` header, for the arrays the server builds for the module.
+pub fn long_tag() -> i32 {
+    Element::Long as i32 + 1
+}
+
 /// The tag of an array of server objects, which the server builds for the module.
 pub fn opaque_tag() -> i32 {
     OPAQUE_TAG as i32
@@ -6503,7 +6595,10 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 53] = [
+const LIBRARY_MODELS: [&[u8]; 57] = [
+    include_bytes!("jdk/library/ArrayDeque.class"),
+    include_bytes!("jdk/library/ArrayDeque$1.class"),
+    include_bytes!("jdk/library/ArrayDeque$2.class"),
     include_bytes!("jdk/library/UnmodifiableSet.class"),
     include_bytes!("jdk/library/UnmodifiableSet$1.class"),
     include_bytes!("jdk/library/UnmodifiableMap.class"),
@@ -6536,6 +6631,7 @@ const LIBRARY_MODELS: [&[u8]; 53] = [
     include_bytes!("jdk/library/SetFromMap.class"),
     include_bytes!("jdk/library/IdentityHashMap.class"),
     include_bytes!("jdk/library/ListStream.class"),
+    include_bytes!("jdk/library/Gathered.class"),
     include_bytes!("jdk/library/IntListStream.class"),
     include_bytes!("jdk/library/Memoized.class"),
     include_bytes!("jdk/library/SetsOf.class"),
@@ -6600,6 +6696,12 @@ const REGEX_MODELS: [&[u8]; 4] = [
 ];
 /// `Class.cast` and `isInstance`, for a JAR that calls them (`mixins::class_casts`).
 const CLASSES: &[u8] = include_bytes!("jdk/library/Classes.class");
+/// `jdk/pumpkin/library/Formats.java`, for a JAR that calls `String.format`
+/// (`mixins::string_formats`).
+const FORMATS: &[u8] = include_bytes!("jdk/library/Formats.class");
+/// `jdk/pumpkin/library/LinkedHashSetBase.java`, for a JAR whose set extends `LinkedHashSet`
+/// (`mixins::collection_bases`).
+const LINKED_HASH_SET_BASE: &[u8] = include_bytes!("jdk/library/LinkedHashSetBase.class");
 /// NeoForge's config enums, for a JAR that defines one (`mixins::config_enums`).
 const CONFIG_ENUMS: &[u8] = include_bytes!("jdk/library/ConfigEnums.class");
 
@@ -7247,6 +7349,16 @@ fn compile_woven(
         {
             parsed.push(cafebabe::parse_class(PARSED)?);
         }
+        if mixins::string_formats(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Formats")
+        {
+            parsed.push(cafebabe::parse_class(FORMATS)?);
+        }
+        if mixins::collection_bases(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/LinkedHashSetBase")
+        {
+            parsed.push(cafebabe::parse_class(LINKED_HASH_SET_BASE)?);
+        }
         if mixins::saved_data(&mut parsed) {
             for bytes in SAVED_DATA_MODELS {
                 let class = cafebabe::parse_class(bytes)?;
@@ -7278,12 +7390,6 @@ fn compile_woven(
                 }
             }
         }
-        if mixins::uses_class_casts(&parsed)
-            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Classes")
-        {
-            parsed.push(cafebabe::parse_class(CLASSES)?);
-        }
-        mixins::class_casts(&mut parsed);
         if mixins::config_enums(&mut parsed)
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/ConfigEnums")
         {
@@ -7370,6 +7476,16 @@ fn compile_woven(
             }
             mixins::collection_calls(&mut parsed);
         }
+    }
+    // After the bridges, which turn `CompoundTag.class::isInstance` into a call.
+    if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
+        if mixins::uses_class_casts(&parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Classes")
+        {
+            parsed.push(cafebabe::parse_class(CLASSES)?);
+        }
+        mixins::class_casts(&mut parsed, &host_classes);
+        mixins::random_overrides(&mut parsed);
     }
     let plain = plain_classes(&parsed, &host_classes, &server_mixins);
     emitter.string_id = plain.ids[strings::STRING];
@@ -7571,13 +7687,13 @@ fn compile_woven(
         .module
         .declare_data(PERMANENT_ARENA, Linkage::Export, true, false)?;
     let mut description = cranelift_module::DataDescription::new();
-    description.define_zeroinit(exceptions::ARENA_HEADER as usize);
+    description.define_zeroinit(PERMANENT_ESCAPED as usize + 8);
     emitter.module.define_data(permanent, &description)?;
     let initializing = emitter
         .module
         .declare_data(INITIALIZING, Linkage::Export, true, false)?;
     let mut description = cranelift_module::DataDescription::new();
-    description.define_zeroinit(8);
+    description.define_zeroinit(16);
     emitter.module.define_data(initializing, &description)?;
     let site = emitter
         .module
@@ -7637,7 +7753,7 @@ fn compile_woven(
     }
     let depth = emitter
         .module
-        .declare_data("pumpkin_aot_depth", Linkage::Local, true, false)?;
+        .declare_data("pumpkin_aot_depth", Linkage::Export, true, false)?;
     let mut description = cranelift_module::DataDescription::new();
     description.define_zeroinit(8);
     emitter.module.define_data(depth, &description)?;

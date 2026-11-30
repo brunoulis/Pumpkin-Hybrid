@@ -950,6 +950,7 @@ pub(super) fn serve(
         }
         ("Event", "register") if matches!(this, Some(Object::EntityLoadEvent)) => (|| {
             let target = module.lambda_target(arguments[0])?;
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
             with(|state| state.entity_load.push(target))?;
             Some(0)
         })(),

@@ -323,7 +323,7 @@ Las operaciones que cambian una lista, un mapa, un conjunto, un iterador, una en
 
 ## Monitores
 
-El servidor llama a un módulo desde un solo hilo a la vez, como ya exigen sus indicadores de inicialización, el área permanente y la cuenta de profundidad. Ningún otro hilo puede tener un monitor, así que de `monitorenter` y `monitorexit` solo se observa el `null`, que da `NullPointerException` como en la JVM. Los métodos `synchronized`, también los estáticos, se compilan igual que los demás. javac empareja cada salida con su entrada, también en el manejador que libera el monitor al salir por una excepción, así que su bytecode no produce `IllegalMonitorStateException`. `Monitors.java` prueba bloques anidados, un método `synchronized` de instancia y otro estático, el `null` y una excepción dentro del bloque. `Equality.locked`, un `equals` sincronizado, ya se ejecuta. Los 250 métodos comparados del fixture coinciden con la JVM en 11 730 casos, y en Minecraft siguen sin diferencias los 416 métodos. Falta `new Object()`, el cerrojo más habitual: `Object` todavía no es una clase instanciable del frontend.
+El servidor llama a un módulo desde un solo hilo a la vez, como ya exigen sus indicadores de inicialización, el área permanente y la cuenta de profundidad. Ningún otro hilo puede tener un monitor, así que de `monitorenter` y `monitorexit` solo se observa el `null`, que da `NullPointerException` como en la JVM. Los métodos `synchronized`, también los estáticos, se compilan igual que los demás. javac empareja cada salida con su entrada, también en el manejador que libera el monitor al salir por una excepción, así que su bytecode no produce `IllegalMonitorStateException`. `Monitors.java` prueba bloques anidados, un método `synchronized` de instancia y otro estático, el `null` y una excepción dentro del bloque. `Equality.locked`, un `equals` sincronizado, ya se ejecuta. Los 250 métodos comparados del fixture coinciden con la JVM en 11 730 casos, y en Minecraft siguen sin diferencias los 416 métodos. Desde que un hilo de generación puede ceder el módulo a mitad de una llamada (ver [hilos](#hilos-y-cesión-del-módulo)), el módulo cuenta los monitores que tiene: `monitorenter` y la entrada de un método `synchronized` suman uno, y `monitorexit` y sus retornos restan uno. Con la cuenta por encima de 0, el hilo no cede el módulo. Una excepción que sale de un método `synchronized` deja la cuenta arriba. Eso solo impide ceder hasta la siguiente llamada externa, que la pone a 0. Falta `new Object()`, el cerrojo más habitual: `Object` todavía no es una clase instanciable del frontend.
 
 ## Operaciones sin modelar
 
@@ -807,14 +807,42 @@ Large Ore Deposits 26.3.0.0 (adlods) añade depósitos, geodas y vetas de minera
   - el objeto que suelta un jugador;
   - el final del uso de un objeto;
   - el tick de inventario;
-  - `isValidRepairItem` en el yunque;
+  - `isValidRepairItem` en el yunque (el gancho de `createResult` recibe además el inventario del jugador del menú, del que el host saca `AnvilMenu.player`);
   - el constructor de `ItemStack`, evaluado una vez por objeto al arrancar porque solo depende del objeto;
   - las actualizaciones de vecinos;
   - el bloque del pincel;
   - la lectura y el guardado de los datos de estructura de un chunk, que van en sus datos propios;
   - `Util.shutdownExecutors` al parar.
 - **Frontend.** Un `instanceof` de una clase del JAR que ni el módulo ni el servidor pueden crear es falso, y su `checkcast` solo deja pasar `null`. Lo mismo vale para una interfaz del JAR que no implementa ninguna clase, lambda, clase alojada ni Mixin. El de una clase alojada, cuyos objetos son del servidor, lo responde el host. Un campo estático de un tipo sin modelar vale `null` mientras nadie intente escribirlo. Toda escritura en él se rechaza y marca el campo, y una lectura posterior también se rechaza. Así, `RandomSupport.generateUniqueSeed` no da `null` tras un `<clinit>` rechazado. La cobertura de Minecraft sigue en 679 de 754 métodos, sin diferencias.
-- **Rasgos.** Los rasgos del mod se colocan con su `Feature.place` compilado, sobre la región de generación. Sus `SavedData` son modelos de biblioteca con un almacén por nivel, que aún no se guarda en disco.
+- **Rasgos.** Los rasgos del mod se colocan con su `Feature.place` compilado, sobre la región de generación.
+- **`SavedData` en disco.** Los `SavedData` de un mod son modelos de biblioteca con un almacén por nivel (`server_mixins/saved_data.rs`). Al pedirlos por primera vez, el host lee `dimensions/<dim>/data/<ns>/<path>.dat` con el codec del tipo, o los crea con su constructor, siempre en el área permanente. `setDirty` avisa al host, que al parar escribe los datos sucios con el mismo formato que vanilla: NBT con gzip, `{data, DataVersion}`. El codec es el `RecordCodecBuilder` del mod: el host ejecuta su función y recoge los campos (`fieldOf`, `forGetter`, `group`, `apply`). Por ahora solo admite campos `CompoundTag.CODEC`. `ListTag` y `LongArrayTag` son objetos del host, y las llamadas a `List` y `Collection` sobre ellos van al servidor. Se guarda al parar, no en cada autoguardado.
+- **Memoria del área permanente.** Los oyentes de eventos, la colocación de rasgos, la predicción de alturas y los ganchos del motor corren en un área permanente que se puede devolver (`GeneralModule::in_reclaimable_arena`). Al empezar, la cabecera del área anota una marca. Con la marca puesta, las barreras de escritura no rechazan: anotan que algo escapó cuando se escribe una referencia en un objeto anterior a la marca, o cualquier referencia en un estático. Los slots del host que guardan palabras del módulo llaman a `retain()`, que hace lo mismo. Si al acabar nada escapó, se ponen a cero los bytes de la llamada, el área vuelve a la marca, y el host suelta las constantes y los objetos que construyó para ella. Todo eso ocurre bajo el cerrojo del módulo: la primera versión medía las constantes fuera del cerrojo, y un hilo de generación perdía las suyas. Lo que sí escapa se queda entero, incluida la basura de esa llamada. `PUMPKIN_AOT_KEEP_ALL` desactiva la devolución para diagnosticar.
+- **Hilos y cesión del módulo.** El módulo se ejecuta de un hilo en uno (`CALLS`). Pero una colocación de LOD puede tardar segundos: una geoda llega a 12 millones de llamadas al host. Con un cerrojo simple, el hilo del tick esperaba toda la colocación, y con un cliente el jugador apenas avanzaba. Ahora las colocaciones de rasgos corren con prioridad baja (`general_runtime::low_priority`). Un hilo de prioridad baja no toma el módulo mientras otro de prioridad alta lo espera. Tampoco lo toma en los 5 ms posteriores a una llamada de prioridad alta, porque el tick hace muchas llamadas cortas seguidas. Además, cede el módulo en cada llamada suya al servidor (`yield_to_others`) si un hilo de prioridad alta espera. No cede:
+  - dentro de un `<clinit>`;
+  - con un monitor tomado;
+  - en `equals`, `hashCode`, `toString` o `compareTo`, que las colecciones del módulo llaman a mitad de un cambio.
+
+  Al ceder, la ejecución reclamable en curso se conserva (`retain`), porque los objetos del otro hilo pueden quedar detrás en el área permanente. También aparta su profundidad de llamadas y la de `toString`, que son del módulo, y las recupera al volver. Sin esto, el otro hilo heredaba la profundidad del que esperaba y rechazaba llamadas por recursión excesiva: 3 766 colocaciones fallaron así en la primera prueba. Que el código del mod vea a otro hilo entre dos llamadas al servidor no cambia su semántica: en Fabric la generación ya corre en paralelo con el tick, sin cerrojo. Un límite: `ConcurrentHashMap` es un `HashMap` del módulo, y su `computeIfAbsent` es el de `Map`. Si la función llama al servidor y el hilo cede, otro hilo puede calcular el mismo valor, y el segundo `put` gana. No se corrompe nada, pero la JDK lo haría atómico.
+- **Más frontend para LOD.**
+  - Una clase del JAR que extiende `LinkedHashSet`, que es nativo, pasa a extender `pumpkin/library/LinkedHashSetBase`.
+  - `ArrayDeque` es un modelo de biblioteca.
+  - `String.format` y `formatted` van a `pumpkin/library/Formats`, que cubre `%s`, `%d`, `%f`, `%.Nf`, `%%` y `%n`, con 0 diferencias frente al JDK en 3 millones de casos.
+  - `Collections.shuffle` sigue el algoritmo del JDK.
+  - Las llamadas a `AbstractList` y `AbstractCollection` se tratan como llamadas a sus interfaces.
+  - Los literales de clases del servidor responden a `isInstance` y `cast`.
+  - Un método del servidor que devuelve `Stream` da sus elementos en un array, y el módulo hace el `ListStream`.
+  - Los arrays de primitivos, `Stream`, `Optional` y `Collection` cruzan al host.
+  - Un método nombrado por una referencia (`WorldTargets::load`) se exporta como cuerpo de lambda.
+- **Subclases de `Random`.** Una llamada a `java.util.Random`, que el frontend ejecuta de forma nativa, sobre una clase del JAR que sobrescribe el método, como `RandomWrapper` de ForgeEndertech, pasa por un puente estático (`mixins::random_overrides`). El puente llama a la sobrescritura del receptor, de la clase más derivada a la más general, y si no hay ninguna, a la de `Random`. Sin él, LOD sacaba sus números del generador congruente lineal sembrado en el constructor en lugar del `RandomSource` de la decoración.
+- **`Collectors`.** `toList`, `toSet`, `toMap` y sus variantes no modificables, y `joining`, son `pumpkin/library/Gathered`. `Stream.collect(collector)` pasa a `ListStream.collect(Gathered)`.
+- **Host.**
+  - Un nivel responde por todas las interfaces de `ServerLevel`: alturas con los predicados de la generación, fluidos, `scheduleTick` de bloques y fluidos, `setBlockAndUpdate`, `removeBlock`, `dimensionType`, `getBlockEntity` (`null` para un bloque que no es `EntityBlock`), la semilla y el nivel del mar.
+  - La región de generación tiene el aleatorio de vanilla (`worldgen_region_random`), `canSurvive`, `scheduleTick`, la semilla y la dimensión de su nivel.
+  - `NormalNoise.createParity(...).create(random)` es el ruido de paridad de Pumpkin, el de su generación 26.3. `LegacyRandomSource`, `Vec3`, `BlockStateProperties` y `DoublePlantBlock.placeAt` siguen a vanilla.
+  - `instanceof` de las clases vanilla de bloques sale de `block_classes.tsv`, generado desde el registro de 26.3.
+  - Se sirven también `DoublePlantBlock.placeAt`, la aritmética de `BlockPos` y `Direction`, `Mth` y los `Direction.Plane`.
+
+**Generación de depósitos.** Se generan 1024 chunks forzados alrededor del origen con la semilla 20261119. Fabric registra 7 depósitos naturales, y Pumpkin genera los mismos 7, con el mismo nombre, posición, chunk y tamaño, sin ningún rechazo. Pumpkin añade un octavo en el chunk [19, -19], fuera del anillo que Fabric decoró. LOD tiene en las dos plataformas los índices 34 y 35 en el paso de menas subterráneas. Una traza de las llamadas a `RandomSource` en el chunk [8, 11] coincide con la de Fabric durante 9346 extracciones. Luego se separan donde `OreChain` baraja direcciones según `CommonMath.RANDOM`, un `new Random()` sin semilla: ahí la forma de la cadena tampoco se repite entre dos arranques de Fabric. `/lods spawn_deposit_at_chunk` genera un depósito con su indicador. `deposits.dat` se escribe al parar con el formato de Fabric, y al reiniciar `/lods list_all_generated` lista los depósitos de antes.
 
 Con los cuatro JAR reales, Pumpkin arranca sin ningún desvío de diagnóstico, y todos los manejadores corren sin fallos. `/lods list_active_deposits`, `/lods list_all_generated` y `/lods spawn_deposit_at_chunk` dan las mismas cuatro respuestas que en Fabric 26.3. Como en Fabric, los chunks del origen no generan depósitos. Una segunda prueba ejercita los ganchos de mundo:
   - carga un chunk con `forceload`;
@@ -825,7 +853,19 @@ Con los cuatro JAR reales, Pumpkin arranca sin ningún desvío de diagnóstico, 
 
 Sus siete respuestas son las de Fabric, en frío y en caliente. Lo único que cambia es cuántas veces la espera del arnés consulta si el chunk ya cargó.
 
-Faltan guardar en disco sus `SavedData` y comprobar con un cliente los ganchos de jugador. El área permanente del módulo no libera lo que deja cada colocación de rasgo.
+**Ganchos de jugador con un cliente.** `benchmarks/fet_client.py` arranca Fabric y Pumpkin con los cuatro JAR y un cliente Fabric 26.3 con una sonda (`tests/fixtures/fet-client-probe`). El cliente:
+- suelta el objeto de la mano;
+- come una manzana de oro hasta el final;
+- repara una espada en un yunque;
+- cepilla arena sospechosa.
+
+Mientras tanto, su inventario hace tick. En Pumpkin corren todos los manejadores sin fallos: `ServerPlayer.drop` 1 vez, `finishUsingItem` 1, `isValidRepairItem` 1, `BrushItem.onUseTick` 1 e `inventoryTick` unas 900. Comer y reparar dan lo mismo que en Fabric: queda una manzana, y la espada queda con daño 138 y coste 1. Al soltar, Pumpkin deja 4 panes en la mano y 1 objeto en el suelo, lo mismo que Fabric en una ejecución anterior. En la última, el servidor de Fabric ignoró el paquete. Cepillar no coincide, pero es del motor y no de los mods: Pumpkin cuenta una pasada por cada clic de uso en vez de por tick de uso, y sin mods falla igual.
+
+Hasta tener la cesión del módulo (ver arriba), el tick de Pumpkin se paraba hasta 65 s durante una colocación, y ninguna de las cuatro acciones llegaba. Ahora el tick solo se retrasa una vez, 2 s al principio de la generación. Una colocación aún tiene el cerrojo hasta 6 s seguidos, pero ninguna llamada espera más de 0,75 s. Al probar salieron también:
+- `ServerPlayer.level()` y `ItemStack` en `instanceof` sin servir;
+- la profundidad compartida entre hilos.
+
+En esa generación, el área permanente libera 93 172 llamadas. Las 107 colocaciones que generan un depósito o una geoda escapan al guardar su resultado en `WorldTargets`, y se quedan con toda la memoria de la generación: unos 405 MB en total, unos 3,8 MB por depósito. Con el área de 512 MB caben del orden de un centenar de depósitos generados antes de que las colocaciones empiecen a rechazarse por área llena. Hace falta un recolector que copie solo lo que sigue vivo.
 
 ## Rutinas de Math de HotSpot
 

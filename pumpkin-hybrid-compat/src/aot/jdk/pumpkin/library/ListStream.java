@@ -6,8 +6,7 @@
  * order and `findFirst` or `anyMatch` stop early; `sorted` and `distinct` gather what came
  * before them. A call it lacks reports unsupported.
  * shortcut: `toList()` gives a modifiable list, `concat` gathers both streams first and
- * `collect` is missing; model them when a
- * method depends on either.
+ * `collect` takes a supplier, an accumulator and a combiner, or one of `Gathered`'s collectors.
  * Compiled into `library/` by
  *   javac --release 25 -d <out> src/aot/jdk/pumpkin/library/ListStream.java src/aot/jdk/pumpkin/library/IntListStream.java
  */
@@ -19,10 +18,12 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 
 public final class ListStream {
@@ -245,6 +246,23 @@ public final class ListStream {
             array[i] = values.get(i);
         }
         return array;
+    }
+
+    /** `collect(collector)`, with one of the library's `Collectors` (`Gathered`). */
+    public Object collect(Gathered collector) {
+        return collector.gather(toArrayList());
+    }
+
+    /** `collect(supplier, accumulator, combiner)`: one container, given each element in order;
+     *  the stream is sequential, so the combiner never runs, as the JDK's sequential one. */
+    public Object collect(Supplier<Object> supplier, BiConsumer<Object, Object> accumulator,
+            BiConsumer<Object, Object> combiner) {
+        Object container = supplier.get();
+        ArrayList<Object> values = toArrayList();
+        for (int i = 0; i < values.size(); i++) {
+            accumulator.accept(container, values.get(i));
+        }
+        return container;
     }
 
     public void forEach(Consumer<Object> action) {

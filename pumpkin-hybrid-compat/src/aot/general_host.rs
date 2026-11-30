@@ -277,6 +277,16 @@ pub(super) fn wires(descriptor: &str, foreign: &BTreeSet<String>) -> Option<(Vec
             b'V' => Wire::Void,
             // An array of references is the server's, or one the module made that the server
             // only reads, as `Files.exists` gets its empty `LinkOption[]`.
+            // An array of primitives the module made, which the server reads or the module
+            // gets from it, as `LongArrayTag`'s `long[]`.
+            b'[' if rest
+                .as_bytes()
+                .get(1)
+                .is_some_and(|kind| b"ZBCSIJFD".contains(kind)) =>
+            {
+                *rest = &rest[2..];
+                return foreign.contains("java/lang/Object").then_some(Wire::Foreign);
+            }
             b'[' if rest.as_bytes().get(1) == Some(&b'L') => {
                 let (name, after) = rest[2..].split_once(';')?;
                 *rest = after;
@@ -463,11 +473,29 @@ pub(super) fn host_interfaces(
             }
         }
     }
-    // The server's iterables iterate on the server.
-    let iterates = slots.keys().any(|(_, _, descriptor)| {
-        descriptor.ends_with(")Ljava/lang/Iterable;")
-            || descriptor.ends_with(")Ljava/util/Iterator;")
-    });
+    // Against Minecraft, a server object may be a JDK list, as an NBT `ListTag`: its calls
+    // through `List` and `Collection` go to the server, which answers them or refuses.
+    if against_minecraft(&plain.host_classes) {
+        let types = plain.wire_types();
+        for member in &members {
+            let key = super::member_key(member);
+            if !matches!(key.0.as_str(), "java/util/List" | "java/util/Collection")
+                || slots.contains_key(&key)
+            {
+                continue;
+            }
+            if wires(&key.2, &types).is_some_and(|(arguments, _)| arguments.len() <= MAX_ARGUMENTS) {
+                let slot = slots.len();
+                slots.insert(key, slot);
+            }
+        }
+    }
+    // The server's iterables iterate on the server; against Minecraft, also its lists.
+    let iterates = against_minecraft(&plain.host_classes)
+        || slots.keys().any(|(_, _, descriptor)| {
+            descriptor.ends_with(")Ljava/lang/Iterable;")
+                || descriptor.ends_with(")Ljava/util/Iterator;")
+        });
     if iterates {
         for (class, name, descriptor) in HOST_ITERATION {
             let key = (class.to_owned(), name.to_owned(), descriptor.to_owned());
@@ -726,6 +754,7 @@ pub(super) fn hosted_classes(
     use cafebabe::FieldAccessFlags;
     // A server mixin is part of its target: its fields are the server's, kept on the object.
     let mut hosted = server_mixins.clone();
+    let own_interfaces = super::mixins::jar_interface_names(parsed);
     // A Fabric entrypoint's object is the loader's, which calls `onInitialize` on it.
     hosted.extend(
         parsed
@@ -748,6 +777,9 @@ pub(super) fn hosted_classes(
                         .fields
                         .iter()
                         .all(|field| field.access_flags.contains(FieldAccessFlags::STATIC))
+                    // One that implements an interface of the JAR is the module's
+                    // (`mixins::entry_runners`).
+                    && !class.interfaces.iter().any(|interface| own_interfaces.contains(&**interface))
             })
             .map(|class| class.this_class.to_string()),
     );
@@ -859,6 +891,17 @@ fn named_classes(parsed: &[ClassFile<'_>]) -> BTreeSet<String> {
         for parent in class.super_class.iter().chain(&class.interfaces) {
             descriptor(&format!("L{parent};"));
         }
+        // The owners of method references, as `LongArrayTag::new`.
+        for attribute in &class.attributes {
+            if let cafebabe::attributes::AttributeData::BootstrapMethods(entries) = &attribute.data {
+                for argument in entries.iter().flat_map(|entry| &entry.arguments) {
+                    if let cafebabe::constant_pool::BootstrapArgument::MethodHandle(handle) = argument {
+                        descriptor(&format!("L{};", handle.class_name));
+                        descriptor(&handle.member_ref.descriptor);
+                    }
+                }
+            }
+        }
         for field in &class.fields {
             descriptor(&field.descriptor.to_string());
         }
@@ -882,6 +925,12 @@ fn named_classes(parsed: &[ClassFile<'_>]) -> BTreeSet<String> {
                     | Opcode::Putstatic(member) => {
                         descriptor(&format!("L{};", member.class_name));
                         descriptor(&member.name_and_type.descriptor);
+                    }
+                    Opcode::Ldc(cafebabe::constant_pool::Loadable::ClassInfo(class))
+                    | Opcode::LdcW(cafebabe::constant_pool::Loadable::ClassInfo(class))
+                        if !class.starts_with('[') =>
+                    {
+                        descriptor(&format!("L{class};"));
                     }
                     Opcode::New(class)
                     | Opcode::Checkcast(ObjectArrayType::BinaryName(class))

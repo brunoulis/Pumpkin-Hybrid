@@ -870,15 +870,19 @@ pub const ENTRY_RUNNER: &str = "pumpkin$initialize";
 /// instance fields) an `ENTRY_RUNNER`, so the module makes the object and the host calls it.
 pub(super) fn entry_runners(parsed: &mut [ClassFile<'_>], entrypoints: &BTreeSet<String>) {
     use cafebabe::FieldAccessFlags;
+    let own_interfaces = jar_interface_names(parsed);
     for class in parsed
         .iter_mut()
         .filter(|class| entrypoints.contains(&*class.this_class))
     {
+        // One that implements an interface of the JAR, as XP Tome's `Platform`, is the module's:
+        // its calls through that interface, defaults included, run in the module.
         let server_owned = class.super_class.as_deref() == Some("java/lang/Object")
             && class
                 .fields
                 .iter()
-                .all(|field| field.access_flags.contains(FieldAccessFlags::STATIC));
+                .all(|field| field.access_flags.contains(FieldAccessFlags::STATIC))
+            && !class.interfaces.iter().any(|interface| own_interfaces.contains(&**interface));
         let constructor = class
             .methods
             .iter()
@@ -906,6 +910,16 @@ pub(super) fn entry_runners(parsed: &mut [ClassFile<'_>], entrypoints: &BTreeSet
             attributes: vec![code_attribute(ops, 0)],
         });
     }
+}
+
+/// The interfaces the JARs define, not the library's.
+pub(super) fn jar_interface_names(parsed: &[ClassFile<'_>]) -> BTreeSet<String> {
+    parsed
+        .iter()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+        .filter(|class| class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
+        .map(|class| class.this_class.to_string())
+        .collect()
 }
 
 /// The static bridge the server calls to place a code mod's feature object: `Feature.place`
@@ -1072,6 +1086,22 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
 /// is not needed: an interface has none in the module. Whether any class made an event.
 pub(super) fn array_events(parsed: &mut [ClassFile<'_>]) -> bool {
     const EVENT: &str = "pumpkin/library/ArrayEvent";
+    // Without an event of the mods' own, their `register` and `invoker` calls stay the server's.
+    let makes = parsed.iter().any(|class| {
+        class.methods.iter().any(|method| {
+            super::unique_code_body(method)
+                .ok()
+                .and_then(|body| body.bytecode.as_ref())
+                .is_some_and(|code| {
+                    code.opcodes.iter().any(|(_, opcode)| matches!(opcode, Opcode::Invokestatic(call)
+                        if call.class_name == "net/fabricmc/fabric/api/event/EventFactory"
+                            && call.name_and_type.name == "createArrayBacked"))
+                })
+        })
+    });
+    if !makes {
+        return false;
+    }
     let mut made = false;
     for class in parsed
         .iter_mut()
@@ -1172,15 +1202,17 @@ pub(super) fn config_enums(parsed: &mut [ClassFile<'_>]) -> bool {
 /// `isInstance` gets a body here: `if (type == C.class) return value instanceof C;` for each
 /// class of the JARs that a class literal names, then the unsupported `unknown`. Whether any
 /// class called them (the caller adds `Classes` first when so; see `uses_class_casts`).
-pub(super) fn class_casts(parsed: &mut [ClassFile<'_>]) {
+pub(super) fn class_casts(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>) {
     const CLASSES: &str = "pumpkin/library/Classes";
-    // An interface has no `Class` object in the module: a cast to one stays unsupported.
-    let defined: BTreeSet<String> = parsed
+    // An interface has no `Class` object in the module: a cast to one stays unsupported. A
+    // server class's literal is the module's too, and its test the server's `instanceof`.
+    let mut defined: BTreeSet<String> = parsed
         .iter()
         .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
         .filter(|class| !class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
         .map(|class| class.this_class.to_string())
         .collect();
+    defined.extend(host.iter().cloned());
     let mut literals: BTreeSet<String> = BTreeSet::new();
     for class in parsed
         .iter_mut()
@@ -1683,6 +1715,226 @@ pub(super) fn saved_data(parsed: &mut [ClassFile<'_>]) -> bool {
     true
 }
 
+/// Calls of `java.util.Random`'s methods, which the frontend runs natively, on a receiver that
+/// may be a JAR class overriding them, as Forge Endertech's `RandomWrapper`, which draws from a
+/// `RandomSource`. Each such call goes through a static bridge in the first overriding class:
+/// it calls the override of the receiver's class, most derived first, else `Random`'s own.
+pub(super) fn random_overrides(parsed: &mut [ClassFile<'_>]) {
+    const RANDOM: &str = "java/util/Random";
+    const METHODS: [(&str, &str); 8] = [
+        ("nextInt", "()I"),
+        ("nextInt", "(I)I"),
+        ("nextInt", "(II)I"),
+        ("nextLong", "()J"),
+        ("nextDouble", "()D"),
+        ("nextFloat", "()F"),
+        ("nextBoolean", "()Z"),
+        ("nextGaussian", "()D"),
+    ];
+    let parents: HashMap<String, String> = parsed
+        .iter()
+        .filter_map(|class| Some((class.this_class.to_string(), class.super_class.as_deref()?.to_owned())))
+        .collect();
+    let depth = |name: &str| -> Option<usize> {
+        let mut at = name.to_owned();
+        for depth in 0..64 {
+            if at == RANDOM {
+                return Some(depth);
+            }
+            at = parents.get(&at)?.clone();
+        }
+        None
+    };
+    // Each overridden method: the classes overriding it, most derived first.
+    let mut overrides: Vec<((&str, &str), Vec<String>)> = Vec::new();
+    for method in METHODS {
+        let mut classes: Vec<(usize, String)> = parsed
+            .iter()
+            .filter(|class| {
+                class.methods.iter().any(|m| {
+                    m.name == method.0
+                        && m.descriptor.to_string() == method.1
+                        && !m.access_flags.intersects(MethodAccessFlags::STATIC | MethodAccessFlags::ABSTRACT)
+                })
+            })
+            .filter_map(|class| Some((depth(&class.this_class)?, class.this_class.to_string())))
+            .filter(|(depth, _)| *depth > 0)
+            .collect();
+        if !classes.is_empty() {
+            classes.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            overrides.push((method, classes.into_iter().map(|(_, name)| name).collect()));
+        }
+    }
+    let Some(home) = overrides.first().map(|(_, classes)| classes[classes.len() - 1].clone()) else {
+        return;
+    };
+    let bridge_name = |method: (&str, &str)| format!("pumpkin$random${}${}", method.0, overrides_index(method));
+    fn overrides_index(method: (&str, &str)) -> usize {
+        match method.1 {
+            "()I" => 0,
+            "(I)I" => 1,
+            "(II)I" => 2,
+            _ => 3,
+        }
+    }
+    for class in parsed.iter_mut() {
+        let own = *class.this_class == *home;
+        for method in &mut class.methods {
+            // The bridges' own fallback calls stay `Random`'s.
+            if own && method.name.starts_with("pumpkin$random$") {
+                continue;
+            }
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let Opcode::Invokevirtual(call) = &*opcode else {
+                        continue;
+                    };
+                    if call.class_name != RANDOM {
+                        continue;
+                    }
+                    let key = (call.name_and_type.name.as_ref(), call.name_and_type.descriptor.as_ref());
+                    let Some((method, _)) = overrides.iter().find(|(method, _)| *method == key) else {
+                        continue;
+                    };
+                    let (parameters, result) = method.1.strip_prefix('(').and_then(|d| d.split_once(')')).unwrap_or_default();
+                    *opcode = Opcode::Invokestatic(member_ref(
+                        &home,
+                        &bridge_name(*method),
+                        &format!("(L{RANDOM};{parameters}){result}"),
+                    ));
+                }
+            }
+        }
+    }
+    let Some(target) = parsed.iter_mut().find(|class| *class.this_class == *home) else {
+        return;
+    };
+    for (method, classes) in &overrides {
+        let (parameters, result) = method.1.strip_prefix('(').and_then(|d| d.split_once(')')).unwrap_or_default();
+        let descriptor = format!("(L{RANDOM};{parameters}){result}");
+        let Some(signature) = method_descriptor(&descriptor) else {
+            continue;
+        };
+        let arguments: Vec<Opcode<'static>> = (1..=parameters.len() as u16).map(Opcode::Iload).collect();
+        let returned = match result {
+            "J" => Opcode::Lreturn,
+            "D" => Opcode::Dreturn,
+            "F" => Opcode::Freturn,
+            _ => Opcode::Ireturn,
+        };
+        let mut ops: Vec<Opcode<'static>> = Vec::new();
+        for class in classes {
+            // Past the test: the receiver, its cast, the arguments, the call and the return.
+            ops.push(Opcode::Aload(0));
+            ops.push(Opcode::Instanceof(ObjectArrayType::BinaryName(Cow::Owned(class.clone()))));
+            ops.push(Opcode::Ifeq(((5 + arguments.len()) * STEP) as i32));
+            ops.push(Opcode::Aload(0));
+            ops.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(class.clone()))));
+            ops.extend(arguments.iter().cloned());
+            ops.push(Opcode::Invokevirtual(member_ref(class, method.0, method.1)));
+            ops.push(returned.clone());
+        }
+        ops.push(Opcode::Aload(0));
+        ops.extend(arguments.iter().cloned());
+        ops.push(Opcode::Invokevirtual(member_ref(RANDOM, method.0, method.1)));
+        ops.push(returned);
+        target.methods.push(MethodInfo {
+            access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC | MethodAccessFlags::SYNTHETIC,
+            name: Cow::Owned(bridge_name(*method)),
+            descriptor: signature,
+            attributes: vec![code_attribute(ops, 1 + parameters.len() as u16)],
+        });
+    }
+}
+
+/// `String.format(format, args)` and `format.formatted(args)` in a mod's classes become the
+/// library's `Formats.format`. Whether any class called them.
+pub(super) fn string_formats(parsed: &mut [ClassFile<'_>]) -> bool {
+    const DESCRIPTOR: &str = "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;";
+    let mut any = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let formats = match &*opcode {
+                        Opcode::Invokestatic(call) => {
+                            call.class_name == "java/lang/String"
+                                && call.name_and_type.name == "format"
+                                && call.name_and_type.descriptor == DESCRIPTOR
+                        }
+                        Opcode::Invokevirtual(call) => {
+                            call.class_name == "java/lang/String"
+                                && call.name_and_type.name == "formatted"
+                                && call.name_and_type.descriptor == "([Ljava/lang/Object;)Ljava/lang/String;"
+                        }
+                        _ => false,
+                    };
+                    if formats {
+                        *opcode = Opcode::Invokestatic(member_ref("pumpkin/library/Formats", "format", DESCRIPTOR));
+                        any = true;
+                    }
+                }
+            }
+        }
+    }
+    any
+}
+
+/// A mod's classes that extend `LinkedHashSet`, which the frontend models natively, extend the
+/// library's `LinkedHashSetBase` instead, and their `super` calls go to it: the constructor
+/// call that no `new LinkedHashSet` made, and every other `invokespecial` of the class's
+/// methods on `LinkedHashSet`. Whether any class did.
+pub(super) fn collection_bases(parsed: &mut [ClassFile<'_>]) -> bool {
+    const SET: &str = "java/util/LinkedHashSet";
+    const BASE: &str = "pumpkin/library/LinkedHashSetBase";
+    let mut any = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+        .filter(|class| class.super_class.as_deref() == Some(SET))
+    {
+        any = true;
+        class.super_class = cafebabe::descriptors::ClassName::try_from(Cow::Borrowed(BASE)).ok();
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                // `new LinkedHashSet` not yet given its constructor call.
+                let mut made = 0_usize;
+                for (_, opcode) in &mut bytecode.opcodes {
+                    match &*opcode {
+                        Opcode::New(name) if *name == SET => made += 1,
+                        Opcode::Invokespecial(call)
+                            if call.class_name == SET && call.name_and_type.name == "<init>" && made > 0 =>
+                        {
+                            made -= 1;
+                        }
+                        Opcode::Invokespecial(call) if call.class_name == SET => {
+                            *opcode = Opcode::Invokespecial(member_ref(
+                                BASE,
+                                &call.name_and_type.name.clone(),
+                                &call.name_and_type.descriptor.clone(),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    any
+}
+
 /// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`, and its
 /// `newKeySet()` a `HashSet`: within one
 /// call nothing collects weak values and no other thread touches the map.
@@ -1783,6 +2035,8 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
     // Guava's `Supplier` only extends the JDK's: its lambdas, casts and calls become the JDK's.
     const GUAVA_SUPPLIER: &str = "com/google/common/base/Supplier";
     const SUPPLIER: &str = "Ljava/util/function/Supplier;";
+    const ABSTRACT: [&str; 2] = ["java/util/AbstractList", "java/util/AbstractCollection"];
+    const GATHERED: &str = "pumpkin/library/Gathered";
     let lists = |owner: &str| matches!(owner, "java/util/List" | "java/util/ArrayList");
     // The JARs' collections that extend the modelled `AbstractCollection` and keep `Collection`'s
     // own `stream()`: theirs is the collection's stream too.
@@ -1829,7 +2083,9 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
             &*call.name_and_type.name,
             &*call.name_and_type.descriptor,
         ) {
-            (true, _, "addAll", "(Ljava/util/Collection;)Z") if COLLECTIONS.contains(&owner) => (
+            (true, _, "addAll", "(Ljava/util/Collection;)Z")
+                if COLLECTIONS.contains(&owner) || ABSTRACT.contains(&owner) =>
+            (
                 LISTS,
                 "addAll",
                 "(Ljava/util/Collection;Ljava/util/Collection;)Z".to_owned(),
@@ -1896,6 +2152,66 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 "of",
                 format!("({SUPPLIER}){SUPPLIER}"),
             ),
+            // `AbstractList`'s and `AbstractCollection`'s methods are `List`'s and
+            // `Collection`'s, which the module's lists and the server's (an NBT `ListTag`)
+            // answer, as `collect(ListTag::new, AbstractList::add, ...)` calls them.
+            (true, "java/util/AbstractList" | "java/util/AbstractCollection", name, descriptor)
+                if matches!(opcode, Opcode::Invokevirtual(_)) =>
+            {
+                let interface = if owner == "java/util/AbstractList" {
+                    "java/util/List"
+                } else {
+                    "java/util/Collection"
+                };
+                let (parameters, _) = descriptor.strip_prefix('(')?.split_once(')')?;
+                let mut words: u8 = 1;
+                let mut rest = parameters;
+                while let Some(first) = rest.chars().next() {
+                    let (one, after) = match first {
+                        'J' | 'D' => (2, &rest[1..]),
+                        'L' => (1, rest.split_once(';')?.1),
+                        '[' => {
+                            let element = rest.trim_start_matches('[');
+                            let after = if element.starts_with('L') {
+                                element.split_once(';')?.1
+                            } else {
+                                &element[1..]
+                            };
+                            (1, after)
+                        }
+                        _ => (1, &rest[1..]),
+                    };
+                    words += one;
+                    rest = after;
+                }
+                return Some(Opcode::Invokeinterface(member_ref(interface, name, descriptor), words));
+            }
+            // `Collectors` and `collect` with one: the library's `Gathered`.
+            (
+                false,
+                "java/util/stream/Collectors",
+                "toList" | "toSet" | "toUnmodifiableList" | "toUnmodifiableSet" | "toMap" | "toUnmodifiableMap" | "joining",
+                descriptor,
+            ) if matches!(
+                descriptor,
+                "()Ljava/util/stream/Collector;"
+                    | "(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;"
+                    | "(Ljava/util/function/Function;Ljava/util/function/Function;)Ljava/util/stream/Collector;"
+            ) =>
+            {
+                return Some(Opcode::Invokestatic(member_ref(
+                    GATHERED,
+                    &call.name_and_type.name,
+                    &descriptor.replace(")Ljava/util/stream/Collector;", &format!(")L{GATHERED};")),
+                )));
+            }
+            (true, STREAM | "java/util/stream/Stream", "collect", "(Ljava/util/stream/Collector;)Ljava/lang/Object;") => {
+                return Some(Opcode::Invokevirtual(member_ref(
+                    STREAM,
+                    "collect",
+                    &format!("(L{GATHERED};)Ljava/lang/Object;"),
+                )));
+            }
             (true, GUAVA_SUPPLIER, "get", "()Ljava/lang/Object;") => {
                 return Some(Opcode::Invokeinterface(
                     member_ref("java/util/function/Supplier", "get", "()Ljava/lang/Object;"),
@@ -1952,6 +2268,12 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
             }
             (false, "java/util/Collections", "swap", "(Ljava/util/List;II)V") => {
                 (LISTS, "swap", "(Ljava/util/List;II)V".to_owned())
+            }
+            (false, "java/util/Collections", "shuffle", "(Ljava/util/List;)V") => {
+                (LISTS, "shuffle", "(Ljava/util/List;)V".to_owned())
+            }
+            (false, "java/util/Collections", "shuffle", "(Ljava/util/List;Ljava/util/Random;)V") => {
+                (LISTS, "shuffle", "(Ljava/util/List;Ljava/util/Random;)V".to_owned())
             }
             (
                 false,
@@ -2298,9 +2620,12 @@ pub(super) fn host_method_bridges(parsed: &mut [ClassFile<'_>], host: &BTreeSet<
 
 /// Calls of server methods that return an `Optional`, as `Registry.get(key)`: the server
 /// returns the value or null, which a static bridge in the calling class wraps in the
-/// library's `Optional`, whose methods the frontend compiles.
+/// library's `Optional`, whose methods the frontend compiles. Likewise a `Stream`, as
+/// `Direction.Plane.stream()`: the server returns its elements as an array, which the bridge
+/// makes the library's `ListStream`.
 pub(super) fn optional_host_results(parsed: &mut [ClassFile<'_>], host: &BTreeSet<String>) {
     const OPTIONAL: &str = "Ljava/util/Optional;";
+    const STREAM: &str = "Ljava/util/stream/Stream;";
     for class in parsed.iter_mut() {
         let owner = class.this_class.to_string();
         let mut bridges: Vec<MethodInfo<'_>> = Vec::new();
@@ -2318,17 +2643,34 @@ pub(super) fn optional_host_results(parsed: &mut [ClassFile<'_>], host: &BTreeSe
                         _ => continue,
                     };
                     let descriptor = call.name_and_type.descriptor.to_string();
-                    let Some(parameters) = descriptor
-                        .strip_prefix('(')
-                        .and_then(|rest| rest.strip_suffix(&format!("){OPTIONAL}")))
-                    else {
+                    let Some((parameters, result)) = [OPTIONAL, STREAM].into_iter().find_map(|result| {
+                        descriptor
+                            .strip_prefix('(')
+                            .and_then(|rest| rest.strip_suffix(&format!("){result}")))
+                            .map(|parameters| (parameters.to_owned(), result))
+                    }) else {
                         continue;
+                    };
+                    let (raw, wrap) = if result == OPTIONAL {
+                        (
+                            "Ljava/lang/Object;",
+                            member_ref("java/util/Optional", "ofNullable", &format!("(Ljava/lang/Object;){OPTIONAL}")),
+                        )
+                    } else {
+                        (
+                            "[Ljava/lang/Object;",
+                            member_ref(
+                                "pumpkin/library/ListStream",
+                                "of",
+                                "([Ljava/lang/Object;)Lpumpkin/library/ListStream;",
+                            ),
+                        )
                     };
                     if !host.contains(&*call.class_name) {
                         continue;
                     }
                     let bridge = if receiver {
-                        format!("(L{};{parameters}){OPTIONAL}", call.class_name)
+                        format!("(L{};{parameters}){result}", call.class_name)
                     } else {
                         descriptor.clone()
                     };
@@ -2338,7 +2680,7 @@ pub(super) fn optional_host_results(parsed: &mut [ClassFile<'_>], host: &BTreeSe
                     let nullable = member_ref(
                         &call.class_name,
                         &call.name_and_type.name,
-                        &format!("({parameters})Ljava/lang/Object;"),
+                        &format!("({parameters}){raw}"),
                     );
                     let mut ops = Vec::new();
                     let mut slot = 0_u16;
@@ -2357,11 +2699,7 @@ pub(super) fn optional_host_results(parsed: &mut [ClassFile<'_>], host: &BTreeSe
                         Opcode::Invokevirtual(_) => Opcode::Invokevirtual(nullable),
                         _ => Opcode::Invokestatic(nullable),
                     });
-                    ops.push(Opcode::Invokestatic(member_ref(
-                        "java/util/Optional",
-                        "ofNullable",
-                        &format!("(Ljava/lang/Object;){OPTIONAL}"),
-                    )));
+                    ops.push(Opcode::Invokestatic(wrap));
                     ops.push(Opcode::Areturn);
                     let name = format!("optional$host${}", bridges.len());
                     bridges.push(MethodInfo {

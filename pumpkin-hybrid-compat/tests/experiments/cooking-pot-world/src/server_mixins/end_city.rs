@@ -179,7 +179,7 @@ pub(super) fn serve(
             Object::GenerationContext(max_y) => Some(add(Object::HeightAccessor(max_y))),
             _ => None,
         },
-        ("LevelHeightAccessor", "getMaxY") => match this? {
+        ("LevelHeightAccessor", "getMaxY") if matches!(this, Some(Object::HeightAccessor(_))) => match this? {
             Object::HeightAccessor(max_y) => Some(i64::from(max_y)),
             _ => None,
         },
@@ -306,8 +306,12 @@ pub(super) fn serve(
         ("StructurePlaceSettings", "instanceof") => {
             Some(matches!(this, Some(Object::PlaceSettings(_))).into())
         }
-        ("Pair", "getFirst" | "getSecond") => match this? {
-            Object::Pair(first, second) => Some(if name == "getFirst" { first } else { second }),
+        // Mojang's `Pair` and Commons Lang's: the first is the key and left, the second the
+        // value and right.
+        ("Pair", "getFirst" | "getSecond" | "getKey" | "getValue" | "getLeft" | "getRight") => match this? {
+            Object::Pair(first, second) => {
+                Some(if matches!(name, "getFirst" | "getKey" | "getLeft") { first } else { second })
+            }
             _ => None,
         },
         ("RandomSource", _) => {
@@ -317,7 +321,7 @@ pub(super) fn serve(
             // SAFETY: as for `startHouseTower`, the layout's random while it runs.
             let random = unsafe { &mut *random };
             // Vanilla's `RandomSource`; an argument that throws there is left unserved.
-            match (name, arguments.len()) {
+            let answer = match (name, arguments.len()) {
                 ("nextInt", 0) => Some(i64::from(random.next_i32())),
                 ("nextInt", 1) => {
                     let bound = arguments[0] as i32;
@@ -338,7 +342,18 @@ pub(super) fn serve(
                 ("nextGaussian", _) => Some(random.next_gaussian().to_bits() as i64),
                 ("nextBoolean", _) => Some(i64::from(random.next_bool())),
                 _ => None,
+            };
+            if super::TRACE_RANDOM.with(std::cell::Cell::get) {
+                let shown = match (name, answer) {
+                    ("nextFloat", Some(bits)) => format!("{}", f32::from_bits(bits as u32)),
+                    ("nextDouble" | "nextGaussian", Some(bits)) => format!("{}", f64::from_bits(bits as u64)),
+                    (_, Some(value)) => format!("{value}"),
+                    _ => "refused".to_owned(),
+                };
+                let shown_arguments: Vec<String> = arguments.iter().map(|a| (*a as i32).to_string()).collect();
+                eprintln!("RTRACE {name} {} -> {shown}", shown_arguments.join(" "));
             }
+            answer
         }
         _ => return None,
     };

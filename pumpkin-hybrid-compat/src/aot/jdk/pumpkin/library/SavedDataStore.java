@@ -1,9 +1,9 @@
 /*
  * `SavedDataStorage.computeIfAbsent(type)` for a mod's classes: the level's data of the type,
- * which the server keeps by the type's id once its constructor made it. A call to
- * `computeIfAbsent` becomes `SavedDataStore.computeIfAbsent`.
- * shortcut: the data is made anew each start, never read from or written to the level's
- * `data/` folder; decode and encode it with the type's codec when a mod's data must persist.
+ * which the server keeps by the type's id: read from the level's `data/` folder with the type's
+ * codec, else made by its constructor, in the module's permanent arena as the level keeps it
+ * (also when a chunk hook asks first). The server writes it back with the codec as it stops.
+ * A call to `computeIfAbsent` becomes `SavedDataStore.computeIfAbsent`.
  * Compiled into `library/`, against stubs of the server's classes, by
  *   javac --release 25 -cp src/aot/jdk/stubs:<SavedData out> -d <out> src/aot/jdk/pumpkin/library/SavedDataStore.java
  */
@@ -22,8 +22,6 @@ public final class SavedDataStore {
         if (found != null) {
             return (SavedData) found;
         }
-        SavedData made = type.constructor().get();
-        storage.keep(key, made);
-        return made;
+        return (SavedData) storage.make(key, type.codec(), type.constructor());
     }
 }

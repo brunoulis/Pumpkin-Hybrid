@@ -215,6 +215,7 @@ pub(super) fn serve(
             )?;
             with(index, |t| t.slot = Some(slot))?;
             if let (Some(validator), Some(at)) = (built.validator, slot.mod_index()) {
+                pumpkin_hybrid_compat::aot::general_runtime::retain();
                 VALIDATORS
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

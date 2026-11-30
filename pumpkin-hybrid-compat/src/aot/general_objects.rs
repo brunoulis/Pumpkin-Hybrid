@@ -200,7 +200,8 @@ impl Emitter<'_> {
             .declare_func_in_func(snapshot, &mut context.func);
         let depth = self.module.declare_data(
             "pumpkin_aot_string_depth",
-            cranelift_module::Linkage::Local,
+            // The server keeps it aside with the call depth: see `general_runtime::yield_to_others`.
+            cranelift_module::Linkage::Export,
             true,
             false,
         )?;
