@@ -1442,7 +1442,7 @@ El mod de prueba `tests/fixtures/neoforge-bus-probe` se compila con `javac` cont
 
 `ctor:busprobe,setup,complete:high,complete:normal,starting:highest:true,starting:inst,starting:lowest,started`
 
-Es el orden que da la especificación del bus de NeoForge; todavía no se ha comparado con un servidor NeoForge real.
+El mismo JAR en un servidor NeoForge 26.3.0.113 real (FancyModLoader 12.0.12), con `/busprobe` desde la consola, responde exactamente esa cadena.
 
 Al probarlo apareció un fallo de Pumpkin: al completar un `pumpkin.toml` incompleto, lo reescribía desde su estructura y borraba las tablas que no conoce, `[mods]` incluida, así que el segundo arranque perdía el cargador. Ahora `pumpkin-config` añade al final las tablas desconocidas de primer nivel.
 
