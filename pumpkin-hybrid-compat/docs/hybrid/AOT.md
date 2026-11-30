@@ -1375,6 +1375,24 @@ La preparación del cliente del perfil completo copió cuatro JAR con `PATH` vac
 Una instancia con solo Farmer’s Delight partió de un guardado de prueba con una olla preparada. El cliente Fabric rompió la olla en supervivencia, recibió siete puntos de experiencia y recolocó la olla con el estofado y el cuenco. El host recuperó esos datos con un solo ELF en caché y `PATH` vacío. Con solo Tech Reborn, el cliente Fabric entró al mundo, Pumpkin colocó un generador y lo recuperó al reiniciar con tres ELF reutilizados. Los dos perfiles se ejecutaron sin JVM en el servidor.
 
 
+### Cargador de la instancia
+
+Cada instancia declara su cargador en su `pumpkin.toml`. Pumpkin ignora la tabla, y la lee el instalador de compatibilidad:
+
+```toml
+[mods]
+loader = "neoforge" # "fabric", "forge" o "neoforge"; sin la clave, "fabric"
+```
+
+Antes de leer ningún mod, el instalador mira los metadatos de cada JAR de `mods/`:
+- `fabric.mod.json` es de Fabric;
+- `META-INF/neoforge.mods.toml` es de NeoForge;
+- `META-INF/mods.toml` es de Forge.
+
+Un JAR que trae metadatos de algún cargador debe traer los del declarado. Si no, se rechaza con un mensaje que nombra el JAR, el cargador detectado y el declarado, por ejemplo: `mods/neo.jar: es un JAR de NeoForge, pero la instancia declara Fabric en pumpkin.toml ([mods] loader)`. Los JAR multicargador pasan si incluyen el declarado; en el corpus local hay 16, como Collective, First Join Message o Formations. Un JAR sin metadatos de cargador, como una biblioteca, no se juzga aquí.
+
+`prepare-content-aot --neoforge` y `--forge` declaran su cargador en una instancia que no declara ninguno. En una que declara otro, o que tiene JAR de otro cargador, se detienen antes de escribir nada. Un valor desconocido, o una tabla `[mods]` sin `loader` cuando hay que declararlo, da un error que dice qué escribir.
+
 ### Clumps NeoForge con plugins Bukkit
 
 El instalador verifica los JAR originales del [perfil NeoForge 26.3](../../neoforge-artifacts.lock). El traductor lee `META-INF/neoforge.mods.toml`, comprueba JavaFML y las dependencias del perfil y resuelve desde el TOML la configuración de Mixins. La configuración, los dos destinos de orbes y los proveedores de la variante NeoForge se validan antes de publicar el ELF. El compilador de fusión, reducción y Mending es compartido con Fabric. El host ejecuta el perfil limitado a Clumps con los dos plugins Bukkit admitidos.

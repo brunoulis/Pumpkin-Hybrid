@@ -881,7 +881,10 @@ impl GeneralModule {
                         if escaped {
                             RECLAIM_STATS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             RECLAIM_STATS[2].fetch_add((next - mark) as u64, std::sync::atomic::Ordering::Relaxed);
-                            built.into_iter().for_each(|built| drop(Box::leak(built)));
+                            // What escaped may point into them: they stay for the module's life.
+                            for built in built {
+                                let _: &mut [u64] = Box::leak(built);
+                            }
                         } else {
                             RECLAIM_STATS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             std::ptr::write_bytes(mark as *mut u8, 0, (next - mark) as usize);

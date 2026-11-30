@@ -68,6 +68,139 @@ impl Loader {
             Self::Forge => "Forge 26.3 AOT",
         }
     }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Fabric => "Fabric",
+            Self::NeoForge => "NeoForge",
+            Self::Forge => "Forge",
+        }
+    }
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Fabric => "fabric",
+            Self::NeoForge => "neoforge",
+            Self::Forge => "forge",
+        }
+    }
+}
+
+/// Where an instance declares its loader: `[mods] loader` in its `pumpkin.toml`.
+const LOADER_SETTING: &str = "pumpkin.toml ([mods] loader)";
+
+/// The loader the instance declares, Fabric when it declares none.
+pub(super) fn declared_loader(instance: &Path) -> Result<Loader> {
+    let path = instance.join("pumpkin.toml");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Loader::Fabric),
+        Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+    };
+    let table: toml::Table =
+        toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let Some(mods) = table.get("mods") else {
+        return Ok(Loader::Fabric);
+    };
+    let loader = mods
+        .as_table()
+        .ok_or_else(|| format!("{}: [mods] debe ser una tabla", path.display()))?
+        .get("loader");
+    match loader.map(|value| value.as_str()) {
+        None => Ok(Loader::Fabric),
+        Some(Some("fabric")) => Ok(Loader::Fabric),
+        Some(Some("neoforge")) => Ok(Loader::NeoForge),
+        Some(Some("forge")) => Ok(Loader::Forge),
+        Some(_) => Err(format!(
+            "{}: [mods] loader debe ser \"fabric\", \"forge\" o \"neoforge\"",
+            path.display()
+        )
+        .into()),
+    }
+}
+
+/// Declares `loader` in the instance's `pumpkin.toml` when it declares none; an instance that
+/// declares another is refused.
+fn declare_loader(instance: &Path, loader: Loader) -> Result<()> {
+    let declared = declared_loader(instance)?;
+    let path = instance.join("pumpkin.toml");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+    };
+    let table: toml::Table = toml::from_str(&text).unwrap_or_default();
+    let mods = table.get("mods").and_then(toml::Value::as_table);
+    if mods.is_some_and(|mods| mods.contains_key("loader")) {
+        if declared != loader {
+            return Err(format!(
+                "{}: la instancia declara {} en {LOADER_SETTING}",
+                loader.profile(),
+                declared.name()
+            )
+            .into());
+        }
+        return Ok(());
+    }
+    if mods.is_some() {
+        return Err(format!(
+            "{}: añade loader = \"{}\" a la tabla [mods] de {}",
+            loader.profile(),
+            loader.key(),
+            path.display()
+        )
+        .into());
+    }
+    check_jars(instance, loader)?;
+    fs::create_dir_all(instance)?;
+    let separator = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    fs::write(
+        &path,
+        format!("{text}{separator}\n[mods]\nloader = \"{}\"\n", loader.key()),
+    )?;
+    Ok(())
+}
+
+/// The loaders whose metadata a JAR carries: a multi-loader JAR carries several.
+fn jar_loaders(path: &Path) -> Result<Vec<Loader>> {
+    let archive = ZipArchive::new(JarReader::open(path)?)?;
+    let has = |name: &str| archive.index_for_name(name).is_some();
+    Ok([
+        (has("fabric.mod.json"), Loader::Fabric),
+        (has("META-INF/neoforge.mods.toml"), Loader::NeoForge),
+        (has("META-INF/mods.toml"), Loader::Forge),
+    ]
+    .into_iter()
+    .filter_map(|(present, loader)| present.then_some(loader))
+    .collect())
+}
+
+/// Every JAR in `mods/` that belongs to a loader must belong to the declared one.
+fn check_loaders(instance: &Path) -> Result<Loader> {
+    let declared = declared_loader(instance)?;
+    check_jars(instance, declared)?;
+    Ok(declared)
+}
+
+fn check_jars(instance: &Path, declared: Loader) -> Result<()> {
+    for path in jars(instance, "mods")? {
+        let loaders = jar_loaders(&instance.join(&path))
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if !loaders.is_empty() && !loaders.contains(&declared) {
+            let found = loaders
+                .iter()
+                .map(|loader| loader.name())
+                .collect::<Vec<_>>()
+                .join(" y ");
+            return Err(format!(
+                "{}: es un JAR de {found}, pero la instancia declara {} en {LOADER_SETTING}",
+                path.display(),
+                declared.name()
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 pub(super) struct ContentPlan {
@@ -287,6 +420,7 @@ impl ContentProfile {
         artifact: &Artifact<'_>,
     ) -> Result<()> {
         let loader = Loader::from_role(artifact.role);
+        declare_loader(instance, loader)?;
         let InstalledMods {
             known: found,
             terrain,
@@ -494,6 +628,7 @@ impl ContentProfile {
     }
 
     fn installed_mods(&self, instance: &Path) -> Result<InstalledMods> {
+        check_loaders(instance)?;
         pumpkin_hybrid_compat::worldgen::jigsaw_resources::configure_pools(&instance.join("mods"));
         let mut found = BTreeMap::new();
         let mut terrain = Vec::new();
@@ -1113,6 +1248,63 @@ fn describe_mod(path: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// A JAR with only the metadata files `names`.
+    fn metadata_jar(path: &Path, names: &[&str]) {
+        let mut jar = zip::ZipWriter::new(File::create(path).unwrap());
+        for name in names {
+            jar.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            jar.write_all(b"{}").unwrap();
+        }
+        jar.finish().unwrap();
+    }
+
+    #[test]
+    fn the_instance_declares_its_loader_and_refuses_other_loaders_jars() {
+        let scratch = tempfile::tempdir().unwrap();
+        let instance = scratch.path();
+        fs::create_dir_all(instance.join("mods")).unwrap();
+        // No pumpkin.toml, or one without [mods] loader: Fabric.
+        assert_eq!(declared_loader(instance).unwrap(), Loader::Fabric);
+        fs::write(instance.join("pumpkin.toml"), "seed = \"1\"\n").unwrap();
+        assert_eq!(declared_loader(instance).unwrap(), Loader::Fabric);
+
+        metadata_jar(&instance.join("mods/fabric.jar"), &["fabric.mod.json"]);
+        metadata_jar(&instance.join("mods/library.jar"), &["a/B.class"]);
+        metadata_jar(
+            &instance.join("mods/both.jar"),
+            &["fabric.mod.json", "META-INF/neoforge.mods.toml"],
+        );
+        assert_eq!(check_loaders(instance).unwrap(), Loader::Fabric);
+
+        metadata_jar(&instance.join("mods/neo.jar"), &["META-INF/neoforge.mods.toml"]);
+        let error = check_loaders(instance).unwrap_err().to_string();
+        assert!(
+            error.contains("mods/neo.jar") && error.contains("JAR de NeoForge") && error.contains("declara Fabric"),
+            "{error}"
+        );
+
+        // Declaring NeoForge: the Fabric-only JAR is the one refused now, and nothing is written.
+        let before = fs::read_to_string(instance.join("pumpkin.toml")).unwrap();
+        let error = declare_loader(instance, Loader::NeoForge).unwrap_err().to_string();
+        assert!(error.contains("mods/fabric.jar") && error.contains("declara NeoForge"), "{error}");
+        assert_eq!(fs::read_to_string(instance.join("pumpkin.toml")).unwrap(), before);
+
+        fs::remove_file(instance.join("mods/fabric.jar")).unwrap();
+        declare_loader(instance, Loader::NeoForge).unwrap();
+        let text = fs::read_to_string(instance.join("pumpkin.toml")).unwrap();
+        assert!(text.starts_with("seed = \"1\"\n") && text.contains("[mods]\nloader = \"neoforge\""), "{text}");
+        assert_eq!(check_loaders(instance).unwrap(), Loader::NeoForge);
+        // Declaring it again is fine; another loader is refused.
+        declare_loader(instance, Loader::NeoForge).unwrap();
+        assert!(declare_loader(instance, Loader::Forge).unwrap_err().to_string().contains("declara NeoForge"));
+
+        fs::write(instance.join("pumpkin.toml"), "[mods]\nloader = \"quilt\"\n").unwrap();
+        assert!(declared_loader(instance).unwrap_err().to_string().contains("\"fabric\", \"forge\" o \"neoforge\""));
+        fs::write(instance.join("pumpkin.toml"), "[mods]\n").unwrap();
+        assert!(declare_loader(instance, Loader::Forge).unwrap_err().to_string().contains("añade loader = \"forge\""));
+    }
 
     #[test]
     #[ignore = "set PUMPKIN_FABRIC_COMMAND_FIXTURES to the output of fabric_commands.py"]
@@ -2977,6 +3169,7 @@ mod tests {
         fs::create_dir_all(instance.join("mods")).unwrap();
         let renamed = Path::new("mods/renamed.jar");
         fs::copy(original, instance.join(renamed)).unwrap();
+        fs::write(instance.join("pumpkin.toml"), "[mods]\nloader = \"forge\"\n").unwrap();
         let profiles = ContentProfile::load().unwrap();
         let plan = profiles.resolve(&instance, None, false).unwrap();
         assert_eq!(plan.loader, Loader::Forge);
@@ -2994,7 +3187,10 @@ mod tests {
         for variable in ["PUMPKIN_AOT_CLUMPS_JAR", "PUMPKIN_AOT_NEOFORGE_CLUMPS_JAR"] {
             fs::copy(std::env::var_os(variable).unwrap(), &mixed).unwrap();
             let error = profiles.resolve(&instance, None, false).err().unwrap();
-            assert!(error.to_string().contains("un solo cargador"), "{error}");
+            assert!(
+                error.to_string().contains("mods/other.jar") && error.to_string().contains("declara Forge"),
+                "{error}"
+            );
             assert!(profiles.install_forge(&instance, false).is_err());
         }
     }
@@ -3009,6 +3205,7 @@ mod tests {
         fs::create_dir_all(instance.join("mods")).unwrap();
         let renamed = Path::new("mods/experiencia.jar");
         fs::copy(source, instance.join(renamed)).unwrap();
+        fs::write(instance.join("pumpkin.toml"), "[mods]\nloader = \"neoforge\"\n").unwrap();
 
         let profile = ContentProfile::load().unwrap();
         let plan = profile.resolve(&instance, None, false).unwrap();
@@ -3026,7 +3223,7 @@ mod tests {
         fs::copy(fabric, instance.join("mods/fabric.jar")).unwrap();
         let error = profile.resolve(&instance, None, false).err().unwrap();
         assert!(
-            error.to_string().contains("JAR de Fabric y NeoForge"),
+            error.to_string().contains("mods/fabric.jar") && error.to_string().contains("declara NeoForge"),
             "{error}"
         );
         assert!(profile.install_neoforge(&instance, false).is_err());

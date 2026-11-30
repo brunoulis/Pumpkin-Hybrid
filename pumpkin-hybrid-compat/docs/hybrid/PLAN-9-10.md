@@ -114,6 +114,13 @@ La fila se cierra cuando se cumplen los cuatro criterios.
 | 10.4 | `DeferredRegister` y registros de contenido con la paleta y la sincronización de IDs existentes. | 9.6 |
 | 10.5 | Mods NeoForge 26.3 y Forge 26.3 del corpus, con referencia Java y cliente. | 10.3, 10.4, 9.8 |
 
+### Estado de la fila 10 (30-11-2026)
+
+| Fase | Estado |
+| --- | --- |
+| 10.1 | Hecha: la instancia declara `[mods] loader` en su `pumpkin.toml`, y el instalador rechaza cada JAR de otro cargador nombrando el JAR y los dos cargadores ([cargador de la instancia](AOT.md#cargador-de-la-instancia)). |
+| 10.2–10.5 | Pendientes. |
+
 ## Restricciones
 
 - Cada servidor, cliente, JVM de referencia y compilación se ejecuta de uno en uno, dentro de `systemd-run` con `MemoryMax` y sin swap.
