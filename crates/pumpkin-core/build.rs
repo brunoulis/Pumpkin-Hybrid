@@ -33,8 +33,20 @@ fn main() {
         _ => "unknown".to_string(),
     };
 
-    println!("cargo::rerun-if-changed=../../.git/HEAD");
-    println!("cargo::rerun-if-changed=../../.git/refs/heads/");
+    // Where git keeps them: in a worktree `.git` is a file, and a path that does not exist
+    // would rerun this script, and rebuild the crate, on every build.
+    let git_path = |path: &str| {
+        Command::new("git")
+            .args(["rev-parse", "--git-path", path])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let head = git_path("HEAD").unwrap_or_else(|| "../../.git/HEAD".to_string());
+    let heads = git_path("refs/heads").unwrap_or_else(|| "../../.git/refs/heads".to_string());
+    println!("cargo::rerun-if-changed={head}");
+    println!("cargo::rerun-if-changed={heads}/");
     println!("cargo::rustc-env=GIT_HASH={git_hash_short}");
     println!("cargo::rustc-env=GIT_HASH_FULL={git_hash_full}");
     println!("cargo::rustc-env=RUSTC_VERSION={rustc_version}");
