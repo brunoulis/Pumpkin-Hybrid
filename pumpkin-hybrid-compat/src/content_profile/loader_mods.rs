@@ -46,7 +46,10 @@ fn metadata_path(loader: Loader) -> &'static str {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Metadata {
+    /// Optional in NeoForge's (FallingTree leaves both out): `javafml`, any version.
+    #[serde(default = "javafml")]
     mod_loader: String,
+    #[serde(default)]
     loader_version: String,
     #[serde(default)]
     mods: Vec<ModEntry>,
@@ -60,6 +63,10 @@ struct ModEntry {
     mod_id: String,
     #[serde(default = "default_version")]
     version: String,
+}
+
+fn javafml() -> String {
+    "javafml".into()
 }
 
 fn default_version() -> String {
@@ -563,6 +570,10 @@ mod tests {
         let mods = resolve(instance, Loader::NeoForge, paths).unwrap();
         let order: Vec<_> = mods.iter().map(|module| (module.id.as_str(), module.version.as_str())).collect();
         assert_eq!(order, [("library", "2.5"), ("addon", "1.0"), ("aaa", "1")]);
+        // NeoForge's metadata may leave out the language and its version, as FallingTree's does.
+        jar(&instance.join("mods/bare.jar"), &[(meta, "license=\"LGPL-3.0\"\n[[mods]]\nmodId=\"bare\"\nversion=\"25\"\n")]);
+        let bare = resolve(instance, Loader::NeoForge, [Path::new("mods/bare.jar")]).unwrap();
+        assert_eq!((bare[0].id.as_str(), bare[0].version.as_str()), ("bare", "25"));
         // The same JARs declare nothing for Forge.
         assert!(resolve(instance, Loader::Forge, paths).unwrap().is_empty());
 
