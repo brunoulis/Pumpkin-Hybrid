@@ -810,7 +810,7 @@ Large Ore Deposits 26.3.0.0 (adlods) añade depósitos, geodas y vetas de minera
   - `isValidRepairItem` en el yunque (el gancho de `createResult` recibe además el inventario del jugador del menú, del que el host saca `AnvilMenu.player`);
   - el constructor de `ItemStack`, evaluado una vez por objeto al arrancar porque solo depende del objeto;
   - las actualizaciones de vecinos;
-  - el bloque del pincel;
+  - el bloque del pincel, en cada pasada. Para eso, el parche trae el cepillado de vanilla, que Pumpkin no tenía. `BrushItem.useOn` solo empieza el uso, y `onUseTick` da una pasada cada 10 ticks de uso sobre el bloque al que mira el jugador. `BrushableBlockEntity.brush` lleva la cuenta, la espera de 10 ticks, el estado `dusted`, el botín y el objeto que deja junto a la cara cepillada, y `checkReset` la va bajando en el tick del bloque. Pumpkin, también en upstream, contaba una pasada por clic de uso. Además, si el bloque no tenía botín, lo sacaba de una tabla de reserva, cosa que vanilla no hace;
   - la lectura y el guardado de los datos de estructura de un chunk, que van en sus datos propios;
   - `Util.shutdownExecutors` al parar.
 - **Frontend.** Un `instanceof` de una clase del JAR que ni el módulo ni el servidor pueden crear es falso, y su `checkcast` solo deja pasar `null`. Lo mismo vale para una interfaz del JAR que no implementa ninguna clase, lambda, clase alojada ni Mixin. El de una clase alojada, cuyos objetos son del servidor, lo responde el host. Un campo estático de un tipo sin modelar vale `null` mientras nadie intente escribirlo. Toda escritura en él se rechaza y marca el campo, y una lectura posterior también se rechaza. Así, `RandomSupport.generateUniqueSeed` no da `null` tras un `<clinit>` rechazado. La cobertura de Minecraft sigue en 679 de 754 métodos, sin diferencias.
@@ -859,7 +859,12 @@ Sus siete respuestas son las de Fabric, en frío y en caliente. Lo único que ca
 - repara una espada en un yunque;
 - cepilla arena sospechosa.
 
-Mientras tanto, su inventario hace tick. En Pumpkin corren todos los manejadores sin fallos: `ServerPlayer.drop` 1 vez, `finishUsingItem` 1, `isValidRepairItem` 1, `BrushItem.onUseTick` 1 e `inventoryTick` unas 900. Comer y reparar dan lo mismo que en Fabric: queda una manzana, y la espada queda con daño 138 y coste 1. Al soltar, Pumpkin deja 4 panes en la mano y 1 objeto en el suelo, lo mismo que Fabric en una ejecución anterior. En la última, el servidor de Fabric ignoró el paquete. Cepillar no coincide, pero es del motor y no de los mods: Pumpkin cuenta una pasada por cada clic de uso en vez de por tick de uso, y sin mods falla igual.
+Mientras tanto, su inventario hace tick. En Pumpkin corren todos los manejadores sin fallos: `ServerPlayer.drop` 1 vez, `finishUsingItem` 1, `isValidRepairItem` 1, `BrushItem.onUseTick` 1 e `inventoryTick` unas 900. Comer, reparar y cepillar dan lo mismo que en Fabric:
+- queda una manzana;
+- la espada queda con daño 138 y coste 1;
+- la arena sospechosa pasa a arena, y el pincel queda con daño 1.
+
+El gancho del pincel de ForgeEndertech corre en las 16 pasadas. Al soltar, Pumpkin deja 4 panes en la mano y 1 objeto en el suelo, lo mismo que Fabric en una ejecución anterior. Soltar depende del momento: en otras ejecuciones, tanto Fabric como Pumpkin sin mods ignoraron el paquete.
 
 Hasta tener la cesión del módulo (ver arriba), el tick de Pumpkin se paraba hasta 65 s durante una colocación, y ninguna de las cuatro acciones llegaba. Ahora el tick solo se retrasa una vez, 2 s al principio de la generación. Una colocación aún tiene el cerrojo hasta 6 s seguidos, pero ninguna llamada espera más de 0,75 s. Al probar salieron también:
 - `ServerPlayer.level()` y `ItemStack` en `instanceof` sin servir;

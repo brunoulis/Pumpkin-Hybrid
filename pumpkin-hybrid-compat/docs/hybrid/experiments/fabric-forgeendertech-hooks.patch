@@ -1,3 +1,345 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/brushable_block.rs b/crates/pumpkin-core/src/block/blocks/brushable_block.rs
+--- a/crates/pumpkin-core/src/block/blocks/brushable_block.rs
++++ b/crates/pumpkin-core/src/block/blocks/brushable_block.rs
+@@ -1,9 +1,7 @@
+ use std::sync::Arc;
+
+ use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
+-use pumpkin_data::sound::{Sound, SoundCategory};
+-use pumpkin_data::{Block, BlockId, BlockStateId};
+-use pumpkin_world::world::BlockFlags;
++use pumpkin_data::{BlockId, BlockStateId};
+
+ use crate::block::blocks::falling::FallingBlock;
+ use crate::block::entities::brushable_block::BrushableBlockBlockEntity;
+@@ -21,67 +19,6 @@ impl BlockMetadata for BrushableBlock {
+     }
+ }
+
+-impl BrushableBlock {
+-    pub fn brush(
+-        world: &Arc<crate::world::World>,
+-        pos: &pumpkin_util::math::position::BlockPos,
+-        block: &Block,
+-    ) {
+-        let state = world.get_block_state(pos);
+-        let mut props = SuspiciousSandLikeProperties::from_state_id(state.id);
+-
+-        let is_gravel = block.id == BlockId::SUSPICIOUS_GRAVEL;
+-
+-        if let Some(be) = world.get_block_entity(pos)
+-            && let Some(brush_be) = be.as_any().downcast_ref::<BrushableBlockBlockEntity>()
+-        {
+-            let mut hits = brush_be
+-                .hits
+-                .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+-            *hits += 1;
+-
+-            if *hits >= 4 {
+-                let item = brush_be
+-                    .item
+-                    .lock()
+-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                    .take();
+-                if let Some(item_stack) = item {
+-                    world.drop_stack(pos, item_stack);
+-                }
+-
+-                let target_block = if is_gravel {
+-                    &Block::GRAVEL
+-                } else {
+-                    &Block::SAND
+-                };
+-
+-                world.set_block_state(pos, target_block.default_state.id, BlockFlags::NOTIFY_ALL);
+-
+-                let sound = if is_gravel {
+-                    Sound::ItemBrushBrushingGravelComplete
+-                } else {
+-                    Sound::ItemBrushBrushingSandComplete
+-                };
+-
+-                world.play_sound(sound, SoundCategory::Blocks, &pos.to_f64());
+-            } else {
+-                props.dusted = (*hits as u8).min(3);
+-                world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+-
+-                let sound = if is_gravel {
+-                    Sound::ItemBrushBrushingGravel
+-                } else {
+-                    Sound::ItemBrushBrushingSand
+-                };
+-
+-                world.play_sound(sound, SoundCategory::Blocks, &pos.to_f64());
+-            }
+-        }
+-    }
+-}
+-
+ impl BlockBehaviour for BrushableBlock {
+     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
+         let props = SuspiciousSandLikeProperties::default(args.block);
+@@ -102,27 +39,17 @@ impl BlockBehaviour for BrushableBlock {
+     }
+
+     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
++        // Vanilla `BrushableBlock.tick`: the entity's `checkReset`, then the fall.
+         if let Some(be) = args.world.get_block_entity(args.position)
+             && let Some(brush_be) = be.as_any().downcast_ref::<BrushableBlockBlockEntity>()
+         {
+-            let mut hits = brush_be
+-                .hits
++            let game_time = args
++                .world
++                .level_time
+                 .lock()
+-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+-            if *hits > 0 {
+-                *hits -= 1;
+-                let state = args.world.get_block_state(args.position);
+-                let mut props = SuspiciousSandLikeProperties::from_state_id(state.id);
+-                let new_dusted = (*hits as u8).min(3);
+-                if props.dusted != new_dusted {
+-                    props.dusted = new_dusted;
+-                    args.world.set_block_state(
+-                        args.position,
+-                        props.to_state_id(args.block),
+-                        BlockFlags::NOTIFY_ALL,
+-                    );
+-                }
+-            }
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .world_age;
++            brush_be.check_reset(args.world, game_time);
+         }
+
+         let (block, state) = args.world.get_block_and_state(&args.position.down());
+diff --git a/crates/pumpkin-core/src/block/entities/brushable_block.rs b/crates/pumpkin-core/src/block/entities/brushable_block.rs
+--- a/crates/pumpkin-core/src/block/entities/brushable_block.rs
++++ b/crates/pumpkin-core/src/block/entities/brushable_block.rs
+@@ -2,15 +2,28 @@ use super::BlockEntity;
+ use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_util::math::position::BlockPos;
+-use std::sync::Mutex;
++use std::sync::atomic::{AtomicI64, Ordering};
++use std::sync::{Arc, Mutex, PoisonError};
++
++use crate::entity::player::Player;
++use crate::world::World;
++use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
++use pumpkin_data::world::WorldEvent;
++use pumpkin_data::{Block, BlockDirection, BlockId};
++use pumpkin_world::tick::TickPriority;
++use pumpkin_world::world::BlockFlags;
+
+ pub struct BrushableBlockBlockEntity {
+     pub position: BlockPos,
+     pub item: Mutex<Option<ItemStack>>,
++    /// Vanilla `brushCount`.
+     pub hits: Mutex<i32>,
+     pub hit_direction: Mutex<Option<u8>>,
+     pub loot_table: Mutex<Option<String>>,
+     pub loot_table_seed: Mutex<i64>,
++    /// Vanilla `brushCountResetsAtTick` and `coolDownEndsAtTick`, in game time; not saved.
++    brush_count_resets_at: AtomicI64,
++    cool_down_ends_at: AtomicI64,
+ }
+
+ impl BlockEntity for BrushableBlockBlockEntity {
+@@ -43,6 +56,8 @@ impl BlockEntity for BrushableBlockBlockEntity {
+             hit_direction: Mutex::new(hit_direction),
+             loot_table: Mutex::new(loot_table),
+             loot_table_seed: Mutex::new(loot_table_seed),
++            brush_count_resets_at: AtomicI64::new(0),
++            cool_down_ends_at: AtomicI64::new(0),
+         }
+     }
+
+@@ -106,6 +121,182 @@ impl BrushableBlockBlockEntity {
+             hit_direction: Mutex::new(None),
+             loot_table: Mutex::new(None),
+             loot_table_seed: Mutex::new(0),
++            brush_count_resets_at: AtomicI64::new(0),
++            cool_down_ends_at: AtomicI64::new(0),
++        }
++    }
++
++    /// Vanilla `getCompletionState`: the `dusted` stage of a brush count.
++    const fn completion_state(count: i32) -> u8 {
++        match count {
++            0 => 0,
++            1..3 => 1,
++            3..6 => 2,
++            _ => 3,
++        }
++    }
++
++    fn set_dusted(world: &Arc<World>, pos: &BlockPos, dusted: u8) {
++        let (block, state) = world.get_block_and_state_id(pos);
++        if !matches!(block.id, BlockId::SUSPICIOUS_SAND | BlockId::SUSPICIOUS_GRAVEL) {
++            return;
+         }
++        let mut props = SuspiciousSandLikeProperties::from_state_id(state);
++        props.dusted = dusted;
++        world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
++    }
++
++    /// Vanilla `BrushableBlockEntity.brush`, one stroke at `game_time`: whether it completed
++    /// the block.
++    pub fn brush(
++        &self,
++        game_time: i64,
++        world: &Arc<World>,
++        player: &Player,
++        direction: BlockDirection,
++    ) -> bool {
++        self.hit_direction
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .get_or_insert(direction.to_index());
++        self.brush_count_resets_at.store(game_time + 40, Ordering::Relaxed);
++        if game_time < self.cool_down_ends_at.load(Ordering::Relaxed) {
++            return false;
++        }
++        self.cool_down_ends_at.store(game_time + 10, Ordering::Relaxed);
++        self.unpack_loot_table(world, player);
++        let mut hits = self.hits.lock().unwrap_or_else(PoisonError::into_inner);
++        let previous = Self::completion_state(*hits);
++        *hits += 1;
++        if *hits >= 10 {
++            drop(hits);
++            self.brushing_completed(world, player);
++            return true;
++        }
++        let next = Self::completion_state(*hits);
++        drop(hits);
++        let block = world.get_block(&self.position);
++        world.schedule_block_tick(block, self.position, 2, TickPriority::Normal);
++        if previous != next {
++            Self::set_dusted(world, &self.position, next);
++        }
++        false
++    }
++
++    /// Vanilla `checkReset`, from the block's scheduled tick: an unbrushed block loses two
++    /// strokes every 4 ticks once 40 have passed since the last.
++    pub fn check_reset(&self, world: &Arc<World>, game_time: i64) {
++        let mut hits = self.hits.lock().unwrap_or_else(PoisonError::into_inner);
++        if *hits != 0 && game_time >= self.brush_count_resets_at.load(Ordering::Relaxed) {
++            let previous = Self::completion_state(*hits);
++            *hits = (*hits - 2).max(0);
++            let next = Self::completion_state(*hits);
++            if previous != next {
++                Self::set_dusted(world, &self.position, next);
++            }
++            self.brush_count_resets_at.store(game_time + 4, Ordering::Relaxed);
++        }
++        if *hits == 0 {
++            *self.hit_direction.lock().unwrap_or_else(PoisonError::into_inner) = None;
++            self.brush_count_resets_at.store(0, Ordering::Relaxed);
++            self.cool_down_ends_at.store(0, Ordering::Relaxed);
++        } else {
++            let block = world.get_block(&self.position);
++            world.schedule_block_tick(block, self.position, 2, TickPriority::Normal);
++        }
++    }
++
++    /// Vanilla `unpackLootTable`: the loot table, once, becomes the item.
++    fn unpack_loot_table(&self, world: &World, player: &Player) {
++        let Some(loot_key) = self
++            .loot_table
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .take()
++        else {
++            return;
++        };
++        player.trigger_advancement(
++            crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
++                loot_table_id: loot_key.clone(),
++            },
++        );
++        let seed = *self.loot_table_seed.lock().unwrap_or_else(PoisonError::into_inner);
++        let seed = if seed == 0 { rand::random() } else { seed };
++        let stripped = loot_key.strip_prefix("minecraft:").unwrap_or(&loot_key);
++        let item = world
++            .get_loot_table(&loot_key)
++            .or_else(|| world.get_loot_table(stripped))
++            .and_then(|table| {
++                table
++                    .generate_loot_with_context(
++                        seed,
++                        &crate::world::loot::LootContextParameters {
++                            world: Some(world),
++                            ..Default::default()
++                        },
++                    )
++                    .into_iter()
++                    .next()
++            });
++        *self.item.lock().unwrap_or_else(PoisonError::into_inner) = item;
++    }
++
++    /// Vanilla `brushingCompleted`: drops the content and turns into sand or gravel.
++    fn brushing_completed(&self, world: &Arc<World>, player: &Player) {
++        self.drop_content(world, player);
++        let (block, state) = world.get_block_and_state_id(&self.position);
++        world.sync_world_event(
++            WorldEvent::ParticlesAndSoundBrushBlockComplete,
++            self.position,
++            i32::from(state.as_u16()),
++        );
++        let turns_into = match block.id {
++            BlockId::SUSPICIOUS_SAND => &Block::SAND,
++            BlockId::SUSPICIOUS_GRAVEL => &Block::GRAVEL,
++            _ => &Block::AIR,
++        };
++        world.set_block_state(&self.position, turns_into.default_state.id, BlockFlags::NOTIFY_ALL);
++    }
++
++    /// Vanilla `dropContent`: the item, still, beside the face that was brushed.
++    fn drop_content(&self, world: &Arc<World>, player: &Player) {
++        self.unpack_loot_table(world, player);
++        let Some(mut item) = self.item.lock().unwrap_or_else(PoisonError::into_inner).take() else {
++            return;
++        };
++        if item.is_empty() {
++            return;
++        }
++        let direction = self
++            .hit_direction
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .and_then(BlockDirection::from_index)
++            .unwrap_or(BlockDirection::Up);
++        let at = self.position.offset(direction.to_offset());
++        let [width, height] = pumpkin_data::entity::EntityType::ITEM.dimension;
++        let (width, height) = (f64::from(width), f64::from(height));
++        let edge = 1.0 - width;
++        let position = pumpkin_util::math::vector3::Vector3::new(
++            f64::from(at.0.x) + 0.5 * edge + width / 2.0,
++            f64::from(at.0.y) + 0.5 + height / 2.0,
++            f64::from(at.0.z) + 0.5 * edge + width / 2.0,
++        );
++        // Vanilla splits off 10 to 30 of the stack: all of it for a single item.
++        let count = item.item_count.min(rand::random_range(10u8..31));
++        let dropped = item.split(count);
++        let entity = crate::entity::Entity::new(
++            world.clone(),
++            position,
++            &pumpkin_data::entity::EntityType::ITEM,
++        );
++        let item_entity = crate::entity::item::ItemEntity::new_with_velocity(
++            entity,
++            dropped,
++            pumpkin_util::math::vector3::Vector3::new(0.0, 0.0, 0.0),
++            crate::entity::item::ItemEntity::DEFAULT_PICKUP_DELAY,
++        );
++        world.spawn_entity(Arc::new(item_entity));
+     }
+ }
 diff --git a/crates/pumpkin-core/src/entity/item.rs b/crates/pumpkin-core/src/entity/item.rs
 --- a/crates/pumpkin-core/src/entity/item.rs
 +++ b/crates/pumpkin-core/src/entity/item.rs
@@ -96,16 +438,312 @@ diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/
 diff --git a/crates/pumpkin-core/src/item/items/brush.rs b/crates/pumpkin-core/src/item/items/brush.rs
 --- a/crates/pumpkin-core/src/item/items/brush.rs
 +++ b/crates/pumpkin-core/src/item/items/brush.rs
-@@ -116,6 +116,9 @@ impl ItemBehaviour for BrushItem {
-         block: &Block,
+@@ -1,24 +1,18 @@
+ use std::any::Any;
+-use std::sync::Arc;
+
+ use crate::block::entities::brushable_block::BrushableBlockBlockEntity;
+ use crate::block::registry::BlockActionResult;
+-use crate::entity::Entity;
+-use crate::entity::item::ItemEntity;
++use crate::entity::EntityBase;
+ use crate::entity::player::Player;
+ use crate::item::{ItemBehaviour, ItemMetadata};
+ use crate::server::Server;
+-use crate::world::World;
+-use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
+-use pumpkin_data::entity::EntityType;
+ use pumpkin_data::item::Item;
+ use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::sound::{Sound, SoundCategory};
+-use pumpkin_data::world::WorldEvent;
+ use pumpkin_data::{Block, BlockDirection, BlockId};
++use pumpkin_util::Hand;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::math::vector3::Vector3;
+-use pumpkin_world::world::BlockFlags;
+
+ pub struct BrushItem;
+
+@@ -27,196 +21,109 @@ impl ItemMetadata for BrushItem {
+         Box::new([Item::BRUSH.id])
+     }
+ }
+-fn get_archaeology_loot(
+-    is_sand: bool,
+-    location: BlockPos,
+-    world: &World,
+-    player: Option<&Player>,
+-) -> ItemStack {
+-    if let Some(block_entity) = world.get_block_entity(&location)
+-        && let Some(brushable) = block_entity
+-            .as_any()
+-            .downcast_ref::<BrushableBlockBlockEntity>()
+-    {
+-        if let Ok(mut item_guard) = brushable.item.lock()
+-            && let Some(item) = item_guard.take()
+-            && !item.is_empty()
+-        {
+-            return item;
+-        }
+-        if let Ok(mut table_guard) = brushable.loot_table.lock()
+-            && let Some(loot_key) = table_guard.take()
+-        {
+-            if let Some(p) = player {
+-                p.trigger_advancement(
+-                    crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
+-                        loot_table_id: loot_key.clone(),
+-                    },
+-                );
+-            }
+-            let seed = brushable.loot_table_seed.lock().map_or(0, |g| *g);
+-            let actual_seed = if seed == 0 { rand::random() } else { seed };
+-            let stripped = loot_key.strip_prefix("minecraft:").unwrap_or(&loot_key);
+-            if let Some(table) = world
+-                .get_loot_table(&loot_key)
+-                .or_else(|| world.get_loot_table(stripped))
+-            {
+-                let items = table.generate_loot_with_context(
+-                    actual_seed,
+-                    &crate::world::loot::LootContextParameters {
+-                        world: Some(world),
+-                        ..Default::default()
+-                    },
+-                );
+-                if let Some(first) = items.into_iter().next() {
+-                    return first;
+-                }
+-            }
+-        }
+-    }
+
+-    let loot_key = if is_sand {
+-        "minecraft:archaeology/desert_pyramid"
+-    } else {
+-        "minecraft:archaeology/trail_ruins_common"
+-    };
++impl BrushItem {
++    pub const USE_DURATION: i32 = 200;
+
+-    if let Some(p) = player {
+-        p.trigger_advancement(
+-            crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
+-                loot_table_id: loot_key.to_string(),
+-            },
+-        );
++    /// Vanilla `calculateHitResult`: the block the player looks at within reach.
++    // shortcut: vanilla's view ray also stops at a pickable entity in front, which then ends
++    // the brushing; this one sees only blocks. Add the entity test if a mob in the way matters.
++    fn looked_at(&self, player: &Player) -> Option<(BlockPos, BlockDirection)> {
++        let (start, end) = self.get_start_and_end_pos(player);
++        player
++            .world()
++            .ray_trace_block(start, end, false)
++            .map(|(pos, direction, _)| (pos, direction))
+     }
+-
+-    if let Some(table) = world.get_loot_table(loot_key) {
+-        let items = table.generate_loot_with_context(
+-            rand::random(),
+-            &crate::world::loot::LootContextParameters {
+-                world: Some(world),
+-                ..Default::default()
+-            },
+-        );
+-        if let Some(first) = items.into_iter().next() {
+-            return first;
+-        }
+-    }
+-
+-    ItemStack::new(1, &Item::SNORT_POTTERY_SHERD)
+ }
+
+ impl ItemBehaviour for BrushItem {
++    /// Vanilla `BrushItem.useOn`: starts using the brush when the player looks at a block; the
++    /// strokes come from `on_use_tick`.
+     fn use_on_block(
+         &self,
+         item: &mut ItemStack,
+         player: &Player,
+-        location: BlockPos,
++        _location: BlockPos,
+         _face: BlockDirection,
+         _cursor_pos: Vector3<f32>,
+-        block: &Block,
++        _block: &Block,
          _server: &Server,
      ) -> BlockActionResult {
+-        let world = player.world();
+-        let is_sand = block.id == BlockId::SUSPICIOUS_SAND;
+-        let is_gravel = block.id == BlockId::SUSPICIOUS_GRAVEL;
+-        let block_center = location.to_centered_f64();
+-
+-        if !(is_sand || is_gravel) {
+-            world.play_sound(
+-                Sound::ItemBrushBrushingGeneric,
+-                SoundCategory::Blocks,
+-                &block_center,
+-            );
+-            player.living_entity.set_active_hand(
+-                pumpkin_util::Hand::Right,
+-                item.clone(),
+-                Self::USE_DURATION,
+-            );
+-            return BlockActionResult::Consume;
++        if self.looked_at(player).is_some() {
++            player
++                .living_entity
++                .set_active_hand(Hand::Right, item.clone(), Self::USE_DURATION);
+         }
++        BlockActionResult::Consume
++    }
+
+-        if let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id)
+-            && let Some(server) = player.world().server.upgrade()
++    /// Vanilla `BrushItem.onUseTick`: a stroke every 10 ticks of use, on the 5th; looking
++    /// away stops it.
++    fn on_use_tick(&self, stack: &ItemStack, user: &dyn EntityBase, remaining_use_ticks: i32) {
++        let Some(player) = user.get_player() else {
++            if let Some(living) = user.get_living_entity() {
++                living.clear_active_hand();
++            }
++            return;
++        };
++        let Some((location, direction)) = self.looked_at(player).filter(|_| remaining_use_ticks >= 0)
++        else {
++            player.living_entity.clear_active_hand();
++            return;
++        };
++        let use_ticks = Self::USE_DURATION - remaining_use_ticks + 1;
++        if use_ticks % 10 != 5 {
++            return;
++        }
 +        let location = crate::world::BRUSH_TARGET_HOOK
 +            .get()
-+            .map_or(location, |hook| hook(player, item, location));
-         let world = player.world();
-         let is_sand = block.id == BlockId::SUSPICIOUS_SAND;
-         let is_gravel = block.id == BlockId::SUSPICIOUS_GRAVEL;
++            .map_or(location, |hook| hook(player, stack, location));
++        let world = player.world();
++        let block = world.get_block(&location);
++        let sound = match block.id {
++            BlockId::SUSPICIOUS_SAND => Sound::ItemBrushBrushingSand,
++            BlockId::SUSPICIOUS_GRAVEL => Sound::ItemBrushBrushingGravel,
++            _ => Sound::ItemBrushBrushingGeneric,
++        };
++        world.play_sound(sound, SoundCategory::Blocks, &location.to_centered_f64());
++        let Some(entity) = world.get_block_entity(&location) else {
++            return;
++        };
++        let Some(brushable) = entity.as_any().downcast_ref::<BrushableBlockBlockEntity>() else {
++            return;
++        };
++        if let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
++            && let Some(server) = world.server.upgrade()
+         {
+             let mut event = crate::plugin::api::events::block::block_brush::BlockBrushEvent::new(
+                 location,
+                 world.clone(),
+                 player_arc,
+-                item.clone(),
++                stack.clone(),
+             );
+             server.plugin_manager.fire_blocking(&server, &mut event);
+             if event.cancelled {
+-                return BlockActionResult::Fail;
++                return;
+             }
+         }
+-
+-        let current_state_id = world.get_block_state_id(&location);
+-        let mut props = SuspiciousSandLikeProperties::from_state_id(current_state_id);
+-
+-        if props.dusted < 3 {
+-            props.dusted += 1;
+-            let next_stage_id = props.to_state_id(block);
+-            world.set_block_state(&location, next_stage_id, BlockFlags::NOTIFY_ALL);
+-
+-            world.play_sound(
+-                if is_sand {
+-                    Sound::ItemBrushBrushingSand
+-                } else {
+-                    Sound::ItemBrushBrushingGravel
+-                },
+-                SoundCategory::Blocks,
+-                &block_center,
+-            );
+-        } else {
+-            let loot_item = get_archaeology_loot(is_sand, location, &world, Some(player));
+-            world.sync_world_event(
+-                WorldEvent::ParticlesAndSoundBrushBlockComplete,
+-                location,
+-                i32::from(current_state_id.as_u16()),
+-            );
+-            let replacement_state_id = if is_sand {
+-                Block::SAND.default_state.id
+-            } else {
+-                Block::GRAVEL.default_state.id
+-            };
+-
+-            world.set_block_state(&location, replacement_state_id, BlockFlags::NOTIFY_ALL);
+-
+-            world.play_sound(
+-                if is_sand {
+-                    Sound::ItemBrushBrushingSandComplete
+-                } else {
+-                    Sound::ItemBrushBrushingGravelComplete
+-                },
+-                SoundCategory::Blocks,
+-                &block_center,
+-            );
+-
+-            if !loot_item.is_empty() {
+-                let spawn_pos = Vector3::new(
+-                    f64::from(location.0.x) + 0.5,
+-                    f64::from(location.0.y) + 1.0,
+-                    f64::from(location.0.z) + 0.5,
+-                );
+-                let item_entity = Arc::new(ItemEntity::new(
+-                    Entity::new(world.clone(), spawn_pos, &EntityType::ITEM),
+-                    loot_item,
+-                ));
+-                world.spawn_entity(item_entity);
+-            }
+-
++        let game_time = world
++            .level_time
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .world_age;
++        if brushable.brush(game_time, &world, player, direction) {
++            // Vanilla `hurtAndBreak` on the hand holding it.
++            let hand = (*player
++                .living_entity
++                .active_hand
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner))
++            .unwrap_or(Hand::Right);
+             if player.gamemode.load() != pumpkin_util::GameMode::Creative {
+-                let _ = item.damage_item(1);
++                player.damage_item_in_slot(&crate::entity::hand_equipment_slot(hand), 1);
+             }
+         }
+-
+-        player.living_entity.set_active_hand(
+-            pumpkin_util::Hand::Right,
+-            item.clone(),
+-            Self::USE_DURATION,
+-        );
+-
+-        BlockActionResult::Consume
+     }
+
+     fn get_use_duration(&self) -> i32 {
+@@ -227,7 +134,3 @@ impl ItemBehaviour for BrushItem {
+         self
+     }
+ }
+-
+-impl BrushItem {
+-    pub const USE_DURATION: i32 = 200;
+-}
 diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
 --- a/crates/pumpkin-core/src/world/mod.rs
 +++ b/crates/pumpkin-core/src/world/mod.rs
@@ -230,37 +868,37 @@ diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src
 diff --git a/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs b/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs
 --- a/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs
 +++ b/crates/pumpkin-inventory/src/anvil/anvil_screen_handler.rs
-@@ -27,8 +27,10 @@
+@@ -27,8 +27,10 @@ pub struct AnvilResultChange {
      pub repair_item_count_cost: Option<i32>,
  }
- 
+
 -/// The hook a host installs, called with the two inputs once the result is computed.
 -pub type AnvilResultHook = Box<dyn Fn(&ItemStack, &ItemStack) -> AnvilResultChange + Send + Sync>;
 +/// The hook a host installs, called with the two inputs once the result is computed, and the
 +/// inventory of the player whose menu it is (`AnvilMenu.player`).
 +pub type AnvilResultHook =
 +    Box<dyn Fn(&ItemStack, &ItemStack, &Arc<PlayerInventory>) -> AnvilResultChange + Send + Sync>;
- 
+
  pub static ANVIL_RESULT_HOOK: std::sync::OnceLock<AnvilResultHook> = std::sync::OnceLock::new();
- 
-@@ -120,6 +122,8 @@
+
+@@ -120,6 +122,8 @@ pub struct AnvilScreenHandler {
      pub repair_cost: Arc<AtomicI32>,
      pub repair_item_count_cost: Arc<AtomicI32>,
      pub only_renaming: Arc<AtomicBool>,
 +    /// The menu's player's inventory, for `ANVIL_RESULT_HOOK`.
 +    player_inventory: Arc<PlayerInventory>,
  }
- 
+
  #[must_use]
-@@ -219,6 +223,7 @@
+@@ -219,6 +223,7 @@ impl AnvilScreenHandler {
              repair_cost: cost.clone(),
              repair_item_count_cost: repair_item_count_cost.clone(),
              only_renaming: only_renaming.clone(),
 +            player_inventory: player_inventory.clone(),
          };
- 
+
          // Slot 0: Input slot
-@@ -295,7 +300,11 @@
+@@ -295,7 +300,11 @@ impl AnvilScreenHandler {
          let Some(hook) = ANVIL_RESULT_HOOK.get() else {
              return;
          };
