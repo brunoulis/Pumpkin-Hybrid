@@ -6401,9 +6401,10 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 52] = [
+const LIBRARY_MODELS: [&[u8]; 53] = [
     include_bytes!("jdk/library/UnmodifiableSet.class"),
     include_bytes!("jdk/library/UnmodifiableSet$1.class"),
+    include_bytes!("jdk/library/UnmodifiableMap.class"),
     include_bytes!("jdk/library/ArrayUtils.class"),
     include_bytes!("jdk/library/UnmodifiableList.class"),
     include_bytes!("jdk/library/UnmodifiableList$1.class"),

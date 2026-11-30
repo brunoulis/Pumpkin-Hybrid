@@ -1931,6 +1931,11 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 "of",
                 "(Ljava/util/Set;)Ljava/util/Set;".to_owned(),
             ),
+            (false, "java/util/Collections", "unmodifiableMap", "(Ljava/util/Map;)Ljava/util/Map;") => (
+                "pumpkin/library/UnmodifiableMap",
+                "of",
+                "(Ljava/util/Map;)Ljava/util/Map;".to_owned(),
+            ),
             (false, "java/util/Collections", "unmodifiableList", "(Ljava/util/List;)Ljava/util/List;") => (
                 "pumpkin/library/UnmodifiableList",
                 "of",

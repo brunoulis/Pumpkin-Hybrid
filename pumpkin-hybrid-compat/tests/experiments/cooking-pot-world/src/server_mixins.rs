@@ -161,6 +161,9 @@ fn fire(event: Lifecycle, words: &dyn Fn() -> Vec<i64>) {
     }
 }
 
+/// The blocks code mods' features set, which a traced run reports at the stop.
+static CODE_FEATURE_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Each code mod feature type's object, which its codec's supplier made once, by the type's id.
 static CODE_FEATURE_OBJECTS: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
 
@@ -390,6 +393,10 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
         && let Some(used) = MODULE.get().and_then(|module| module.permanent_used())
     {
         eprintln!("PERMANENT {used} bytes");
+        eprintln!(
+            "CODE FEATURE BLOCKS {}",
+            CODE_FEATURE_BLOCKS.load(std::sync::atomic::Ordering::Relaxed)
+        );
     }
 }
 
@@ -456,6 +463,8 @@ enum Object {
     /// A `DynamicCommandExceptionType`, which a command's static keeps, with the target of its
     /// message function.
     ExceptionType(Option<Target>),
+    /// A vanilla `SimpleCommandExceptionType` constant, with its English message.
+    SimpleExceptionType(&'static str),
     /// A `CommandSyntaxException` the mod made, with its message.
     SyntaxError(String),
     /// Brigadier's `IntegerArgumentType` with its bounds, and `DimensionArgument`.
@@ -733,6 +742,7 @@ fn lasting(object: &Object) -> bool {
             | Object::Identifier(_)
             | Object::Text(_)
             | Object::SyntaxError(_)
+            | Object::SimpleExceptionType(_)
             | Object::IntegerType(..)
             | Object::DimensionType
             | Object::WordType
@@ -1412,6 +1422,9 @@ fn identity(name: &str, receiver: u64, this: &Object, arguments: &[i64]) -> Opti
 fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
     static REPORTED: Mutex<Vec<HostSlot>> = Mutex::new(Vec::new());
     let answer = serve_slot(slot, receiver, arguments);
+    if std::env::var_os("PUMPKIN_AOT_TRACE_CALLS").is_some() {
+        eprintln!("CALL {}.{} -> {answer:?}", slot.class, slot.name);
+    }
     if answer.is_none() {
         let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
         if !reported.contains(slot) {
@@ -1514,6 +1527,18 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
         }
         // A level's saved data, by the type's id: what `SavedDataStore` keeps there.
+        // The level's own random, one per thread as vanilla's is the server thread's.
+        // shortcut: seeded per thread, not from the world; upgrade when a mod needs its sequence.
+        ("ServerLevel", "getRandom") => {
+            thread_local! {
+                static LEVEL_RANDOM: std::cell::UnsafeCell<RandomGenerator> = std::cell::UnsafeCell::new(
+                    RandomGenerator::Xoroshiro(pumpkin_util::random::xoroshiro128::Xoroshiro::from_seed(
+                        pumpkin_util::random::get_seed(),
+                    )),
+                );
+            }
+            add(Object::Random(LEVEL_RANDOM.with(std::cell::UnsafeCell::get)))
+        }
         ("ServerLevel", "getDataStorage") => match this? {
             Object::World(world) => add(Object::DataStorage(world)),
             _ => return None,
@@ -1554,6 +1579,10 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 _ => return None,
             }
         }
+        ("Level" | "ServerLevel" | "LevelReader" | "LevelAccessor", "isLoaded") => match this? {
+            Object::World(world) => world.is_loaded(&position(argument(arguments[0]))?).into(),
+            _ => return None,
+        },
         ("Level" | "ServerLevel" | "LevelReader" | "LevelAccessor" | "WorldGenLevel", "isClientSide") => {
             match this? {
                 Object::World(_) => 0,
@@ -2083,6 +2112,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 "setBlock" => match (argument(arguments[0])?, argument(arguments[1])?) {
                     (Object::Pos(x, y, z), Object::State(id)) => {
                         region.set_block_state(&Vector3::new(x, y, z), BlockStateId::new(id)?.to_state());
+                        CODE_FEATURE_BLOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         1
                     }
                     _ => return None,
@@ -2142,6 +2172,10 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         ("ChunkPos", "getMaxBlockZ") => match this? {
             Object::ChunkPos(_, z) => i64::from((z << 4) + 15),
+            _ => return None,
+        },
+        ("ChunkPos", "getMiddleBlockPosition") => match this? {
+            Object::ChunkPos(x, z) => add(Object::Pos(x * 16 + 8, arguments[0] as i32, z * 16 + 8)),
             _ => return None,
         },
         ("ChunkPos", "toLong") => match this? {
@@ -3075,7 +3109,33 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
                 |known| matches!(known, Object::ExceptionType(other) if *other == target),
             )
         }
+        ("BlockPosArgument", "static.ERROR_NOT_LOADED") => constant(
+            Object::SimpleExceptionType("That position is not loaded"),
+            |known| matches!(known, Object::SimpleExceptionType("That position is not loaded")),
+        ),
+        ("SimpleCommandExceptionType", "toString") => match this? {
+            Object::SimpleExceptionType(message) => string(message),
+            _ => return None,
+        },
+        ("SimpleCommandExceptionType", "create") => match this? {
+            Object::SimpleExceptionType(message) => add(Object::SyntaxError(message.to_owned())),
+            _ => return None,
+        },
         ("CommandContext", "getSource") => add(Object::Source(source(this)?)),
+        // `getArgument(name, Class)` by the parsed value's own type, as brigadier's cast.
+        ("CommandContext", "getArgument") => {
+            let Some(Object::Context(context)) = this else {
+                return None;
+            };
+            // SAFETY: the context is the running command's.
+            let context = unsafe { &*context };
+            let name = read_string(arguments[0])?;
+            if let Ok(value) = context.get_argument::<i32>(&name) {
+                integer(*value)
+            } else {
+                string(context.get_argument::<String>(&name).ok()?)
+            }
+        }
         ("CommandSourceStack", "instanceof") => matches!(this, Some(Object::Source(_))).into(),
         ("StringArgumentType", "getString") => {
             let Some(Object::Context(context)) = argument(arguments[0]) else {
