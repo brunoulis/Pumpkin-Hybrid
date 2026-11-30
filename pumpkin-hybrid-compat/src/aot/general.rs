@@ -24,7 +24,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[path = "general_boxes.rs"]
 mod boxes;
@@ -302,6 +302,11 @@ struct Plain {
     host_slots: BTreeMap<Key, usize>,
     /// The JAR's classes that extend a host class: their objects are the server's.
     hosted: BTreeSet<String>,
+    /// The JAR's classes (not interfaces) that are neither plain nor hosted: neither the module
+    /// nor the server can make their objects, so nothing in a run is one.
+    unmade: BTreeSet<String>,
+    /// The JAR's interfaces.
+    jar_interfaces: BTreeSet<String>,
     /// The hosted classes whose constructors only call their superclass's: the server makes
     /// their objects, as XP Tome's items.
     constructible: BTreeSet<String>,
@@ -357,6 +362,19 @@ struct Lambda {
 const OBJECT_HEADER: i32 = 8;
 
 impl Plain {
+    /// Whether nothing in a run can be an instance of a class or interface of the JAR: a class
+    /// neither the module nor the server can make, or an interface that none of the module's
+    /// classes or lambdas, hosted classes or server mixins implements.
+    fn no_instances(&self, name: &str) -> bool {
+        self.unmade.contains(name)
+            || (self.jar_interfaces.contains(name)
+                && self.implementors.get(name).is_none_or(Vec::is_empty)
+                && !self.implements.values().any(|all| all.contains(name))
+                && !self.hosted_implements.values().any(|all| all.contains(name))
+                && !self.mixin_interfaces.contains(name)
+                && !self.mixed.contains(name))
+    }
+
     /// `class` and its plain superclasses, nearest first.
     fn chain<'s>(&'s self, class: &'s str) -> impl Iterator<Item = &'s str> + 's {
         std::iter::successors(Some(class), |class| {
@@ -1380,6 +1398,21 @@ fn plain_classes(
     }
     // Hosted classes before the lambdas, which may bind their methods.
     plain.hosted = host::hosted_classes(parsed, host_classes, server_mixins);
+    plain.jar_interfaces = parsed
+        .iter()
+        .filter(|class| class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
+        .map(|class| class.this_class.to_string())
+        .collect();
+    plain.unmade = parsed
+        .iter()
+        .filter(|class| !class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
+        .map(|class| class.this_class.to_string())
+        .filter(|name| {
+            !plain.classes.contains_key(name)
+                && !plain.hosted.contains(name)
+                && !host_classes.contains(name)
+        })
+        .collect();
     plain.hosted_implements = parsed
         .iter()
         .filter(|class| plain.hosted.contains(&*class.this_class))
@@ -1550,9 +1583,21 @@ struct Statics {
     fields: HashMap<(String, String), (Kind, Narrow)>,
     /// The declaring class of a field named through a class of the JAR, as Java resolves it.
     owners: HashMap<(String, String), String>,
+    /// The static reference fields of the JAR's classes whose type the frontend does not
+    /// model, by declaring class and name.
+    opaque: HashSet<(String, String)>,
 }
 
 impl Statics {
+    /// A static reference field of a type the frontend does not model, as the opcode names it.
+    fn opaque_field(&self, member: &MemberRef<'_>) -> Option<(String, String)> {
+        let field = (
+            member.class_name.to_string(),
+            member.name_and_type.name.to_string(),
+        );
+        self.opaque.contains(&field).then_some(field)
+    }
+
     fn resolve(&self, member: &MemberRef<'_>) -> Option<(String, String)> {
         let name = member.name_and_type.name.to_string();
         let owner = self
@@ -1580,6 +1625,9 @@ fn static_fields(parsed: &[ClassFile<'_>], plain: &Plain) -> Statics {
                 _ => true,
             };
             if !allowed {
+                statics
+                    .opaque
+                    .insert((class.this_class.to_string(), field.name.to_string()));
                 continue;
             }
             let narrow = match (descriptor.dimensions, &descriptor.field_type) {
@@ -4339,7 +4387,7 @@ impl Emitter<'_> {
         for (_, opcode) in candidate.code {
             let class = match opcode {
                 Opcode::Getstatic(member) | Opcode::Putstatic(member) => {
-                    let Some(field) = statics.resolve(member) else {
+                    let Some(field) = statics.resolve(member).or_else(|| statics.opaque_field(member)) else {
                         continue;
                     };
                     let owner = field.0.clone();
@@ -4878,6 +4926,41 @@ impl Emitter<'_> {
                             field.0 == candidate.class && self.refusals.contains_key(&field.0);
                         statics.fields.get(field).filter(|_| !own_refused)
                     });
+                    // A static reference field of the JAR whose type the frontend does not
+                    // model: every store to it reports `UNSUPPORTED` and sets its flag, and
+                    // nothing else writes the module's statics. Until a store, it holds `null`.
+                    if let Some(opaque) = statics
+                        .opaque_field(member)
+                        .filter(|field| !plain.server_mixins.contains(&field.0))
+                        && let Some(&flag) = static_refs.get(&opaque)
+                    {
+                        let flag = b.ins().symbol_value(types::I64, flag);
+                        if matches!(opcode, Opcode::Getstatic(_)) {
+                            ensure_initialized(
+                                &mut b,
+                                initializer_refs.get(&opaque.0).copied(),
+                                status,
+                                candidate.result,
+                            );
+                            let stored = b.ins().load(types::I64, MemFlagsData::new(), flag, 0);
+                            let refused = b.create_block();
+                            let done = b.create_block();
+                            b.ins().brif(stored, refused, &[], done, &[]);
+                            b.switch_to_block(refused);
+                            self.mark_refusal(&mut b, &candidate, opcode)?;
+                            refuse(&mut b, status, candidate.result);
+                            b.ins().jump(done, &[]);
+                            b.switch_to_block(done);
+                            stack.push(b.ins().iconst(types::I64, 0));
+                        } else {
+                            pop(&mut stack)?;
+                            let one = b.ins().iconst(types::I64, 1);
+                            b.ins().store(MemFlagsData::new(), one, flag, 0);
+                            self.mark_refusal(&mut b, &candidate, opcode)?;
+                            refuse(&mut b, status, candidate.result);
+                        }
+                        continue;
+                    }
                     let (Some(field), Some(&(kind, narrow))) = (field, known) else {
                         // Unmodelled: as the checker allowed, `UNSUPPORTED`.
                         let kind = field_kind(&member.name_and_type.descriptor).ok_or("campo")?;
@@ -5096,6 +5179,25 @@ impl Emitter<'_> {
                     b.ins().jump(done, &[no.into()]);
                     b.switch_to_block(done);
                     stack.push(b.block_params(done)[0]);
+                }
+                // A class of the JAR that nothing can make: no object is one, so `instanceof`
+                // is false and `checkcast` lets only `null` pass, as in Java.
+                Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+                | Opcode::Instanceof(ObjectArrayType::BinaryName(name))
+                    if plain.no_instances(name.as_ref()) =>
+                {
+                    let object = pop(&mut stack)?;
+                    if matches!(opcode, Opcode::Checkcast(_)) {
+                        let present = b.create_block();
+                        let done = b.create_block();
+                        b.ins().brif(object, present, &[], done, &[]);
+                        b.switch_to_block(present);
+                        throw(&mut b, status, candidate.result, CLASS_CAST);
+                        b.switch_to_block(done);
+                        stack.push(object);
+                    } else {
+                        stack.push(b.ins().iconst(types::I32, 0));
+                    }
                 }
                 // A type the frontend does not model: `null` passes or is not an instance, as
                 // in Java; any object reports `UNSUPPORTED`.
@@ -6763,7 +6865,77 @@ const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/Callba
 /// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
 /// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
 /// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
-pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 17] = [
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 28] = [
+    // Items, item entities, players, neighbor updates and chunk data (see the patch
+    // `fabric-forgeendertech-hooks`): each handler runs where vanilla runs its target.
+    ("net/minecraft/util/Util", "shutdownExecutors", "HEAD", "", false),
+    ("net/minecraft/world/entity/item/ItemEntity", "tick", "HEAD", "", false),
+    (
+        "net/minecraft/server/level/ServerPlayer",
+        "drop",
+        "RETURN",
+        "Lnet/minecraft/world/item/ItemStack;ZLnet/minecraft/util/Prediction;",
+        true,
+    ),
+    (
+        "net/minecraft/world/item/ItemStack",
+        "finishUsingItem",
+        "HEAD",
+        "Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;",
+        true,
+    ),
+    (
+        "net/minecraft/world/item/ItemStack",
+        "inventoryTick",
+        "HEAD",
+        "Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/EquipmentSlot;",
+        false,
+    ),
+    (
+        "net/minecraft/world/item/ItemStack",
+        "isValidRepairItem",
+        "HEAD",
+        "Lnet/minecraft/world/item/ItemStack;",
+        true,
+    ),
+    // Run once per item at start: what it sets depends on the item alone.
+    (
+        "net/minecraft/world/item/ItemStack",
+        "<init>",
+        "TAIL",
+        "Lnet/minecraft/core/Holder;ILnet/minecraft/core/component/PatchedDataComponentMap;",
+        false,
+    ),
+    (
+        "net/minecraft/world/level/redstone/CollectingNeighborUpdater",
+        "updateNeighborsAtExceptFromFacing",
+        "HEAD",
+        "Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/core/Direction;Lnet/minecraft/world/level/redstone/Orientation;",
+        false,
+    ),
+    // The block a brush works on, which Pumpkin reads as the player uses it on the block.
+    (
+        "net/minecraft/world/item/BrushItem",
+        "onUseTick",
+        "REDIRECT net/minecraft/world/phys/BlockHitResult.getBlockPos()Lnet/minecraft/core/BlockPos; #0",
+        "Lnet/minecraft/world/phys/BlockHitResult;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;I)Lnet/minecraft/core/BlockPos;",
+        false,
+    ),
+    // A chunk's structure data as it is read and saved, kept in the chunk's custom data.
+    (
+        "net/minecraft/world/level/chunk/storage/SerializableChunkData",
+        "parse",
+        "RETURN",
+        "Lnet/minecraft/world/level/LevelHeightAccessor;Lnet/minecraft/world/level/chunk/PalettedContainerFactory;Lnet/minecraft/nbt/CompoundTag;",
+        true,
+    ),
+    (
+        "net/minecraft/server/level/ChunkMap",
+        "save",
+        "REDIRECT net/minecraft/world/level/chunk/storage/SerializableChunkData.copyOf(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;)Lnet/minecraft/world/level/chunk/storage/SerializableChunkData;",
+        "Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;)Lnet/minecraft/world/level/chunk/storage/SerializableChunkData;",
+        false,
+    ),
     // What a mod changes in world generation (see `pumpkin_world::generation::code_hooks`): the
     // noise settings' ore veins and the predicate of each heightmap type, read once the
     // initializers ran, and a level chunk as it is scheduled to unload, still loaded.
@@ -7360,6 +7532,19 @@ fn compile_woven(
         )?;
         let mut description = cranelift_module::DataDescription::new();
         description.define_zeroinit(16);
+        emitter.module.define_data(data, &description)?;
+        emitter.statics.insert(field.clone(), data);
+    }
+    // An opaque static field's data is a flag: whether a store to it was refused.
+    for (index, field) in statics.opaque.iter().enumerate() {
+        let data = emitter.module.declare_data(
+            &format!("pumpkin_aot_opaque_{index}"),
+            Linkage::Local,
+            true,
+            false,
+        )?;
+        let mut description = cranelift_module::DataDescription::new();
+        description.define_zeroinit(8);
         emitter.module.define_data(data, &description)?;
         emitter.statics.insert(field.clone(), data);
     }

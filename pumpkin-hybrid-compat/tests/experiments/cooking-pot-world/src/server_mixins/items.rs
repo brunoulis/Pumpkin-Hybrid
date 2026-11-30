@@ -86,6 +86,32 @@ pub(super) fn behaviours() -> Vec<(u16, Arc<dyn ItemBehaviour>)> {
         .collect()
 }
 
+/// Whether a server object is an instance of a hosted class (a mod's class that extends a
+/// server class): only the objects the server made of a mod's class can be.
+// shortcut: an item of a subclass of `class` is refused, as the host does not know the mod's
+// class hierarchy; upgrade when a mod tests its item's superclass.
+pub(super) fn hosted_instance(class: &str, object: &Object) -> Option<i64> {
+    match object {
+        Object::ModItem(index) => {
+            let items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+            (items.get(*index)?.class == class).then_some(1)
+        }
+        // A code mod's entrypoint is the loader's object of a hosted class.
+        Object::Entrypoint => None,
+        _ => Some(0),
+    }
+}
+
+/// The object of an item: a code mod's own, or the server's.
+pub(super) fn item_object(item: &'static Item) -> i64 {
+    let index = ITEMS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .position(|known| known.registered.is_some_and(|(id, _)| id == item.id));
+    add(index.map_or(Object::Item(item), Object::ModItem))
+}
+
 fn item_id(object: &Object) -> Option<u16> {
     match object {
         Object::ModItem(index) => ITEMS
@@ -724,6 +750,9 @@ pub(super) fn serve(
         ("ItemStack", "static.EMPTY") => Some(add(Object::Stack(Rc::new(RefCell::new(
             ItemStack::EMPTY.clone(),
         ))))),
+        ("ItemStack", "getItem") => with_stack(&this?, |stack| item_object(stack.item)),
+        ("ItemStack", "copy") => with_stack(&this?, |stack| add(Object::Stack(Rc::new(RefCell::new(stack.clone()))))),
+        ("ItemStack", "isEmpty") => with_stack(&this?, |stack| i64::from(stack.is_empty())),
         ("ItemStack", "getCount") => with_stack(&this?, |stack| i64::from(stack.item_count)),
         // Vanilla clamps the damage to the item's maximum, 0 for an item without durability.
         ("ItemStack", "getDamageValue") => with_stack(&this?, |stack| {

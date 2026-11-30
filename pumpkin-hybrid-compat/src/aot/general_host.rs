@@ -245,17 +245,21 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
         Opcode::Instanceof(cafebabe::constant_pool::ObjectArrayType::BinaryName(class))
         | Opcode::Checkcast(cafebabe::constant_pool::ObjectArrayType::BinaryName(class))
             if foreign.contains(class.as_ref())
-                || plain.mixin_interfaces.contains(class.as_ref()) =>
+                || plain.mixin_interfaces.contains(class.as_ref())
+                || plain.hosted.contains(class.as_ref()) =>
         {
             let op = if matches!(opcode, Opcode::Instanceof(_)) {
                 HostOp::Instanceof
             } else {
                 HostOp::Checkcast
             };
-            (
-                (class.to_string(), "instanceof".to_owned(), "()Z".to_owned()),
-                op,
-            )
+            // A hosted class's objects are the server's, which knows which it made of it.
+            let name = if foreign.contains(class.as_ref()) || plain.mixin_interfaces.contains(class.as_ref()) {
+                "instanceof"
+            } else {
+                "instanceof.hosted"
+            };
+            ((class.to_string(), name.to_owned(), "()Z".to_owned()), op)
         }
         _ => return None,
     })

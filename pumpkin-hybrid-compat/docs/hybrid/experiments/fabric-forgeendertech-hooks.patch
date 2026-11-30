@@ -1,0 +1,346 @@
+diff --git a/crates/pumpkin-core/src/entity/item.rs b/crates/pumpkin-core/src/entity/item.rs
+--- a/crates/pumpkin-core/src/entity/item.rs
++++ b/crates/pumpkin-core/src/entity/item.rs
+@@ -104,6 +104,15 @@ const MERGE_DISTANCE: f64 = 0.5;
+ impl ItemEntity {
+     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
+
++    /// A copy of the entity's stack.
++    #[must_use]
++    pub fn item_stack(&self) -> ItemStack {
++        self.item_stack
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .clone()
++    }
++
+     pub fn new(entity: Entity, item_stack: ItemStack) -> Self {
+         // TODO: vanilla rolls velocity and yaw from the entity `random`; not seed-reproducible.
+         entity.velocity.store(Vector3::new(
+@@ -679,6 +688,9 @@ impl EntityBase for ItemEntity {
+     }
+
+     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
++        if let Some(hook) = crate::world::ITEM_ENTITY_TICK_HOOK.get() {
++            hook(self);
++        }
+         let entity = &self.entity;
+         if self
+             .item_stack
+diff --git a/crates/pumpkin-core/src/entity/living.rs b/crates/pumpkin-core/src/entity/living.rs
+--- a/crates/pumpkin-core/src/entity/living.rs
++++ b/crates/pumpkin-core/src/entity/living.rs
+@@ -5040,6 +5040,9 @@ impl EntityBase for LivingEntity {
+                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                 .clone();
+             if let Some(item) = item_in_use.as_ref() {
++                if let Some(hook) = crate::world::FINISH_USING_ITEM_HOOK.get() {
++                    hook(&self.entity.world.load_full(), item, caller);
++                }
+                 // Consume item
+                 if let Some(food) = item.get_data_component::<FoodImpl>()
+                     && let Some(player) = caller.get_player()
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -6322,7 +6322,10 @@ impl Player {
+         let item_entity = Arc::new(ItemEntity::new_with_velocity(
+             entity, item_stack, velocity, 40,
+         ));
+-        self.world().spawn_entity(item_entity);
++        self.world().spawn_entity(item_entity.clone());
++        if let Some(hook) = crate::world::PLAYER_DROP_HOOK.get() {
++            hook(self, &item_entity);
++        }
+     }
+
+     pub fn drop_held_item(&self, drop_stack: bool) {
+@@ -6472,6 +6475,37 @@ impl Player {
+         use pumpkin_data::data_component_impl::{LodestoneTrackerImpl, MapPostProcessingImpl};
+         use pumpkin_inventory::Inventory;
+
++        if let Some(hook) = crate::world::INVENTORY_TICK_HOOK.get() {
++            // Copies, so the inventory is not locked while the host runs.
++            let selected = self.inventory.get_selected_slot() as usize;
++            let mut stacks: Vec<(ItemStack, bool)> = self
++                .inventory
++                .main_inventory
++                .read()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .iter()
++                .enumerate()
++                .filter(|(_, stack)| !stack.is_empty())
++                .map(|(slot, stack)| (stack.clone(), slot == selected))
++                .collect();
++            {
++                let equipment = self
++                    .inventory
++                    .entity_equipment
++                    .lock()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner);
++                for eq_slot in self.inventory.equipment_slots.values() {
++                    let stack = equipment.get(eq_slot);
++                    if !stack.is_empty() {
++                        stacks.push((stack, true));
++                    }
++                }
++            }
++            for (stack, equipped) in &stacks {
++                hook(self, stack, *equipped);
++            }
++        }
++
+         let needs_tick = |stack: &ItemStack| -> bool {
+             !stack.is_empty()
+                 && !stack.patch.is_empty()
+diff --git a/crates/pumpkin-core/src/item/items/brush.rs b/crates/pumpkin-core/src/item/items/brush.rs
+--- a/crates/pumpkin-core/src/item/items/brush.rs
++++ b/crates/pumpkin-core/src/item/items/brush.rs
+@@ -116,6 +116,9 @@ impl ItemBehaviour for BrushItem {
+         block: &Block,
+         _server: &Server,
+     ) -> BlockActionResult {
++        let location = crate::world::BRUSH_TARGET_HOOK
++            .get()
++            .map_or(location, |hook| hook(player, item, location));
+         let world = player.world();
+         let is_sand = block.id == BlockId::SUSPICIOUS_SAND;
+         let is_gravel = block.id == BlockId::SUSPICIOUS_GRAVEL;
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -252,6 +252,40 @@ pub static RANDOM_TICK_HOOK: OnceLock<Box<dyn Fn(&Arc<World>, &BlockPos, BlockSt
+ pub static PLAYER_LOADED_HOOK: OnceLock<Box<dyn Fn(&Arc<Player>) + Send + Sync>> =
+     OnceLock::new();
+
++/// What a host runs at the head of an item entity's tick, as vanilla's `ItemEntity.tick`.
++pub static ITEM_ENTITY_TICK_HOOK: OnceLock<
++    Box<dyn Fn(&crate::entity::item::ItemEntity) + Send + Sync>,
++> = OnceLock::new();
++
++/// What a host runs once the stack a player drops is in the level, as vanilla's
++/// `ServerPlayer.drop` returns its item entity.
++pub static PLAYER_DROP_HOOK: OnceLock<
++    Box<dyn Fn(&Player, &Arc<crate::entity::item::ItemEntity>) + Send + Sync>,
++> = OnceLock::new();
++
++/// What a host runs as an entity finishes using a stack, where vanilla calls
++/// `ItemStack.finishUsingItem(level, entity)`.
++pub static FINISH_USING_ITEM_HOOK: OnceLock<
++    Box<dyn Fn(&Arc<World>, &ItemStack, &dyn EntityBase) + Send + Sync>,
++> = OnceLock::new();
++
++/// What a host runs for each stack of a player's inventory every tick, as vanilla's
++/// `ItemStack.inventoryTick(level, player, slot)`; `true` when the stack has an equipment slot.
++pub static INVENTORY_TICK_HOOK: OnceLock<Box<dyn Fn(&Player, &ItemStack, bool) + Send + Sync>> =
++    OnceLock::new();
++
++/// What a host runs at the head of each neighbor update around a block, as vanilla's
++/// `CollectingNeighborUpdater.updateNeighborsAtExceptFromFacing`.
++pub static NEIGHBORS_UPDATE_HOOK: OnceLock<
++    Box<dyn Fn(&Arc<World>, &BlockPos, &Block, Option<BlockDirection>) + Send + Sync>,
++> = OnceLock::new();
++
++/// The block a brush works on, which a host may change: the position vanilla's
++/// `BrushItem.onUseTick` takes from the player's hit.
++pub static BRUSH_TARGET_HOOK: OnceLock<
++    Box<dyn Fn(&Player, &ItemStack, BlockPos) -> BlockPos + Send + Sync>,
++> = OnceLock::new();
++
+ /// Represents a Minecraft world, containing entities, players, and the underlying level data.
+ ///
+ /// Each dimension (Overworld, Nether, End) typically has its own `World`.
+diff --git a/crates/pumpkin-core/src/world/neighbor_updater.rs b/crates/pumpkin-core/src/world/neighbor_updater.rs
+--- a/crates/pumpkin-core/src/world/neighbor_updater.rs
++++ b/crates/pumpkin-core/src/world/neighbor_updater.rs
+@@ -107,6 +107,9 @@ pub(super) fn update_neighbors_at(
+     source_block: &Block,
+     except: Option<BlockDirection>,
+ ) {
++    if let Some(hook) = super::NEIGHBORS_UPDATE_HOOK.get() {
++        hook(world, position, source_block, except);
++    }
+     let source_block = source_block.id;
+     let source_position = *position;
+     submit(
+diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
+--- a/crates/pumpkin-data/src/item_stack/mod.rs
++++ b/crates/pumpkin-data/src/item_stack/mod.rs
+@@ -102,6 +102,16 @@ pub const MAX_NBT_COUNT: u8 = 99;
+
+ static ITEM_STACK_ID_GEN: ItemStackIdGenerator = ItemStackIdGenerator::new();
+
++/// What a host runs at the end of each constructed stack, as code mods' `ItemStack.<init>`
++/// handlers: it may set the stack's components.
++pub static STACK_CREATED_HOOK: std::sync::OnceLock<Box<dyn Fn(&mut ItemStack) + Send + Sync>> =
++    std::sync::OnceLock::new();
++
++/// What a host answers first for `is_valid_repair_item`, as code mods' handlers of vanilla's
++/// `ItemStack.isValidRepairItem`; `None` leaves it to the components.
++pub type RepairItemHook = Box<dyn Fn(&ItemStack, &ItemStack) -> Option<bool> + Send + Sync>;
++pub static VALID_REPAIR_ITEM_HOOK: std::sync::OnceLock<RepairItemHook> = std::sync::OnceLock::new();
++
+ impl ItemStack {
+     #[must_use]
+     pub fn new(item_count: u8, item: &'static Item) -> Self {
+@@ -112,6 +122,14 @@ impl ItemStack {
+
+             uid: ITEM_STACK_ID_GEN.next_id(),
+         }
++        .created()
++    }
++
++    fn created(mut self) -> Self {
++        if let Some(hook) = STACK_CREATED_HOOK.get() {
++            hook(&mut self);
++        }
++        self
+     }
+
+     #[must_use]
+@@ -127,6 +145,7 @@ impl ItemStack {
+
+             uid: ITEM_STACK_ID_GEN.next_id(),
+         }
++        .created()
+     }
+
+     /// Ignore the Bedrock UID for this `ItemStack`.
+@@ -195,6 +214,7 @@ impl ItemStack {
+             patch: self.patch.clone(),
+             uid: ITEM_STACK_ID_GEN.next_id(),
+         }
++        .created()
+     }
+     #[must_use]
+     pub fn get_data_component_mut<T: DataComponentImpl + 'static>(&mut self) -> Option<&mut T> {
+@@ -646,6 +666,12 @@ impl ItemStack {
+
+     #[must_use]
+     pub fn is_valid_repair_item(&self, repair_item: &ItemStack) -> bool {
++        if let Some(answer) = VALID_REPAIR_ITEM_HOOK
++            .get()
++            .and_then(|hook| hook(self, repair_item))
++        {
++            return answer;
++        }
+         let repairable = self.get_data_component::<crate::data_component_impl::RepairableImpl>();
+         repairable.is_some_and(|r| r.is_valid_repair_item(repair_item))
+     }
+diff --git a/crates/pumpkin-world/src/chunk/format/mod.rs b/crates/pumpkin-world/src/chunk/format/mod.rs
+--- a/crates/pumpkin-world/src/chunk/format/mod.rs
++++ b/crates/pumpkin-world/src/chunk/format/mod.rs
+@@ -61,6 +61,38 @@ impl PathFromLevelFolder for ChunkData {
+     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf {
+         folder.region_folder.join(file_name)
+     }
++
++    fn loaded(&self, folder: &LevelFolder) {
++        use crate::generation::code_hooks::{CHUNK_DATA_LOADED, CODE_STRUCTURES};
++        let Some(hook) = CHUNK_DATA_LOADED.get() else {
++            return;
++        };
++        let structures = self
++            .custom_data
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .get_compound(CODE_STRUCTURES)
++            .cloned()
++            .unwrap_or_default();
++        hook(&folder.dim_folder, Vector2::new(self.x, self.z), &structures);
++    }
++
++    fn saving(&self, folder: &LevelFolder) {
++        use crate::generation::code_hooks::{CHUNK_DATA_SAVING, CODE_STRUCTURES};
++        let Some(hook) = CHUNK_DATA_SAVING.get() else {
++            return;
++        };
++        let structures = hook(&folder.dim_folder, Vector2::new(self.x, self.z));
++        let mut custom_data = self
++            .custom_data
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if structures.is_empty() {
++            custom_data.child_tags.remove(CODE_STRUCTURES);
++        } else {
++            custom_data.put_compound(CODE_STRUCTURES, structures);
++        }
++    }
+ }
+
+ impl Dirtiable for ChunkData {
+diff --git a/crates/pumpkin-world/src/chunk/io/file_manager.rs b/crates/pumpkin-world/src/chunk/io/file_manager.rs
+--- a/crates/pumpkin-world/src/chunk/io/file_manager.rs
++++ b/crates/pumpkin-world/src/chunk/io/file_manager.rs
+@@ -34,6 +34,12 @@ const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+ pub(crate) trait PathFromLevelFolder {
+     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf;
++
++    /// Runs once the data is read for the level of `folder`.
++    fn loaded(&self, _folder: &LevelFolder) {}
++
++    /// Runs as dirty data is staged to be written for the level of `folder`.
++    fn saving(&self, _folder: &LevelFolder) {}
+ }
+
+ struct RegionState<R> {
+@@ -399,6 +405,9 @@ where
+                 let save = entry.save_lock.lock().await;
+                 let mut disk_chunks = chunks;
+                 for loaded in entry.read_pending(&mut disk_chunks).await {
++                    if let LoadedData::Loaded(chunk) = &loaded {
++                        chunk.loaded(folder);
++                    }
+                     if stream.send(loaded).await.is_err() {
+                         return;
+                     }
+@@ -467,6 +476,9 @@ where
+                 });
+
+                 while let Some(item) = rx.recv().await {
++                    if let LoadedData::Loaded(chunk) = &item {
++                        chunk.loaded(folder);
++                    }
+                     if stream.send(item).await.is_err() {
+                         return;
+                     }
+@@ -485,6 +497,7 @@ where
+         let mut entries = FxHashMap::default();
+         for (pos, chunk) in chunks_data {
+             if chunk.is_dirty() {
++                chunk.saving(folder);
+                 let region = region_of(pos);
+                 let entry = entries.entry(region).or_insert_with(|| {
+                     self.entry(region, D::file_path(folder, &R::file_name(region)))
+diff --git a/crates/pumpkin-world/src/generation/code_hooks.rs b/crates/pumpkin-world/src/generation/code_hooks.rs
+--- a/crates/pumpkin-world/src/generation/code_hooks.rs
++++ b/crates/pumpkin-world/src/generation/code_hooks.rs
+@@ -2,6 +2,7 @@
+ //! noise settings' ore veins, the worldgen ocean floor heightmap's predicate, and a hook as a
+ //! chunk unloads. Unset, generation is vanilla's.
+
++use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_util::math::vector2::Vector2;
+ use std::path::Path;
+ use std::sync::OnceLock;
+@@ -18,6 +19,19 @@ pub static OCEAN_FLOOR_WG: OnceLock<Box<[bool]>> = OnceLock::new();
+ pub type ChunkUnload = Box<dyn Fn(&Path, Vector2<i32>) + Send + Sync>;
+ pub static CHUNK_UNLOAD: OnceLock<ChunkUnload> = OnceLock::new();
+
++/// Runs as a level chunk of a dimension (by its folder) is read, with the structure data code
++/// mods saved for it: vanilla's `SerializableChunkData.parse` with the chunk tag's `structures`.
++pub type ChunkDataLoaded = Box<dyn Fn(&Path, Vector2<i32>, &NbtCompound) + Send + Sync>;
++pub static CHUNK_DATA_LOADED: OnceLock<ChunkDataLoaded> = OnceLock::new();
++
++/// Gives the structure data code mods save with a dirty level chunk of a dimension (by its
++/// folder), as vanilla's `ChunkMap.save` copies `SerializableChunkData` and its `structures`.
++pub type ChunkDataSaving = Box<dyn Fn(&Path, Vector2<i32>) -> NbtCompound + Send + Sync>;
++pub static CHUNK_DATA_SAVING: OnceLock<ChunkDataSaving> = OnceLock::new();
++
++/// The key of the chunk's custom data under which the code mods' structure data is saved.
++pub const CODE_STRUCTURES: &str = "pumpkin_hybrid:structures";
++
+ /// Whether ore veins generate, as the settings say unless a mod answers.
+ #[must_use]
+ pub fn ore_veins_enabled(settings: bool) -> bool {

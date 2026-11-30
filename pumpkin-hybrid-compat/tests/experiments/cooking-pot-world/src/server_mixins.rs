@@ -76,6 +76,7 @@ mod biome_modifications;
 mod collective;
 mod components;
 mod end_city;
+mod engine_hooks;
 mod forge_config;
 mod items;
 
@@ -389,6 +390,9 @@ pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
         });
     }
     fire(Lifecycle::ServerStopped, &|| vec![add(Object::Server(server.clone()))]);
+    if let Some(module) = MODULE.get() {
+        engine_hooks::shutdown(module);
+    }
     if std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
         && let Some(used) = MODULE.get().and_then(|module| module.permanent_used())
     {
@@ -463,6 +467,20 @@ enum Object {
     /// A `DynamicCommandExceptionType`, which a command's static keeps, with the target of its
     /// message function.
     ExceptionType(Option<Target>),
+    /// An item entity lent for a hook's call.
+    ItemEntity(*const pumpkin_core::entity::item::ItemEntity),
+    /// A `CompoundTag`, which the objects that read it share.
+    Compound(Rc<RefCell<pumpkin_nbt::compound::NbtCompound>>),
+    /// The `SerializableChunkData` of a chunk being saved, with its structure data.
+    ChunkSave(Rc<RefCell<pumpkin_nbt::compound::NbtCompound>>),
+    /// A `BlockHitResult` on a block.
+    Hit(i32, i32, i32),
+    /// The `Holder` of an item, with the item's object.
+    ItemHolder(i64),
+    /// The components a stack's constructor handler sets, in order, with their values.
+    ComponentPatch(Rc<RefCell<Vec<(pumpkin_data::data_component::DataComponent, i64)>>>),
+    /// A vanilla `DataComponentType` of `DataComponents`.
+    VanillaComponent(pumpkin_data::data_component::DataComponent),
     /// A vanilla `SimpleCommandExceptionType` constant, with its English message.
     SimpleExceptionType(&'static str),
     /// A `CommandSyntaxException` the mod made, with its message.
@@ -1260,6 +1278,7 @@ pub(super) fn install(jars: &[PathBuf]) -> Result<()> {
         .collect();
     DIMENSION_RANGES.set(ranges).ok();
     generation_hooks(&module, &find)?;
+    engine_hooks::install(&module, &find)?;
     println!(
         "Mixins del servidor: {} inyecciones de {}",
         injections.len(),
@@ -1455,6 +1474,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     let name = slot.name.as_str();
     if slot.class == "java/lang/Object" && matches!(name, "equals" | "hashCode") {
         return identity(name, receiver?, &this?, arguments);
+    }
+    if name == "instanceof.hosted" {
+        return items::hosted_instance(&slot.class, &this?);
+    }
+    if let Some(answer) = engine_hooks::serve(class, name, this.clone(), arguments) {
+        return answer;
     }
     if let Some(answer) = items::serve(
         (&slot.class, class, name, &slot.descriptor),

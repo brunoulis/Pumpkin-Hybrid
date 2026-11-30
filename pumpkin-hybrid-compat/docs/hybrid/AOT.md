@@ -798,6 +798,35 @@ Con sus doce últimos rasgos el JAR real arranca. `repurposed_decor.rs` coloca s
 
 Faltan sus Mixins sobre rasgos (lagos, geodas y otros que quita de sus estructuras), comprobar sus tratos de aldeanos y sus logros con un cliente, y `/midnightconfig` frente a Fabric.
 
+### Large Ore Deposits y ForgeEndertech
+
+Large Ore Deposits 26.3.0.0 (adlods) añade depósitos, geodas y vetas de mineral. Depende de ForgeEndertech 26.3.0.1, de Forge Config API Port y de Fabric API. adlods y ForgeEndertech tienen licencia CC-BY-ND-4.0, así que no hay ningún port a mano: los dos JAR se compilan juntos con el frontend general al instalar, en un solo módulo, y el host solo da ganchos y objetos genéricos del servidor. Sus inicializadores, su configuración `.cfg` y TOML, sus modificaciones de biomas, sus 31 comandos `/lods`, sus oyentes de Fabric API y sus tipos de rasgo corren compilados desde el bytecode.
+
+- **Ganchos.** Los Mixins de los dos JAR sobre clases del servidor tienen cada uno su gancho en el motor, con la entrada de `SERVER_HOOKS` y la llamada del host. El parche `fabric-large-ore-deposits-hooks.patch` lleva los de generación: las vetas de `NoiseGeneratorSettings`, el predicado de `OCEAN_FLOOR_WG`, precalculado sobre todos los estados, y la descarga de chunks. `fabric-forgeendertech-hooks.patch` lleva los de ForgeEndertech:
+  - el tick de `ItemEntity`;
+  - el objeto que suelta un jugador;
+  - el final del uso de un objeto;
+  - el tick de inventario;
+  - `isValidRepairItem` en el yunque;
+  - el constructor de `ItemStack`, evaluado una vez por objeto al arrancar porque solo depende del objeto;
+  - las actualizaciones de vecinos;
+  - el bloque del pincel;
+  - la lectura y el guardado de los datos de estructura de un chunk, que van en sus datos propios;
+  - `Util.shutdownExecutors` al parar.
+- **Frontend.** Un `instanceof` de una clase del JAR que ni el módulo ni el servidor pueden crear es falso, y su `checkcast` solo deja pasar `null`. Lo mismo vale para una interfaz del JAR que no implementa ninguna clase, lambda, clase alojada ni Mixin. El de una clase alojada, cuyos objetos son del servidor, lo responde el host. Un campo estático de un tipo sin modelar vale `null` mientras nadie intente escribirlo. Toda escritura en él se rechaza y marca el campo, y una lectura posterior también se rechaza. Así, `RandomSupport.generateUniqueSeed` no da `null` tras un `<clinit>` rechazado. La cobertura de Minecraft sigue en 679 de 754 métodos, sin diferencias.
+- **Rasgos.** Los rasgos del mod se colocan con su `Feature.place` compilado, sobre la región de generación. Sus `SavedData` son modelos de biblioteca con un almacén por nivel, que aún no se guarda en disco.
+
+Con los cuatro JAR reales, Pumpkin arranca sin ningún desvío de diagnóstico, y todos los manejadores corren sin fallos. `/lods list_active_deposits`, `/lods list_all_generated` y `/lods spawn_deposit_at_chunk` dan las mismas cuatro respuestas que en Fabric 26.3. Como en Fabric, los chunks del origen no generan depósitos. Una segunda prueba ejercita los ganchos de mundo:
+  - carga un chunk con `forceload`;
+  - pone y quita un bloque, lo que dispara las actualizaciones de vecinos;
+  - invoca un objeto en el suelo, que hace correr el tick de la entidad;
+  - lo mata;
+  - y guarda los chunks al parar.
+
+Sus siete respuestas son las de Fabric, en frío y en caliente. Lo único que cambia es cuántas veces la espera del arnés consulta si el chunk ya cargó.
+
+Faltan guardar en disco sus `SavedData` y comprobar con un cliente los ganchos de jugador. El área permanente del módulo no libera lo que deja cada colocación de rasgo.
+
 ## Rutinas de Math de HotSpot
 
 En x86_64, HotSpot sustituye `Math.sin`, `cos`, `tan`, `exp`, `log`, `log10`, `pow`, `cbrt` y `tanh` por rutinas propias, derivadas de la libm de Intel, que no redondean igual que fdlibm. El intérprete usa las mismas rutinas que el JIT. `benchmarks/general_aot/hotspot/translate.py` traduce instrucción a instrucción los `stubGenerator_x86_64_*.cpp` de `jdk-25.0.5+8` (openjdk/jdk25u, GPLv2) a ensamblador de GNU en `src/aot/general_libm.S`, con sus tablas. El archivo generado conserva el aviso de licencia y se enlaza con cada módulo en x86_64. En otras arquitecturas esas funciones siguen fuera. Se supone SSE3: con o sin él, `movddup` y su alternativa dan los mismos bits. `Bits.java` y `bits.c` comparan las nueve funciones con `Math` en 100 031 valores: valores especiales, rangos, magnitudes de 10⁻³²⁰ a 10³⁰⁸ y patrones de bits aleatorios, con pares para `pow`. No hubo ninguna diferencia, ni con el JIT ni con `-Xint`. `Transcendental.java` las prueba a través del compilador. Con ellas y la barrera de escritura, en Minecraft se compilan 471 métodos y coinciden los 419 que la JVM ejecuta, en 19 650 casos. En Chunky se compilan 10, CommandWhitelist mantiene 21 y LuckPerms 12, todos idénticos a la JVM.
