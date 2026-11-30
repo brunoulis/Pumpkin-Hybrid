@@ -250,6 +250,10 @@ pub(super) fn place_code_feature(
     placed.unwrap_or(false)
 }
 
+/// The levels' saved data of code mods, by the type's id: the module's objects.
+// SAFETY of the words: the data is made in the permanent arena (see `SavedDataStorage.keep`).
+static SAVED_DATA: Mutex<Vec<(Arc<World>, String, i64)>> = Mutex::new(Vec::new());
+
 /// The server, once it runs, for the hooks the engine calls without it.
 static SERVER: OnceLock<std::sync::Weak<Server>> = OnceLock::new();
 
@@ -560,6 +564,10 @@ enum Object {
     /// A vanilla `Heightmap.Types` and the predicate its `isOpaque()` gives.
     HeightmapType(&'static str),
     OpaquePredicate(&'static str),
+    /// A level's `SavedDataStorage`, and the codec `RecordCodecBuilder.create` makes of the
+    /// mod's function.
+    DataStorage(Arc<World>),
+    RecordCodec(i64),
     /// A `ChunkPos`.
     ChunkPos(i32, i32),
     /// A chunk's `ChunkHolder` as it unloads.
@@ -745,6 +753,7 @@ fn lasting(object: &Object) -> bool {
             | Object::FullShape
             | Object::HeightmapType(_)
             | Object::ChunkPos(..)
+            | Object::RecordCodec(_)
             | Object::OpaquePredicate(_)
             | Object::Aabb(_)
             | Object::BiomeModification(_)
@@ -1504,6 +1513,41 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 _ => return None,
             }
         }
+        // A level's saved data, by the type's id: what `SavedDataStore` keeps there.
+        ("ServerLevel", "getDataStorage") => match this? {
+            Object::World(world) => add(Object::DataStorage(world)),
+            _ => return None,
+        },
+        ("SavedDataStorage", "find") => match this? {
+            Object::DataStorage(world) => {
+                let key = read_string(arguments[0])?;
+                SAVED_DATA
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .find(|(at, known, _)| Arc::ptr_eq(at, &world) && *known == key)
+                    .map_or(0, |&(_, _, data)| data)
+            }
+            _ => return None,
+        },
+        // Made in the permanent arena, as the level's data lives with it.
+        ("SavedDataStorage", "keep") if pumpkin_hybrid_compat::aot::general_runtime::in_permanent() => {
+            match this? {
+                Object::DataStorage(world) => {
+                    let key = read_string(arguments[0])?;
+                    SAVED_DATA
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((world, key, arguments[1]));
+                    0
+                }
+                _ => return None,
+            }
+        }
+        // The codec of a mod's record: kept, as its function only runs to encode or decode.
+        ("RecordCodecBuilder", "create") => add(Object::RecordCodec(arguments[0])),
+        ("DataFixTypes", field) if field.starts_with("static.") => add(Object::Inert),
+        ("CompoundTag", "static.CODEC") => add(Object::Inert),
         ("Level" | "ServerLevel" | "LevelReader" | "LevelAccessor" | "WorldGenLevel", "registryAccess") => {
             match this? {
                 Object::World(_) => constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess)),

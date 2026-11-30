@@ -1643,6 +1643,46 @@ pub(super) fn inherited_statics(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
+/// A mod's `SavedData`: when a class of the JARs extends Minecraft's, the library's models of
+/// `SavedData` and `SavedDataType` join (the class is then the module's own), and
+/// `SavedDataStorage.computeIfAbsent` becomes the library's `SavedDataStore`. Whether so.
+pub(super) fn saved_data(parsed: &mut [ClassFile<'_>]) -> bool {
+    const SAVED_DATA: &str = "net/minecraft/world/level/saveddata/SavedData";
+    let used = parsed
+        .iter()
+        .any(|class| class.super_class.as_deref() == Some(SAVED_DATA));
+    if !used {
+        return false;
+    }
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    if matches!(&*opcode, Opcode::Invokevirtual(call)
+                        if call.class_name == "net/minecraft/world/level/storage/SavedDataStorage"
+                            && call.name_and_type.name == "computeIfAbsent"
+                            && call.name_and_type.descriptor
+                                == "(Lnet/minecraft/world/level/saveddata/SavedDataType;)Lnet/minecraft/world/level/saveddata/SavedData;")
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/SavedDataStore",
+                            "computeIfAbsent",
+                            "(Lnet/minecraft/world/level/storage/SavedDataStorage;Lnet/minecraft/world/level/saveddata/SavedDataType;)Lnet/minecraft/world/level/saveddata/SavedData;",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Guava's `MapMaker` and the JDK's `ConcurrentHashMap` become the modelled `HashMap`, and its
 /// `newKeySet()` a `HashSet`: within one
 /// call nothing collects weak values and no other thread touches the map.
@@ -1871,6 +1911,20 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 LISTS,
                 "comparing",
                 "(Ljava/util/function/Function;)Ljava/util/Comparator;".to_owned(),
+            ),
+            // The empty immutable collections, as `List.of()`, `Set.of()` and `Map.of()`.
+            (false, "java/util/Collections", "emptyList", "()Ljava/util/List;") => {
+                return Some(Opcode::Invokestatic(member_ref("java/util/List", "of", "()Ljava/util/List;")));
+            }
+            (false, "java/util/Collections", "emptySet", "()Ljava/util/Set;") => (
+                "pumpkin/library/SetsOf",
+                "of",
+                "()Ljava/util/Set;".to_owned(),
+            ),
+            (false, "java/util/Collections", "emptyMap", "()Ljava/util/Map;") => (
+                "pumpkin/library/MapsOf",
+                "of",
+                "()Ljava/util/Map;".to_owned(),
             ),
             (false, "java/util/Collections", "unmodifiableSet", "(Ljava/util/Set;)Ljava/util/Set;") => (
                 "pumpkin/library/UnmodifiableSet",

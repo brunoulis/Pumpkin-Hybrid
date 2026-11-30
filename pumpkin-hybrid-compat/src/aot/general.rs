@@ -6474,6 +6474,12 @@ const STREAM_MODELS: [&[u8]; 12] = [
 
 /// Fabric API's array-backed events, for a JAR that defines its own (`mixins::array_events`).
 const ARRAY_EVENT: &[u8] = include_bytes!("jdk/library/ArrayEvent.class");
+/// Minecraft's `SavedData` and `SavedDataType`, and their storage (`mixins::saved_data`).
+const SAVED_DATA_MODELS: [&[u8]; 3] = [
+    include_bytes!("jdk/library/SavedData.class"),
+    include_bytes!("jdk/library/SavedDataType.class"),
+    include_bytes!("jdk/library/SavedDataStore.class"),
+];
 /// `Character.isWhitespace` and `String.join` (`mixins::char_calls`).
 const CHARS: &[u8] = include_bytes!("jdk/library/Chars.class");
 /// The boxes of parsed strings (`mixins::parsed_boxes`).
@@ -7067,6 +7073,14 @@ fn compile_woven(
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Parsed")
         {
             parsed.push(cafebabe::parse_class(PARSED)?);
+        }
+        if mixins::saved_data(&mut parsed) {
+            for bytes in SAVED_DATA_MODELS {
+                let class = cafebabe::parse_class(bytes)?;
+                if !parsed.iter().any(|other| other.this_class == class.this_class) {
+                    parsed.push(class);
+                }
+            }
         }
         if mixins::char_calls(&mut parsed)
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Chars")
