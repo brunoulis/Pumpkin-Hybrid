@@ -1425,24 +1425,40 @@ En una instancia que declara NeoForge, el lanzador pasa al host los mods NeoForg
 - **Constructor.** Los puntos de entrada son las clases `@Mod`, salvo las de `dist = CLIENT`. Cada una recibe un ejecutor `pumpkin$initialize(IEventBus, ModContainer, Dist)` que llama al constructor con los argumentos que declara y en su orden, como hace FML. Una clase sin ese constructor se rechaza.
 - **Oyentes.** Los métodos `@SubscribeEvent` y los cuerpos de lambda del mod se exportan: los de instancia reciben su objeto delante. Así el host puede llamar a lo que `IEventBus.register` nombra por reflexión.
 - **Bus.** El host da a cada mod su propio bus y `NeoForge.EVENT_BUS` para el juego (`server_mixins/neoforge.rs`). Un oyente llega de tres formas:
-  - `addListener(Consumer)` o `addListener(EventPriority, Consumer)`: el evento es el último parámetro del método al que apunta la lambda;
+  - `addListener(Consumer)`, `addListener(EventPriority, Consumer)` o `addListener(EventPriority, boolean, Consumer)`: el evento es el último parámetro del método al que apunta la lambda; las formas con `Class` lo toman de la clase;
   - `register(Clase.class)`: los métodos `@SubscribeEvent` estáticos de esa clase;
   - `register(objeto)`: sus métodos de instancia.
 
-  Un registro sin oyentes se rechaza, como en NeoForge. Un evento corre sus oyentes de `HIGHEST` a `LOWEST` y, dentro de una prioridad, en orden de registro.
+  Un registro sin oyentes se rechaza, como en NeoForge. Un evento corre sus oyentes de `HIGHEST` a `LOWEST` y, dentro de una prioridad, en orden de registro. Cuando un oyente cancela un evento cancelable, los siguientes no lo reciben salvo los que piden `receiveCanceled`.
 - **Eventos publicados.**
   - Tras los constructores, `FMLCommonSetupEvent` y `FMLLoadCompleteEvent` en cada bus de mod.
   - Al arrancar, `ServerAboutToStartEvent`, `ServerStartingEvent` y `ServerStartedEvent`.
   - Al parar, `ServerStoppingEvent` y `ServerStoppedEvent`.
   - Al registrar comandos, `RegisterCommandsEvent`, cuyo `getDispatcher()` es el dispatcher de los comandos de Fabric.
+  - Al arrancar, entre `ServerAboutToStartEvent` y `ServerStartingEvent`, `LevelEvent.Load` de cada nivel; al parar, tras `ServerStoppingEvent`, `LevelEvent.Unload`.
+  - En cada tick, una vez arrancado el servidor, `ServerTickEvent.Pre` y `LevelTickEvent.Pre` de cada nivel al empezar (el `ServerTickStartEvent` de Pumpkin), y `LevelTickEvent.Post` de cada nivel y `ServerTickEvent.Post` al acabar (`ServerTickEndEvent`). Pumpkin hace el tick de los niveles entre esos dos eventos, así que todos los `Pre` de nivel llegan antes del primer tick de nivel.
+  - Al entrar un jugador (`PlayerJoinEvent`), `EntityJoinLevelEvent` y `PlayerLoggedInEvent`; al reaparecer (`PlayerRespawnEvent`), `EntityJoinLevelEvent` y `PlayerRespawnEvent`; al salir (`PlayerLeaveEvent`), `PlayerLoggedOutEvent`. `EntityJoinLevelEvent` solo se publica para jugadores.
+  - Cuando un jugador rompe un bloque (`BlockBreakEvent` de Pumpkin), `BreakBlockEvent`; si un oyente lo cancela, el bloque se queda.
+  - Cuando un bloque actualiza a sus vecinos (el gancho `NEIGHBORS_UPDATE_HOOK` del motor), `BlockEvent.NeighborNotifyEvent`, cuyo `getNotifiedSides()` es una lista del módulo con los lados en el orden del enum. Su cancelación todavía no evita las actualizaciones.
 
-  Por ahora, un oyente solo recibe la clase exacta de su evento, no sus subclases.
+  Los getters de cada evento (`getLevel`, `getPos`, `getState`, `getPlayer`, `getEntity`, `getServer`, `isCanceled` y `setCanceled`) devuelven objetos del servidor. `instanceof` reconoce sus superclases (`BlockEvent`, `PlayerEvent`, `EntityEvent`, `ICancellableEvent`). NeoForge no deja escuchar eventos abstractos, y ninguno de los publicados tiene subclases, así que un oyente recibe la clase exacta de su evento.
+
+  El compilador trata las llamadas a `java.util.EnumSet` como llamadas a `Collection` (`stream()` incluida) y deja que `EnumSet` cruce como lista del módulo.
 
 El mod de prueba `tests/fixtures/neoforge-bus-probe` se compila con `javac` contra stubs de la API de NeoForge, que no entran en su JAR. Usa todas esas formas: el constructor con bus y contenedor, una referencia a método, lambdas en dos prioridades, una clase con métodos estáticos de prioridad `HIGHEST`, `NORMAL` y `LOWEST`, y una instancia. Con un comando `/busprobe`, Pumpkin responde lo mismo en frío y en caliente:
 
 `ctor:busprobe,setup,complete:high,complete:normal,starting:highest:true,starting:inst,starting:lowest,started`
 
 El mismo JAR en un servidor NeoForge 26.3.0.113 real (FancyModLoader 12.0.12), con `/busprobe` desde la consola, responde exactamente esa cadena.
+
+Los eventos de juego se prueban con `tests/fixtures/neoforge-event-probe`, compilado contra el JAR real de NeoForge de un servidor instalado. `benchmarks/neoforge_events.py` arranca un servidor NeoForge 26.3.0.113 y Pumpkin con ese mod y un cliente Fabric 26.3 con la sonda de `fet-client-probe`. El jugador, en creativo, rompe un bloque de oro, que la sonda cancela, y uno de piedra. Después, la consola coloca un bloque de redstone y mata al jugador, que reaparece. Las seis comprobaciones coinciden (6/6):
+
+- `/eventprobe`: `load,load,load,starting,stick:pre,ltick:pre,ltick:post:true,stick:post:true,join:PumpkinBench:false,login:PumpkinBench,break:2,150,2:PumpkinBench,break:seen:true,break:4,150,4:PumpkinBench,break:normal,break:seen:false,notify:6,150,0:6,join:PumpkinBench:false,respawn:false`;
+- el bloque de oro sigue y el de piedra no;
+- la reaparición;
+- al parar, el `PlayerLoggedOutEvent` y las tres descargas de nivel.
+
+Al montarlo apareció que Pumpkin guarda la regla `immediate_respawn` pero no la aplica, así que el cliente pide la reaparición como el botón de la pantalla de muerte.
 
 Al probarlo apareció un fallo de Pumpkin: al completar un `pumpkin.toml` incompleto, lo reescribía desde su estructura y borraba las tablas que no conoce, `[mods]` incluida, así que el segundo arranque perdía el cargador. Ahora `pumpkin-config` añade al final las tablas desconocidas de primer nivel.
 

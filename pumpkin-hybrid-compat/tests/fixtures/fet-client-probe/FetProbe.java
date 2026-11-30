@@ -9,6 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.world.InteractionHand;
@@ -18,8 +19,8 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * ForgeEndertech's player hooks with a real client: on request, drops the held item, eats it to
- * the end, brushes a block, or repairs the held item in an anvil with the second hotbar slot's,
+ * Player hooks with a real client: on request, drops the held item, eats it to the end,
+ * brushes a block, breaks a block, respawns, or repairs the held item in an anvil with the second hotbar slot's,
  * and reports what the client saw. Requests come one per file, at `pumpkin.fet.action`.
  */
 public final class FetProbe implements ClientModInitializer {
@@ -133,6 +134,23 @@ public final class FetProbe implements ClientModInitializer {
                     player.closeContainer();
                     done(line);
                 }
+            }
+            // break x y z: starts breaking the block, which a creative player breaks at once,
+            // and reports the block the client sees once the server answered.
+            case "break" -> {
+                BlockPos target = at(request);
+                if (stage == 0) {
+                    client.gameMode.startDestroyBlock(target, Direction.UP);
+                    stage = 1;
+                    wait = 20;
+                } else {
+                    done("FET_BROKE " + BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(target).getBlock()));
+                }
+            }
+            // As the death screen's respawn button.
+            case "respawn" -> {
+                player.connection.send(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+                done("FET_RESPAWNED");
             }
             default -> done("FET_UNKNOWN " + String.join(" ", request));
         }

@@ -945,6 +945,8 @@ pub struct Subscriber {
     pub is_static: bool,
     /// The index in `EVENT_PRIORITIES`.
     pub priority: usize,
+    /// `receiveCanceled`: whether it also gets an event an earlier listener cancelled.
+    pub receive_canceled: bool,
 }
 
 /// The `@Mod` classes the server runs: not those of `dist = CLIENT` only.
@@ -987,12 +989,17 @@ pub(super) fn subscribers(parsed: &[ClassFile<'_>]) -> Vec<Subscriber> {
                     .unwrap_or(2),
                 _ => 2,
             };
+            let receive_canceled = matches!(
+                element(annotation, "receiveCanceled"),
+                Some(AnnotationElementValue::BooleanConstant(1))
+            );
             found.push(Subscriber {
                 class: class.this_class.to_string(),
                 name: method.name.to_string(),
                 descriptor: method.descriptor.to_string(),
                 is_static: method.access_flags.contains(MethodAccessFlags::STATIC),
                 priority,
+                receive_canceled,
             });
         }
     }
@@ -2279,7 +2286,7 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
             (true, _, "stream", "()Ljava/util/stream/Stream;")
                 if matches!(
                     owner,
-                    "java/util/Collection" | "java/util/List" | "java/util/Set"
+                    "java/util/Collection" | "java/util/List" | "java/util/Set" | "java/util/EnumSet"
                 ) || collected.contains(owner) =>
             {
                 (STREAM, "of", format!("(Ljava/util/Collection;)L{STREAM};"))
@@ -2296,8 +2303,15 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
             ),
             // `AbstractList`'s and `AbstractCollection`'s methods are `List`'s and
             // `Collection`'s, which the module's lists and the server's (an NBT `ListTag`)
-            // answer, as `collect(ListTag::new, AbstractList::add, ...)` calls them.
-            (true, "java/util/AbstractList" | "java/util/AbstractCollection", name, descriptor)
+            // answer, as `collect(ListTag::new, AbstractList::add, ...)` calls them. An
+            // `EnumSet`'s are `Collection`'s too: the sets the server gives (NeoForge's
+            // notified sides) are the module's lists, in the enum's order.
+            (
+                true,
+                "java/util/AbstractList" | "java/util/AbstractCollection" | "java/util/EnumSet",
+                name,
+                descriptor,
+            )
                 if matches!(opcode, Opcode::Invokevirtual(_)) =>
             {
                 let interface = if owner == "java/util/AbstractList" {

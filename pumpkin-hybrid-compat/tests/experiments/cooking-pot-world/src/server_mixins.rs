@@ -33,7 +33,11 @@ use pumpkin_core::{
         BoxFuture, EventHandler,
         api::{
             Context, EventPriority, Plugin, PluginFuture,
-            events::{player::player_join::PlayerJoinEvent, server::server_tick_start::ServerTickStartEvent},
+            events::{
+                block::block_break::BlockBreakEvent,
+                player::{player_join::PlayerJoinEvent, player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent},
+                server::{server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent},
+            },
         },
     },
     server::{SAVE_HOOKS, SaveHooks, Server},
@@ -393,9 +397,10 @@ pub(super) fn server_started(server: &Arc<pumpkin_core::server::Server>) {
     SERVER.set(Arc::downgrade(server)).ok();
     fire(Lifecycle::TagsLoaded, &|| vec![add(Object::Server(server.clone())), 0]);
     fire(Lifecycle::ServerStarting, &|| vec![add(Object::Server(server.clone()))]);
-    for event in [neoforge::SERVER_ABOUT_TO_START, neoforge::SERVER_STARTING] {
-        neoforge::post(None, &neoforge::Event::Server(event, server.clone()), false);
-    }
+    // NeoForge: about to start, each level's load, then starting.
+    neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_ABOUT_TO_START, server.clone()), false);
+    neoforge::levels(server, neoforge::LEVEL_LOAD);
+    neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_STARTING, server.clone()), false);
     for world in server.worlds.load().iter() {
         fire(Lifecycle::LevelLoad, &|| {
             vec![add(Object::Server(server.clone())), add(Object::World(world.clone()))]
@@ -403,6 +408,7 @@ pub(super) fn server_started(server: &Arc<pumpkin_core::server::Server>) {
     }
     fire(Lifecycle::ServerStarted, &|| vec![add(Object::Server(server.clone()))]);
     neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_STARTED, server.clone()), false);
+    neoforge::STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Fabric's events as the server stops: `SERVER_STOPPING`, each level's `UNLOAD`, then
@@ -410,6 +416,7 @@ pub(super) fn server_started(server: &Arc<pumpkin_core::server::Server>) {
 pub(super) fn server_stopped(server: &Arc<pumpkin_core::server::Server>) {
     fire(Lifecycle::ServerStopping, &|| vec![add(Object::Server(server.clone()))]);
     neoforge::post(None, &neoforge::Event::Server(neoforge::SERVER_STOPPING, server.clone()), false);
+    neoforge::levels(server, neoforge::LEVEL_UNLOAD);
     for world in server.worlds.load().iter() {
         fire(Lifecycle::LevelUnload, &|| {
             vec![add(Object::Server(server.clone())), add(Object::World(world.clone()))]
@@ -564,7 +571,7 @@ enum Object {
     NeoContainer(String),
     NeoDist,
     NeoPriority(usize),
-    NeoEvent(neoforge::Event),
+    NeoEvent(neoforge::Posted),
     Loader,
     /// Fabric's `EnvType`: `true` for `CLIENT`.
     EnvType(bool),
@@ -2808,8 +2815,10 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 .update_neighbors(&world, &pos, flags(arguments[2]));
             0
         }
-        ("Blocks", "static.REDSTONE_WIRE") => block(&Block::REDSTONE_WIRE),
-        ("Blocks", "static.AIR") => block(&Block::AIR),
+        // `Blocks.STONE` and the like: the block of that name.
+        ("Blocks", field) if field.starts_with("static.") => {
+            block(Block::from_name(&format!("minecraft:{}", field[7..].to_lowercase()))?)
+        }
         ("Block", "defaultBlockState") => match this? {
             Object::Block(found) => state(found.default_state.id.as_u16()),
             _ => return None,
@@ -3563,7 +3572,7 @@ pub(super) fn command_loader() -> Result<Option<PilotLoader>> {
         && callbacks.is_empty()
         && !collective::installed()
         && !listens
-        && !neoforge::listens(neoforge::REGISTER_COMMANDS)
+        && !neoforge::installed()
     {
         return Ok(None);
     }
@@ -3599,6 +3608,12 @@ impl Plugin for CodeCommands {
             let module = MODULE.get().ok_or("sin módulo de mixins del servidor")?;
             context.register_event::<PlayerJoinEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
             context.register_event::<ServerTickStartEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
+            if neoforge::installed() {
+                context.register_event::<ServerTickEndEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
+                context.register_event::<PlayerLeaveEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
+                context.register_event::<PlayerRespawnEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
+                context.register_event::<BlockBreakEvent, _>(Arc::new(CodeEvents), EventPriority::Normal, true);
+            }
             // `Commands`' constructor, where a mixin registers on its dispatcher and Fabric API
             // calls the `CommandRegistrationCallback`s with the dispatcher, the registries and
             // the selection.
@@ -3676,6 +3691,7 @@ impl EventHandler<PlayerJoinEvent> for CodeEvents {
         let player = event.player.clone();
         Box::pin(async move {
             fire(Lifecycle::PlayerJoin, &|| vec![add(Object::Player(player.clone()))]);
+            neoforge::player_joined(&player);
         })
     }
 }
@@ -3689,6 +3705,55 @@ impl EventHandler<ServerTickStartEvent> for CodeEvents {
         Box::pin(async move {
             for world in server.worlds.load().iter() {
                 fire(Lifecycle::LevelTickStart, &|| vec![add(Object::World(world.clone()))]);
+            }
+            neoforge::server_tick(server, true);
+        })
+    }
+}
+
+/// NeoForge's tick, player and block events from Pumpkin's.
+impl EventHandler<ServerTickEndEvent> for CodeEvents {
+    fn handle_blocking<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        _event: &'a mut ServerTickEndEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { neoforge::server_tick(server, false) })
+    }
+}
+
+impl EventHandler<PlayerLeaveEvent> for CodeEvents {
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerLeaveEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { neoforge::player_left(&event.player) })
+    }
+}
+
+impl EventHandler<PlayerRespawnEvent> for CodeEvents {
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerRespawnEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { neoforge::player_respawned(&event.player, event.alive) })
+    }
+}
+
+impl EventHandler<BlockBreakEvent> for CodeEvents {
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut BlockBreakEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            // NeoForge posts it for a player's break only.
+            if let Some(player) = event.player.clone()
+                && neoforge::block_broken(&player, event.block_position)
+            {
+                event.cancelled = true;
             }
         })
     }

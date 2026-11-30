@@ -661,6 +661,9 @@ pub(super) fn serve(
             }
             _ => None,
         },
+        ("Player" | "ServerPlayer" | "Entity", "getScoreboardName") => {
+            Some(string(&player(this)?.gameprofile.name))
+        }
         ("Player", "isShiftKeyDown") => Some(player(this)?.get_entity().is_sneaking().into()),
         ("Player", "get.experienceLevel") => Some(player(this)?.get_experience_level().into()),
         ("Player", "get.experienceProgress") => {

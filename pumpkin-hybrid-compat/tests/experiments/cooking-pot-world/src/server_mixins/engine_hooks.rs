@@ -204,11 +204,17 @@ pub(super) fn install(
     if let Some(injection) = find(ITEM_STACK, "<init>") {
         created_stacks(module, &injection)?;
     }
-    if let Some(injection) = find(NEIGHBOR_UPDATER, "updateNeighborsAtExceptFromFacing") {
+    let neighbors = find(NEIGHBOR_UPDATER, "updateNeighborsAtExceptFromFacing");
+    // NeoForge's `NeighborNotifyEvent` comes before the updates, as the mixin's handler.
+    if neighbors.is_some() || super::neoforge::installed() {
         let module = module.clone();
         pumpkin_core::world::NEIGHBORS_UPDATE_HOOK
             .set(Box::new(move |world, pos, block, except| {
-                hooked(&module, &injection, || {
+                super::neoforge::neighbors_notified(world, *pos, except);
+                let Some(injection) = &neighbors else {
+                    return;
+                };
+                hooked(&module, injection, || {
                     vec![
                         add(Object::Updater(world.clone())),
                         add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)),

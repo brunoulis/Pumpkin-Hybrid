@@ -1,18 +1,28 @@
 //! NeoForge's event bus for the NeoForge mods the module compiled: each mod's bus, which its
 //! `@Mod` constructor gets, and `NeoForge.EVENT_BUS`, the game's. A listener comes from
-//! `addListener` (a lambda, whose target's last parameter names the event) or from `register`
-//! of a class (its static `@SubscribeEvent` methods) or of an object (its instance ones). An
-//! event runs its listeners by priority, `HIGHEST` first, and in registration order within one,
-//! as NeoForge's bus does; the host posts the events at the points Pumpkin has for them.
+//! `addListener` (a lambda, whose target's last parameter names the event, or the event's
+//! class) or from `register` of a class (its static `@SubscribeEvent` methods) or of an object
+//! (its instance ones). An event runs its listeners by priority, `HIGHEST` first, and in
+//! registration order within one, as NeoForge's bus does; once one cancels it, only those that
+//! `receiveCanceled` still run. The host posts the events at the points Pumpkin has for them:
+//! its plugin events for ticks, players and broken blocks, and the neighbour-update hook.
 
 use super::{MODULE, Object, add, argument, constant, reclaimable, together, warn};
+use pumpkin_core::{entity::player::Player, server::Server, world::World};
+use pumpkin_data::BlockDirection;
 use pumpkin_hybrid_compat::aot::{
     EVENT_PRIORITIES, NEOFORGE_RUNNER_DESCRIPTOR, Subscriber,
-    general_runtime::{GeneralModule, retain, string},
+    general_runtime::{GeneralModule, array_list, list_push, retain, string},
 };
+use pumpkin_util::math::position::BlockPos;
 use std::{
+    cell::Cell,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    rc::Rc,
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub(super) const COMMON_SETUP: &str = "net/neoforged/fml/event/lifecycle/FMLCommonSetupEvent";
@@ -24,25 +34,95 @@ pub(super) const SERVER_STARTED: &str = "net/neoforged/neoforge/event/server/Ser
 pub(super) const SERVER_STOPPING: &str = "net/neoforged/neoforge/event/server/ServerStoppingEvent";
 pub(super) const SERVER_STOPPED: &str = "net/neoforged/neoforge/event/server/ServerStoppedEvent";
 pub(super) const REGISTER_COMMANDS: &str = "net/neoforged/neoforge/event/RegisterCommandsEvent";
+pub(super) const LEVEL_LOAD: &str = "net/neoforged/neoforge/event/level/LevelEvent$Load";
+pub(super) const LEVEL_UNLOAD: &str = "net/neoforged/neoforge/event/level/LevelEvent$Unload";
+const SERVER_TICK_PRE: &str = "net/neoforged/neoforge/event/tick/ServerTickEvent$Pre";
+const SERVER_TICK_POST: &str = "net/neoforged/neoforge/event/tick/ServerTickEvent$Post";
+const LEVEL_TICK_PRE: &str = "net/neoforged/neoforge/event/tick/LevelTickEvent$Pre";
+const LEVEL_TICK_POST: &str = "net/neoforged/neoforge/event/tick/LevelTickEvent$Post";
+const ENTITY_JOIN: &str = "net/neoforged/neoforge/event/entity/EntityJoinLevelEvent";
+const LOGGED_IN: &str =
+    "net/neoforged/neoforge/event/entity/player/PlayerEvent$PlayerLoggedInEvent";
+const LOGGED_OUT: &str =
+    "net/neoforged/neoforge/event/entity/player/PlayerEvent$PlayerLoggedOutEvent";
+const RESPAWN: &str = "net/neoforged/neoforge/event/entity/player/PlayerEvent$PlayerRespawnEvent";
+const BREAK_BLOCK: &str = "net/neoforged/neoforge/event/level/block/BreakBlockEvent";
+const NEIGHBOR_NOTIFY: &str = "net/neoforged/neoforge/event/level/BlockEvent$NeighborNotifyEvent";
 
 /// A NeoForge event the host posts: its class and what its getters answer.
 #[derive(Clone)]
 pub(super) enum Event {
     /// A mod lifecycle event, which has nothing the mods here read.
     Lifecycle(&'static str),
-    /// A server lifecycle event: `getServer()`.
-    Server(&'static str, Arc<pumpkin_core::server::Server>),
+    /// A server lifecycle or tick event: `getServer()`.
+    Server(&'static str, Arc<Server>),
     /// `RegisterCommandsEvent`: `getDispatcher()`.
     RegisterCommands,
+    /// A level's `LevelEvent` or `LevelTickEvent`: `getLevel()`.
+    Level(&'static str, Arc<World>),
+    /// A player's login or logout: `getEntity()`.
+    Player(&'static str, Arc<Player>),
+    /// `PlayerRespawnEvent`: `getEntity()` and `isEndConquered()`.
+    Respawn(Arc<Player>, bool),
+    /// `EntityJoinLevelEvent` of a player: `getEntity()`, `getLevel()`, `loadedFromDisk()`.
+    // shortcut: only players; upgrade when a mod listens for other entities joining.
+    PlayerJoin(Arc<Player>),
+    /// A `BlockEvent`: `getLevel()`, `getPos()`, `getState()`, and `getPlayer()` of a broken
+    /// block or `getNotifiedSides()`, as a mask by `BlockDirection` index, of a notification.
+    Block {
+        class: &'static str,
+        world: Arc<World>,
+        pos: BlockPos,
+        state: u16,
+        player: Option<Arc<Player>>,
+        sides: u8,
+    },
 }
 
 impl Event {
     fn class(&self) -> &'static str {
         match self {
-            Self::Lifecycle(class) | Self::Server(class, _) => class,
+            Self::Lifecycle(class)
+            | Self::Server(class, _)
+            | Self::Level(class, _)
+            | Self::Player(class, _)
+            | Self::Block { class, .. } => class,
             Self::RegisterCommands => REGISTER_COMMANDS,
+            Self::Respawn(..) => RESPAWN,
+            Self::PlayerJoin(_) => ENTITY_JOIN,
         }
     }
+
+    /// The simple names of the event's superclasses and interfaces.
+    fn supertypes(&self) -> &'static [&'static str] {
+        match self.class() {
+            LEVEL_LOAD | LEVEL_UNLOAD => &["LevelEvent"],
+            SERVER_TICK_PRE | SERVER_TICK_POST => &["ServerTickEvent"],
+            LEVEL_TICK_PRE | LEVEL_TICK_POST => &["LevelTickEvent"],
+            ENTITY_JOIN => &["EntityEvent", "ICancellableEvent"],
+            LOGGED_IN | LOGGED_OUT | RESPAWN => &["PlayerEvent", "LivingEvent", "EntityEvent"],
+            BREAK_BLOCK | NEIGHBOR_NOTIFY => &["BlockEvent", "ICancellableEvent"],
+            _ => &[],
+        }
+    }
+
+    fn cancellable(&self) -> bool {
+        self.supertypes().contains(&"ICancellableEvent")
+    }
+
+    fn level(&self) -> Option<&Arc<World>> {
+        match self {
+            Self::Level(_, world) | Self::Block { world, .. } => Some(world),
+            _ => None,
+        }
+    }
+}
+
+/// An event as its listeners see it: the event and whether one cancelled it.
+#[derive(Clone)]
+pub(super) struct Posted {
+    event: Event,
+    canceled: Rc<Cell<bool>>,
 }
 
 /// What a listener runs: a lambda of the module, or a `@SubscribeEvent` method, on the object
@@ -50,7 +130,10 @@ impl Event {
 #[derive(Clone, Copy)]
 enum Target {
     Lambda(i64),
-    Method { subscriber: usize, this: Option<i64> },
+    Method {
+        subscriber: usize,
+        this: Option<i64>,
+    },
 }
 
 struct Listener {
@@ -58,6 +141,7 @@ struct Listener {
     bus: Option<usize>,
     event: String,
     priority: usize,
+    receive_canceled: bool,
     target: Target,
 }
 
@@ -97,7 +181,8 @@ pub(super) fn construct(module: &Arc<GeneralModule>, jars: &[PathBuf]) -> Result
     let mut mods = Vec::new();
     for jar in jars {
         subscribers.extend(
-            pumpkin_hybrid_compat::aot::neoforge_subscribers(jar).map_err(|error| error.to_string())?,
+            pumpkin_hybrid_compat::aot::neoforge_subscribers(jar)
+                .map_err(|error| error.to_string())?,
         );
         mods.extend(
             pumpkin_hybrid_compat::aot::neoforge_mods(jar)
@@ -106,11 +191,17 @@ pub(super) fn construct(module: &Arc<GeneralModule>, jars: &[PathBuf]) -> Result
                 .map(|found| (jar.clone(), found)),
         );
     }
-    SUBSCRIBERS.set(subscribers).map_err(|_| "NeoForge ya está instalado")?;
+    SUBSCRIBERS
+        .set(subscribers)
+        .map_err(|_| "NeoForge ya está instalado")?;
     let runner = pumpkin_hybrid_compat::aot::ENTRY_RUNNER;
     for (jar, found) in &mods {
         if !module.has(&found.class, runner, NEOFORGE_RUNNER_DESCRIPTOR) {
-            return Err(format!("{}: @Mod {} sin compilar", jar.display(), found.class));
+            return Err(format!(
+                "{}: @Mod {} sin compilar",
+                jar.display(),
+                found.class
+            ));
         }
         let bus = {
             let mut ids = MODS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -127,7 +218,11 @@ pub(super) fn construct(module: &Arc<GeneralModule>, jars: &[PathBuf]) -> Result
             module.call(&found.class, runner, NEOFORGE_RUNNER_DESCRIPTOR, &words)
         });
         if !matches!(ran, Ok(Ok((0, _)))) {
-            return Err(format!("{}: el constructor de @Mod {} falló", jar.display(), found.id));
+            return Err(format!(
+                "{}: el constructor de @Mod {} falló",
+                jar.display(),
+                found.id
+            ));
         }
     }
     let buses = MODS.lock().unwrap_or_else(PoisonError::into_inner).len();
@@ -142,25 +237,42 @@ pub(super) fn construct(module: &Arc<GeneralModule>, jars: &[PathBuf]) -> Result
 /// Runs the listeners of `event` on `bus` (`None`, the game's), by priority and then in
 /// registration order, each in an arena that stays if something it made escaped into the
 /// mod's statics; `permanent` runs them all in the permanent arena, as command registration,
-/// whose nodes the dispatcher keeps.
-pub(super) fn post(bus: Option<usize>, event: &Event, permanent: bool) {
+/// whose nodes the dispatcher keeps. Whether a listener cancelled it.
+pub(super) fn post(bus: Option<usize>, event: &Event, permanent: bool) -> bool {
     let Some(module) = MODULE.get() else {
-        return;
+        return false;
     };
-    let mut listeners: Vec<(usize, Target)> = LISTENERS
+    // Collected first: a listener may register another, which takes the lock.
+    let mut listeners: Vec<(usize, bool, Target)> = LISTENERS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .filter(|listener| listener.bus == bus && listener.event == event.class())
-        .map(|listener| (listener.priority, listener.target))
+        .map(|listener| {
+            (
+                listener.priority,
+                listener.receive_canceled,
+                listener.target,
+            )
+        })
         .collect();
+    if listeners.is_empty() {
+        return false;
+    }
     // Stable: registration order stays within a priority.
-    listeners.sort_by_key(|(priority, _)| *priority);
+    listeners.sort_by_key(|(priority, ..)| *priority);
     let subscribers = SUBSCRIBERS.get().map_or(&[][..], Vec::as_slice);
-    for (_, target) in listeners {
+    let posted = Posted {
+        event: event.clone(),
+        canceled: Rc::new(Cell::new(false)),
+    };
+    for (_, receive_canceled, target) in listeners {
+        if posted.canceled.get() && !receive_canceled {
+            continue;
+        }
         let run = || {
             together(|| {
-                let event_word = add(Object::NeoEvent(event.clone()));
+                let event_word = add(Object::NeoEvent(posted.clone()));
                 match target {
                     Target::Lambda(word) => module.run_lambda(word, &[event_word]),
                     Target::Method { subscriber, this } => {
@@ -180,9 +292,117 @@ pub(super) fn post(bus: Option<usize>, event: &Event, permanent: bool) {
             warn(&format!("NeoForge {}: un oyente falló", event.class()));
         }
     }
+    posted.canceled.get()
 }
 
-fn listen(bus: Option<usize>, event: String, priority: usize, target: Target) {
+/// `ServerTickEvent.Pre` and each level's `LevelTickEvent.Pre` as a tick starts, or each
+/// level's `LevelTickEvent.Post` and `ServerTickEvent.Post` as it ends.
+// shortcut: Pumpkin ticks its levels between the two plugin events, so every level's `Pre` comes
+// before the first level ticks; upgrade if a mod depends on another level's tick in between.
+pub(super) fn server_tick(server: &Arc<Server>, start: bool) {
+    // The server ticks before it has started; NeoForge's ticks come once it has.
+    if !STARTED.load(Ordering::Relaxed) {
+        return;
+    }
+    let levels = |class| {
+        if listens(class) {
+            for world in server.worlds.load().iter() {
+                post(None, &Event::Level(class, world.clone()), false);
+            }
+        }
+    };
+    let server_event = |class| {
+        if listens(class) {
+            post(None, &Event::Server(class, server.clone()), false);
+        }
+    };
+    if start {
+        server_event(SERVER_TICK_PRE);
+        levels(LEVEL_TICK_PRE);
+    } else {
+        levels(LEVEL_TICK_POST);
+        server_event(SERVER_TICK_POST);
+    }
+}
+
+/// Whether the server has started: set as `ServerStartedEvent` is posted.
+pub(super) static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// `LevelEvent.Load` or `Unload` of each of the server's levels.
+pub(super) fn levels(server: &Arc<Server>, class: &'static str) {
+    for world in server.worlds.load().iter() {
+        post(None, &Event::Level(class, world.clone()), false);
+    }
+}
+
+/// A player's `EntityJoinLevelEvent`, then `PlayerLoggedInEvent`, as the player joined.
+// shortcut: a cancelled join is not undone; upgrade when a mod cancels a player's join.
+pub(super) fn player_joined(player: &Arc<Player>) {
+    post(None, &Event::PlayerJoin(player.clone()), false);
+    post(None, &Event::Player(LOGGED_IN, player.clone()), false);
+}
+
+/// The respawned player's `EntityJoinLevelEvent`, then `PlayerRespawnEvent`.
+pub(super) fn player_respawned(player: &Arc<Player>, end_conquered: bool) {
+    post(None, &Event::PlayerJoin(player.clone()), false);
+    post(None, &Event::Respawn(player.clone(), end_conquered), false);
+}
+
+/// `PlayerLoggedOutEvent`.
+pub(super) fn player_left(player: &Arc<Player>) {
+    post(None, &Event::Player(LOGGED_OUT, player.clone()), false);
+}
+
+/// `BreakBlockEvent` of a block a player breaks, before it goes: whether it was cancelled.
+pub(super) fn block_broken(player: &Arc<Player>, pos: BlockPos) -> bool {
+    if !listens(BREAK_BLOCK) {
+        return false;
+    }
+    let world = player.world();
+    let state = world.get_block_state_id(&pos).as_u16();
+    let event = Event::Block {
+        class: BREAK_BLOCK,
+        world,
+        pos,
+        state,
+        player: Some(player.clone()),
+        sides: 0,
+    };
+    post(None, &event, false)
+}
+
+/// `NeighborNotifyEvent` as `pos` updates its neighbours, all but `except`.
+// shortcut: a cancelled notification still updates the neighbours; upgrade when a mod cancels it.
+pub(super) fn neighbors_notified(
+    world: &Arc<World>,
+    pos: BlockPos,
+    except: Option<BlockDirection>,
+) {
+    if !listens(NEIGHBOR_NOTIFY) {
+        return;
+    }
+    let sides = BlockDirection::all()
+        .iter()
+        .filter(|side| Some(**side) != except)
+        .fold(0u8, |mask, side| mask | 1 << *side as u8);
+    let event = Event::Block {
+        class: NEIGHBOR_NOTIFY,
+        world: world.clone(),
+        pos,
+        state: world.get_block_state_id(&pos).as_u16(),
+        player: None,
+        sides,
+    };
+    post(None, &event, false);
+}
+
+fn listen(
+    bus: Option<usize>,
+    event: String,
+    priority: usize,
+    receive_canceled: bool,
+    target: Target,
+) {
     LISTENERS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -190,6 +410,7 @@ fn listen(bus: Option<usize>, event: String, priority: usize, target: Target) {
             bus,
             event,
             priority,
+            receive_canceled,
             target,
         });
 }
@@ -209,11 +430,28 @@ fn register(module: &GeneralModule, bus: Option<usize>, target: i64) -> Option<(
             continue;
         }
         let event = event_class(&subscriber.descriptor)?;
-        listen(bus, event, subscriber.priority, Target::Method { subscriber: index, this });
+        let target = Target::Method {
+            subscriber: index,
+            this,
+        };
+        listen(
+            bus,
+            event,
+            subscriber.priority,
+            subscriber.receive_canceled,
+            target,
+        );
         any = true;
     }
     // NeoForge refuses a registration with no listener.
     any.then_some(())
+}
+
+fn posted(this: Option<Object>) -> Option<Posted> {
+    match this? {
+        Object::NeoEvent(posted) => Some(posted),
+        _ => None,
+    }
 }
 
 /// The host slots of NeoForge's API.
@@ -223,35 +461,68 @@ pub(super) fn serve(
     this: Option<Object>,
     arguments: &[i64],
 ) -> Option<Option<i64>> {
+    let priority_of = |word: i64| match argument(word) {
+        Some(Object::NeoPriority(priority)) => Some(priority),
+        _ => None,
+    };
     let answer = match (class, name) {
         ("NeoForge", "static.EVENT_BUS") => Some(constant(Object::NeoBus(None), |known| {
             matches!(known, Object::NeoBus(None))
         })),
         ("EventPriority", field) if field.starts_with("static.") => {
-            let priority = EVENT_PRIORITIES.iter().position(|name| *name == &field[7..])?;
-            Some(constant(Object::NeoPriority(priority), |known| {
-                matches!(known, Object::NeoPriority(other) if *other == priority)
-            }))
+            let priority = EVENT_PRIORITIES
+                .iter()
+                .position(|name| *name == &field[7..])?;
+            Some(constant(
+                Object::NeoPriority(priority),
+                |known| matches!(known, Object::NeoPriority(other) if *other == priority),
+            ))
         }
         ("IEventBus", "addListener") => {
             let Some(Object::NeoBus(bus)) = this else {
                 return None;
             };
-            let (priority, lambda) = match (descriptor, arguments) {
-                ("(Ljava/util/function/Consumer;)V", [lambda]) => (2, *lambda),
-                (
-                    "(Lnet/neoforged/bus/api/EventPriority;Ljava/util/function/Consumer;)V",
-                    [priority, lambda],
-                ) => match argument(*priority) {
-                    Some(Object::NeoPriority(priority)) => (priority, *lambda),
-                    _ => return None,
-                },
+            const CONSUMER: &str = "Ljava/util/function/Consumer;";
+            const PRIORITY: &str = "Lnet/neoforged/bus/api/EventPriority;";
+            const CLASS: &str = "Ljava/lang/Class;";
+            let parameters = descriptor.strip_prefix('(')?.strip_suffix(")V")?;
+            // (priority, receiveCanceled, event class, lambda), by the overload's parameters.
+            let (priority, receive_canceled, named, lambda) = match arguments {
+                [lambda] if parameters == CONSUMER => (2, false, None, *lambda),
+                [priority, lambda] if parameters == format!("{PRIORITY}{CONSUMER}") => {
+                    (priority_of(*priority)?, false, None, *lambda)
+                }
+                [priority, receive, lambda] if parameters == format!("{PRIORITY}Z{CONSUMER}") => {
+                    (priority_of(*priority)?, *receive != 0, None, *lambda)
+                }
+                [named, lambda] if parameters == format!("{CLASS}{CONSUMER}") => {
+                    (2, false, Some(*named), *lambda)
+                }
+                [priority, receive, named, lambda]
+                    if parameters == format!("{PRIORITY}Z{CLASS}{CONSUMER}") =>
+                {
+                    (
+                        priority_of(*priority)?,
+                        *receive != 0,
+                        Some(*named),
+                        *lambda,
+                    )
+                }
                 _ => return None,
             };
-            let ((_, _, target), _) = module.lambda_call(lambda)?;
+            let event = match named {
+                Some(word) => module.class_of(word)?.1?.to_owned(),
+                None => event_class(&module.lambda_call(lambda)?.0.2)?,
+            };
             // The listener lives as long as the bus: the lambda stays where it was made.
             retain();
-            listen(bus, event_class(&target)?, priority, Target::Lambda(lambda));
+            listen(
+                bus,
+                event,
+                priority,
+                receive_canceled,
+                Target::Lambda(lambda),
+            );
             Some(0)
         }
         ("IEventBus", "register") => {
@@ -266,18 +537,95 @@ pub(super) fn serve(
             Object::NeoContainer(id) => Some(string(&id)),
             _ => None,
         },
-        (_, "getServer") => match this? {
-            Object::NeoEvent(Event::Server(_, server)) => Some(add(Object::Server(server))),
+        ("RegisterCommandsEvent", "getDispatcher") => match posted(this)?.event {
+            Event::RegisterCommands => Some(add(Object::Dispatcher)),
             _ => None,
         },
-        ("RegisterCommandsEvent", "getDispatcher") => match this? {
-            Object::NeoEvent(Event::RegisterCommands) => Some(add(Object::Dispatcher)),
+        (_, "getServer") => match posted(this)?.event {
+            Event::Server(_, server) => Some(add(Object::Server(server))),
             _ => None,
         },
+        (_, "getLevel") => {
+            let posted = posted(this)?;
+            let world = match &posted.event {
+                Event::PlayerJoin(player) => player.world(),
+                event => event.level()?.clone(),
+            };
+            Some(add(Object::World(world)))
+        }
+        (_, "getEntity") => match posted(this)?.event {
+            Event::Player(_, player) | Event::Respawn(player, _) | Event::PlayerJoin(player) => {
+                Some(add(Object::Player(player)))
+            }
+            _ => None,
+        },
+        (_, "getPlayer") => match posted(this)?.event {
+            Event::Block {
+                player: Some(player),
+                ..
+            } => Some(add(Object::Player(player))),
+            _ => None,
+        },
+        (_, "getPos") => match posted(this)?.event {
+            Event::Block { pos, .. } => Some(add(Object::Pos(pos.0.x, pos.0.y, pos.0.z))),
+            _ => None,
+        },
+        (_, "getState") => match posted(this)?.event {
+            Event::Block { state, .. } => Some(add(Object::State(state))),
+            _ => None,
+        },
+        // An `EnumSet`, which the module's code uses as a `Collection`: one of its lists.
+        (_, "getNotifiedSides") => match posted(this)?.event {
+            Event::Block {
+                class: NEIGHBOR_NOTIFY,
+                sides,
+                ..
+            } => {
+                let list = array_list()?;
+                for side in BlockDirection::all() {
+                    if sides & 1 << side as u8 != 0 {
+                        list_push(list, add(Object::Direction(side)))?;
+                    }
+                }
+                Some(list)
+            }
+            _ => None,
+        },
+        (_, "getForceRedstoneUpdate") => posted(this).map(|_| 0),
+        (_, "loadedFromDisk") => match posted(this)?.event {
+            Event::PlayerJoin(_) => Some(0),
+            _ => None,
+        },
+        (_, "isEndConquered") => match posted(this)?.event {
+            Event::Respawn(_, end_conquered) => Some(i64::from(end_conquered)),
+            _ => None,
+        },
+        (_, "hasTime") => posted(this).map(|_| 1),
+        (_, "isCanceled") => {
+            let posted = posted(this)?;
+            posted
+                .event
+                .cancellable()
+                .then(|| i64::from(posted.canceled.get()))
+        }
+        (_, "setCanceled") => {
+            let posted = posted(this)?;
+            // NeoForge throws for an event that cannot be cancelled.
+            posted.event.cancellable().then(|| {
+                posted.canceled.set(*arguments.first().unwrap_or(&0) != 0);
+                0
+            })
+        }
         (_, "instanceof") => match this? {
-            Object::NeoEvent(event) => Some(i64::from(
-                event.class().rsplit('/').next() == Some(class),
-            )),
+            Object::NeoEvent(posted) => {
+                let event = &posted.event;
+                let simple = event.class().rsplit('/').next();
+                Some(i64::from(
+                    simple == Some(class)
+                        || class == "Event"
+                        || event.supertypes().contains(&class),
+                ))
+            }
             Object::NeoBus(_) => Some(i64::from(class == "IEventBus")),
             _ => None,
         },

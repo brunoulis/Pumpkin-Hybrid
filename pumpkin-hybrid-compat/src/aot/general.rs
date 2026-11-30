@@ -481,9 +481,16 @@ impl Plain {
             types.insert("java/util/List".to_owned());
             // The module's streams, optionals and collections, which a server slot makes or
             // reads through the runtime, as an NBT list's.
+            // An `EnumSet` the server gives is one of the module's lists, which the module's
+            // code uses as a `Collection` (see `collection_calls`).
             types.extend(
-                ["java/util/stream/Stream", "java/util/Optional", "java/util/Collection"]
-                    .map(String::from),
+                [
+                    "java/util/stream/Stream",
+                    "java/util/Optional",
+                    "java/util/Collection",
+                    "java/util/EnumSet",
+                ]
+                .map(String::from),
             );
             // The module's lambdas, which the server runs through their target: see `lambdas`.
             types.extend(
