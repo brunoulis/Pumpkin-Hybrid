@@ -2971,6 +2971,8 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
                 })))
         && (candidate.result != Kind::Ref
             || lambda_body
+            // A redirect's handler returns what the call it replaces did, for the server.
+            || handler
             || ((hosted || (is_static && host::against_minecraft(&plain.host_classes)))
                 && returns_foreign)
             // A lambda's body or bridge the server runs, as a builder's `Configuration::new`:
@@ -6694,7 +6696,32 @@ const RETURNABLE: &str = "Lorg/spongepowered/asm/mixin/injection/callback/Callba
 /// parameters vanilla passes the handler and whether its callback is a `CallbackInfoReturnable`.
 /// `ExperimentalRedstoneUtils.initialOrientation` is never reached: without the redstone
 /// experiments, which Pumpkin lacks, vanilla's orientations are `null`.
-pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 14] = [
+pub const SERVER_HOOKS: [(&str, &str, &str, &str, bool); 17] = [
+    // What a mod changes in world generation (see `pumpkin_world::generation::code_hooks`): the
+    // noise settings' ore veins and the predicate of each heightmap type, read once the
+    // initializers ran, and a level chunk as it is scheduled to unload, still loaded.
+    (
+        "net/minecraft/world/level/levelgen/NoiseGeneratorSettings",
+        "oreVeinsEnabled",
+        "HEAD",
+        "",
+        true,
+    ),
+    // A redirect whose handler returns the call's value: its parameters, then `)` and that.
+    (
+        "net/minecraft/world/level/levelgen/Heightmap",
+        "<init>",
+        "REDIRECT net/minecraft/world/level/levelgen/Heightmap$Types.isOpaque()Ljava/util/function/Predicate;",
+        "Lnet/minecraft/world/level/levelgen/Heightmap$Types;)Ljava/util/function/Predicate;",
+        false,
+    ),
+    (
+        "net/minecraft/server/level/ChunkMap",
+        "scheduleUnload",
+        "HEAD",
+        "JLnet/minecraft/server/level/ChunkHolder;",
+        false,
+    ),
     // Fabric API's biome modifications, as they start (`finalizeWorldGen`): the host runs the
     // handler before the code mods' modifiers, once the biomes are installed.
     (
@@ -6819,10 +6846,15 @@ pub fn unhooked(injections: &[ServerInjection]) -> Vec<String> {
                     } else {
                         CALLBACK
                     };
+                    let descriptor = if parameters.contains(')') {
+                        format!("({parameters}")
+                    } else {
+                        format!("({parameters}{callback})V")
+                    };
                     injection.target == target
                         && injection.method == method
                         && injection.point == point
-                        && injection.handler_descriptor == format!("({parameters}{callback})V")
+                        && injection.handler_descriptor == descriptor
                 })
         })
         .map(|injection| {

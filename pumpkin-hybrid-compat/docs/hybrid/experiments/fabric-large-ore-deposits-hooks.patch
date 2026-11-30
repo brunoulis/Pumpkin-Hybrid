@@ -1,0 +1,166 @@
+diff --git a/crates/pumpkin-world/src/chunk_system/schedule.rs b/crates/pumpkin-world/src/chunk_system/schedule.rs
+--- a/crates/pumpkin-world/src/chunk_system/schedule.rs
++++ b/crates/pumpkin-world/src/chunk_system/schedule.rs
+@@ -68,6 +68,8 @@ pub struct GenerationSchedule {
+     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
+     chunk_map: HashMap<ChunkPos, ChunkHolder>,
+     unload_chunks: HashSetType<ChunkPos>,
++    /// The dimension's folder, which names it to the unload hook.
++    dimension: std::path::PathBuf,
+
+     /// Tasks that are graph-ready (`in_degree` == 0) but cannot yet run because
+     /// one or more of their required neighbor chunks haven't been delivered yet.
+@@ -167,6 +169,7 @@ impl GenerationSchedule {
+                     public_chunk_map: level_sched.loaded_chunks.clone(),
+                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
+                     unload_chunks: HashSetType::default(),
++                    dimension: level_sched.level_folder.dim_folder.clone(),
+                     waiting_for_chunks: HashSetType::default(),
+                     io_lock,
+                     running_task_count: 0,
+@@ -945,6 +948,12 @@ impl GenerationSchedule {
+             holder.occupied_by = EdgeKey::null();
+
+             if holder.public {
++                // A level chunk about to unload, while it is still loaded: a mod's hook.
++                if matches!(holder.chunk, Some(Chunk::Level(_)))
++                    && let Some(hook) = crate::generation::code_hooks::CHUNK_UNLOAD.get()
++                {
++                    hook(&self.dimension, pos);
++                }
+                 self.unpublish_chunk(pos);
+                 holder.public = false;
+             }
+diff --git a/after/crates/pumpkin-world/src/generation/code_hooks.rs b/crates/pumpkin-world/src/generation/code_hooks.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-world/src/generation/code_hooks.rs
+@@ -0,0 +1,25 @@
++//! What code mods' server mixins change in world generation, as the host evaluates them: the
++//! noise settings' ore veins, the worldgen ocean floor heightmap's predicate, and a hook as a
++//! chunk unloads. Unset, generation is vanilla's.
++
++use pumpkin_util::math::vector2::Vector2;
++use std::path::Path;
++use std::sync::OnceLock;
++
++/// `NoiseGeneratorSettings.oreVeinsEnabled()`, when a mod's handler answers it.
++pub static ORE_VEINS: OnceLock<bool> = OnceLock::new();
++
++/// The blocks `Heightmap.Types.OCEAN_FLOOR_WG` stops at, by raw state id, when a mod's handler
++/// gives it another predicate than vanilla's.
++pub static OCEAN_FLOOR_WG: OnceLock<Box<[bool]>> = OnceLock::new();
++
++/// Runs as a level chunk of a dimension (by its folder) is about to unload, while it is still
++/// loaded: vanilla's `ChunkMap.scheduleUnload`.
++pub type ChunkUnload = Box<dyn Fn(&Path, Vector2<i32>) + Send + Sync>;
++pub static CHUNK_UNLOAD: OnceLock<ChunkUnload> = OnceLock::new();
++
++/// Whether ore veins generate, as the settings say unless a mod answers.
++#[must_use]
++pub fn ore_veins_enabled(settings: bool) -> bool {
++    ORE_VEINS.get().copied().unwrap_or(settings)
++}
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -121,7 +121,7 @@ pub trait CustomChunkGenerator: Send + Sync {
+     }
+
+     fn step_to_carvers(&self, chunk: &mut ProtoChunk) {
+-        chunk.snapshot_wg_heightmaps();
++        chunk.snapshot_noise_wg_heightmaps();
+         chunk.stage = StagedChunkEnum::Carvers;
+     }
+
+diff --git a/crates/pumpkin-world/src/generation/mod.rs b/crates/pumpkin-world/src/generation/mod.rs
+--- a/crates/pumpkin-world/src/generation/mod.rs
++++ b/crates/pumpkin-world/src/generation/mod.rs
+@@ -5,6 +5,7 @@ pub mod blender;
+ pub mod block_predicate;
+ pub mod block_state_provider;
+ pub mod carver;
++pub mod code_hooks;
+ pub mod feature;
+ mod feature_order;
+ pub use feature_order::{
+diff --git a/crates/pumpkin-world/src/generation/proto_chunk.rs b/crates/pumpkin-world/src/generation/proto_chunk.rs
+--- a/crates/pumpkin-world/src/generation/proto_chunk.rs
++++ b/crates/pumpkin-world/src/generation/proto_chunk.rs
+@@ -725,6 +725,28 @@ impl ProtoChunk {
+         self.flat_ocean_floor_wg_height_map = self.flat_ocean_floor_height_map;
+     }
+
++    /// The worldgen heightmaps once the noise is in, with a mod's predicate for the worldgen
++    /// ocean floor: each column's highest block it stops at, as vanilla primes the heightmap.
++    pub fn snapshot_noise_wg_heightmaps(&mut self) {
++        self.snapshot_wg_heightmaps();
++        if let Some(stops) = super::code_hooks::OCEAN_FLOOR_WG.get() {
++            let bottom_y = self.bottom_y() as i32;
++            // The blocks the chunk keeps, which may stop below its full height.
++            let height = (self.flat_block_map.len() / CHUNK_AREA) as i32;
++            for x in 0..16 {
++                for z in 0..16 {
++                    let index = Self::local_position_to_height_map_index(x, z);
++                    let found = (0..height).rev().find(|&local_y| {
++                        let state = self.flat_block_map[Self::local_pos_to_block_index(x, local_y, z)];
++                        stops.get(usize::from(state.as_u16())).copied().unwrap_or(false)
++                    });
++                    self.flat_ocean_floor_wg_height_map[index] =
++                        found.map_or(bottom_y - 1, |local_y| bottom_y + local_y) as i16;
++                }
++            }
++        }
++    }
++
+     #[must_use]
+     pub const fn top_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
+         let index = Self::local_position_to_height_map_index(x & 15, z & 15);
+@@ -1088,7 +1110,7 @@ impl ProtoChunk {
+         super::carver::carve(self, generator);
+
+         self.prime_heightmaps();
+-        self.snapshot_wg_heightmaps();
++        self.snapshot_noise_wg_heightmaps();
+         self.stage = StagedChunkEnum::Carvers;
+     }
+
+@@ -1300,7 +1322,7 @@ impl ProtoChunk {
+         );
+         context.surface_biomes = Some(surface_biomes);
+         context.material_density = &generator.material_density;
+-        let mut vein_context = settings.ore_veins_enabled.then(|| {
++        let mut vein_context = super::code_hooks::ore_veins_enabled(settings.ore_veins_enabled).then(|| {
+             let chunk_min_y = i32::from(min_y);
+             let chunk_max_y = chunk_min_y + i32::from(self.height());
+             let vein_min_y = (-60).max(chunk_min_y);
+@@ -1503,7 +1525,7 @@ impl ProtoChunk {
+                     && chunk.flat_surface_wg_height_map[0] == i16::MIN
+                 {
+                     chunk.prime_heightmaps();
+-                    chunk.snapshot_wg_heightmaps();
++                    chunk.snapshot_noise_wg_heightmaps();
+                 }
+             }
+         }
+diff --git a/crates/pumpkin-world/src/lib.rs b/crates/pumpkin-world/src/lib.rs
+--- a/crates/pumpkin-world/src/lib.rs
++++ b/crates/pumpkin-world/src/lib.rs
+@@ -111,7 +111,7 @@ pub fn bench_create_and_populate_noise(random_config: &GlobalRandomConfig) {
+         generation_shape,
+         sampler,
+         settings.aquifers_enabled,
+-        settings.ore_veins_enabled,
++        generation::code_hooks::ore_veins_enabled(settings.ore_veins_enabled),
+         Vec::new(),
+         Vec::new(),
+         None,
+@@ -209,7 +209,7 @@ pub fn bench_create_and_populate_noise_with_surface(random_config: &GlobalRandom
+         generation_shape,
+         sampler,
+         settings.aquifers_enabled,
+-        settings.ore_veins_enabled,
++        generation::code_hooks::ore_veins_enabled(settings.ore_veins_enabled),
+         Vec::new(),
+         Vec::new(),
+         None,

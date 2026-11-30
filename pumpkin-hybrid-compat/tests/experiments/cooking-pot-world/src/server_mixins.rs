@@ -161,9 +161,118 @@ fn fire(event: Lifecycle, words: &dyn Fn() -> Vec<i64>) {
     }
 }
 
+/// The server, once it runs, for the hooks the engine calls without it.
+static SERVER: OnceLock<std::sync::Weak<Server>> = OnceLock::new();
+
+const NOISE_SETTINGS: &str = "net/minecraft/world/level/levelgen/NoiseGeneratorSettings";
+const HEIGHTMAP: &str = "net/minecraft/world/level/levelgen/Heightmap";
+const CHUNK_MAP: &str = "net/minecraft/server/level/ChunkMap";
+/// Vanilla's heightmap types.
+const HEIGHTMAP_TYPES: [&str; 6] = [
+    "WORLD_SURFACE_WG",
+    "WORLD_SURFACE",
+    "OCEAN_FLOOR_WG",
+    "OCEAN_FLOOR",
+    "MOTION_BLOCKING",
+    "MOTION_BLOCKING_NO_LEAVES",
+];
+
+fn heightmap_type(name: &'static str) -> i64 {
+    constant(Object::HeightmapType(name), |known| matches!(known, Object::HeightmapType(other) if *other == name))
+}
+
+/// What a mod's handlers change in world generation, once the initializers ran, as vanilla
+/// reads it until a restart: `NoiseGeneratorSettings.oreVeinsEnabled()`, the predicate
+/// `Heightmap`'s constructor gets for each type, and `ChunkMap.scheduleUnload`.
+fn generation_hooks(
+    module: &Arc<GeneralModule>,
+    find: &dyn Fn(&str, &str) -> Option<ServerInjection>,
+) -> Result<()> {
+    use pumpkin_world::generation::code_hooks;
+    if let Some(injection) = find(NOISE_SETTINGS, "oreVeinsEnabled") {
+        let state = Rc::new(RefCell::new((false, 0)));
+        // The settings object: the handlers read none of it.
+        let words = [add(Object::Inert), add(Object::Returnable(state.clone()))];
+        module
+            .in_permanent_arena(|| run(module, &injection, &words))?
+            .ok_or("NoiseGeneratorSettings.oreVeinsEnabled: el manejador falló")?;
+        let (cancelled, value) = *state.borrow();
+        if cancelled {
+            println!("Mixins del servidor: vetas de mineral {}", if value != 0 { "activadas" } else { "desactivadas" });
+            code_hooks::ORE_VEINS.set(value != 0).ok();
+        }
+    }
+    if let Some(injection) = find(HEIGHTMAP, "<init>") {
+        for name in HEIGHTMAP_TYPES {
+            let words = [add(Object::Inert), heightmap_type(name)];
+            let predicate = module
+                .in_permanent_arena(|| run(module, &injection, &words))?
+                .ok_or("Heightmap: el manejador falló")?;
+            match argument(predicate) {
+                Some(Object::OpaquePredicate(same)) if same == name => continue,
+                None if predicate != 0 && name == "OCEAN_FLOOR_WG" => {}
+                _ => {
+                    return Err(format!("Heightmap: el predicado del mod para {name} queda fuera del contrato").into());
+                }
+            }
+            // The mod's predicate over every block state, which nothing changes until a restart.
+            let count = pumpkin_data::BlockStateId::total_count();
+            let mut stops = Vec::with_capacity(count as usize);
+            for id in 0..count {
+                let id = u16::try_from(id).map_err(|_| "Heightmap: demasiados estados")?;
+                let ran = module.in_permanent_arena(|| module.run_lambda(predicate, &[state(id)]))?;
+                let Some(Ok((0, answer))) = ran else {
+                    return Err(format!("Heightmap: el predicado del mod falló en el estado {id}").into());
+                };
+                stops.push(answer != 0);
+            }
+            println!(
+                "Mixins del servidor: OCEAN_FLOOR_WG con el predicado del mod ({} de {count} estados)",
+                stops.iter().filter(|stop| **stop).count()
+            );
+            code_hooks::OCEAN_FLOOR_WG.set(stops.into_boxed_slice()).ok();
+        }
+    }
+    if let Some(injection) = find(CHUNK_MAP, "scheduleUnload") {
+        let module = module.clone();
+        code_hooks::CHUNK_UNLOAD
+            .set(Box::new(move |dimension, pos| {
+                let Some(server) = SERVER.get().and_then(std::sync::Weak::upgrade) else {
+                    return;
+                };
+                let Some(world) = server
+                    .worlds
+                    .load()
+                    .iter()
+                    .find(|world| world.level.level_folder.dim_folder == dimension)
+                    .cloned()
+                else {
+                    return;
+                };
+                let packed = i64::from(pos.x as u32) | (i64::from(pos.y as u32) << 32);
+                // What the handler keeps (a level's targets) lives with the mod's statics.
+                let ran = module.in_permanent_arena(|| {
+                    let words = [
+                        add(Object::Inert),
+                        packed,
+                        add(Object::ChunkHolder(world.clone(), pos.x, pos.y)),
+                        add(Object::Callback(Rc::new(Cell::new(false)))),
+                    ];
+                    run(&module, &injection, &words)
+                });
+                if !matches!(ran, Ok(Some(_))) {
+                    warn(&format!("ChunkMap.scheduleUnload: el manejador falló en {pos:?}"));
+                }
+            }))
+            .map_err(|_| "ya hay un gancho de descarga de chunks")?;
+    }
+    Ok(())
+}
+
 /// Fabric's events once the server has its tags and levels: `TAGS_LOADED`, `SERVER_STARTING`,
 /// each level's `LOAD`, then `SERVER_STARTED`.
 pub(super) fn server_started(server: &Arc<pumpkin_core::server::Server>) {
+    SERVER.set(Arc::downgrade(server)).ok();
     fire(Lifecycle::TagsLoaded, &|| vec![add(Object::Server(server.clone())), 0]);
     fire(Lifecycle::ServerStarting, &|| vec![add(Object::Server(server.clone()))]);
     for world in server.worlds.load().iter() {
@@ -359,6 +468,11 @@ enum Object {
     Fluid(&'static pumpkin_data::fluid::Fluid),
     /// A vanilla or registered item.
     Item(&'static pumpkin_data::item::Item),
+    /// A vanilla `Heightmap.Types` and the predicate its `isOpaque()` gives.
+    HeightmapType(&'static str),
+    OpaquePredicate(&'static str),
+    /// A chunk's `ChunkHolder` as it unloads.
+    ChunkHolder(Arc<World>, i32, i32),
     /// `Shapes.block()`, the full block's shape, and an `AABB`'s bounds.
     FullShape,
     Aabb([f64; 6]),
@@ -535,6 +649,8 @@ fn lasting(object: &Object) -> bool {
             | Object::Tag(..)
             | Object::UnitCodec(_)
             | Object::FullShape
+            | Object::HeightmapType(_)
+            | Object::OpaquePredicate(_)
             | Object::Aabb(_)
             | Object::BiomeModification(_)
             | Object::Phase(_)
@@ -1029,6 +1145,7 @@ pub(super) fn install(jars: &[PathBuf]) -> Result<()> {
         .filter(|(_, min_y, height)| min_y.is_some() || height.is_some())
         .collect();
     DIMENSION_RANGES.set(ranges).ok();
+    generation_hooks(&module, &find)?;
     println!(
         "Mixins del servidor: {} inyecciones de {}",
         injections.len(),
@@ -1304,6 +1421,46 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         .into(),
         ("BlockState", "instanceof") => matches!(this, Some(Object::State(_))).into(),
         ("Block", "instanceof") => matches!(this, Some(Object::Block(_))).into(),
+        ("Heightmap$Types", field) if field.starts_with("static.") => {
+            let Some(name) = HEIGHTMAP_TYPES.iter().find(|name| **name == &field[7..]) else {
+                return None;
+            };
+            heightmap_type(name)
+        }
+        ("Heightmap$Types", "isOpaque") => match this? {
+            Object::HeightmapType(name) => constant(Object::OpaquePredicate(name), |known| {
+                matches!(known, Object::OpaquePredicate(other) if *other == name)
+            }),
+            _ => return None,
+        },
+        // A block tag by its field in `BlockTags`.
+        ("BlockTags", field) if field.starts_with("static.") => {
+            add(Object::Tag("minecraft:block", format!("minecraft:{}", field[7..].to_lowercase())))
+        }
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "is")
+            if slot.descriptor == "(Lnet/minecraft/tags/TagKey;)Z" =>
+        {
+            let (Some(Object::State(id)), Some(Object::Tag("minecraft:block", tag))) =
+                (this, argument(arguments[0]))
+            else {
+                return None;
+            };
+            let block = Block::from_state_id(BlockStateId::new(id)?).id.as_u16();
+            let key = pumpkin_data::tag::RegistryKey::Block;
+            let tagged = pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.contains(&block))
+                .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.contains(&block)))
+                .unwrap_or(false);
+            i64::from(tagged)
+        }
+        ("ChunkHolder", "getLatestChunk") => match this? {
+            Object::ChunkHolder(world, x, z) => add(Object::Chunk(world, x, z)),
+            _ => return None,
+        },
+        ("LevelChunk", "instanceof") => matches!(this, Some(Object::Chunk(..))).into(),
+        ("LevelChunk" | "ChunkAccess", "getLevel") => match this? {
+            Object::Chunk(world, ..) => add(Object::World(world)),
+            _ => return None,
+        },
         ("Shapes", "block") => constant(Object::FullShape, |known| matches!(known, Object::FullShape)),
         ("VoxelShape", "bounds") => match this? {
             Object::FullShape => add(Object::Aabb([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])),

@@ -38,6 +38,8 @@ struct Runtime {
     /// `java.lang.Integer`'s class id and the module's cached boxes, from -128.
     integer_id: i64,
     integer_cache: usize,
+    /// The module's `Boolean.FALSE` and `TRUE`, one after the other, or 0 without them.
+    boolean_cache: usize,
     /// `java.util.ArrayList`'s and `java.lang.Double`'s class ids, 0 when the module has none.
     list_id: i64,
     double_id: i64,
@@ -141,6 +143,12 @@ impl GeneralModule {
                     .get::<*const u8>(b"pumpkin_aot_box_I")
                     .map_or(0, |symbol| *symbol as usize)
             };
+            // SAFETY: as the integers', the module exports its two `Boolean`s under this name.
+            let boolean_cache = unsafe {
+                library
+                    .get::<*const u8>(b"pumpkin_aot_box_Z")
+                    .map_or(0, |symbol| *symbol as usize)
+            };
             RUNTIME
                 .set(Runtime {
                     slots,
@@ -150,6 +158,7 @@ impl GeneralModule {
                     wrappers: Mutex::new(HashMap::new()),
                     integer_id,
                     integer_cache,
+                    boolean_cache,
                     list_id,
                     double_id,
                     other_list_ids: super::general::collections::OTHER_LISTS.map(class_id),
@@ -399,6 +408,13 @@ pub fn integer(value: i32) -> i64 {
         return (runtime.integer_cache + (value + 128) as usize * 16) as i64;
     }
     built(vec![runtime.integer_id as u64, value as u32 as u64])
+}
+
+/// The module's own `Boolean` for `value`, the one `Boolean.valueOf` gives; `None` when the
+/// module has no booleans.
+pub fn boolean(value: bool) -> Option<i64> {
+    let runtime = RUNTIME.get()?;
+    (runtime.boolean_cache != 0).then(|| (runtime.boolean_cache + usize::from(value) * 16) as i64)
 }
 
 /// The value of a module `Integer`, `None` for `null` or another object.

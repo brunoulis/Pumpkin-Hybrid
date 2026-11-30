@@ -383,7 +383,14 @@ pub(super) fn serve(
                 }
                 table.get(key).cloned()
             })??;
+            // `get()` returns the value boxed, as the generic `ConfigValue<T>`'s does.
+            let boxed = descriptor.ends_with(")Ljava/lang/Object;");
             match (name, value) {
+                ("get", Value::Int(n)) if boxed => {
+                    Some(pumpkin_hybrid_compat::aot::general_runtime::integer(i32::try_from(n).ok()?))
+                }
+                ("get", Value::Float(d)) if boxed => pumpkin_hybrid_compat::aot::general_runtime::double(d),
+                ("get", Value::Bool(b)) if boxed => pumpkin_hybrid_compat::aot::general_runtime::boolean(b),
                 ("getAsInt" | "get", Value::Int(n)) if class == "ModConfigSpec$IntValue" => {
                     Some(i64::from(i32::try_from(n).ok()?))
                 }
