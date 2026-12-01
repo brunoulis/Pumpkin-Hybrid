@@ -229,3 +229,34 @@ pub fn fabric_mod_ids(folder: &std::path::Path) -> std::collections::BTreeSet<St
     }
     ids
 }
+
+/// The `en_us` names a JAR's `assets/<namespace>/lang/en_us.json` files give, as key and text.
+pub fn en_us_translations(jar: &Path) -> crate::Result<Vec<(String, String)>> {
+    const LIMIT: u64 = 1 << 20;
+    let mut archive = zip::ZipArchive::new(JarReader::open(jar)?)?;
+    let names: Vec<String> = archive
+        .file_names()
+        .filter(|name| {
+            name.strip_prefix("assets/")
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(_, rest)| rest == "lang/en_us.json")
+        })
+        .map(str::to_owned)
+        .collect();
+    let mut translations = Vec::new();
+    for name in names {
+        let mut bytes = Vec::new();
+        archive.by_name(&name)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(format!("{name} excede 1 MiB").into());
+        }
+        let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        let map: std::collections::BTreeMap<String, serde_json::Value> =
+            serde_json::from_slice(json).map_err(|error| format!("{name}: {error}"))?;
+        translations.extend(
+            map.into_iter()
+                .filter_map(|(key, value)| Some((key, value.as_str()?.to_owned()))),
+        );
+    }
+    Ok(translations)
+}

@@ -118,6 +118,23 @@ mod tests {
     use std::{fs::File, io::Write};
 
     #[test]
+    fn evaluates_fml_load_conditions() {
+        let _loaded = LoadedMods(LOADED_MODS.with(|loaded| {
+            loaded.replace(Some(["minecraft", "present"].map(str::to_owned).into()))
+        }));
+        let holds = |conditions: Value| loads(&serde_json::json!({ "neoforge:conditions": conditions })).unwrap();
+        let loaded = |id: &str| serde_json::json!({ "type": "neoforge:mod_loaded", "modid": id });
+        assert!(loads(&serde_json::json!({ "type": "minecraft:crafting_shaped" })).unwrap());
+        assert!(holds(serde_json::json!([loaded("present")])));
+        assert!(!holds(serde_json::json!([loaded("absent")])));
+        assert!(holds(serde_json::json!([{ "type": "neoforge:not", "value": loaded("absent") }])));
+        assert!(!holds(serde_json::json!([{ "type": "neoforge:and", "values": [loaded("present"), loaded("absent")] }])));
+        assert!(holds(serde_json::json!([{ "type": "neoforge:or", "values": [loaded("absent"), loaded("present")] }])));
+        assert!(!loads(&serde_json::json!({ "forge:conditions": [{ "type": "forge:false" }] })).unwrap());
+        assert!(loads(&serde_json::json!({ "neoforge:conditions": [{ "type": "neoforge:tag_empty" }] })).is_err());
+    }
+
+    #[test]
     fn hoists_inline_pool_features_into_placed_features() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pool.jar");
@@ -1630,9 +1647,103 @@ pub fn fabric_worldgen(jar: &Path) -> Result<Option<FabricWorldgen>> {
     read_fabric_worldgen(&mut ZipArchive::new(JarReader::open(jar)?)?, false)
 }
 
+/// The id of an FML mod's first `[[mods]]` entry in `META-INF/neoforge.mods.toml` or
+/// `META-INF/mods.toml`, as `fabric.mod.json`'s `{"id": ...}`.
+fn fml_identity(archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>) -> Result<Value> {
+    for name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+        let Ok(mut entry) = archive.by_name(name) else { continue };
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut text)?;
+        let table: toml::Table = text.parse().map_err(|error| format!("{name}: {error}"))?;
+        let id = table
+            .get("mods")
+            .and_then(toml::Value::as_array)
+            .and_then(|mods| mods.first())
+            .and_then(|first| first.get("modId"))
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| format!("{name}: sin modId"))?;
+        return Ok(serde_json::json!({ "id": id }));
+    }
+    Err("el JAR no tiene fabric.mod.json ni mods.toml".into())
+}
+
 /// The data of a code mod, whose code `verify_code_mod` has checked.
 pub fn fabric_code_mod_data(jar: &Path) -> Result<Option<FabricWorldgen>> {
+    let _loaded = LoadedMods(LOADED_MODS.with(|loaded| loaded.replace(Some(mods_beside(jar)))));
     read_fabric_worldgen(&mut ZipArchive::new(JarReader::open(jar)?)?, true)
+}
+
+thread_local! {
+    /// The mods of the instance whose data is being read, for NeoForge's and Forge's load
+    /// conditions.
+    static LOADED_MODS: std::cell::RefCell<Option<std::collections::BTreeSet<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Puts back the loaded mods of an outer read.
+struct LoadedMods(Option<std::collections::BTreeSet<String>>);
+
+impl Drop for LoadedMods {
+    fn drop(&mut self) {
+        LOADED_MODS.with(|loaded| *loaded.borrow_mut() = self.0.take());
+    }
+}
+
+/// The ids of the mods in the JAR's folder (Fabric's and FML's), with the game's and the
+/// loaders'.
+fn mods_beside(jar: &Path) -> std::collections::BTreeSet<String> {
+    let mut ids: std::collections::BTreeSet<String> =
+        ["minecraft", "neoforge", "forge"].map(str::to_owned).into();
+    let Some(folder) = jar.parent() else { return ids };
+    ids.extend(crate::jar_reader::fabric_mod_ids(folder));
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(mut archive) = std::fs::File::open(entry.path()).map_err(drop).and_then(|file| ZipArchive::new(file).map_err(drop)) else {
+            continue;
+        };
+        for name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+            let mut text = String::new();
+            if let Ok(mut file) = archive.by_name(name) {
+                let _ = std::io::Read::read_to_string(&mut file, &mut text);
+            }
+            if let Ok(table) = text.parse::<toml::Table>() {
+                for module in table.get("mods").and_then(toml::Value::as_array).into_iter().flatten() {
+                    ids.extend(module.get("modId").and_then(toml::Value::as_str).map(str::to_owned));
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// Whether a data file's NeoForge or Forge load conditions hold, `true` when it has none.
+fn loads(value: &Value) -> Result<bool> {
+    fn holds(condition: &Value, loaded: &std::collections::BTreeSet<String>) -> Result<bool> {
+        let kind = condition["type"].as_str().unwrap_or_default();
+        let kind = kind.split_once(':').map_or(kind, |(_, kind)| kind);
+        Ok(match kind {
+            "mod_loaded" => loaded.contains(condition["modid"].as_str().unwrap_or_default()),
+            "not" => !holds(&condition["value"], loaded)?,
+            "and" => condition["values"].as_array().into_iter().flatten().map(|value| holds(value, loaded)).collect::<Result<Vec<_>>>()?.into_iter().all(|holds| holds),
+            "or" => condition["values"].as_array().into_iter().flatten().map(|value| holds(value, loaded)).collect::<Result<Vec<_>>>()?.into_iter().any(|holds| holds),
+            "true" => true,
+            "false" => false,
+            other => return Err(format!("condición de carga {other} sin modelo").into()),
+        })
+    }
+    let Some(conditions) = value
+        .get("neoforge:conditions")
+        .or_else(|| value.get("forge:conditions"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(true);
+    };
+    let loaded = LOADED_MODS.with(|loaded| loaded.borrow().clone()).unwrap_or_default();
+    for condition in conditions {
+        if !holds(condition, &loaded)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // The command compiler uses this entry after verifying the same archive's initializers.
@@ -1640,7 +1751,11 @@ pub(crate) fn read_fabric_worldgen(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
     command_initializers_verified: bool,
 ) -> Result<Option<FabricWorldgen>> {
-    if archive.index_for_name("fabric.mod.json").is_none()
+    // A Fabric mod, or an FML one (NeoForge's or Forge's metadata), with data.
+    let metadata = ["fabric.mod.json", "META-INF/neoforge.mods.toml", "META-INF/mods.toml"]
+        .iter()
+        .any(|name| archive.index_for_name(name).is_some());
+    if !metadata
         || !archive.file_names().any(|name| {
             worldgen_entry(name)
                 || name
@@ -1657,7 +1772,12 @@ pub(crate) fn read_fabric_worldgen(
     };
     let overlays = active_directories(&pack)?;
     let mut entries = BTreeMap::new();
-    for physical in archive.file_names().filter(|name| !name.ends_with('/')) {
+    let names: Vec<String> = archive
+        .file_names()
+        .filter(|name| !name.ends_with('/'))
+        .map(str::to_owned)
+        .collect();
+    for physical in names.iter().map(String::as_str) {
         let (logical, priority) = if physical.starts_with("data/") {
             (physical, 0)
         } else if let Some((folder, relative)) = physical.split_once('/')
@@ -1668,6 +1788,17 @@ pub(crate) fn read_fabric_worldgen(
         } else {
             continue;
         };
+        // NeoForge's and Forge's load conditions leave out a file whose mods are absent.
+        // Raw bytes: `read_resource_with_limit` drops the condition keys.
+        let mut bytes = Vec::new();
+        if physical.ends_with(".json")
+            && let Ok(file) = archive.by_name(physical)
+            && std::io::Read::read_to_end(&mut std::io::Read::take(file, 1 << 20), &mut bytes).is_ok()
+            && let Ok(value) = serde_json::from_slice::<Value>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+            && !loads(&value).map_err(|error| format!("{physical}: {error}"))?
+        {
+            continue;
+        }
         let entry = entries
             .entry(logical.to_owned())
             .or_insert((priority, physical.to_owned()));
@@ -1679,7 +1810,12 @@ pub(crate) fn read_fabric_worldgen(
         return Ok(None);
     }
 
-    let metadata: Value = read_fabric_metadata(archive)?;
+    // An FML mod has no `fabric.mod.json`: its first `[[mods]]` entry gives its id.
+    let metadata: Value = if archive.index_for_name("fabric.mod.json").is_some() {
+        read_fabric_metadata(archive)?
+    } else {
+        fml_identity(archive)?
+    };
     let namespace = command_initializers_verified
         .then(|| metadata["id"].as_str().map(str::to_owned))
         .flatten();

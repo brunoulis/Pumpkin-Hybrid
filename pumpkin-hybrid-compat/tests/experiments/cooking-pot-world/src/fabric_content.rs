@@ -48,6 +48,15 @@ pub(super) fn register(
     for (jar, content) in jars {
         let mut module = None;
         let fail = |error: String| format!("{}: {error}", jar.display());
+        // The console's item and block names: vanilla keys resolve under `minecraft:`.
+        for (key, text) in pumpkin_hybrid_compat::jar_reader::en_us_translations(jar)? {
+            pumpkin_util::translation::add_translation(
+                "minecraft".to_owned(),
+                key,
+                text,
+                pumpkin_util::translation::Locale::EnUs,
+            );
+        }
         for block in &content.blocks {
             let (namespace, path) = block
                 .key
@@ -79,7 +88,7 @@ pub(super) fn register(
                     blast_resistance: block.blast_resistance,
                     requires_correct_tool: block.requires_correct_tool,
                     sound_type: block.sound_type.to_ascii_lowercase(),
-                    luminance: 0,
+                    luminance: block.luminance,
                     can_occlude: block.can_occlude,
                     replaceable: false,
                     map_color: block.map_color,
@@ -112,7 +121,7 @@ pub(super) fn register(
         for item in &content.items {
             let registered = Item::register_dynamic(ItemRegistration {
                 key: item.key.clone(),
-                components: Vec::new(),
+                components: block_name(item),
                 max_stack_size: Some(item.max_stack_size),
             })
             .map_err(|error| fail(format!("objeto {}: {error:?}", item.key)))?;
@@ -131,6 +140,28 @@ pub(super) fn register(
         }
     }
     Ok(behaviours)
+}
+
+/// A `useBlockDescriptionPrefix` item's name, `block.<ns>.<path>` (vanilla `Block.getDescriptionId`).
+fn block_name(
+    item: &pumpkin_hybrid_compat::aot::fabric_content::ContentItem,
+) -> Vec<(
+    pumpkin_data::data_component::DataComponent,
+    Box<dyn pumpkin_data::data_component_impl::DataComponentImpl>,
+)> {
+    use pumpkin_data::data_component_impl::DataComponentImpl as _;
+    let Some(block) = item.block.as_ref().filter(|_| item.block_name) else {
+        return Vec::new();
+    };
+    let (namespace, path) = block.split_once(':').unwrap_or(("minecraft", block));
+    vec![(
+        pumpkin_data::data_component::DataComponent::ItemName,
+        pumpkin_data::data_component_impl::ItemNameImpl {
+            name: std::borrow::Cow::Owned(format!("block.{namespace}.{}", path.replace('/', "."))),
+            component: None,
+        }
+        .to_dyn(),
+    )]
 }
 
 /// Adds the placed features of `BiomeModifications.addFeature` to the biomes of their

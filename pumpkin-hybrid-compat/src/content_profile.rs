@@ -592,8 +592,10 @@ impl ContentProfile {
                 .into_iter()
                 .filter_map(|path| path.as_deref())
                 .chain(
+                    // An FML JAR's dependencies are checked by `loader_mods::resolve` below.
                     terrain
                         .iter()
+                        .filter(|path| !neoforge_mods.contains(path))
                         .chain(
                             commands
                                 .iter()
@@ -693,6 +695,13 @@ impl ContentProfile {
                 if matches!(declared, Loader::NeoForge | Loader::Forge)
                     && jar_loaders(&instance.join(&path))?.contains(&declared)
                 {
+                    // Its data (loot tables, tags, recipes) loads as a data-only JAR's.
+                    if fabric_code_mod_data(&instance.join(&path))
+                        .map_err(|error| format!("{PROFILE}: {}: {error}", path.display()))?
+                        .is_some()
+                    {
+                        terrain.push(path.clone());
+                    }
                     neoforge.push(path);
                     continue;
                 }

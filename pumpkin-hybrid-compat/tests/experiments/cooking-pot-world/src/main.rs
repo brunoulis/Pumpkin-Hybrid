@@ -682,7 +682,8 @@ async fn run() -> Result<()> {
                     .ok()
                     .and_then(|file| pumpkin_hybrid_compat::checksum::digest(file).ok())
                     .is_some_and(|hash| pumpkin_hybrid_compat::worldgen::host_runtime(&hash).is_some());
-                if hosted {
+                // An FML mod's data, whose code runs from its `@Mod` classes.
+                if hosted || neoforge_jars.contains(jar) {
                     return pumpkin_hybrid_compat::worldgen::fabric_code_mod_data(jar);
                 }
                 match pumpkin_hybrid_compat::aot::verify_code_mod(jar) {

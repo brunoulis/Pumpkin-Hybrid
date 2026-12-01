@@ -500,6 +500,7 @@ impl Plain {
                     "java/util/function/Function",
                     "java/util/function/Consumer",
                     "java/util/function/BiConsumer",
+                    "java/util/function/ToIntFunction",
                     "java/lang/Runnable",
                 ]
                 .map(String::from),

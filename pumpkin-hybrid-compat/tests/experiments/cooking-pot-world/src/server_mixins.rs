@@ -83,6 +83,7 @@ mod end_city;
 mod engine_hooks;
 mod forge_config;
 mod items;
+mod deferred;
 mod neoforge;
 mod saved_data;
 
@@ -495,6 +496,16 @@ enum Object {
     /// A player's `Inventory`, and its `inventoryMenu`.
     Inventory(Arc<Player>),
     InventoryMenu(Arc<Player>),
+    /// A mod's `DeferredRegister` and the holder of one of its entries, a
+    /// `BlockBehaviour.Properties`, a `Block` made of them, a `MapColor`, a `SoundType`, and a
+    /// colour collection of `Blocks` (`WOOL`).
+    DeferredRegister(usize),
+    DeferredHolder(usize, usize),
+    BlockProperties(usize),
+    ModBlock(usize),
+    MapColor(u8),
+    SoundType(&'static str),
+    ColorCollection(String),
     /// Forge's `EventBus` of an event class, in a mod's bus group or the game's (`None`).
     ForgeBus(Option<usize>, Arc<str>),
     /// An `EquipmentSlot` by vanilla's constant name.
@@ -1820,6 +1831,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     }
     if let Some(answer) = hot(class, name, this.as_ref()) {
         return Some(answer);
+    }
+    if let Some(answer) = deferred::serve((&slot.class, class, name, &slot.descriptor), this.clone(), arguments) {
+        return answer;
     }
     // Only NeoForge serves its events: their getters skip the stages before it.
     if let Some(Object::NeoEvent(_)) = this

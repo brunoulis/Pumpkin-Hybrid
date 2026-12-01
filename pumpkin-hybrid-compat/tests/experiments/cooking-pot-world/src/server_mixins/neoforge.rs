@@ -295,6 +295,10 @@ pub(super) fn construct(
             }
         }
     }
+    // FML's `RegisterEvent`, after the constructors and before the mods' setup.
+    if let Some(jar) = jars.first() {
+        super::deferred::register_all(module, jar)?;
+    }
     let buses = MODS.lock().unwrap_or_else(PoisonError::into_inner).len();
     for event in [COMMON_SETUP, LOAD_COMPLETE] {
         for bus in 0..buses {

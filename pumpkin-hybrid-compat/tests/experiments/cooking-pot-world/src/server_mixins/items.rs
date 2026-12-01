@@ -247,6 +247,11 @@ fn registry_of(field: &str) -> Option<&'static str> {
         "DIMENSION" => "minecraft:dimension",
         "LEVEL_STEM" => "minecraft:dimension",
         "ENCHANTMENT" => "minecraft:enchantment",
+        "BLOCK_ENTITY_TYPE" => "minecraft:block_entity_type",
+        "CREATIVE_MODE_TAB" => "minecraft:creative_mode_tab",
+        "SOUND_EVENT" => "minecraft:sound_event",
+        "MOB_EFFECT" => "minecraft:mob_effect",
+        "ATTRIBUTE" => "minecraft:attribute",
         _ => return None,
     })
 }

@@ -428,11 +428,28 @@ fn read_resource_with_limit(
 ) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     archive
-        .by_name(entry)?
+        .by_name(entry)
+        .map_err(|error| format!("{entry}: {error}"))?
         .take(limit + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(format!("{entry}: supera el límite de {limit} bytes").into());
+    }
+    // Gson's `JsonReader`, which reads the game's data, skips a leading byte-order mark.
+    if entry.ends_with(".json") && bytes.starts_with(b"\xef\xbb\xbf") {
+        bytes.drain(..3);
+    }
+    // NeoForge's and Forge's load conditions, which `fabric::loads` evaluated: the file loaded,
+    // and the readers take it as vanilla's.
+    if entry.ends_with(".json")
+        && (bytes.windows(19).any(|window| window == b"neoforge:conditions")
+            || bytes.windows(16).any(|window| window == b"forge:conditions"))
+        && let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && let Some(object) = value.as_object_mut()
+    {
+        object.remove("neoforge:conditions");
+        object.remove("forge:conditions");
+        bytes = serde_json::to_vec(&value)?;
     }
     Ok(bytes)
 }

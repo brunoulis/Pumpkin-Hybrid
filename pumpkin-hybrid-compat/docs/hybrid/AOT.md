@@ -1590,6 +1590,16 @@ Forge 26.3 (66.1.9) usa EventBus 7, que el host sirve sobre el mismo bus que Neo
 
 Con Forge 26.3-66.1.9 real como referencia, Villager Names (8/8) y Starter Kit (5/5, con cliente) dan lo mismo en una instancia Forge de Pumpkin. `villager_names.py` y `starter_kit.py` tienen el modo `forge`, y `PUMPKIN_LOADER=forge` para la instancia de Pumpkin; `REF=forge SIDE=pumpkin-forge` compara las dos ejecuciones.
 
+### Registros diferidos de NeoForge
+
+El host ejecuta los `DeferredRegister` de bloques e ítems de un mod NeoForge (`DeferredRegister.Blocks`, `DeferredRegister.Items`, `create` y `createDataComponents`). `register(IEventBus)` activa el registro. Al construir el mod, antes de `FMLCommonSetupEvent`, el host llama a las fábricas de cada entrada en orden: primero los bloques y después los ítems. Las registra en el registro dinámico de Pumpkin con la paleta y la sincronización de IDs del [contenido Fabric](#contenido-registrado-por-inicializadores-fabric), y rellena los `DeferredHolder` (`get`, `value`, `getId`).
+
+- **Bloques.** `registerBlock`, `registerSimpleBlock` y `register(name, supplier)`. Las propiedades se toman de `BlockBehaviour$Properties` (`of`, `ofFullCopy` y sus setters), con `MapColor` y `SoundType`. `lightLevel` se evalúa con el estado por defecto.
+- **Ítems.** `registerSimpleBlockItem`. El nombre de un `BlockItem` con `useBlockDescriptionPrefix` es la clave `block.<ns>.<id>` de su bloque, como en vanilla. Los nombres `en_us` salen de `assets/<ns>/lang/en_us.json` del JAR.
+- **Datos.** Las etiquetas, tablas de botín y recetas del JAR se cargan como las de un mod Fabric con datos. Las condiciones de carga `neoforge:conditions` y `forge:conditions` (`mod_loaded`, `not`, `and`, `or`, `true` y `false`) excluyen los ficheros cuyos mods faltan en la carpeta de mods. Una condición sin modelo detiene la carga.
+
+Crate Delight 26.09.15 para NeoForge 26.3 registra sus 29 cajas como bloques e ítems. Contra NeoForge 26.3.0.113 real, `crate_delight.py` compara 30 valores por consola: colocación, la etiqueta `minecraft:mineable/axe`, el botín al romper, `loot spawn` y `summon` del ítem con su nombre. Las recetas que dependen de Farmer's Delight quedan fuera en los dos servidores. Pumpkin da los 30 iguales. Las entidades de bloque de `DeferredRegister` siguen pendientes.
+
 ### Clumps NeoForge con plugins Bukkit
 
 El instalador verifica los JAR originales del [perfil NeoForge 26.3](../../neoforge-artifacts.lock). El traductor lee `META-INF/neoforge.mods.toml`, comprueba JavaFML y las dependencias del perfil y resuelve desde el TOML la configuración de Mixins. La configuración, los dos destinos de orbes y los proveedores de la variante NeoForge se validan antes de publicar el ELF. El compilador de fusión, reducción y Mending es compartido con Fabric. El host ejecuta el perfil limitado a Clumps con los dos plugins Bukkit admitidos.

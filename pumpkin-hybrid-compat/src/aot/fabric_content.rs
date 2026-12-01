@@ -44,6 +44,8 @@ pub struct ContentBlock {
     pub class: Option<String>,
     pub speed_factor: f32,
     pub jump_factor: f32,
+    /// The light every state emits, 0 to 15.
+    pub luminance: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +54,8 @@ pub struct ContentItem {
     /// The block a `BlockItem` places.
     pub block: Option<String>,
     pub max_stack_size: u8,
+    /// `useBlockDescriptionPrefix`: the item's name is its block's, `block.<ns>.<path>`.
+    pub block_name: bool,
 }
 
 /// A placed feature `BiomeModifications.addFeature` adds to the biomes of a dimension.
@@ -91,7 +95,7 @@ const ITEM: &str = "net/minecraft/world/item/Item";
 const BUDGET: usize = 200_000;
 
 /// `MapColor` ids by field, from `MapColor.<clinit>` of Minecraft 26.3.
-const MAP_COLORS: [&str; 62] = [
+pub const MAP_COLORS: [&str; 62] = [
     "NONE",
     "GRASS",
     "SAND",
@@ -183,7 +187,8 @@ enum V {
 enum Object {
     Uninitialized(String),
     Properties(ContentBlock, Option<String>),
-    ItemProperties(u8, Option<String>),
+    /// Stack size, `setId` key and `useBlockDescriptionPrefix`.
+    ItemProperties(u8, Option<String>, bool),
     Provider(i32, i32),
     Block(ContentBlock),
     Item(ContentItem),
@@ -204,6 +209,7 @@ fn default_block() -> ContentBlock {
         class: None,
         speed_factor: 1.0,
         jump_factor: 1.0,
+        luminance: 0,
     }
 }
 
@@ -876,7 +882,7 @@ impl<R: Read + Seek> Evaluator<'_, R> {
             }
             (ITEM_PROPERTIES, "<init>", "()V") => {
                 let index = self.uninitialized(&arguments[0], owner)?;
-                self.heap[index] = Object::ItemProperties(64, None);
+                self.heap[index] = Object::ItemProperties(64, None, false);
                 return Ok(None);
             }
             (ITEM_PROPERTIES, _, _) => {
@@ -884,12 +890,12 @@ impl<R: Read + Seek> Evaluator<'_, R> {
                 let V::Object(index) = this else {
                     return Err(unsupported());
                 };
-                let Object::ItemProperties(stack_size, id) = &mut self.heap[index] else {
+                let Object::ItemProperties(stack_size, id, block_name) = &mut self.heap[index] else {
                     return Err(unsupported());
                 };
                 match name {
                     // The translation key the client shows.
-                    "useBlockDescriptionPrefix" => {}
+                    "useBlockDescriptionPrefix" => *block_name = true,
                     "stacksTo" => {
                         *stack_size = u8::try_from(int(&arguments[1])?)
                             .ok()
@@ -966,7 +972,7 @@ impl<R: Read + Seek> Evaluator<'_, R> {
                     }
                     _ => return Err(unsupported()),
                 };
-                let Object::ItemProperties(max_stack_size, Some(key)) =
+                let Object::ItemProperties(max_stack_size, Some(key), block_name) =
                     self.object(properties)?.clone()
                 else {
                     return Err("objeto sin setId".into());
@@ -975,6 +981,7 @@ impl<R: Read + Seek> Evaluator<'_, R> {
                     key,
                     block,
                     max_stack_size,
+                    block_name,
                 });
                 return Ok(None);
             }
@@ -1091,6 +1098,7 @@ mod tests {
                 class: None,
                 speed_factor: 1.0,
                 jump_factor: 1.0,
+                luminance: 0,
             }
         );
         assert_eq!(content.blocks[15].map_color, 2);
