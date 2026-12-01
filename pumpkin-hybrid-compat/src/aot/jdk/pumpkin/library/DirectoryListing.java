@@ -1,6 +1,7 @@
 /*
  * `Files.newDirectoryStream(dir, glob)` for a mod's classes: the entries the server lists
- * (`HostFiles.list`), iterated in the module. A call to it becomes `DirectoryListing.of`.
+ * (`HostFiles.list`), iterated in the module. A call to it becomes `DirectoryListing.of`, and
+ * `File.listFiles()` and `listFiles(FileFilter)` become `files`, which filters in the module.
  * Compiled into `library/`, against `HostFiles`, by
  *   javac --release 25 -d <out> src/aot/jdk/pumpkin/library/DirectoryListing.java src/aot/jdk/pumpkin/library/HostFiles.java
  */
@@ -28,6 +29,30 @@ public final class DirectoryListing implements DirectoryStream<Path> {
             listing.entries.add(entry);
         }
         return listing;
+    }
+
+    /** `directory.listFiles()`. */
+    public static java.io.File[] files(java.io.File directory) {
+        return HostFiles.files(directory);
+    }
+
+    /** `directory.listFiles(filter)`: the files the filter accepts, in the listing's order. */
+    public static java.io.File[] files(java.io.File directory, java.io.FileFilter filter) {
+        java.io.File[] listed = HostFiles.files(directory);
+        if (listed == null || filter == null) {
+            return listed;
+        }
+        ArrayList<java.io.File> kept = new ArrayList<>();
+        for (java.io.File file : listed) {
+            if (filter.accept(file)) {
+                kept.add(file);
+            }
+        }
+        java.io.File[] files = new java.io.File[kept.size()];
+        for (int at = 0; at < files.length; at++) {
+            files[at] = kept.get(at);
+        }
+        return files;
     }
 
     @Override

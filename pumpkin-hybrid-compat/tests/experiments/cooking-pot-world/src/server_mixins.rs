@@ -488,6 +488,15 @@ enum Object {
     /// The server's `LevelStorageAccess`, at the world's folder.
     Storage(PathBuf),
     LevelRoot,
+    /// A `LevelResource` under the level's folder, by its name there.
+    LevelResource(&'static str),
+    /// `EntityArgument.player()`.
+    PlayerArgType,
+    /// A player's `Inventory`, and its `inventoryMenu`.
+    Inventory(Arc<Player>),
+    InventoryMenu(Arc<Player>),
+    /// An `EquipmentSlot` by vanilla's constant name.
+    Equipment(&'static str),
     Path(PathBuf),
     Reader(Rc<RefCell<VecDeque<String>>>),
     Writer(Rc<RefCell<(PathBuf, String)>>),
@@ -565,11 +574,11 @@ enum Object {
     CommandEvent,
     /// One of Fabric API's lifecycle events, as `Lifecycle` names it.
     LifecycleEvent(Lifecycle),
-    /// NeoForge: a mod's event bus (by index) or the game's (`None`), a mod's container, the
-    /// dedicated server's `Dist`, an `EventPriority` and an event the host posts.
+    /// NeoForge: a mod's event bus (by index) or the game's (`None`), a mod's container, a
+    /// `Dist` (whether the client's), an `EventPriority` and an event the host posts.
     NeoBus(Option<usize>),
     NeoContainer(String),
-    NeoDist,
+    NeoDist(bool),
     NeoPriority(usize),
     NeoEvent(neoforge::Posted),
     Loader,
@@ -741,6 +750,8 @@ enum Kind {
     IntRange,
     HexColor,
     TeamColor,
+    /// `EntityArgument.player()`.
+    Player,
 }
 
 /// A Brigadier node the mod builds, with its lambdas' targets.
@@ -850,7 +861,7 @@ fn lasting(object: &Object) -> bool {
             | Object::Server(_)
             | Object::NeoBus(_)
             | Object::NeoContainer(_)
-            | Object::NeoDist
+            | Object::NeoDist(_)
             | Object::NeoPriority(_)
             | Object::Pos(..)
             | Object::Path(_)
@@ -908,6 +919,11 @@ fn reclaimable<R>(module: &GeneralModule, calls: impl FnOnce() -> R) -> Result<R
         || CONSTANTS.lock().unwrap_or_else(PoisonError::into_inner).truncate(before.get()),
     )?;
     Ok(result)
+}
+
+/// The module's string of `text`, for the stages that make one.
+pub(super) fn string_of(text: &str) -> i64 {
+    string(text)
 }
 
 fn trace_on() -> bool {
@@ -2126,6 +2142,82 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             0
         }
+        ("MinecraftServer" | "DedicatedServer", "isDedicatedServer") => 1,
+        ("Entity" | "LivingEntity" | "Mob" | "Player" | "ServerPlayer", "getStringUUID") => match this? {
+            Object::Player(player) => string(&player.gameprofile.id.to_string()),
+            Object::Entity(entity) => string(&entity.get_entity().entity_uuid.to_string()),
+            _ => return None,
+        },
+        ("Player" | "ServerPlayer", "getInventory") => match this? {
+            Object::Player(player) => add(Object::Inventory(player)),
+            _ => return None,
+        },
+        ("ServerPlayer" | "Player", "get.inventoryMenu") => match this? {
+            Object::Player(player) => add(Object::InventoryMenu(player)),
+            _ => return None,
+        },
+        // The client gets the inventory's slots, as vanilla's `sendAllDataToRemote`.
+        ("InventoryMenu" | "AbstractContainerMenu", "sendAllDataToRemote") => match this? {
+            Object::InventoryMenu(player) => {
+                player.sync_inventory_to_client();
+                0
+            }
+            _ => return None,
+        },
+        // `Inventory.getItem(slot)` and `setItem(slot, stack)`: vanilla's indices, the main
+        // slots, the armour and the off hand.
+        ("Inventory", "getItem") if slot.descriptor == "(I)Lnet/minecraft/world/item/ItemStack;" => match this? {
+            Object::Inventory(player) => {
+                let index = usize::try_from(arguments[0] as i32).ok()?;
+                add(Object::Stack(Rc::new(RefCell::new(player.inventory().get_slot(index)))))
+            }
+            _ => return None,
+        },
+        ("Inventory", "setItem") => match (this?, argument(arguments[1])?) {
+            (Object::Inventory(player), Object::Stack(stack)) => {
+                let index = usize::try_from(arguments[0] as i32).ok()?;
+                player.inventory().set_slot(index, stack.borrow().clone());
+                0
+            }
+            _ => return None,
+        },
+        ("Inventory", "clearContent") => match this? {
+            Object::Inventory(player) => {
+                for index in 0..=pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT {
+                    player.inventory().set_slot(index, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
+                }
+                0
+            }
+            _ => return None,
+        },
+        ("Player" | "ServerPlayer" | "LivingEntity", "getItemBySlot") => match (this?, argument(arguments[0])?) {
+            (Object::Player(player), Object::Equipment(slot)) => {
+                use pumpkin_data::data_component_impl::EquipmentSlot;
+                let index = match slot {
+                    "MAINHAND" => Some(player.inventory().get_selected_slot() as usize),
+                    "OFFHAND" => player.inventory().equipment_slot_index(&EquipmentSlot::OFF_HAND),
+                    "FEET" => player.inventory().equipment_slot_index(&EquipmentSlot::FEET),
+                    "LEGS" => player.inventory().equipment_slot_index(&EquipmentSlot::LEGS),
+                    "CHEST" => player.inventory().equipment_slot_index(&EquipmentSlot::CHEST),
+                    "HEAD" => player.inventory().equipment_slot_index(&EquipmentSlot::HEAD),
+                    _ => None,
+                };
+                let stack = index.map_or_else(
+                    || pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+                    |index| player.inventory().get_slot(index),
+                );
+                add(Object::Stack(Rc::new(RefCell::new(stack))))
+            }
+            _ => return None,
+        },
+        ("Entity" | "LivingEntity" | "Mob" | "Player" | "ServerPlayer", "isRemoved") => {
+            let entity: Arc<dyn pumpkin_core::entity::EntityBase> = match this? {
+                Object::Entity(entity) => entity,
+                Object::Player(player) => player,
+                _ => return None,
+            };
+            i64::from(entity.get_entity().is_removed())
+        }
         // `addTag` and `removeTag` of the entity's scoreboard tags: whether they changed.
         ("Entity" | "LivingEntity" | "Mob" | "Player" | "ServerPlayer", "addTag" | "removeTag") => {
             let entity: Arc<dyn pumpkin_core::entity::EntityBase> = match this? {
@@ -2198,6 +2290,23 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             0
         }
         ("LevelResource", "static.ROOT") => add(Object::LevelRoot),
+        ("LevelResource", "static.PLAYER_DATA_DIR") => add(Object::LevelResource("playerdata")),
+        // `getWorldPath(resource)`: the overworld's folder resolved with the resource's name.
+        ("MinecraftServer", "getWorldPath") => {
+            let Object::Server(server) = this? else { return None };
+            let world = server
+                .worlds
+                .load()
+                .iter()
+                .find(|world| world.dimension.minecraft_name == "minecraft:overworld")?
+                .clone();
+            let root = world.level.level_folder.root_folder.clone();
+            match argument(arguments[0])? {
+                Object::LevelRoot => add(Object::Path(root.join("."))),
+                Object::LevelResource(name) => add(Object::Path(root.join(name))),
+                _ => return None,
+            }
+        }
         ("LevelStorageSource$LevelStorageAccess", "getLevelPath") => {
             match (this?, argument(arguments[0])?) {
                 (Object::Storage(root), Object::LevelRoot) => add(Object::Path(root)),
@@ -2315,6 +2424,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         ("File", "static.separatorChar") => i64::from(b'/'),
         ("File", "static.separator") => string("/"),
+        ("File" | "Path", "instanceof") => matches!(this, Some(Object::Path(_))).into(),
         ("StandardCharsets", field) if field.starts_with("static.") => {
             let name = match &field[7..] {
                 "UTF_8" => "UTF-8",
@@ -2335,6 +2445,20 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             Object::Path(path) => path.is_dir().into(),
             _ => return None,
         },
+        // `readAllLines(path)`: UTF-8, its lines as `readLine` ends them, as the module's list.
+        ("Files", "readAllLines") if slot.descriptor == "(Ljava/nio/file/Path;)Ljava/util/List;" => {
+            match argument(arguments[0])? {
+                Object::Path(path) => {
+                    let text = std::fs::read_to_string(inside_server(path)?).ok()?;
+                    let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+                    for line in java_lines(&text) {
+                        pumpkin_hybrid_compat::aot::general_runtime::list_push(list, string(&line))?;
+                    }
+                    list
+                }
+                _ => return None,
+            }
+        }
         ("Files", "readString") if slot.descriptor == "(Ljava/nio/file/Path;)Ljava/lang/String;" => {
             match argument(arguments[0])? {
                 Object::Path(path) => string(&std::fs::read_to_string(path).ok()?),
@@ -2367,6 +2491,40 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         // A directory's entries whose names match a glob of literals and `*`, as the file
         // system lists them (`DirectoryListing`).
+        // `NonNullList.withSize(size, value)` and `create()` as the module's list, which its
+        // `List` calls read. shortcut: `NonNullList`'s own calls on it are unserved; serve them
+        // when a mod calls them.
+        ("NonNullList", "withSize") => {
+            let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+            for _ in 0..(arguments[0] as i32).max(0) {
+                pumpkin_hybrid_compat::aot::general_runtime::list_push(list, arguments[1])?;
+            }
+            list
+        }
+        ("NonNullList", "create") => pumpkin_hybrid_compat::aot::general_runtime::array_list()?,
+        // The halves of an entity's UUID, which the library's `UUID` is made of.
+        ("HostEntities", "uuidMost" | "uuidLeast") => {
+            let uuid = match argument(arguments[0])? {
+                Object::Player(player) => player.gameprofile.id,
+                Object::Entity(entity) => entity.get_entity().entity_uuid,
+                _ => return None,
+            };
+            let (most, least) = uuid.as_u64_pair();
+            (if name == "uuidMost" { most } else { least }) as i64
+        }
+        // `File.listFiles()`: in the order the directory lists them.
+        ("HostFiles", "files") => match argument(arguments[0])? {
+            Object::Path(directory) => match std::fs::read_dir(inside_server(directory)?) {
+                Ok(entries) => {
+                    let files: Vec<i64> = entries
+                        .filter_map(|entry| Some(add(Object::Path(entry.ok()?.path()))))
+                        .collect();
+                    pumpkin_hybrid_compat::aot::general_runtime::object_array(&files)
+                }
+                Err(_) => 0,
+            },
+            _ => return None,
+        },
         ("HostFiles", "list") => match argument(arguments[0])? {
             Object::Path(directory) => {
                 let glob = read_string(arguments[1])?;
@@ -2435,9 +2593,19 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             _ => return None,
         },
-        ("PrintWriter", "write") if slot.descriptor == "(Ljava/lang/String;)V" => match this? {
+        // `print(text)` writes `"null"` for null, as Java's; `println` ends the line.
+        ("PrintWriter", "write" | "print" | "println") if slot.descriptor == "(Ljava/lang/String;)V" => match this? {
             Object::Writer(writer) => {
-                writer.borrow_mut().1.push_str(&read_string(arguments[0])?);
+                let text = if arguments[0] == 0 && name != "write" {
+                    "null".to_owned()
+                } else {
+                    read_string(arguments[0])?
+                };
+                let mut writer = writer.borrow_mut();
+                writer.1.push_str(&text);
+                if name == "println" {
+                    writer.1.push('\n');
+                }
                 0
             }
             _ => return None,
@@ -3962,7 +4130,14 @@ impl EventHandler<ServerTickEndEvent> for CodeEvents {
         server: &'a Arc<Server>,
         _event: &'a mut ServerTickEndEvent,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { neoforge::server_tick(server, false) })
+        Box::pin(async move {
+            neoforge::server_tick(server, false);
+            if let Some(module) = MODULE.get()
+                && collective::installed()
+            {
+                collective::server_ticked(module);
+            }
+        })
     }
 }
 
@@ -4069,6 +4244,10 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
             Kind::Integer(min, max) => {
                 with_suggestions!(argument_node(name, IntegerArgumentType::new(min, max)))
             }
+            Kind::Player => with_suggestions!(argument_node(
+                name,
+                pumpkin_core::command::argument_types::entity::EntityArgumentType::Player
+            )),
             Kind::Dimension => {
                 with_suggestions!(argument_node(name, ResourceKeyArgument(DIMENSION_REGISTRY)))
             }
@@ -4208,6 +4387,18 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
         }
         ("BlockStateArgument", "block") => add(Object::BlockStateType),
         ("BlockPosArgument", "blockPos") => add(Object::BlockPosType),
+        ("EntityArgument", "player") => add(Object::PlayerArgType),
+        ("EntityArgument", "getPlayer") => {
+            let Object::Context(context) = argument(arguments[0])? else {
+                return None;
+            };
+            // SAFETY: the context is the running command's.
+            let context = unsafe { &*context };
+            let name = read_string(arguments[1])?;
+            add(Object::Player(
+                pumpkin_core::command::argument_types::entity::EntityArgumentType::get_player(context, &name).ok()?,
+            ))
+        }
         ("RangeArgument$Ints", "<init>") => add(Object::IntRangeType),
         ("HexColorArgument", "hexColor") => add(Object::HexColorType),
         ("TeamColorArgument", "teamColor") => add(Object::TeamColorType),
@@ -4218,6 +4409,7 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
                 Object::FloatType(min, max) => Kind::Float(min, max),
                 Object::BlockStateType => Kind::BlockState,
                 Object::BlockPosType => Kind::BlockPos,
+                Object::PlayerArgType => Kind::Player,
                 Object::IntRangeType => Kind::IntRange,
                 Object::HexColorType => Kind::HexColor,
                 Object::TeamColorType => Kind::TeamColor,

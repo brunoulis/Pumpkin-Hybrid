@@ -1,6 +1,6 @@
 /*
  * Collection methods the frontend's lists and sets lack, as the JDK's: a call to `addAll`,
- * `removeIf`, `sort`, `Collections.swap`, `Comparator.comparingInt`, `comparingDouble` or `reversed`, the copying
+ * `removeIf`, `sort`, `Collections.swap`, `Comparator.comparingInt`, `comparingDouble`, `naturalOrder`, `reverseOrder`, `reversed` or `thenComparing`, the copying
  * `ArrayList` constructor, or `Collections.shuffle`, becomes a call to the method here.
  */
 package pumpkin.library;
@@ -261,6 +261,27 @@ public final class Lists {
     public static Comparator<Object> comparingInt(ToIntFunction<Object> key) {
         Objects.requireNonNull(key);
         return (a, b) -> Integer.compare(key.applyAsInt(a), key.applyAsInt(b));
+    }
+
+    /** `first.thenComparing(then)`: `then` decides where `first` finds a tie. */
+    public static Comparator<Object> thenComparing(Comparator<Object> first, Comparator<Object> then) {
+        Objects.requireNonNull(then);
+        return (a, b) -> {
+            int order = first.compare(a, b);
+            return order != 0 ? order : then.compare(a, b);
+        };
+    }
+
+    /** `Comparator.naturalOrder()`: the elements' own `compareTo`, refusing `null`. */
+    @SuppressWarnings("unchecked")
+    public static Comparator<Object> naturalOrder() {
+        return (a, b) -> ((Comparable<Object>) Objects.requireNonNull(a)).compareTo(Objects.requireNonNull(b));
+    }
+
+    /** `Comparator.reverseOrder()` and `Collections.reverseOrder()`: the natural order turned round. */
+    @SuppressWarnings("unchecked")
+    public static Comparator<Object> reverseOrder() {
+        return (a, b) -> ((Comparable<Object>) Objects.requireNonNull(b)).compareTo(Objects.requireNonNull(a));
     }
 
     /** `Comparator.comparingDouble`: by the keys, compared as `Double.compare`. */

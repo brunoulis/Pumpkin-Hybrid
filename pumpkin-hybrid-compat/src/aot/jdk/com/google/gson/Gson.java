@@ -270,6 +270,15 @@ public final class Gson {
         return (T) parse(json);
     }
 
+    /** As from a reader. */
+    @SuppressWarnings("unchecked")
+    public <T> T fromJson(String json, java.lang.reflect.Type type) {
+        if (json == null) {
+            return null;
+        }
+        return (T) parseText(json);
+    }
+
     private static Object parse(java.io.Reader json) {
         StringBuilder text = new StringBuilder();
         try {
@@ -279,7 +288,11 @@ public final class Gson {
         } catch (java.io.IOException e) {
             throw new RuntimeException(e);
         }
-        Parser parser = new Parser(text.toString());
+        return parseText(text.toString());
+    }
+
+    private static Object parseText(String text) {
+        Parser parser = new Parser(text);
         parser.skip();
         if (parser.at == parser.text.length()) {
             return null;

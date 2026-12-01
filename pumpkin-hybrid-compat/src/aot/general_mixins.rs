@@ -1604,7 +1604,9 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
                     let target = match (&*call.class_name, call.name_and_type.name.as_ref()) {
                         ("java/util/Set", "of") => "pumpkin/library/SetsOf",
                         ("java/util/Map", "of") => "pumpkin/library/MapsOf",
-                        ("java/lang/System", "getProperty") => "pumpkin/library/SystemProperties",
+                        ("java/lang/System", "getProperty" | "lineSeparator") => {
+                            "pumpkin/library/SystemProperties"
+                        }
                         (
                             "com/google/common/collect/Interners",
                             "newWeakInterner" | "newStrongInterner",
@@ -1914,6 +1916,30 @@ pub(super) fn regex_calls(parsed: &mut [ClassFile<'_>]) -> bool {
                         used = true;
                     }
                 }
+                // `String.split` of a constant pattern that is no literal, which the frontend's
+                // own split does not take: the model's, as `Pattern.split`.
+                for at in 1..bytecode.opcodes.len() {
+                    let pattern = match &bytecode.opcodes[at - 1].1 {
+                        Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(text)))
+                        | Opcode::LdcW(Loadable::LiteralConstant(LiteralConstant::String(text))) => text,
+                        _ => continue,
+                    };
+                    let literal = !pattern.contains(['.', '$', '|', '(', ')', '[', '{', '^', '?', '*', '+', '\\']);
+                    let Opcode::Invokevirtual(call) = &bytecode.opcodes[at].1 else { continue };
+                    if literal
+                        || call.class_name != "java/lang/String"
+                        || call.name_and_type.name != "split"
+                        || !matches!(
+                            call.name_and_type.descriptor.as_ref(),
+                            "(Ljava/lang/String;)[Ljava/lang/String;" | "(Ljava/lang/String;I)[Ljava/lang/String;"
+                        )
+                    {
+                        continue;
+                    }
+                    let descriptor = call.name_and_type.descriptor.replacen('(', "(Ljava/lang/String;", 1);
+                    bytecode.opcodes[at].1 = Opcode::Invokestatic(member_ref(REGEX, "split", &descriptor));
+                    used = true;
+                }
             }
         }
     }
@@ -1921,8 +1947,8 @@ pub(super) fn regex_calls(parsed: &mut [ClassFile<'_>]) -> bool {
 }
 
 /// `Files.newDirectoryStream(dir, glob)` in a mod's classes becomes the library's
-/// `DirectoryListing.of`, which iterates in the module what the server lists. Whether any class
-/// calls it.
+/// `DirectoryListing.of`, which iterates in the module what the server lists, and
+/// `File.listFiles` its `files`. Whether any class calls them.
 pub(super) fn directory_streams(parsed: &mut [ClassFile<'_>]) -> bool {
     let mut used = false;
     for class in parsed
@@ -1945,6 +1971,29 @@ pub(super) fn directory_streams(parsed: &mut [ClassFile<'_>]) -> bool {
                             "pumpkin/library/DirectoryListing",
                             "of",
                             "(Ljava/nio/file/Path;Ljava/lang/String;)Ljava/nio/file/DirectoryStream;",
+                        ));
+                        used = true;
+                    }
+                    // `File.listFiles()` and `listFiles(FileFilter)`: the filter runs in the module.
+                    let listed = match &*opcode {
+                        Opcode::Invokevirtual(call)
+                            if call.class_name == "java/io/File" && call.name_and_type.name == "listFiles" =>
+                        {
+                            match &*call.name_and_type.descriptor {
+                                "()[Ljava/io/File;" => Some("(Ljava/io/File;)[Ljava/io/File;"),
+                                "(Ljava/io/FileFilter;)[Ljava/io/File;" => {
+                                    Some("(Ljava/io/File;Ljava/io/FileFilter;)[Ljava/io/File;")
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(descriptor) = listed {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/DirectoryListing",
+                            "files",
+                            descriptor,
                         ));
                         used = true;
                     }
@@ -2052,6 +2101,20 @@ pub(super) fn holder_streams(parsed: &mut [ClassFile<'_>]) -> bool {
                             "pumpkin/library/Holders",
                             "entityTags",
                             "(Ljava/lang/Object;)Ljava/util/Set;",
+                        ));
+                        used = true;
+                        continue;
+                    }
+                    // `Entity.getUUID()`: the module's `UUID`, which the server cannot make.
+                    if matches!(&*opcode, Opcode::Invokevirtual(call)
+                        if call.class_name.starts_with("net/minecraft/")
+                            && call.name_and_type.name == "getUUID"
+                            && call.name_and_type.descriptor == "()Ljava/util/UUID;")
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/Holders",
+                            "uuidOf",
+                            "(Ljava/lang/Object;)Ljava/util/UUID;",
                         ));
                         used = true;
                         continue;
@@ -2879,6 +2942,11 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 "reversed",
                 "(Ljava/util/Comparator;)Ljava/util/Comparator;".to_owned(),
             ),
+            (true, "java/util/Comparator", "thenComparing", "(Ljava/util/Comparator;)Ljava/util/Comparator;") => (
+                LISTS,
+                "thenComparing",
+                "(Ljava/util/Comparator;Ljava/util/Comparator;)Ljava/util/Comparator;".to_owned(),
+            ),
             (
                 false,
                 "java/util/Comparator",
@@ -2888,6 +2956,11 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 LISTS,
                 "comparingInt",
                 "(Ljava/util/function/ToIntFunction;)Ljava/util/Comparator;".to_owned(),
+            ),
+            (false, "java/util/Comparator" | "java/util/Collections", "naturalOrder" | "reverseOrder", "()Ljava/util/Comparator;") => (
+                LISTS,
+                call.name_and_type.name.as_ref(),
+                "()Ljava/util/Comparator;".to_owned(),
             ),
             (
                 false,

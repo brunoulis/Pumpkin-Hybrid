@@ -3,7 +3,7 @@
  * to `Regex` and `RegexMatcher`, and `String.replaceFirst`/`replaceAll`/`matches` to the
  * statics here. A backtracking matcher that tries alternatives and repetitions in Java's order,
  * so it finds the match Java finds, over the syntax mods' patterns use: literals and escapes,
- * `.`, classes with ranges and `\d \w \s` (and their negations), groups (numbered, named and
+ * `.`, classes with ranges and `\d \w \s` (and their negations), `\R`, groups (numbered, named and
  * `(?:`), `|`, `* + ? {n} {n,} {n,m}` greedy and lazy, `^` and `$` without flags, and the
  * `LITERAL` flag. Anything else (other flags, lookaround, back references, possessive
  * quantifiers, a syntax error) is unsupported rather than matched differently.
@@ -71,6 +71,67 @@ public final class Regex {
 
     public static String toString(Regex pattern) {
         return pattern.source;
+    }
+
+    /** `String.split(regex)` and `split(regex, limit)` of a pattern that is no literal. */
+    public static String[] split(String input, String regex) {
+        return splitText(compile(regex), input, 0);
+    }
+
+    public static String[] split(String input, String regex, int limit) {
+        return splitText(compile(regex), input, limit);
+    }
+
+    /**
+     * `Pattern.split(input)` and `split(input, limit)`.
+     * shortcut: the input must be a `String`, the frontend has no other `CharSequence.toString`.
+     */
+    public static String[] split(Regex pattern, CharSequence input) {
+        return splitText(pattern, (String) input, 0);
+    }
+
+    public static String[] split(Regex pattern, CharSequence input, int limit) {
+        return splitText(pattern, (String) input, limit);
+    }
+
+    /** As the JDK's `Pattern.split`. */
+    private static String[] splitText(Regex pattern, String text, int limit) {
+        int matchCount = 0;
+        int index = 0;
+        boolean matchLimited = limit > 0;
+        ArrayList<String> matchList = new ArrayList<>();
+        RegexMatcher m = matcher(pattern, text);
+        while (m.find()) {
+            if (!matchLimited || matchCount < limit - 1) {
+                if (index == 0 && index == m.start() && m.start() == m.end()) {
+                    continue;
+                }
+                matchList.add(text.substring(index, m.start()));
+                index = m.end();
+                ++matchCount;
+            } else if (matchCount == limit - 1) {
+                matchList.add(text.substring(index));
+                index = m.end();
+                ++matchCount;
+            }
+        }
+        if (index == 0) {
+            return new String[] {text};
+        }
+        if (!matchLimited || matchCount < limit) {
+            matchList.add(text.substring(index));
+        }
+        int resultSize = matchList.size();
+        if (limit == 0) {
+            while (resultSize > 0 && matchList.get(resultSize - 1).isEmpty()) {
+                resultSize--;
+            }
+        }
+        String[] result = new String[resultSize];
+        for (int i = 0; i < resultSize; i++) {
+            result[i] = matchList.get(i);
+        }
+        return result;
     }
 
     public static boolean matches(String input, String regex) {
@@ -298,6 +359,9 @@ public final class Regex {
                 return RegexNode.character('\r');
             case 'f':
                 return RegexNode.character('\f');
+            case 'R':
+                // Java refuses `\R` in a class.
+                return inClass ? unsupported() : RegexNode.linebreak();
             default:
                 if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
                     return unsupported();

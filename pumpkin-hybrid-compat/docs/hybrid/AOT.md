@@ -1538,7 +1538,39 @@ Lo que hizo falta:
 
 `PlayerInteractEvent.EntityInteract` no se publica: el mod solo guarda en él el aldeano para el título de la pantalla de comercio, que dibuja el cliente. Hay una diferencia que el resultado no muestra: el mensaje de `/summon` de Pumpkin se escribe antes de que la entidad entre, así que nombra el tipo y no el nombre nuevo.
 
-Falta Starter Kit (`GearFunctions` y su red) y el mixin de Double Doors en `InteractWithDoor`, que captura variables locales.
+**Starter Kit 9.0.** Funciona igual que en NeoForge real. `benchmarks/starter_kit.py`, con un cliente Fabric 26.3, comprueba cinco cosas y las cinco coinciden:
+
+- el kit de la primera entrada: espada de madera, nueve panes, botas de cuero y escudo;
+- `/starterkit`;
+- la reaparición, que no vuelve a dar el kit;
+- los once ficheros de `config/serilum/starterkit`, idénticos byte a byte.
+
+Lo que hizo falta:
+
+- **Clases de cliente.** En NeoForge, el filtro de clases cargadas deja fuera las que nombran `net/minecraft/client` o `com/mojang/blaze3d`: pantallas, eventos y funciones de cliente que un servidor dedicado nunca carga.
+- **Collective.**
+  - **Kit:** `GearFunctions.setPlayerGearFromGearString` porta sus cadenas de equipo: el corte, las ranuras, `TagParser.parseCompoundFully` con el lector SNBT de Pumpkin e `ItemStack.CODEC` con `ItemStack::read_item_stack`. También `ItemFunctions.giveOrDropItemStack` y `NumberFunctions.isNumeric`.
+  - **Tareas:** `TaskFunctions.enqueueCollectiveServerTask` guarda el lambda y lo ejecuta en el tick del servidor que toca. Conserva los objetos del servidor que capturó, y los del módulo se quedan en la ejecución que los creó (`retain`).
+  - **Mundo:** `WorldFunctions.getWorldPath` y `getWorldFolderName`.
+  - **Red:** el registro de paquetes devuelve un registrador inerte, y `Dispatcher.sendToClient` no envía nada, porque un cliente sin el mod no tiene ese canal.
+  - **Diagnóstico:** los miembros de Collective que el host no sirve ya no impiden cargar el mod. Se nombran al cargar y fallan solo si se llaman, como cualquier slot del host. Aquí son los comandos que crean kits a partir del inventario y las ranuras de Curios y Trinkets.
+- **Biblioteca.**
+  - `File.listFiles()` y `listFiles(FileFilter)` pasan a `DirectoryListing.files`: el host lista los ficheros y el filtro se ejecuta en el módulo.
+  - `System.lineSeparator()`.
+  - Expresiones regulares: el modelo admite `\R`, y un `String.split` con un patrón constante que no es literal va al modelo con la semántica de `Pattern.split`. Coincide con la JDK en 200 000 rondas aleatorias.
+  - `Comparator.naturalOrder`, `reverseOrder` y `thenComparing`.
+  - `java.lang.reflect.Type` y `Gson.fromJson(String, Type)` para el `TypeToken` del mapa de seguimiento.
+  - `Entity.getUUID()` como el `UUID` del módulo, a partir de las dos mitades que da el host (`HostEntities`).
+- **Host.**
+  - El inventario del jugador: `getInventory`, `getItem`, `setItem` y `clearContent`.
+  - `getItemBySlot` con `EquipmentSlot` reales.
+  - `inventoryMenu.sendAllDataToRemote`.
+  - `isRemoved`, `getStringUUID`, `isDedicatedServer`, `MinecraftServer.getWorldPath(LevelResource)` y `EntityArgument.player()`/`getPlayer`.
+  - `NonNullList.withSize`, `Files.readAllLines`, `PrintWriter.print`/`println` y `FMLEnvironment.getDist()` con `Dist`.
+  - `Component.translatable` con los textos de Collective.
+- **Motor.** El parche `vanilla-player-equipment-nbt` guarda la armadura y la mano secundaria solo en `equipment`, como vanilla 26.3, y no escribe `equipment` si está vacío. Antes las repetía en `Inventory` con las ranuras antiguas. La lectura sigue aceptando los dos formatos.
+
+Falta el mixin de Double Doors en `InteractWithDoor`, que captura variables locales.
 
 ### Clumps NeoForge con plugins Bukkit
 

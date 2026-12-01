@@ -1,0 +1,55 @@
+diff --git a/crates/pumpkin-core/src/entity/player.rs b/crates/pumpkin-core/src/entity/player.rs
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -8107,37 +8107,23 @@ impl NBTStorage for PlayerInventory {
+                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+             for (slot, stack) in &equipment_guard.equipment {
+                 if let Some(item_compound) = stack.to_nbt() {
+-                    let vanilla_slot = match slot {
+-                        EquipmentSlot::Feet(_) => {
+-                            equipment_compound.put_compound("feet", item_compound.clone());
+-                            Some(100i8)
+-                        }
+-                        EquipmentSlot::Legs(_) => {
+-                            equipment_compound.put_compound("legs", item_compound.clone());
+-                            Some(101i8)
+-                        }
+-                        EquipmentSlot::Chest(_) => {
+-                            equipment_compound.put_compound("chest", item_compound.clone());
+-                            Some(102i8)
+-                        }
+-                        EquipmentSlot::Head(_) => {
+-                            equipment_compound.put_compound("head", item_compound.clone());
+-                            Some(103i8)
+-                        }
+-                        EquipmentSlot::OffHand(_) => {
+-                            equipment_compound.put_compound("offhand", item_compound.clone());
+-                            Some(-106i8)
+-                        }
+-                        _ => None,
++                    // As vanilla's `EntityEquipment`: only under `equipment`; the reader still
++                    // takes the old `Inventory` slots (100-103, -106) of older saves.
++                    let name = match slot {
++                        EquipmentSlot::Feet(_) => "feet",
++                        EquipmentSlot::Legs(_) => "legs",
++                        EquipmentSlot::Chest(_) => "chest",
++                        EquipmentSlot::Head(_) => "head",
++                        EquipmentSlot::OffHand(_) => "offhand",
++                        _ => continue,
+                     };
+-                    if let Some(slot_byte) = vanilla_slot {
+-                        let mut inv_item_compound = item_compound;
+-                        inv_item_compound.put_byte("Slot", slot_byte);
+-                        items.push(NbtTag::Compound(inv_item_compound));
+-                    }
++                    equipment_compound.put_compound(name, item_compound);
+                 }
+             }
+         }
+-        nbt.put_compound("equipment", equipment_compound);
++        // Vanilla stores `equipment` only when some slot holds an item.
++        if !equipment_compound.is_empty() {
++            nbt.put_compound("equipment", equipment_compound);
++        }
+         nbt.put("Inventory", NbtTag::List(items));
+     }

@@ -6608,7 +6608,10 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 61] = [
+const LIBRARY_MODELS: [&[u8]; 63] = [
+    include_bytes!("jdk/library/Type.class"),
+    // An entity's UUID (see `Holders.uuidOf`).
+    include_bytes!("jdk/library/UUID.class"),
     include_bytes!("jdk/library/PriorityQueue.class"),
     include_bytes!("jdk/library/AtomicInteger.class"),
     include_bytes!("jdk/library/PriorityQueue$1.class"),
@@ -6983,6 +6986,11 @@ fn loaded_classes(
     let word = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'/' | b'.');
     while let Some(name) = pending.pop() {
         let Some(&index) = named.get(&name) else { continue };
+        // A class that names the client's would not load on a dedicated server: NeoForge's
+        // mods keep it behind a check of the side, and the server never reaches it.
+        if client_only(&classes[index]) {
+            continue;
+        }
         if kept.insert(name, index).is_some() {
             continue;
         }
@@ -7004,6 +7012,14 @@ fn loaded_classes(
         .filter_map(|(index, bytes)| indices.contains(&index).then_some(bytes))
         .collect();
     Ok((classes, seen))
+}
+
+/// Whether a class's bytes name Minecraft's client or its renderer, which a dedicated server
+/// does not have.
+fn client_only(bytes: &[u8]) -> bool {
+    [&b"net/minecraft/client/"[..], b"com/mojang/blaze3d/"]
+        .iter()
+        .any(|prefix| bytes.windows(prefix.len()).any(|window| window == *prefix))
 }
 
 /// The classes a JAR's `META-INF/services` files name, which `ServiceLoader` loads.

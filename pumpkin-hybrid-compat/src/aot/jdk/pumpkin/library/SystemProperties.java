@@ -15,6 +15,11 @@ public final class SystemProperties {
 
     private SystemProperties() {}
 
+    /** `System.lineSeparator()`: the platform's, Linux's. */
+    public static String lineSeparator() {
+        return "\n";
+    }
+
     /** The separators of the server's platform, Linux; set by no `-D`. */
     private static String platform(String key) {
         return switch (key) {

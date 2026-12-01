@@ -657,10 +657,21 @@ pub(super) fn serve(
         ("CreativeModeTabs", _) | ("CreativeModeTab$TabVisibility", _) => Some(add(Object::Inert)),
         ("CreativeModeTabEvents", "modifyOutputEvent") => Some(add(Object::Inert)),
         ("Event", "register") if matches!(this, Some(Object::Inert)) => Some(0),
-        // Tooltip texts, which only the client shows.
-        ("Component", "translatable") => Some(add(Object::Text(
-            read_string(arguments[0]).unwrap_or_default(),
-        ))),
+        // A translated text: in English where Collective has the key, as NeoForge's server
+        // language has the mods' texts; else the key, as tooltips, which only the client shows.
+        ("Component", "translatable") => {
+            let key = read_string(arguments[0]).unwrap_or_default();
+            let values: Vec<String> = if descriptor.starts_with("(Ljava/lang/String;[Ljava/lang/Object;)") {
+                pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[1])
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(super::collective::shown)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some(add(Object::Text(super::collective::translate(&key, &values))))
+        }
         ("MutableComponent", "withStyle") => Some(add(this?)),
         // A colour by its index, as Collective's `ColourFunctions` gives it; the styles stay
         // inert, as only the client draws them.
@@ -827,7 +838,21 @@ pub(super) fn serve(
             _ => None,
         },
         // The slot `hurtAndBreak` names, which wears the stack it is called on.
-        ("EquipmentSlot", field) if field.starts_with("static.") => Some(add(Object::Inert)),
+        // A slot by vanilla's name of it (`getName`); the others stay inert.
+        ("EquipmentSlot", field) if field.starts_with("static.") => Some(
+            ["MAINHAND", "OFFHAND", "FEET", "LEGS", "CHEST", "HEAD", "BODY", "SADDLE"]
+                .into_iter()
+                .find(|slot| *slot == &field[7..])
+                .map_or_else(
+                    || add(Object::Inert),
+                    |slot| super::constant(Object::Equipment(slot), |known| matches!(known, Object::Equipment(other) if *other == slot)),
+                ),
+        ),
+        ("EquipmentSlot", "instanceof") => Some(i64::from(matches!(this?, Object::Equipment(_)))),
+        ("EquipmentSlot", "getName") => match this? {
+            Object::Equipment(slot) => Some(super::string_of(&slot.to_ascii_lowercase())),
+            _ => None,
+        },
         // shortcut: no enchantment is in a mod's tag (only datapacks would put one there).
         ("EnchantmentHelper", "hasTag") => Some(0),
         // Statistics Pumpkin does not keep for a mod: awarding one does nothing.

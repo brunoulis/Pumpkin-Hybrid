@@ -233,7 +233,7 @@ pub(super) fn construct(module: &Arc<GeneralModule>, jars: &[PathBuf]) -> Result
             let words = [
                 add(Object::NeoBus(Some(bus))),
                 add(Object::NeoContainer(found.id.clone())),
-                add(Object::NeoDist),
+                dist(false),
             ];
             module.call(&found.class, runner, NEOFORGE_RUNNER_DESCRIPTOR, &words)
         });
@@ -375,6 +375,11 @@ pub(super) fn levels(server: &Arc<Server>, class: &'static str) {
 pub(super) fn player_joined(player: &Arc<Player>) {
     post(None, &Event::PlayerJoin(player.clone()), false);
     post(None, &Event::Player(LOGGED_IN, player.clone()), false);
+}
+
+/// `Dist.CLIENT` or `DEDICATED_SERVER`: one object each.
+fn dist(client: bool) -> i64 {
+    constant(Object::NeoDist(client), |known| matches!(known, Object::NeoDist(other) if *other == client))
 }
 
 /// `EntityJoinLevelEvent` of an entity other than a player joining `world`, which the engine's
@@ -567,6 +572,19 @@ pub(super) fn serve(
         _ => None,
     };
     let answer = match (class, name) {
+        // The side: this is the dedicated server, one constant each, as Java's enum.
+        ("FMLEnvironment", "getDist") | ("Dist", "static.DEDICATED_SERVER") => Some(dist(false)),
+        ("Dist", "static.CLIENT") => Some(dist(true)),
+        ("Dist", "isClient" | "isDedicatedServer") => match this? {
+            Object::NeoDist(client) => Some(i64::from(client == (name == "isClient"))),
+            _ => None,
+        },
+        ("Dist", "equals") => match (this?, argument(arguments[0])) {
+            (Object::NeoDist(a), Some(Object::NeoDist(b))) => Some(i64::from(a == b)),
+            (Object::NeoDist(_), _) => Some(0),
+            _ => None,
+        },
+        ("Dist", "instanceof") => Some(i64::from(matches!(this?, Object::NeoDist(_)))),
         // FML's loading context, whose extension points are the client's config screens: a
         // dedicated server keeps them and never calls their suppliers.
         ("ModLoadingContext", "get") => Some(constant(Object::Inert, |known| {

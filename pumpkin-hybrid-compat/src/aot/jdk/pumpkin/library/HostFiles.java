@@ -22,4 +22,7 @@ public final class HostFiles {
      * the order the file system lists them; `null` when it cannot be listed.
      */
     public static native Path[] list(Path directory, String glob);
+
+    /** The files of a directory, as `File.listFiles()` gives them; `null` when it is none. */
+    public static native File[] files(File directory);
 }

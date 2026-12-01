@@ -275,7 +275,9 @@ fn serilum() -> PathBuf {
     game_config().join("serilum")
 }
 
-/// Refuses a module that calls members of Collective the host does not serve.
+/// Names the members of Collective a module calls that the host does not serve: as any slot
+/// the host lacks, a call to one fails when it runs, which a mod's paths for its commands or
+/// for other mods' slots may never do.
 pub(super) fn check(
     module: &pumpkin_hybrid_compat::aot::general_runtime::GeneralModule,
     jar: &Path,
@@ -286,15 +288,14 @@ pub(super) fn check(
         .filter(|slot| slot.class.starts_with("com/natamus/") && !dusk_config::served(&slot.class, &slot.name))
         .map(|slot| format!("{}.{}", slot.class, slot.name))
         .collect();
-    if unserved.is_empty() {
-        return Ok(());
+    if !unserved.is_empty() {
+        warn(&format!(
+            "{}: de Collective sin servir en el host, que fallarán si se llaman: {}",
+            jar.display(),
+            unserved.into_iter().collect::<Vec<_>>().join(", ")
+        ));
     }
-    Err(format!(
-        "{}: de Collective sin servir en el host: {}",
-        jar.display(),
-        unserved.into_iter().collect::<Vec<_>>().join(", ")
-    )
-    .into())
+    Ok(())
 }
 
 /// Whether the pinned Collective is installed.
@@ -998,8 +999,18 @@ fn names(
     Some(list)
 }
 
+/// `Component.translatable(key, values)` as the server's language resolves it: Collective's
+/// English text with the values, or the key when Collective is not installed.
+pub(super) fn translate(key: &str, values: &[String]) -> String {
+    if texts().is_none() {
+        return key.to_owned();
+    }
+    let values: Vec<&str> = values.iter().map(String::as_str).collect();
+    resolve(key, &values)
+}
+
 /// A `String.valueOf` of the module's object: a string, a boxed number or a text.
-fn shown(word: i64) -> String {
+pub(super) fn shown(word: i64) -> String {
     if let Some(text) = read_string(word) {
         return text;
     }
@@ -1009,6 +1020,228 @@ fn shown(word: i64) -> String {
     match argument(word) {
         Some(Object::Text(text)) => text,
         _ => "null".to_owned(),
+    }
+}
+
+/// `GearFunctions.getGearStringSplit`: Java's `split("',[\\r\\n]+")`, which drops the
+/// trailing empty pieces.
+fn gear_lines(gear: &str) -> Vec<String> {
+    if gear.is_empty() {
+        return vec![String::new()];
+    }
+    let bytes = gear.as_bytes();
+    let (mut lines, mut start, mut at) = (Vec::new(), 0, 0);
+    while at + 1 < bytes.len() {
+        if bytes[at] == b'\'' && bytes[at + 1] == b',' {
+            let mut end = at + 2;
+            while end < bytes.len() && matches!(bytes[end], b'\r' | b'\n') {
+                end += 1;
+            }
+            if end > at + 2 {
+                lines.push(gear[start..at].to_owned());
+                (start, at) = (end, end);
+                continue;
+            }
+        }
+        at += 1;
+    }
+    lines.push(gear[start..].to_owned());
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// `GearFunctions.getStringArrayFromLine`: the line trimmed, without its last comma and with
+/// its closing quote, split at its first `" : "`.
+fn gear_pair(line: &str) -> Vec<String> {
+    let mut line = line.trim().to_owned();
+    if line.ends_with(',') {
+        line.pop();
+    }
+    if !line.ends_with('\'') {
+        line.push('\'');
+    }
+    line.splitn(2, " : ").map(ToOwned::to_owned).collect()
+}
+
+/// `getSlotStringFromLine`.
+fn gear_slot(line: &str) -> String {
+    gear_pair(line)[0].replace('\'', "").trim().to_owned()
+}
+
+/// `getDataFromStringArray`: the value without its quotes and carriage returns.
+fn gear_data(pair: &[String]) -> String {
+    let Some(data) = pair.get(1) else {
+        return String::new();
+    };
+    let data = data.strip_prefix('\'').unwrap_or(data);
+    let data = data.strip_suffix('\'').unwrap_or(data);
+    data.replace('\r', "")
+}
+
+/// `TagParser.parseCompoundFully` of the item's text, as `parseFormattedTag` restores it.
+fn parse_formatted_tag(data: &str) -> Option<pumpkin_nbt::compound::NbtCompound> {
+    let text = data.replace("|n", "\n").replace('‵', "'");
+    let mut reader = pumpkin_command::string_reader::StringReader::new(text.as_str());
+    let tag = pumpkin_command::snbt::SnbtParser::parse_for_commands(&mut reader).ok()?;
+    reader.skip_whitespace();
+    if reader.can_read_char() {
+        return None;
+    }
+    match tag {
+        pumpkin_nbt::tag::NbtTag::Compound(compound) => Some(compound),
+        _ => None,
+    }
+}
+
+/// `getItemStackFromGearStringLine`: `None` for a line that is no slot's or an item that
+/// does not parse, `ItemStack.CODEC`'s stack otherwise (empty when it rejects the tag).
+fn gear_item(line: &str) -> Option<pumpkin_data::item_stack::ItemStack> {
+    let pair = gear_pair(line);
+    if pair.len() != 2 {
+        return None;
+    }
+    let data = gear_data(&pair);
+    let decode = |compound: pumpkin_nbt::compound::NbtCompound| {
+        pumpkin_data::item_stack::ItemStack::read_item_stack(&compound)
+            .filter(|stack| !stack.is_empty())
+            .unwrap_or_else(|| pumpkin_data::item_stack::ItemStack::EMPTY.clone())
+    };
+    let stack = parse_formatted_tag(&data)
+        .map(decode)
+        .unwrap_or_else(|| pumpkin_data::item_stack::ItemStack::EMPTY.clone());
+    if !stack.is_empty() {
+        return Some(stack);
+    }
+    // `extendedFormatDataString`: double quotes as single ones, but between list items.
+    let extended = data
+        .replace("\",\"", "|||,|||")
+        .replace(" \"", " '")
+        .replace('"', "'")
+        .replace("|||,|||", "\",\"");
+    parse_formatted_tag(&extended).map(decode)
+}
+
+/// The inventory index of Collective's `Constants.equipmentSlots` by `getName`.
+fn equipment_index(player: &Player, slot: &str) -> Option<usize> {
+    use pumpkin_data::data_component_impl::EquipmentSlot;
+    let slot = match slot.to_ascii_lowercase().as_str() {
+        "head" => EquipmentSlot::HEAD,
+        "chest" => EquipmentSlot::CHEST,
+        "legs" => EquipmentSlot::LEGS,
+        "feet" => EquipmentSlot::FEET,
+        "offhand" => EquipmentSlot::OFF_HAND,
+        _ => return None,
+    };
+    player.inventory().equipment_slot_index(&slot)
+}
+
+/// `Inventory.clearContent`: the main slots, the armour and the off hand.
+fn clear_inventory(player: &Player) {
+    let inventory = player.inventory();
+    for slot in 0..=pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT {
+        inventory.set_slot(slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
+    }
+}
+
+/// `GearFunctions.setPlayerGearFromGearString(player, gear, effects)`: the inventory is cleared
+/// once the first item is found, then each slot gets its item.
+// shortcut: an `'effects'` line with effects is skipped (warned); upgrade when a kit uses one.
+fn set_player_gear(player: &Player, gear: &str, effects: bool) {
+    if effects {
+        player.remove_all_effects();
+    }
+    let mut cleared = false;
+    for line in gear_lines(gear) {
+        let slot = gear_slot(&line);
+        if slot.eq_ignore_ascii_case("effects") && effects {
+            if !gear_data(&gear_pair(&line)).is_empty() {
+                warn("Collective: los efectos de un equipo no se aplican");
+            }
+            continue;
+        }
+        let Some(stack) = gear_item(&line) else { continue };
+        if stack.is_empty() {
+            continue;
+        }
+        if !cleared {
+            clear_inventory(player);
+            cleared = true;
+        }
+        if is_numeric(&slot) {
+            if let Ok(index) = slot.parse::<usize>() {
+                player.inventory().set_slot(index, stack);
+            }
+        } else if let Some(index) = equipment_index(player, &slot) {
+            player.inventory().set_slot(index, stack);
+        }
+    }
+}
+
+/// `NumberFunctions.isNumeric`: `-?\\d+(\\.\\d+)?`.
+fn is_numeric(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    let text = text.strip_prefix('-').unwrap_or(text);
+    match text.split_once('.') {
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+        None => digits(text),
+    }
+}
+
+/// A value a scheduled task captured: the server's objects are kept as they are, and the
+/// module's stay with the run that made them.
+enum Kept {
+    Player(Arc<Player>),
+    World(Arc<pumpkin_core::world::World>),
+    Server(Arc<pumpkin_core::server::Server>),
+    Entity(Arc<dyn EntityBase>),
+    Word(i64),
+}
+
+/// `TaskFunctions.enqueueCollectiveServerTask`'s runnables, with the tick they wait for.
+struct Task {
+    due: u64,
+    target: Target,
+    captured: Vec<Kept>,
+}
+
+static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
+/// The server ticks so far, as `MinecraftServer.getTickCount`.
+static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Collective's server tick: the tasks whose tick has come run, in the order they came.
+pub(super) fn server_ticked(module: &pumpkin_hybrid_compat::aot::general_runtime::GeneralModule) {
+    let now = TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let due: Vec<Task> = {
+        let mut tasks = TASKS.lock().unwrap_or_else(PoisonError::into_inner);
+        if tasks.is_empty() {
+            return;
+        }
+        let (due, waiting) = std::mem::take(&mut *tasks).into_iter().partition(|task| task.due <= now);
+        *tasks = waiting;
+        due
+    };
+    for task in due {
+        let _ = super::reclaimable(module, || {
+            super::together(|| {
+                let words: Vec<i64> = task
+                    .captured
+                    .iter()
+                    .map(|kept| match kept {
+                        Kept::Player(player) => add(Object::Player(player.clone())),
+                        Kept::World(world) => add(Object::World(world.clone())),
+                        Kept::Server(server) => add(Object::Server(server.clone())),
+                        Kept::Entity(entity) => add(Object::Entity(entity.clone())),
+                        Kept::Word(word) => *word,
+                    })
+                    .collect();
+                let (class, name, descriptor) = &task.target;
+                if !matches!(module.call(class, name, descriptor, &words), Ok((0, _))) {
+                    warn(&format!("Collective: la tarea {class}.{name} falló"));
+                }
+            })
+        });
     }
 }
 
@@ -1119,6 +1352,84 @@ pub(super) fn serve(
             source.send_feedback(message(&text, colour(tint)?), false);
             Some(0)
         }
+        // What Starter Kit calls.
+        ("GearFunctions", "setPlayerGearFromGearString") => {
+            let Object::Player(player) = argument(arguments[0])? else { return Some(None) };
+            let gear = read_string(arguments[1])?;
+            let effects = descriptor.ends_with("Z)V") && arguments[2] != 0;
+            set_player_gear(&player, &gear, effects);
+            Some(0)
+        }
+        // `Inventory.add`, else `drop`: Pumpkin's offer drops what does not fit.
+        ("ItemFunctions", "giveOrDropItemStack") => {
+            let (Object::Player(player), Object::Stack(stack)) =
+                (argument(arguments[0])?, argument(arguments[1])?)
+            else {
+                return Some(None);
+            };
+            let given = stack.borrow().clone();
+            player.inventory().offer_or_drop_stack(given, player.as_ref());
+            Some(0)
+        }
+        ("NumberFunctions", "isNumeric") => {
+            Some(i64::from(read_string(arguments[0]).is_some_and(|text| is_numeric(&text))))
+        }
+        // The runnable keeps what it captured: the server's objects here, the module's in the
+        // run that made them, which stays.
+        ("TaskFunctions", "enqueueCollectiveServerTask") => {
+            let (target, words) = module.lambda_call(arguments[1])?;
+            let captured = words
+                .into_iter()
+                .map(|word| {
+                    if pumpkin_hybrid_compat::aot::general_runtime::handle_of(word).is_none() {
+                        return Some(Kept::Word(word));
+                    }
+                    Some(match argument(word)? {
+                        Object::Player(player) => Kept::Player(player),
+                        Object::World(world) => Kept::World(world),
+                        Object::Server(server) => Kept::Server(server),
+                        Object::Entity(entity) => Kept::Entity(entity),
+                        _ => return None,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            #[allow(clippy::cast_sign_loss)]
+            let delay = (arguments[2] as i32).max(0) as u64;
+            let due = TICKS.load(std::sync::atomic::Ordering::Relaxed) + delay;
+            TASKS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Task { due, target, captured });
+            Some(0)
+        }
+        // `server.getWorldPath(LevelResource.ROOT)` without its trailing `/.`, as vanilla's
+        // relative `./<level>`, and its last name.
+        ("WorldFunctions", "getWorldPath" | "getWorldFolderName") => {
+            let server = match argument(arguments[0])? {
+                Object::Server(server) => server,
+                Object::World(world) => world.server.upgrade()?,
+                _ => return Some(None),
+            };
+            let world = server.worlds.load().first()?.clone();
+            let root = world.level.level_folder.root_folder.clone();
+            let folder = root.file_name()?.to_string_lossy().into_owned();
+            Some(string(&if name == "getWorldFolderName" {
+                folder
+            } else if root.is_relative() {
+                format!("./{}", root.display())
+            } else {
+                root.display().to_string()
+            }))
+        }
+        // Collective's packets: a client without the mod has no channel for them, so the
+        // server registers nothing it would send and sends nothing.
+        // shortcut: no client here runs Collective; upgrade when one that does may join.
+        // Both give the registrar back, which the mod chains: an inert one.
+        ("Network" | "PacketRegistrar", "registerPacket") => {
+            Some(constant(Object::Inert, |known| matches!(known, Object::Inert)))
+        }
+        ("Dispatcher", "sendToClient") => Some(0),
         ("GenerateJSONFiles", "requestJSONFile")
             if descriptor == "(Ljava/lang/String;Ljava/lang/String;)V" =>
         {
@@ -1209,6 +1520,19 @@ pub(super) fn serve(
                 }
                 _ => None,
             }
+        }
+        // `sendMessage(source, component, emptyLineBefore)`: `sendSuccess` of an empty line first.
+        ("MessageFunctions", "sendMessage")
+            if descriptor
+                == "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/network/chat/MutableComponent;Z)V" =>
+        {
+            let source = super::source(argument(arguments[0]))?;
+            let Object::Text(text) = argument(arguments[1])? else { return Some(None) };
+            if arguments[2] != 0 {
+                source.send_feedback(TextComponent::text(String::new()), false);
+            }
+            source.send_feedback(TextComponent::text(text), false);
+            Some(0)
         }
         ("MessageFunctions", "sendMessage")
             if descriptor

@@ -70,7 +70,7 @@ pub fn read_from_jar(jar: &Path, class: &str) -> Result<Vec<Entry>> {
 }
 
 /// The members of Collective the host serves: what First Join Message calls.
-const SERVED: [(&str, &str); 20] = [
+const SERVED: [(&str, &str); 29] = [
     // Only ModMenu's client entrypoint reaches the config screen; a server never loads it.
     ("config/DuskConfig$DuskConfigScreen", "getScreen"),
     ("check/ShouldLoadCheck", "shouldLoad"),
@@ -93,6 +93,16 @@ const SERVED: [(&str, &str); 20] = [
     ("functions/EntityFunctions", "nameEntity"),
     ("functions/StringFunctions", "capitalizeEveryWord"),
     ("functions/StringFunctions", "sequenceCount"),
+    // What Starter Kit calls on the server.
+    ("functions/GearFunctions", "setPlayerGearFromGearString"),
+    ("functions/ItemFunctions", "giveOrDropItemStack"),
+    ("functions/NumberFunctions", "isNumeric"),
+    ("functions/TaskFunctions", "enqueueCollectiveServerTask"),
+    ("functions/WorldFunctions", "getWorldPath"),
+    ("functions/WorldFunctions", "getWorldFolderName"),
+    ("implementations/networking/api/Network", "registerPacket"),
+    ("implementations/networking/PacketRegistrar", "registerPacket"),
+    ("implementations/networking/api/Dispatcher", "sendToClient"),
 ];
 
 /// Collective's common code, which its JAR carries once per loader, as Serilum's mods do.

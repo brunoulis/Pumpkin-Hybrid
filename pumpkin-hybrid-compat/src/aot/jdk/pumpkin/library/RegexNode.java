@@ -83,6 +83,25 @@ final class RegexNode {
         return node;
     }
 
+    /**
+     * `\R`: `\r\n` or one of `\n \x0B \f \r \u0085 \u2028 \u2029`.
+     * shortcut: Java's `\R` is atomic and never gives a `\r\n` back to match the `\r` alone;
+     * this branch may, which only a pattern that fails after a `\r\n` tells apart.
+     */
+    static RegexNode linebreak() {
+        RegexNode pair = new RegexNode(SEQ);
+        pair.add(character('\r'));
+        pair.add(character('\n'));
+        RegexNode single = new RegexNode(CLASS);
+        single.range('\n', '\r');
+        single.range('\u0085', '\u0085');
+        single.range('\u2028', '\u2029');
+        RegexNode node = new RegexNode(ALT);
+        node.add(pair);
+        node.add(single);
+        return node;
+    }
+
     void add(RegexNode item) {
         RegexNode[] more = new RegexNode[items.length + 1];
         for (int i = 0; i < items.length; i++) {

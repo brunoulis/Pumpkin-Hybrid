@@ -2,9 +2,9 @@
  * `HolderSet.stream()` and `Registry.registryKeySet()` for a mod's classes: the server's holder
  * set, read through its `size` and `get`, as the module's stream, and a registry's keys, which
  * the server lists, as the module's set. Calls to them become `stream` and `keySet`, and an
- * entity's `entityTags()` becomes `entityTags`.
+ * entity's `entityTags()` and `getUUID()` become `entityTags` and `uuidOf`.
  * Compiled into `library/`, against a stub of Minecraft's `HolderSet`, by
- *   javac --release 25 -cp src/aot/jdk/stubs -d <out> src/aot/jdk/pumpkin/library/Holders.java
+ *   javac --release 25 -sourcepath src/aot/jdk:src/aot/jdk/stubs -implicit:none -d <out> src/aot/jdk/pumpkin/library/Holders.java
  */
 package pumpkin.library;
 
@@ -21,6 +21,11 @@ public final class Holders {
      */
     public static java.util.Set<Object> entityTags(Object entity) {
         return new java.util.LinkedHashSet<>();
+    }
+
+    /** `Entity.getUUID()`: the module's `UUID` of the halves the server gives. */
+    public static java.util.UUID uuidOf(Object entity) {
+        return new java.util.UUID(HostEntities.uuidMost(entity), HostEntities.uuidLeast(entity));
     }
 
     /** `Registry.registryKeySet()`: the server's keys, in its order, as the module's set. */
