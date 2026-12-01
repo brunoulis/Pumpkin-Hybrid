@@ -1,6 +1,6 @@
 /*
  * Collection methods the frontend's lists and sets lack, as the JDK's: a call to `addAll`,
- * `removeIf`, `sort`, `Collections.swap`, `Comparator.comparingDouble` or the copying
+ * `removeIf`, `sort`, `Collections.swap`, `Comparator.comparingInt`, `comparingDouble` or `reversed`, the copying
  * `ArrayList` constructor, or `Collections.shuffle`, becomes a call to the method here.
  */
 package pumpkin.library;
@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.Random;
 import java.util.function.Predicate;
 import java.util.function.ToDoubleFunction;
+import java.util.function.ToIntFunction;
 
 public final class Lists {
     private Lists() {}
@@ -223,6 +224,29 @@ public final class Lists {
         for (int i = list.size(); i > 1; i--) {
             swap(list, i - 1, rnd.nextInt(i));
         }
+    }
+
+    /**
+     * `EnumSet.allOf(E.class)` of an enum of the JAR, as `E.values()`: the module's list of its
+     * constants in ordinal order, which `EnumSet`'s calls use as a `Collection`.
+     */
+    public static List<Object> ofArray(Object[] elements) {
+        List<Object> list = new ArrayList<>();
+        for (Object element : elements) {
+            list.add(element);
+        }
+        return list;
+    }
+
+    /** `Comparator.reversed`: the comparator's order backwards. */
+    public static Comparator<Object> reversed(Comparator<Object> comparator) {
+        return (a, b) -> comparator.compare(b, a);
+    }
+
+    /** `Comparator.comparingInt`: by the keys, compared as `Integer.compare`. */
+    public static Comparator<Object> comparingInt(ToIntFunction<Object> key) {
+        Objects.requireNonNull(key);
+        return (a, b) -> Integer.compare(key.applyAsInt(a), key.applyAsInt(b));
     }
 
     /** `Comparator.comparingDouble`: by the keys, compared as `Double.compare`. */

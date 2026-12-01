@@ -1462,6 +1462,27 @@ Al montarlo apareció que Pumpkin guarda la regla `immediate_respawn` pero no la
 
 Al probarlo apareció un fallo de Pumpkin: al completar un `pumpkin.toml` incompleto, lo reescribía desde su estructura y borraba las tablas que no conoce, `[mods]` incluida, así que el segundo arranque perdía el cargador. Ahora `pumpkin-config` añade al final las tablas desconocidas de primer nivel.
 
+### FallingTree en una instancia NeoForge
+
+FallingTree 25 (LGPL), un JAR para Fabric, Forge y NeoForge, arranca en Pumpkin como mod NeoForge. Lo que hizo falta:
+
+- **Mixins por cargador.** En una instancia NeoForge, los mixins son los de las entradas `[[mixins]]` de `neoforge.mods.toml`, no los de `fabric.mod.json`. La parte NeoForge de FallingTree no declara ninguno.
+- **Gson de la biblioteca.** El modelo enlaza objetos anidados, listas, mapas, enums (por nombre de constante), `@SerializedName` y `@Expose` con `excludeFieldsWithoutExposeAnnotation`. También admite `disableHtmlEscaping` y números decimales. Se enlazan las clases que un literal de clase nombra junto a `fromJson` y las que un literal nombra cuando tienen campos con anotaciones de Gson, más las clases de sus campos. Un `fromJson(reader, clase)` con la clase en una variable pasa por `gson$dispatch`, que la compara con cada clase enlazada. Un campo de otro tipo sin `@Expose` se omite con esa opción; sin ella, el modelo lanza `UnsupportedOperationException`. El `config/fallingtree.json` que escribe Pumpkin es idéntico byte a byte al de NeoForge.
+- **Biblioteca.** `Comparator.comparingInt` y `reversed`. `EnumSet.allOf(E.class)` de un enum del JAR se convierte en la lista de `E.values()`. Una clase que hereda de `LinkedList` pasa a heredar de `LinkedListBase`, como ya ocurría con `LinkedHashSet`. Se añaden `Objects.isNull` y `nonNull`.
+- **Host.**
+  - `Files.isRegularFile` e `isDirectory`, y las opciones de apertura `CREATE`, `TRUNCATE_EXISTING` y `WRITE`.
+  - `Registries.ENCHANTMENT`.
+  - `Direction.name`, `ordinal` y `valueOf`.
+  - `Level.getChunk(BlockPos)`: antes, con un solo argumento, el slot hacía pánico y tumbaba el servidor.
+  - `BlockState.tick` y `randomTick`.
+  - `instanceof RandomSource`.
+  - `Player.isCreative`, `isSpectator` e `isCrouching`.
+- **Minería.** El parche `vanilla-stop-destroy-after-abort` corrige una diferencia con vanilla. Un cliente que manda ABORT y luego STOP sobre el mismo bloque, porque su objeto en la mano cambió mientras minaba, rompía el bloque en vanilla. En Pumpkin no lo rompía, porque el STOP exigía que el jugador siguiera minando.
+
+`benchmarks/fallingtree.py` construye un roble de seis troncos bajo hojas persistentes y da a un jugador en supervivencia un hacha de diamante, que mina el tronco de abajo. En NeoForge real se rompen los seis troncos, el jugador recoge seis y el hacha queda con 6 de daño. En Pumpkin coinciden la configuración, las hojas y la minería, pero solo se rompe el primer tronco: la tala completa está en curso.
+
+Las notificaciones a vecinos pesan. En el mismo escenario, NeoForge real lanza unas 79 000 (69 000 de hojas que recalculan su distancia al cargar el chunk) y Pumpkin unas 128 000. Cada una llama al oyente de FallingTree, que en Pumpkin cuesta unos 0,2 ms y compite por el bloqueo del módulo con los hilos de simulación. El servidor llega a ir decenas de segundos por detrás.
+
 ### Clumps NeoForge con plugins Bukkit
 
 El instalador verifica los JAR originales del [perfil NeoForge 26.3](../../neoforge-artifacts.lock). El traductor lee `META-INF/neoforge.mods.toml`, comprueba JavaFML y las dependencias del perfil y resuelve desde el TOML la configuración de Mixins. La configuración, los dos destinos de orbes y los proveedores de la variante NeoForge se validan antes de publicar el ELF. El compilador de fusión, reducción y Mending es compartido con Fabric. El host ejecuta el perfil limitado a Clumps con los dos plugins Bukkit admitidos.

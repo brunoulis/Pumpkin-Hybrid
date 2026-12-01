@@ -20,7 +20,7 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * Player hooks with a real client: on request, drops the held item, eats it to the end,
- * brushes a block, breaks a block, respawns, or repairs the held item in an anvil with the second hotbar slot's,
+ * brushes a block, breaks or mines a block, respawns, or repairs the held item in an anvil with the second hotbar slot's,
  * and reports what the client saw. Requests come one per file, at `pumpkin.fet.action`.
  */
 public final class FetProbe implements ClientModInitializer {
@@ -145,6 +145,21 @@ public final class FetProbe implements ClientModInitializer {
                     wait = 20;
                 } else {
                     done("FET_BROKE " + BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(target).getBlock()));
+                }
+            }
+            // mine x y z: holds attack on the block, as a survival player mining it, until it
+            // goes or 200 ticks pass, and reports what the client then sees there.
+            case "mine" -> {
+                BlockPos target = at(request);
+                if (stage == 0) {
+                    client.gameMode.startDestroyBlock(target, Direction.UP);
+                    stage = 1;
+                } else if (stage < 200 && !client.level.getBlockState(target).isAir()) {
+                    client.gameMode.continueDestroyBlock(target, Direction.UP);
+                    stage++;
+                } else {
+                    client.gameMode.stopDestroyBlock();
+                    done("FET_MINED " + BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(target).getBlock()) + " ticks=" + stage);
                 }
             }
             // As the death screen's respawn button.

@@ -6715,6 +6715,8 @@ const FORMATS: &[u8] = include_bytes!("jdk/library/Formats.class");
 /// `jdk/pumpkin/library/LinkedHashSetBase.java`, for a JAR whose set extends `LinkedHashSet`
 /// (`mixins::collection_bases`).
 const LINKED_HASH_SET_BASE: &[u8] = include_bytes!("jdk/library/LinkedHashSetBase.class");
+/// `jdk/pumpkin/library/LinkedListBase.java`, for a JAR whose list extends `LinkedList`.
+const LINKED_LIST_BASE: &[u8] = include_bytes!("jdk/library/LinkedListBase.class");
 /// NeoForge's config enums, for a JAR that defines one (`mixins::config_enums`).
 const CONFIG_ENUMS: &[u8] = include_bytes!("jdk/library/ConfigEnums.class");
 
@@ -6916,7 +6918,7 @@ pub fn compile_jars(jar: &std::path::Path, libraries: &[&std::path::Path]) -> Re
     // Each JAR's mixin configurations name classes of that JAR.
     let mut mixin_classes = Vec::new();
     for path in std::iter::once(jar).chain(libraries.iter().copied()) {
-        mixin_classes.extend(mixins::configured(&jar_resources(path)?));
+        mixin_classes.extend(mixins::configured(&jar_resources(path)?, false));
     }
     let entrypoints = jar_entrypoints(std::iter::once(jar))?;
     compile_woven(&classes, Some(&own), &mixin_classes, &entrypoints, false)
@@ -6931,7 +6933,7 @@ pub fn compile_group(jars: &[&std::path::Path], neoforge: bool) -> Result<Compil
     let mut mixin_classes = Vec::new();
     for jar in jars {
         jar_classes(jar, &mut seen, &mut classes)?;
-        mixin_classes.extend(mixins::configured(&jar_resources(jar)?));
+        mixin_classes.extend(mixins::configured(&jar_resources(jar)?, neoforge));
     }
     let entrypoints = if neoforge {
         BTreeSet::new()
@@ -6993,7 +6995,8 @@ pub fn neoforge_subscribers(jar: &std::path::Path) -> Result<Vec<Subscriber>> {
 
 /// The injections of a mod's mixins into Minecraft's classes, which the server runs at its
 /// hooks: see `mixins::server_injections`.
-pub fn server_injections(jar: &std::path::Path) -> Result<Vec<ServerInjection>> {
+/// `neoforge`: the JAR runs as a NeoForge mod, whose mixins its `neoforge.mods.toml` names.
+pub fn server_injections(jar: &std::path::Path, neoforge: bool) -> Result<Vec<ServerInjection>> {
     let mut seen = BTreeSet::new();
     let mut classes = Vec::new();
     jar_classes(jar, &mut seen, &mut classes)?;
@@ -7001,7 +7004,7 @@ pub fn server_injections(jar: &std::path::Path) -> Result<Vec<ServerInjection>> 
         .iter()
         .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
         .collect();
-    let configured = mixins::configured(&jar_resources(jar)?);
+    let configured = mixins::configured(&jar_resources(jar)?, neoforge);
     Ok(mixins::server_injections(&parsed, &configured, &|name| {
         seen.contains(name)
     })?)
@@ -7269,7 +7272,11 @@ fn jar_resources(jar: &std::path::Path) -> Result<HashMap<String, String>> {
         let mut entry = archive.by_index(index)?;
         let name = entry.name().to_owned();
         // Configurations are small; a large JSON file is data, not one of them.
-        if !name.ends_with(".json") || name.starts_with("META-INF/") || entry.size() > 1 << 20 {
+        // NeoForge's metadata names its mixin configurations.
+        let metadata = name == "META-INF/neoforge.mods.toml";
+        if !metadata && (!name.ends_with(".json") || name.starts_with("META-INF/"))
+            || entry.size() > 1 << 20
+        {
             continue;
         }
         let mut text = String::new();
@@ -7405,10 +7412,14 @@ fn compile_woven(
         {
             parsed.push(cafebabe::parse_class(FORMATS)?);
         }
-        if mixins::collection_bases(&mut parsed)
-            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/LinkedHashSetBase")
-        {
-            parsed.push(cafebabe::parse_class(LINKED_HASH_SET_BASE)?);
+        for base in mixins::collection_bases(&mut parsed) {
+            let bytes = match base {
+                "pumpkin/library/LinkedListBase" => LINKED_LIST_BASE,
+                _ => LINKED_HASH_SET_BASE,
+            };
+            if !parsed.iter().any(|class| &*class.this_class == base) {
+                parsed.push(cafebabe::parse_class(bytes)?);
+            }
         }
         if mixins::saved_data(&mut parsed) {
             for bytes in SAVED_DATA_MODELS {
@@ -7447,6 +7458,7 @@ fn compile_woven(
             parsed.push(cafebabe::parse_class(CONFIG_ENUMS)?);
         }
         mixins::map_put_all(&mut parsed);
+        mixins::enum_sets(&mut parsed);
         mixins::collection_calls(&mut parsed);
         mixins::gson_bindings(&mut parsed);
         mixins::dusk_config_bindings(&mut parsed);

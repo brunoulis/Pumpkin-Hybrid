@@ -1,0 +1,25 @@
+diff --git a/crates/pumpkin-core/src/net/java/play/player_action.rs b/crates/pumpkin-core/src/net/java/play/player_action.rs
+--- a/crates/pumpkin-core/src/net/java/play/player_action.rs
++++ b/crates/pumpkin-core/src/net/java/play/player_action.rs
+@@ -208,13 +208,14 @@ impl JavaClient {
+                     let entity = &player.get_entity();
+                     let world = entity.world.load_full();
+                     let gamemode = player.gamemode.load();
+-                    // Vanilla STOP_DESTROY_BLOCK only applies to the current destroy target.
+-                    let is_mining_target = player.mining.load(Ordering::Relaxed)
+-                        && *player
+-                            .mining_pos
+-                            .lock()
+-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+-                            == location;
++                    // Vanilla STOP_DESTROY_BLOCK only applies to the current destroy target:
++                    // `destroyPos`, which ABORT_DESTROY_BLOCK leaves, as a client sends ABORT then
++                    // STOP for the same block when its held stack changed while mining.
++                    let is_mining_target = *player
++                        .mining_pos
++                        .lock()
++                        .unwrap_or_else(std::sync::PoisonError::into_inner)
++                        == location;
+                     if gamemode != GameMode::Creative && !is_mining_target {
+                         self.update_sequence(player_action.sequence.0);
+                         return;

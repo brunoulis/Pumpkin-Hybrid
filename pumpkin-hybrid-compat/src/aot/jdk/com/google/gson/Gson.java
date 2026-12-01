@@ -1,29 +1,42 @@
 /*
  * Gson's `Gson` as the general frontend models it, for a mod compiled against the server's
- * classes (Minecraft ships Gson): `toJson` of maps, strings, numbers and booleans, written as
- * Gson writes them (HTML-safe escapes, `setPrettyPrinting`'s two spaces), and `fromJson` of an
- * object, whose integral numbers come back as `Integer` and the rest as `Double`, into a map in
- * the file's order, as Gson's `LinkedTreeMap`. Objects of the JAR's classes bind through the
- * `gson$read` and `gson$fields` methods the frontend writes into them (`gson_bindings`).
+ * classes (Minecraft ships Gson): `toJson` of maps, lists, strings, numbers, booleans and enums
+ * (by name), written as Gson writes them (HTML-safe escapes unless `disableHtmlEscaping`,
+ * `setPrettyPrinting`'s two spaces), and `fromJson` of an object, whose integral numbers come
+ * back as `Integer` and the rest as `Double`, into a map in the file's order, as Gson's
+ * `LinkedTreeMap`, and arrays into `ArrayList`s. Objects of the JAR's classes bind through the
+ * `gson$read`, `gson$from` and `gson$fields` methods the frontend writes into them
+ * (`gson_bindings`), which `excludeFieldsWithoutExposeAnnotation` limits to `@Expose` fields.
  * Compiled into `library/` by
  *   javac --release 25 -d <out> src/aot/jdk/com/google/gson/{,reflect/}*.java
  *     src/aot/jdk/pumpkin/library/GsonFields.java
- * shortcut: only the JSON a config map holds; arrays and other types throw.
+ * shortcut: only the JSON a config holds; other types throw.
  */
 package com.google.gson;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public final class Gson {
     private final boolean pretty;
+    private final boolean escapeHtml;
+    private final boolean exposedOnly;
 
     public Gson() {
-        this(false);
+        this(false, true, false);
     }
 
-    Gson(boolean pretty) {
+    Gson(boolean pretty, boolean escapeHtml, boolean exposedOnly) {
         this.pretty = pretty;
+        this.escapeHtml = escapeHtml;
+        this.exposedOnly = exposedOnly;
+    }
+
+    /** Whether the bound objects read and write only their `@Expose` fields. */
+    public boolean exposedOnly() {
+        return exposedOnly;
     }
 
     public String toJson(Object source) {
@@ -47,7 +60,9 @@ public final class Gson {
         if (value == null) {
             out.append("null");
         } else if (value instanceof String) {
-            quote(out, (String) value);
+            quote(out, (String) value, escapeHtml);
+        } else if (value instanceof Enum) {
+            quote(out, ((Enum<?>) value).name(), escapeHtml);
         } else if (value instanceof Integer || value instanceof Long || value instanceof Boolean
                 || value instanceof Short || value instanceof Byte) {
             out.append(value.toString());
@@ -67,15 +82,31 @@ public final class Gson {
                 }
                 first = false;
                 newline(out, depth + 1);
-                quote(out, String.valueOf(entry.getKey()));
+                quote(out, String.valueOf(entry.getKey()), escapeHtml);
                 out.append(pretty ? ": " : ":");
                 write(out, entry.getValue(), depth + 1);
             }
             newline(out, depth);
             out.append('}');
+        } else if (value instanceof List) {
+            List<?> list = (List<?>) value;
+            if (list.isEmpty()) {
+                out.append("[]");
+                return;
+            }
+            out.append('[');
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) {
+                    out.append(',');
+                }
+                newline(out, depth + 1);
+                write(out, list.get(i), depth + 1);
+            }
+            newline(out, depth);
+            out.append(']');
         } else if (value instanceof pumpkin.library.GsonFields) {
             // Last: with no class of the JAR bound, the frontend refuses this interface.
-            write(out, ((pumpkin.library.GsonFields) value).gson$fields(), depth);
+            write(out, ((pumpkin.library.GsonFields) value).gson$fields(exposedOnly), depth);
         } else {
             throw new UnsupportedOperationException("toJson");
         }
@@ -90,8 +121,8 @@ public final class Gson {
         }
     }
 
-    /** Gson's `JsonWriter.string` with its default HTML-safe replacements. */
-    private static void quote(StringBuilder out, String text) {
+    /** Gson's `JsonWriter.string`, with its HTML-safe replacements when `html`. */
+    private static void quote(StringBuilder out, String text, boolean html) {
         out.append('"');
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -103,9 +134,9 @@ public final class Gson {
                 case '\n' -> out.append("\\n");
                 case '\r' -> out.append("\\r");
                 case '\f' -> out.append("\\f");
-                case '<', '>', '&', '=', '\'', ' ', ' ' -> unicode(out, c);
                 default -> {
-                    if (c < 0x20) {
+                    if (c < 0x20 || c == '\u2028' || c == '\u2029'
+                            || html && (c == '<' || c == '>' || c == '&' || c == '=' || c == '\'')) {
                         unicode(out, c);
                     } else {
                         out.append(c);
@@ -180,12 +211,52 @@ public final class Gson {
 
     public static double bindDouble(Map<String, Object> json, String name, double current) {
         Object value = member(json, name);
+        if (value instanceof Double) {
+            return (Double) value;
+        }
         return value == null ? current : bindInt(json, name, 0);
     }
 
     public static float bindFloat(Map<String, Object> json, String name, float current) {
         Object value = member(json, name);
+        if (value instanceof Double) {
+            return (float) (double) (Double) value;
+        }
         return value == null ? current : bindInt(json, name, 0);
+    }
+
+    /** An enum field's constant name in the JSON, or null to keep the field. */
+    public static String enumName(Map<String, Object> json, String name) {
+        Object value = member(json, name);
+        return value == null ? null : value.toString();
+    }
+
+    /** A list field: the JSON's array, or the field's value without one. */
+    public static Object bindList(Map<String, Object> json, String name, Object current) {
+        Object value = member(json, name);
+        if (value == null) {
+            return current;
+        }
+        if (value instanceof List) {
+            return value;
+        }
+        throw new UnsupportedOperationException("fromJson");
+    }
+
+    /** A map field: the JSON's object, or the field's value without one. */
+    public static Object bindMap(Map<String, Object> json, String name, Object current) {
+        Object value = member(json, name);
+        return value == null ? current : child(json, name);
+    }
+
+    /** The JSON object of a field, or null without one. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> child(Map<String, Object> json, String name) {
+        Object value = member(json, name);
+        if (value != null && !(value instanceof Map)) {
+            throw new UnsupportedOperationException("fromJson");
+        }
+        return (Map<String, Object>) value;
     }
 
     /** Gson's `STRING` adapter also reads numbers and booleans as their text. */
@@ -274,6 +345,25 @@ public final class Gson {
             if (c == '"') {
                 return string();
             }
+            if (c == '[') {
+                at++;
+                List<Object> list = new ArrayList<>();
+                skip();
+                if (at < text.length() && text.charAt(at) == ']') {
+                    at++;
+                    return list;
+                }
+                while (true) {
+                    list.add(value());
+                    skip();
+                    if (at < text.length() && text.charAt(at) == ',') {
+                        at++;
+                        continue;
+                    }
+                    expect(']');
+                    return list;
+                }
+            }
             if (text.startsWith("true", at) || text.startsWith("false", at)) {
                 boolean value = text.charAt(at) == 't';
                 at += value ? 4 : 5;
@@ -289,8 +379,11 @@ public final class Gson {
                 integral &= "0123456789-".indexOf(text.charAt(at)) >= 0;
                 at++;
             }
-            if (start == at || !integral) {
+            if (start == at) {
                 throw new UnsupportedOperationException("fromJson");
+            }
+            if (!integral) {
+                return Double.valueOf(Double.parseDouble(text.substring(start, at)));
             }
             return integer(text, start, at);
         }

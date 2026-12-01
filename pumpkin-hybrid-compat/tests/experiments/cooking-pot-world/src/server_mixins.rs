@@ -1390,7 +1390,7 @@ pub(super) fn install(jars: &[PathBuf], neoforge: bool) -> Result<()> {
     };
     let mut injections = Vec::new();
     for member in &jars {
-        injections.extend(server_injections(member)?);
+        injections.extend(server_injections(member, neoforge)?);
     }
     let missing = unhooked(&injections);
     if !missing.is_empty() {
@@ -2075,6 +2075,14 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             Object::Path(path) => path.exists().into(),
             _ => return None,
         },
+        ("Files", "isRegularFile") => match argument(arguments[0])? {
+            Object::Path(path) => path.is_file().into(),
+            _ => return None,
+        },
+        ("Files", "isDirectory") => match argument(arguments[0])? {
+            Object::Path(path) => path.is_dir().into(),
+            _ => return None,
+        },
         // A server object's text, as `String.valueOf` gives it: a path's, as Java prints a
         // `Path`, and an identifier's `namespace:path`.
         ("Object", "toString") => match this? {
@@ -2348,6 +2356,10 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         ("StandardOpenOption", "static.APPEND") => {
             constant(Object::Append, |known| matches!(known, Object::Append))
+        }
+        // What `newBufferedWriter` does anyway: it writes the whole file when closed.
+        ("StandardOpenOption", "static.CREATE" | "static.TRUNCATE_EXISTING" | "static.WRITE") => {
+            constant(Object::Inert, |known| matches!(known, Object::Inert))
         }
         ("System", "static.out") => {
             constant(Object::StdOut, |known| matches!(known, Object::StdOut))
@@ -2760,11 +2772,15 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("ChunkStatus", "static.FULL") => add(Object::ChunkStatusFull),
         // The chunk of a wire being updated is loaded, as vanilla's `getChunk(…, FULL, true)`
         // requires.
-        ("ServerLevel" | "Level", "getChunk") => add(Object::Chunk(
-            world(this)?,
-            arguments[0] as i32,
-            arguments[1] as i32,
-        )),
+        ("ServerLevel" | "Level", "getChunk") => match arguments {
+            [x, z, ..] => add(Object::Chunk(world(this)?, *x as i32, *z as i32)),
+            // `getChunk(BlockPos)`: the chunk that holds the position.
+            [pos] => match argument(*pos)? {
+                Object::Pos(x, _, z) => add(Object::Chunk(world(this)?, x >> 4, z >> 4)),
+                _ => return None,
+            },
+            [] => return None,
+        },
         ("ChunkAccess" | "LevelChunk", "getSections") => match this? {
             Object::Chunk(world, x, z) => {
                 let count = world.dimension.height / 16;
@@ -2838,6 +2854,34 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             state_id(this)?.to_state().is_solid_render().into()
         }
         ("BlockState" | "BlockBehaviour$BlockStateBase", "isSolid") => state_id(this)?.to_state().is_solid().into(),
+        // `BlockState.tick` and `randomTick(level, pos, random)`: the block's own, as the level
+        // runs them for the block at `pos`.
+        ("BlockState" | "BlockBehaviour$BlockStateBase", "tick" | "randomTick") => {
+            let block = Block::from_state_id(state_id(this)?);
+            let world = world(argument(arguments[0]))?;
+            let pos = position(argument(arguments[1]))?;
+            if let Some(behaviour) = world.block_registry.get_pumpkin_block(block.id) {
+                if name == "tick" {
+                    behaviour.on_scheduled_tick(pumpkin_core::block::OnScheduledTickArgs {
+                        world: &world,
+                        block,
+                        position: &pos,
+                    });
+                } else {
+                    behaviour.random_tick(pumpkin_core::block::RandomTickArgs {
+                        world: &world,
+                        block,
+                        position: &pos,
+                    });
+                }
+            }
+            0
+        }
+        ("RandomSource", "instanceof") => matches!(
+            this,
+            Some(Object::Random(_) | Object::LevelRandom | Object::OwnedRandom(_))
+        )
+        .into(),
         ("BlockState" | "BlockBehaviour$BlockStateBase", "isRandomlyTicking") => {
             state_id(this)?.to_state().has_random_ticks().into()
         }
@@ -3169,6 +3213,22 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 // Vanilla throws for up and down.
                 _ => return None,
             }),
+            _ => return None,
+        },
+        // The enum's own: its constant's name and index, as `Direction`'s order.
+        ("Direction", "name") => match this? {
+            Object::Direction(side) => string(&format!("{side:?}").to_uppercase()),
+            _ => return None,
+        },
+        ("Direction", "valueOf") => {
+            let name = read_string(arguments[0])?;
+            let side = BlockDirection::all()
+                .into_iter()
+                .find(|side| format!("{side:?}").to_uppercase() == name)?;
+            direction(side)
+        }
+        ("Direction", "ordinal") => match this? {
+            Object::Direction(side) => i64::from(side as u8),
             _ => return None,
         },
         ("Direction", "getOpposite") => match this? {

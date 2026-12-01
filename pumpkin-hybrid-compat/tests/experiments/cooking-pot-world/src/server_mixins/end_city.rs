@@ -341,6 +341,7 @@ pub(super) fn serve(
                 ("nextDouble", _) => Some(random.next_f64().to_bits() as i64),
                 ("nextGaussian", _) => Some(random.next_gaussian().to_bits() as i64),
                 ("nextBoolean", _) => Some(i64::from(random.next_bool())),
+                ("instanceof", _) => Some(1),
                 _ => None,
             };
             if super::TRACE_RANDOM.with(std::cell::Cell::get) {

@@ -244,6 +244,7 @@ fn registry_of(field: &str) -> Option<&'static str> {
         "DIMENSION_TYPE" => "minecraft:dimension_type",
         "DIMENSION" => "minecraft:dimension",
         "LEVEL_STEM" => "minecraft:dimension",
+        "ENCHANTMENT" => "minecraft:enchantment",
         _ => return None,
     })
 }
@@ -661,6 +662,15 @@ pub(super) fn serve(
             }
             _ => None,
         },
+        ("Player" | "ServerPlayer" | "Entity", "isCrouching") => {
+            Some(player(this)?.get_entity().is_sneaking().into())
+        }
+        ("Player" | "ServerPlayer", "isCreative") => Some(
+            (player(this)?.gamemode.load() == pumpkin_util::GameMode::Creative).into(),
+        ),
+        ("Player" | "ServerPlayer" | "Entity", "isSpectator") => Some(
+            (player(this)?.gamemode.load() == pumpkin_util::GameMode::Spectator).into(),
+        ),
         ("Player" | "ServerPlayer" | "Entity", "getScoreboardName") => {
             Some(string(&player(this)?.gameprofile.name))
         }

@@ -217,12 +217,23 @@ pub(super) fn construct(module: &Arc<GeneralModule>, jars: &[PathBuf]) -> Result
             ];
             module.call(&found.class, runner, NEOFORGE_RUNNER_DESCRIPTOR, &words)
         });
-        if !matches!(ran, Ok(Ok((0, _)))) {
-            return Err(format!(
-                "{}: el constructor de @Mod {} falló",
-                jar.display(),
-                found.id
-            ));
+        match ran {
+            Ok(Ok((0, _))) => {}
+            Ok(Ok((status, thrown))) => {
+                let class = module.class_of(thrown).map_or("?", |(class, _)| class);
+                return Err(format!(
+                    "{}: el constructor de @Mod {} falló con el estado {status} ({class})",
+                    jar.display(),
+                    found.id
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "{}: el constructor de @Mod {} falló",
+                    jar.display(),
+                    found.id
+                ));
+            }
         }
     }
     let buses = MODS.lock().unwrap_or_else(PoisonError::into_inner).len();

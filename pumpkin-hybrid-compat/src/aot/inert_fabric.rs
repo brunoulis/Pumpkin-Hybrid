@@ -66,7 +66,7 @@ pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -
 /// initializers, and the host runs them at its hooks and at startup. `false` for a JAR with no such mixin; an error names an injection point the
 /// host has no hook for.
 pub fn verify_code_mod(path: &std::path::Path) -> Result<bool> {
-    let injections = super::general::server_injections(path)?;
+    let injections = super::general::server_injections(path, false)?;
     if injections.is_empty() && fabric_initializers(path)?.is_empty() {
         return Ok(false);
     }

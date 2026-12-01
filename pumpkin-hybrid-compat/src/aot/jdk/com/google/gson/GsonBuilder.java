@@ -3,6 +3,8 @@ package com.google.gson;
 
 public final class GsonBuilder {
     private boolean pretty;
+    private boolean escapeHtml = true;
+    private boolean exposedOnly;
 
     public GsonBuilder() {}
 
@@ -11,7 +13,17 @@ public final class GsonBuilder {
         return this;
     }
 
+    public GsonBuilder disableHtmlEscaping() {
+        escapeHtml = false;
+        return this;
+    }
+
+    public GsonBuilder excludeFieldsWithoutExposeAnnotation() {
+        exposedOnly = true;
+        return this;
+    }
+
     public Gson create() {
-        return new Gson(pretty);
+        return new Gson(pretty, escapeHtml, exposedOnly);
     }
 }

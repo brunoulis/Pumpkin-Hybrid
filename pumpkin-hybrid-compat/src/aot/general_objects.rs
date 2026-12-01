@@ -65,6 +65,9 @@ pub(super) enum ObjectsCall {
     Equals,
     HashCode,
     Hash,
+    /// `isNull` and `nonNull`, which only look at the reference.
+    IsNull,
+    NonNull,
 }
 
 impl ObjectsCall {
@@ -73,7 +76,7 @@ impl ObjectsCall {
             Self::RequireNonNull => (&[Kind::Ref], Kind::Ref),
             Self::RequireNonNullMessage => (&[Kind::Ref, Kind::Ref], Kind::Ref),
             Self::Equals => (&[Kind::Ref, Kind::Ref], Kind::Int),
-            Self::HashCode | Self::Hash => (&[Kind::Ref], Kind::Int),
+            Self::HashCode | Self::Hash | Self::IsNull | Self::NonNull => (&[Kind::Ref], Kind::Int),
         }
     }
 
@@ -101,6 +104,8 @@ pub(super) fn objects_call(member: &MemberRef<'_>) -> Option<ObjectsCall> {
             ("equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z") => ObjectsCall::Equals,
             ("hashCode", "(Ljava/lang/Object;)I") => ObjectsCall::HashCode,
             ("hash", "([Ljava/lang/Object;)I") => ObjectsCall::Hash,
+            ("isNull", "(Ljava/lang/Object;)Z") => ObjectsCall::IsNull,
+            ("nonNull", "(Ljava/lang/Object;)Z") => ObjectsCall::NonNull,
             _ => return None,
         },
     )
@@ -981,6 +986,15 @@ impl Emitter<'_> {
                 b.switch_to_block(joined);
                 super::propagate(b, status, result);
                 value
+            }
+            ObjectsCall::IsNull | ObjectsCall::NonNull => {
+                let condition = if call == ObjectsCall::IsNull {
+                    IntCC::Equal
+                } else {
+                    IntCC::NotEqual
+                };
+                let null = b.ins().icmp_imm(condition, values[0], 0);
+                b.ins().uextend(types::I32, null)
             }
             ObjectsCall::HashCode => {
                 let value = hash_of(b, values[0]);
