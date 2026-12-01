@@ -1709,7 +1709,8 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     {
         eprintln!("SLOWSLOT {}.{} {} ms", slot.class, slot.name, started.elapsed().as_millis());
     }
-    if std::env::var_os("PUMPKIN_AOT_TRACE_CALLS").is_some() {
+    static TRACE_CALLS: OnceLock<bool> = OnceLock::new();
+    if *TRACE_CALLS.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE_CALLS").is_some()) {
         eprintln!("CALL {}.{} -> {answer:?}", slot.class, slot.name);
     }
     if answer.is_none() {
@@ -1733,6 +1734,34 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
         }
     }
     answer
+}
+
+/// The slots a `NeighborNotifyEvent` listener calls on every notification, answered before the
+/// stages, which cost microseconds each: no stage answers them otherwise for these receivers.
+/// `None` goes on through the stages.
+fn hot(class: &str, name: &str, this: Option<&Object>) -> Option<i64> {
+    Some(match (class, name, this) {
+        ("Direction", "instanceof", Some(this)) => matches!(this, Object::Direction(_)).into(),
+        ("Direction", "name", Some(Object::Direction(side))) => direction_name(*side),
+        ("Direction", "ordinal", Some(Object::Direction(side))) => i64::from(*side as u8),
+        ("IServerLevel" | "ServerLevel" | "Level", "instanceof", Some(this)) => {
+            matches!(this, Object::World(_)).into()
+        }
+        ("ServerLevel" | "Level", "isClientSide", Some(Object::World(_))) => 0,
+        // `Blocks.STONE` and the like: the block of that name.
+        ("Blocks", field, _) if field.starts_with("static.") => {
+            block(Block::from_name(&format!("minecraft:{}", field[7..].to_lowercase()))?)
+        }
+        ("BlockState", "getBlock", Some(Object::State(id))) => {
+            block(Block::from_state_id(BlockStateId::new(*id)?))
+        }
+        _ => return None,
+    })
+}
+
+/// `Direction.name()`: the constant's name.
+fn direction_name(side: BlockDirection) -> i64 {
+    string(&format!("{side:?}").to_uppercase())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1763,6 +1792,16 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     }
     if name == "instanceof.hosted" {
         return items::hosted_instance(&slot.class, &this?);
+    }
+    if let Some(answer) = hot(class, name, this.as_ref()) {
+        return Some(answer);
+    }
+    // Only NeoForge serves its events: their getters skip the stages before it.
+    if let Some(Object::NeoEvent(_)) = this
+        && let Some(module) = MODULE.get()
+        && let Some(answer) = neoforge::serve(module, (class, name, &slot.descriptor), this.clone(), arguments)
+    {
+        return answer;
     }
     if let Some(module) = MODULE.get()
         && let Some(answer) = saved_data::serve(module, class, name, this.as_ref(), arguments)
@@ -2854,10 +2893,6 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 .update_neighbors(&world, &pos, flags(arguments[2]));
             0
         }
-        // `Blocks.STONE` and the like: the block of that name.
-        ("Blocks", field) if field.starts_with("static.") => {
-            block(Block::from_name(&format!("minecraft:{}", field[7..].to_lowercase()))?)
-        }
         ("Block", "defaultBlockState") => match this? {
             Object::Block(found) => state(found.default_state.id.as_u16()),
             _ => return None,
@@ -3240,7 +3275,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         // The enum's own: its constant's name and index, as `Direction`'s order.
         ("Direction", "name") => match this? {
-            Object::Direction(side) => string(&format!("{side:?}").to_uppercase()),
+            Object::Direction(side) => direction_name(side),
             _ => return None,
         },
         ("Direction", "valueOf") => {
