@@ -276,18 +276,21 @@ pub(super) fn check(
     module: &pumpkin_hybrid_compat::aot::general_runtime::GeneralModule,
     jar: &Path,
 ) -> pumpkin_hybrid_compat::Result<()> {
-    for slot in module.host_slots() {
-        if slot.class.starts_with("com/natamus/") && !dusk_config::served(&slot.class, &slot.name) {
-            return Err(format!(
-                "{}: {}.{} de Collective sin servir en el host",
-                jar.display(),
-                slot.class,
-                slot.name
-            )
-            .into());
-        }
+    let unserved: BTreeSet<String> = module
+        .host_slots()
+        .iter()
+        .filter(|slot| slot.class.starts_with("com/natamus/") && !dusk_config::served(&slot.class, &slot.name))
+        .map(|slot| format!("{}.{}", slot.class, slot.name))
+        .collect();
+    if unserved.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    Err(format!(
+        "{}: de Collective sin servir en el host: {}",
+        jar.display(),
+        unserved.into_iter().collect::<Vec<_>>().join(", ")
+    )
+    .into())
 }
 
 /// Whether the pinned Collective is installed.

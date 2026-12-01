@@ -1507,6 +1507,16 @@ Quedan dos diferencias que el resultado no muestra:
 
 Las notificaciones a vecinos pesan. En el mismo escenario, NeoForge real lanza unas 79 000 (69 000 de hojas que recalculan su distancia al cargar el chunk) y Pumpkin unas 128 000. Cada una llama al oyente de FallingTree, que pide al host unas 22 cosas: los getters del evento, `getNotifiedSides`, `Direction.name` e `instanceof` por cada lado, `instanceof ServerLevel`, `isClientSide`, `getBlock` y `Blocks.AIR`. Cada slot recorría las diez etapas del host antes de llegar al `match` final, unos 8 µs por slot con el host en debug. Ahora esos slots se sirven al principio, solo para el receptor exacto, y los getters de un evento NeoForge van directos a `neoforge::serve`: ninguna etapa anterior los responde, así que el resultado no cambia. La variable `PUMPKIN_AOT_TRACE_CALLS` se lee una sola vez. El retraso del servidor en `fallingtree.py`, con el host en debug, baja de unos 28 s a unos 14,5 s (6/6). `eventprobe` sigue 6/6 y Alternate Current 140/140 en frío y en caliente. El host en release no se puede compilar en esta máquina: un solo `rustc` pasa de 9 GiB.
 
+### Mods de Serilum en una instancia NeoForge
+
+Los mods de Serilum (Villager Names, Starter Kit, Double Doors) y Collective llevan en un mismo JAR su código común tres veces, una por cargador: `*_common_fabric`, `*_common_forge` y `*_common_neoforge`. NeoForge solo carga la copia que alcanzan sus clases `@Mod`.
+
+- **Clases cargadas.** En una instancia NeoForge, el compilador solo compila las clases que la JVM cargaría. Parte de las clases `@Mod`, las de los mixins y las de `META-INF/services`, y sigue los nombres de clase que cada clase menciona. Las copias para Fabric y Forge se quedan fuera, junto con sus llamadas a esas bibliotecas. FallingTree y `eventprobe` siguen dando 6/6.
+- **Collective para cualquier cargador.** El host sirve `DuskConfig` y el resto de la API de Collective por su nombre dentro del paquete común, sea el de Fabric, el de Forge o el de NeoForge. El código de Collective propio de un cargador (`collective/<cargador>/`) nunca se sirve. Se usa la Collective 8.87 fijada, que los tres mods aceptan.
+- **Diagnóstico.** Cuando un mod llama a miembros de Collective que el host no sirve, el error los lista todos juntos.
+
+Falta servir la API de Collective que usan estos mods: las listas JSON con nombres, `EntityFunctions`, `GearFunctions` y la red de Starter Kit. También faltan sus eventos de NeoForge (`EntityJoinLevelEvent` y `PlayerInteractEvent`) y el mixin de Double Doors en `InteractWithDoor`, que captura variables locales.
+
 ### Clumps NeoForge con plugins Bukkit
 
 El instalador verifica los JAR originales del [perfil NeoForge 26.3](../../neoforge-artifacts.lock). El traductor lee `META-INF/neoforge.mods.toml`, comprueba JavaFML y las dependencias del perfil y resuelve desde el TOML la configuración de Mixins. La configuración, los dos destinos de orbes y los proveedores de la variante NeoForge se validan antes de publicar el ELF. El compilador de fusión, reducción y Mending es compartido con Fabric. El host ejecuta el perfil limitado a Clumps con los dos plugins Bukkit admitidos.

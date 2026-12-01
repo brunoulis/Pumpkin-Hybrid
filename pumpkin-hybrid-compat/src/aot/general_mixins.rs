@@ -1142,7 +1142,7 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
 /// class, and `C` gets a static setter per entry field (`dusk$set$<field>`): the host loads and
 /// saves the config natively and gives the fields the values it read.
 pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
-    use crate::aot::dusk_config::{DUSK_CONFIG, ENTRY, INIT, INIT_BY_NAME, setter};
+    use crate::aot::dusk_config::{DUSK_CONFIG, INIT, INIT_BY_NAME, is_dusk_config, is_entry, setter};
     use cafebabe::FieldAccessFlags;
     let mut named = BTreeSet::new();
     for class in parsed.iter_mut() {
@@ -1155,7 +1155,7 @@ pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
             };
             for index in 1..bytecode.opcodes.len() {
                 let init = matches!(&bytecode.opcodes[index].1, Opcode::Invokestatic(call)
-                    if call.class_name == DUSK_CONFIG
+                    if is_dusk_config(&call.class_name)
                         && call.name_and_type.name == "init"
                         && call.name_and_type.descriptor == INIT);
                 let name = match &bytecode.opcodes[index - 1].1 {
@@ -1185,7 +1185,7 @@ pub(super) fn dusk_config_bindings(parsed: &mut [ClassFile<'_>]) {
         for field in &class.fields {
             if !field.access_flags.contains(FieldAccessFlags::STATIC)
                 || !annotations(&field.attributes)
-                    .any(|annotation| annotation.type_descriptor.to_string() == ENTRY)
+                    .any(|annotation| is_entry(&annotation.type_descriptor.to_string()))
             {
                 continue;
             }

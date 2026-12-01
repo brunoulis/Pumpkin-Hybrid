@@ -22,7 +22,6 @@ pub const DUSK_CONFIG: &str = "com/natamus/collective_common_fabric/config/DuskC
 /// `DuskConfig.init(name, modid, Class)`, which the compiler rewrites to pass the class name.
 pub const INIT: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Class;)V";
 pub const INIT_BY_NAME: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
-pub const ENTRY: &str = "Lcom/natamus/collective_common_fabric/config/DuskConfig$Entry;";
 const META: &str = "configMetaData";
 
 /// An entry's value, in the field's type.
@@ -82,14 +81,43 @@ const SERVED: [(&str, &str); 9] = [
     ("functions/MessageFunctions", "broadcastMessage"),
 ];
 
-/// Whether the host serves `member` of Collective's class `class` (`a/b/C`): only Collective's
-/// Fabric packages are checked, as a JAR for every loader also names the others.
+/// Collective's common code, which its JAR carries once per loader, as Serilum's mods do.
+const COMMON: [&str; 3] = [
+    "com/natamus/collective_common_fabric/",
+    "com/natamus/collective_common_neoforge/",
+    "com/natamus/collective_common_forge/",
+];
+
+/// `class` (`a/b/C`) after the package of Collective's common code for its loader.
+fn common(class: &str) -> Option<&str> {
+    COMMON.iter().find_map(|prefix| class.strip_prefix(prefix))
+}
+
+/// Whether `class` is `DuskConfig`, in any loader's copy of Collective's common code.
+#[must_use]
+pub fn is_dusk_config(class: &str) -> bool {
+    common(class) == Some("config/DuskConfig")
+}
+
+/// Whether `descriptor` is the annotation `DuskConfig.Entry`, in any loader's copy.
+#[must_use]
+pub fn is_entry(descriptor: &str) -> bool {
+    descriptor
+        .strip_prefix('L')
+        .and_then(|class| class.strip_suffix(';'))
+        .and_then(common)
+        == Some("config/DuskConfig$Entry")
+}
+
+/// Whether the host serves `member` of Collective's class `class` (`a/b/C`). A mod reaches only
+/// its loader's copy; the code of Collective for one loader alone is never served.
 #[must_use]
 pub fn served(class: &str, member: &str) -> bool {
-    const PREFIX: &str = "com/natamus/collective_common_fabric/";
-    match class.strip_prefix(PREFIX) {
+    match common(class) {
         Some(rest) => SERVED.contains(&(rest, member)),
-        None => !class.starts_with("com/natamus/collective/fabric/"),
+        None => !["fabric", "neoforge", "forge"]
+            .iter()
+            .any(|loader| class.starts_with(&format!("com/natamus/collective/{loader}/"))),
     }
 }
 
@@ -194,7 +222,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Entry>> {
                 .find_map(|attribute| match &attribute.data {
                     AttributeData::RuntimeVisibleAnnotations(list) => list
                         .iter()
-                        .find(|annotation| annotation.type_descriptor.to_string() == ENTRY),
+                        .find(|annotation| is_entry(&annotation.type_descriptor.to_string())),
                     _ => None,
                 })
         else {
@@ -335,7 +363,7 @@ pub(super) fn defaults(class: &ClassFile<'_>, name: &str) -> Result<BTreeMap<Str
 /// The descriptions the class puts in `configMetaData` before calling `DuskConfig.init`.
 fn descriptions(class: &ClassFile<'_>, name: &str) -> Result<BTreeMap<String, Vec<String>>> {
     let calls_init = |op: &&Opcode<'_>| {
-        matches!(op, Opcode::Invokestatic(call) if call.class_name == DUSK_CONFIG
+        matches!(op, Opcode::Invokestatic(call) if is_dusk_config(&call.class_name)
             && call.name_and_type.name == "init")
     };
     let Some(ops) = class
@@ -419,7 +447,7 @@ fn descriptions(class: &ClassFile<'_>, name: &str) -> Result<BTreeMap<String, Ve
                 stack.pop().ok_or_else(|| refuse(op))?;
             }
             Opcode::Invokestatic(call)
-                if call.class_name == DUSK_CONFIG && call.name_and_type.name == "init" =>
+                if is_dusk_config(&call.class_name) && call.name_and_type.name == "init" =>
             {
                 return Ok(found);
             }
@@ -436,6 +464,19 @@ fn descriptions(class: &ClassFile<'_>, name: &str) -> Result<BTreeMap<String, Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_loaders_copy_of_collective_is_served_alike() {
+        for loader in ["fabric", "neoforge", "forge"] {
+            let common = format!("com/natamus/collective_common_{loader}/");
+            assert!(served(&format!("{common}config/DuskConfig"), "init"));
+            assert!(!served(&format!("{common}config/GenerateJSONFiles"), "requestJSONFile"));
+            assert!(!served(&format!("com/natamus/collective/{loader}/callbacks/X"), "static.Y"));
+            assert!(is_dusk_config(&format!("{common}config/DuskConfig")));
+            assert!(is_entry(&format!("L{common}config/DuskConfig$Entry;")));
+        }
+        assert!(!is_dusk_config("com/natamus/collective_common_quilt/config/DuskConfig"));
+    }
 
     /// First Join Message's config class, when its JAR is at `FJM_JAR`.
     #[test]

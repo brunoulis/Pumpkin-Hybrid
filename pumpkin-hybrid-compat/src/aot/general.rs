@@ -6939,12 +6939,92 @@ pub fn compile_group(jars: &[&std::path::Path], neoforge: bool) -> Result<Compil
         jar_classes(jar, &mut seen, &mut classes)?;
         mixin_classes.extend(mixins::configured(&jar_resources(jar)?, neoforge));
     }
+    if neoforge {
+        let mut roots = mixin_classes.clone();
+        for jar in jars {
+            roots.extend(jar_services(jar)?);
+        }
+        (classes, seen) = loaded_classes(classes, &roots)?;
+    }
     let entrypoints = if neoforge {
         BTreeSet::new()
     } else {
         jar_entrypoints(jars.iter().copied())?
     };
     compile_woven(&classes, Some(&seen.clone()), &mixin_classes, &entrypoints, neoforge)
+}
+
+/// The classes the JVM would load: those the `@Mod` classes and `roots` reach through the
+/// names their constant pools and strings hold. A multi-loader JAR also carries its code for
+/// Fabric and Forge, which NeoForge never loads and which calls those loaders' libraries.
+/// shortcut: a name is any run of identifier characters, so this keeps more than the JVM
+/// loads; upgrade to the constant pool's class entries if that keeps a class that breaks.
+fn loaded_classes(
+    classes: Vec<Vec<u8>>,
+    roots: &[String],
+) -> Result<(Vec<Vec<u8>>, BTreeSet<String>)> {
+    let parsed: Vec<_> = classes
+        .iter()
+        .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
+        .collect();
+    let named: HashMap<String, usize> = classes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, bytes)| Some((cafebabe::parse_class(bytes).ok()?.this_class.to_string(), index)))
+        .collect();
+    let mut pending: Vec<String> = mixins::neoforge_mods(&parsed)
+        .into_iter()
+        .map(|module| module.class)
+        .chain(roots.iter().map(|name| name.replace('.', "/")))
+        .collect();
+    drop(parsed);
+    let mut kept: BTreeMap<String, usize> = BTreeMap::new();
+    let word = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'/' | b'.');
+    while let Some(name) = pending.pop() {
+        let Some(&index) = named.get(&name) else { continue };
+        if kept.insert(name, index).is_some() {
+            continue;
+        }
+        for run in classes[index].split(|byte| !word(byte)).filter(|run| run.len() > 2) {
+            // A UTF-8 entry's two length bytes and a descriptor's `L` may lead the name.
+            for skip in 0..run.len().min(4) {
+                let candidate = String::from_utf8_lossy(&run[skip..]).replace('.', "/");
+                if named.contains_key(&candidate) && !kept.contains_key(&candidate) {
+                    pending.push(candidate);
+                }
+            }
+        }
+    }
+    let indices: BTreeSet<usize> = kept.values().copied().collect();
+    let seen = kept.into_keys().collect();
+    let classes = classes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, bytes)| indices.contains(&index).then_some(bytes))
+        .collect();
+    Ok((classes, seen))
+}
+
+/// The classes a JAR's `META-INF/services` files name, which `ServiceLoader` loads.
+fn jar_services(jar: &std::path::Path) -> Result<Vec<String>> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(jar)?)?;
+    let mut found = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        if !entry.name().starts_with("META-INF/services/") || entry.is_dir() {
+            continue;
+        }
+        let mut text = String::new();
+        if std::io::Read::read_to_string(&mut entry, &mut text).is_ok() {
+            found.extend(
+                text.lines()
+                    .map(|line| line.split('#').next().unwrap_or_default().trim())
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    Ok(found)
 }
 
 /// The `main` initializers the JARs' `fabric.mod.json` declare; none for a JAR without one.
