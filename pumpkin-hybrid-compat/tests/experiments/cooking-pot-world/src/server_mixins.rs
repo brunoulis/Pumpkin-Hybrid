@@ -699,6 +699,12 @@ enum Object {
     /// What an item's `use` sees: the player, a hand and the stack in it, a stack of the call,
     /// the level's random, a sound and its source, an orb to add and what `use` returned.
     Player(Arc<Player>),
+    /// An entity other than a player, as an event names it.
+    Entity(Arc<dyn pumpkin_core::entity::EntityBase>),
+    /// A `Charset` by its name; the server reads and writes UTF-8 whichever a mod names.
+    Charset(&'static str),
+    /// An entity's `EntityType`.
+    EntityType(&'static pumpkin_data::entity::EntityType),
     Hand(Hand),
     HandStack(Arc<Player>, Hand),
     Stack(Rc<RefCell<ItemStack>>),
@@ -2068,6 +2074,94 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         },
         // The server's players are `ServerPlayer`s, and so `Player`s and `LivingEntity`s.
         ("ServerPlayer" | "Player" | "LivingEntity" | "Entity", "instanceof") if matches!(this, Some(Object::Player(_))) => 1,
+        // An entity other than a player: what vanilla's classes of its type are.
+        (
+            "Entity" | "LivingEntity" | "Mob" | "PathfinderMob" | "AgeableMob" | "AbstractVillager"
+            | "Villager" | "WanderingTrader" | "Merchant" | "Npc" | "Player" | "ServerPlayer",
+            "instanceof",
+        ) if matches!(this, Some(Object::Entity(_))) => {
+            let Some(Object::Entity(entity)) = this else { return None };
+            let kind = entity.get_entity().entity_type.resource_name;
+            let living = entity.get_living_entity().is_some();
+            i64::from(match class {
+                "Entity" => true,
+                "LivingEntity" | "Mob" | "PathfinderMob" | "AgeableMob" => living,
+                "AbstractVillager" | "Merchant" | "Npc" => {
+                    matches!(kind, "villager" | "wandering_trader")
+                }
+                "Villager" => kind == "villager",
+                "WanderingTrader" => kind == "wandering_trader",
+                _ => false,
+            })
+        }
+        ("Entity" | "LivingEntity" | "Mob", "getType") => match this? {
+            Object::Entity(entity) => add(Object::EntityType(entity.get_entity().entity_type)),
+            Object::Player(player) => add(Object::EntityType(pumpkin_core::entity::EntityBase::get_entity(player.as_ref()).entity_type)),
+            _ => return None,
+        },
+        ("EntityType", "getKey") => match argument(arguments[0])? {
+            Object::EntityType(kind) => add(Object::Identifier(format!("minecraft:{}", kind.resource_name))),
+            _ => return None,
+        },
+        ("Entity" | "LivingEntity" | "Mob", "hasCustomName") => match this? {
+            Object::Entity(entity) => i64::from(entity.get_entity().custom_name.load().is_some()),
+            Object::Player(player) => i64::from(pumpkin_core::entity::EntityBase::get_entity(player.as_ref()).custom_name.load().is_some()),
+            _ => return None,
+        },
+        // Its custom name or its type's, in English as the server's language has it.
+        ("Entity" | "LivingEntity" | "Mob", "getName") if matches!(this, Some(Object::Entity(_))) => {
+            let Some(Object::Entity(entity)) = this else { return None };
+            add(Object::Text(entity.get_name().get_text()))
+        }
+        ("Entity" | "LivingEntity" | "Mob", "setCustomName") => {
+            let entity: Arc<dyn pumpkin_core::entity::EntityBase> = match this? {
+                Object::Entity(entity) => entity,
+                Object::Player(player) => player,
+                _ => return None,
+            };
+            match argument(arguments[0]) {
+                Some(Object::Text(text)) => entity.get_entity().set_custom_name(TextComponent::text(text)),
+                None if arguments[0] == 0 => entity.get_entity().clear_custom_name(),
+                _ => return None,
+            }
+            0
+        }
+        // `addTag` and `removeTag` of the entity's scoreboard tags: whether they changed.
+        ("Entity" | "LivingEntity" | "Mob" | "Player" | "ServerPlayer", "addTag" | "removeTag") => {
+            let entity: Arc<dyn pumpkin_core::entity::EntityBase> = match this? {
+                Object::Entity(entity) => entity,
+                Object::Player(player) => player,
+                _ => return None,
+            };
+            let tag = read_string(arguments[0])?;
+            let mut tags = entity
+                .get_entity()
+                .scoreboard_tags
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // Vanilla keeps at most 1024 tags.
+            i64::from(if name == "addTag" {
+                tags.len() < 1024 && tags.insert(tag)
+            } else {
+                tags.remove(&tag)
+            })
+        }
+        ("Entity" | "LivingEntity" | "Mob", "level") if matches!(this, Some(Object::Entity(_))) => {
+            let Some(Object::Entity(entity)) = this else { return None };
+            add(Object::World(entity.get_entity().world.load_full()))
+        }
+        // The level's entities, players included, as the module's list.
+        ("ServerLevel" | "Level", "getAllEntities") => {
+            let world = world(this)?;
+            let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+            for player in world.players.load().iter() {
+                pumpkin_hybrid_compat::aot::general_runtime::list_push(list, add(Object::Player(player.clone())))?;
+            }
+            for entity in world.entities.load().iter() {
+                pumpkin_hybrid_compat::aot::general_runtime::list_push(list, add(Object::Entity(entity.clone())))?;
+            }
+            list
+        }
         ("LevelChunk" | "ChunkAccess", "getLevel") => match this? {
             Object::Chunk(world, ..) => add(Object::World(world)),
             _ => return None,
@@ -2220,6 +2314,33 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             _ => return None,
         },
         ("File", "static.separatorChar") => i64::from(b'/'),
+        ("File", "static.separator") => string("/"),
+        ("StandardCharsets", field) if field.starts_with("static.") => {
+            let name = match &field[7..] {
+                "UTF_8" => "UTF-8",
+                "US_ASCII" => "US-ASCII",
+                "ISO_8859_1" => "ISO-8859-1",
+                "UTF_16" => "UTF-16",
+                "UTF_16BE" => "UTF-16BE",
+                "UTF_16LE" => "UTF-16LE",
+                _ => return None,
+            };
+            constant(Object::Charset(name), |known| matches!(known, Object::Charset(other) if *other == name))
+        }
+        ("Charset", "name" | "toString" | "displayName") => match this? {
+            Object::Charset(name) => string(name),
+            _ => return None,
+        },
+        ("File", "isDirectory") => match this? {
+            Object::Path(path) => path.is_dir().into(),
+            _ => return None,
+        },
+        ("Files", "readString") if slot.descriptor == "(Ljava/nio/file/Path;)Ljava/lang/String;" => {
+            match argument(arguments[0])? {
+                Object::Path(path) => string(&std::fs::read_to_string(path).ok()?),
+                _ => return None,
+            }
+        }
         // A `BufferedReader` or `BufferedWriter` over another is that one.
         ("BufferedWriter" | "BufferedReader", "<init>") => {
             match argument(arguments[0])? {
@@ -2302,7 +2423,12 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             0
         }
-        ("PrintWriter", "<init>") => match argument(arguments[0])? {
+        // `PrintWriter(file)` or `(fileName)`, with or without a charset: UTF-8 here.
+        ("PrintWriter", "<init>") => match argument(arguments[0]).or_else(|| {
+            read_string(arguments[0])
+                .and_then(|name| inside_server(PathBuf::from(name)))
+                .map(Object::Path)
+        })? {
             Object::Path(path) => {
                 std::fs::write(&path, "").ok()?;
                 add(Object::Writer(Rc::new(RefCell::new((path, String::new())))))
@@ -4044,7 +4170,7 @@ fn matches_sub_string(input: &str, candidate: &str) -> bool {
 }
 
 /// The source of a command source object.
-fn source(object: Option<Object>) -> Option<&'static CommandSource> {
+pub(super) fn source(object: Option<Object>) -> Option<&'static CommandSource> {
     match object? {
         // SAFETY: the scope holds the source only while the command's call runs.
         Object::Source(source) | Object::Permissions(source) => Some(unsafe { &*source }),

@@ -1515,7 +1515,30 @@ Los mods de Serilum (Villager Names, Starter Kit, Double Doors) y Collective lle
 - **Collective para cualquier cargador.** El host sirve `DuskConfig` y el resto de la API de Collective por su nombre dentro del paquete común, sea el de Fabric, el de Forge o el de NeoForge. El código de Collective propio de un cargador (`collective/<cargador>/`) nunca se sirve. Se usa la Collective 8.87 fijada, que los tres mods aceptan.
 - **Diagnóstico.** Cuando un mod llama a miembros de Collective que el host no sirve, el error los lista todos juntos.
 
-Falta servir la API de Collective que usan estos mods: las listas JSON con nombres, `EntityFunctions`, `GearFunctions` y la red de Starter Kit. También faltan sus eventos de NeoForge (`EntityJoinLevelEvent` y `PlayerInteractEvent`) y el mixin de Double Doors en `InteractWithDoor`, que captura variables locales.
+**Villager Names 9.0.** Funciona igual que en NeoForge real. `benchmarks/villager_names.py` comprueba ocho cosas y las ocho coinciden:
+
+- un aldeano y un comerciante errante reciben un nombre de las listas de Collective, y un cerdo no;
+- `/villagernames`, `unname` y `name` se comportan igual y dan los mismos mensajes;
+- los ficheros escritos son idénticos byte a byte, incluido `config/serilum/collective/entity_names.json`.
+
+Lo que hizo falta:
+
+- **`EntityJoinLevelEvent` para cualquier entidad.** El parche `neoforge-entity-join-hook` añade `ENTITY_JOIN_HOOK` a `World::add_entity_silent`. El host publica el evento con la entidad, y si se cancela la entidad no entra.
+- **Collective.**
+  - **Lo nuevo:** `GenerateJSONFiles.requestJSONFile` copia el fichero desde `data/collective/json` del JAR con el formato del Gson de Collective: dos espacios de sangría y sin escapar HTML. `GlobalVariables.femaleNames` y `maleNames` son listas del módulo que se leen una vez.
+  - **Funciones servidas:** `isInIdList`, `getConfigDirectory`, `isModdedVillager`, `nameEntity`, `capitalizeEveryWord`, `sequenceCount`, `sendTranslatableMessage`, y `sendMessage` a la fuente de un comando.
+  - **`GlobalVariables.random`** pasa a ser el `Random` del módulo (`CollectiveGlobals`).
+  - **Configuración:** `DuskConfig.Entry` acepta `filter`, que solo usa la pantalla del cliente.
+- **Host.**
+  - Entidades que no son jugadores: `instanceof` según su tipo, `getType`, `EntityType.getKey`, `hasCustomName`, `getName`, `setCustomName`, `addTag`/`removeTag` (las etiquetas de Pumpkin) y `ServerLevel.getAllEntities`.
+  - `ModLoadingContext.registerExtensionPoint`: el servidor lo guarda sin llamarlo.
+  - Los colores de `ChatFormatting`.
+  - `StandardCharsets` como objetos del host.
+  - `File.separator`, `File.isDirectory`, `Files.readString` y `PrintWriter(nombre, charset)`.
+
+`PlayerInteractEvent.EntityInteract` no se publica: el mod solo guarda en él el aldeano para el título de la pantalla de comercio, que dibuja el cliente. Hay una diferencia que el resultado no muestra: el mensaje de `/summon` de Pumpkin se escribe antes de que la entidad entre, así que nombra el tipo y no el nombre nuevo.
+
+Falta Starter Kit (`GearFunctions` y su red) y el mixin de Double Doors en `InteractWithDoor`, que captura variables locales.
 
 ### Clumps NeoForge con plugins Bukkit
 

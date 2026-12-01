@@ -1,0 +1,27 @@
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -247,6 +247,11 @@ struct ForcedEntityLoads {
+ pub static RANDOM_TICK_HOOK: OnceLock<Box<dyn Fn(&Arc<World>, &BlockPos, BlockStateId) + Send + Sync>> =
+     OnceLock::new();
+
++/// What a host runs as an entity joins a level, where NeoForge posts `EntityJoinLevelEvent`:
++/// `false` keeps it out, as a cancelled event does. Called with no lock of the level held.
++pub static ENTITY_JOIN_HOOK: OnceLock<Box<dyn Fn(&World, &Arc<dyn EntityBase>) -> bool + Send + Sync>> =
++    OnceLock::new();
++
+ /// What a host runs once a joining player is in its level, after the join message, where
+ /// vanilla's `ServerLevel.addNewPlayer` fires Fabric API's `ServerEntityEvents.ENTITY_LOAD`.
+ pub static PLAYER_LOADED_HOOK: OnceLock<Box<dyn Fn(&Arc<Player>) + Send + Sync>> =
+@@ -6084,6 +6089,11 @@ impl World {
+         if already_exists {
+             return;
+         }
++        if let Some(hook) = ENTITY_JOIN_HOOK.get()
++            && !hook(self, &entity)
++        {
++            return;
++        }
+
+         // The entity stays live-only: it is written to its chunk's saved data on
+         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and

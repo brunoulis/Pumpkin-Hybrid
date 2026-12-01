@@ -204,6 +204,11 @@ pub(super) fn install(
     if let Some(injection) = find(ITEM_STACK, "<init>") {
         created_stacks(module, &injection)?;
     }
+    if super::neoforge::installed() {
+        pumpkin_core::world::ENTITY_JOIN_HOOK
+            .set(Box::new(super::neoforge::entity_joined))
+            .map_err(|_| "ya hay un gancho de entidades que entran en un nivel")?;
+    }
     let neighbors = find(NEIGHBOR_UPDATER, "updateNeighborsAtExceptFromFacing");
     // NeoForge's `NeighborNotifyEvent` comes before the updates, as the mixin's handler.
     if neighbors.is_some() || super::neoforge::installed() {

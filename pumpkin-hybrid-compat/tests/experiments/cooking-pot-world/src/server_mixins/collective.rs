@@ -241,6 +241,8 @@ struct Texts {
 }
 
 static TEXTS: OnceLock<Texts> = OnceLock::new();
+/// Collective's JAR, which holds the JSON files mods request.
+static JAR: OnceLock<PathBuf> = OnceLock::new();
 
 fn texts() -> Option<&'static Texts> {
     TEXTS.get()
@@ -254,6 +256,8 @@ struct State {
     cache: Option<BTreeMap<String, BTreeMap<String, bool>>>,
     /// The `ServerEntityEvents.ENTITY_LOAD` callbacks.
     entity_load: Vec<Target>,
+    /// `GlobalVariables`' name lists, once read: module lists of the permanent arena.
+    names: BTreeMap<&'static str, i64>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -337,6 +341,7 @@ fn install(jar: &Path) -> pumpkin_hybrid_compat::Result<()> {
             lang,
         })
         .map_err(|_| "Collective ya está instalado")?;
+    let _ = JAR.set(jar.to_owned());
     *STATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(State::default());
     tracing::info!("Loading Collective version 8.87.");
     let specs = dusk_config::read_from_jar(jar, CONFIG)?;
@@ -400,6 +405,7 @@ fn enable_entry(name: &str, description: String, value: bool) -> Entry {
             max: f64::MAX,
             options: Vec::new(),
             registry: String::new(),
+            filter: String::new(),
             description: vec![description],
         },
         value: Value::Boolean(value),
@@ -915,6 +921,117 @@ fn should_load(modid: &str) -> bool {
     false
 }
 
+/// `GenerateJSONFiles.getJsonFile`: Collective's copy of one of its JSON files.
+fn json_file(file: &str) -> PathBuf {
+    serilum().join("collective").join(file)
+}
+
+/// `GenerateJSONFiles.requestJSONFile`'s `createFromBundledFileIfMissing`: the file from
+/// Collective's `data/collective/json`, written with its Gson's pretty printing.
+fn request_json_file(modid: &str, file: &str) {
+    let path = json_file(file);
+    if path.is_file() {
+        return;
+    }
+    let Some(jar) = JAR.get() else { return };
+    let Some(json) = dusk_config::read_resource(jar, &format!("data/collective/json/{file}"))
+        .ok()
+        .and_then(|text| Json::parse(&text))
+    else {
+        tracing::warn!("Unable to get Input Stream for: {file}");
+        return;
+    };
+    let mut text = String::new();
+    json.write_in(&mut text, 0, "  ");
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::write(&path, text).is_err() {
+        tracing::warn!("Unable to write the JSON file: {file}");
+        return;
+    }
+    tracing::info!("JSON file '{file}' generation requested by mod '{modid}'.");
+}
+
+/// `JsonFunctions.getStringListFromJsonFile` of Collective's copy of `file`: the strings of its
+/// array `key`, none when either is missing.
+fn json_list(file: &str, key: &str) -> Vec<String> {
+    let Some(Json::Object(fields)) = fs::read_to_string(json_file(file))
+        .ok()
+        .and_then(|text| Json::parse(&text))
+    else {
+        return Vec::new();
+    };
+    match fields.into_iter().find(|(name, _)| name == key) {
+        Some((_, Json::Array(items))) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                Json::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A `GlobalVariables` name list, the same list each time: read from Collective's JSON file
+/// once the server has started it, as `LoadJSONFiles.loadGlobalLists` fills it.
+fn names(
+    module: &pumpkin_hybrid_compat::aot::general_runtime::GeneralModule,
+    key: &'static str,
+) -> Option<i64> {
+    if let Some(list) = with(|state| state.names.get(key).copied()).flatten() {
+        return Some(list);
+    }
+    let list = module
+        .in_permanent_arena(|| {
+            let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+            for name in json_list("entity_names.json", key) {
+                pumpkin_hybrid_compat::aot::general_runtime::list_push(list, string(&name))?;
+            }
+            Some(list)
+        })
+        .ok()
+        .flatten()?;
+    pumpkin_hybrid_compat::aot::general_runtime::retain();
+    with(|state| state.names.insert(key, list))?;
+    Some(list)
+}
+
+/// A `String.valueOf` of the module's object: a string, a boxed number or a text.
+fn shown(word: i64) -> String {
+    if let Some(text) = read_string(word) {
+        return text;
+    }
+    if let Some(value) = pumpkin_hybrid_compat::aot::general_runtime::read_integer(word) {
+        return value.to_string();
+    }
+    match argument(word) {
+        Some(Object::Text(text)) => text,
+        _ => "null".to_owned(),
+    }
+}
+
+/// `StringFunctions.capitalizeEveryWord`: lower case, then each letter that starts a run of
+/// letters and digits upper case.
+fn capitalize_every_word(text: &str) -> String {
+    let mut found = false;
+    text.to_lowercase()
+        .chars()
+        .map(|c| {
+            if !found && c.is_alphabetic() {
+                found = true;
+                c.to_uppercase().next().unwrap_or(c)
+            } else {
+                if !c.is_numeric() && !c.is_alphabetic() {
+                    found = false;
+                }
+                c
+            }
+        })
+        .collect()
+}
+
 /// What the profile lets a mod call of Collective: what the host serves.
 pub(super) fn serve(
     module: &pumpkin_hybrid_compat::aot::general_runtime::GeneralModule,
@@ -967,6 +1084,103 @@ pub(super) fn serve(
                 _ => None,
             }
         }
+        // To a command's source, which here is never a client's: the resolved English text.
+        // shortcut: a player whose client has Collective's translations gets the English text
+        // too; upgrade when the host knows the client's packs.
+        ("MessageFunctions", "sendTranslatableMessage")
+            if descriptor.starts_with("(Lnet/minecraft/commands/CommandSourceStack;") =>
+        {
+            const TAIL: &str = "Lnet/minecraft/ChatFormatting;[Ljava/lang/Object;)V";
+            let parameters = &descriptor["(Lnet/minecraft/commands/CommandSourceStack;".len()..];
+            let (prefix, key, empty_line, tint, values) = match parameters {
+                rest if rest == format!("Ljava/lang/String;{TAIL}") => {
+                    (None, arguments[1], false, arguments[2], arguments[3])
+                }
+                rest if rest == format!("Ljava/lang/String;Z{TAIL}") => {
+                    (None, arguments[1], arguments[2] != 0, arguments[3], arguments[4])
+                }
+                rest if rest == format!("Ljava/lang/String;Ljava/lang/String;{TAIL}") => {
+                    (Some(arguments[1]), arguments[2], false, arguments[3], arguments[4])
+                }
+                _ => return Some(None),
+            };
+            let source = super::source(argument(arguments[0]))?;
+            let values: Vec<String> = pumpkin_hybrid_compat::aot::general_runtime::read_array(values)
+                .unwrap_or_default()
+                .into_iter()
+                .map(shown)
+                .collect();
+            let mut text = prefix.and_then(read_string).unwrap_or_default();
+            let values: Vec<&str> = values.iter().map(String::as_str).collect();
+            text.push_str(&resolve(&read_string(key)?, &values));
+            if empty_line {
+                source.send_feedback(TextComponent::text(String::new()), false);
+            }
+            source.send_feedback(message(&text, colour(tint)?), false);
+            Some(0)
+        }
+        ("GenerateJSONFiles", "requestJSONFile")
+            if descriptor == "(Ljava/lang/String;Ljava/lang/String;)V" =>
+        {
+            let (modid, file) = (read_string(arguments[0])?, read_string(arguments[1])?);
+            request_json_file(&modid, &file);
+            Some(0)
+        }
+        ("GlobalVariables", "static.femaleNames") => names(module, "female_names"),
+        ("GlobalVariables", "static.maleNames") => names(module, "male_names"),
+        // The config screen's custom files: the client's.
+        ("DuskConfigCustomFile", "addText") => Some(0),
+        ("ConfigFunctions", "isInIdList")
+            if descriptor == "(Ljava/lang/String;Ljava/lang/String;)Z" =>
+        {
+            let (list, id) = (read_string(arguments[0])?, read_string(arguments[1])?);
+            Some(i64::from(in_id_list(&list, &id)))
+        }
+        // The game directory is the server's, which it runs in.
+        ("DataFunctions", "getConfigDirectory") => {
+            let directory = std::env::current_dir().ok()?.join(serilum());
+            Some(string(&directory.to_string_lossy()))
+        }
+        // `instanceof AbstractVillager || instanceof Merchant`; the modded ids are no
+        // vanilla entity's.
+        ("EntityFunctions", "isModdedVillager")
+            if descriptor == "(Lnet/minecraft/world/entity/Entity;)Z" =>
+        {
+            Some(match argument(arguments[0])? {
+                Object::Entity(entity) => i64::from(matches!(
+                    entity.get_entity().entity_type.resource_name,
+                    "villager" | "wandering_trader"
+                )),
+                _ => 0,
+            })
+        }
+        ("EntityFunctions", "nameEntity") => {
+            let name = read_string(arguments[1])?;
+            if !name.is_empty() {
+                match argument(arguments[0])? {
+                    Object::Entity(entity) => entity
+                        .get_entity()
+                        .set_custom_name(pumpkin_util::text::TextComponent::text(name)),
+                    Object::Player(player) => player
+                        .get_entity()
+                        .set_custom_name(pumpkin_util::text::TextComponent::text(name)),
+                    _ => return Some(None),
+                }
+            }
+            Some(0)
+        }
+        ("StringFunctions", "capitalizeEveryWord") => {
+            Some(string(&capitalize_every_word(&read_string(arguments[0])?)))
+        }
+        // shortcut: the separator is a literal, as Serilum's mods pass; upgrade to a regex when
+        // one passes a pattern.
+        ("StringFunctions", "sequenceCount") => {
+            let (text, separator) = (read_string(arguments[0])?, read_string(arguments[1])?);
+            if separator.is_empty() {
+                return Some(None);
+            }
+            Some(i64::try_from(text.matches(separator.as_str()).count()).ok()?)
+        }
         ("ColourFunctions", "getById") => {
             // An `int` argument is its raw word.
             #[allow(clippy::cast_possible_truncation)]
@@ -995,6 +1209,15 @@ pub(super) fn serve(
                 }
                 _ => None,
             }
+        }
+        ("MessageFunctions", "sendMessage")
+            if descriptor
+                == "(Lnet/minecraft/commands/CommandSourceStack;Ljava/lang/String;Lnet/minecraft/ChatFormatting;)V" =>
+        {
+            let source = super::source(argument(arguments[0]))?;
+            let (text, tint) = (read_string(arguments[1])?, colour(arguments[2])?);
+            source.send_feedback(message(&text, tint), false);
+            Some(0)
         }
         ("MessageFunctions", "broadcastMessage")
             if descriptor
@@ -1037,6 +1260,16 @@ pub(super) fn serve(
         _ => return None,
     };
     Some(answer)
+}
+
+/// `ChatFormatting`'s colour of name `name`, in its order: the colours are its first sixteen.
+pub(super) fn colour_named(name: &str) -> Option<i64> {
+    const COLOURS: [&str; 16] = [
+        "BLACK", "DARK_BLUE", "DARK_GREEN", "DARK_AQUA", "DARK_RED", "DARK_PURPLE", "GOLD",
+        "GRAY", "DARK_GRAY", "BLUE", "GREEN", "AQUA", "RED", "LIGHT_PURPLE", "YELLOW", "WHITE",
+    ];
+    let id = COLOURS.iter().position(|colour| *colour == name)?;
+    Some(formatting(u8::try_from(id).ok()?))
 }
 
 fn formatting(id: u8) -> i64 {
@@ -1593,9 +1826,15 @@ impl Json {
 
     /// Gson's `JsonWriter` with a tab indent and no HTML escaping.
     fn write(&self, out: &mut String, depth: usize) {
+        self.write_in(out, depth, "\t");
+    }
+
+    /// Gson's `JsonWriter` indenting by `unit` (`setPrettyPrinting` is two spaces), with no
+    /// HTML escaping.
+    fn write_in(&self, out: &mut String, depth: usize, unit: &str) {
         let indent = |out: &mut String, depth: usize| {
             out.push('\n');
-            out.extend(std::iter::repeat_n('\t', depth));
+            out.extend(std::iter::repeat_n(unit, depth));
         };
         match self {
             Self::Null => out.push_str("null"),
@@ -1609,7 +1848,7 @@ impl Json {
                         out.push(',');
                     }
                     indent(out, depth + 1);
-                    item.write(out, depth + 1);
+                    item.write_in(out, depth + 1, unit);
                 }
                 if !items.is_empty() {
                     indent(out, depth);
@@ -1625,7 +1864,7 @@ impl Json {
                     indent(out, depth + 1);
                     quote(key, out);
                     out.push_str(": ");
-                    value.write(out, depth + 1);
+                    value.write_in(out, depth + 1, unit);
                 }
                 if !fields.is_empty() {
                     indent(out, depth);

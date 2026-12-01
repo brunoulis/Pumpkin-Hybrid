@@ -65,8 +65,10 @@ pub(super) enum Event {
     /// `PlayerRespawnEvent`: `getEntity()` and `isEndConquered()`.
     Respawn(Arc<Player>, bool),
     /// `EntityJoinLevelEvent` of a player: `getEntity()`, `getLevel()`, `loadedFromDisk()`.
-    // shortcut: only players; upgrade when a mod listens for other entities joining.
     PlayerJoin(Arc<Player>),
+    /// `EntityJoinLevelEvent` of another entity, from the engine's hook as it joins its level.
+    // shortcut: `loadedFromDisk()` is false; upgrade when a mod tells loaded entities apart.
+    EntityJoin(Arc<World>, Arc<dyn pumpkin_core::entity::EntityBase>),
     /// A `BlockEvent`: `getLevel()`, `getPos()`, `getState()`, and `getPlayer()` of a broken
     /// block or `getNotifiedSides()`, as a mask by `BlockDirection` index, of a notification.
     Block {
@@ -91,7 +93,7 @@ impl Event {
             | Self::Block { class, .. } => class,
             Self::RegisterCommands => REGISTER_COMMANDS,
             Self::Respawn(..) => RESPAWN,
-            Self::PlayerJoin(_) => ENTITY_JOIN,
+            Self::PlayerJoin(_) | Self::EntityJoin(..) => ENTITY_JOIN,
         }
     }
 
@@ -121,7 +123,9 @@ impl Event {
 
     fn level(&self) -> Option<&Arc<World>> {
         match self {
-            Self::Level(_, world) | Self::Block { world, .. } => Some(world),
+            Self::Level(_, world) | Self::Block { world, .. } | Self::EntityJoin(world, _) => {
+                Some(world)
+            }
             _ => None,
         }
     }
@@ -373,6 +377,25 @@ pub(super) fn player_joined(player: &Arc<Player>) {
     post(None, &Event::Player(LOGGED_IN, player.clone()), false);
 }
 
+/// `EntityJoinLevelEvent` of an entity other than a player joining `world`, which the engine's
+/// hook calls on the thread that adds it: whether it may join.
+pub(super) fn entity_joined(world: &World, entity: &Arc<dyn pumpkin_core::entity::EntityBase>) -> bool {
+    if !listens(ENTITY_JOIN) || entity.get_player().is_some() {
+        return true;
+    }
+    let Some(world) = world.server.upgrade().and_then(|server| {
+        server
+            .worlds
+            .load()
+            .iter()
+            .find(|known| std::ptr::eq(known.as_ref(), world))
+            .cloned()
+    }) else {
+        return true;
+    };
+    !post(None, &Event::EntityJoin(world, entity.clone()), false)
+}
+
 /// The respawned player's `EntityJoinLevelEvent`, then `PlayerRespawnEvent`.
 pub(super) fn player_respawned(player: &Arc<Player>, end_conquered: bool) {
     post(None, &Event::PlayerJoin(player.clone()), false);
@@ -544,6 +567,12 @@ pub(super) fn serve(
         _ => None,
     };
     let answer = match (class, name) {
+        // FML's loading context, whose extension points are the client's config screens: a
+        // dedicated server keeps them and never calls their suppliers.
+        ("ModLoadingContext", "get") => Some(constant(Object::Inert, |known| {
+            matches!(known, Object::Inert)
+        })),
+        ("ModLoadingContext", "registerExtensionPoint") => Some(0),
         ("NeoForge", "static.EVENT_BUS") => Some(constant(Object::NeoBus(None), |known| {
             matches!(known, Object::NeoBus(None))
         })),
@@ -678,6 +707,7 @@ pub(super) fn serve(
             Event::Player(_, player) | Event::Respawn(player, _) | Event::PlayerJoin(player) => {
                 Some(add(Object::Player(player)))
             }
+            Event::EntityJoin(_, entity) => Some(add(Object::Entity(entity))),
             _ => None,
         },
         (_, "getPlayer") => match posted(this)?.event {
@@ -715,7 +745,7 @@ pub(super) fn serve(
         },
         (_, "getForceRedstoneUpdate") => posted(this).map(|_| 0),
         (_, "loadedFromDisk") => match posted(this)?.event {
-            Event::PlayerJoin(_) => Some(0),
+            Event::PlayerJoin(_) | Event::EntityJoin(..) => Some(0),
             _ => None,
         },
         (_, "isEndConquered") => match posted(this)?.event {

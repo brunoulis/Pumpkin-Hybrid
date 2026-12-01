@@ -54,6 +54,8 @@ pub struct Entry {
     pub max: f64,
     pub options: Vec<String>,
     pub registry: String,
+    /// What of the registry the config screen offers, as `"mobs"`; nothing the server reads.
+    pub filter: String,
     pub description: Vec<String>,
 }
 
@@ -68,7 +70,7 @@ pub fn read_from_jar(jar: &Path, class: &str) -> Result<Vec<Entry>> {
 }
 
 /// The members of Collective the host serves: what First Join Message calls.
-const SERVED: [(&str, &str); 9] = [
+const SERVED: [(&str, &str); 20] = [
     // Only ModMenu's client entrypoint reaches the config screen; a server never loads it.
     ("config/DuskConfig$DuskConfigScreen", "getScreen"),
     ("check/ShouldLoadCheck", "shouldLoad"),
@@ -79,6 +81,18 @@ const SERVED: [(&str, &str); 9] = [
     ("functions/ColourFunctions", "getById"),
     ("functions/MessageFunctions", "sendMessage"),
     ("functions/MessageFunctions", "broadcastMessage"),
+    // What Villager Names calls.
+    ("functions/MessageFunctions", "sendTranslatableMessage"),
+    ("config/GenerateJSONFiles", "requestJSONFile"),
+    ("config/DuskConfigCustomFile", "addText"),
+    ("data/GlobalVariables", "static.femaleNames"),
+    ("data/GlobalVariables", "static.maleNames"),
+    ("functions/ConfigFunctions", "isInIdList"),
+    ("functions/DataFunctions", "getConfigDirectory"),
+    ("functions/EntityFunctions", "isModdedVillager"),
+    ("functions/EntityFunctions", "nameEntity"),
+    ("functions/StringFunctions", "capitalizeEveryWord"),
+    ("functions/StringFunctions", "sequenceCount"),
 ];
 
 /// Collective's common code, which its JAR carries once per loader, as Serilum's mods do.
@@ -241,6 +255,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Entry>> {
             max: f64::MAX,
             options: Vec::new(),
             registry: String::new(),
+            filter: String::new(),
             description: descriptions.get(&*field.name).cloned().unwrap_or_default(),
         };
         let kind = match (&field.descriptor.field_type, field.descriptor.dimensions) {
@@ -260,6 +275,9 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Entry>> {
                 ("max", AnnotationElementValue::DoubleConstant(value)) => entry.max = *value,
                 ("registry", AnnotationElementValue::StringConstant(value)) => {
                     entry.registry = value.to_string();
+                }
+                ("filter", AnnotationElementValue::StringConstant(value)) => {
+                    entry.filter = value.to_string();
                 }
                 ("options", AnnotationElementValue::ArrayValue(values)) => {
                     for value in values {

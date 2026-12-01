@@ -57,7 +57,7 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 23] = [
+const SERVER_FILES: [&str; 25] = [
     // The file primitives under the frontend's own `java.io` streams.
     "pumpkin/library/HostFiles",
     "java/nio/file/Path",
@@ -76,6 +76,9 @@ const SERVER_FILES: [&str; 23] = [
     "java/util/Scanner",
     "java/nio/file/StandardOpenOption",
     "java/nio/file/attribute/FileAttribute",
+    // The charsets a file is read or written in.
+    "java/nio/charset/Charset",
+    "java/nio/charset/StandardCharsets",
     // `System.out`'s stream; `System` itself stays the frontend's.
     "java/io/PrintStream",
     "org/apache/logging/log4j/LogManager",

@@ -1138,6 +1138,36 @@ pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
+/// Collective's `GlobalVariables.random`, read from the module's `CollectiveGlobals`: one
+/// `Random` the mods share, which the host could not make. Whether a class reads it.
+pub(super) fn collective_globals(parsed: &mut [ClassFile<'_>]) -> bool {
+    let mut used = false;
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    if let Opcode::Getstatic(field) = opcode
+                        && field.class_name.starts_with("com/natamus/collective_common_")
+                        && field.class_name.ends_with("/data/GlobalVariables")
+                        && field.name_and_type.name == "random"
+                    {
+                        *opcode = Opcode::Getstatic(member_ref(
+                            "pumpkin/library/CollectiveGlobals",
+                            "random",
+                            "Ljava/util/Random;",
+                        ));
+                        used = true;
+                    }
+                }
+            }
+        }
+    }
+    used
+}
+
 /// Collective's `DuskConfig.init(name, modid, C.class)` gets the class's name instead of the
 /// class, and `C` gets a static setter per entry field (`dusk$set$<field>`): the host loads and
 /// saves the config natively and gives the fields the values it read.

@@ -662,7 +662,11 @@ pub(super) fn serve(
             read_string(arguments[0]).unwrap_or_default(),
         ))),
         ("MutableComponent", "withStyle") => Some(add(this?)),
-        ("ChatFormatting", _) if name.starts_with("static.") => Some(add(Object::Inert)),
+        // A colour by its index, as Collective's `ColourFunctions` gives it; the styles stay
+        // inert, as only the client draws them.
+        ("ChatFormatting", _) if name.starts_with("static.") => Some(
+            super::collective::colour_named(&name[7..]).unwrap_or_else(|| add(Object::Inert)),
+        ),
         // What `use` reads and changes.
         ("Player", "getItemInHand") => match (this?, first()) {
             (Object::Player(player), Some(Object::Hand(hand))) => {

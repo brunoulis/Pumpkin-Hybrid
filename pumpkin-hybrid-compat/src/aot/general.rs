@@ -6702,6 +6702,7 @@ const CHARS: &[u8] = include_bytes!("jdk/library/Chars.class");
 const PARSED: &[u8] = include_bytes!("jdk/library/Parsed.class");
 /// The module's stream over a server's holder set (`mixins::holder_streams`).
 const HOLDERS: &[u8] = include_bytes!("jdk/library/Holders.class");
+const COLLECTIVE_GLOBALS: &[u8] = include_bytes!("jdk/library/CollectiveGlobals.class");
 /// A directory's entries, for a JAR that lists one (`mixins::directory_streams`).
 const DIRECTORY_LISTING: &[u8] = include_bytes!("jdk/library/DirectoryListing.class");
 /// The frontend's regex matcher, for a JAR that uses `java.util.regex` (`mixins::regex_calls`).
@@ -7546,6 +7547,11 @@ fn compile_woven(
         mixins::collection_calls(&mut parsed);
         mixins::gson_bindings(&mut parsed);
         mixins::dusk_config_bindings(&mut parsed);
+        if mixins::collective_globals(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/CollectiveGlobals")
+        {
+            parsed.push(cafebabe::parse_class(COLLECTIVE_GLOBALS)?);
+        }
     } else {
         for bytes in MINECRAFT_MODELS {
             let class = cafebabe::parse_class(bytes)?;
