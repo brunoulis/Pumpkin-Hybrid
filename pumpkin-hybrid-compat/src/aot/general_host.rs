@@ -57,11 +57,15 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 26] = [
+const SERVER_FILES: [&str; 28] = [
     // The file primitives under the frontend's own `java.io` streams.
     "pumpkin/library/HostFiles",
     // What the library's models ask of the server's entities.
     "pumpkin/library/HostEntities",
+    // The lookup a Forge mod hands its bus group with a class to register: the server's, which
+    // finds the class's listeners itself.
+    "java/lang/invoke/MethodHandles",
+    "java/lang/invoke/MethodHandles$Lookup",
     "java/nio/file/Path",
     "java/nio/file/Paths",
     "java/io/File",
@@ -720,6 +724,8 @@ pub(super) fn host_classes(
                 // host provides, and the Commons Lang `Pair` it returns.
                 || name.starts_with("fuzs/forgeconfigapiport/")
                 || name.starts_with("net/neoforged/")
+                // Forge's FML, events and EventBus 7, which the host's bus serves as NeoForge's.
+                || name.starts_with("net/minecraftforge/")
                 || name.starts_with("org/apache/commons/lang3/")
                 // Collective's API, which the host provides for the pinned library.
                 || name.starts_with("com/natamus/collective"))

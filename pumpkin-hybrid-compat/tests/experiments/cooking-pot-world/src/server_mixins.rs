@@ -495,6 +495,8 @@ enum Object {
     /// A player's `Inventory`, and its `inventoryMenu`.
     Inventory(Arc<Player>),
     InventoryMenu(Arc<Player>),
+    /// Forge's `EventBus` of an event class, in a mod's bus group or the game's (`None`).
+    ForgeBus(Option<usize>, Arc<str>),
     /// An `EquipmentSlot` by vanilla's constant name.
     Equipment(&'static str),
     Path(PathBuf),
@@ -1401,7 +1403,8 @@ pub(super) fn install_collective() -> Result<()> {
 /// mod reads what the code mods it depends on keep.
 /// `neoforge`: the JARs are NeoForge mods, already in load order, run from their `@Mod`
 /// classes and event buses instead of Fabric's initializers.
-pub(super) fn install(jars: &[PathBuf], neoforge: bool) -> Result<()> {
+pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::Fml>) -> Result<()> {
+    let neoforge = fml.is_some();
     let jars = if neoforge {
         jars.to_vec()
     } else {
@@ -1412,7 +1415,7 @@ pub(super) fn install(jars: &[PathBuf], neoforge: bool) -> Result<()> {
     };
     let mut injections = Vec::new();
     for member in &jars {
-        injections.extend(server_injections(member, neoforge)?);
+        injections.extend(server_injections(member, fml)?);
     }
     let missing = unhooked(&injections);
     if !missing.is_empty() {
@@ -1423,7 +1426,7 @@ pub(super) fn install(jars: &[PathBuf], neoforge: bool) -> Result<()> {
         [single] if !neoforge => pumpkin_hybrid_compat::aot::general_cached(single, cache, &[])?,
         _ => {
             let members: Vec<&Path> = jars.iter().map(PathBuf::as_path).collect();
-            pumpkin_hybrid_compat::aot::general_cached_group(&members, cache, neoforge)?
+            pumpkin_hybrid_compat::aot::general_cached_group(&members, cache, fml)?
         }
     };
     let module = Arc::new(GeneralModule::load(&directory, Box::new(serve))?);
@@ -1505,7 +1508,7 @@ pub(super) fn install(jars: &[PathBuf], neoforge: bool) -> Result<()> {
     }
     // NeoForge's FML builds the `@Mod` objects and posts the mod lifecycle on their buses.
     if neoforge {
-        neoforge::construct(&module, &jars)?;
+        neoforge::construct(&module, &jars, fml.unwrap_or(pumpkin_hybrid_compat::aot::Fml::NeoForge))?;
     }
     // Fabric Loader runs the `main` initializers before the server makes its levels; what they
     // keep in the mod's statics stays, so they run in the permanent arena.
@@ -1821,7 +1824,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     // Only NeoForge serves its events: their getters skip the stages before it.
     if let Some(Object::NeoEvent(_)) = this
         && let Some(module) = MODULE.get()
-        && let Some(answer) = neoforge::serve(module, (class, name, &slot.descriptor), this.clone(), arguments)
+        && let Some(answer) = neoforge::serve(module, (&slot.class, class, name, &slot.descriptor), this.clone(), arguments)
     {
         return answer;
     }
@@ -1861,7 +1864,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     }
     if let Some(module) = MODULE.get()
         && neoforge::installed()
-        && let Some(answer) = neoforge::serve(module, (class, name, &slot.descriptor), this.clone(), arguments)
+        && let Some(answer) = neoforge::serve(module, (&slot.class, class, name, &slot.descriptor), this.clone(), arguments)
     {
         return answer;
     }
@@ -3992,7 +3995,7 @@ pub(super) fn command_loader() -> Result<Option<PilotLoader>> {
     let (id, version) = match pumpkin_hybrid_compat::aot::fabric_identity(jar) {
         Ok(identity) => identity,
         Err(_) if neoforge::installed() => {
-            let found = pumpkin_hybrid_compat::aot::neoforge_mods(jar)?;
+            let found = pumpkin_hybrid_compat::aot::neoforge_mods(jar, neoforge::fml())?;
             let id = found.first().ok_or("NeoForge: un JAR sin @Mod")?.id.clone();
             (id, "1".to_owned())
         }

@@ -1572,6 +1572,24 @@ Lo que hizo falta:
 
 Falta el mixin de Double Doors en `InteractWithDoor`, que captura variables locales.
 
+### Bus de eventos de Forge
+
+Forge 26.3 (66.1.9) usa EventBus 7, que el host sirve sobre el mismo bus que NeoForge. Una instancia que declara `loader = "forge"` compila sus mods Forge como los de NeoForge:
+
+- **Mods.** Las clases `@Mod` de Forge (`net/minecraftforge/fml/common/Mod`) y sus `@SubscribeEvent` (`net/minecraftforge/eventbus/api/listener/SubscribeEvent`) se reconocen igual. La prioridad de Forge, un byte de 127 a −128, se traduce a las cinco de NeoForge. Solo se toman los `@Mod` del cargador de la instancia, y con ellos sus clases.
+- **Constructor.** El de un `@Mod` recibe `FMLJavaModLoadingContext`, que es el grupo de buses del mod.
+- **Mixins.** Se leen de `MixinConfigs` del manifiesto del JAR, como hace Forge.
+- **Caché.** La identidad del módulo distingue NeoForge de Forge.
+- **Bus.**
+  - `getModBusGroup()` y `BusGroup.DEFAULT` son el bus del mod y el del juego.
+  - `Evento.getBus(grupo)` y `Evento.BUS` dan el bus de ese evento, y `addListener` (con prioridad o sin ella) le añade el oyente.
+  - `BusGroup.register(lookup, clase)` registra los `@SubscribeEvent` de la clase. `MethodHandles.lookup()` es del host, que no lo usa.
+- **Eventos.** Cada evento que publica el host llega también a los oyentes de su clase Forge: el mismo nombre bajo `net/minecraftforge/event` y `net/minecraftforge/fml`, salvo `TickEvent$ServerTickEvent` y `TickEvent$LevelTickEvent` y `BlockEvent$BreakEvent`.
+- **Lado.** `FMLEnvironment.dist` es el servidor dedicado.
+- **Clases de cliente.** El filtro de clases cargadas deja fuera solo las que extienden o implementan una clase del cliente. Una clase que solo llama al cliente se carga, como en la JVM. Es el caso del `IntegrateForgeConfig` de Serilum, que el constructor llama en el servidor.
+
+Con Forge 26.3-66.1.9 real como referencia, Villager Names (8/8) y Starter Kit (5/5, con cliente) dan lo mismo en una instancia Forge de Pumpkin. `villager_names.py` y `starter_kit.py` tienen el modo `forge`, y `PUMPKIN_LOADER=forge` para la instancia de Pumpkin; `REF=forge SIDE=pumpkin-forge` compara las dos ejecuciones.
+
 ### Clumps NeoForge con plugins Bukkit
 
 El instalador verifica los JAR originales del [perfil NeoForge 26.3](../../neoforge-artifacts.lock). El traductor lee `META-INF/neoforge.mods.toml`, comprueba JavaFML y las dependencias del perfil y resuelve desde el TOML la configuración de Mixins. La configuración, los dos destinos de orbes y los proveedores de la variante NeoForge se validan antes de publicar el ELF. El compilador de fusión, reducción y Mending es compartido con Fabric. El host ejecuta el perfil limitado a Clumps con los dos plugins Bukkit admitidos.

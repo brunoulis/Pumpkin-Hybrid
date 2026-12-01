@@ -6926,36 +6926,37 @@ pub fn compile_jars(jar: &std::path::Path, libraries: &[&std::path::Path]) -> Re
     // Each JAR's mixin configurations name classes of that JAR.
     let mut mixin_classes = Vec::new();
     for path in std::iter::once(jar).chain(libraries.iter().copied()) {
-        mixin_classes.extend(mixins::configured(&jar_resources(path)?, false));
+        mixin_classes.extend(mixins::configured(&jar_resources(path)?, None));
     }
     let entrypoints = jar_entrypoints(std::iter::once(jar))?;
-    compile_woven(&classes, Some(&own), &mixin_classes, &entrypoints, false)
+    compile_woven(&classes, Some(&own), &mixin_classes, &entrypoints, None)
 }
 
 /// Compiles JARs that run together as one module, as a mod and the code mods it depends on:
 /// all their classes are its own, so each one's methods are exported and their statics shared.
-/// `neoforge`: the JARs are NeoForge mods, whose entry points are their `@Mod` classes.
-pub fn compile_group(jars: &[&std::path::Path], neoforge: bool) -> Result<Compiled> {
+/// `fml`: the JARs are NeoForge or Forge mods, whose entry points are their `@Mod` classes.
+pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Result<Compiled> {
+    let neoforge = fml.is_some();
     let mut seen = BTreeSet::new();
     let mut classes = Vec::new();
     let mut mixin_classes = Vec::new();
     for jar in jars {
         jar_classes(jar, &mut seen, &mut classes)?;
-        mixin_classes.extend(mixins::configured(&jar_resources(jar)?, neoforge));
+        mixin_classes.extend(mixins::configured(&jar_resources(jar)?, fml));
     }
     if neoforge {
         let mut roots = mixin_classes.clone();
         for jar in jars {
             roots.extend(jar_services(jar)?);
         }
-        (classes, seen) = loaded_classes(classes, &roots)?;
+        (classes, seen) = loaded_classes(classes, &roots, fml.unwrap_or(mixins::Fml::NeoForge))?;
     }
     let entrypoints = if neoforge {
         BTreeSet::new()
     } else {
         jar_entrypoints(jars.iter().copied())?
     };
-    compile_woven(&classes, Some(&seen.clone()), &mixin_classes, &entrypoints, neoforge)
+    compile_woven(&classes, Some(&seen.clone()), &mixin_classes, &entrypoints, fml)
 }
 
 /// The classes the JVM would load: those the `@Mod` classes and `roots` reach through the
@@ -6966,6 +6967,7 @@ pub fn compile_group(jars: &[&std::path::Path], neoforge: bool) -> Result<Compil
 fn loaded_classes(
     classes: Vec<Vec<u8>>,
     roots: &[String],
+    fml: mixins::Fml,
 ) -> Result<(Vec<Vec<u8>>, BTreeSet<String>)> {
     let parsed: Vec<_> = classes
         .iter()
@@ -6976,7 +6978,7 @@ fn loaded_classes(
         .enumerate()
         .filter_map(|(index, bytes)| Some((cafebabe::parse_class(bytes).ok()?.this_class.to_string(), index)))
         .collect();
-    let mut pending: Vec<String> = mixins::neoforge_mods(&parsed)
+    let mut pending: Vec<String> = mixins::neoforge_mods(&parsed, fml)
         .into_iter()
         .map(|module| module.class)
         .chain(roots.iter().map(|name| name.replace('.', "/")))
@@ -6986,8 +6988,8 @@ fn loaded_classes(
     let word = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'/' | b'.');
     while let Some(name) = pending.pop() {
         let Some(&index) = named.get(&name) else { continue };
-        // A class that names the client's would not load on a dedicated server: NeoForge's
-        // mods keep it behind a check of the side, and the server never reaches it.
+        // A class built on the client's would not load on a dedicated server: the mods keep it
+        // behind a check of the side, and the server never reaches it.
         if client_only(&classes[index]) {
             continue;
         }
@@ -7014,12 +7016,15 @@ fn loaded_classes(
     Ok((classes, seen))
 }
 
-/// Whether a class's bytes name Minecraft's client or its renderer, which a dedicated server
-/// does not have.
+/// Whether a class extends or implements one of Minecraft's client or renderer, which a
+/// dedicated server does not have: it cannot load. A class that only calls the client loads,
+/// and fails only if that code runs.
 fn client_only(bytes: &[u8]) -> bool {
-    [&b"net/minecraft/client/"[..], b"com/mojang/blaze3d/"]
-        .iter()
-        .any(|prefix| bytes.windows(prefix.len()).any(|window| window == *prefix))
+    let client = |name: &str| name.starts_with("net/minecraft/client/") || name.starts_with("com/mojang/blaze3d/");
+    cafebabe::parse_class(bytes).is_ok_and(|class| {
+        class.super_class.as_deref().is_some_and(client)
+            || class.interfaces.iter().any(|interface| client(interface))
+    })
 }
 
 /// The classes a JAR's `META-INF/services` files name, which `ServiceLoader` loads.
@@ -7058,7 +7063,7 @@ fn jar_entrypoints<'p>(
 }
 
 pub use mixins::{
-    ENTRY_RUNNER, EVENT_PRIORITIES, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR,
+    ENTRY_RUNNER, Fml, EVENT_PRIORITIES, FEATURE_PLACER, FEATURE_PLACER_DESCRIPTOR,
     NEOFORGE_RUNNER_DESCRIPTOR, NeoForgeMod, SUPPLIER_GETTER, SUPPLIER_GETTER_DESCRIPTOR,
     ServerInjection, Subscriber,
 };
@@ -7075,10 +7080,10 @@ fn parsed_jar(jar: &std::path::Path, read: impl FnOnce(&[ClassFile<'_>]) -> Resu
 }
 
 /// The NeoForge `@Mod` classes of a JAR the server runs, with their mod ids.
-pub fn neoforge_mods(jar: &std::path::Path) -> Result<Vec<NeoForgeMod>> {
+pub fn neoforge_mods(jar: &std::path::Path, fml: mixins::Fml) -> Result<Vec<NeoForgeMod>> {
     let mut found = Vec::new();
     parsed_jar(jar, |parsed| {
-        found = mixins::neoforge_mods(parsed);
+        found = mixins::neoforge_mods(parsed, fml);
         Ok(())
     })?;
     Ok(found)
@@ -7097,7 +7102,7 @@ pub fn neoforge_subscribers(jar: &std::path::Path) -> Result<Vec<Subscriber>> {
 /// The injections of a mod's mixins into Minecraft's classes, which the server runs at its
 /// hooks: see `mixins::server_injections`.
 /// `neoforge`: the JAR runs as a NeoForge mod, whose mixins its `neoforge.mods.toml` names.
-pub fn server_injections(jar: &std::path::Path, neoforge: bool) -> Result<Vec<ServerInjection>> {
+pub fn server_injections(jar: &std::path::Path, fml: Option<mixins::Fml>) -> Result<Vec<ServerInjection>> {
     let mut seen = BTreeSet::new();
     let mut classes = Vec::new();
     jar_classes(jar, &mut seen, &mut classes)?;
@@ -7105,7 +7110,7 @@ pub fn server_injections(jar: &std::path::Path, neoforge: bool) -> Result<Vec<Se
         .iter()
         .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
         .collect();
-    let configured = mixins::configured(&jar_resources(jar)?, neoforge);
+    let configured = mixins::configured(&jar_resources(jar)?, fml);
     Ok(mixins::server_injections(&parsed, &configured, &|name| {
         seen.contains(name)
     })?)
@@ -7374,7 +7379,7 @@ fn jar_resources(jar: &std::path::Path) -> Result<HashMap<String, String>> {
         let name = entry.name().to_owned();
         // Configurations are small; a large JSON file is data, not one of them.
         // NeoForge's metadata names its mixin configurations.
-        let metadata = name == "META-INF/neoforge.mods.toml";
+        let metadata = name == "META-INF/neoforge.mods.toml" || name == "META-INF/MANIFEST.MF";
         if !metadata && (!name.ends_with(".json") || name.starts_with("META-INF/"))
             || entry.size() > 1 << 20
         {
@@ -7393,7 +7398,7 @@ pub fn compile_classes(
     classes: &[Vec<u8>],
     exported: Option<&BTreeSet<String>>,
 ) -> Result<Compiled> {
-    compile_woven(classes, exported, &[], &BTreeSet::new(), false)
+    compile_woven(classes, exported, &[], &BTreeSet::new(), None)
 }
 
 /// `compile_classes` with the mixin classes the mods' configurations list woven in first.
@@ -7402,8 +7407,9 @@ fn compile_woven(
     exported: Option<&BTreeSet<String>>,
     mixin_classes: &[String],
     entrypoints: &BTreeSet<String>,
-    neoforge: bool,
+    fml: Option<mixins::Fml>,
 ) -> Result<Compiled> {
+    let neoforge = fml.is_some();
     let target = native::target()?;
     let mut module = native::new_module(target)?;
     let mut double = module.make_signature();
@@ -7593,7 +7599,7 @@ fn compile_woven(
     mixins::inherited_statics(&mut parsed);
     mixins::entry_runners(&mut parsed, entrypoints);
     let subscribers: BTreeSet<Key> = if neoforge {
-        let mods = mixins::neoforge_mods(&parsed)
+        let mods = mixins::neoforge_mods(&parsed, fml.unwrap_or(mixins::Fml::NeoForge))
             .into_iter()
             .map(|module| module.class)
             .collect();

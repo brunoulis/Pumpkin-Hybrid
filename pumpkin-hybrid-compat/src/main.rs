@@ -203,8 +203,8 @@ fn execute() -> Result<()> {
             for path in plan.code {
                 println!("Mixins Fabric  {}", path.display());
             }
-            for path in plan.neoforge_code {
-                println!("NeoForge  {}", path.display());
+            for path in &plan.neoforge_code {
+                println!("{}  {}", if plan.forge { "Forge" } else { "NeoForge" }, path.display());
             }
             for module in plan.fabric_mods {
                 println!("Fabric {} {}  {}", module.id, module.version, module.source);
@@ -274,8 +274,9 @@ fn execute() -> Result<()> {
             for jar in plan.code {
                 process.arg("--fabric-code").arg(jar);
             }
+            let fml = if plan.forge { "--forge-code" } else { "--neoforge-code" };
             for jar in plan.neoforge_code {
-                process.arg("--neoforge-code").arg(jar);
+                process.arg(fml).arg(jar);
             }
             process.args(options.mode);
             process.args(["--serve", &endpoint]);
@@ -283,13 +284,14 @@ fn execute() -> Result<()> {
         }
         #[cfg(target_os = "linux")]
         ["aot-general-compile-group", out, jars @ ..] => {
-            // `--neoforge` first: the JARs are NeoForge mods, run from their `@Mod` classes.
-            let (neoforge, jars) = match jars {
-                ["--neoforge", rest @ ..] => (true, rest),
-                _ => (false, jars),
+            // `--neoforge` or `--forge` first: the JARs are FML mods, run from their `@Mod` classes.
+            let (fml, jars) = match jars {
+                ["--neoforge", rest @ ..] => (Some(aot::Fml::NeoForge), rest),
+                ["--forge", rest @ ..] => (Some(aot::Fml::Forge), rest),
+                _ => (None, jars),
             };
             let jars: Vec<&Path> = jars.iter().map(Path::new).collect();
-            aot::general_compile_group(&jars, Path::new(out), neoforge)?;
+            aot::general_compile_group(&jars, Path::new(out), fml)?;
         }
         #[cfg(target_os = "linux")]
         ["aot-general-compile", jar, out, libraries @ ..] => {

@@ -114,6 +114,7 @@ impl Event {
     /// a mod's subclass extends.
     fn reaches(&self, listened: &str) -> bool {
         listened == self.class()
+            || forge_name(self.class()).is_some_and(|forge| forge == listened)
             || matches!(self, Self::Block { subclass: Some(own), .. } if **own == *listened)
     }
 
@@ -183,7 +184,31 @@ pub(super) fn listens(event: &str) -> bool {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .any(|listener| listener.event == event)
+        .any(|listener| listener.event == event || forge_name(event).is_some_and(|forge| listener.event == forge))
+}
+
+/// Forge's class of one of the events the host posts, which a Forge mod listens for: the same
+/// event under Forge's packages, but for the ticks and the broken block, which Forge names
+/// apart.
+fn forge_name(class: &str) -> Option<String> {
+    let renamed = match class {
+        SERVER_TICK_PRE => "net/minecraftforge/event/TickEvent$ServerTickEvent$Pre",
+        SERVER_TICK_POST => "net/minecraftforge/event/TickEvent$ServerTickEvent$Post",
+        LEVEL_TICK_PRE => "net/minecraftforge/event/TickEvent$LevelTickEvent$Pre",
+        LEVEL_TICK_POST => "net/minecraftforge/event/TickEvent$LevelTickEvent$Post",
+        BREAK_BLOCK => "net/minecraftforge/event/level/BlockEvent$BreakEvent",
+        _ => {
+            return class
+                .strip_prefix("net/neoforged/neoforge/event/")
+                .map(|rest| format!("net/minecraftforge/event/{rest}"))
+                .or_else(|| {
+                    class
+                        .strip_prefix("net/neoforged/fml/")
+                        .map(|rest| format!("net/minecraftforge/fml/{rest}"))
+                });
+        }
+    };
+    Some(renamed.to_owned())
 }
 
 /// The class of the event a listener method takes: its last parameter.
@@ -196,7 +221,19 @@ fn event_class(descriptor: &str) -> Option<String> {
 /// Constructs the `@Mod` classes of `jars`, in their order, with their mod buses, as FML does
 /// before the server starts, then posts `FMLCommonSetupEvent` and `FMLLoadCompleteEvent` on
 /// every mod bus.
-pub(super) fn construct(module: &Arc<GeneralModule>, jars: &[PathBuf]) -> Result<(), String> {
+/// The loader the instance runs its FML mods on.
+static FML: OnceLock<pumpkin_hybrid_compat::aot::Fml> = OnceLock::new();
+
+pub(super) fn fml() -> pumpkin_hybrid_compat::aot::Fml {
+    FML.get().copied().unwrap_or(pumpkin_hybrid_compat::aot::Fml::NeoForge)
+}
+
+pub(super) fn construct(
+    module: &Arc<GeneralModule>,
+    jars: &[PathBuf],
+    fml: pumpkin_hybrid_compat::aot::Fml,
+) -> Result<(), String> {
+    let _ = FML.set(fml);
     let mut subscribers = Vec::new();
     let mut mods = Vec::new();
     for jar in jars {
@@ -205,7 +242,7 @@ pub(super) fn construct(module: &Arc<GeneralModule>, jars: &[PathBuf]) -> Result
                 .map_err(|error| error.to_string())?,
         );
         mods.extend(
-            pumpkin_hybrid_compat::aot::neoforge_mods(jar)
+            pumpkin_hybrid_compat::aot::neoforge_mods(jar, fml)
                 .map_err(|error| format!("{}: {error}", jar.display()))?
                 .into_iter()
                 .map(|found| (jar.clone(), found)),
@@ -230,10 +267,12 @@ pub(super) fn construct(module: &Arc<GeneralModule>, jars: &[PathBuf]) -> Result
         };
         // FML builds the mods before the server's levels; what they keep stays.
         let ran = module.in_permanent_arena(|| {
+            // Forge's `FMLJavaModLoadingContext` is the mod's bus group, which it asks for.
             let words = [
                 add(Object::NeoBus(Some(bus))),
                 add(Object::NeoContainer(found.id.clone())),
                 dist(false),
+                add(Object::NeoBus(Some(bus))),
             ];
             module.call(&found.class, runner, NEOFORGE_RUNNER_DESCRIPTOR, &words)
         });
@@ -563,7 +602,7 @@ fn posted(this: Option<Object>) -> Option<Posted> {
 /// The host slots of NeoForge's API.
 pub(super) fn serve(
     module: &GeneralModule,
-    (class, name, descriptor): (&str, &str, &str),
+    (full, class, name, descriptor): (&str, &str, &str, &str),
     this: Option<Object>,
     arguments: &[i64],
 ) -> Option<Option<i64>> {
@@ -573,7 +612,8 @@ pub(super) fn serve(
     };
     let answer = match (class, name) {
         // The side: this is the dedicated server, one constant each, as Java's enum.
-        ("FMLEnvironment", "getDist") | ("Dist", "static.DEDICATED_SERVER") => Some(dist(false)),
+        // NeoForge's `FMLEnvironment.getDist()` and Forge's `FMLEnvironment.dist`.
+        ("FMLEnvironment", "getDist" | "static.dist") | ("Dist", "static.DEDICATED_SERVER") => Some(dist(false)),
         ("Dist", "static.CLIENT") => Some(dist(true)),
         ("Dist", "isClient" | "isDedicatedServer") => match this? {
             Object::NeoDist(client) => Some(i64::from(client == (name == "isClient"))),
@@ -701,6 +741,53 @@ pub(super) fn serve(
             register(module, bus, *arguments.first()?)?;
             Some(0)
         }
+        // Forge's EventBus 7: the mod's bus group from its loading context, the game's group,
+        // an event's bus in a group (`getBus`) or the game's (`BUS`), and listeners on it.
+        ("FMLJavaModLoadingContext", "getModBusGroup") => match this? {
+            Object::NeoBus(bus) => Some(add(Object::NeoBus(bus))),
+            _ => None,
+        },
+        ("BusGroup", "static.DEFAULT") => Some(constant(Object::NeoBus(None), |known| {
+            matches!(known, Object::NeoBus(None))
+        })),
+        (_, "getBus")
+            if descriptor
+                == "(Lnet/minecraftforge/eventbus/api/bus/BusGroup;)Lnet/minecraftforge/eventbus/api/bus/EventBus;" =>
+        {
+            let Object::NeoBus(bus) = argument(arguments[0])? else { return None };
+            Some(add(Object::ForgeBus(bus, Arc::from(full))))
+        }
+        (_, "static.BUS") if full.starts_with("net/minecraftforge/") => {
+            Some(add(Object::ForgeBus(None, Arc::from(full))))
+        }
+        ("EventBus" | "CancellableEventBus", "addListener") => {
+            let Some(Object::ForgeBus(bus, event)) = this else { return None };
+            // `addListener(listener)`, or `(priority, listener)` with Forge's priority byte.
+            let (priority, lambda) = match arguments {
+                [lambda] => (2, *lambda),
+                [byte, lambda] if descriptor.starts_with("(B") => {
+                    let priority = match *byte as i8 {
+                        96.. => 0,
+                        32..=95 => 1,
+                        -31..=31 => 2,
+                        -95..=-32 => 3,
+                        _ => 4,
+                    };
+                    (priority, *lambda)
+                }
+                _ => return None,
+            };
+            retain();
+            listen(bus, event.to_string(), priority, false, Target::Lambda(lambda));
+            Some(constant(Object::Inert, |known| matches!(known, Object::Inert)))
+        }
+        ("BusGroup", "register") => {
+            let Some(Object::NeoBus(bus)) = this else { return None };
+            retain();
+            register(module, bus, *arguments.get(1)?)?;
+            Some(pumpkin_hybrid_compat::aot::general_runtime::array_list()?)
+        }
+        ("MethodHandles", "lookup") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
         ("ModContainer", "getModId") => match this? {
             Object::NeoContainer(id) => Some(string(&id)),
             _ => None,

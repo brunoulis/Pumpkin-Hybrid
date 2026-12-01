@@ -26,11 +26,11 @@ const STEP: usize = 8;
 /// The mixin classes a mod's configurations list for a server: `mixins`, `server` and `common`
 /// of every configuration `fabric.mod.json` names, except those for the client alone, or for a
 /// NeoForge mod (`neoforge`) those its `neoforge.mods.toml` names.
-pub(super) fn configured(resources: &HashMap<String, String>, neoforge: bool) -> Vec<String> {
-    let configs = if neoforge {
-        neoforge_configs(resources)
-    } else {
-        fabric_configs(resources)
+pub(super) fn configured(resources: &HashMap<String, String>, fml: Option<Fml>) -> Vec<String> {
+    let configs = match fml {
+        Some(Fml::NeoForge) => neoforge_configs(resources),
+        Some(Fml::Forge) => forge_configs(resources),
+        None => fabric_configs(resources),
     };
     let mut classes = Vec::new();
     for config in &configs {
@@ -73,6 +73,34 @@ fn fabric_configs(resources: &HashMap<String, String>) -> Vec<String> {
                 .then(|| other["config"].as_str().unwrap_or_default().to_owned()),
         })
         .collect()
+}
+
+/// The FML loader an instance runs its mods on: they come from their `@Mod` classes and buses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fml {
+    NeoForge,
+    Forge,
+}
+
+/// Forge's mixin configurations: the `MixinConfigs` attribute of the JAR's manifest.
+fn forge_configs(resources: &HashMap<String, String>) -> Vec<String> {
+    let Some(manifest) = resources.get("META-INF/MANIFEST.MF") else {
+        return Vec::new();
+    };
+    // A manifest line continues on the next one that starts with a space.
+    let joined = manifest.replace("\r\n ", "").replace("\n ", "");
+    joined
+        .lines()
+        .find_map(|line| line.strip_prefix("MixinConfigs:"))
+        .map(|configs| {
+            configs
+                .split(',')
+                .map(str::trim)
+                .filter(|config| !config.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The `[[mixins]] config` entries of `META-INF/neoforge.mods.toml`.
@@ -1310,18 +1338,23 @@ pub(super) fn entry_runners(parsed: &mut [ClassFile<'_>], entrypoints: &BTreeSet
 }
 
 /// NeoForge's mod class annotation and the event bus's listener annotation.
-const NEOFORGE_MOD: &str = "Lnet/neoforged/fml/common/Mod;";
-const SUBSCRIBE_EVENT: &str = "Lnet/neoforged/bus/api/SubscribeEvent;";
-/// What NeoForge hands a `@Mod` constructor, in the order `NEOFORGE_RUNNER_DESCRIPTOR` takes
-/// them: the mod's bus, its container and the side.
-const NEOFORGE_ARGUMENTS: [&str; 3] = [
+/// The `@Mod` annotations of NeoForge's and Forge's FML, and their `@SubscribeEvent`s.
+const FML_MODS: [&str; 2] = ["Lnet/neoforged/fml/common/Mod;", "Lnet/minecraftforge/fml/common/Mod;"];
+const SUBSCRIBE_EVENTS: [&str; 2] = [
+    "Lnet/neoforged/bus/api/SubscribeEvent;",
+    "Lnet/minecraftforge/eventbus/api/listener/SubscribeEvent;",
+];
+/// What FML hands a `@Mod` constructor, in the order `NEOFORGE_RUNNER_DESCRIPTOR` takes them:
+/// NeoForge's mod bus, container and side, and Forge's loading context.
+const NEOFORGE_ARGUMENTS: [&str; 4] = [
     "Lnet/neoforged/bus/api/IEventBus;",
     "Lnet/neoforged/fml/ModContainer;",
     "Lnet/neoforged/api/distmarker/Dist;",
+    "Lnet/minecraftforge/fml/javafmlmod/FMLJavaModLoadingContext;",
 ];
 /// The `ENTRY_RUNNER` of a `@Mod` class: it builds the mod object with what its constructor
 /// asks for, as FML does.
-pub const NEOFORGE_RUNNER_DESCRIPTOR: &str = "(Lnet/neoforged/bus/api/IEventBus;Lnet/neoforged/fml/ModContainer;Lnet/neoforged/api/distmarker/Dist;)V";
+pub const NEOFORGE_RUNNER_DESCRIPTOR: &str = "(Lnet/neoforged/bus/api/IEventBus;Lnet/neoforged/fml/ModContainer;Lnet/neoforged/api/distmarker/Dist;Lnet/minecraftforge/fml/javafmlmod/FMLJavaModLoadingContext;)V";
 /// `EventPriority`'s constants, first to last.
 pub const EVENT_PRIORITIES: [&str; 5] = ["HIGHEST", "HIGH", "NORMAL", "LOW", "LOWEST"];
 
@@ -1346,13 +1379,14 @@ pub struct Subscriber {
     pub receive_canceled: bool,
 }
 
-/// The `@Mod` classes the server runs: not those of `dist = CLIENT` only.
-pub(super) fn neoforge_mods(parsed: &[ClassFile<'_>]) -> Vec<NeoForgeMod> {
+/// The `@Mod` classes of `fml`'s loader the server runs: not those of `dist = CLIENT` only.
+pub(super) fn neoforge_mods(parsed: &[ClassFile<'_>], fml: Fml) -> Vec<NeoForgeMod> {
+    let wanted = FML_MODS[usize::from(fml == Fml::Forge)];
     parsed
         .iter()
         .filter_map(|class| {
             let annotation = annotations(&class.attributes)
-                .find(|annotation| annotation.type_descriptor.to_string() == NEOFORGE_MOD)?;
+                .find(|annotation| annotation.type_descriptor.to_string() == wanted)?;
             let server = match element(annotation, "dist") {
                 Some(AnnotationElementValue::ArrayValue(sides)) => sides.iter().any(|side| {
                     matches!(side, AnnotationElementValue::EnumConstant { const_name, .. }
@@ -1375,15 +1409,24 @@ pub(super) fn subscribers(parsed: &[ClassFile<'_>]) -> Vec<Subscriber> {
     for class in parsed {
         for method in &class.methods {
             let Some(annotation) = annotations(&method.attributes)
-                .find(|annotation| annotation.type_descriptor.to_string() == SUBSCRIBE_EVENT)
+                .find(|annotation| SUBSCRIBE_EVENTS.contains(&annotation.type_descriptor.to_string().as_str()))
             else {
                 continue;
             };
+            // NeoForge's `EventPriority` constant, or Forge's `Priority` byte (127 HIGHEST,
+            // 64 HIGH, 0 NORMAL, -64 LOW, -127 LOWEST and -128 MONITOR, the last).
             let priority = match element(annotation, "priority") {
                 Some(AnnotationElementValue::EnumConstant { const_name, .. }) => EVENT_PRIORITIES
                     .iter()
                     .position(|name| *name == const_name)
                     .unwrap_or(2),
+                Some(AnnotationElementValue::ByteConstant(byte)) => match *byte {
+                    96.. => 0,
+                    32..=95 => 1,
+                    -31..=31 => 2,
+                    -95..=-32 => 3,
+                    _ => 4,
+                },
                 _ => 2,
             };
             let receive_canceled = matches!(
@@ -1435,7 +1478,7 @@ pub(super) fn neoforge_runners(
         });
         let Some((indices, constructor)) = parameters else {
             return Err(format!(
-                "{name}: @Mod sin constructor de IEventBus, ModContainer y Dist"
+                "{name}: @Mod sin constructor de IEventBus, ModContainer, Dist o FMLJavaModLoadingContext"
             ));
         };
         let Some(descriptor) = method_descriptor(NEOFORGE_RUNNER_DESCRIPTOR) else {
@@ -1452,7 +1495,7 @@ pub(super) fn neoforge_runners(
                 | MethodAccessFlags::SYNTHETIC,
             name: Cow::Borrowed(ENTRY_RUNNER),
             descriptor,
-            attributes: vec![code_attribute(ops, 3)],
+            attributes: vec![code_attribute(ops, NEOFORGE_ARGUMENTS.len() as u16)],
         });
     }
     Ok(())
@@ -5288,7 +5331,7 @@ mod tests {
         .into_iter()
         .map(|(name, text)| (name.to_owned(), text.to_owned()))
         .collect();
-        assert_eq!(configured(&resources, false), ["a/fabric/F"]);
-        assert_eq!(configured(&resources, true), ["a/neo/N"]);
+        assert_eq!(configured(&resources, None), ["a/fabric/F"]);
+        assert_eq!(configured(&resources, Some(Fml::NeoForge)), ["a/neo/N"]);
     }
 }

@@ -224,8 +224,10 @@ pub(super) struct ContentPlan {
     pub world_portal: Option<PathBuf>,
     /// DimensionFixer JAR whose aliases the host applies natively.
     pub dimension_fixer: Option<PathBuf>,
-    /// NeoForge mods the host runs compiled, in load order.
+    /// NeoForge mods the host runs compiled, in load order; Forge's when `forge` (the instance
+    /// declares Forge).
     pub neoforge_code: Vec<PathBuf>,
+    pub forge: bool,
 }
 
 struct InstalledMods {
@@ -647,6 +649,7 @@ impl ContentProfile {
             world_portal: runtimes.get("worldportal").cloned(),
             dimension_fixer: runtimes.get("dimensionfixer").cloned(),
             neoforge_code,
+            forge: declared == Loader::Forge,
         })
     }
 
@@ -686,9 +689,9 @@ impl ContentProfile {
                 ])
                 .find(|artifact| artifact.hash == hash);
             let Some(artifact) = artifact else {
-                // A NeoForge mod runs compiled, from its `@Mod` classes and event bus.
-                if declared == Loader::NeoForge
-                    && jar_loaders(&instance.join(&path))?.contains(&Loader::NeoForge)
+                // A NeoForge or Forge mod runs compiled, from its `@Mod` classes and event bus.
+                if matches!(declared, Loader::NeoForge | Loader::Forge)
+                    && jar_loaders(&instance.join(&path))?.contains(&declared)
                 {
                     neoforge.push(path);
                     continue;

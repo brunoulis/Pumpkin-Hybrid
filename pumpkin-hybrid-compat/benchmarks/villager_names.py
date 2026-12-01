@@ -1,6 +1,6 @@
 """Villager Names (Serilum, NeoForge) with the pinned Collective: a NeoForge 26.3.0.113 server vs Pumpkin.
 
-villager_names.py neoforge|pumpkin|compare <trial> <.local>; env MODS (Collective and Villager
+villager_names.py neoforge|forge|pumpkin|compare <trial> <.local>; env MODS (Collective and Villager
 Names), NEOFORGE (an installed NeoForge server), HOST_BIN, COMPAT_BIN. The console summons a
 villager, a wandering trader and a pig, and a villager with a name of its own; then runs
 `/villagernames`. Names are random: the result keeps whether each mob got one from Collective's
@@ -12,38 +12,46 @@ from idle import ANSI, send, wait_for
 from tin_networks import launch, response, free_port
 
 mode, root, runtime = sys.argv[1], *map(Path, sys.argv[2:])
+# `compare` reads the reference and Pumpkin's runs: env REF (neoforge or forge) and SIDE
+# (pumpkin, or pumpkin-forge for a Forge instance).
 if mode == "compare":
-    n = json.loads((root / "neoforge" / "result.json").read_text())
-    p = json.loads((root / "pumpkin" / "result.json").read_text())
+    n = json.loads((root / os.environ.get("REF", "neoforge") / "result.json").read_text())
+    p = json.loads((root / os.environ.get("SIDE", "pumpkin") / "result.json").read_text())
     print(f"{sum(n[k] == p.get(k) for k in n)}/{len(n)} iguales")
     for key in n:
         if n[key] != p.get(key):
             print("DIFF", key, "|", n[key], "|", p.get(key))
     sys.exit()
 mods = sorted(Path(os.environ["MODS"]).glob("*.jar"))
-folder = root / mode
+# Pumpkin's instance declares env PUMPKIN_LOADER (neoforge, or forge in `pumpkin-forge`).
+loader = os.environ.get("PUMPKIN_LOADER", "neoforge")
+folder = root / (mode if mode != "pumpkin" or loader == "neoforge" else f"pumpkin-{loader}")
 port = free_port()
 (folder / "mods").mkdir(parents=True)
 for jar in mods:
     shutil.copy2(jar, folder / "mods")
-if mode == "neoforge":
-    server_dir = Path(os.environ["NEOFORGE"])
+if mode in ("neoforge", "forge"):
+    server_dir = Path(os.environ["NEOFORGE" if mode == "neoforge" else "FORGE"])
     (folder / "libraries").symlink_to(server_dir / "libraries")
+    # Forge's arguments start its shim JAR from the server's folder.
+    for jar in server_dir.glob("*-shim.jar"):
+        (folder / jar.name).symlink_to(jar)
     (folder / "eula.txt").write_text("eula=true\n")
     (folder / "server.properties").write_text(
         f"server-port={port}\nonline-mode=false\ndifficulty=peaceful\nspawn-protection=0\n"
         "level-seed=20261119\nmax-tick-time=-1\npause-when-empty-seconds=-1\nwhite-list=false\nenforce-whitelist=false\n")
-    args = next(server_dir.glob("libraries/net/neoforged/neoforge/*/unix_args.txt"))
+    args = next(server_dir.glob("libraries/net/neoforged/neoforge/*/unix_args.txt" if mode == "neoforge"
+                                else "libraries/net/minecraftforge/forge/*/unix_args.txt"))
     command = [str(runtime / "java25/bin/java"), "-Xmx2G", f"@{args.relative_to(server_dir)}", "nogui"]
 else:
     (folder / "plugins").mkdir()
-    (folder / "pumpkin.toml").write_text('seed = "20261119"\n\n[mods]\nloader = "neoforge"\n')
+    (folder / "pumpkin.toml").write_text(f'seed = "20261119"\n\n[mods]\nloader = "{loader}"\n')
     command = [os.environ["COMPAT_BIN"], "run-content-aot", folder, os.environ["HOST_BIN"], str(port)]
 
 result = {}
 log = folder / "cold.log"
 with launch(command, folder, log) as server:
-    if mode == "neoforge":
+    if mode in ("neoforge", "forge"):
         wait_for(server, log, lambda r: "Done (" in r and "For help, type" in r, 300)
     else:
         wait_for(server, log, lambda r: "FABRIC_EXPERIMENT_READY" in r, 300)

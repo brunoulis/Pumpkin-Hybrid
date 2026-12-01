@@ -590,9 +590,13 @@ async fn run() -> Result<()> {
     while args.next_if(|arg| arg == "--fabric-code").is_some() {
         code_jars.push(PathBuf::from(args.next().ok_or(usage)?));
     }
-    // NeoForge mods, in load order, run from their `@Mod` classes and event buses.
+    // NeoForge or Forge mods, in load order, run from their `@Mod` classes and event buses.
     let mut neoforge_jars = Vec::new();
-    while args.next_if(|arg| arg == "--neoforge-code").is_some() {
+    let mut fml = pumpkin_hybrid_compat::aot::Fml::NeoForge;
+    while let Some(flag) = args.next_if(|arg| arg == "--neoforge-code" || arg == "--forge-code") {
+        if flag == "--forge-code" {
+            fml = pumpkin_hybrid_compat::aot::Fml::Forge;
+        }
         neoforge_jars.push(PathBuf::from(args.next().ok_or(usage)?));
     }
     let reload = args.next_if(|arg| arg == "--reload").is_some();
@@ -918,9 +922,9 @@ async fn run() -> Result<()> {
     server_mixins::install_collective()?;
     midnight::install_from_mods()?;
     if neoforge_jars.is_empty() {
-        server_mixins::install(&code_jars, false)?;
+        server_mixins::install(&code_jars, None)?;
     } else {
-        server_mixins::install(&neoforge_jars, true)?;
+        server_mixins::install(&neoforge_jars, Some(fml))?;
     }
     // The range a mod's `DimensionType` handlers give a vanilla dimension type, over what a
     // data JAR gave it, as a mixin's value wins over the codec's.
