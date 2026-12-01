@@ -572,6 +572,7 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
 /// `EnumSet.allOf(E.class)` of an enum `E` of the JAR becomes the module's list of `E.values()`
 /// (`Lists.ofArray`), in ordinal order as the set iterates; `EnumSet`'s calls on it are
 /// `Collection`'s (`collection_calls`).
+/// Fields of type `EnumSet` become `Collection`s, which hold such lists.
 /// shortcut: adding a constant twice keeps both; upgrade when a mod adds to such a set.
 pub(super) fn enum_sets(parsed: &mut [ClassFile<'_>]) {
     let enums: BTreeSet<String> = parsed
@@ -579,11 +580,42 @@ pub(super) fn enum_sets(parsed: &mut [ClassFile<'_>]) {
         .filter(|class| class.super_class.as_deref() == Some("java/lang/Enum"))
         .map(|class| class.this_class.to_string())
         .collect();
+    const ENUM_SET: &str = "Ljava/util/EnumSet;";
+    const COLLECTION: &str = "Ljava/util/Collection;";
     for class in parsed.iter_mut() {
+        for field in &mut class.fields {
+            if field.descriptor.to_string() == ENUM_SET
+                && let Ok(collection) = ClassName::try_from(Cow::Borrowed("java/util/Collection"))
+            {
+                field.descriptor = cafebabe::descriptors::FieldDescriptor {
+                    dimensions: 0,
+                    field_type: FieldType::Object(collection),
+                };
+            }
+        }
         for method in &mut class.methods {
             let Some(bytecode) = code_of(method).and_then(|code| code.bytecode.as_mut()) else {
                 continue;
             };
+            for (_, opcode) in &mut bytecode.opcodes {
+                let retyped = match &*opcode {
+                    Opcode::Getstatic(field)
+                    | Opcode::Putstatic(field)
+                    | Opcode::Getfield(field)
+                    | Opcode::Putfield(field)
+                        if field.name_and_type.descriptor == ENUM_SET =>
+                    {
+                        member_ref(&field.class_name, &field.name_and_type.name, COLLECTION)
+                    }
+                    _ => continue,
+                };
+                *opcode = match &*opcode {
+                    Opcode::Getstatic(_) => Opcode::Getstatic(retyped),
+                    Opcode::Putstatic(_) => Opcode::Putstatic(retyped),
+                    Opcode::Getfield(_) => Opcode::Getfield(retyped),
+                    _ => Opcode::Putfield(retyped),
+                };
+            }
             for index in 1..bytecode.opcodes.len() {
                 let all_of = matches!(&bytecode.opcodes[index].1, Opcode::Invokestatic(call)
                     if call.class_name == "java/util/EnumSet"
@@ -1965,8 +1997,9 @@ pub(super) fn enum_maps(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
-/// `stream()` of a server's `HolderSet` and `registryKeySet()` of a registry in a mod's classes
-/// become the library's `Holders.stream` and `keySet`. Whether any class calls one.
+/// `stream()` of a server's `HolderSet`, `registryKeySet()` of a registry and `entityTags()` of
+/// an entity in a mod's classes become the library's `Holders.stream`, `keySet` and
+/// `entityTags`. Whether any class calls one.
 pub(super) fn holder_streams(parsed: &mut [ClassFile<'_>]) -> bool {
     let mut used = false;
     for class in parsed
@@ -1979,6 +2012,20 @@ pub(super) fn holder_streams(parsed: &mut [ClassFile<'_>]) -> bool {
             };
             for bytecode in code.bytecode.iter_mut() {
                 for (_, opcode) in &mut bytecode.opcodes {
+                    // `Entity.entityTags()`: the module's set of the entity's tags.
+                    if matches!(&*opcode, Opcode::Invokevirtual(call)
+                        if call.class_name.starts_with("net/minecraft/")
+                            && call.name_and_type.name == "entityTags"
+                            && call.name_and_type.descriptor == "()Ljava/util/Set;")
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            "pumpkin/library/Holders",
+                            "entityTags",
+                            "(Ljava/lang/Object;)Ljava/util/Set;",
+                        ));
+                        used = true;
+                        continue;
+                    }
                     // `Registry.registryKeySet()`: the module's set of the keys the server lists.
                     if matches!(&*opcode, Opcode::Invokeinterface(call, _) | Opcode::Invokevirtual(call)
                         if call.class_name.starts_with("net/minecraft/core/")
@@ -2620,6 +2667,15 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                     "(Ljava/util/Collection;Ljava/util/function/Predicate;)Z".to_owned(),
                 )
             }
+            (true, _, "removeAll", "(Ljava/util/Collection;)Z")
+                if COLLECTIONS.contains(&owner) || collected.contains(owner) =>
+            {
+                (
+                    LISTS,
+                    "removeAll",
+                    "(Ljava/util/Collection;Ljava/util/Collection;)Z".to_owned(),
+                )
+            }
             (true, _, "removeIf", "(Ljava/util/function/Predicate;)Z") if lists(owner) => (
                 LISTS,
                 "removeIf",
@@ -2835,14 +2891,20 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 let descriptor = descriptor.replace("Ljava/util/stream/Stream;", &format!("L{STREAM};"));
                 return Some(Opcode::Invokestatic(member_ref(STREAM, &call.name_and_type.name, &descriptor)));
             }
-            (true, "java/util/stream/Stream" | "java/util/stream/IntStream", name, descriptor) => {
+            (
+                true,
+                "java/util/stream/Stream" | "java/util/stream/IntStream" | "java/util/stream/LongStream",
+                name,
+                descriptor,
+            ) => {
                 let descriptor = descriptor
                     .replace("Ljava/util/stream/Stream;", &format!("L{STREAM};"))
-                    .replace("Ljava/util/stream/IntStream;", &format!("L{INT_STREAM};"));
-                let class = if owner == "java/util/stream/Stream" {
-                    STREAM
-                } else {
-                    INT_STREAM
+                    .replace("Ljava/util/stream/IntStream;", &format!("L{INT_STREAM};"))
+                    .replace("Ljava/util/stream/LongStream;", "Lpumpkin/library/LongListStream;");
+                let class = match owner {
+                    "java/util/stream/Stream" => STREAM,
+                    "java/util/stream/IntStream" => INT_STREAM,
+                    _ => "pumpkin/library/LongListStream",
                 };
                 return Some(Opcode::Invokevirtual(member_ref(class, name, &descriptor)));
             }
@@ -2870,6 +2932,17 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                             if name == GUAVA_SUPPLIER =>
                         {
                             *name = Cow::Borrowed("java/util/function/Supplier");
+                        }
+                        // A stream the module holds is the library's.
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+                            if name == "java/util/stream/Stream" =>
+                        {
+                            *name = Cow::Borrowed(STREAM);
+                        }
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name))
+                            if name == "java/util/stream/IntStream" =>
+                        {
+                            *name = Cow::Borrowed(INT_STREAM);
                         }
                         Opcode::Invokedynamic(call)
                             if call

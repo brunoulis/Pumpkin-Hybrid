@@ -238,6 +238,20 @@ public final class Lists {
         return list;
     }
 
+    /** `Collection.removeAll(c)`: every element `c` contains goes, through the iterator. */
+    public static boolean removeAll(Collection<?> target, Collection<?> c) {
+        java.util.Objects.requireNonNull(c);
+        boolean modified = false;
+        java.util.Iterator<?> it = target.iterator();
+        while (it.hasNext()) {
+            if (c.contains(it.next())) {
+                it.remove();
+                modified = true;
+            }
+        }
+        return modified;
+    }
+
     /** `Comparator.reversed`: the comparator's order backwards. */
     public static Comparator<Object> reversed(Comparator<Object> comparator) {
         return (a, b) -> comparator.compare(b, a);

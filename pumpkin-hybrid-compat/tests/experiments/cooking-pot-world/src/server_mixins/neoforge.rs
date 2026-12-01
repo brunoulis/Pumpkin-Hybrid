@@ -71,6 +71,8 @@ pub(super) enum Event {
     /// block or `getNotifiedSides()`, as a mask by `BlockDirection` index, of a notification.
     Block {
         class: &'static str,
+        /// A mod's own subclass of `class`, as FallingTree's `BreakBlockEvent`.
+        subclass: Option<Arc<str>>,
         world: Arc<World>,
         pos: BlockPos,
         state: u16,
@@ -106,6 +108,13 @@ impl Event {
         }
     }
 
+    /// Whether a listener for `listened` gets the event: one for its class, or for the class
+    /// a mod's subclass extends.
+    fn reaches(&self, listened: &str) -> bool {
+        listened == self.class()
+            || matches!(self, Self::Block { subclass: Some(own), .. } if **own == *listened)
+    }
+
     fn cancellable(&self) -> bool {
         self.supertypes().contains(&"ICancellableEvent")
     }
@@ -123,6 +132,13 @@ impl Event {
 pub(super) struct Posted {
     event: Event,
     canceled: Rc<Cell<bool>>,
+}
+
+impl Posted {
+    /// Whether the event is of the mod's class `class`: its own subclass.
+    pub(super) fn is_a(&self, class: &str) -> bool {
+        matches!(&self.event, Event::Block { subclass: Some(own), .. } if **own == *class)
+    }
 }
 
 /// What a listener runs: a lambda of the module, or a `@SubscribeEvent` method, on the object
@@ -253,25 +269,10 @@ pub(super) fn post(bus: Option<usize>, event: &Event, permanent: bool) -> bool {
     let Some(module) = MODULE.get() else {
         return false;
     };
-    // Collected first: a listener may register another, which takes the lock.
-    let mut listeners: Vec<(usize, bool, Target)> = LISTENERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter(|listener| listener.bus == bus && listener.event == event.class())
-        .map(|listener| {
-            (
-                listener.priority,
-                listener.receive_canceled,
-                listener.target,
-            )
-        })
-        .collect();
+    let listeners = listeners_of(bus, event);
     if listeners.is_empty() {
         return false;
     }
-    // Stable: registration order stays within a priority.
-    listeners.sort_by_key(|(priority, ..)| *priority);
     let subscribers = SUBSCRIBERS.get().map_or(&[][..], Vec::as_slice);
     let posted = Posted {
         event: event.clone(),
@@ -300,7 +301,18 @@ pub(super) fn post(bus: Option<usize>, event: &Event, permanent: bool) -> bool {
             reclaimable(module, run)
         };
         if !matches!(ran, Ok(Some(Ok((0, _))))) {
-            warn(&format!("NeoForge {}: un oyente falló", event.class()));
+            // The status (3: arena full, 10: thrown) and what was thrown, when known.
+            let detail = match ran {
+                Ok(Some(Ok((status, thrown)))) => format!(
+                    " con el estado {status} ({})",
+                    module.class_of(thrown).map_or("?", |(class, _)| class)
+                ),
+                _ => String::new(),
+            };
+            warn(&format!(
+                "NeoForge {}: un oyente falló{detail}",
+                event.class()
+            ));
         }
     }
     posted.canceled.get()
@@ -311,8 +323,14 @@ pub(super) fn post(bus: Option<usize>, event: &Event, permanent: bool) -> bool {
 // shortcut: Pumpkin ticks its levels between the two plugin events, so every level's `Pre` comes
 // before the first level ticks; upgrade if a mod depends on another level's tick in between.
 pub(super) fn server_tick(server: &Arc<Server>, start: bool) {
-    // The server ticks before it has started; NeoForge's ticks come once it has.
-    if !STARTED.load(Ordering::Relaxed) {
+    // The server ticks before it has started; NeoForge's ticks come once it has, each `Post`
+    // after its `Pre` (the server may start halfway through a tick).
+    if start {
+        if !STARTED.load(Ordering::Relaxed) {
+            return;
+        }
+        TICKING.store(true, Ordering::Relaxed);
+    } else if !TICKING.load(Ordering::Relaxed) {
         return;
     }
     let levels = |class| {
@@ -338,6 +356,8 @@ pub(super) fn server_tick(server: &Arc<Server>, start: bool) {
 
 /// Whether the server has started: set as `ServerStartedEvent` is posted.
 pub(super) static STARTED: AtomicBool = AtomicBool::new(false);
+/// Whether a tick's `Pre` was posted, so its `Post` may be.
+static TICKING: AtomicBool = AtomicBool::new(false);
 
 /// `LevelEvent.Load` or `Unload` of each of the server's levels.
 pub(super) fn levels(server: &Arc<Server>, class: &'static str) {
@@ -373,6 +393,7 @@ pub(super) fn block_broken(player: &Arc<Player>, pos: BlockPos) -> bool {
     let state = world.get_block_state_id(&pos).as_u16();
     let event = Event::Block {
         class: BREAK_BLOCK,
+        subclass: None,
         world,
         pos,
         state,
@@ -398,6 +419,7 @@ pub(super) fn neighbors_notified(
         .fold(0u8, |mask, side| mask | 1 << *side as u8);
     let event = Event::Block {
         class: NEIGHBOR_NOTIFY,
+        subclass: None,
         world: world.clone(),
         pos,
         state: world.get_block_state_id(&pos).as_u16(),
@@ -405,6 +427,51 @@ pub(super) fn neighbors_notified(
         sides,
     };
     post(None, &event, false);
+}
+
+/// The listeners `event` reaches on `bus`, by priority and then in registration order.
+fn listeners_of(bus: Option<usize>, event: &Event) -> Vec<(usize, bool, Target)> {
+    // Collected first: a listener may register another, which takes the lock.
+    let mut listeners: Vec<(usize, bool, Target)> = LISTENERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|listener| listener.bus == bus && event.reaches(&listener.event))
+        .map(|listener| {
+            (
+                listener.priority,
+                listener.receive_canceled,
+                listener.target,
+            )
+        })
+        .collect();
+    // Stable: registration order stays within a priority.
+    listeners.sort_by_key(|(priority, ..)| *priority);
+    listeners
+}
+
+/// `IEventBus.post(event)` from a mod's code, inside its call: the same object to each
+/// listener, in this call and arena.
+fn post_from_mod(module: &GeneralModule, bus: Option<usize>, word: i64, posted: &Posted) {
+    let subscribers = SUBSCRIBERS.get().map_or(&[][..], Vec::as_slice);
+    for (_, receive_canceled, target) in listeners_of(bus, &posted.event) {
+        if posted.canceled.get() && !receive_canceled {
+            continue;
+        }
+        let ran = match target {
+            Target::Lambda(lambda) => module.run_lambda(lambda, &[word]),
+            Target::Method { subscriber, this } => subscribers.get(subscriber).map(|method| {
+                let words: Vec<i64> = this.into_iter().chain([word]).collect();
+                module.call(&method.class, &method.name, &method.descriptor, &words)
+            }),
+        };
+        if !matches!(ran, Some(Ok((0, _)))) {
+            warn(&format!(
+                "NeoForge {}: un oyente falló",
+                posted.event.class()
+            ));
+        }
+    }
 }
 
 fn listen(
@@ -536,6 +603,49 @@ pub(super) fn serve(
             );
             Some(0)
         }
+        ("IEventBus", "post") => {
+            let Some(Object::NeoBus(bus)) = this else {
+                return None;
+            };
+            let word = *arguments.first()?;
+            let Object::NeoEvent(posted) = argument(word)? else {
+                return None;
+            };
+            post_from_mod(module, bus, word, &posted);
+            Some(word)
+        }
+        // A mod's subclass of `BreakBlockEvent`, made with its constructor's arguments.
+        (_, "<init>")
+            if descriptor.starts_with(
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/entity/player/Player;)L",
+            ) =>
+        {
+            let own = descriptor.split(")L").nth(1)?.strip_suffix(';')?;
+            let (Object::World(world), Object::Pos(x, y, z), Object::State(state)) = (
+                argument(arguments[0])?,
+                argument(arguments[1])?,
+                argument(arguments[2])?,
+            ) else {
+                return None;
+            };
+            let player = match argument(arguments[3]) {
+                Some(Object::Player(player)) => Some(player),
+                _ => None,
+            };
+            let event = Event::Block {
+                class: BREAK_BLOCK,
+                subclass: Some(Arc::from(own)),
+                world,
+                pos: BlockPos::new(x, y, z),
+                state,
+                player,
+                sides: 0,
+            };
+            Some(add(Object::NeoEvent(Posted {
+                event,
+                canceled: Rc::new(Cell::new(false)),
+            })))
+        }
         ("IEventBus", "register") => {
             let Some(Object::NeoBus(bus)) = this else {
                 return None;
@@ -589,6 +699,7 @@ pub(super) fn serve(
         (_, "getNotifiedSides") => match posted(this)?.event {
             Event::Block {
                 class: NEIGHBOR_NOTIFY,
+        subclass: None,
                 sides,
                 ..
             } => {
@@ -631,8 +742,10 @@ pub(super) fn serve(
             Object::NeoEvent(posted) => {
                 let event = &posted.event;
                 let simple = event.class().rsplit('/').next();
+                let own = matches!(event, Event::Block { subclass: Some(own), .. }
+                    if own.rsplit('/').next() == Some(class));
                 Some(i64::from(
-                    simple == Some(class)
+                    own || simple == Some(class)
                         || class == "Event"
                         || event.supertypes().contains(&class),
                 ))

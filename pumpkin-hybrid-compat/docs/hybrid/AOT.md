@@ -1479,7 +1479,31 @@ FallingTree 25 (LGPL), un JAR para Fabric, Forge y NeoForge, arranca en Pumpkin 
   - `Player.isCreative`, `isSpectator` e `isCrouching`.
 - **Minería.** El parche `vanilla-stop-destroy-after-abort` corrige una diferencia con vanilla. Un cliente que manda ABORT y luego STOP sobre el mismo bloque, porque su objeto en la mano cambió mientras minaba, rompía el bloque en vanilla. En Pumpkin no lo rompía, porque el STOP exigía que el jugador siguiera minando.
 
-`benchmarks/fallingtree.py` construye un roble de seis troncos bajo hojas persistentes y da a un jugador en supervivencia un hacha de diamante, que mina el tronco de abajo. En NeoForge real se rompen los seis troncos, el jugador recoge seis y el hacha queda con 6 de daño. En Pumpkin coinciden la configuración, las hojas y la minería, pero solo se rompe el primer tronco: la tala completa está en curso.
+Para talar el árbol hizo falta además:
+
+- **Eventos propios.** FallingTree publica su propio `FallingTreeBlockBreakEvent`, una subclase de `BreakBlockEvent`, con `NeoForge.EVENT_BUS.post`, para que otros mods puedan proteger cada tronco. El host construye esa subclase como un `BreakBlockEvent` que recuerda su clase propia. `IEventBus.post`, dentro de la llamada del mod, da el mismo objeto a los oyentes de su clase y a los de `BreakBlockEvent`, por prioridad. `instanceof` y `checkcast` a la subclase la reconocen.
+- **Biblioteca.**
+  - `PriorityQueue`: el montículo de la JDK. Coincide con `java.util.PriorityQueue` en orden de extracción y de iteración en 2000 rondas aleatorias.
+  - `AtomicInteger`, también para los mods, con `updateAndGet` y `accumulateAndGet`.
+  - Streams: `Stream.limit`, `max` y `mapToLong(...).sum()`; un `checkcast` a `Stream` es a `ListStream`.
+  - `Collection.removeAll`.
+  - `Entity.entityTags()`, un conjunto vacío del módulo: Pumpkin no guarda etiquetas de entidad.
+  - Los campos de tipo `EnumSet`, como `Collection`.
+- **Host.**
+  - `ItemTags.*` e `ItemStack.is(TagKey)`.
+  - El desgaste de herramientas: `isDamageableItem`, `getMaxDamage`, `getDamageValue`, `hurtAndBreak` e `isCorrectToolForDrops`.
+  - `Item.getDestroySpeed`.
+  - `Player.getMainHandItem`, `causeFoodExhaustion` y `awardStat` (sin efecto).
+  - `EquipmentSlot.*`.
+  - `Registry.get(id)` de bloques.
+  - `BlockPos.betweenClosedStream`.
+
+`benchmarks/fallingtree.py` construye un roble de seis troncos bajo hojas persistentes y da a un jugador en supervivencia un hacha de diamante, que mina el tronco de abajo. Pumpkin coincide con NeoForge real en las seis comprobaciones (6/6): los seis troncos rotos, las hojas, los seis troncos recogidos, el hacha con 6 de daño, la minería y la configuración.
+
+Quedan dos diferencias que el resultado no muestra:
+
+- **Compatibilidad con Tetra.** `TetraCompat` usa reflexión, `getClass` y `getMethod`, dentro de un `try/catch`. En Pumpkin la reflexión sobre clases del servidor es un rechazo, no una excepción de Java, y corta el oyente después del desgaste del hacha.
+- **Tick de hojas.** El tick que FallingTree aplica a las hojas cambia su distancia en Pumpkin, y en NeoForge no. La notificación a vecinos que eso provoca añade a la colección que FallingTree está recorriendo, lo que lanza `ConcurrentModificationException`, igual que haría Java.
 
 Las notificaciones a vecinos pesan. En el mismo escenario, NeoForge real lanza unas 79 000 (69 000 de hojas que recalculan su distancia al cargar el chunk) y Pumpkin unas 128 000. Cada una llama al oyente de FallingTree, que en Pumpkin cuesta unos 0,2 ms y compite por el bloqueo del módulo con los hilos de simulación. El servidor llega a ir decenas de segundos por detrás.
 

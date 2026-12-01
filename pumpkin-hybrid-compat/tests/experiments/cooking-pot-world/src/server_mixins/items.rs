@@ -100,6 +100,8 @@ pub(super) fn hosted_instance(class: &str, object: &Object) -> Option<i64> {
         }
         // A code mod's entrypoint is the loader's object of a hosted class.
         Object::Entrypoint => None,
+        // A NeoForge event a mod made of its own subclass (`super::neoforge`).
+        Object::NeoEvent(posted) => Some(i64::from(posted.is_a(class))),
         _ => Some(0),
     }
 }
@@ -414,11 +416,17 @@ pub(super) fn serve(
             Some(1)
         }
         // A block tag of the server's or a datapack's: `Registry.get(tagKey)`, which a bridge
-        // wraps in an `Optional`, empty for a tag nobody defines.
+        // wraps in an `Optional`, empty for a tag nobody defines; and a block by its id.
         ("Registry" | "DefaultedRegistry", "get")
             if matches!(this, Some(Object::BuiltInRegistry("minecraft:block"))) =>
         {
             match first()? {
+                // `get(id)`: the block's holder, which the bridge wraps in an `Optional`, empty
+                // for an id the registry lacks.
+                Object::Identifier(id) => {
+                    let found = <&'static pumpkin_data::Block as pumpkin_util::resource_location::FromResourceLocation>::from_resource_location(&id.into());
+                    Some(found.map_or(0, |found| add(Object::BlockHolder(found))))
+                }
                 Object::Tag("minecraft:block", tag) => {
                     let key = pumpkin_data::tag::RegistryKey::Block;
                     let ids = pumpkin_data::dynamic_tag::with_ids(key, &tag, <[u16]>::to_vec)
@@ -662,6 +670,9 @@ pub(super) fn serve(
             }
             _ => None,
         },
+        ("Player" | "ServerPlayer", "getMainHandItem") => {
+            Some(add(Object::HandStack(player(this)?, Hand::Right)))
+        }
         ("Player" | "ServerPlayer" | "Entity", "isCrouching") => {
             Some(player(this)?.get_entity().is_sneaking().into())
         }
@@ -781,6 +792,51 @@ pub(super) fn serve(
         ("ItemStack", "getItem") => with_stack(&this?, |stack| item_object(stack.item)),
         ("ItemStack", "copy") => with_stack(&this?, |stack| add(Object::Stack(Rc::new(RefCell::new(stack.clone()))))),
         ("ItemStack", "isEmpty") => with_stack(&this?, |stack| i64::from(stack.is_empty())),
+        // A tool's wear, as vanilla's `ItemStack` reads and changes it.
+        ("ItemStack", "isDamageableItem") => with_stack(&this?, |stack| i64::from(stack.is_damageable())),
+        ("ItemStack", "getMaxDamage") => {
+            with_stack(&this?, |stack| i64::from(stack.get_max_damage().unwrap_or(0)))
+        }
+        ("ItemStack", "getDamageValue") => with_stack(&this?, |stack| i64::from(stack.get_damage())),
+        ("ItemStack", "isCorrectToolForDrops") => match first()? {
+            Object::State(id) => {
+                let block = pumpkin_data::Block::from_state_id(pumpkin_data::BlockStateId::new(id)?);
+                with_stack(&this?, |stack| i64::from(stack.is_correct_for_drops(block)))
+            }
+            _ => None,
+        },
+        // `hurtAndBreak(amount, entity, slot)`: the stack loses `amount` durability.
+        // shortcut: Unbreaking and the broken item's sound are left out; add them when a mod
+        // wears enchanted tools.
+        ("ItemStack", "hurtAndBreak") if descriptor.starts_with("(I") => {
+            let amount = arguments[0] as i32;
+            change_stack(&this?, |stack| {
+                let _ = stack.damage_item(amount);
+            })
+            .map(|()| 0)
+        }
+        ("Item", "getDestroySpeed") => match (first()?, argument(arguments[1])?) {
+            (stack, Object::State(id)) => {
+                let block = pumpkin_data::Block::from_state_id(pumpkin_data::BlockStateId::new(id)?);
+                with_stack(&stack, |stack| i64::from(stack.get_speed(block).to_bits()))
+            }
+            _ => None,
+        },
+        // The slot `hurtAndBreak` names, which wears the stack it is called on.
+        ("EquipmentSlot", field) if field.starts_with("static.") => Some(add(Object::Inert)),
+        // shortcut: no enchantment is in a mod's tag (only datapacks would put one there).
+        ("EnchantmentHelper", "hasTag") => Some(0),
+        // Statistics Pumpkin does not keep for a mod: awarding one does nothing.
+        ("Stats", field) if field.starts_with("static.") => Some(add(Object::Inert)),
+        ("StatType", "get") => Some(add(Object::Inert)),
+        ("Player" | "ServerPlayer", "awardStat") => {
+            player(this)?;
+            Some(0)
+        }
+        ("Player" | "ServerPlayer", "causeFoodExhaustion") => {
+            player(this)?.add_exhaustion(f32::from_bits(arguments[0] as u32));
+            Some(0)
+        }
         ("ItemStack", "getCount") => with_stack(&this?, |stack| i64::from(stack.item_count)),
         // Vanilla clamps the damage to the item's maximum, 0 for an item without durability.
         ("ItemStack", "getDamageValue") => with_stack(&this?, |stack| {
@@ -812,6 +868,20 @@ pub(super) fn serve(
         ("Item", "getDefaultInstance") => {
             let item = Item::from_id(item_id(&this?)?)?;
             Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(1, item))))))
+        }
+        // `ItemStack.is(TagKey)`: whether the stack's item is in the item tag.
+        ("ItemStack", "is") if descriptor == "(Lnet/minecraft/tags/TagKey;)Z" => {
+            let Object::Tag("minecraft:item", tag) = first()? else {
+                return None;
+            };
+            let key = pumpkin_data::tag::RegistryKey::Item;
+            with_stack(&this?, |stack| {
+                let item = stack.item.id;
+                let tagged = pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.contains(&item))
+                    .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.contains(&item)))
+                    .unwrap_or(false);
+                i64::from(tagged)
+            })
         }
         ("ItemStack", "is") => {
             let id = item_id(&first()?)?;

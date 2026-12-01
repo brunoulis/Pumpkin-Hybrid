@@ -145,6 +145,23 @@ public final class ListStream {
         return gathered(values);
     }
 
+    /**
+     * `limit(n)`: the first `n` of what came before.
+     * shortcut: the stages before it run for every element, not only the first `n`; make it
+     * lazy when a mod's earlier stage has effects past the limit.
+     */
+    public ListStream limit(long n) {
+        if (n < 0) {
+            throw new IllegalArgumentException(Long.toString(n));
+        }
+        ArrayList<Object> values = toArrayList();
+        ArrayList<Object> kept = new ArrayList<>();
+        for (int i = 0; i < values.size() && i < n; i++) {
+            kept.add(values.get(i));
+        }
+        return gathered(kept);
+    }
+
     public ListStream distinct() {
         ArrayList<Object> values = new ArrayList<>();
         HashSet<Object> seen = new HashSet<>();
@@ -312,6 +329,30 @@ public final class ListStream {
             }
         }
         return Optional.of(least);
+    }
+
+    /** As the JDK's `BinaryOperator.maxBy`: of equal elements, the first. */
+    public Optional<Object> max(Comparator<Object> comparator) {
+        ArrayList<Object> values = toArrayList();
+        if (values.isEmpty()) {
+            return Optional.empty();
+        }
+        Object greatest = values.get(0);
+        for (int i = 1; i < values.size(); i++) {
+            if (comparator.compare(greatest, values.get(i)) < 0) {
+                greatest = values.get(i);
+            }
+        }
+        return Optional.of(greatest);
+    }
+
+    public LongListStream mapToLong(java.util.function.ToLongFunction<Object> mapper) {
+        ArrayList<Object> values = toArrayList();
+        long[] longs = new long[values.size()];
+        for (int i = 0; i < longs.length; i++) {
+            longs[i] = mapper.applyAsLong(values.get(i));
+        }
+        return new LongListStream(longs);
     }
 
     public IntListStream mapToInt(ToIntFunction<Object> mapper) {

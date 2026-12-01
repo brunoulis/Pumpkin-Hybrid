@@ -65,6 +65,28 @@ public class AtomicInteger {
         return value;
     }
 
+    public final int getAndUpdate(java.util.function.IntUnaryOperator update) {
+        int previous = value;
+        value = update.applyAsInt(previous);
+        return previous;
+    }
+
+    public final int updateAndGet(java.util.function.IntUnaryOperator update) {
+        value = update.applyAsInt(value);
+        return value;
+    }
+
+    public final int getAndAccumulate(int x, java.util.function.IntBinaryOperator accumulator) {
+        int previous = value;
+        value = accumulator.applyAsInt(previous, x);
+        return previous;
+    }
+
+    public final int accumulateAndGet(int x, java.util.function.IntBinaryOperator accumulator) {
+        value = accumulator.applyAsInt(value, x);
+        return value;
+    }
+
     public String toString() {
         return Integer.toString(value);
     }

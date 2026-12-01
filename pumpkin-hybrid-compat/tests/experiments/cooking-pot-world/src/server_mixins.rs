@@ -1911,6 +1911,10 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("BlockTags", field) if field.starts_with("static.") => {
             add(Object::Tag("minecraft:block", format!("minecraft:{}", field[7..].to_lowercase())))
         }
+        // An item tag by its field in `ItemTags`.
+        ("ItemTags", field) if field.starts_with("static.") => {
+            add(Object::Tag("minecraft:item", format!("minecraft:{}", field[7..].to_lowercase())))
+        }
         ("BlockState" | "BlockBehaviour$BlockStateBase", "is")
             if slot.descriptor == "(Lnet/minecraft/tags/TagKey;)Z" =>
         {
@@ -2656,6 +2660,25 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             })
         }
         ("BlockPos", "immutable") => receiver.map_or(0, |handle| wrap(handle)),
+        // `betweenClosedStream(a, b)`: every position of the box, x fastest, then y, then z, as
+        // vanilla's cursor goes; the frontend makes the stream of the array.
+        ("BlockPos", "betweenClosedStream") => {
+            let (Object::Pos(ax, ay, az), Object::Pos(bx, by, bz)) =
+                (argument(arguments[0])?, argument(arguments[1])?)
+            else {
+                return None;
+            };
+            let (min, max) = ((ax.min(bx), ay.min(by), az.min(bz)), (ax.max(bx), ay.max(by), az.max(bz)));
+            let mut positions = Vec::new();
+            for z in min.2..=max.2 {
+                for y in min.1..=max.1 {
+                    for x in min.0..=max.0 {
+                        positions.push(add(Object::Pos(x, y, z)));
+                    }
+                }
+            }
+            object_array(&positions)
+        }
         ("BlockPos", "relative") => match argument(arguments[0])? {
             Object::Direction(direction) => {
                 let pos = position(this)?.offset(direction.to_offset());

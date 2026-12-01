@@ -6608,7 +6608,10 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 57] = [
+const LIBRARY_MODELS: [&[u8]; 61] = [
+    include_bytes!("jdk/library/PriorityQueue.class"),
+    include_bytes!("jdk/library/AtomicInteger.class"),
+    include_bytes!("jdk/library/PriorityQueue$1.class"),
     include_bytes!("jdk/library/ArrayDeque.class"),
     include_bytes!("jdk/library/ArrayDeque$1.class"),
     include_bytes!("jdk/library/ArrayDeque$2.class"),
@@ -6646,6 +6649,7 @@ const LIBRARY_MODELS: [&[u8]; 57] = [
     include_bytes!("jdk/library/ListStream.class"),
     include_bytes!("jdk/library/Gathered.class"),
     include_bytes!("jdk/library/IntListStream.class"),
+    include_bytes!("jdk/library/LongListStream.class"),
     include_bytes!("jdk/library/Memoized.class"),
     include_bytes!("jdk/library/SetsOf.class"),
     include_bytes!("jdk/library/MapsOf.class"),
