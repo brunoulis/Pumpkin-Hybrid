@@ -109,6 +109,8 @@ This section covers changes to the plugin API inside this repo. How to write a p
 
 Maintainers and CodeRabbit read every diff line by line, and they read ports next to the Java. The rules below are the things they keep flagging. Fixing them before handover saves a review round.
 
+Load and apply the `rust-engineering-guardrails` skill before designing, changing, reviewing or auditing Rust code in this repository. Follow Pumpkin's project-specific requirements when applying its guidance.
+
 ### Fit in with the code around you
 
 - Copy the closest existing code in the same area: how it's registered, how it implements its traits, how it reaches world and entity APIs, how it handles errors and lays out imports. A second pattern for the same job is harder to maintain than a slightly imperfect one used everywhere.
