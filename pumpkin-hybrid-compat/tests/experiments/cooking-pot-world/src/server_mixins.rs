@@ -518,6 +518,9 @@ enum Object {
     /// A mod's `BlockEntityType` and block entity, by their `deferred` indices.
     ModBlockEntityType(usize),
     ModBlockEntity(usize),
+    /// A `BlockItem` (or a mod's subclass) a `DeferredRegister` supplier made: its block and
+    /// stack size.
+    ModBlockItem(String, u8),
     /// A `Codec` the host models (`deferred::CodecModel`), a `Dynamic` of an NBT value, and the
     /// value a `DataResult` holds (`None` for an error).
     ModCodec(usize),

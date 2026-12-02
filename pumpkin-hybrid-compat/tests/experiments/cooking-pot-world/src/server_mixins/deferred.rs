@@ -62,6 +62,39 @@ fn dye(ordinal: u8) -> i64 {
     constant(Object::DyeColor(ordinal), |known| matches!(known, Object::DyeColor(other) if *other == ordinal))
 }
 
+/// Vanilla block classes a mod may make, and the vanilla block whose states they take.
+// shortcut: the states only; the block's behaviour (a trapdoor opening) is a plain block's.
+const VANILLA_KINDS: [(&str, &str); 1] = [("TrapDoorBlock", "minecraft:oak_trapdoor")];
+
+/// A vanilla block's state properties, each with its values in vanilla's order, and the values
+/// of its default state.
+fn vanilla_states(block: &Block) -> (Vec<(String, Vec<String>)>, Vec<(String, String)>) {
+    let props = |id| {
+        block
+            .properties(id)
+            .map(|properties| {
+                properties
+                    .to_props()
+                    .into_iter()
+                    .map(|property| (property.key_str().to_owned(), property.value_str().to_owned()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let default_state = props(block.default_state.id);
+    let mut state: Vec<(String, Vec<String>)> = default_state.iter().map(|(key, _)| (key.clone(), Vec::new())).collect();
+    for each in block.states {
+        for (key, value) in props(each.id) {
+            if let Some((_, values)) = state.iter_mut().find(|(other, _)| *other == key)
+                && !values.contains(&value)
+            {
+                values.push(value);
+            }
+        }
+    }
+    (state, default_state)
+}
+
 static REGISTERS: Mutex<Vec<Register>> = Mutex::new(Vec::new());
 
 /// `BlockBehaviour.Properties`, as Pumpkin's registration takes them.
@@ -310,7 +343,7 @@ pub(super) fn serve(
             push(register, read_string(arguments[0])?, Factory::Supplier(arguments[1]))
         }
         // The holders: the registered object, and its key.
-        ("DeferredHolder" | "DeferredBlock" | "DeferredItem" | "Supplier", "get" | "value")
+        ("DeferredHolder" | "DeferredBlock" | "DeferredItem" | "RegistryObject" | "Supplier", "get" | "value")
             if matches!(this, Some(Object::DeferredHolder(..))) =>
         {
             let Object::DeferredHolder(register, entry) = this? else { return Some(None) };
@@ -320,7 +353,7 @@ pub(super) fn serve(
                 Made::BlockEntityType(index) => Some(add(Object::ModBlockEntityType(index))),
             }
         }
-        ("DeferredHolder" | "DeferredBlock" | "DeferredItem", "getId") => {
+        ("DeferredHolder" | "DeferredBlock" | "DeferredItem" | "RegistryObject", "getId") => {
             let Object::DeferredHolder(register, entry) = this? else { return Some(None) };
             let all = REGISTERS.lock().unwrap_or_else(PoisonError::into_inner);
             let register = all.get(register)?;
@@ -328,11 +361,50 @@ pub(super) fn serve(
             drop(all);
             Some(add(Object::Identifier(id)))
         }
-        ("DeferredHolder" | "DeferredBlock" | "DeferredItem" | "Holder" | "Supplier", "instanceof")
+        ("DeferredHolder" | "DeferredBlock" | "DeferredItem" | "RegistryObject" | "Holder" | "Supplier", "instanceof")
             if matches!(this, Some(Object::DeferredHolder(..))) =>
         {
             Some(1)
         }
+        // Forge's `ForgeRegistries`, and `DeferredRegister.key(name)`: the entry's key, which
+        // `setId` takes and the host ignores (the key is the entry's).
+        ("ForgeRegistries", field) if field.starts_with("static.") => {
+            let registry: &'static str = match &field[7..] {
+                "BLOCKS" => "minecraft:block",
+                "ITEMS" => "minecraft:item",
+                "BLOCK_ENTITY_TYPES" => "minecraft:block_entity_type",
+                _ => return Some(None),
+            };
+            Some(constant(Object::BuiltInRegistry(registry), move |known| matches!(known, Object::BuiltInRegistry(other) if *other == registry)))
+        }
+        ("DeferredRegister", "key") => {
+            let Object::DeferredRegister(register) = this? else { return Some(None) };
+            let modid = REGISTERS.lock().unwrap_or_else(PoisonError::into_inner).get(register)?.modid.clone();
+            Some(add(Object::Identifier(format!("{modid}:{}", read_string(arguments[0])?))))
+        }
+        // A vanilla block class a mod makes, as `new TrapDoorBlock(type, properties)`: its states
+        // are those of a vanilla block of that class.
+        (vanilla, "<init>")
+            if VANILLA_KINDS.iter().any(|(class, _)| *class == vanilla)
+                && descriptor.contains("Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;)") =>
+        {
+            let model = VANILLA_KINDS.iter().find(|(class, _)| *class == vanilla)?.1;
+            let properties = arguments.iter().find_map(|&word| self::properties(argument(word)))?;
+            let (state, default_state) = vanilla_states(Block::from_name(model)?);
+            let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            blocks.push(ModBlock { properties, class: full.to_owned(), state, default_state, ..ModBlock::default() });
+            Some(add(Object::ModBlock(blocks.len() - 1)))
+        }
+        ("BlockSetType", field) if field.starts_with("static.") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
+        // `new BlockItem(block, properties)`, or a mod's subclass whose constructor is `super(...)`.
+        (_, "<init>") if descriptor.starts_with("(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/item/Item$Properties;)") => {
+            let (Some(Object::Block(block)), Some(Object::ItemProperties(index))) = (first(), argument(arguments[1])) else {
+                return Some(None);
+            };
+            let stack = super::items::properties_stack(index)?;
+            Some(add(Object::ModBlockItem(block.name.to_owned(), stack)))
+        }
+        ("BlockItem" | "Item" | "ItemLike", "instanceof") if matches!(this, Some(Object::ModBlockItem(..))) => Some(1),
         // `BlockBehaviour.Properties`.
         ("BlockBehaviour$Properties", "of") => Some(new_properties(Properties::default())),
         ("BlockBehaviour$Properties", "ofFullCopy" | "ofLegacyCopy") => match first()? {
@@ -541,8 +613,10 @@ pub(super) fn register_all(module: &GeneralModule, jar: &PathBuf) -> Result<(), 
             })
         })
         .collect();
-    let mut content = FabricContent::default();
-    for registry in ["minecraft:block", "minecraft:item", "minecraft:block_entity_type"] {
+    // Blocks, then items, each registered before the next registry's suppliers run: an item's
+    // supplier reads its block's holder, as FML's registration order allows.
+    for registry in ["minecraft:block", "minecraft:item"] {
+        let mut content = FabricContent::default();
         for (register, entry, _, modid, name) in pending.iter().filter(|pending| pending.2 == registry) {
             let factory = {
                 let all = REGISTERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -577,24 +651,48 @@ pub(super) fn register_all(module: &GeneralModule, jar: &PathBuf) -> Result<(), 
                     let block = make_supplied(module, supplier).ok_or_else(|| format!("{key}: el bloque no se pudo crear"))?;
                     content.blocks.push(block.into_content(&key, module));
                 }
-                // Block entity types follow the blocks they name: below.
-                Factory::Supplier(_) if registry == "minecraft:block_entity_type" => {}
-                Factory::Supplier(_) => warn(&format!("{key}: registro {registry} sin modelo")),
+                // An item register's: a `BlockItem` (its name is the item's own key, as
+                // `Item.Properties.setId` gives it) or an item of the mod's class.
+                Factory::Supplier(supplier) => {
+                    // The object, read while the call's handles live.
+                    let made = module
+                        .in_permanent_arena(|| {
+                            super::together(|| match module.run_lambda(supplier, &[])? {
+                                Ok((0, word)) => argument(word),
+                                _ => None,
+                            })
+                        })
+                        .ok()
+                        .flatten();
+                    match made {
+                        Some(Object::ModBlockItem(block, stack)) => content.items.push(ContentItem {
+                            key,
+                            block: Some(block),
+                            max_stack_size: stack,
+                            block_name: false,
+                        }),
+                        Some(Object::ModItem(index)) => content.items.push(ContentItem {
+                            key,
+                            block: None,
+                            max_stack_size: super::items::mod_item_stack(index).unwrap_or(64),
+                            block_name: false,
+                        }),
+                        _ => return Err(format!("{key}: el objeto no se pudo crear")),
+                    }
+                }
+            }
+        }
+        if !content.blocks.is_empty() || !content.items.is_empty() {
+            crate::fabric_content::register(&[(jar.clone(), content)]).map_err(|error| error.to_string())?;
+        }
+        // The holders give what Pumpkin registered.
+        let mut all = REGISTERS.lock().unwrap_or_else(PoisonError::into_inner);
+        for register in all.iter_mut().filter(|register| register.registry == "minecraft:block") {
+            for entry in &mut register.entries {
+                entry.made = Block::from_name(&format!("{}:{}", register.modid, entry.name)).map(Made::Block);
             }
         }
     }
-    if content.blocks.is_empty() && content.items.is_empty() {
-        return Ok(());
-    }
-    crate::fabric_content::register(&[(jar.clone(), content)]).map_err(|error| error.to_string())?;
-    // The holders give the blocks Pumpkin registered.
-    let mut all = REGISTERS.lock().unwrap_or_else(PoisonError::into_inner);
-    for register in all.iter_mut().filter(|register| register.registry == "minecraft:block") {
-        for entry in &mut register.entries {
-            entry.made = Block::from_name(&format!("{}:{}", register.modid, entry.name)).map(Made::Block);
-        }
-    }
-    drop(all);
     // Then the block entity types, whose suppliers name the registered blocks.
     for (register, entry, registry, modid, name) in &pending {
         if *registry != "minecraft:block_entity_type" {

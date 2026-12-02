@@ -47,6 +47,18 @@ struct ModItem {
 
 static PROPERTIES: Mutex<Vec<Properties>> = Mutex::new(Vec::new());
 static ITEMS: Mutex<Vec<ModItem>> = Mutex::new(Vec::new());
+
+/// The stack size of `Item.Properties` (`stacksTo`, else 64), for `deferred`'s items.
+pub(super) fn properties_stack(index: usize) -> Option<u8> {
+    let properties = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(properties.get(index)?.stack.unwrap_or(64))
+}
+
+/// The stack size of an item of a mod's class, for `deferred`'s items.
+pub(super) fn mod_item_stack(index: usize) -> Option<u8> {
+    let items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(items.get(index)?.properties.stack.unwrap_or(64))
+}
 /// The feature types a code mod registers, by id: the supplier `MapCodec.unit` was given,
 /// which makes the mod's feature object.
 pub(super) static CODE_FEATURES: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
