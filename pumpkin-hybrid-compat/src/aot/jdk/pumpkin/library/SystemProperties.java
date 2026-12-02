@@ -31,22 +31,11 @@ public final class SystemProperties {
     }
 
     /**
-     * For a mod in a running server, which may set any other property: only the platform's
-     * separators, and the rest is refused.
+     * For a mod or a plugin in a running server: the platform's separators, a key the JVM
+     * defines refused, and any other key unset, as Pumpkin passes no `-D`.
      */
     public static String platformProperty(String key) {
-        if (key == null) {
-            throw new NullPointerException("key can't be null");
-        }
-        if (key.isEmpty()) {
-            throw new IllegalArgumentException("key can't be empty");
-        }
-        String value = platform(key);
-        if (value == null) {
-            // Unmodelled: the call reports `UNSUPPORTED`.
-            Runtime.getRuntime();
-        }
-        return value;
+        return getProperty(key);
     }
 
     public static String platformProperty(String key, String otherwise) {

@@ -2000,7 +2000,7 @@ fn step(
             pop(stack, Int)?;
             pop(stack, Int)?;
         }
-        Opcode::Goto(_) => {}
+        Opcode::Goto(_) | Opcode::Nop => {}
         Opcode::Tableswitch(_) | Opcode::Lookupswitch(_) => pop(stack, Int)?,
         Opcode::Pop => match stack.pop() {
             Some(kind) if !kind.wide() => {}
@@ -5987,6 +5987,8 @@ impl Emitter<'_> {
                         stack.push(value.ok_or("llamada sin resultado")?);
                     }
                 }
+                // What a rewrite left in place of a removed instruction.
+                Opcode::Nop => {}
                 Opcode::Pop => {
                     pop(&mut stack)?;
                 }
@@ -6763,6 +6765,7 @@ const LINKED_HASH_SET_BASE: &[u8] = include_bytes!("jdk/library/LinkedHashSetBas
 const LINKED_LIST_BASE: &[u8] = include_bytes!("jdk/library/LinkedListBase.class");
 /// NeoForge's config enums, for a JAR that defines one (`mixins::config_enums`).
 const CONFIG_ENUMS: &[u8] = include_bytes!("jdk/library/ConfigEnums.class");
+const INERT_EXECUTOR: &[u8] = include_bytes!("jdk/library/InertExecutor.class");
 
 /// Whether the JAR opens a file stream or extends a `java.io` stream, which the server's file
 /// objects do not serve: it then gets the frontend's streams.
@@ -7590,6 +7593,27 @@ fn compile_woven(
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/DirectoryListing")
         {
             parsed.push(cafebabe::parse_class(DIRECTORY_LISTING)?);
+        }
+        mixins::string_buffers(&mut parsed);
+        if mixins::inert_executors(&mut parsed)
+            && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/InertExecutor")
+        {
+            parsed.push(cafebabe::parse_class(INERT_EXECUTOR)?);
+        }
+        // `Class.forName`, which `inert_executors` points at the library's `Classes`.
+        let bytes = mixins::byte_strings(&mut parsed);
+        let looks_up = bytes || parsed.iter().any(|class| {
+            class.methods.iter().any(|method| {
+                crate::aot::bytecode::unique_code_body(method).is_ok_and(|body| {
+                    body.bytecode.as_ref().is_some_and(|code| {
+                        code.opcodes.iter().any(|(_, op)| matches!(op, Opcode::Invokestatic(call)
+                            if call.class_name == "pumpkin/library/Classes" && call.name_and_type.name == "forName"))
+                    })
+                })
+            })
+        });
+        if looks_up && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/Classes") {
+            parsed.push(cafebabe::parse_class(CLASSES)?);
         }
         if mixins::regex_calls(&mut parsed) {
             for bytes in REGEX_MODELS {

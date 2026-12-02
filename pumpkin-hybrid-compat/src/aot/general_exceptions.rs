@@ -41,6 +41,12 @@ pub(super) const THROWABLES: &[(&str, Option<&str>)] = &[
     ),
     ("java/lang/Exception", Some("java/lang/Throwable")),
     ("java/lang/RuntimeException", Some("java/lang/Exception")),
+    // `Class.forName`'s, which the library's `Classes.forName` throws.
+    ("java/lang/ReflectiveOperationException", Some("java/lang/Exception")),
+    (
+        "java/lang/ClassNotFoundException",
+        Some("java/lang/ReflectiveOperationException"),
+    ),
     // A missing directory a mod lists: `FileSystemException(file)`'s message is the file, as
     // `Throwable(String)`'s.
     ("java/io/IOException", Some("java/lang/Exception")),

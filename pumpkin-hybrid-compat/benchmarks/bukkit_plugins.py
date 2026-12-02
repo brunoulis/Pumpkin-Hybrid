@@ -9,6 +9,7 @@ HOST_BIN, COMPAT_BIN. The trial holds client.sh and fet-probe.jar
 the player connected:
 - ("as", line): the player sends the command; the result is the chat lines it got. ("as~", line)
   writes each number in them as `#`, for a time left that depends on the clock.
+- ("say", text): the player sends it to the chat; the result is the chat lines it got.
 - ("console", line): the console runs it.
 - ("pos",): the player's position and rotation, read with `data get`; ("posxz",) only x and z
   as blocks, for a player who may still fall.
@@ -23,6 +24,18 @@ from tin_networks import launch, launch_client, response, free_port
 
 PLAYER = "PumpkinBench"
 SCENARIOS = {
+    # Missing Colors 3.1.1, which depends on PuddingAPI and calls its classes: colour and
+    # formatting codes in chat for operators, PuddingAPI's command.
+    "colors": [
+        [
+            ("say", "&cHello &lthere"),
+            ("console", f"op {PLAYER}"),
+            ("sleep", 2),
+            ("say", "&cHello &lthere"),
+            ("say", "&#00ff00green &9blue"),
+            ("as", "puddingapi"),
+        ],
+    ],
     # TPSpawn 1.3.0 (Paper API): Adventure messages, Paper's and Folia's schedulers, the world's
     # spawn, a cooldown and its bypass.
     "tpspawn": [
@@ -179,9 +192,10 @@ for boot, steps in enumerate(SCENARIOS[scenario]):
             joined = re.findall(r"FET_CHAT (.*)", output.read_bytes().decode(errors="replace"))
             for at, step in enumerate(steps):
                 key = f"{boot}.{at:02} {' '.join(map(str, step))}"
-                if step[0] in ("as", "as~"):
+                if step[0] in ("as", "as~", "say"):
                     offset = output.stat().st_size
-                    (client_dir / "game/fet.action").write_text(f"command {step[1]}")
+                    kind = "chat" if step[0] == "say" else "command"
+                    (client_dir / "game/fet.action").write_text(f"{kind} {step[1]}")
                     wait_for(client, output, lambda t: "FET_SENT" in t, 60, offset)
                     time.sleep(2.5)
                     text = output.read_bytes()[offset:].decode(errors="replace")

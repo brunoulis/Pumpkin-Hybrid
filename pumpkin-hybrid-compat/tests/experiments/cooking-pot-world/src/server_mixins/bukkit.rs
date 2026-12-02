@@ -32,8 +32,8 @@ use pumpkin_core::{
             events::{
                 entity::entity_death::PlayerDeathEvent,
                 player::{
-                    player_join::PlayerJoinEvent, player_leave::PlayerLeaveEvent,
-                    player_move::PlayerMoveEvent, player_respawn::PlayerRespawnEvent,
+                    player_chat::PlayerChatEvent, player_join::PlayerJoinEvent,
+                    player_leave::PlayerLeaveEvent, player_move::PlayerMoveEvent, player_respawn::PlayerRespawnEvent,
                 },
                 server::server_tick_end::ServerTickEndEvent,
             },
@@ -61,7 +61,9 @@ pub(super) struct ConfigDoc {
     tree: Mutex<BukkitYaml>,
     /// The comments of the file it was read from, which saving writes back.
     comments: Mutex<pumpkin_hybrid_compat::aot::YamlComments>,
-    defaults: Option<BukkitYaml>,
+    defaults: Mutex<Option<BukkitYaml>>,
+    /// `options().header(text)`: comment lines saving writes first.
+    header: Mutex<Option<String>>,
     /// `options().copyDefaults(true)`: saving writes the defaults too.
     copy_defaults: std::sync::atomic::AtomicBool,
 }
@@ -71,7 +73,8 @@ impl ConfigDoc {
         Arc::new(Self {
             tree: Mutex::new(tree),
             comments: Mutex::new(pumpkin_hybrid_compat::aot::YamlComments::default()),
-            defaults,
+            defaults: Mutex::new(defaults),
+            header: Mutex::new(None),
             copy_defaults: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -80,11 +83,19 @@ impl ConfigDoc {
     fn dump(&self) -> String {
         let tree = self.tree.lock().unwrap_or_else(PoisonError::into_inner);
         let comments = self.comments.lock().unwrap_or_else(PoisonError::into_inner);
-        match &self.defaults {
+        let body = match &*self.defaults.lock().unwrap_or_else(PoisonError::into_inner) {
             Some(defaults) if self.copy_defaults.load(std::sync::atomic::Ordering::Relaxed) => {
                 BukkitYaml::merged(defaults, &tree).dump_with(&comments)
             }
             _ => tree.dump_with(&comments),
+        };
+        // The header's lines as comments, then a blank line, as Bukkit writes them.
+        match &*self.header.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(header) if !header.is_empty() => {
+                let lines: String = header.lines().map(|line| if line.is_empty() { "\n".to_owned() } else { format!("# {line}\n") }).collect();
+                format!("{lines}\n{body}")
+            }
+            _ => body,
         }
     }
 }
@@ -133,6 +144,8 @@ static PLUGINS: Mutex<Vec<PluginState>> = Mutex::new(Vec::new());
 static SUBSCRIBERS: OnceLock<Vec<Subscriber>> = OnceLock::new();
 static HANDLERS: Mutex<Vec<Handler>> = Mutex::new(Vec::new());
 static SERVER: OnceLock<Arc<Server>> = OnceLock::new();
+/// Permissions plugins add at run time (`PluginManager.addPermission`).
+static ADDED: Mutex<Vec<pumpkin_hybrid_compat::aot::PermissionSpec>> = Mutex::new(Vec::new());
 
 fn with<R>(index: usize, read: impl FnOnce(&mut PluginState) -> R) -> Option<R> {
     PLUGINS
@@ -556,9 +569,11 @@ fn permitted(player: Option<&Player>, permission: &str) -> bool {
     };
     let op = player.permission_lvl.load() as u8 > 0;
     let plugins = PLUGINS.lock().unwrap_or_else(PoisonError::into_inner);
+    let added = ADDED.lock().unwrap_or_else(PoisonError::into_inner);
     let declared: Vec<_> = plugins
         .iter()
         .flat_map(|plugin| plugin.descriptor.permissions.iter())
+        .chain(added.iter())
         .collect();
     let lower = permission.to_lowercase();
     if let Some(spec) = declared.iter().find(|spec| spec.name.to_lowercase() == lower) {
@@ -700,9 +715,11 @@ fn full_path(base: &str, path: &str) -> String {
 /// The value at `path`, or the default's when the configuration has none.
 fn lookup(doc: &ConfigDoc, path: &str, defaults: bool) -> Option<BukkitYaml> {
     let tree = doc.tree.lock().unwrap_or_else(PoisonError::into_inner);
-    tree.get(path)
-        .cloned()
-        .or_else(|| defaults.then(|| doc.defaults.as_ref()?.get(path).cloned()).flatten())
+    tree.get(path).cloned().or_else(|| {
+        defaults
+            .then(|| doc.defaults.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.get(path).cloned())
+            .flatten()
+    })
 }
 
 fn read_jar_entry(jar: &Path, name: &str) -> Option<Vec<u8>> {
@@ -836,6 +853,9 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
                 matches!(known, Object::BukkitLogger(other) if *other == index)
             })),
             "getName" => with(index, |plugin| string(&plugin.descriptor.name)),
+            "getDescription" | "getPluginMeta" => Some(constant(Object::BukkitDescription(index), |known| {
+                matches!(known, Object::BukkitDescription(other) if *other == index)
+            })),
             "getServer" => Some(server_word()),
             "isEnabled" => with(index, |plugin| i64::from(plugin.enabled)),
             "getCommand" => {
@@ -864,7 +884,7 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
     }
     if !(pumpkin_hybrid_compat::aot::BUKKIT_PLATFORM.iter().any(|prefix| full.starts_with(prefix))
         || full.starts_with("java/util/logging/")
-        || matches!(this, Some(Object::BukkitLocation(..) | Object::BukkitConfig(..) | Object::BukkitCommand(..) | Object::BukkitConsole | Object::BukkitLogger(_) | Object::BukkitServer | Object::BukkitManager | Object::BukkitCollection(_) | Object::BukkitIterator(_) | Object::BukkitEvent(_) | Object::BukkitScheduler | Object::BukkitTask(_) | Object::BukkitOptions(_) | Object::BukkitFuture(_) | Object::BukkitEnvironment(_))))
+        || matches!(this, Some(Object::BukkitLocation(..) | Object::BukkitConfig(..) | Object::BukkitCommand(..) | Object::BukkitConsole | Object::BukkitLogger(_) | Object::BukkitServer | Object::BukkitManager | Object::BukkitCollection(_) | Object::BukkitIterator(_) | Object::BukkitEvent(_) | Object::BukkitScheduler | Object::BukkitTask(_) | Object::BukkitOptions(_) | Object::BukkitFuture(_) | Object::BukkitEnvironment(_) | Object::BukkitDescription(_) | Object::BukkitPermission(_) | Object::BukkitPermissionDefault(_))))
     {
         // `new File(parent, child)`, which the server's own slots do not take.
         if (class, name) == ("File", "<init>") && descriptor == "(Ljava/io/File;Ljava/lang/String;)Ljava/io/File;" {
@@ -956,6 +976,65 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
             let plugins = PLUGINS.lock().unwrap_or_else(PoisonError::into_inner);
             Some(i64::from(plugins.iter().any(|plugin| plugin.enabled && plugin.descriptor.name.to_lowercase() == wanted)))
         }
+        ("PluginManager", "getPermission") => {
+            let wanted = read_string(arg(0))?.to_lowercase();
+            let plugins = PLUGINS.lock().unwrap_or_else(PoisonError::into_inner);
+            let added = ADDED.lock().unwrap_or_else(PoisonError::into_inner);
+            let found = plugins
+                .iter()
+                .flat_map(|plugin| plugin.descriptor.permissions.iter())
+                .chain(added.iter())
+                .find(|spec| spec.name.to_lowercase() == wanted)
+                .cloned();
+            drop((plugins, added));
+            Some(found.map_or(0, |spec| add(Object::BukkitPermission(Arc::new(spec)))))
+        }
+        ("PluginManager", "addPermission") => {
+            let Some(Object::BukkitPermission(spec)) = argument(arg(0)) else { return Some(None) };
+            let mut added = ADDED.lock().unwrap_or_else(PoisonError::into_inner);
+            // Bukkit refuses a permission that is already there.
+            if added.iter().any(|known| known.name.eq_ignore_ascii_case(&spec.name)) {
+                return Some(None);
+            }
+            added.push((*spec).clone());
+            Some(0)
+        }
+        ("PermissionDefault", field) if field.starts_with("static.") => {
+            let default = match &field[7..] {
+                "TRUE" => pumpkin_hybrid_compat::aot::PermissionDefault::True,
+                "FALSE" => pumpkin_hybrid_compat::aot::PermissionDefault::False,
+                "OP" => pumpkin_hybrid_compat::aot::PermissionDefault::Op,
+                "NOT_OP" => pumpkin_hybrid_compat::aot::PermissionDefault::NotOp,
+                _ => return Some(None),
+            };
+            Some(constant(Object::BukkitPermissionDefault(default), |known| {
+                matches!(known, Object::BukkitPermissionDefault(other) if *other == default)
+            }))
+        }
+        ("Permission", "<init>") => {
+            let name = read_string(arg(0))?;
+            // `(name)`, `(name, description)`, `(name, default)`, `(name, description, default)`.
+            let default = arguments[1..]
+                .iter()
+                .find_map(|&word| match argument(word) {
+                    Some(Object::BukkitPermissionDefault(default)) => Some(default),
+                    _ => None,
+                })
+                .unwrap_or(pumpkin_hybrid_compat::aot::PermissionDefault::Op);
+            Some(add(Object::BukkitPermission(Arc::new(pumpkin_hybrid_compat::aot::PermissionSpec {
+                name,
+                default,
+                children: Vec::new(),
+            }))))
+        }
+        ("Permission", "getName") => match this? {
+            Object::BukkitPermission(spec) => Some(string(&spec.name)),
+            _ => None,
+        },
+        ("Bukkit" | "Server", "getName") => Some(string("Paper")),
+        ("Bukkit" | "Server", "getVersion") => Some(string("26.3-205-pumpkin (MC: 26.3)")),
+        ("Bukkit" | "Server", "getBukkitVersion") => Some(string("26.3-R0.1-SNAPSHOT")),
+        ("Bukkit" | "Server", "getOnlineMode") => Some(i64::from(SERVER.get().is_some_and(|server| server.advanced_config.networking.java.online_mode))),
         ("PluginManager", "getPlugin") => {
             let wanted = read_string(arg(0))?.to_lowercase();
             let found = PLUGINS
@@ -1083,6 +1162,22 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
                 }
                 _ => None,
             }
+        }
+        // A plugin's `PluginDescriptionFile`, from its `plugin.yml`.
+        ("PluginDescriptionFile" | "PluginMeta", _) => {
+            let Some(Object::BukkitDescription(index)) = this else { return Some(None) };
+            with(index, |plugin| {
+                let descriptor = &plugin.descriptor;
+                Some(match name {
+                    "getName" => string(&descriptor.name),
+                    "getVersion" => string(&descriptor.version),
+                    "getMain" | "getMainClass" => string(&descriptor.main),
+                    "getFullName" => string(&format!("{} v{}", descriptor.name, descriptor.version)),
+                    "getAPIVersion" | "getApiVersion" => descriptor.api_version.as_deref().map_or(0, string),
+                    "instanceof" => 1,
+                    _ => return None,
+                })
+            })?
         }
         ("World", "getSpawnLocation") => match this? {
             Object::World(world) => {
@@ -1240,7 +1335,11 @@ fn serve(slot: &HostSlot, this: Option<Object>, arguments: &[i64]) -> Option<Opt
                 }
                 "copyDefaults" => Some(i64::from(doc.copy_defaults.load(std::sync::atomic::Ordering::Relaxed))),
                 // The header and comments the options set: saving keeps the tree's own.
-                "header" | "setHeader" | "parseComments" | "copyHeader" | "indent" | "width" => Some(add(Object::BukkitOptions(doc))),
+                "header" if descriptor.starts_with("(Ljava/lang/String;)") => {
+                    *doc.header.lock().unwrap_or_else(PoisonError::into_inner) = read_string(arg(0));
+                    Some(add(Object::BukkitOptions(doc)))
+                }
+                "setHeader" | "parseComments" | "copyHeader" | "indent" | "width" => Some(add(Object::BukkitOptions(doc))),
                 _ => None,
             }
         }
@@ -1358,6 +1457,13 @@ fn config_call(doc: &Arc<ConfigDoc>, base: &str, name: &str, descriptor: &str, a
                 .set(&path, Some(BukkitYaml::Section(Vec::new())));
             add(Object::BukkitConfig(doc.clone(), Arc::from(path)))
         }
+        "addDefault" => {
+            let path = path()?;
+            let value = word_yaml(arg(1));
+            let mut defaults = doc.defaults.lock().unwrap_or_else(PoisonError::into_inner);
+            defaults.get_or_insert_with(|| BukkitYaml::Section(Vec::new())).set(&path, value);
+            0
+        }
         "set" => {
             let path = path()?;
             let value = word_yaml(arg(1));
@@ -1441,6 +1547,7 @@ const QUIT: &str = "org/bukkit/event/player/PlayerQuitEvent";
 const MOVE: &str = "org/bukkit/event/player/PlayerMoveEvent";
 const RESPAWN: &str = "org/bukkit/event/player/PlayerRespawnEvent";
 const DEATH: &str = "org/bukkit/event/entity/PlayerDeathEvent";
+const CHAT: &str = "org/bukkit/event/player/AsyncPlayerChatEvent";
 
 /// A Bukkit event as its handlers see it: the player, the message it would broadcast (legacy
 /// text, `None` for `null`), the locations of a move or a respawn, and its cancellation.
@@ -1507,8 +1614,14 @@ fn event_call(posted: &std::rc::Rc<Posted>, class: &str, name: &str, descriptor:
             set_message(arg(0));
             0
         }
+        "getMessage" => posted.message.borrow().as_deref().map_or(0, string),
+        "setMessage" => {
+            set_message(arg(0));
+            0
+        }
+        "isAsynchronous" => i64::from(posted.class == CHAT),
         "isCancelled" => i64::from(posted.cancelled.get()),
-        "setCancelled" if matches!(posted.class, MOVE) => {
+        "setCancelled" if matches!(posted.class, MOVE | CHAT) => {
             posted.cancelled.set(arg(0) != 0);
             0
         }
@@ -1545,6 +1658,7 @@ fn register_events_for(context: &Context, index: usize) {
     context.register_event::<PlayerRespawnEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
     context.register_event::<PlayerDeathEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
     context.register_event::<ServerTickEndEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
+    context.register_event::<PlayerChatEvent, _>(Arc::new(Events(index)), EventPriority::Normal, true);
 }
 
 /// Whether `index` is the first enabled plugin, whose handlers fire the events.
@@ -1615,6 +1729,28 @@ impl EventHandler<PlayerDeathEvent> for Events {
             message_back(&posted, &before, &mut event.death_message, &mut silent);
             if silent {
                 event.death_message = TextComponent::text(String::new());
+            }
+        })
+    }
+}
+
+/// `AsyncPlayerChatEvent`: its message, which Pumpkin decorates and sends after it, as legacy
+/// text the client shows with its colours.
+// shortcut: the event runs on the server's thread, not asynchronously; `getRecipients` and
+// `setFormat` are not served.
+impl EventHandler<PlayerChatEvent> for Events {
+    fn handle_blocking<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut PlayerChatEvent) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if !leads(self.0) || !listens(CHAT) {
+                return;
+            }
+            let posted = posted(CHAT, &event.player, Some(event.message.clone()));
+            fire(&posted);
+            if posted.cancelled.get() {
+                event.cancelled = true;
+            }
+            if let Some(message) = posted.message.borrow().clone() {
+                event.message = message;
             }
         })
     }

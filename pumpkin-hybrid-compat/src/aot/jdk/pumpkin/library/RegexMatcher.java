@@ -17,6 +17,8 @@ public final class RegexMatcher {
     private int last;
     /** For `matches`: the match must end at the text's end. */
     private boolean whole;
+    /** Where `appendReplacement` copies the text from next. */
+    private int appendPosition;
 
     RegexMatcher(Regex pattern, String text) {
         this.pattern = pattern;
@@ -188,7 +190,25 @@ public final class RegexMatcher {
         first = -1;
         last = 0;
         matched = false;
+        appendPosition = 0;
         return this;
+    }
+
+    /** The text since the last append up to the match, then the replacement expanded. */
+    public RegexMatcher appendReplacement(StringBuilder out, String replacement) {
+        requireMatch();
+        StringBuilder expanded = new StringBuilder();
+        expand(replacement, expanded);
+        out.append(text.substring(appendPosition, groups[0]));
+        out.append(expanded.toString());
+        appendPosition = groups[1];
+        return this;
+    }
+
+    /** The text after the last append. */
+    public StringBuilder appendTail(StringBuilder out) {
+        out.append(text.substring(appendPosition));
+        return out;
     }
 
     private void requireMatch() {

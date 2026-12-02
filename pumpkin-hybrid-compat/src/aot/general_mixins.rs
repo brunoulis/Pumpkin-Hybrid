@@ -1711,6 +1711,188 @@ pub(super) fn immutable_factories(parsed: &mut [ClassFile<'_>], minecraft: bool)
     }
 }
 
+/// `StringBuffer` in a mod's or a plugin's classes is the frontend's `StringBuilder`: the same
+/// operations, whose locking only another thread could tell apart.
+// shortcut: a method of the JAR's that takes or returns a `StringBuffer` keeps its descriptor;
+// retype method descriptors when one does.
+pub(super) fn string_buffers(parsed: &mut [ClassFile<'_>]) {
+    const BUFFER: &str = "java/lang/StringBuffer";
+    const BUILDER: &str = "java/lang/StringBuilder";
+    let retype = |descriptor: &str| descriptor.replace("Ljava/lang/StringBuffer;", "Ljava/lang/StringBuilder;");
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for field in &mut class.fields {
+            if matches!(&field.descriptor.field_type, FieldType::Object(name) if &**name == BUFFER)
+                && let Ok(builder) = ClassName::try_from(Cow::Borrowed(BUILDER))
+            {
+                field.descriptor.field_type = FieldType::Object(builder);
+            }
+        }
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let rename = |call: &MemberRef<'_>| {
+                        let owner = if call.class_name == BUFFER { BUILDER } else { call.class_name.as_ref() };
+                        member_ref(owner, &call.name_and_type.name, &retype(&call.name_and_type.descriptor))
+                    };
+                    let touches = |call: &MemberRef<'_>| {
+                        call.class_name == BUFFER || call.name_and_type.descriptor.contains("Ljava/lang/StringBuffer;")
+                    };
+                    *opcode = match &*opcode {
+                        Opcode::New(name) if name == BUFFER => Opcode::New(Cow::Borrowed(BUILDER)),
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name)) if name == BUFFER => {
+                            Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(BUILDER)))
+                        }
+                        Opcode::Invokespecial(call) if touches(call) => Opcode::Invokespecial(rename(call)),
+                        Opcode::Invokevirtual(call) if touches(call) => Opcode::Invokevirtual(rename(call)),
+                        Opcode::Invokestatic(call) if touches(call) => Opcode::Invokestatic(rename(call)),
+                        Opcode::Invokeinterface(call, count) if touches(call) => Opcode::Invokeinterface(rename(call), *count),
+                        Opcode::Getfield(call) if touches(call) => Opcode::Getfield(rename(call)),
+                        Opcode::Putfield(call) if touches(call) => Opcode::Putfield(rename(call)),
+                        Opcode::Getstatic(call) if touches(call) => Opcode::Getstatic(rename(call)),
+                        Opcode::Putstatic(call) if touches(call) => Opcode::Putstatic(rename(call)),
+                        _ => continue,
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// A plugin's `ScheduledThreadPoolExecutor` and `ScheduledExecutorService` become the library's
+/// `InertExecutor`, their `TimeUnit`s `null`, and `Math.random` its `random`. Whether any class
+/// uses one.
+pub(super) fn inert_executors(parsed: &mut [ClassFile<'_>]) -> bool {
+    const INERT: &str = "pumpkin/library/InertExecutor";
+    const EXECUTORS: [&str; 3] = [
+        "java/util/concurrent/ScheduledThreadPoolExecutor",
+        "java/util/concurrent/ScheduledExecutorService",
+        "java/util/concurrent/ExecutorService",
+    ];
+    let retype = |descriptor: &str| {
+        let mut out = descriptor.to_owned();
+        for executor in EXECUTORS {
+            out = out.replace(&format!("L{executor};"), &format!("L{INERT};"));
+        }
+        for opaque in ["java/util/concurrent/ThreadFactory", "java/util/concurrent/TimeUnit", "java/util/concurrent/ScheduledFuture", "java/util/concurrent/Future"] {
+            out = out.replace(&format!("L{opaque};"), "Ljava/lang/Object;");
+        }
+        out
+    };
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for field in &mut class.fields {
+            if matches!(&field.descriptor.field_type, FieldType::Object(name) if EXECUTORS.contains(&&**name))
+                && let Ok(inert) = ClassName::try_from(Cow::Borrowed(INERT))
+            {
+                field.descriptor.field_type = FieldType::Object(inert);
+            }
+        }
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let ours = |call: &MemberRef<'_>| EXECUTORS.contains(&call.class_name.as_ref());
+                    let renamed = |call: &MemberRef<'_>| member_ref(INERT, &call.name_and_type.name, &retype(&call.name_and_type.descriptor));
+                    let replacement = match &*opcode {
+                        Opcode::New(name) if EXECUTORS.contains(&name.as_ref()) => Opcode::New(Cow::Borrowed(INERT)),
+                        Opcode::Invokespecial(call) if ours(call) => Opcode::Invokespecial(renamed(call)),
+                        Opcode::Invokevirtual(call) | Opcode::Invokeinterface(call, _) if ours(call) => Opcode::Invokevirtual(renamed(call)),
+                        Opcode::Getstatic(field) if field.class_name == "java/util/concurrent/TimeUnit" => Opcode::AconstNull,
+                        Opcode::Invokestatic(call)
+                            if call.class_name == "java/lang/Math" && call.name_and_type.name == "random" =>
+                        {
+                            Opcode::Invokestatic(member_ref(INERT, "random", "()D"))
+                        }
+                        Opcode::Invokestatic(call)
+                            if call.class_name == "java/lang/Class"
+                                && call.name_and_type.name == "forName"
+                                && call.name_and_type.descriptor == "(Ljava/lang/String;)Ljava/lang/Class;" =>
+                        {
+                            Opcode::Invokestatic(member_ref("pumpkin/library/Classes", "forName", "(Ljava/lang/String;)Ljava/lang/Class;"))
+                        }
+                        Opcode::Getfield(field) | Opcode::Putfield(field) | Opcode::Getstatic(field) | Opcode::Putstatic(field)
+                            if retype(&field.name_and_type.descriptor) != field.name_and_type.descriptor =>
+                        {
+                            let retyped = member_ref(&field.class_name, &field.name_and_type.name, &retype(&field.name_and_type.descriptor));
+                            match &*opcode {
+                                Opcode::Getfield(_) => Opcode::Getfield(retyped),
+                                Opcode::Putfield(_) => Opcode::Putfield(retyped),
+                                Opcode::Getstatic(_) => Opcode::Getstatic(retyped),
+                                _ => Opcode::Putstatic(retyped),
+                            }
+                        }
+                        _ => continue,
+                    };
+                    *opcode = replacement;
+                    used = true;
+                }
+            }
+        }
+    }
+    used
+}
+
+/// `new String(bytes)` and `C.class.getPackage().getName()` in a JAR's classes become the
+/// library's `Classes.fromBytes` and `Classes.packageOf`, as bStats checks its package. Whether
+/// any class uses one.
+pub(super) fn byte_strings(parsed: &mut [ClassFile<'_>]) -> bool {
+    const CLASSES: &str = "pumpkin/library/Classes";
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                let ops = &mut bytecode.opcodes;
+                for at in 0..ops.len() {
+                    let made = matches!(&ops[at].1, Opcode::Invokespecial(call)
+                        if call.class_name == "java/lang/String" && call.name_and_type.name == "<init>"
+                            && call.name_and_type.descriptor == "([B)V");
+                    if made {
+                        // The nearest `new String; dup` before it, whose object the call fills.
+                        let Some(start) = (1..at).rev().find(|&before| {
+                            matches!(&ops[before - 1].1, Opcode::New(name) if name == "java/lang/String")
+                                && matches!(ops[before].1, Opcode::Dup)
+                        }) else {
+                            continue;
+                        };
+                        ops[start - 1].1 = Opcode::Nop;
+                        ops[start].1 = Opcode::Nop;
+                        ops[at].1 = Opcode::Invokestatic(member_ref(CLASSES, "fromBytes", "([B)Ljava/lang/String;"));
+                        used = true;
+                    }
+                    let package = at + 1 < ops.len()
+                        && matches!(&ops[at].1, Opcode::Invokevirtual(call)
+                            if call.class_name == "java/lang/Class" && call.name_and_type.name == "getPackage")
+                        && matches!(&ops[at + 1].1, Opcode::Invokevirtual(call)
+                            if call.class_name == "java/lang/Package" && call.name_and_type.name == "getName");
+                    if package {
+                        ops[at].1 = Opcode::Invokevirtual(member_ref("java/lang/Class", "getName", "()Ljava/lang/String;"));
+                        ops[at + 1].1 = Opcode::Invokestatic(member_ref(CLASSES, "packageOf", "(Ljava/lang/String;)Ljava/lang/String;"));
+                        used = true;
+                    }
+                }
+            }
+        }
+    }
+    used
+}
+
 /// `JavaPlugin.getPlugin(C.class)` and `getProvidingPlugin(C.class)` in a plugin's classes become
 /// the server's `JavaPlugin.pumpkin$plugin("C")`: a plugin's object is the server's, whose class
 /// has no literal in the module.
@@ -2446,10 +2628,18 @@ pub(super) fn parsed_boxes(parsed: &mut [ClassFile<'_>]) -> bool {
                     let Opcode::Invokestatic(call) = &*opcode else {
                         continue;
                     };
+                    if (call.class_name.as_ref(), call.name_and_type.name.as_ref(), call.name_and_type.descriptor.as_ref())
+                        == ("java/lang/Long", "parseLong", "(Ljava/lang/String;)J")
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref("pumpkin/library/Parsed", "parseLong", "(Ljava/lang/String;)J"));
+                        used = true;
+                        continue;
+                    }
                     if call.name_and_type.name != "valueOf" {
                         continue;
                     }
                     let target = match (call.class_name.as_ref(), call.name_and_type.descriptor.as_ref()) {
+                        ("java/lang/Long", "(Ljava/lang/String;)Ljava/lang/Long;") => "longBox",
                         ("java/lang/Integer", "(Ljava/lang/String;)Ljava/lang/Integer;") => "integer",
                         ("java/lang/Integer", "(Ljava/lang/String;I)Ljava/lang/Integer;") => "integer",
                         ("java/lang/Double", "(Ljava/lang/String;)Ljava/lang/Double;") => "decimal",

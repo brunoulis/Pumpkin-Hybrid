@@ -769,6 +769,10 @@ enum Object {
     BukkitOptions(Arc<bukkit::ConfigDoc>),
     /// A `World.Environment` by its ordinal.
     BukkitEnvironment(u8),
+    /// A plugin's `PluginDescriptionFile`, by the plugin's index.
+    BukkitDescription(usize),
+    BukkitPermission(Arc<pumpkin_hybrid_compat::aot::PermissionSpec>),
+    BukkitPermissionDefault(pumpkin_hybrid_compat::aot::PermissionDefault),
     /// A completed `CompletableFuture` and its value.
     BukkitFuture(i64),
     /// An Adventure component, colour, decoration, click event and serializer.
@@ -983,6 +987,9 @@ fn lasting(object: &Object) -> bool {
             | Object::BukkitTask(_)
             | Object::BukkitOptions(_)
             | Object::BukkitEnvironment(_)
+            | Object::BukkitDescription(_)
+            | Object::BukkitPermission(_)
+            | Object::BukkitPermissionDefault(_)
             | Object::AdventureColour(_)
             | Object::AdventureDecoration(_)
             | Object::AdventureSerializer(_)

@@ -23,7 +23,7 @@ import net.minecraft.world.phys.Vec3;
  * Player hooks with a real client: on request, drops the held item, eats it to the end,
  * brushes a block, breaks or mines a block, respawns, or repairs the held item in an anvil with the second hotbar slot's,
  * and reports what the client saw. Requests come one per file, at `pumpkin.fet.action`.
- * `command <line>` sends a command as the player. Every system message the client shows is
+ * `command <line>` sends a command as the player, `chat <text>` a chat message. Every system message the client shows is
  * printed as `FET_CHAT`, its text with each colour as `[colour]`.
  */
 public final class FetProbe implements ClientModInitializer {
@@ -34,28 +34,9 @@ public final class FetProbe implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         Path action = Path.of(System.getProperty("pumpkin.fet.action"));
-        ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-            StringBuilder line = new StringBuilder(overlay ? "FET_ACTIONBAR " : "FET_CHAT ");
-            // A line break starts another `FET_CHAT` line, as a second message would.
-            message.visit((style, text) -> {
-                String[] parts = text.split("\n", -1);
-                for (int at = 0; at < parts.length; at++) {
-                    if (at > 0) {
-                        System.out.println(line);
-                        line.setLength(0);
-                        line.append(overlay ? "FET_ACTIONBAR " : "FET_CHAT ");
-                    }
-                    if (!parts[at].isEmpty()) {
-                        if (style.getColor() != null) {
-                            line.append('[').append(style.getColor().serialize()).append(']');
-                        }
-                        line.append(parts[at]);
-                    }
-                }
-                return java.util.Optional.empty();
-            }, net.minecraft.network.chat.Style.EMPTY);
-            System.out.println(line);
-        });
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> print(overlay ? "FET_ACTIONBAR " : "FET_CHAT ", message));
+        // A player's chat message, as the client shows it.
+        ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, time) -> print("FET_CHAT ", message));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             var player = client.player;
             if (player == null || client.level == null) {
@@ -85,6 +66,80 @@ public final class FetProbe implements ClientModInitializer {
             }
             step(client);
         });
+    }
+
+    private static final String COLOURS = "0123456789abcdef";
+    private static final String[] NAMES = {"black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple",
+        "gold", "gray", "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white"};
+
+    /**
+     * A message as `FET_CHAT` lines: its text with the style it shows, written as `[colour]` or
+     * `[colour,bold,...]` where it changes, whether a component's style or a legacy `§` code in
+     * the text gives it (a colour code clears the formats, as the client draws it), and a line
+     * break starting another line, as a second message would.
+     */
+    private static void print(String prefix, net.minecraft.network.chat.Component message) {
+        StringBuilder line = new StringBuilder(prefix);
+        String[] shown = {""};
+        message.visit((style, text) -> {
+            String colour = style.getColor() == null ? "" : style.getColor().serialize();
+            java.util.TreeSet<String> formats = new java.util.TreeSet<>();
+            if (style.isBold()) formats.add("bold");
+            if (style.isItalic()) formats.add("italic");
+            if (style.isUnderlined()) formats.add("underlined");
+            if (style.isStrikethrough()) formats.add("strikethrough");
+            if (style.isObfuscated()) formats.add("obfuscated");
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == '\n') {
+                    System.out.println(line);
+                    line.setLength(0);
+                    line.append(prefix);
+                    shown[0] = "";
+                    continue;
+                }
+                if (c == '\u00a7' && i + 13 < text.length() && Character.toLowerCase(text.charAt(i + 1)) == 'x') {
+                    StringBuilder hex = new StringBuilder("#");
+                    for (int digit = 0; digit < 6; digit++) {
+                        hex.append(Character.toUpperCase(text.charAt(i + 3 + digit * 2)));
+                    }
+                    colour = hex.toString();
+                    formats.clear();
+                    i += 13;
+                    continue;
+                }
+                if (c == '\u00a7' && i + 1 < text.length()) {
+                    char code = Character.toLowerCase(text.charAt(++i));
+                    int at = COLOURS.indexOf(code);
+                    if (at >= 0) {
+                        colour = NAMES[at];
+                        formats.clear();
+                    } else if (code == 'r') {
+                        colour = "";
+                        formats.clear();
+                    } else {
+                        String format = switch (code) {
+                            case 'k' -> "obfuscated";
+                            case 'l' -> "bold";
+                            case 'm' -> "strikethrough";
+                            case 'n' -> "underlined";
+                            case 'o' -> "italic";
+                            default -> null;
+                        };
+                        if (format != null) formats.add(format);
+                    }
+                    continue;
+                }
+                String style2 = colour + (formats.isEmpty() ? "" : (colour.isEmpty() ? "" : ",") + String.join(",", formats));
+                if (!style2.equals(shown[0])) {
+                    line.append('[').append(style2).append(']');
+                    shown[0] = style2;
+                }
+                line.append(c);
+            }
+            return java.util.Optional.empty();
+        }, net.minecraft.network.chat.Style.EMPTY);
+        System.out.println(line);
     }
 
     private void done(String line) {
@@ -191,6 +246,10 @@ public final class FetProbe implements ClientModInitializer {
             case "respawn" -> {
                 player.connection.send(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
                 done("FET_RESPAWNED");
+            }
+            case "chat" -> {
+                player.connection.sendChat(String.join(" ", java.util.Arrays.copyOfRange(request, 1, request.length)));
+                done("FET_SENT");
             }
             case "command" -> {
                 player.connection.sendCommand(String.join(" ", java.util.Arrays.copyOfRange(request, 1, request.length)));

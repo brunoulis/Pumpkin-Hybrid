@@ -45,6 +45,25 @@ public final class Regex {
         this.groups = count;
     }
 
+    /**
+     * `Pattern.quote(s)`: a regex that matches `s` literally, each character that is not a
+     * letter or a digit escaped.
+     * shortcut: the JDK writes `\Q...\E`, which the parser here does not read; the text of the
+     * quoted regex differs, its matches do not.
+     */
+    public static String quote(String s) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c > 127;
+            if (!plain) {
+                out.append('\\');
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
     public static Regex compile(String regex) {
         return new Regex(regex, 0);
     }

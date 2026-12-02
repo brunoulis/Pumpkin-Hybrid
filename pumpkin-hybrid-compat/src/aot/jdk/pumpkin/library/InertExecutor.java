@@ -1,0 +1,42 @@
+/*
+ * A plugin's background executor (`ScheduledThreadPoolExecutor`, `ScheduledExecutorService`),
+ * as bStats' telemetry builds one: it takes its tasks and never runs them, so nothing is sent
+ * from the server. `Math.random` for the same code. Compiled into `library/` by
+ *   javac --release 25 -d <out> -sourcepath src/aot/jdk src/aot/jdk/pumpkin/library/InertExecutor.java
+ * shortcut: a plugin whose own work runs on an executor would not get it done; run the tasks on
+ * the scheduler's tick when one needs that.
+ */
+package pumpkin.library;
+
+public final class InertExecutor {
+    public InertExecutor(int threads) {}
+
+    public InertExecutor(int threads, Object factory) {}
+
+    public void setExecuteExistingDelayedTasksAfterShutdownPolicy(boolean value) {}
+
+    public Object schedule(Runnable task, long delay, Object unit) {
+        return null;
+    }
+
+    public Object scheduleAtFixedRate(Runnable task, long delay, long period, Object unit) {
+        return null;
+    }
+
+    public Object scheduleWithFixedDelay(Runnable task, long delay, long period, Object unit) {
+        return null;
+    }
+
+    public void execute(Runnable task) {}
+
+    public void shutdown() {}
+
+    public boolean isShutdown() {
+        return false;
+    }
+
+    /** `Math.random()`: a fresh generator's first double. */
+    public static double random() {
+        return new java.util.Random(HostClock.nanoTime()).nextDouble();
+    }
+}
